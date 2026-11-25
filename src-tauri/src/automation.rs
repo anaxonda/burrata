@@ -3564,11 +3564,32 @@ pub struct AutomationService {
     ui_navigation_active: Mutex<Option<String>>,
     release_download_operations: Mutex<HashMap<String, Value>>,
     frontend_ready: AtomicBool,
+    /// Compact, user-data-free frontend startup timings (step name -> ms).
+    startup_timings: Mutex<Option<Value>>,
+    created_epoch_ms: f64,
     autotag: Mutex<Option<Arc<crate::autotag::AutoTagger>>>,
     remote_playlists:
         std::sync::RwLock<Option<Arc<crate::remote_playlists::RemotePlaylistService>>>,
     audit: Mutex<VecDeque<Value>>,
     mutations: tokio::sync::Mutex<()>,
+}
+
+/// Accept only a flat map of short ASCII step names to bounded millisecond values.
+fn sanitize_startup_timings(value: &Value) -> Option<Value> {
+    let object = value.as_object()?;
+    let mut safe = serde_json::Map::new();
+    for (key, value) in object.iter().take(64) {
+        let valid_key = !key.is_empty()
+            && key.len() <= 64
+            && key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':'));
+        let Some(ms) = value.as_f64() else { continue };
+        if valid_key && ms.is_finite() && (0.0..=3_600_000.0).contains(&ms) {
+            safe.insert(key.clone(), json!(ms.round()));
+        }
+    }
+    (!safe.is_empty()).then_some(Value::Object(safe))
 }
 
 impl AutomationService {
@@ -3613,6 +3634,11 @@ impl AutomationService {
             ui_navigation_active: Mutex::new(None),
             release_download_operations: Mutex::new(HashMap::new()),
             frontend_ready: AtomicBool::new(false),
+            startup_timings: Mutex::new(None),
+            created_epoch_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_secs_f64() * 1000.0)
+                .unwrap_or(0.0),
             autotag: Mutex::new(None),
             remote_playlists: std::sync::RwLock::new(None),
             audit: Mutex::new(VecDeque::new()),
@@ -3749,6 +3775,11 @@ impl AutomationService {
         if let Ok(settings) = self.store.settings() {
             insert_automation_matching_level(&mut status, &settings);
         }
+        if let Some(timings) = self.startup_timings.lock().ok().and_then(|value| value.clone()) {
+            if let Some(object) = status.as_object_mut() {
+                object.insert("startupTimings".into(), timings);
+            }
+        }
         if self.native_playback_enabled() {
             if let Some(object) = status.as_object_mut() {
                 if let Some(engine) = state.get("engine") {
@@ -3864,6 +3895,26 @@ impl AutomationService {
     }
     pub fn set_frontend_ready(&self, ready: bool) {
         self.frontend_ready.store(ready, Ordering::Release);
+    }
+    /// Keep only the first startup report of this process. `time_origin_ms` is the
+    /// WebView's `performance.timeOrigin`, compared with this service's creation.
+    pub fn record_startup_timings(&self, timings: Option<&Value>, time_origin_ms: Option<f64>) {
+        let Some(mut timings) = timings.and_then(sanitize_startup_timings) else {
+            return;
+        };
+        if let (Some(origin), Some(object)) = (time_origin_ms, timings.as_object_mut()) {
+            if origin.is_finite() && self.created_epoch_ms > 0.0 {
+                let offset = (origin - self.created_epoch_ms).round();
+                if offset.abs() < 600_000.0 {
+                    object.insert("webview.originAfterAutomationMs".into(), json!(offset));
+                }
+            }
+        }
+        if let Ok(mut current) = self.startup_timings.lock() {
+            if current.is_none() {
+                *current = Some(timings);
+            }
+        }
     }
     async fn resize_app_window(&self, arguments: &Value) -> Result<Value, ToolError> {
         let request = parse_resize_window_request(arguments)?;
@@ -6321,12 +6372,9 @@ impl AutomationService {
             "get_app_status" => self.status(),
             "resize_app_window" => self.resize_app_window(&a).await?,
             "library_stats" => {
-                let tracks = self
-                    .store
-                    .list_tracks("library", None)
-                    .map_err(ToolError::failed)?;
-                let assets = self.store.list_assets().map_err(ToolError::failed)?;
-                json!({"tracks":tracks.len(),"assets":assets.len(),"playlists":self.store.list_collections().map_err(ToolError::failed)?.len()})
+                let (tracks, assets, playlists) =
+                    self.store.library_counts().map_err(ToolError::failed)?;
+                json!({"tracks":tracks,"assets":assets,"playlists":playlists})
             }
             "list_playlists" => {
                 let offset = usize_arg(&a, "offset", 100000)?.unwrap_or(0);
@@ -6979,6 +7027,64 @@ impl AutomationService {
                 playback_diagnostics_report(&a, crate::playback_diagnostics::export)?
             }
             "clear_playback_diagnostics" => json!(crate::playback_diagnostics::clear()),
+            "get_youtube_support_status" => {
+                require_no_arguments(&a, name)?;
+                let manager = crate::youtube_support::global()
+                    .ok_or_else(|| ToolError::failed("YouTube support is not initialized"))?;
+                serde_json::to_value(manager.status().await).map_err(|error| ToolError::failed(error.to_string()))?
+            }
+            "check_youtube_support_update" => {
+                let manager = crate::youtube_support::global()
+                    .ok_or_else(|| ToolError::failed("YouTube support is not initialized"))?;
+                let check = match a.get("channel").and_then(Value::as_str).unwrap_or("recommended") {
+                    "recommended" => manager.check_recommended_update().await,
+                    "stable" => manager.check_stable_update().await.map_err(ToolError::failed)?,
+                    "nightly" => manager.check_advanced_update().await.map_err(ToolError::failed)?,
+                    _ => return Err(ToolError::bad("channel must be recommended, stable or nightly")),
+                };
+                serde_json::to_value(check).map_err(|error| ToolError::failed(error.to_string()))?
+            }
+            "update_youtube_support" => {
+                // Same guards as the Settings → Troubleshooting update button.
+                let manager = crate::youtube_support::global()
+                    .ok_or_else(|| ToolError::failed("YouTube support is not initialized"))?;
+                if self
+                    .store
+                    .list_jobs()
+                    .map_err(ToolError::failed)?
+                    .iter()
+                    .any(|job| !matches!(job.state.as_str(), "completed" | "failed" | "cancelled"))
+                {
+                    return Err(ToolError::failed("Finish or cancel active downloads before changing YouTube support"));
+                }
+                let channel = a.get("channel").and_then(Value::as_str).unwrap_or("recommended");
+                let managed = crate::acquisition::uses_managed_ytdlp(
+                    &self.store.settings().map_err(ToolError::failed)?.yt_dlp_path,
+                );
+                let status = match channel {
+                    "recommended" => manager.update_recommended().await,
+                    "stable" | "nightly" if !managed => {
+                        Err("Burrata uses an externally managed yt-dlp executable".into())
+                    }
+                    "stable" => manager.update_stable(|_| {}).await,
+                    "nightly" => manager.update_advanced(|_| {}).await,
+                    _ => return Err(ToolError::bad("channel must be recommended, stable or nightly")),
+                }
+                .map_err(ToolError::failed)?;
+                let _ = self.app.emit("youtube-support-changed", ());
+                serde_json::to_value(status).map_err(|error| ToolError::failed(error.to_string()))?
+            }
+            "list_library_entities" => {
+                let kind = a.get("kind").and_then(Value::as_str).unwrap_or("artist");
+                let query = a.get("query").and_then(Value::as_str).unwrap_or("");
+                let limit = usize_arg(&a, "limit", 200)?.unwrap_or(50).max(1);
+                let offset = usize_arg(&a, "offset", 1_000_000)?.unwrap_or(0);
+                let page = self
+                    .store
+                    .list_library_entities(kind, None, query, limit, offset)
+                    .map_err(ToolError::failed)?;
+                serde_json::to_value(page).map_err(|error| ToolError::failed(error.to_string()))?
+            }
             "get_acquisition_preferences" => {
                 require_no_arguments(&a, name)?;
                 let settings = self.store.settings().map_err(ToolError::failed)?;
@@ -7868,6 +7974,9 @@ fn tool_scope(name: &str) -> Option<&'static str> {
         | "get_playback_diagnostics_status"
         | "get_playback_diagnostics_report"
         | "get_acquisition_preferences"
+        | "get_youtube_support_status"
+        | "check_youtube_support_update"
+        | "list_library_entities"
         | "browse_soulseek_directory"
         | "download_jobs"
         | "analysis_status"
@@ -7950,6 +8059,7 @@ fn tool_scope(name: &str) -> Option<&'static str> {
         | "retry_download"
         | "set_playback_diagnostics_enabled"
         | "set_live_bpm_enabled"
+        | "update_youtube_support"
         | "set_download_layout"
         | "clear_playback_diagnostics"
         | "cancel_download"
@@ -8945,7 +9055,7 @@ fn tool_definitions() -> Vec<Value> {
  ("cancel_playing_track_identification","Cancel one native or WebView audio identification request by its captureId UUID", "control"),
  ("play_tracks_queued","Accept an exact playback queue without waiting for sound; caller UUID permits receipt recovery", "control"),("get_playback_operation","Get queued playback operation status by caller UUID", "control"),("cancel_playback_operation","Cancel only the named playback operation; supports pre-cancel", "control"),
  ("playback_state","Get player state", "control"),("play_tracks","Play specific track IDs and wait for playback to start. Use play_tracks_queued for an immediate queue acceptance receipt and operation ID.", "control"),("pause_playback","Pause playback", "control"),("resume_playback","Resume playback", "control"),("queue_tracks","Queue specific track IDs", "control"),("seek_playback","Seek in seconds", "control"),("set_volume","Set volume from 0 to 1", "control"),("create_playlist","Create a playlist", "control"),("add_tracks_to_playlist","Append track IDs to a playlist", "control"),
- ("search_audio_sources","Search audio sources for a track or query", "read"),("inspect_audio_source","Inspect formats and chapters for an explicit source candidate", "read"),("assess_download_source","Assess an explicit source against a saved track using shared recording match policy; read-only", "read"),("browse_soulseek_directory","List exact audio files in a Soulseek peer directory; source-reported metadata", "read"),("get_playback_diagnostics_status","Read bounded playback diagnostic logging status", "read"),("get_playback_diagnostics_report","Read sanitized playback diagnostics. Supply operationId or a limit for a bounded page of recent events. Empty arguments export the full report.", "read"),("get_acquisition_preferences","Read only the live BPM toggle and download folder layout", "read"),("set_live_bpm_enabled","Set whether live BPM analysis is enabled", "manage"),("set_download_layout","Set the download folder layout", "manage"),("set_playback_diagnostics_enabled","Enable or disable opt-in playback diagnostic logging", "manage"),("clear_playback_diagnostics","Clear captured playback diagnostic events", "manage"),("start_slskd_search","Start a Soulseek search", "read"),("get_slskd_search","Poll a Soulseek search", "read"),("cancel_slskd_search","Cancel a Soulseek search", "read"),("download_candidate","Download one explicitly selected candidate", "manage"),("download_jobs","List download jobs", "read"),("retry_download","Retry a failed download", "manage"),("cancel_download","Cancel a download", "manage"),("analyze_library","Queue library analysis", "manage"),("analysis_status","Get analysis status", "read"),("export_mixxx_playlist","Export playlist for Mixxx", "manage")].into_iter().filter(|(name,_,_)| *name != "capture_webview_stereo_diagnostic" || webview_stereo_diagnostic_environment_enabled()).map(|(name,description,_scope)|{
+ ("search_audio_sources","Search audio sources for a track or query", "read"),("inspect_audio_source","Inspect formats and chapters for an explicit source candidate", "read"),("assess_download_source","Assess an explicit source against a saved track using shared recording match policy; read-only", "read"),("browse_soulseek_directory","List exact audio files in a Soulseek peer directory; source-reported metadata", "read"),("get_playback_diagnostics_status","Read bounded playback diagnostic logging status", "read"),("get_playback_diagnostics_report","Read sanitized playback diagnostics. Supply operationId or a limit for a bounded page of recent events. Empty arguments export the full report.", "read"),("get_acquisition_preferences","Read only the live BPM toggle and download folder layout", "read"),("set_live_bpm_enabled","Set whether live BPM analysis is enabled", "manage"),("get_youtube_support_status","Read the installed yt-dlp version and YouTube support state", "read"),("check_youtube_support_update","Check for a newer yt-dlp on the recommended, stable or nightly channel", "read"),("update_youtube_support","Install a newer yt-dlp like the Troubleshooting update button; refuses while downloads are active", "manage"),("list_library_entities","Read one page of saved library artists or albums", "read"),("set_download_layout","Set the download folder layout", "manage"),("set_playback_diagnostics_enabled","Enable or disable opt-in playback diagnostic logging", "manage"),("clear_playback_diagnostics","Clear captured playback diagnostic events", "manage"),("start_slskd_search","Start a Soulseek search", "read"),("get_slskd_search","Poll a Soulseek search", "read"),("cancel_slskd_search","Cancel a Soulseek search", "read"),("download_candidate","Download one explicitly selected candidate", "manage"),("download_jobs","List download jobs", "read"),("retry_download","Retry a failed download", "manage"),("cancel_download","Cancel a download", "manage"),("analyze_library","Queue library analysis", "manage"),("analysis_status","Get analysis status", "read"),("export_mixxx_playlist","Export playlist for Mixxx", "manage")].into_iter().filter(|(name,_,_)| *name != "capture_webview_stereo_diagnostic" || webview_stereo_diagnostic_environment_enabled()).map(|(name,description,_scope)|{
  let scope=tool_scope(name).unwrap_or("read");
  let (properties,required)=match name{
  "preview_verification_playlist_intent"=>(json!({"provider":{"type":"string","enum":["spotify","youtube"]}}),json!(["provider"])),
@@ -9018,6 +9128,9 @@ fn tool_definitions() -> Vec<Value> {
  "inspect_native_output"|"get_live_bpm"|"get_acquisition_preferences"=>(json!({}),json!([])),
  "get_playback_diagnostics_report"=>(json!({"operationId":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0,"maximum":2000,"description":"Offset from the newest event in the current buffer"},"includeDetails":{"type":"boolean"}}),json!([])),
  "set_live_bpm_enabled"=>(json!({"enabled":{"type":"boolean"}}),json!(["enabled"])),
+ "get_youtube_support_status"=>(json!({}),json!([])),
+ "check_youtube_support_update"|"update_youtube_support"=>(json!({"channel":{"type":"string","enum":["recommended","stable","nightly"]}}),json!([])),
+ "list_library_entities"=>(json!({"kind":{"type":"string","enum":["artist","album"]},"query":{"type":"string","maxLength":300},"limit":{"type":"integer","minimum":1,"maximum":200},"offset":{"type":"integer","minimum":0,"maximum":1000000}}),json!(["kind"])),
  "set_download_layout"=>(json!({"layout":{"type":"string","enum":["flat","artistAlbum","playlist"]}}),json!(["layout"])),
  "resize_app_window"=>(json!({"width":{"type":"integer","minimum":320,"maximum":7680},"height":{"type":"integer","minimum":240,"maximum":4320},"restoreMaximized":{"type":"boolean","description":"Whether to maximize the window after resizing; omitted preserves its prior maximized state."}}),json!(["width","height"])),
  "play_tracks_queued"=>(json!({"trackIds":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"string"}},"operationId":{"type":"string","format":"uuid","minLength":36,"maxLength":36}}),json!(["trackIds","operationId"])),
@@ -9287,6 +9400,18 @@ mod tests {
             assert!(status.get("settings").is_none());
             assert!(status.get("credentials").is_none());
         }
+    }
+
+    #[test]
+    fn startup_timings_keep_only_bounded_named_numbers() {
+        let safe = sanitize_startup_timings(&json!({
+            "shell.interactive": 812.4, "ipc.slow.list_tracks_page": 40, "bad key": 1,
+            "/private/path": 2, "negative": -1, "text": "secret", "huge": 1e12
+        }))
+        .unwrap();
+        assert_eq!(safe, json!({"shell.interactive": 812.0, "ipc.slow.list_tracks_page": 40.0}));
+        assert!(sanitize_startup_timings(&json!([1, 2])).is_none());
+        assert!(sanitize_startup_timings(&json!({"text": "secret"})).is_none());
     }
 
     #[test]

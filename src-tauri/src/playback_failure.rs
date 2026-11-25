@@ -214,6 +214,17 @@ pub fn classify(reason: &str) -> PlaybackFailure {
         // Keeping this source-scoped allows a bounded restart of a valid file.
         return failure(Output, Stage::Output, Source, true, status);
     }
+    // Monochrome's audio host failing is one provider's problem: scope it to
+    // that source so source rescue and fallback providers still run. Catalog
+    // and search transports keep the shared (frontend-conformance) contract.
+    if message.starts_with("monochrome audio transport ") && message.ends_with(" failed") {
+        let category = if message.contains("transport timeout failed") {
+            Timeout
+        } else {
+            Network
+        };
+        return failure(category, Stage::Transport, Source, true, status);
+    }
     if message.contains("transport timeout failed") {
         return failure(Timeout, Stage::Transport, Global, true, status);
     }
@@ -579,9 +590,29 @@ pub(crate) fn extractor_diagnostic_reason(raw: &str) -> &'static str {
 pub(crate) const EXTRACTOR_TEMP_STORAGE_FULL: &str =
     "Not enough free space for audio extraction. Free up disk space and retry.";
 
+/// Shown when yt-dlp could not solve YouTube's player challenges. That happens
+/// when YouTube changes its player before the installed yt-dlp supports it; the
+/// stream URL is then refused (often as HTTP 403), which otherwise reads as an
+/// access problem with this one source.
+pub const YOUTUBE_SUPPORT_OUTDATED: &str =
+    "YouTube support may be out of date; update yt-dlp in Settings → Troubleshooting";
+
+pub fn extractor_challenge_failed(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    lower.contains("signature solving failed")
+        || lower.contains("n challenge solving failed")
+        || lower.contains("challenge solving failed")
+        || (lower.contains("javascript runtime") && lower.contains("challenge"))
+}
+
 pub fn safe_extractor_error(raw: &str) -> String {
     let value = classify_extractor_failure(raw);
     use FailureCategory::*;
+    if extractor_challenge_failed(raw)
+        && !matches!(value.category, Cancelled | Timeout | Network | RateLimited | Storage | Output | SourcePrivate | SourceDeleted)
+    {
+        return YOUTUBE_SUPPORT_OUTDATED.to_owned();
+    }
     let message = match value.category {
         Cancelled => "Cancelled",
         Timeout => "Audio source extraction timed out",
@@ -635,6 +666,38 @@ pub fn sanitize_extractor_failure(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn challenge_solving_failure_suggests_updating_youtube_support() {
+        let raw = "WARNING: [youtube] _l1DbqVacBc: Signature solving failed: Some formats may be missing. Ensure you have a supported JavaScript runtime and challenge solver script distribution installed.\nERROR: unable to download video data: HTTP Error 403: Forbidden";
+        assert_eq!(super::safe_extractor_error(raw), super::YOUTUBE_SUPPORT_OUTDATED);
+        // Without challenge markers a 403 keeps the ordinary access message.
+        assert_ne!(
+            super::safe_extractor_error("ERROR: unable to download video data: HTTP Error 403: Forbidden"),
+            super::YOUTUBE_SUPPORT_OUTDATED
+        );
+    }
+
+    #[test]
+    fn monochrome_audio_transport_failures_are_source_scoped() {
+        for (message, category) in [
+            ("Monochrome audio transport timeout failed", FailureCategory::Timeout),
+            ("Monochrome audio transport connect failed", FailureCategory::Network),
+            ("Monochrome audio transport body failed", FailureCategory::Network),
+        ] {
+            let value = classify(message);
+            assert_eq!(value.category, category, "{message}");
+            assert_eq!(value.scope, FailureScope::Source, "{message}");
+            assert_eq!(value.stage, FailureStage::Transport, "{message}");
+            assert!(value.retryable);
+            assert!(!should_skip_recording(&value));
+        }
+        // The shared catalog/search contract is unchanged.
+        assert_eq!(
+            classify("Monochrome search transport connect failed").scope,
+            FailureScope::Global
+        );
+    }
+
     #[test]
     fn upcoming_youtube_premiere_is_reported_without_retry_or_raw_stderr() {
         let raw = "yt-dlp failed (exit 1): ERROR: [youtube] obKEphN9qSA: Premieres in 3 days";

@@ -95,6 +95,8 @@ def run(args: list[str | os.PathLike[str]], *, timeout: int = 60,
 
 def platform_environment(home: pathlib.Path, app_data: pathlib.Path) -> dict[str, str]:
     env = dict(os.environ)
+    # The smoke profile runs beside any normal Burrata instead of handing off to it.
+    env["BURRATA_MULTI_INSTANCE"] = "1"
     env["TMPDIR"] = str(home / "tmp")
     env["TEMP"] = str(home / "tmp")
     env["TMP"] = str(home / "tmp")

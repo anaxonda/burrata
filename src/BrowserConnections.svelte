@@ -1,18 +1,38 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
+  import type { Snippet } from "svelte";
   import SpotifyDurationRepair from "./SpotifyDurationRepair.svelte";
+  import InfoPopover from "./InfoPopover.svelte";
+  import SettingRow from "./SettingRow.svelte";
+  import SettingsAdvanced from "./SettingsAdvanced.svelte";
 
   type Provider = "spotify" | "youtube";
   const companionDisconnected = "Browser companion is not connected";
   const connectionForgotten = "Connection was forgotten in Burrata";
   type Account = { provider: Provider; connected: boolean; writeSyncEnabled?: boolean; accountId?: string | null; displayName?: string | null; checkedAt?: string | null; error?: string | null };
   type ManagedSession = { enabled: boolean; nativeLoginAvailable?: boolean; running: boolean; mode: string; transport: string; credentialStorage: string; spotifyAccountId?: string | null; youtubeAccountId?: string | null; youtubeLoginPage?: string | null; youtubeReconnectRequired?: boolean; pendingYoutubeAccountId?: string | null; pendingYoutubeDisplayName?: string | null; accountRevisions: Record<string, number>; connectionSeen: boolean; message: string };
-  let { call, onBrowse, onChanged, onWriteSyncChange }: {
+  type SidebarPlaylists = { spotify?: boolean; youtube?: boolean };
+  let { call, onBrowse, onChanged, onWriteSyncChange, sidebarPlaylists = {}, onSidebarPlaylistsChange, children, services, advanced }: {
     call: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
     onBrowse: (provider: Provider) => void;
     onChanged?: () => void;
     onWriteSyncChange?: (provider: Provider, enabled: boolean) => void;
+    /** Which account playlists appear in the library sidebar. */
+    sidebarPlaylists?: SidebarPlaylists;
+    onSidebarPlaylistsChange?: (value: { spotify: boolean; youtube: boolean }) => void;
+    /** Other music libraries (Subsonic, Jellyfin) listed with the accounts. */
+    children?: Snippet;
+    /** Content placed between the accounts and the page's Advanced section. */
+    services?: Snippet;
+    /** Extra rows for the Connections Advanced section. */
+    advanced?: Snippet;
   } = $props();
+  function setSidebarPlaylists(provider: Provider, enabled: boolean) {
+    onSidebarPlaylistsChange?.({
+      spotify: provider === "spotify" ? enabled : Boolean(sidebarPlaylists.spotify),
+      youtube: provider === "youtube" ? enabled : Boolean(sidebarPlaylists.youtube),
+    });
+  }
 
   let accounts = $state<Record<Provider, Account | null>>({ spotify: null, youtube: null });
   let busy = $state<Provider | null>(null);
@@ -150,10 +170,10 @@
   }
 </script>
 
-<section class="remote-account-panel" aria-labelledby="remote-account-title">
+<section class="settings-group remote-account-panel" aria-labelledby="remote-account-title">
   <header>
-    <h2 id="remote-account-title">Streaming playlist accounts</h2>
-    <p>{nativeSession ? "Sign in through Burrata. Saved connections are reused after restarting, and provider requests run only when needed." : "Connect in your browser to search playlists and open saved account playlists."} Burrata never asks for or stores your streaming password.</p>
+    <h2 id="remote-account-title">Music accounts &amp; libraries</h2>
+    <div class="remote-account-intro"><p>Burrata never sees or stores your password.</p><InfoPopover label="About account connections">{nativeSession ? "Sign in through Burrata. Saved connections are reused after restarting, and provider requests run only when needed." : "Connect in your browser to search playlists and open saved account playlists."} Burrata never asks for or stores your streaming password. Spotify and YouTube support is still experimental; playlist writing is separately opt-in and review-gated.</InfoPopover></div>
   </header>
   {#if nativeAccessPaused}<div class="native-access-paused" role="status">
     <p>Provider access is paused. Your saved accounts are kept.</p>
@@ -207,17 +227,24 @@
             </button>
           {/if}
         </div>
+        {#if onSidebarPlaylistsChange}<SettingRow label="Show playlists in sidebar">
+          <input type="checkbox" class="setting-switch" aria-label={`Show ${providerName(provider as Provider)} playlists in the sidebar`} checked={Boolean(sidebarPlaylists[provider as Provider])} onchange={event => setSidebarPlaylists(provider as Provider, event.currentTarget.checked)} />
+        </SettingRow>{/if}
         {#if account}<details class="playlist-sync-options"><summary>Playlist sync · {account.writeSyncEnabled ? "On" : "Off"}</summary><label class="write-sync-setting"><input type="checkbox" checked={account.writeSyncEnabled === true} disabled={busy !== null || (provider === "youtube" && !account.connected && account.writeSyncEnabled !== true)} onchange={(event)=>void setWriteSync(provider as Provider, event.currentTarget.checked, event.currentTarget)}/><span>Allow writing playlist changes to {providerName(provider as Provider)}</span></label><p class="remote-account-hint">{provider === "youtube" ? "Writes are experimental. They run only after opt-in and review of a complete, editable preview." : "Changes are sent only after you choose Sync and review them."}</p></details>{/if}
         {#if message[provider as Provider] && !pausedAccount}<p class="remote-account-message" role="status">{message[provider as Provider]}</p>{/if}
       </article>
     {/each}
   </div>
   {#if managedMessage}<p class="remote-account-message" role="status">{managedMessage}</p>{/if}
+  {@render children?.()}
 </section>
 
+{@render services?.()}
+
+<SettingsAdvanced id="connections-advanced" summary="Connection options and maintenance">
 <details class="managed-provider">
   <summary>Other connection options</summary>
-  <p>After you confirm an account, Burrata uses it for provider requests when needed. If you stop access, use Resume provider access to enable it again. Spotify and YouTube support is still experimental; playlist writing remains separately opt-in and review-gated.</p>
+  <p>After you confirm an account, Burrata uses it for provider requests when needed. If you stop access, use Resume provider access to enable it again.</p>
   {#if managed}
     {#if managed.transport !== "native-webview-http"}
     <div class="remote-account-actions">
@@ -242,17 +269,21 @@
 </details>
 
 <SpotifyDurationRepair {call} />
+{@render advanced?.()}
+</SettingsAdvanced>
 
 <style>
   .remote-account-panel { container-type:inline-size; min-width:0; display:grid; gap:12px; }
-  .managed-provider { border-top:1px solid var(--line); padding-top:10px; }
+  .managed-provider { padding:10px 0; }
   .native-access-paused { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:10px 0; padding:10px 12px; border:1px solid var(--line); border-radius:8px; }
   .native-access-paused p { flex:1; margin:0; font-size:12px; }
   .managed-provider summary { cursor:pointer; font-size:12px; font-weight:600; }
   .managed-provider > p { margin:7px 0; color:var(--muted); font-size:12px; line-height:1.45; }
   .managed-confirmation { width:100%; }
-  .remote-account-panel header { display:block; padding:0 0 14px; border:0; background:transparent; }
-  .remote-account-panel header h2 { margin:0; font-size:16px; }
+  .remote-account-panel header { display:block; padding:0 0 6px; border:0; background:transparent; }
+  .remote-account-panel header h2 { margin:0; }
+  .remote-account-intro { display:flex; align-items:center; gap:8px; }
+  .remote-account-intro p { margin:4px 0 0 !important; }
   .remote-account-panel header p,.remote-account-card p { margin:5px 0 0; color:var(--muted); font-size:12px; line-height:1.45; }
   .remote-account-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
   .remote-account-card { min-width:0; display:grid; align-content:start; gap:8px; padding:12px; border:1px solid var(--line); border-radius:9px; background:var(--surface); }

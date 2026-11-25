@@ -661,3 +661,24 @@ describe("LibrarySidebar provider presets", () => {
     expect(target.querySelector(".account-playlists .load-more")?.textContent).toContain("Load more");
   });
 });
+
+describe("online sources in the sidebar", () => {
+  const groupIn = (target: Element, id: string) => target.querySelector(`.source-heading.${id}`)?.closest(".more-sources") ? "more" : "main";
+  it("keeps online sources under More sources until an import or sign-in", async () => {
+    const target = render(); await settle();
+    for (const id of ["beatport", "traxsource", "spotify", "youtube"]) expect(groupIn(target, id), id).toBe("more");
+    expect(groupIn(target, "local")).toBe("main");
+    expect(target.querySelector<HTMLDetailsElement>(".more-sources")!.open).toBe(false);
+  });
+  it("shows a source once it has imports or the user is signed in", async () => {
+    const target = render({
+      signedInSources: ["spotify"],
+      collections: [{ id: "bp", name: "Top 100", trackCount: 3 }],
+      browserImports: [{ id: "i1", provider: "beatport", title: "Top 100", collectionId: "bp", sourceUrl: "https://www.beatport.com/top-100" }],
+    });
+    await settle();
+    expect(groupIn(target, "spotify")).toBe("main");
+    expect(groupIn(target, "beatport")).toBe("main");
+    expect(groupIn(target, "youtube")).toBe("more");
+  });
+});

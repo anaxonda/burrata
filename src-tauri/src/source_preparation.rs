@@ -331,8 +331,9 @@ pub(crate) fn pending_count(store: &Store) -> Result<usize, String> {
     if !settings.background_source_preparation || !settings.streaming_fallback_enabled {
         return Ok(0);
     }
+    // Only saved radio songs are eligible; don't load the whole library to find them.
     let tracks = store
-        .list_tracks("library", None)
+        .list_library_tracks_from_provider("radio_song")
         .map_err(|error| error.to_string())?;
     let mut pending = 0usize;
     for track in tracks.into_iter().filter(eligible) {

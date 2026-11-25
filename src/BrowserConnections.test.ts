@@ -547,4 +547,34 @@ describe("BrowserConnections", () => {
     expect([...options.querySelectorAll("summary")].map(summary => summary.textContent)).toContain("Other YouTube connection options");
     expect(target.textContent).not.toContain("Transport:");
   });
+  it("keeps account sidebar playlists off by default and changes each provider independently", async () => {
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "public_spotify_duration_repair_running") return false;
+      if (command === "remote_playlist_connection_status") return { provider: args?.provider, connected: true };
+      if (command === "get_managed_provider_session_status") return { enabled:false, running:false, mode:"stopped", transport:"companion", credentialStorage:"not-confirmed", accountRevisions:{}, connectionSeen:false, message:"" };
+      throw new Error(`Unexpected command ${command}`);
+    });
+    const onSidebarPlaylistsChange = vi.fn();
+    const target = document.createElement("div"); document.body.append(target);
+    const instance = mount(BrowserConnections, { target, props: { call, onBrowse: vi.fn(), onSidebarPlaylistsChange } });
+    destroy = () => unmount(instance);
+    await settle();
+    expect(target.querySelector("h2")?.textContent).toBe("Music accounts & libraries");
+    const spotify = target.querySelector<HTMLInputElement>('[aria-label="Show Spotify playlists in the sidebar"]')!;
+    const youtube = target.querySelector<HTMLInputElement>('[aria-label="Show YouTube playlists in the sidebar"]')!;
+    expect(spotify.closest('[aria-label="Spotify account"]')).not.toBeNull();
+    expect([spotify.checked, youtube.checked]).toEqual([false, false]);
+    spotify.click(); await settle();
+    expect(onSidebarPlaylistsChange).toHaveBeenLastCalledWith({ spotify: true, youtube: false });
+
+    disposeMounted(); target.innerHTML = ""; onSidebarPlaylistsChange.mockClear();
+    const second = mount(BrowserConnections, { target, props: { call, onBrowse: vi.fn(), onSidebarPlaylistsChange, sidebarPlaylists: { spotify: true, youtube: false } } });
+    destroy = () => unmount(second);
+    await settle();
+    target.querySelector<HTMLInputElement>('[aria-label="Show YouTube playlists in the sidebar"]')!.click(); await settle();
+    expect(onSidebarPlaylistsChange).toHaveBeenLastCalledWith({ spotify: true, youtube: true });
+    const advanced = target.querySelector<HTMLDetailsElement>("#connections-advanced")!;
+    expect(advanced.open).toBe(false);
+    expect(advanced.querySelector("details.managed-provider")).not.toBeNull();
+  });
 });

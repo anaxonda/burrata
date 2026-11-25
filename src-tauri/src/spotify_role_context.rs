@@ -209,7 +209,7 @@ impl SpotifyTrackRoleContext {
     /// Explicit role-group evidence is positive only. Generic Artist/Main
     /// Artist credits are intentionally not promoted to performer roles.
     pub(crate) fn performer_names(&self) -> Vec<String> {
-        for artist in &self.fingerprint.artists {
+        for (index, artist) in self.fingerprint.artists.iter().enumerate() {
             let roles = self
                 .rows
                 .iter()
@@ -223,6 +223,20 @@ impl SpotifyTrackRoleContext {
                 )
                 .filter(|role| *role != 0)
                 .collect::<HashSet<_>>();
+            if roles.is_empty()
+                && self.fingerprint.artists.len() > 1
+                && (crate::classical_movement_title::catalogue_composer_credit(
+                    &self.fingerprint.title,
+                    &artist.name,
+                ) || index == 0
+                    && crate::classical_movement_title::is_known_composer(&artist.name))
+            {
+                // Classical billing names the composer implied by the title's
+                // catalogue number ("Johann Sebastian Bach" for BWV), or bills a
+                // well-known composer first. That credit is not a performer
+                // even when no role row lists it.
+                continue;
+            }
             if roles.is_empty() {
                 // This provider operation is explicitly non-exhaustive. Do
                 // not infer that a generic or absent original billing row is

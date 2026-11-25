@@ -43,6 +43,25 @@ and the [vendored source inventory](src-tauri/vendor/SOURCES.md).
 - Acquire a source only after you choose to start a download; validate and tag
   the saved file before adding it to your library.
 
+## Supported sources and where they appear
+
+| Source | What Burrata uses it for | Where it appears |
+| --- | --- | --- |
+| Local files and folders | Your own audio, tags and M3U/M3U8 playlists | Always in the Library and the sidebar (**Local**, folder tree) |
+| Subsonic and Jellyfin | Browse and play a connected music server | Library source picker after you connect the server in **Settings → Connections** |
+| Spotify | Playlist, album and track metadata (not audio); account playlists | Sidebar group after you sign in or import a Spotify playlist; links open from Search, the browser companion, pasting a link anywhere, or the OS link handler |
+| YouTube | Audio sources, video and playlist imports; account playlists | Sidebar group after you sign in or import a YouTube playlist; always available as a Search source |
+| Beatport, Traxsource | Chart imports (browser companion or direct adapter) | Sidebar group once you have imported a chart from it |
+| Shazam, Last.fm | Charts and top tracks | Sidebar group once you have imported from it |
+| Bandcamp, SoundCloud, Monochrome and other search sources | Catalog search, candidate previews and playback sources | **Search**; Bandcamp also in the sidebar once you have imported from it |
+| MusicBrainz, Discogs | Recording identity, credits and album artwork | Search, artist and album pages |
+| Internet radio | Stations you add | Sidebar **Radio** section |
+| Soulseek (through slskd) | Downloads you start | Downloads after you connect slskd |
+
+To keep the sidebar uncluttered for new users, online sources you have not
+imported from or signed in to are collected under **More sources** at the end
+of the sidebar list, where their chart and playlist pages stay one click away.
+
 Availability varies by provider, account and region. Some imports need an
 interactive sign-in. Recording-identity verification does not guarantee a
 playable source. Playlist writeback is experimental, off by default and requires

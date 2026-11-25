@@ -31,6 +31,7 @@ cmake = "0.1"
 tauri = { version = "2", features = ["protocol-asset"] }
 log = "=0.4.34"
 tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

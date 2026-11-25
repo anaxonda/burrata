@@ -1,8 +1,8 @@
 //! Read-only Jellyfin API for an authenticated account's music library.
 
 use crate::subsonic_client::{
-    canonical_endpoint, canonical_username, is_single_byte_range, server_http, Song,
-    MAX_COVER_BYTES,
+    canonical_endpoint, canonical_username, composer_names, is_single_byte_range, server_http,
+    Song, MAX_COVER_BYTES,
 };
 use reqwest::{
     header::{HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, RANGE},
@@ -80,7 +80,7 @@ impl Client {
                     ("userId", self.user_id.as_str()),
                     ("includeItemTypes", "Audio"),
                     ("recursive", "true"),
-                    ("fields", "Genres,ProviderIds"),
+                    ("fields", "Genres,ProviderIds,People"),
                     ("enableUserData", "false"),
                     ("enableImages", "true"),
                     ("enableImageTypes", "Primary"),
@@ -340,6 +340,10 @@ struct Item {
     genres: Option<Vec<String>>,
     provider_ids: Option<HashMap<String, Option<String>>>,
     image_tags: Option<HashMap<String, Option<String>>>,
+    /// `People` rows (`{Name, Id, Type, Role}`); only `Type: "Composer"` is
+    /// used. Parsed leniently so an unexpected shape never drops the item.
+    #[serde(default)]
+    people: Option<serde_json::Value>,
 }
 
 impl Item {
@@ -362,6 +366,7 @@ impl Item {
             return None;
         }
         let id = jellyfin_id(self.id.as_deref()?)?;
+        let composers = self.composers();
         let album_id = self.album_id.as_deref().and_then(jellyfin_id);
         let cover_art =
             if text(self.album_primary_image_tag.clone()).is_some() && album_id.is_some() {
@@ -448,8 +453,26 @@ impl Item {
                 .find_map(|genre| text(Some(genre))),
             recording_mbid,
             performers,
+            composers,
             ..Song::default()
         })
+    }
+
+    fn composers(&self) -> Vec<String> {
+        composer_names(
+            self.people
+                .as_ref()
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .take(128)
+                .filter(|person| {
+                    person["Type"]
+                        .as_str()
+                        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("composer"))
+                })
+                .filter_map(|person| person["Name"].as_str().map(str::to_owned)),
+        )
     }
 }
 
@@ -643,6 +666,37 @@ mod tests {
             .await
             .is_err());
         server.abort();
+    }
+
+    #[test]
+    fn people_composers_are_separate_from_performers() {
+        let mut raw = valid_item();
+        raw["Name"] = json!("Unaccompanied Cello Suite No. 6 in D Major, BWV 1012: Gavotte I & II");
+        raw["Artists"] = json!(["Yo-Yo Ma"]);
+        raw["ArtistItems"] = json!([{"Id": ARTIST, "Name": "Yo-Yo Ma"}]);
+        raw["People"] = json!([
+            {"Name": "Johann Sebastian Bach", "Id": WRONG, "Type": "Composer"},
+            {"Name": "Yo-Yo Ma", "Type": "Artist"},
+            {"Name": "Steven Epstein", "Type": "Producer"},
+            {"Name": "johann sebastian bach", "Type": "composer"},
+            {"Type": "Composer"}
+        ]);
+        let song = serde_json::from_value::<Item>(raw).unwrap().into_song().unwrap();
+        assert_eq!(song.composers, ["Johann Sebastian Bach"]);
+        assert_eq!(song.performers, ["Yo-Yo Ma"]);
+        assert_eq!(song.artist.as_deref(), Some("Yo-Yo Ma"));
+
+        for people in [Value::Null, json!("text"), json!([{"Name": 4, "Type": "Composer"}, 7])] {
+            let mut raw = valid_item();
+            raw["People"] = people;
+            let song = serde_json::from_value::<Item>(raw).unwrap().into_song().unwrap();
+            assert!(song.composers.is_empty());
+            assert_eq!(song.performers, ["Main Artist"]);
+        }
+        let mut raw = valid_item();
+        raw.as_object_mut().unwrap().remove("People");
+        let song = serde_json::from_value::<Item>(raw).unwrap().into_song().unwrap();
+        assert!(song.composers.is_empty());
     }
 
     #[test]

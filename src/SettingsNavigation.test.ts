@@ -17,11 +17,25 @@ it("labels troubleshooting clearly while preserving the advanced category", () =
   unmount(instance);
 });
 
-it("consolidates integrations into Connections and preserves old links", () => {
+it("shows Integrations as its own category", () => {
   const target = document.createElement("div");
-  const instance = mount(SettingsNavigation, { target, props: { active: "integrations", onchange: vi.fn() } });
-  expect(target.querySelectorAll("button")).toHaveLength(6);
-  expect(target.querySelector('[aria-current="page"]')?.textContent).toBe("Connections");
-  expect(target.textContent).not.toContain("Integrations");
+  const onchange = vi.fn();
+  const instance = mount(SettingsNavigation, { target, props: { active: "integrations", onchange } });
+  const buttons = [...target.querySelectorAll<HTMLButtonElement>(".settings-nav > button")];
+  expect(buttons.map(button => button.textContent)).toEqual(["General", "Playback", "Library", "Downloads", "Connections", "Integrations", "Troubleshooting"]);
+  expect(target.querySelector('[aria-current="page"]')?.textContent).toBe("Integrations");
+  buttons.find(button => button.textContent === "Connections")!.click();
+  expect(onchange).toHaveBeenCalledWith("connections");
   unmount(instance);
+});
+
+it("finds settings that moved into Integrations and Advanced sections", async () => {
+  const { findSettings } = await import("./lib/settings-search");
+  expect(findSettings("mcp", true).map(setting => setting.category)).toEqual(expect.arrayContaining(["integrations"]));
+  expect(findSettings("mcp", true).every(setting => setting.category === "integrations")).toBe(true);
+  expect(findSettings("music folder", true)[0]).toMatchObject({ category: "downloads", target: "music-directory-setting" });
+  expect(findSettings("recording matching", true)).toEqual([expect.objectContaining({ category: "playback", target: "recording-matching" })]);
+  expect(findSettings("preview delay", true)).toEqual([]);
+  expect(findSettings("wait for preferred source", true)).toEqual([]);
+  expect(findSettings("backup", false)).toEqual([]);
 });

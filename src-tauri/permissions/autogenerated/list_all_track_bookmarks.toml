@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-all-track-bookmarks"
+description = "Enables the list_all_track_bookmarks command without any pre-configured scope."
+commands.allow = ["list_all_track_bookmarks"]
+
+[[permission]]
+identifier = "deny-list-all-track-bookmarks"
+description = "Denies the list_all_track_bookmarks command without any pre-configured scope."
+commands.deny = ["list_all_track_bookmarks"]

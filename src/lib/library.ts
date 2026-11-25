@@ -72,7 +72,7 @@ export function groupLibraryEntities(items: readonly LibraryEntity[]): LibraryEn
   return [...groups].map(([key, entries]) => ({ key, entries }));
 }
 export interface LibraryBrowserState {
-  tab: 'tracks' | 'artists' | 'albums' | 'works' | 'subsonic';
+  tab: 'tracks' | 'artists' | 'albums' | 'works' | 'bookmarks' | 'subsonic';
   workKey?: string | null;
   subsonicScope?: SubsonicScope;
   entity: LibraryEntity | null;

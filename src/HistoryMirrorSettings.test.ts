@@ -29,9 +29,10 @@ describe("HistoryMirrorSettings", () => {
     const recent = document.querySelector<HTMLInputElement>('input[value="recent"]')!;
     recent.click(); await settle();
     const days = document.querySelector<HTMLInputElement>("#history-mirror-recent-days")!;
-    days.value = "14"; days.dispatchEvent(new Event("input", { bubbles: true })); await settle();
-    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Save history options"))!.click();
+    expect(call).toHaveBeenCalledWith("set_history_mirror_options", { options: { schemaVersion: 1, recentDays: 30 } });
+    days.value = "14"; days.dispatchEvent(new Event("input", { bubbles: true })); days.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();
+    expect(document.querySelector("button")).toBeNull();
     expect(call).toHaveBeenCalledWith("set_history_mirror_options", { options: { schemaVersion: 1, recentDays: 14 } });
     expect(call).toHaveBeenCalledWith("sync_playlists");
     expect(document.body.textContent).toContain("the last 14 days will be included when Listening history is mirrored");
@@ -47,9 +48,9 @@ describe("HistoryMirrorSettings", () => {
     });
     mountSettings(call);
     await settle();
-    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Save history options"))!.click();
+    document.querySelector<HTMLInputElement>('input[value="recent"]')!.click();
     await settle();
-    expect(call).toHaveBeenCalledWith("set_history_mirror_options", { options: { schemaVersion: 1, recentDays: null } });
+    expect(call).toHaveBeenCalledWith("set_history_mirror_options", { options: { schemaVersion: 1, recentDays: 30 } });
     expect(document.body.textContent).toContain("History options saved, but playlist sync failed: Error: mirror is disabled");
   });
 });

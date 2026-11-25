@@ -1,5 +1,7 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import InfoPopover from "./InfoPopover.svelte";
+  import SettingRow from "./SettingRow.svelte";
   import { call, desktop, listen } from "./lib/api";
   import { browserCompanionStatus } from "./lib/browser-companion-status";
   import type { BrowserStatus } from "./lib/types";
@@ -27,8 +29,10 @@
     | { stage: "downloading"; receivedBytes: number; totalBytes: number | null };
   type UpdateAvailability = { result?: UpdateCheck; checking: boolean; error?: string };
   type Diagnosis = { ok: boolean; category: string; ytDlpVersion: string | null; providerAvailable: boolean; audioAccessible: boolean; message: string };
-  let { onSettingsChanged = () => {}, onComplete = () => {}, onboarding = false, category = "all", browserStatus = null }: {
+  let { onSettingsChanged = () => {}, onComplete = () => {}, onboarding = false, category = "all", browserStatus = null, children }: {
     category?: string;
+    /** Extra rows for the AI assistants section (integrations category). */
+    children?: Snippet;
     browserStatus?: BrowserStatus | null;
     onSettingsChanged?: () => void; onComplete?: () => void; onboarding?: boolean;
   } = $props();
@@ -195,26 +199,8 @@
   const browserLabel = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
 </script>
 
-<section class="release-setup settings-card" class:troubleshooting={category === "advanced"} aria-labelledby="release-setup-title">
-  <h2 id="release-setup-title">{onboarding ? "Welcome to Burrata" : category === "connections" ? "Browser companion" : category === "playback" ? "Radio" : category === "integrations" ? "Local integrations" : "YouTube support"}</h2>
-  {#if onboarding}<p class="intro">Choose where Burrata keeps music and connect optional desktop tools.</p>{/if}
-  {#if loading}<p role="status">Loading setup…</p>
-  {:else if error && !setup && !youtube}<p role="alert">{error}</p>
-  {:else}
-    {#if onboarding && !setup?.setupComplete}
-      <section class="setup-step" aria-labelledby="first-run-title">
-        <h3 id="first-run-title">Choose your music folder</h3>
-        <p>Burrata uses this folder for music you choose to download. You can skip this and set it later.</p>
-        <div class="directory-row"><span title={musicDirectory || "No folder selected"}>{musicDirectory || "No folder selected"}</span><button disabled={busy} onclick={() => void chooseDirectory()}>Choose folder</button></div>
-        <label class="check"><input type="checkbox" bind:checked={radioRecognition} /> Enable radio track recognition</label>
-        <button class="primary" disabled={busy} onclick={() => void completeSetup()}>{busy ? "Saving…" : "Complete setup"}</button>
-        <button class="quiet" disabled={busy} onclick={() => void completeSetup()}>Skip for now</button>
-      </section>
-    {/if}
-
-    {#if category === "all" || category === "connections"}<section class="tool-section" aria-label="Browser companion">
-      {#if category === "all"}<h3 id="browser-title">Browser companion</h3>{/if}
-      <p>Connect a browser to import charts and playlists. Burrata reads pages only when you use the extension; it does not read cookies or logins.</p>
+{#snippet browserCompanion()}
+      <div class="intro-row"><p>Import charts and playlists from your browser.</p><InfoPopover label="About the browser companion">Burrata reads pages only when you use the extension; it does not read cookies or logins.</InfoPopover></div>
       <p role="status">{browserCompanionStatus(browserStatus)}</p>
       {#if setup?.browser.browsers.length}
         <div class="browser-list">{#each setup.browser.browsers as item (item.browser)}
@@ -227,19 +213,8 @@
         {#if setup?.toolPaths.length}<ul class="paths">{#each setup.toolPaths as tool (tool.name)}<li><strong>{tool.name}</strong><code>{tool.path}</code><small>{tool.origin}</small></li>{/each}</ul>{/if}
         <button onclick={() => void openUrl("https://github.com/anaxonda/burrata/releases")}>Open Burrata releases ↗</button>
       </details>
-      {#if category === "all" && setup?.mcpCommand?.length}<details><summary>MCP command</summary><p>Use this command to connect Burrata tools to an MCP-compatible client.</p><code class="command">{setup.mcpCommand.join(" ")}</code></details>{/if}
-    </section>
-
-    {/if}
-    {#if (category === "connections" || category === "integrations") && setup?.mcpCommand?.length}<details><summary>Connect an assistant</summary><p>Use this command to connect a compatible assistant to Burrata.</p><code class="command">{setup.mcpCommand.join(" ")}</code></details>{/if}
-    {#if category === "all" || category === "playback"}<section class="tool-section" aria-labelledby="recognition-title">
-      <div class="section-heading"><h3 id="recognition-title">Radio recognition</h3><InfoPopover label="About radio recognition">Burrata sends a short sample of the radio stream for identification. This uses network data and processing.</InfoPopover></div>
-      <label class="check"><input type="checkbox" checked={radioRecognition} disabled={busy} onchange={(event) => void saveRecognition(event.currentTarget.checked)} /> Enable radio track recognition</label>
-    </section>
-
-    {/if}
-    {#if category === "all" || category === "advanced"}<section class="tool-section" aria-label="YouTube support">
-      {#if category === "all"}<h3 id="youtube-title">YouTube support</h3>{/if}
+{/snippet}
+{#snippet youtubeSupport()}
       {#if youtube}
         {@const recordedVersion = youtube.activeSource === "managed" ? youtube.managedVersion : null}
         {@const installedVersion = youtube.activeVersion ?? recordedVersion}
@@ -295,11 +270,77 @@
           </details>
         </details>
       {:else}<p role="status">YouTube support status is unavailable.</p>{/if}
+{/snippet}
+
+{#if !onboarding && category === "playback"}
+  <SettingRow id="radio-recognition-setting" label="Recognize songs on radio" infoLabel="About radio recognition" info="Burrata sends a short sample of the radio stream for identification. This uses network data and processing.">
+    <input type="checkbox" class="setting-switch" checked={radioRecognition} disabled={busy || loading} onchange={(event) => void saveRecognition(event.currentTarget.checked)} />
+  </SettingRow>
+  {#if error && !loading}<p class="release-setup-error" role="alert">{error}</p>{/if}
+{:else if !onboarding && (category === "integrations" || category === "connections")}
+  <section class="settings-group release-setup" aria-labelledby="browser-companion-title">
+    <h2 id="browser-companion-title">Browser companion</h2>
+    {#if loading}<p role="status">Loading setup…</p>
+    {:else if error && !setup}<p role="alert">{error}</p>
+    {:else}{@render browserCompanion()}{/if}
+  </section>
+  <section class="settings-group release-setup" aria-labelledby="assistant-settings-title">
+    <h2 id="assistant-settings-title">AI assistants (MCP)</h2>
+    <p class="settings-group-hint">Let a compatible assistant use the player and library.</p>
+    {#if setup?.mcpCommand?.length}<div class="assistant-command" id="assistant-command-setting"><span>Connection command</span><code class="command">{setup.mcpCommand.join(" ")}</code></div>{/if}
+    {@render children?.()}
+    {#if error && setup}<p role="alert">{error}</p>{/if}
+    {#if message}<p role="status">{message}</p>{/if}
+  </section>
+{:else if !onboarding && category === "advanced"}
+  <section class="settings-group release-setup" aria-labelledby="release-setup-title">
+    <h2 id="release-setup-title">YouTube playback (yt-dlp)</h2>
+    {#if loading}<p role="status">Loading setup…</p>
+    {:else if error && !setup && !youtube}<p role="alert">{error}</p>
+    {:else}{@render youtubeSupport()}{/if}
+    {#if error && setup}<p role="alert">{error}</p>{/if}
+    {#if message}<p role="status">{message}</p>{/if}
+  </section>
+{:else}
+<section class="release-setup settings-card" aria-labelledby="release-setup-title">
+  <h2 id="release-setup-title">{onboarding ? "Welcome to Burrata" : "Setup"}</h2>
+  {#if onboarding}<p class="intro">Choose where Burrata keeps music and connect optional desktop tools.</p>{/if}
+  {#if loading}<p role="status">Loading setup…</p>
+  {:else if error && !setup && !youtube}<p role="alert">{error}</p>
+  {:else}
+    {#if onboarding && !setup?.setupComplete}
+      <section class="setup-step" aria-labelledby="first-run-title">
+        <h3 id="first-run-title">Choose your music folder</h3>
+        <p>Burrata uses this folder for music you choose to download. You can skip this and set it later.</p>
+        <div class="directory-row"><span title={musicDirectory || "No folder selected"}>{musicDirectory || "No folder selected"}</span><button disabled={busy} onclick={() => void chooseDirectory()}>Choose folder</button></div>
+        <label class="check"><input type="checkbox" bind:checked={radioRecognition} /> Enable radio track recognition</label>
+        <button class="primary" disabled={busy} onclick={() => void completeSetup()}>{busy ? "Saving…" : "Complete setup"}</button>
+        <button class="quiet" disabled={busy} onclick={() => void completeSetup()}>Skip for now</button>
+      </section>
+    {/if}
+
+    {#if category === "all"}<section class="tool-section" aria-label="Browser companion">
+      <h3 id="browser-title">Browser companion</h3>
+      {@render browserCompanion()}
+      {#if setup?.mcpCommand?.length}<details><summary>MCP command</summary><p>Use this command to connect Burrata tools to an MCP-compatible client.</p><code class="command">{setup.mcpCommand.join(" ")}</code></details>{/if}
+    </section>
+
+    {/if}
+    {#if category === "all"}<section class="tool-section" aria-labelledby="recognition-title">
+      <div class="section-heading"><h3 id="recognition-title">Radio recognition</h3><InfoPopover label="About radio recognition">Burrata sends a short sample of the radio stream for identification. This uses network data and processing.</InfoPopover></div>
+      <label class="check"><input type="checkbox" checked={radioRecognition} disabled={busy} onchange={(event) => void saveRecognition(event.currentTarget.checked)} /> Enable radio track recognition</label>
+    </section>
+
+    {/if}
+    {#if category === "all"}<section class="tool-section" aria-label="YouTube support">
+      <h3 id="youtube-title">YouTube support</h3>
+      {@render youtubeSupport()}
     </section>{/if}
   {/if}
   {#if error && setup}<p role="alert">{error}</p>{/if}
   {#if message}<p role="status">{message}</p>{/if}
 </section>
+{/if}
 
 <style>
   .update-progress { display: flex; align-items: center; gap: 0.75rem; }
@@ -308,7 +349,12 @@
 
   .release-setup{min-width:0}.intro,.tool-section>p,.setup-step>p{color:var(--muted);line-height:1.5}
   .setup-step,.tool-section{min-width:0;margin:14px 0;padding:14px;border:1px solid var(--line);border-radius:10px;background:color-mix(in srgb,var(--surface) 80%,transparent)}
-  .troubleshooting > h2{font-size:16px;margin:0 0 8px}.troubleshooting > .tool-section{margin:0;padding:0;border:0;background:transparent}.troubleshooting .tool-section > p{font-size:.82rem;margin:10px 0;line-height:1.45}.troubleshooting .youtube-details{margin:12px 0 0;padding:0;border:0;border-radius:0}.troubleshooting .youtube-details > summary{font-size:12px}
+  .settings-group.release-setup > p,.settings-group.release-setup > div > p{font-size:12px;line-height:1.45;color:var(--muted)}
+  .settings-group .youtube-details{margin:12px 0 0}.settings-group .youtube-details > summary{font-size:12px}
+  .intro-row{display:flex;align-items:center;gap:8px}.intro-row p{margin:6px 0;color:var(--muted);font-size:12px}
+  .settings-group-hint{margin:4px 0 10px}
+  .assistant-command{display:grid;gap:6px;margin:10px 0;font-size:12px;color:var(--muted)}
+  .release-setup-error{margin:4px 0;font-size:12px}
   .section-heading{display:flex;align-items:center;gap:8px}.section-heading h3{margin:0}
   h3{margin:0 0 8px;font-size:15px}.directory-row,.browser-row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}
   .directory-row{margin:12px 0}.directory-row span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}

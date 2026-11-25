@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { SubsonicStatus } from "./lib/subsonic";
+  import SettingRow from "./SettingRow.svelte";
 
   let { call, status, onStatus, provider = "subsonic" }: {
     call: <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -44,17 +45,21 @@
   }
 </script>
 
-<section class="subsonic-settings" aria-labelledby={headingId}>
-  <h3 id={headingId}>{providerName}</h3>
+<details class="subsonic-settings" aria-labelledby={headingId}>
+  <summary><h3 id={headingId}>{providerName}</h3><span class="subsonic-state">{status?.endpoint ? "Connected" : "Not connected"}</span></summary>
+  <div class="subsonic-body">
   {#if status?.endpoint && !editing}
     <p>{status.username} · {status.endpoint}</p>
     <div class="preferences">
-      <label><input type="checkbox" checked={status.visible} disabled={Boolean(busy)}
-        onchange={event => changePreferences(event.currentTarget.checked, status!.allowFallback)} /> Show {providerName} in Library</label>
-      <label><input type="checkbox" checked={status.allowFallback} disabled={Boolean(busy)}
-        onchange={event => changePreferences(status!.visible, event.currentTarget.checked)} /> Try another source for the same recording when the server is unavailable</label>
+      <SettingRow label={`Show ${providerName} in Library`} info={`Hiding ${providerName} keeps its tracks in your Burrata playlists and Liked Songs.`}>
+        <input type="checkbox" class="setting-switch" checked={status.visible} disabled={Boolean(busy)}
+          onchange={event => changePreferences(event.currentTarget.checked, status!.allowFallback)} />
+      </SettingRow>
+      <SettingRow label="Use as fallback source" info="When the server is unavailable, try another source for the same recording.">
+        <input type="checkbox" class="setting-switch" checked={status.allowFallback} disabled={Boolean(busy)}
+          onchange={event => changePreferences(status!.visible, event.currentTarget.checked)} />
+      </SettingRow>
     </div>
-    <p>Hiding {providerName} keeps its tracks in your Burrata playlists and Liked Songs.</p>
     <div class="actions">
       <button type="button" disabled={Boolean(busy)} onclick={() => void run("Refreshing catalog…", `refresh_${provider}`)}>Refresh catalog</button>
       {#if provider === "subsonic" && status.canSeed}
@@ -81,13 +86,17 @@
   {#if busy}<p role="status">{busy}</p>{/if}
   {#if status?.warning}<p role="status">{status.warning}</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
-</section>
+  </div>
+</details>
 
 <style>
-  .subsonic-settings { display: grid; gap: .65rem; padding: 1rem; border: 1px solid var(--line); border-radius: 10px; }
-  .subsonic-settings h3, .subsonic-settings p { margin: 0; }
-  .subsonic-settings p { overflow-wrap: anywhere; }
-  .subsonic-settings form, .preferences { display: grid; gap: .5rem; }
-  .subsonic-settings form > label { display: grid; gap: .25rem; }
+  .subsonic-settings { min-width: 0; padding: 0; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+  .subsonic-settings > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px; cursor: pointer; }
+  .subsonic-settings h3 { margin: 0; font-size: 14px; }
+  .subsonic-state { color: var(--muted); font-size: 11px; }
+  .subsonic-body { display: grid; gap: .65rem; padding: 0 12px 12px; }
+  .subsonic-body p { margin: 0; overflow-wrap: anywhere; color: var(--muted); font-size: 12px; }
+  .subsonic-body form, .preferences { display: grid; gap: .5rem; }
+  .subsonic-body form > label { display: grid; gap: .25rem; margin: 0; }
   .actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 </style>

@@ -3884,12 +3884,83 @@ fn parse_monochrome_release(value: &Value) -> Option<ArtistReleaseRef> {
     })
 }
 
+/// Per-track credits from a Monochrome release tracklist row. Classical
+/// compilations credit a dozen composers at release level; each row carries
+/// its own composer/performers, which are the recording's real credits.
+fn monochrome_track_credits(raw: &Value, source_url: &str) -> Vec<ArtistCredit> {
+    let mut values: Vec<Value> = raw
+        .get("artists")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if values.is_empty() {
+        if let Some(artist) = raw.get("artist").filter(|value| value.is_object()) {
+            values.push(artist.clone());
+        }
+    }
+    if values.is_empty() {
+        if let Some(names) = raw.get("artistNames").and_then(Value::as_array) {
+            let ids = raw.get("artistIds").and_then(Value::as_array);
+            values = names
+                .iter()
+                .enumerate()
+                .filter_map(|(index, name)| {
+                    let name = name.as_str()?;
+                    let id = ids
+                        .and_then(|ids| ids.get(index))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    Some(json!({"name":name,"artistId":id}))
+                })
+                .collect();
+        }
+    }
+    if values.is_empty() {
+        if let Some(name) = raw.get("artist").and_then(Value::as_str) {
+            values.push(json!({"name":name}));
+        }
+    }
+    let mut credits: Vec<ArtistCredit> = Vec::new();
+    for artist in values.into_iter().take(32) {
+        let Some(name) = artist
+            .get("displayName")
+            .or_else(|| artist.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && name.len() <= 512)
+        else {
+            continue;
+        };
+        if credits.iter().any(|credit| credit.name == name) {
+            continue;
+        }
+        credits.push(ArtistCredit {
+            name: name.into(),
+            artist: monochrome_id(&artist, &["artistId", "id"]).map(|id| ArtistRef {
+                provider: "monochrome".into(),
+                id,
+            }),
+            role: "artist credit".into(),
+            credited_as: None,
+            join_phrase: None,
+            source_url: source_url.to_owned(),
+        });
+    }
+    credits
+}
+
+/// Monochrome audio is addressed by its numeric catalog track ID.
+fn monochrome_track_url(id: &str) -> Option<String> {
+    ((17..=20).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| format!("https://tracks.monochrome.st/track/{id}"))
+}
+
 fn parse_monochrome_release_tracks(
     value: &Value,
     artist: &ArtistRef,
     release: &ArtistReleaseRef,
 ) -> Vec<Track> {
-    let artists = serde_json::to_value(&release.credits).unwrap_or(Value::Null);
+    let release_url = format!("https://tracks.monochrome.st/releases/{}", release.release.id);
     value.get("tracks").and_then(Value::as_array).into_iter().flatten().filter_map(|raw| {
         let id = monochrome_id(raw, &["trackId", "id"])?;
         let title = raw.get("title")?.as_str()?.trim();
@@ -3897,16 +3968,28 @@ fn parse_monochrome_release_tracks(
         let duration = raw.get("duration").or_else(|| raw.get("durationMs")).and_then(Value::as_f64)
             .map(|duration| if duration > 1000.0 { duration / 1000.0 } else { duration })
             .filter(|duration| duration.is_finite() && *duration > 0.0 && *duration <= 86_400.0);
-        let source_url = format!("https://tracks.monochrome.st/releases/{}", release.release.id);
+        // A direct track URL lets playback use the Monochrome audio through
+        // the linked-candidate path; the release page is only a fallback.
+        let track_url = monochrome_track_url(&id);
+        let source_url = track_url.clone().unwrap_or_else(|| release_url.clone());
+        let track_credits = monochrome_track_credits(raw, &source_url);
+        let credits = if track_credits.is_empty() { release.credits.clone() } else { track_credits };
+        let artist_text = credits.iter().map(|credit| credit.name.as_str()).collect::<Vec<_>>().join(", ");
+        let album_artist = release.credits.iter().map(|credit| credit.name.as_str()).collect::<Vec<_>>().join(", ");
         let provider_id = format!("monochrome:{id}");
+        let mut provenance = json!({"source":"Monochrome catalog","catalogProvider":"monochrome","providerId":id,"releaseId":release.release.id,"artistCredits":credits,"catalog":{"provider":"monochrome","providerId":release.release.id,"trackId":id,"artists":credits.iter().filter_map(|credit| credit.artist.as_ref().map(|artist| json!({"provider":artist.provider,"id":artist.id,"name":credit.name}))).collect::<Vec<_>>()},"catalogArtist":artist,"audioAvailability":"not asserted"});
+        if track_url.is_some() {
+            provenance["releaseUrl"] = json!(release_url);
+        }
         Some(Track {
-            id: format!("catalog:{provider_id}"), provider: "catalog".into(), provider_id, source_url: source_url.clone(),
-            artist: release.credits.iter().map(|credit| credit.name.as_str()).collect::<Vec<_>>().join(", "),
+            id: format!("catalog:{provider_id}"), provider: "catalog".into(), provider_id, source_url,
+            artist: artist_text,
+            album_artist: (!album_artist.is_empty()).then_some(album_artist),
             title: title.into(), album: Some(release.title.clone()), duration_seconds: duration,
             track_number: raw.get("trackNumber").or_else(|| raw.get("position")).and_then(Value::as_u64).map(|n| n.min(u32::MAX as u64) as u32),
             release_date: release.release_date.clone(), artwork_url: release.artwork_urls.first().cloned(),
             isrc: raw.get("isrc").and_then(Value::as_str).and_then(crate::recording_identity::normalize_isrc),
-            provenance: json!({"source":"Monochrome catalog","catalogProvider":"monochrome","providerId":id,"releaseId":release.release.id,"artistCredits":release.credits,"catalog":{"provider":"monochrome","providerId":release.release.id,"artists":release.credits.iter().filter_map(|credit| credit.artist.as_ref().map(|artist| json!({"provider":artist.provider,"id":artist.id,"name":credit.name}))).collect::<Vec<_>>()},"catalogArtist":artist,"audioAvailability":"not asserted"}),
+            provenance,
             ..Track::default()
         })
     }).collect()
@@ -6068,12 +6151,72 @@ mod tests {
         assert_eq!(tracks[0].duration_seconds, Some(217.0));
         assert_eq!(tracks[0].provenance["catalogProvider"], "monochrome");
         assert_eq!(tracks[0].provenance["audioAvailability"], "not asserted");
+        assert_eq!(
+            tracks[0].source_url,
+            "https://tracks.monochrome.st/track/323456789012345678"
+        );
+        assert_eq!(tracks[0].artist, "Nipsey Hussle");
+        assert!(crate::monochrome::validate_url(&tracks[0].source_url).is_ok());
         assert!(parse_monochrome_artist(&json!({"id":"../unsafe","name":"bad"})).is_none());
         assert!(validate_artist_ref(&ArtistRef {
             provider: "monochrome".into(),
             id: "../unsafe".into()
         })
         .is_err());
+    }
+
+    #[test]
+    fn monochrome_classical_compilation_tracks_keep_per_track_credits_and_direct_audio() {
+        // "'Allegro' - Berlin Philharmoniker plays Bach, Beethoven & Mozart":
+        // release-level credits list every composer and the orchestra.
+        let release = parse_monochrome_release(&json!({
+            "releaseId":"223456789012345679","title":"'Allegro' - Berlin Philharmoniker plays Bach, Beethoven & Mozart",
+            "releaseDate":"2025-01-01",
+            "artists":[
+                {"artistId":"100000000000000001","displayName":"Johann Sebastian Bach"},
+                {"artistId":"100000000000000002","displayName":"Ludwig van Beethoven"},
+                {"artistId":"100000000000000003","displayName":"Wolfgang Amadeus Mozart"},
+                {"artistId":"100000000000000004","displayName":"Berliner Philharmoniker"}
+            ],
+            "numberOfTracks":80
+        }))
+        .unwrap();
+        let artist = release.credits[3].artist.clone().unwrap();
+        let tracks = parse_monochrome_release_tracks(
+            &json!({"tracks":[
+                {"trackId":"323456789012345679","title":"Brandenburg Concerto No. 3 in G Major, BWV 1048: I. Allegro","duration":352000,"trackNumber":1,
+                 "artists":[{"artistId":"100000000000000001","displayName":"Johann Sebastian Bach"},{"artistId":"100000000000000004","displayName":"Berliner Philharmoniker"},{"displayName":"Herbert von Karajan"}]},
+                {"trackId":"323456789012345680","title":"Symphony No. 5 in C Minor, Op. 67: I. Allegro con brio","duration":447000,"trackNumber":2,
+                 "artistNames":["Ludwig van Beethoven","Berliner Philharmoniker"],"artistIds":["100000000000000002","100000000000000004"]},
+                {"trackId":"short-id","title":"Eine kleine Nachtmusik, K. 525: I. Allegro","duration":350000,"trackNumber":3}
+            ]}),
+            &artist,
+            &release,
+        );
+        assert_eq!(tracks.len(), 3);
+        assert_eq!(
+            tracks[0].artist,
+            "Johann Sebastian Bach, Berliner Philharmoniker, Herbert von Karajan"
+        );
+        assert_eq!(tracks[1].artist, "Ludwig van Beethoven, Berliner Philharmoniker");
+        assert_eq!(tracks[1].provenance["artistCredits"][0]["artist"]["id"], "100000000000000002");
+        assert!(tracks[0].album_artist.as_deref().unwrap().contains("Wolfgang Amadeus Mozart"));
+        for track in &tracks[..2] {
+            assert!(!track.artist.contains("Mozart"));
+            assert!(crate::monochrome::validate_url(&track.source_url).is_ok());
+            let candidate = crate::playback_sources::linked_candidate_for_tests(track).unwrap();
+            assert_eq!(candidate.provider, "monochrome");
+            assert_eq!(candidate.id, format!("monochrome:{}", track.provenance["providerId"].as_str().unwrap()));
+        }
+        // No per-track credits and no numeric track ID: release fallbacks.
+        assert_eq!(
+            tracks[2].artist,
+            "Johann Sebastian Bach, Ludwig van Beethoven, Wolfgang Amadeus Mozart, Berliner Philharmoniker"
+        );
+        assert_eq!(
+            tracks[2].source_url,
+            "https://tracks.monochrome.st/releases/223456789012345679"
+        );
     }
 
     #[tokio::test]

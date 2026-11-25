@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import InfoPopover from "./InfoPopover.svelte";
 
   type Call = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
   type HistoryMirrorOptions = { schemaVersion: number; recentDays: number | null };
@@ -22,8 +23,10 @@
       .catch((error) => { message = String(error); });
   });
 
+  const validDays = $derived(Number.isInteger(recentDays) && recentDays >= 1 && recentDays <= 3650);
+  // Autosave: each change to the scope or day count is applied immediately.
   async function save() {
-    if (!desktop) return;
+    if (!desktop || scope === "recent" && !validDays) return;
     busy = true;
     message = "";
     try {
@@ -47,23 +50,32 @@
 </script>
 
 <section class="history-mirror-settings" aria-labelledby="history-mirror-settings-title">
-  <h3 id="history-mirror-settings-title">Listening history mirror</h3>
+  <div class="history-mirror-heading"><h3 id="history-mirror-settings-title">Listening history copy</h3><InfoPopover label="About the listening history copy">Choose which retained history to include when the Listening history playlist is written to a local M3U copy. These options apply when playlist files are kept in sync and Listening history is included.</InfoPopover></div>
   {#if !desktop}
-    <p>History mirror settings require the Burrata desktop app.</p>
+    <p>History copy settings require the Burrata desktop app.</p>
   {:else}
-    <p>Choose which retained history to include when the Listening history playlist is written to a local M3U copy. These options apply when global mirroring is on and Listening history is included.</p>
-    <label><input type="radio" name="history-mirror-scope" value="all" bind:group={scope} /> All retained history</label>
-    <label><input type="radio" name="history-mirror-scope" value="recent" bind:group={scope} /> Recent history</label>
+    <p>History included in the Listening history M3U copy.</p>
+    <div class="history-mirror-scope" role="radiogroup" aria-label="History to include">
+      <label><input type="radio" name="history-mirror-scope" value="all" bind:group={scope} disabled={busy} onchange={() => { scope = "all"; void save(); }} /> All retained history</label>
+      <label><input type="radio" name="history-mirror-scope" value="recent" bind:group={scope} disabled={busy} onchange={() => { scope = "recent"; void save(); }} /> Recent history</label>
+    </div>
     {#if scope === "recent"}
-      <label for="history-mirror-recent-days">Days to include</label>
-      <input id="history-mirror-recent-days" type="number" min="1" max="3650" step="1" bind:value={recentDays} />
-      <small>The limit is shown in the exported playlist name and metadata.</small>
+      <label class="history-mirror-days" for="history-mirror-recent-days">Days to include
+        <input id="history-mirror-recent-days" type="number" min="1" max="3650" step="1" bind:value={recentDays} disabled={busy} onchange={() => void save()} />
+      </label>
+      {#if !validDays}<small role="alert">Enter 1 to 3650 days.</small>{:else}<small>The limit is shown in the exported playlist name.</small>{/if}
     {/if}
-    <button type="button" disabled={busy || scope === "recent" && (!Number.isInteger(recentDays) || recentDays < 1 || recentDays > 3650)} onclick={() => void save()}>{busy ? "Saving…" : "Save history options"}</button>
     {#if message}<p role="status">{message}</p>{/if}
   {/if}
 </section>
 
 <style>
-  .history-mirror-settings{display:grid;gap:9px;max-width:640px;padding:12px;border:1px solid var(--line);border-radius:9px;margin-top:12px}.history-mirror-settings h3,.history-mirror-settings p{margin:0}.history-mirror-settings p,.history-mirror-settings small{color:var(--muted);font-size:.86rem;line-height:1.45}.history-mirror-settings label{display:flex;align-items:center;gap:8px}.history-mirror-settings input[type="number"]{max-width:150px;padding:8px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--text);font:inherit}
+  .history-mirror-settings{display:grid;gap:8px;padding:10px 0;border-top:1px solid var(--line)}
+  .history-mirror-heading{display:flex;align-items:center;gap:8px}
+  .history-mirror-settings h3,.history-mirror-settings p{margin:0}
+  .history-mirror-settings h3{font-size:13px}
+  .history-mirror-settings p,.history-mirror-settings small{color:var(--muted);font-size:12px;line-height:1.45}
+  .history-mirror-scope{display:flex;flex-wrap:wrap;gap:4px 16px}
+  .history-mirror-settings label{display:flex;flex-direction:row;align-items:center;gap:8px;margin:0;font-size:12px;color:var(--text)}
+  .history-mirror-settings input[type="number"]{max-width:110px;padding:6px 8px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--text);font:inherit}
 </style>

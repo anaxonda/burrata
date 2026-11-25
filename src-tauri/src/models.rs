@@ -479,6 +479,10 @@ pub struct Settings {
     pub theme: String,
     #[serde(default = "default_true")]
     pub show_provider_counts: bool,
+    /// Library track list shows one row per duplicate group (same artist, base
+    /// title and version tags), preferring rows that carry a duration.
+    #[serde(default)]
+    pub hide_library_duplicates: bool,
     #[serde(default = "default_true")]
     pub search_suggestions_enabled: bool,
     #[serde(default)]
@@ -630,6 +634,7 @@ impl Default for Settings {
             playback_startup_timeout_seconds: default_playback_startup_timeout_seconds(),
             theme: "dark".into(),
             show_provider_counts: true,
+            hide_library_duplicates: false,
             search_suggestions_enabled: true,
             show_library_catalog_filter: false,
             yt_dlp_path: "yt-dlp".into(),

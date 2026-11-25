@@ -86,6 +86,166 @@ pub fn album_artist(track: &Track) -> String {
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| track.artist.clone())
 }
+/// Split an unstructured joined credit ("The Bug / YL Hooi") into its names.
+fn joined_credit_parts(value: &str) -> Vec<String> {
+    let mut parts = vec![value.trim().to_owned()];
+    for separator in [" / ", "; ", ", ", " & "] {
+        parts = parts
+            .iter()
+            .flat_map(|part| {
+                part.split(separator)
+                    .map(|name| name.trim().to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|name| !name.is_empty())
+            .collect();
+    }
+    parts
+}
+
+/// The request's credit names when the provider gave no structured credits:
+/// a joined display credit is split into at most four names. A single name,
+/// a structured credit list, or an over-long join stays atomic.
+fn unstructured_credit_parts(track: &Track, credit: &str) -> Vec<String> {
+    let atomic = vec![credit.trim().to_owned()];
+    if !crate::recording_identity::RecordingIdentity::from_track(track)
+        .credits
+        .is_empty()
+    {
+        return atomic;
+    }
+    let parts = joined_credit_parts(credit);
+    if (2..=4).contains(&parts.len())
+        && parts.iter().all(|part| part.chars().count() <= 120)
+    {
+        parts
+    } else {
+        atomic
+    }
+}
+
+/// A release or member credit list agrees with the requested album artist
+/// when it names the whole display credit, every joined part, or the first
+/// joined part (the lead album artist). A provider's own joined credit
+/// ("The Bug & YL Hooi") is compared by its parts too.
+fn credit_names_match(names: &[String], artist: &str, parts: &[String]) -> bool {
+    let whole = key(artist);
+    if whole.is_empty() {
+        return false;
+    }
+    let keys = names
+        .iter()
+        .flat_map(|name| {
+            std::iter::once(key(name))
+                .chain(joined_credit_parts(name).into_iter().map(|part| key(&part)))
+        })
+        .filter(|name| !name.is_empty())
+        .collect::<std::collections::HashSet<_>>();
+    if keys.contains(&whole) {
+        return true;
+    }
+    parts.len() > 1
+        && (parts.iter().all(|part| keys.contains(&key(part)))
+            || keys.contains(&key(&parts[0])))
+}
+
+fn release_credit_matches(credits: &[crate::artists::ArtistCredit], artist: &str, parts: &[String]) -> bool {
+    let names = credits
+        .iter()
+        .map(|credit| credit.name.clone())
+        .collect::<Vec<_>>();
+    credit_names_match(&names, artist, parts)
+}
+
+/// Prefer the credit for the whole display name, then for the lead (first)
+/// joined part, then for any other joined part.
+fn matching_release_credit<'a>(
+    credits: &'a [crate::artists::ArtistCredit],
+    artist: &str,
+    parts: &[String],
+) -> Option<&'a crate::artists::ArtistCredit> {
+    credits
+        .iter()
+        .find(|credit| key(&credit.name) == key(artist))
+        .or_else(|| {
+            if parts.len() < 2 || !release_credit_matches(credits, artist, parts) {
+                return None;
+            }
+            parts.iter().find_map(|part| {
+                credits
+                    .iter()
+                    .find(|credit| key(&credit.name) == key(part) && credit.artist.is_some())
+            })
+        })
+}
+
+fn album_artists_agree(request: &Track, member: &Track) -> bool {
+    let expected = album_artist(request);
+    if key(&expected).is_empty() {
+        return false;
+    }
+    let member_artist = album_artist(member);
+    if key(&expected) == key(&member_artist) {
+        return true;
+    }
+    let parts = unstructured_credit_parts(request, &expected);
+    if parts.len() < 2 {
+        return false;
+    }
+    let mut names = vec![member_artist];
+    names.extend(
+        crate::recording_identity::RecordingIdentity::from_track(member)
+            .credits
+            .into_iter()
+            .filter(|credit| crate::recording_identity::is_performer_credit_role(&credit.role))
+            .map(|credit| credit.name),
+    );
+    credit_names_match(&names, &expected, &parts)
+}
+
+/// A Bandcamp browser capture records its album page only in import
+/// metadata. The URL is offered as the source album page (never as proof of
+/// catalog membership) when it is a canonical album URL on the same Bandcamp
+/// site as the captured track (and artist page, when present).
+fn bandcamp_capture_album_url(track: &Track) -> Option<String> {
+    let provenance = &track.provenance;
+    if track.provider != "bandcamp" || provenance["captureProvider"] != "bandcamp" {
+        return None;
+    }
+    let metadata = &provenance["importMetadata"];
+    let album = url::Url::parse(metadata["albumUrl"].as_str()?).ok()?;
+    let host = album.host_str()?.to_owned();
+    let same_site = |value: &str| {
+        url::Url::parse(value)
+            .ok()
+            .is_some_and(|url| url.scheme() == "https" && url.host_str() == Some(host.as_str()))
+    };
+    let segments = album.path_segments()?.collect::<Vec<_>>();
+    if album.scheme() != "https"
+        || !host.ends_with(".bandcamp.com")
+        || host.len() > 128
+        || album.port().is_some()
+        || !album.username().is_empty()
+        || album.password().is_some()
+        || album.query().is_some()
+        || album.fragment().is_some()
+        || segments.len() != 2
+        || segments[0] != "album"
+        || segments[1].is_empty()
+        || segments[1].len() > 200
+        || !segments[1]
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        || !same_site(&track.source_url)
+        || metadata["artistUrl"]
+            .as_str()
+            .is_some_and(|artist| !same_site(artist))
+    {
+        return None;
+    }
+    Some(album.to_string())
+}
+
 /// A matching display title alone never proves membership in a release.
 pub fn recording_member(request: &Track, tracks: &[Track]) -> bool {
     if request.title.trim().is_empty()
@@ -111,10 +271,7 @@ pub fn recording_member(request: &Track, tracks: &[Track]) -> bool {
                     (Some(a), Some(b)) => crate::recording_identity::normalize_isrc(a)
                         .zip(crate::recording_identity::normalize_isrc(b))
                         .is_some_and(|(a, b)| a == b),
-                    _ => {
-                        let expected = key(&album_artist(request));
-                        !expected.is_empty() && expected == key(&album_artist(member))
-                    }
+                    _ => album_artists_agree(request, member),
                 }
         })
         .count();
@@ -435,8 +592,8 @@ async fn resolve_recording_albums(
     {
         return None;
     }
-    let mut performers =
-        declared_credit_names(track).unwrap_or_else(|| vec![track.artist.trim().to_owned()]);
+    let mut performers = declared_credit_names(track)
+        .unwrap_or_else(|| unstructured_credit_parts(track, &track.artist));
     if let Some(guest) = &title.featured_credit {
         if !performers.iter().any(|name| key(name) == key(guest)) {
             performers.push(guest.clone());
@@ -738,6 +895,145 @@ mod tests {
             ..Track::default()
         }
     }
+    fn ladybug_request() -> Track {
+        Track {
+            id: "bandcamp:03c2bf50a864ead03f7c8723e6222b66724e0d84dbcd3fc277ed6f6005e620d2".into(),
+            provider: "bandcamp".into(),
+            source_url: "https://thebugylhooi.bandcamp.com/track/it-is-what-it-is-losing-dub".into(),
+            title: "It Is What It Is (Losing Dub)".into(),
+            artist: "The Bug / YL Hooi".into(),
+            album_artist: Some("The Bug / YL Hooi".into()),
+            album: Some("'Ladybug 5'".into()),
+            duration_seconds: Some(178.452),
+            provenance: serde_json::json!({
+                "albumPosition": null, "artistCredits": null, "browserImport": true,
+                "captureProvider": "bandcamp", "identity": "unverified browser capture",
+                "importMetadata": {
+                    "albumArtist": "The Bug / YL Hooi", "albumOrder": 10,
+                    "albumUrl": "https://thebugylhooi.bandcamp.com/album/ladybug-5",
+                    "artistUrl": "https://thebugylhooi.bandcamp.com/", "trackNumber": 4
+                }
+            }),
+            ..Track::default()
+        }
+    }
+
+    fn credit(name: &str, id: &str) -> crate::artists::ArtistCredit {
+        crate::artists::ArtistCredit {
+            name: name.into(),
+            artist: Some(ArtistRef {
+                provider: "musicbrainz".into(),
+                id: id.into(),
+            }),
+            role: "Artist".into(),
+            credited_as: None,
+            join_phrase: None,
+            source_url: String::new(),
+        }
+    }
+
+    #[test]
+    fn joined_unstructured_credits_match_release_credit_sets_and_lead_artist() {
+        let request = ladybug_request();
+        let artist = album_artist(&request);
+        let parts = unstructured_credit_parts(&request, &artist);
+        assert_eq!(parts, ["The Bug", "YL Hooi"]);
+        let bug = credit("The Bug", "bug");
+        let hooi = credit("YL Hooi", "hooi");
+        let joined = credit("The Bug & YL Hooi", "joined");
+        for credits in [
+            vec![bug.clone(), hooi.clone()],
+            vec![hooi.clone(), bug.clone()],
+            vec![bug.clone()],
+            vec![joined.clone()],
+            vec![credit("The Bug / YL Hooi", "whole")],
+        ] {
+            assert!(release_credit_matches(&credits, &artist, &parts), "{credits:?}");
+            assert!(matching_release_credit(&credits, &artist, &parts).is_some());
+        }
+        assert_eq!(
+            matching_release_credit(&[hooi.clone(), bug.clone()], &artist, &parts)
+                .map(|credit| credit.name.as_str()),
+            Some("The Bug")
+        );
+        for credits in [vec![hooi.clone()], vec![credit("Bug", "other")], vec![]] {
+            assert!(!release_credit_matches(&credits, &artist, &parts), "{credits:?}");
+        }
+        // Structured credits keep the display name atomic.
+        let structured = Track {
+            provenance: serde_json::json!({"artistCredits":[{"name":"The Bug / YL Hooi","role":"artist"}]}),
+            ..request.clone()
+        };
+        assert_eq!(unstructured_credit_parts(&structured, &artist), ["The Bug / YL Hooi"]);
+    }
+
+    #[test]
+    fn ladybug_capture_is_a_member_of_its_release_tracklist() {
+        let request = ladybug_request();
+        let member = |artist: &str, credits: serde_json::Value| Track {
+            title: "It Is What It Is (Losing Dub)".into(),
+            artist: artist.into(),
+            album: Some("Ladybug 5".into()),
+            duration_seconds: Some(178.0),
+            provenance: serde_json::json!({ "artistCredits": credits }),
+            ..Track::default()
+        };
+        for candidate in [
+            member(
+                "The Bug & YL Hooi",
+                serde_json::json!([
+                    {"name":"The Bug","role":"artist","joinPhrase":" & "},
+                    {"name":"YL Hooi","role":"artist"}
+                ]),
+            ),
+            member("The Bug", serde_json::Value::Null),
+            member("The Bug & YL Hooi", serde_json::Value::Null),
+            member("The Bug / YL Hooi", serde_json::Value::Null),
+        ] {
+            assert!(
+                recording_member(&request, std::slice::from_ref(&candidate)),
+                "{}",
+                candidate.artist
+            );
+        }
+        for artist in ["YL Hooi", "Other Act"] {
+            assert!(!recording_member(
+                &request,
+                &[member(artist, serde_json::Value::Null)]
+            ));
+        }
+        let mut other_mix = member("The Bug", serde_json::Value::Null);
+        other_mix.title = "It Is What It Is (Lost Mix)".into();
+        assert!(!recording_member(&request, &[other_mix]));
+    }
+
+    #[test]
+    fn bandcamp_capture_offers_its_import_metadata_album_page() {
+        let request = ladybug_request();
+        assert_eq!(
+            bandcamp_capture_album_url(&request).as_deref(),
+            Some("https://thebugylhooi.bandcamp.com/album/ladybug-5")
+        );
+        for (pointer, value) in [
+            ("/importMetadata/albumUrl", serde_json::json!("https://other.bandcamp.com/album/ladybug-5")),
+            ("/importMetadata/albumUrl", serde_json::json!("http://thebugylhooi.bandcamp.com/album/ladybug-5")),
+            ("/importMetadata/albumUrl", serde_json::json!("https://thebugylhooi.bandcamp.com/track/ladybug-5")),
+            ("/importMetadata/albumUrl", serde_json::json!("https://thebugylhooi.bandcamp.com/album/ladybug-5?x=1")),
+            ("/importMetadata/albumUrl", serde_json::json!("https://example.com/album/ladybug-5")),
+            ("/importMetadata/artistUrl", serde_json::json!("https://someone.bandcamp.com/")),
+            ("/captureProvider", serde_json::json!("soundcloud")),
+        ] {
+            let mut changed = request.clone();
+            *changed.provenance.pointer_mut(pointer).unwrap() = value;
+            assert!(bandcamp_capture_album_url(&changed).is_none(), "{pointer}");
+        }
+        let youtube = Track {
+            provider: "youtube".into(),
+            ..request
+        };
+        assert!(bandcamp_capture_album_url(&youtube).is_none());
+    }
+
     #[test]
     fn membership_requires_unique_compatible_recording() {
         let request = track();
@@ -1397,7 +1693,8 @@ pub async fn resolve(state: &crate::AppState, track: &Track) -> Result<AlbumReso
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
         })
-        .map(|id| format!("https://music.youtube.com/browse/{id}"));
+        .map(|id| format!("https://music.youtube.com/browse/{id}"))
+        .or_else(|| bandcamp_capture_album_url(track));
     let album = track.album.as_deref().unwrap_or("").trim();
     let credentials = crate::artist_credentials(state.connections.clone()).await?;
     let mut recording_searched = false;
@@ -1425,6 +1722,7 @@ pub async fn resolve(state: &crate::AppState, track: &Track) -> Result<AlbumReso
         });
     }
     let artist = album_artist(track);
+    let artist_parts = unstructured_credit_parts(track, &artist);
     // An exact title-and-credit lookup can identify the requested edition
     // without inspecting the broad search's unrelated releases.
     if (track.isrc.is_some()
@@ -1486,10 +1784,7 @@ pub async fn resolve(state: &crate::AppState, track: &Track) -> Result<AlbumReso
     let mut discovery_incomplete = page.next_page.is_some();
     let exact_album_found = candidates.iter().any(|release| {
         key(&release.title) == key(album)
-            && release
-                .credits
-                .iter()
-                .any(|credit| key(&credit.name) == key(&artist))
+            && release_credit_matches(&release.credits, &artist, &artist_parts)
     });
     if exact_album_found {
         candidates.retain(|release| {
@@ -1500,37 +1795,45 @@ pub async fn resolve(state: &crate::AppState, track: &Track) -> Result<AlbumReso
     // an exact catalog artist, then present verified recording occurrences as
     // choices; a single song cannot prove two differently titled albums equal.
     if !exact_album_found {
-        if let Ok(artists) = state
-            .artists
-            .search_artists_for("musicbrainz", &artist, 1, 10, &credentials)
-            .await
-        {
-            let exact = artists
-                .results
-                .into_iter()
-                .filter(|row| key(&row.name) == key(&artist))
-                .collect::<Vec<_>>();
-            if exact.len() == 1 {
-                catalog_artist = Some(exact[0].artist.clone());
-                if let Ok(releases) = state
-                    .artists
-                    .get_artist_releases(&exact[0].artist, None, &credentials)
-                    .await
+        // A joined unstructured credit ("The Bug / YL Hooi") is discovered
+        // through its lead artist when the whole name has no exact artist.
+        let mut exact = Vec::new();
+        for name in std::iter::once(&artist).chain(artist_parts.first().filter(|_| artist_parts.len() > 1)) {
+            if let Ok(artists) = state
+                .artists
+                .search_artists_for("musicbrainz", name, 1, 10, &credentials)
+                .await
+            {
+                exact = artists
+                    .results
+                    .into_iter()
+                    .filter(|row| key(&row.name) == key(name))
+                    .collect::<Vec<_>>();
+            }
+            if !exact.is_empty() {
+                break;
+            }
+        }
+        if exact.len() == 1 {
+            catalog_artist = Some(exact[0].artist.clone());
+            if let Ok(releases) = state
+                .artists
+                .get_artist_releases(&exact[0].artist, None, &credentials)
+                .await
+            {
+                discovery_incomplete |= releases.next_cursor.is_some()
+                    || releases.source_coverage.iter().any(|source| {
+                        matches!(source.status.as_str(), "partial" | "unavailable")
+                    });
+                let complete =
+                    include_artist_editions(&mut candidates, releases, &exact[0].artist);
+                if complete
+                    && credentials
+                        .discogs_token
+                        .as_deref()
+                        .is_none_or(|token| token.trim().is_empty())
                 {
-                    discovery_incomplete |= releases.next_cursor.is_some()
-                        || releases.source_coverage.iter().any(|source| {
-                            matches!(source.status.as_str(), "partial" | "unavailable")
-                        });
-                    let complete =
-                        include_artist_editions(&mut candidates, releases, &exact[0].artist);
-                    if complete
-                        && credentials
-                            .discogs_token
-                            .as_deref()
-                            .is_none_or(|token| token.trim().is_empty())
-                    {
-                        discovery_incomplete = false;
-                    }
+                    discovery_incomplete = false;
                 }
             }
         }
@@ -1572,15 +1875,17 @@ pub async fn resolve(state: &crate::AppState, track: &Track) -> Result<AlbumReso
         } else {
             None
         };
-        let Some(credit) = release.credits.iter().find(|credit| {
-            match catalog_artist
-                .as_ref()
-                .filter(|known| known.provider == release.release.provider)
-            {
-                Some(known) => credit.artist.as_ref() == Some(known),
-                None => key(&credit.name) == key(&artist),
-            }
-        }) else {
+        let credit = match catalog_artist
+            .as_ref()
+            .filter(|known| known.provider == release.release.provider)
+        {
+            Some(known) => release
+                .credits
+                .iter()
+                .find(|credit| credit.artist.as_ref() == Some(known)),
+            None => matching_release_credit(&release.credits, &artist, &artist_parts),
+        };
+        let Some(credit) = credit else {
             continue;
         };
         let Some(artist_ref) = credit.artist.clone() else {

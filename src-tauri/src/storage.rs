@@ -29,6 +29,8 @@ mod local_matches;
 mod playlist_artwork;
 #[path = "storage_server_library.rs"]
 mod server_library;
+#[path = "storage_bookmarks.rs"]
+pub mod bookmarks;
 
 /// A dedicated retained cache for stable source locators, never stream URLs.
 pub(crate) const PLAYBACK_LOCATOR_CACHE_NAMESPACE: &str = "playback.matching-locators.v2";
@@ -325,6 +327,9 @@ impl Drop for MeasuredConnectionGuard<'_> {
         if let Some(metrics) = self.metrics {
             let hold_ns = self.acquired_at.elapsed().as_nanos().min(u64::MAX as u128) as u64;
             metrics.record_hold(&self.operation, hold_ns);
+            if hold_ns >= 500_000_000 {
+                eprintln!("[db] long_lock_hold op={} hold_ms={}", self.operation, hold_ns / 1_000_000);
+            }
         }
     }
 }
@@ -803,8 +808,12 @@ impl Store {
             crate::track_sort_sql::availability_projection_expression(metadata, &paths);
         let effective_metadata = "CASE WHEN r.manual_metadata='{}' THEN l.metadata ELSE json_patch(l.metadata,COALESCE(r.manual_metadata,'{}')) END";
         let compact_projection = format!("CASE WHEN COUNT(a.id)=0 THEN {projection} ELSE '[]' END");
-        let stale_listing = "(l.sort_availability_mask IS NULL OR l.sort_availability_revision IS NOT ?1
-                              OR l.sort_metadata_projection IS NULL OR l.sort_projection_revision IS NOT ?1)";
+        let revision = crate::track_sort_sql::AVAILABILITY_MASK_REVISION;
+        let stale_listing = format!(
+            "l.id IN (SELECT id FROM catalog_listings INDEXED BY {} WHERE {}) AND ?1 IS NOT NULL",
+            backfill_stale_index_name(revision),
+            backfill_stale_predicate("", revision)
+        );
         let sql = format!(
             "SELECT l.id,l.metadata,COUNT(a.id),{compact_projection},
                     CASE WHEN COUNT(a.id)=0 THEN {effective_metadata} END
@@ -837,7 +846,7 @@ impl Store {
         };
         let mut updated = 0;
         for (id, raw, asset_count, compact, effective_metadata) in rows {
-            let (fields, cached_projection) = if asset_count == 0 {
+            let (fields, cached_projection, search_text, (dup_key, dup_pref)) = if asset_count == 0 {
                 let projected: Vec<serde_json::Value> =
                     serde_json::from_str(&compact).map_err(err)?;
                 let mut fields = [false; 10];
@@ -846,21 +855,25 @@ impl Store {
                     &paths,
                     &mut fields,
                 );
-                (
-                    fields,
-                    Some(
-                        effective_metadata
-                            .ok_or("Missing effective metadata for asset-free listing")?,
-                    ),
-                )
+                let effective_metadata =
+                    effective_metadata.ok_or("Missing effective metadata for asset-free listing")?;
+                // Always store values so the row is not selected again as stale.
+                let parsed = serde_json::from_str::<serde_json::Value>(&effective_metadata).ok();
+                let search_text = Some(parsed.as_ref().map(listing_search_text).unwrap_or_default());
+                let duplicate = parsed.as_ref().map(listing_duplicate_key).unwrap_or_default();
+                (fields, Some(effective_metadata), search_text, duplicate)
             } else if asset_count == 1 {
                 let decoded: Track = decode(raw)?;
                 let effective = hydrate(&tx, decoded)?;
                 let projection = sort_metadata_projection(&effective);
                 let fields = crate::track_sort_sql::available_fields(&projection);
+                let search_text = Some(listing_search_text(&projection));
+                let duplicate = listing_duplicate_key(&projection);
                 (
                     fields,
                     Some(serde_json::to_string(&projection).map_err(err)?),
+                    search_text,
+                    duplicate,
                 )
             } else {
                 continue;
@@ -871,7 +884,8 @@ impl Store {
             tx.execute(
                 "UPDATE catalog_listings
                  SET sort_availability_mask=?1,sort_availability_revision=?2,
-                     sort_metadata_projection=?3,sort_projection_revision=?4
+                     sort_metadata_projection=?3,sort_projection_revision=?4,search_text=?6,
+                     dup_key=?7,dup_pref=?8
                  WHERE id=?5",
                 params![
                     crate::track_sort_sql::pack_available_fields(&fields),
@@ -879,6 +893,9 @@ impl Store {
                     cached_projection,
                     projection_revision,
                     id,
+                    search_text,
+                    dup_key,
+                    dup_pref,
                 ],
             )
             .map_err(err)?;
@@ -1135,6 +1152,7 @@ impl Store {
         }
         library::initialize(&conn)?;
         server_library::initialize(&conn)?;
+        bookmarks::initialize(&conn)?;
         // Cache budget checks and LRU eviction intentionally exclude library
         // rows. This partial covering index keeps those writes from scanning
         // protected payload pages as the cache grows.
@@ -1155,6 +1173,22 @@ impl Store {
                 "sort_projection_revision",
                 "ALTER TABLE catalog_listings ADD COLUMN sort_projection_revision INTEGER;",
             ),
+            // Folded text searched by the library filter. Valid only while
+            // sort_projection_revision is current; every invalidation trigger
+            // clears that revision, so a stale value is never consulted.
+            (
+                "search_text",
+                "ALTER TABLE catalog_listings ADD COLUMN search_text TEXT;",
+            ),
+            // Duplicate grouping for "Hide duplicates"; same validity rule as search_text.
+            (
+                "dup_key",
+                "ALTER TABLE catalog_listings ADD COLUMN dup_key TEXT;",
+            ),
+            (
+                "dup_pref",
+                "ALTER TABLE catalog_listings ADD COLUMN dup_pref INTEGER;",
+            ),
         ] {
             let exists: bool = conn
                 .query_row(
@@ -1167,6 +1201,14 @@ impl Store {
                 conn.execute_batch(sql).map_err(err)?;
             }
         }
+        // Library pages filter, count and order listings using only these small
+        // columns. They follow the large metadata column in each row, so without
+        // a covering index every page request reads the whole table.
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS catalog_listings_library_cover ON catalog_listings(in_library,id,recording_id,sort_availability_revision,sort_availability_mask,sort_projection_revision,search_text);
+             CREATE INDEX IF NOT EXISTS catalog_listings_dup_key ON catalog_listings(dup_key,dup_pref) WHERE dup_key IS NOT NULL AND dup_key<>'';",
+        )
+        .map_err(err)?;
         // Version 9 has not shipped yet. Recreate these triggers on every open so
         // stores created by earlier v9 builds receive the no-op guards as well.
         conn.execute_batch(
@@ -1256,6 +1298,16 @@ impl Store {
         conn.execute_batch(&format!(
             "CREATE INDEX IF NOT EXISTS {stale_projection_index}
              ON catalog_listings(recording_id) WHERE {stale_projection_predicate};"
+        ))
+        .map_err(err)?;
+        // Rows the sort/search backfill still has to visit. Without it every
+        // backfill request scanned the whole listings table under the store lock
+        // (rows with several local files stay stale by design, so even an idle
+        // pass found "work" only by scanning everything).
+        let backfill_index = backfill_stale_index_name(crate::track_sort_sql::AVAILABILITY_MASK_REVISION);
+        let backfill_predicate = backfill_stale_predicate("", crate::track_sort_sql::AVAILABILITY_MASK_REVISION);
+        conn.execute_batch(&format!(
+            "CREATE INDEX IF NOT EXISTS {backfill_index} ON catalog_listings(id) WHERE {backfill_predicate};"
         ))
         .map_err(err)?;
         let bpm_sort_index_expression = bpm_projection_sort_expression("sort_metadata_projection");
@@ -2731,7 +2783,82 @@ impl Store {
             .map_err(err);
         ids
     }
+    pub fn library_entities_dirty(&self) -> Result<bool> {
+        let conn = self.lock_connection()?;
+        library::entities_dirty(&conn)
+    }
+
+    /// Rebuild the artist/album projection when a change marked it stale.
+    /// Returns whether a rebuild ran.
+    pub fn refresh_library_entities_if_dirty(&self) -> Result<bool> {
+        let conn = self.lock_connection()?;
+        if !library::entities_dirty(&conn)? {
+            return Ok(false);
+        }
+        library::refresh(&conn)?;
+        Ok(true)
+    }
+
+    /// Saved library tracks from one provider, selected by the provider column
+    /// and hydrated one at a time so the store lock is never held for the whole
+    /// library (unlike `list_tracks("library")`).
+    pub fn list_library_tracks_from_provider(&self, provider: &str) -> Result<Vec<Track>> {
+        let ids: Vec<String> = {
+            let conn = self.lock_connection()?;
+            let mut statement = conn
+                .prepare("SELECT id FROM catalog_listings WHERE provider=?1 AND in_library=1 AND id=recording_id ORDER BY rowid")
+                .map_err(err)?;
+            let rows = statement
+                .query_map([provider], |row| row.get::<_, String>(0))
+                .map_err(err)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(err)?;
+            rows
+        };
+        let mut tracks = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(track) = self.get_track(&id)? {
+                tracks.push(track);
+            }
+        }
+        Ok(tracks)
+    }
+
+    /// Library, asset and playlist counts without loading the rows.
+    pub fn library_counts(&self) -> Result<(usize, usize, usize)> {
+        let conn = self.lock_connection()?;
+        conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM catalog_listings WHERE in_library=1 AND id=recording_id),
+                    (SELECT COUNT(*) FROM local_assets),
+                    (SELECT COUNT(*) FROM collections WHERE deleted_at IS NULL)",
+            [],
+            |row| Ok((row.get::<_, i64>(0)? as usize, row.get::<_, i64>(1)? as usize, row.get::<_, i64>(2)? as usize)),
+        )
+        .map_err(err)
+    }
+
     pub fn list_tracks(&self, view: &str, collection_id: Option<&str>) -> Result<Vec<Track>> {
+        let started = Instant::now();
+        let result = self.list_tracks_unmeasured(view, collection_id);
+        if self.connection_metrics_enabled && started.elapsed() >= std::time::Duration::from_millis(500) {
+            let caller = std::backtrace::Backtrace::force_capture().to_string();
+            let frames: Vec<&str> = caller
+                .lines()
+                .filter(|line| line.contains("burrata") && !line.contains("list_tracks") && !line.contains("backtrace"))
+                .take(6)
+                .collect();
+            eprintln!(
+                "[db] slow_list_tracks view={view} collection={} rows={} ms={} callers={}",
+                collection_id.unwrap_or("-"),
+                result.as_ref().map(Vec::len).unwrap_or(0),
+                started.elapsed().as_millis(),
+                frames.join(" <- ")
+            );
+        }
+        result
+    }
+
+    fn list_tracks_unmeasured(&self, view: &str, collection_id: Option<&str>) -> Result<Vec<Track>> {
         let conn = self.lock_connection()?;
         if view == "collection" {
             let active: bool = conn
@@ -3324,7 +3451,7 @@ impl Store {
         let conn = self.lock_connection()?;
         #[cfg(test)]
         let lock_wait_micros = lock_started.map_or(0, |started| started.elapsed().as_micros());
-        let include_server_catalog = view == "library"
+        let include_server_catalog = matches!(view, "library" | "works")
             && !matches!(provider, Some("personal" | "saved"))
             && server_library::has_visible_catalog(&conn)?;
         let needs_effective_metadata = query.is_some_and(|value| !value.trim().is_empty())
@@ -3628,10 +3755,27 @@ impl Store {
             ),
             "works" => (
                 "FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id",
-                vec!["l.in_library=1 AND (
+                vec![{
+                    // Title-recognised works (any source, incl. visible Subsonic/Jellyfin
+                    // tracks) are pre-filtered by catalogue markers here; the frontend
+                    // parser decides exact placement.
+                    let title = "(' '||lower(COALESCE(json_extract(l.metadata,'$.title'),''))||' ')";
+                    let markers = ["bwv", "k. ", "kv", "k.", "rv ", "hwv", "d. ", " d ", "hob", "buxwv", "mwv", "twv", "swv", "woo", " l. ", "op.", " op "]
+                        .iter()
+                        .map(|marker| format!("instr({title},'{marker}')>0"))
+                        .collect::<Vec<_>>()
+                        .join(" OR ");
+                    let membership = if include_server_catalog {
+                        format!("(l.in_library=1 OR {})", server_library::VISIBLE_TRACK)
+                    } else {
+                        "l.in_library=1".to_owned()
+                    };
+                    format!("{membership} AND (
                     (l.provider IN ('catalog','musicbrainz') AND json_extract(l.metadata,'$.provenance.classicalWork.classical')=1) OR
-                    (l.provider='local' AND json_extract(l.metadata,'$.provenance.embeddedClassical.version')=1)
-                )".to_string()],
+                    (l.provider='local' AND json_extract(l.metadata,'$.provenance.embeddedClassical.version')=1) OR
+                    (instr({title},'0')+instr({title},'1')+instr({title},'2')+instr({title},'3')+instr({title},'4')+instr({title},'5')+instr({title},'6')+instr({title},'7')+instr({title},'8')+instr({title},'9')>0 AND ({markers}))
+                )")
+                }],
                 vec![],
                 "l.rowid",
                 "NULL",
@@ -3662,15 +3806,34 @@ impl Store {
         let duration_exact = crate::track_sort_sql::duration_expression(&track_json);
         let duration_filter = format!("CAST({duration_exact} AS INTEGER)");
         if let Some(query) = query.filter(|q| !q.trim().is_empty()) {
-            conditions.push(format!("(instr(unicode_lower(COALESCE(json_extract({track_json},'$.title'),'')),?)>0 OR instr(unicode_lower(COALESCE(json_extract({track_json},'$.artist'),'')),?)>0 OR instr(unicode_lower(COALESCE(json_extract({track_json},'$.album'),'')),?)>0 OR instr(unicode_lower(COALESCE(json_extract({track_json},'$.version'),'')),?)>0 OR instr(unicode_lower(COALESCE(json_extract({track_json},'$.genre'),'')),?)>0)"));
-            let q = crate::track_sort_text::lowercase(query.trim());
-            values.extend([
-                q.clone().into(),
-                q.clone().into(),
-                q.clone().into(),
-                q.clone().into(),
-                q.into(),
-            ]);
+            let search_revision = crate::track_sort_sql::AVAILABILITY_MASK_REVISION;
+            // Use the stored text when it is current. Otherwise fold the effective
+            // metadata in a rowid subquery, so the outer scan only reads columns in
+            // catalog_listings_library_cover and COALESCE evaluates the fallback
+            // only for listings the backfill has not reached.
+            let fallback_json = listing_subquery_aliases(&track_json);
+            let separator = u32::from(LISTING_SEARCH_SEPARATOR);
+            let fallback_text = ["title", "artist", "album", "version", "genre"]
+                .iter()
+                .map(|field| format!("unicode_lower(COALESCE(json_extract({fallback_json},'$.{field}'),''))||char({separator})"))
+                .collect::<Vec<_>>()
+                .join("||");
+            conditions.push(format!("instr(COALESCE(CASE WHEN l.sort_projection_revision={search_revision} THEN l.search_text END,(SELECT {fallback_text} FROM catalog_listings sl JOIN recordings sr ON sr.id=sl.recording_id WHERE sl.rowid=l.rowid)),?)>0"));
+            let q = crate::track_sort_text::lowercase(query.trim()).replace(LISTING_SEARCH_SEPARATOR, "");
+            values.push(q.into());
+        }
+        if view == "library" && current_matching_settings(&conn).hide_library_duplicates {
+            // Keep the preferred row of each duplicate group: rows with a duration
+            // first, then the earliest saved. Rows without a current key stay visible.
+            let rev = crate::track_sort_sql::AVAILABILITY_MASK_REVISION;
+            let visible = if include_server_catalog {
+                format!("(d.in_library=1 OR {})", server_library::VISIBLE_TRACK.replace("l.id", "d.id"))
+            } else {
+                "d.in_library=1".to_owned()
+            };
+            conditions.push(format!(
+                "NOT (l.sort_projection_revision={rev} AND COALESCE(l.dup_key,'')<>'' AND EXISTS(SELECT 1 FROM catalog_listings d WHERE d.dup_key=l.dup_key AND d.id=d.recording_id AND d.rowid<>l.rowid AND d.sort_projection_revision={rev} AND {visible} AND (d.dup_pref<l.dup_pref OR (d.dup_pref=l.dup_pref AND d.rowid<l.rowid))))"
+            ));
         }
         if let Some(min) = min_duration_seconds {
             conditions.push(format!("{duration_filter}>=?").into());
@@ -3945,11 +4108,14 @@ impl Store {
                 .collect::<Vec<_>>()
                 .join(",");
             format!(
-                "WITH page_candidates AS MATERIALIZED (SELECT l.id,{metadata_projection} AS page_metadata,{position_expr} AS playlist_position,{sort_expr} AS sort_value,{tie_projection} {from_sql} WHERE {where_sql}) SELECT id,page_metadata,playlist_position FROM page_candidates ORDER BY (sort_value IS NULL) ASC,sort_value {direction},{tie_order} LIMIT ? OFFSET ?"
+                "WITH page_candidates AS MATERIALIZED (SELECT l.rowid AS page_rowid,{position_expr} AS playlist_position,{sort_expr} AS sort_value,{tie_projection} {from_sql} WHERE {where_sql}), page_ids AS (SELECT page_rowid,playlist_position,ROW_NUMBER() OVER (ORDER BY (sort_value IS NULL) ASC,sort_value {direction},{tie_order}) AS page_rank FROM page_candidates ORDER BY page_rank LIMIT ? OFFSET ?) SELECT l.id,{metadata_projection},page_ids.playlist_position FROM page_ids JOIN catalog_listings l ON l.rowid=page_ids.page_rowid ORDER BY page_ids.page_rank"
             )
         } else {
+            // Order and cut the page using only row IDs, then read metadata for
+            // the returned rows. Sorting with the metadata column attached made
+            // SQLite read every matching row's JSON to return one page.
             format!(
-                "SELECT l.id,{metadata_projection},{position_expr} {from_sql} WHERE {where_sql} ORDER BY {order} LIMIT ? OFFSET ?"
+                "WITH page_ids AS (SELECT l.rowid AS page_rowid,{position_expr} AS playlist_position,ROW_NUMBER() OVER (ORDER BY {order}) AS page_rank {from_sql} WHERE {where_sql} ORDER BY page_rank LIMIT ? OFFSET ?) SELECT l.id,{metadata_projection},page_ids.playlist_position FROM page_ids JOIN catalog_listings l ON l.rowid=page_ids.page_rowid ORDER BY page_ids.page_rank"
             )
         };
         #[cfg(test)]
@@ -7624,6 +7790,18 @@ fn bpm_projection_sort_expression(metadata: &str) -> String {
     crate::track_sort_sql::expression("bpm", metadata).expect("BPM is a supported SQL sort field")
 }
 
+fn backfill_stale_index_name(revision: i64) -> String {
+    format!("catalog_listings_backfill_stale_r{revision}")
+}
+
+/// Must stay textually identical between the partial index and its queries.
+fn backfill_stale_predicate(alias: &str, revision: i64) -> String {
+    let q = if alias.is_empty() { String::new() } else { format!("{alias}.") };
+    format!(
+        "({q}sort_availability_mask IS NULL OR {q}sort_availability_revision IS NOT {revision} OR {q}sort_metadata_projection IS NULL OR {q}sort_projection_revision IS NOT {revision} OR {q}search_text IS NULL OR {q}dup_key IS NULL)"
+    )
+}
+
 fn sort_projection_stale_index_name(revision: i64) -> String {
     format!("catalog_listings_sort_projection_stale_r{revision}")
 }
@@ -7692,6 +7870,75 @@ fn indexed_bpm_page_sql(
     format!(
         "SELECT l.id,{metadata_projection},NULL FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id WHERE ({where_sql}) AND l.sort_projection_revision={revision} AND l.sort_metadata_projection IS NOT NULL ORDER BY ({null_expression}) ASC,({sort_expression}) {direction},l.rowid {tie_direction} LIMIT ? OFFSET ?"
     )
+}
+
+const LISTING_SEARCH_SEPARATOR: char = '\u{1f}';
+
+/// Rewrite an effective-metadata expression over `l`/`r` to the `sl`/`sr`
+/// aliases used by a correlated rowid subquery.
+fn listing_subquery_aliases(expression: &str) -> String {
+    let mut out = String::with_capacity(expression.len() + 16);
+    let mut previous: Option<char> = None;
+    let mut chars = expression.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let boundary = previous.is_none_or(|p| !(p.is_ascii_alphanumeric() || p == '_' || p == '.' || p == '$'));
+        if boundary && (ch == 'l' || ch == 'r') && chars.peek() == Some(&'.') {
+            out.push('s');
+        }
+        out.push(ch);
+        previous = Some(ch);
+    }
+    out
+}
+
+/// Fold the fields matched by the library filter into one lowercase string.
+/// Fields are separated so a query cannot match across two of them.
+fn listing_search_text(metadata: &serde_json::Value) -> String {
+    let mut text = String::new();
+    for field in ["title", "artist", "album", "version", "genre"] {
+        if let Some(value) = metadata.get(field).and_then(serde_json::Value::as_str) {
+            text.push_str(&crate::track_sort_text::lowercase(value));
+        }
+        text.push(LISTING_SEARCH_SEPARATOR);
+    }
+    text
+}
+
+/// Group key for "Hide duplicates": folded artist + base title + semantic
+/// version tags (live, remix, …) and the explicit version field. Presentation
+/// labels such as "Remastered 2009" are ignored. The preference ranks rows that
+/// have a duration first. An empty key never groups.
+fn listing_duplicate_key(metadata: &serde_json::Value) -> (String, i64) {
+    let text = |field: &str| metadata.get(field).and_then(serde_json::Value::as_str).unwrap_or("").trim().to_owned();
+    let (title, artist) = (text("title"), text("artist"));
+    let has_duration = metadata.get("durationSeconds").and_then(serde_json::Value::as_f64).is_some_and(|value| value > 0.0);
+    let pref = if has_duration { 0 } else { 1 };
+    if title.is_empty() || artist.is_empty() {
+        return (String::new(), pref);
+    }
+    let parsed = crate::recording_identity::parse_recording_text(&title);
+    let base = if parsed.parsing_incomplete { title.clone() } else { parsed.base_title.clone() };
+    let mut versions: Vec<String> = parsed
+        .annotations
+        .iter()
+        .filter(|annotation| annotation.kind == crate::recording_identity::AnnotationKind::SemanticVersion)
+        .map(|annotation| crate::recording_identity::search_fold(&annotation.value))
+        .collect();
+    let version = text("version");
+    if !version.is_empty() {
+        versions.push(crate::recording_identity::search_fold(&version));
+    }
+    versions.retain(|value| !value.is_empty() && !value.contains("remaster"));
+    versions.sort();
+    versions.dedup();
+    let key = format!(
+        "{}{sep}{}{sep}{}",
+        crate::recording_identity::search_fold(&artist),
+        crate::recording_identity::search_fold(&base),
+        versions.join(","),
+        sep = LISTING_SEARCH_SEPARATOR
+    );
+    (key, pref)
 }
 
 fn sort_metadata_projection(track: &Track) -> serde_json::Value {
@@ -8591,6 +8838,133 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open(&d.path().join("library.sqlite")).unwrap();
         (d, s)
+    }
+
+    /// Opt-in profile of library page requests against a copy of a real library:
+    /// BURRATA_PROFILE_LIBRARY=/path/copy.sqlite BURRATA_AVAILABILITY_PROFILE=1
+    /// cargo test --lib profile_real_library_page -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn profile_real_library_page() {
+        let Some(path) = std::env::var_os("BURRATA_PROFILE_LIBRARY") else { return };
+        let store = Store::open(std::path::Path::new(&path)).unwrap();
+        let started = std::time::Instant::now();
+        while store.backfill_sort_availability_batch(500).unwrap() != 0 {}
+        eprintln!("BACKFILL ms={}", started.elapsed().as_millis());
+        for (label, dirty) in [("dirty", true), ("clean", false)] {
+            if dirty {
+                store.connection.lock().unwrap().execute("UPDATE library_entity_state SET dirty=1 WHERE id=1", []).unwrap();
+            }
+            for kind in ["artist", "album"] {
+                let started = std::time::Instant::now();
+                let page = store
+                    .list_library_entities_filtered(kind, None, "", None, None, "name", false, 100, 0, crate::storage::library::ArtistGrouping::Individual)
+                    .unwrap();
+                eprintln!("ENTITIES {label} kind={kind} total={} ms={}", page.total, started.elapsed().as_millis());
+            }
+        }
+        for query in [None, Some("beatles"), Some("b")] {
+            for limit in [1, 200] {
+                let started = std::time::Instant::now();
+                let (_, total, _, _) = store
+                    .track_page_rows("library", None, limit, 0, query, None, None, None, None, None, None, true, true, true)
+                    .unwrap();
+                eprintln!("PAGE query={query:?} limit={limit} total={total} ms={}", started.elapsed().as_millis());
+            }
+        }
+    }
+
+    #[test]
+    fn library_filter_uses_backfilled_search_text_and_respects_manual_edits() {
+        let (_dir, store) = db();
+        let song = |id: &str, title: &str, artist: &str| Track {
+            title: title.into(),
+            artist: artist.into(),
+            album: Some("The White Album".into()),
+            ..track(id, "")
+        };
+        store
+            .save_library_tracks(&[
+                song("blackbird", "Blackbird - Remastered 2009", "The Beatles"),
+                song("other", "Unrelated", "Someone Else"),
+            ])
+            .unwrap();
+        let search = |query: &str| {
+            store
+                .list_tracks_page("library", None, 50, 0, Some(query), None, None, None, None, None, None)
+                .unwrap()
+                .0
+                .into_iter()
+                .map(|track| track.title)
+                .collect::<Vec<_>>()
+        };
+        // Before the backfill, the fallback expression still answers.
+        assert_eq!(search("BEATLES"), ["Blackbird - Remastered 2009"]);
+        while store.backfill_sort_availability_batch(500).unwrap() != 0 {}
+        let stored: Option<String> = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT search_text FROM catalog_listings WHERE id='fixture:blackbird'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(stored.unwrap().contains("the beatles"));
+        assert_eq!(search("beatles"), ["Blackbird - Remastered 2009"]);
+        assert_eq!(search("white album").len(), 2);
+        // A query must not match across two fields.
+        assert!(search("2009the").is_empty());
+
+        // A manual edit invalidates the stored text until it is rebuilt.
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE recordings SET manual_metadata='{\"artist\":\"Wings\"}' WHERE id='fixture:blackbird'",
+                [],
+            )
+            .unwrap();
+        assert!(search("beatles").is_empty());
+        assert_eq!(search("wings"), ["Blackbird - Remastered 2009"]);
+        while store.backfill_sort_availability_batch(500).unwrap() != 0 {}
+        assert!(search("beatles").is_empty());
+        assert_eq!(search("wings"), ["Blackbird - Remastered 2009"]);
+
+        // Hide duplicates: a second copy without a duration is hidden, a live version is not.
+        store
+            .save_library_tracks(&[
+                Track { duration_seconds: None, ..song("blackbird-import", "Blackbird - Remastered 2009", "Wings") },
+                song("blackbird-live", "Blackbird (Live)", "Wings"),
+            ])
+            .unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute("UPDATE catalog_listings SET metadata=json_set(metadata,'$.durationSeconds',138) WHERE id='fixture:blackbird'", [])
+            .unwrap();
+        while store.backfill_sort_availability_batch(500).unwrap() != 0 {}
+        assert_eq!(search("blackbird").len(), 3);
+        let mut settings = store.settings().unwrap();
+        settings.hide_library_duplicates = true;
+        store.save_settings(&settings).unwrap();
+        let mut shown = search("blackbird");
+        shown.sort();
+        assert_eq!(shown, ["Blackbird (Live)", "Blackbird - Remastered 2009"]);
+        let ids: Vec<String> = store
+            .list_tracks_page("library", None, 50, 0, Some("blackbird"), None, None, None, None, None, None)
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|track| track.id)
+            .collect();
+        assert!(ids.contains(&"fixture:blackbird".to_owned()), "the copy with a duration is kept: {ids:?}");
+        settings.hide_library_duplicates = false;
+        store.save_settings(&settings).unwrap();
+
     }
 
     #[test]

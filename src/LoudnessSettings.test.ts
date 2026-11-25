@@ -68,14 +68,17 @@ describe("LoudnessSettings", () => {
       analysisJob: { jobId: "job-1", status: "running", total: 2, completed: 1, error: null },
     } as never });
     destroy = () => unmount(instance); await settle();
-    const advanced = target.querySelector<HTMLDetailsElement>(".advanced-options")!;
-    expect(advanced.querySelector("summary")?.textContent).toBe("Advanced");
-    expect(advanced.open).toBe(false);
-    expect(advanced.textContent).toContain("Whole-file analysis uses CPU and disk. Waiting keeps playback responsive.");
-    advanced.open = true; await settle();
-    const idle = target.querySelector<HTMLInputElement>(".idle-option input")!;
+    expect(target.querySelector(".idle-option")).toBeNull();
+    const idleTarget = document.createElement("div"); document.body.append(idleTarget);
+    const idleInstance = mount(LoudnessSettings, { target: idleTarget, props: { part: "idle", settings, onSettingsSaved } as never });
+    const previousDestroy = destroy;
+    destroy = () => { unmount(idleInstance); previousDestroy?.(); };
+    await settle();
+    const idle = idleTarget.querySelector<HTMLInputElement>("input.idle-option")!;
     expect(idle.checked).toBe(false);
-    expect(advanced.querySelector("label")?.textContent).toContain("Run selected analysis only while paused");
+    expect(idleTarget.querySelector(".setting-row-label")?.textContent).toBe("Analyze loudness only while paused");
+    expect(idleTarget.textContent).toContain("Whole-file analysis uses CPU and disk.");
+    expect(idleTarget.querySelector("select")).toBeNull();
     idle.checked = true; idle.dispatchEvent(new Event("change", { bubbles: true })); await settle();
     expect(mocks.call).toHaveBeenCalledWith("set_loudness_settings", { settings: { ...settings, analyzeWhenIdle: true } });
     expect(onSettingsSaved).toHaveBeenCalledWith({ ...settings, analyzeWhenIdle: true });

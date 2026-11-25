@@ -85,7 +85,7 @@ impl ResolutionFailure {
             || lower.starts_with("no playable audio match was found")
         {
             ResolutionFailureKind::NoResults
-        } else if message == "Playback candidate search timed out" {
+        } else if provider_search_timeouts_only(&message) {
             // Acquisition receives a provider opportunity, not necessarily the
             // whole operation deadline. Keep this failure visible if it is the
             // only evidence, but do not erase completed identity assessments.
@@ -152,6 +152,22 @@ impl ResolutionFailure {
         }
     }
 }
+/// A provider search that ran out of its own budget, possibly joined with
+/// other providers' search timeouts ("Playback candidate search timed out;
+/// soundcloud: search timed out"). It never outranks completed evidence such
+/// as an identity rejection from a provider that did finish.
+fn provider_search_timeouts_only(message: &str) -> bool {
+    let mut parts = message.split("; ").peekable();
+    parts.peek().is_some()
+        && parts.all(|part| {
+            part == "Playback candidate search timed out"
+                || part == "Monochrome search timed out"
+                || part.strip_suffix(": search timed out").is_some_and(|provider| {
+                    !provider.is_empty() && provider.bytes().all(|byte| byte.is_ascii_lowercase())
+                })
+        })
+}
+
 fn merge_resolution_errors(preferred: String, fallback: String) -> String {
     ResolutionFailure::new(preferred)
         .preferred(ResolutionFailure::new(fallback))
@@ -197,7 +213,11 @@ impl SerialResolutionFailures {
     }
     fn finish(self, missing_duration: bool) -> String {
         if let Some(error) = self.failure {
-            if error.kind > ResolutionFailureKind::NoResults {
+            // Rows that completed and were rejected are better evidence than
+            // another provider's unfinished search.
+            if error.kind > ResolutionFailureKind::NoResults
+                && !(self.had_results && error.kind == ResolutionFailureKind::ProviderSearchDeadline)
+            {
                 return error.message;
             }
         }
@@ -810,7 +830,10 @@ impl SourceTrace {
         let source_specific = failure.scope == FailureScope::Source
             && matches!(
                 failure.category,
-                FailureCategory::SourceAccess
+                FailureCategory::Timeout
+                    | FailureCategory::Network
+                    | FailureCategory::RateLimited
+                    | FailureCategory::SourceAccess
                     | FailureCategory::SourceUnavailable
                     | FailureCategory::SourcePrivate
                     | FailureCategory::SourceDeleted
@@ -1416,9 +1439,14 @@ pub(crate) async fn resolve_for_preload_until(
 }
 
 /// Playback-state entrypoint that retains bounded attempt summaries for the
-/// same operation. The caller owns the collector, so attempts cannot leak
+/// same operation. The caller owns the collectors, so attempts cannot leak
 /// between concurrent tracks or playback generations.
-pub(crate) async fn resolve_with_provider_attempt_collector(
+/// Ordinary foreground resolution that excludes candidates which already
+/// failed earlier in this playback request, and reports the candidates that
+/// failed in this pass (extraction/transport failures, not identity rejects).
+/// The player uses it for one bounded startup source rescue instead of
+/// skipping a recording while another source can still be tried.
+pub(crate) async fn resolve_excluding_with_failure_collectors(
     store: &Store,
     acquisition: &AcquisitionManager,
     track: &Track,
@@ -1427,12 +1455,14 @@ pub(crate) async fn resolve_with_provider_attempt_collector(
     native_operation_id: Option<String>,
     native_seek_operation_id: Option<String>,
     webview_generation: Option<u64>,
+    failed: &[FailedPlaybackCandidate],
     deadline: PlaybackDeadline,
     provider_attempts: std::sync::Arc<
         std::sync::Mutex<Vec<crate::playback_failure::ProviderAttemptSummary>>,
     >,
+    failed_sources: std::sync::Arc<std::sync::Mutex<Vec<FailedPlaybackCandidate>>>,
 ) -> Result<ResolvedSource, String> {
-    resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
+    resolve_with_trace_context_excluding_until_attempt_limit_collecting(
         store,
         acquisition,
         track,
@@ -1441,12 +1471,13 @@ pub(crate) async fn resolve_with_provider_attempt_collector(
         native_operation_id,
         native_seek_operation_id,
         webview_generation,
-        &[],
+        failed,
         deadline,
         2,
         None,
         false,
         Some(provider_attempts),
+        Some(failed_sources),
     )
     .await
 }
@@ -1468,6 +1499,45 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
     provider_attempts: Option<
         std::sync::Arc<std::sync::Mutex<Vec<crate::playback_failure::ProviderAttemptSummary>>>,
     >,
+) -> Result<ResolvedSource, String> {
+    resolve_with_trace_context_excluding_until_attempt_limit_collecting(
+        store,
+        acquisition,
+        track,
+        selected,
+        cancel,
+        native_operation_id,
+        native_seek_operation_id,
+        webview_generation,
+        failed,
+        deadline,
+        attempt_limit,
+        preparation,
+        bypass_local,
+        provider_attempts,
+        None,
+    )
+    .await
+}
+
+async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
+    store: &Store,
+    acquisition: &AcquisitionManager,
+    track: &Track,
+    selected: Option<Candidate>,
+    cancel: watch::Receiver<bool>,
+    native_operation_id: Option<String>,
+    native_seek_operation_id: Option<String>,
+    webview_generation: Option<u64>,
+    failed: &[FailedPlaybackCandidate],
+    deadline: PlaybackDeadline,
+    attempt_limit: usize,
+    preparation: Option<PreloadResolution>,
+    bypass_local: bool,
+    provider_attempts: Option<
+        std::sync::Arc<std::sync::Mutex<Vec<crate::playback_failure::ProviderAttemptSummary>>>,
+    >,
+    failed_sources: Option<std::sync::Arc<std::sync::Mutex<Vec<FailedPlaybackCandidate>>>>,
 ) -> Result<ResolvedSource, String> {
     if (native_operation_id
         .as_deref()
@@ -1504,6 +1574,13 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
         result = resolve_inner(store, acquisition, track, selected, cancel.clone(), &trace, failed, deadline, attempt_limit, bypass_local) => result,
     };
     let result = normalize_resolver_deadline(result, deadline, *cancel.borrow());
+    if result.is_err() {
+        if let (Some(sink), Ok(rows)) = (failed_sources, trace.other_failed_sources.lock()) {
+            if let Ok(mut sink) = sink.lock() {
+                sink.extend(rows.iter().cloned());
+            }
+        }
+    }
     completion.finish(&result);
     result
 }
@@ -3664,14 +3741,16 @@ async fn resolve_ordinary_streaming_sources(
 }
 
 fn implicit_link_error_is_terminal(error: &str, deadline: PlaybackDeadline) -> bool {
+    use crate::playback_failure::FailureCategory;
+    // A linked source failing (even with a timeout or a network error on its
+    // own host) says nothing about the other providers. Only cancellation, an
+    // exhausted shared deadline, or local storage failure stops the fallback.
     error == "Cancelled"
-        || (error == PLAYBACK_DEADLINE_MESSAGE && deadline.remaining().is_zero())
-        || (error != PLAYBACK_DEADLINE_MESSAGE
-            && matches!(
-                crate::playback_failure::classify(error).scope,
-                crate::playback_failure::FailureScope::Global
-                    | crate::playback_failure::FailureScope::Operation
-            ))
+        || deadline.remaining().is_zero()
+        || matches!(
+            crate::playback_failure::classify(error).category,
+            FailureCategory::Cancelled | FailureCategory::Storage
+        )
 }
 
 fn failed_with_excluded_candidate(
@@ -7778,6 +7857,46 @@ async fn validate_or_recover_denied_source(
         || explicit
             .as_ref()
             .is_some_and(|(_, scope)| *scope == ExplicitYoutubeTransportScope::Catalog);
+    // The forced managed mweb client is SABR-only for adaptive formats, so
+    // yt-dlp can only return muxed format 18 whose signed URL googlevideo
+    // refuses with HTTP 403. Probing that URL first costs a round trip (and
+    // sometimes a same-URL retry) before the verified AAC transport is used.
+    // Go to the verified same-ID transport first; keep the ordinary probe as
+    // the fallback when the pre-emptive transport is unavailable.
+    let preempt_sabr_fallback =
+        youtube_sabr_muxed_fallback(candidate, &audio) && audio.provider_session_current();
+    let mut preempted = false;
+    if preempt_sabr_fallback {
+        let anchors = explicit.clone().or_else(|| {
+            fresh_denied_source_recovery_anchors(
+                track, candidate, &audio, proof, "HTTP 403", pinned, attempt_limit, trace,
+                settings,
+            )
+            .map(|anchors| (anchors, ExplicitYoutubeTransportScope::Catalog))
+        });
+        if let Some((anchors, scope)) = anchors {
+            preempted = true;
+            let explicitly_selected_recovery = explicit.is_some();
+            let playlist_link = explicitly_selected_recovery
+                && scope == ExplicitYoutubeTransportScope::Playlist;
+            if let Some(recovered) = run_verified_source_transport_recovery(
+                acquisition,
+                candidate,
+                &audio,
+                &anchors,
+                explicitly_selected_recovery,
+                playlist_link,
+                Some(403),
+                cancel.clone(),
+                trace,
+                deadline,
+            )
+            .await?
+            {
+                return Ok(recovered);
+            }
+        }
+    }
     match acquisition
         .validate_playback_audio_traced(
             candidate,
@@ -7789,6 +7908,8 @@ async fn validate_or_recover_denied_source(
         .await
     {
         Ok(validated) => Ok(validated),
+        // The single verified transport recovery was already spent above.
+        Err(error) if preempted => Err(error),
         Err(error) => {
             let explicit = explicit.filter(|_| {
                 crate::playback_failure::classify(&error).http_status == Some(403)
@@ -7813,61 +7934,107 @@ async fn validate_or_recover_denied_source(
             }) else {
                 return Err(error);
             };
-            trace.event(
-                "verified_source_transport_recovery_start",
-                "youtube",
-                json!({"httpStatus":recoverable_source_transport_status(&error)}),
-            );
-            // AAC preserves the existing seekable MP4 path on macOS WebView;
-            // the experimental Opus first-choice route remains opt-in.
-            let opportunity: fn(PlaybackDeadline) -> Option<PlaybackDeadline> = if playlist_link {
-                playlist_transport_recovery_deadline
-            } else {
-                direct_youtube_recovery_deadline
-            };
-            let recovered = try_direct_youtube_mapped_with_opportunity(
+            match run_verified_source_transport_recovery(
                 acquisition,
                 candidate,
+                &audio,
                 &anchors,
+                explicitly_selected_recovery,
+                playlist_link,
+                recoverable_source_transport_status(&error),
                 cancel,
                 trace,
                 deadline,
-                opportunity,
-                // Leave the playlist link's second extraction available when
-                // alternate transport fails. Recovery has one shared slot.
-                !explicitly_selected_recovery || playlist_link,
-                |id, budget, cancel| async move {
-                    crate::youtube_direct_experiment::resolve_explicit_aac(&id, budget, cancel)
-                        .await
-                },
-                |audio, cancel, trace, deadline| {
-                    acquisition.validate_playback_audio_uncached_traced(
-                        candidate, audio, cancel, trace, deadline,
-                    )
-                },
             )
-            .await?;
-            trace.event(
-                "verified_source_transport_recovery_end",
-                "youtube",
-                json!({"ok":recovered.is_some()}),
-            );
-            match recovered {
-                Some(mut recovered) => {
-                    if explicitly_selected_recovery && !audio.provider_session_current() {
-                        return Err(
-                            "Audio source provider session changed during resolution".into()
-                        );
-                    }
-                    // ID, channel, title and duration matched the fresh identity
-                    // above, and the new URL passed uncached access validation.
-                    // Preserve that same-operation evidence for mapping writes.
-                    recovered.source_metadata = audio.source_metadata;
-                    Ok(recovered)
-                }
+            .await?
+            {
+                Some(recovered) => Ok(recovered),
                 None => Err(error),
             }
         }
+    }
+}
+
+/// yt-dlp's forced mweb extraction fell back to muxed format 18 because the
+/// client's adaptive https formats are SABR-only. That URL is refused (HTTP 403).
+fn youtube_sabr_muxed_fallback(candidate: &Candidate, audio: &acquisition::PreviewAudio) -> bool {
+    candidate.provider == "youtube"
+        && audio.selected_format_id.as_deref() == Some("18")
+        && audio.selected_format_has_video
+        && url::Url::parse(&audio.url).is_ok_and(|url| {
+            url.host_str()
+                .is_some_and(|host| host.ends_with(".googlevideo.com"))
+                && url
+                    .query_pairs()
+                    .any(|(key, value)| key == "c" && value.eq_ignore_ascii_case("MWEB"))
+        })
+}
+
+/// One verified same-ID AAC transport attempt for a source whose identity was
+/// accepted in this operation. `Ok(None)` means the attempt was unavailable or
+/// failed without a terminal error, so the caller keeps its original outcome.
+async fn run_verified_source_transport_recovery(
+    acquisition: &AcquisitionManager,
+    candidate: &Candidate,
+    audio: &acquisition::PreviewAudio,
+    anchors: &VerifiedYoutubeRecordingAnchors,
+    explicitly_selected_recovery: bool,
+    playlist_link: bool,
+    http_status: Option<u16>,
+    cancel: watch::Receiver<bool>,
+    trace: &SourceTrace,
+    deadline: PlaybackDeadline,
+) -> Result<Option<acquisition::PreviewAudio>, String> {
+    trace.event(
+        "verified_source_transport_recovery_start",
+        "youtube",
+        json!({"httpStatus":http_status}),
+    );
+    // AAC preserves the existing seekable MP4 path on macOS WebView;
+    // the experimental Opus first-choice route remains opt-in.
+    let opportunity: fn(PlaybackDeadline) -> Option<PlaybackDeadline> = if playlist_link {
+        playlist_transport_recovery_deadline
+    } else {
+        direct_youtube_recovery_deadline
+    };
+    let recovered = try_direct_youtube_mapped_with_opportunity(
+        acquisition,
+        candidate,
+        anchors,
+        cancel,
+        trace,
+        deadline,
+        opportunity,
+        // Leave the playlist link's second extraction available when
+        // alternate transport fails. Recovery has one shared slot.
+        !explicitly_selected_recovery || playlist_link,
+        |id, budget, cancel| async move {
+            crate::youtube_direct_experiment::resolve_explicit_aac(&id, budget, cancel).await
+        },
+        |audio, cancel, trace, deadline| {
+            acquisition.validate_playback_audio_uncached_traced(
+                candidate, audio, cancel, trace, deadline,
+            )
+        },
+    )
+    .await?;
+    trace.event(
+        "verified_source_transport_recovery_end",
+        "youtube",
+        json!({"ok":recovered.is_some()}),
+    );
+    match recovered {
+        Some(mut recovered) => {
+            if explicitly_selected_recovery && !audio.provider_session_current() {
+                return Err("Audio source provider session changed during resolution".into());
+            }
+            // ID, channel, title and duration matched the fresh identity
+            // above, and the new URL passed uncached access validation.
+            // Preserve that same-operation evidence for mapping writes.
+            recovered.source_metadata = audio.source_metadata.clone();
+            Ok(Some(recovered))
+        }
+        None => Ok(None),
     }
 }
 
@@ -8825,6 +8992,24 @@ fn should_retry_same_candidate(error: &str) -> bool {
         // alternate attempt. The caller retains its shared attempt/deadline cap.
         return true;
     }
+    // `safe_extractor_error` removes raw "HTTP Error 403" text; recognise
+    // its fixed messages too, so a sanitized access/rate/network failure
+    // still earns the one bounded fresh retry.
+    if error == crate::playback_failure::YOUTUBE_SUPPORT_OUTDATED.to_ascii_lowercase()
+        || error.contains("sign-in verification")
+    {
+        return false;
+    }
+    if matches!(
+        failure.category,
+        crate::playback_failure::FailureCategory::SourceAccess
+            | crate::playback_failure::FailureCategory::RateLimited
+            | crate::playback_failure::FailureCategory::Network
+    ) && failure.retryable
+        && failure.scope != crate::playback_failure::FailureScope::Recording
+    {
+        return true;
+    }
     [
         "http 403",
         "http 410",
@@ -8834,6 +9019,9 @@ fn should_retry_same_candidate(error: &str) -> bool {
         "timeout",
         "stream access",
         "streamaccess",
+        "access was denied",
+        "rate limit reached",
+        "network connection failed",
     ]
     .iter()
     .any(|marker| error.contains(marker))
@@ -9156,6 +9344,11 @@ pub async fn enrich_candidate_chapters(
     }
     candidate.chapters = Some(chapters);
     Some(candidate)
+}
+
+#[cfg(test)]
+pub(crate) fn linked_candidate_for_tests(track: &Track) -> Option<Candidate> {
+    linked_candidate(track)
 }
 
 fn linked_candidate(track: &Track) -> Option<Candidate> {
@@ -11214,6 +11407,10 @@ mod tests {
         };
         assert_eq!(found().finish(false), SOURCE_IDENTITY_REJECTED);
         assert_eq!(found().finish(true), SOURCE_MISSING_DURATION);
+        let mut slow_other_provider = found();
+        slow_other_provider
+            .record("Playback candidate search timed out; soundcloud: search timed out".into());
+        assert_eq!(slow_other_provider.finish(false), SOURCE_IDENTITY_REJECTED);
         let mut source = found();
         source.record("HTTP 403: source access denied".into());
         assert_eq!(source.finish(false), "HTTP 403: source access denied");
@@ -11251,8 +11448,18 @@ mod tests {
             PLAYBACK_DEADLINE_MESSAGE,
             PlaybackDeadline::at(tokio::time::Instant::now()),
         ));
-        assert!(implicit_link_error_is_terminal(
+        // A failed linked source never hides the other providers: only
+        // cancellation, the exhausted shared deadline, or storage stop them.
+        for error in [
             "Network connection unavailable",
+            "Monochrome audio transport timeout failed",
+            "Monochrome audio transport connect failed",
+            "Audio extraction helper could not start",
+        ] {
+            assert!(!implicit_link_error_is_terminal(error, overall), "{error}");
+        }
+        assert!(implicit_link_error_is_terminal(
+            "Audio source storage operation failed",
             overall,
         ));
         assert!(implicit_link_error_is_terminal("Cancelled", overall));
@@ -11282,13 +11489,21 @@ mod tests {
         assert_eq!(fallback, Ok(()));
 
         let network = prefer_primary_after_delay(
-            async { Err::<(), _>("Network connection unavailable".to_owned()) },
+            async { Err::<(), _>("Monochrome audio transport timeout failed".to_owned()) },
             || async { Ok(()) },
             Some(Duration::from_secs(1)),
             |error| implicit_link_error_is_terminal(error, overall),
         )
         .await;
-        assert_eq!(network, Err("Network connection unavailable".to_owned()));
+        assert_eq!(network, Ok(()));
+        let cancelled = prefer_primary_after_delay(
+            async { Err::<(), _>("Cancelled".to_owned()) },
+            || async { Ok(()) },
+            Some(Duration::from_secs(1)),
+            |error| implicit_link_error_is_terminal(error, overall),
+        )
+        .await;
+        assert_eq!(cancelled, Err("Cancelled".to_owned()));
     }
 
     #[tokio::test]
@@ -11486,6 +11701,37 @@ mod tests {
         assert_eq!(excluded[1].provider, "youtube");
         assert_eq!(excluded[1].id, "youtube:2HjO-7_Ap-0");
         assert_eq!(failed_with_excluded_candidate(&[], &linked).len(), 1);
+    }
+
+    #[test]
+    fn joined_provider_search_timeouts_keep_completed_identity_rejection() {
+        let joined = "Playback candidate search timed out; soundcloud: search timed out";
+        assert_eq!(
+            ResolutionFailure::new(joined.into()).kind,
+            ResolutionFailureKind::ProviderSearchDeadline
+        );
+        assert_eq!(
+            ResolutionFailure::new("soundcloud: search timed out".into()).kind,
+            ResolutionFailureKind::ProviderSearchDeadline
+        );
+        for (first, second) in [
+            (SOURCE_IDENTITY_REJECTED, joined),
+            (joined, SOURCE_IDENTITY_REJECTED),
+        ] {
+            assert_eq!(
+                merge_resolution_errors(first.into(), second.into()),
+                SOURCE_IDENTITY_REJECTED
+            );
+        }
+        // Real extraction/operation timeouts keep their priority.
+        assert_eq!(
+            ResolutionFailure::new("Audio source extraction timed out".into()).kind,
+            ResolutionFailureKind::Deadline
+        );
+        assert_eq!(
+            ResolutionFailure::new("Video: search timed out".into()).kind,
+            ResolutionFailureKind::Deadline
+        );
     }
 
     #[test]
@@ -16923,14 +17169,33 @@ mod tests {
             "No playable audio match was found",
             "Audio source is private; choose another source",
             "Audio source was removed; choose another source",
-            "Audio source access was denied; refresh or choose another source",
-            "Audio source network connection failed",
+            "The provider requires sign-in verification for this source. Choose another source.",
+            crate::playback_failure::YOUTUBE_SUPPORT_OUTDATED,
             "Audio output device failed",
             "Audio source storage operation failed",
             "Unsupported audio format",
             "The default format was denied",
         ] {
             assert!(!should_retry_same_candidate(error), "{error}");
+        }
+    }
+
+    #[test]
+    fn sanitized_transient_extractor_failures_still_earn_one_same_candidate_retry() {
+        for raw in [
+            "ERROR: unable to download video data: HTTP Error 403: Forbidden",
+            "HTTP Error 429 Too Many Requests",
+            "network connection failed",
+        ] {
+            let safe = crate::playback_failure::safe_extractor_error(raw);
+            assert!(should_retry_same_candidate(&safe), "{safe}");
+        }
+        for error in [
+            "Audio source access was denied; refresh or choose another source",
+            "Audio source network connection failed",
+            "Audio source rate limit reached",
+        ] {
+            assert!(should_retry_same_candidate(error), "{error}");
         }
     }
 

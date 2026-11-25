@@ -2,10 +2,12 @@ import { mount } from "svelte";
 import App from "./App.svelte";
 import { call, desktop } from "./lib/api";
 import { installNativeDropdowns } from "./lib/native-dropdown";
+import { startupMark, timeStartupStep } from "./lib/startup-timing";
 import "./style.css";
 import "./desktop-layout.css";
 import "./player.css";
 import "./dropdown.css";
+startupMark("main.start");
 const target = document.getElementById("app")!;
 
 function resetBurrataStorage(storage: Storage) {
@@ -18,7 +20,7 @@ async function start() {
   let startupWarning = "";
   if (desktop()) {
     try {
-      const status = await call<{ resetId: string | null; warning: string | null }>("get_factory_reset_status");
+      const status = await timeStartupStep("factoryReset", () => call<{ resetId: string | null; warning: string | null }>("get_factory_reset_status"));
       startupWarning = status.warning ?? "";
       if (status.resetId) {
         resetBurrataStorage(localStorage);
@@ -34,7 +36,9 @@ async function start() {
     }
   }
   installNativeDropdowns(document.body);
+  startupMark("app.mount.begin");
   mount(App, { target, props: { startupWarning } });
+  startupMark("app.mount.end");
 }
 
 void start();

@@ -19,7 +19,7 @@
 
   let {
     view, inert = false, favoritesPlaylistId = "",
-    call, showAccountPlaylists = {}, onRemotePlaylist = () => {},
+    call, showAccountPlaylists = {}, signedInSources = [], onRemotePlaylist = () => {},
     onDirectoryBrowser = () => {},
     selectedFolder = null, rootsRevision = 0, onSelectFolder = () => {}, onRootsChanged = () => {},
     playlistNames={}, onRadioContext,
@@ -45,6 +45,8 @@
     favoritesPlaylistId?: string;
     call?: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
     showAccountPlaylists?: {spotify?: boolean; youtube?: boolean};
+    /** Online sources the user is signed in to; others show only once they have imports. */
+    signedInSources?: string[];
     onRemotePlaylist?: (provider: "spotify" | "youtube", url: string) => void;
     onDirectoryBrowser?: () => void;
     selectedFolder?: { rootId: string; relativePath: string } | null;
@@ -281,6 +283,12 @@
     };
   });
   });
+  // Online sources stay out of the way until the user imports from them or
+  // signs in; they remain reachable under "More sources".
+  const sourceShown = (source: { id: string; count: number }) => source.id === "local" || source.count > 0 || signedInSources.includes(source.id)
+    || ((source.id === "spotify" || source.id === "youtube") && Boolean(showAccountPlaylists?.[source.id]));
+  const visibleSourceGroups = $derived(sourceGroups.filter(sourceShown));
+  const moreSourceGroups = $derived(sourceGroups.filter(source => !sourceShown(source)));
   const importedCollectionIds = $derived(new Set([
     ...browserImports.map((item) => item.collectionId),
     ...localPlaylistIds,
@@ -437,7 +445,7 @@
       </div>
       <PlaylistSections bind:this={playlistSections} showUnsorted={false} collapseByDefault={collapseDefaults} filterActive={Boolean(playlistFilter.trim())} {sections} {assignments} artworkById={playlistArtwork} collections={collections.filter(item=>!isTopPlaylist(item.id) && matchesPlaylist(item.name, item.ownerName, item.ownerId))} {activeCollectionId} onPlaylist={(id)=>{onPlaylist(id);closeDrawer();}} onPlaylistContext={(id,event)=>onPlaylistContext?.(id,event)} {onCreateSection} {onRenameSection} {onDeleteSection} {onMovePlaylist} {onCreatePlaylist}/>
       <div class="source-groups" aria-label="Imported playlists by source">
-        {#each sourceGroups as source (source.id)}
+        {#snippet sourceGroup(source: (typeof sourceGroups)[number])}
           <details class="source-group" open={!collapseDefaults && source.count > 0}>
             <summary class={`source-heading ${source.id}`}>
               <span class={`source-mark ${source.id}`} aria-hidden="true"><ProviderLogo provider={source.id}/></span>
@@ -464,7 +472,15 @@
               {#if playlistFilter.trim() && source.count > 0 && !hasMatchingSourceItems(source.imports, source.collections, source.label)}<p class="source-empty">No imported playlists match this filter.</p>{:else if !playlistFilter.trim() && source.count === 0}<p class="source-empty">No playlists yet</p>{/if}
             </div>
           </details>
-        {/each}
+        {/snippet}
+        {#each visibleSourceGroups as source (source.id)}{@render sourceGroup(source)}{/each}
+        {#if moreSourceGroups.length}
+          <details class="more-sources" open={Boolean(playlistFilter.trim())}>
+            <summary class="source-heading more-sources-heading"><span class="source-name">More sources</span><small>{moreSourceGroups.length}</small><span class="disclosure" aria-hidden="true">⌄</span></summary>
+            <p class="source-empty">Charts and playlists from these sources. Import a playlist or sign in under Settings → Connections to keep a source here.</p>
+            {#each moreSourceGroups as source (source.id)}{@render sourceGroup(source)}{/each}
+          </details>
+        {/if}
       </div>
     </section>
   </div>
@@ -588,7 +604,10 @@
   .source-name { flex: 1; font-size: 11px; font-weight: 620; }
   .source-heading small { color: var(--muted); font-size: 9px; font-variant-numeric: tabular-nums; }
   .disclosure { color: var(--muted); font-size: 14px; transition: transform 140ms ease; }
-  .source-group:not([open]) .disclosure { transform: rotate(-90deg); }
+  .source-group:not([open]) .disclosure, .more-sources:not([open]) > summary .disclosure { transform: rotate(-90deg); }
+  .more-sources { min-width: 0; }
+  .more-sources > .source-empty { margin-left: 8px; }
+  .more-sources > .source-group { padding-left: 6px; }
   .source-playlists { display: grid; gap: 2px; padding: 1px 0 5px 10px; }
   .imported-card { min-height: 38px; }
   .browse-source { background:transparent;color:var(--muted);border:0;text-align:left;padding:7px 10px;font-size:11px; }

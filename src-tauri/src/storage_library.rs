@@ -1360,6 +1360,35 @@ pub(super) fn track_entities(track: &Track) -> Vec<LibraryEntity> {
         .collect()
 }
 
+/// Set by the app once its background rebuild worker runs; off by default so
+/// direct Store users (and tests) keep synchronous, always-current pages.
+pub static SERVE_PREVIOUS_ENTITIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Browsing pages show the previous artist/album projection while it is stale
+/// instead of rebuilding it inside the request: a full rebuild reads and
+/// hydrates every saved track and holds the store lock for seconds. The
+/// background worker (`Store::refresh_library_entities_if_dirty`) rebuilds it
+/// and the frontend reloads on `library-entities-refreshed`. The first build
+/// still happens here, since there is nothing to show before it.
+pub(super) fn refresh_or_serve_previous(conn: &Connection) -> Result<()> {
+    refresh_or_serve_previous_with(conn, SERVE_PREVIOUS_ENTITIES.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn refresh_or_serve_previous_with(conn: &Connection, serve_previous: bool) -> Result<()> {
+    if !serve_previous {
+        return refresh(conn);
+    }
+    let built: bool = conn
+        .query_row("SELECT EXISTS(SELECT 1 FROM library_entities)", [], |row| row.get(0))
+        .map_err(err)?;
+    if built { Ok(()) } else { refresh(conn) }
+}
+
+pub(super) fn entities_dirty(conn: &Connection) -> Result<bool> {
+    conn.query_row("SELECT dirty FROM library_entity_state WHERE id=1", [], |row| row.get(0))
+        .map_err(err)
+}
+
 pub(super) fn refresh(conn: &Connection) -> Result<()> {
     let dirty: bool = conn
         .query_row(
@@ -1962,7 +1991,7 @@ impl Store {
             return Err("Unknown library entity kind".into());
         }
         let conn = self.lock_connection()?;
-        refresh(&conn)?;
+        refresh_or_serve_previous(&conn)?;
         let artist_id = artist_id
             .map(|id| -> Result<String> {
                 let artist_refs = canonical_refs(&conn, "artist")?;
@@ -2105,7 +2134,7 @@ impl Store {
         max_duration: Option<f64>, limit: usize, offset: usize, saved_only: bool,
     ) -> Result<LibraryTrackPage> {
         let conn = self.lock_connection()?;
-        refresh(&conn)?;
+        refresh_or_serve_previous(&conn)?;
         let kind = if id.starts_with("artist:") {
             "artist"
         } else {
@@ -2344,6 +2373,34 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
         (dir, store)
+    }
+
+    #[test]
+    fn stale_projection_is_served_until_the_background_rebuild() {
+        let (_dir, store) = db();
+        let conn = store.lock_connection().unwrap();
+        upsert_track(&conn, &track("first-saved"), true).unwrap();
+        // Nothing built yet: the first page builds synchronously even when serving previous.
+        refresh_or_serve_previous_with(&conn, true).unwrap();
+        assert!(!entities_dirty(&conn).unwrap());
+        let built: usize = conn
+            .query_row("SELECT COUNT(*) FROM library_entities", [], |row| row.get(0))
+            .unwrap();
+        assert!(built > 0);
+
+        upsert_track(&conn, &track("second-saved"), true).unwrap();
+        assert!(entities_dirty(&conn).unwrap());
+        // A built projection is served as-is and stays marked stale for the worker.
+        refresh_or_serve_previous_with(&conn, true).unwrap();
+        assert!(entities_dirty(&conn).unwrap());
+        // Synchronous mode (tests, direct Store users) rebuilds immediately.
+        refresh_or_serve_previous_with(&conn, false).unwrap();
+        assert!(!entities_dirty(&conn).unwrap());
+        drop(conn);
+        upsert_track(&store.lock_connection().unwrap(), &track("third-saved"), true).unwrap();
+        assert!(store.library_entities_dirty().unwrap());
+        assert!(store.refresh_library_entities_if_dirty().unwrap());
+        assert!(!store.refresh_library_entities_if_dirty().unwrap());
     }
 
     #[test]

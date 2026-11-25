@@ -26,6 +26,65 @@ use std::{
 
 type Result<T> = std::result::Result<T, String>;
 
+pub(crate) const SPOTIFY_RATE_LIMITED_MESSAGE: &str =
+    "Spotify is rate limiting requests; try again shortly";
+const SPOTIFY_RATE_LIMIT_DEFAULT_SECS: u64 = 30;
+const SPOTIFY_RATE_LIMIT_MAX_SECS: u64 = 3600;
+static SPOTIFY_CATALOG_RATE_LIMIT_UNTIL: std::sync::Mutex<Option<std::time::Instant>> =
+    std::sync::Mutex::new(None);
+
+/// Seconds from "...Try again in 25 seconds..." / "retry after 25 seconds".
+fn spotify_retry_after_seconds(error: &str) -> Option<u64> {
+    let lower = error.to_ascii_lowercase();
+    ["try again in ", "retry after ", "retry in "]
+        .iter()
+        .find_map(|marker| {
+            let tail = &lower[lower.find(marker)? + marker.len()..];
+            let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse::<u64>().ok()
+        })
+}
+
+fn spotify_rate_limited_error(remaining: std::time::Duration) -> String {
+    let seconds = remaining.as_secs().max(1);
+    format!("RATE_LIMITED: {SPOTIFY_RATE_LIMITED_MESSAGE} (retry in {seconds} seconds, HTTP 429)")
+}
+
+/// Remember a Spotify catalog rate limit; returns the (unchanged) error.
+fn note_spotify_catalog_rate_limit(error: String) -> String {
+    if error.starts_with("RATE_LIMITED:") {
+        let seconds = spotify_retry_after_seconds(&error)
+            .unwrap_or(SPOTIFY_RATE_LIMIT_DEFAULT_SECS)
+            .clamp(1, SPOTIFY_RATE_LIMIT_MAX_SECS);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+        if let Ok(mut current) = SPOTIFY_CATALOG_RATE_LIMIT_UNTIL.lock() {
+            *current = Some(current.map_or(until, |existing| existing.max(until)));
+        }
+    }
+    error
+}
+
+/// Time left before exact Spotify catalog lookups may be sent again.
+pub(crate) fn spotify_catalog_rate_limit_remaining() -> Option<std::time::Duration> {
+    let mut current = SPOTIFY_CATALOG_RATE_LIMIT_UNTIL.lock().ok()?;
+    let remaining = (*current)?.saturating_duration_since(std::time::Instant::now());
+    if remaining.is_zero() {
+        *current = None;
+        return None;
+    }
+    Some(remaining)
+}
+
+/// User-facing reason when a Spotify track could not be read while rate limited.
+pub(crate) fn spotify_rate_limited_reason() -> Option<String> {
+    spotify_catalog_rate_limit_remaining().map(|remaining| {
+        format!(
+            "{SPOTIFY_RATE_LIMITED_MESSAGE} (about {} seconds)",
+            remaining.as_secs().max(1)
+        )
+    })
+}
+
 const ALIAS_HYDRATION_CACHE: &str = "artists.spotify-alias-hydration.v1";
 pub(crate) fn alias_hydration_identity(track: &Track) -> Value {
     json!({"id":track.id,"provider":track.provider,"providerId":track.provider_id,"sourceUrl":track.source_url,
@@ -3195,10 +3254,21 @@ impl RemotePlaylistService {
     }
 
     /// Read one exact Spotify catalog track without persisting it to the local library.
+    /// While Spotify is rate limiting, an already saved copy of the same exact
+    /// track is returned instead of failing; otherwise the error says so
+    /// (with the Retry-After time) and no request is sent until it expires.
     pub async fn get_remote_track(&self, provider: &str, track_id: &str) -> Result<Track> {
-        self.get_remote_track_with_account(provider, track_id)
-            .await
-            .map(|(track, _account_id)| track)
+        match self.get_remote_track_with_account(provider, track_id).await {
+            Ok((track, _account_id)) => Ok(track),
+            Err(error) if provider == "spotify" && error.starts_with("RATE_LIMITED:") => self
+                .store
+                .get_track(&format!("spotify:{track_id}"))
+                .ok()
+                .flatten()
+                .filter(|track| track.provider == "spotify" && track.provider_id == track_id)
+                .ok_or(error),
+            Err(error) => Err(error),
+        }
     }
 
     /// Same exact lookup with the account identity that guarded the provider response.
@@ -3225,10 +3295,16 @@ impl RemotePlaylistService {
         if provider != "spotify" || !valid_spotify_id(track_id) {
             return Err("Invalid Spotify track identity".into());
         }
+        // Respect Spotify's Retry-After instead of re-sending exact lookups
+        // into an active rate limit (which only extends it).
+        if let Some(remaining) = spotify_catalog_rate_limit_remaining() {
+            return Err(spotify_rate_limited_error(remaining));
+        }
         let result = self
             .bridge
             .provider_operation(provider, "getTrack", json!({"trackId":track_id}))
-            .await?;
+            .await
+            .map_err(note_spotify_catalog_rate_limit)?;
         self.ensure_response_account(provider, &result, &account.id)?;
         let items = result
             .get("items")
@@ -12967,3 +13043,39 @@ pub(crate) use catalog_duration_proof::PreparedCatalogDuration;
 
 #[path = "spotify_release_evidence.rs"]
 pub(crate) mod spotify_release_evidence;
+
+#[cfg(test)]
+mod spotify_rate_limit_tests {
+    use super::*;
+
+    #[test]
+    fn retry_after_is_read_from_bridge_and_public_messages() {
+        assert_eq!(
+            spotify_retry_after_seconds(
+                "RATE_LIMITED: Spotify is rate limiting requests. Try again in 57 seconds. (phase=catalog_rest, HTTP 429)"
+            ),
+            Some(57)
+        );
+        assert_eq!(
+            spotify_retry_after_seconds("RATE_LIMITED: retry after 9 seconds"),
+            Some(9)
+        );
+        assert_eq!(
+            spotify_retry_after_seconds("RATE_LIMITED: Spotify public embed returned 429"),
+            None
+        );
+        // Not a rate limit: the gate is untouched and the error passes through.
+        assert_eq!(
+            note_spotify_catalog_rate_limit("TRACK_NOT_FOUND: gone".into()),
+            "TRACK_NOT_FOUND: gone"
+        );
+        let message = spotify_rate_limited_error(std::time::Duration::from_millis(1500));
+        assert!(message.starts_with("RATE_LIMITED: "));
+        assert!(message.contains(SPOTIFY_RATE_LIMITED_MESSAGE));
+        assert!(message.contains("retry in 1 seconds"));
+        assert_eq!(
+            crate::playback_failure::classify(&message).category,
+            crate::playback_failure::FailureCategory::RateLimited
+        );
+    }
+}

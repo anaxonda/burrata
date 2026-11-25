@@ -408,6 +408,21 @@ const LIBRARY_TABLES: &[TableSpec] = &[
         name: "library_album_reconciliation",
         columns: &["local_ref", "catalog_ref", "state", "payload"],
     },
+    // Appended last: earlier entries are addressed by index.
+    TableSpec {
+        name: "track_bookmarks",
+        columns: &[
+            "id",
+            "recording_id",
+            "source_key",
+            "track_snapshot",
+            "position_seconds",
+            "name",
+            "note",
+            "created_at",
+            "updated_at",
+        ],
+    },
 ];
 
 // Durable, user-authored settings. Unknown settings are excluded by design.
@@ -2336,6 +2351,24 @@ fn merge_library(
             .find(|s| s.name == "library_album_reconciliation")
             .unwrap();
         merge_simple_table(source, target, spec.name, spec, &[], summary)?;
+    }
+    // User-authored seek-bar bookmarks; follow restored recordings to their new IDs.
+    if table_exists(source, "track_bookmarks")? {
+        let spec = LIBRARY_TABLES
+            .iter()
+            .find(|s| s.name == "track_bookmarks")
+            .unwrap();
+        for mut row in read_rows(source, spec.name, spec.columns)? {
+            if let Some(mapped) = row
+                .get("recording_id")
+                .and_then(sql_text)
+                .and_then(|id| recording_mapping.get(id))
+                .cloned()
+            {
+                row.insert("recording_id".into(), SqlValue::Text(mapped));
+            }
+            insert_values(target, spec.name, spec.columns, &row, true)?;
+        }
     }
     if table_exists(source, "library_entity_saves")? {
         for mut row in read_rows(

@@ -1,5 +1,7 @@
 <script lang="ts">
   import LanguagePicker from "./LanguagePicker.svelte";
+  import InfoPopover from "./InfoPopover.svelte";
+  import SettingRow from "./SettingRow.svelte";
   import { onMount, onDestroy } from "svelte";
   import { call, desktop } from "./lib/api";
   interface LyricsTranslationConfig { provider?: "openaiCompatible" | "googleFree" | "auto"; enabled: boolean; baseUrl: string; model: string; targetLanguage: string }
@@ -120,30 +122,31 @@
     finally { busy = false; }
   }
   async function guide(url: string) { try { await call("open_external_url", { url }); } catch (error) { message = String(error); } }
-  const credentialLabel = (value?: Credential) => value?.error ? "Secure store unavailable — use session-only" : value?.present ? value.sessionOnly ? "Connected for this session" : "Credential saved securely" : "Not configured";
+  const credentialLabel = (value?: Credential) => value?.error ? "Secure store unavailable — use session-only" : value?.present ? value.sessionOnly ? "Key kept for this session" : "Key saved" : "Not set up";
+  const failedChecks = $derived(checks.filter(check => !check.available));
 </script>
 
-<section class="settings-card connection-card" aria-labelledby="connections-title">
-  <h2 id="connections-title">API keys & services</h2>
-  <p>Optional services for discovery, summaries and translation.</p>
-  <details id="ai-connection"><summary>AI summaries &amp; translation · {credentialLabel(status?.lyricsTranslationCredential)}</summary>
-    <p>One AI connection for song summaries, set context and optional lyrics translation.</p>
+<section class="settings-group connection-card" aria-labelledby="connections-title">
+  <h2 id="connections-title">Services &amp; API keys</h2>
+  <p class="settings-group-hint">Optional services for discovery, summaries and translation.</p>
+  <details id="ai-connection"><summary>AI summaries &amp; translation · {credentialLabel(status?.lyricsTranslationCredential)}{config.lyricsTranslation?.enabled ? " · Translation on" : ""}</summary>
+    <div class="connection-intro"><p>One AI connection for song summaries, set context and lyrics translation.</p><InfoPopover label="About AI costs">Your AI provider may charge for use. Summaries work even when lyrics translation is off.</InfoPopover></div>
     <button type="button" onclick={() => { config.lyricsTranslation!.baseUrl = "https://openrouter.ai/api/v1"; config.lyricsTranslation!.model = "openai/gpt-6-luna"; }}>Use OpenRouter · GPT-6 Luna</button>
     <label>API endpoint<input aria-label="AI API endpoint" type="url" autocomplete="url" bind:value={config.lyricsTranslation!.baseUrl} placeholder="https://openrouter.ai/api/v1" /></label>
     <label>Model<input aria-label="AI model" type="text" autocomplete="off" bind:value={config.lyricsTranslation!.model} placeholder="openai/gpt-6-luna" /></label>
     <label>API key<input aria-label="AI API key" type="password" autocomplete="new-password" bind:value={lyricsTranslationKey} placeholder={status?.lyricsTranslationCredential?.present ? "Leave blank to keep saved key" : "Provider API key"} /></label>
     {#if status?.lyricsTranslationCredential?.present}<label class="check"><input type="checkbox" bind:checked={clear.lyricsTranslation} /> Remove saved AI key</label>{/if}
-    <small>Your AI provider may charge for use. Summaries work even when lyrics translation is off.</small>
-  </details>
-  <details id="lyrics-translation-connection"><summary>Lyrics translation · {config.lyricsTranslation?.enabled ? "On" : "Off"}</summary>
-    <label class="check"><input type="checkbox" bind:checked={config.lyricsTranslation!.enabled} /> Enable lyrics translation</label>
-    <label>Service<select aria-label="Lyrics translation service" value={config.lyricsTranslation!.provider ?? "openaiCompatible"} onchange={(event) => { config.lyricsTranslation!.provider = event.currentTarget.value as "openaiCompatible" | "googleFree" | "auto"; }}><option value="auto">Free first · AI fallback</option><option value="googleFree">Google Translate · free</option><option value="openaiCompatible">AI · shared connection</option></select></label>
-    <small>{config.lyricsTranslation!.provider === "googleFree" ? "No API key required. The free service may be rate limited." : "Uses the AI connection above. Translation starts when you choose Show translation."}</small>
-    <LanguagePicker value={config.lyricsTranslation!.targetLanguage} onChange={language=>{config.lyricsTranslation!.targetLanguage=language;}} />
+    <div id="lyrics-translation-connection" class="connection-subsection">
+      <h3>Lyrics translation</h3>
+      <label class="check"><input type="checkbox" bind:checked={config.lyricsTranslation!.enabled} /> Translate lyrics</label>
+      <label>Service<select aria-label="Lyrics translation service" value={config.lyricsTranslation!.provider ?? "openaiCompatible"} onchange={(event) => { config.lyricsTranslation!.provider = event.currentTarget.value as "openaiCompatible" | "googleFree" | "auto"; }}><option value="auto">Free first · AI fallback</option><option value="googleFree">Google Translate · free</option><option value="openaiCompatible">AI · shared connection</option></select></label>
+      <small>{config.lyricsTranslation!.provider === "googleFree" ? "No API key required. The free service may be rate limited." : "Uses the AI connection above. Starts when you choose Show translation."}</small>
+      <LanguagePicker value={config.lyricsTranslation!.targetLanguage} onChange={language=>{config.lyricsTranslation!.targetLanguage=language;}} />
+    </div>
   </details>
   <details id="soulseek-connection" ontoggle={(event) => { slskdOpen = event.currentTarget.open; if (slskdOpen && status) { void loadShares(); void loadDownloadSettings(); } }}>
     <summary>Soulseek / slskd · {credentialLabel(status?.slskdCredential)}</summary>
-    <p>Run slskd on this computer as a separate background service. Burrata uses its API and copies completed files from its download folder; you do not need a public server.</p>
+    <div class="connection-intro"><p>Search and download from Soulseek through a local slskd service.</p><InfoPopover label="About slskd">Run slskd on this computer as a separate background service. Burrata uses its API and copies completed files from its download folder; you do not need a public server.</InfoPopover></div>
     <label class="check"><input type="checkbox" bind:checked={config.slskd.enabled} /> Enable Soulseek search and downloads</label>
     <label>slskd address<input aria-label="slskd address" bind:value={config.slskd.baseUrl} placeholder="http://localhost:5030" /></label>
     <label>Completed-download folder<input aria-label="slskd completed-download folder" bind:value={config.slskd.downloadsPath} placeholder="Absolute path to slskd’s downloads folder" /></label>
@@ -151,7 +154,7 @@
     <label class="check"><input type="checkbox" bind:checked={clear.slskd} /> Remove saved slskd key</label>
     <section class="slskd-shares" aria-labelledby="slskd-shares-title">
       <h3 id="slskd-shares-title">Folders shared by slskd</h3>
-      <p class="sharing-warning">Files in shared folders are visible to other Soulseek users. Share only music you intend to make public; never your home or personal-document folders.</p>
+      <p class="sharing-warning">Files in shared folders are visible to other Soulseek users. This includes any folder you add. Share only music you intend to make public; never your home or personal-document folders.</p>
       <p class="share-setup-note">Burrata reads slskd’s configured shares. Use the folder controls below for the managed local service; for a separately configured service, edit its slskd configuration and rescan here.</p>
       {#if sharesLoading}<p role="status">Reading configured shares…</p>
       {:else if slskdSharesStatus?.shares.length}<ul aria-label="Configured shared folders">{#each slskdSharesStatus.shares as share (share.id)}<li><strong>{share.alias || share.localPath || share.remotePath || "Shared folder"}</strong>{#if share.localPath || share.remotePath}<small>{share.localPath ?? share.remotePath}</small>{/if}<small>{share.files} files · {share.directories} folders{#if share.excluded} · exclusions applied{/if}</small>{#if slskdSharesStatus.managed && slskdSharesStatus.canEdit && /^[a-f0-9]{16}$/i.test(share.id)}<button class="remove-share" disabled={sharesBusy} onclick={() => void removeManagedShare(share.id)}>Remove this folder</button>{/if}</li>{/each}</ul>
@@ -159,7 +162,6 @@
       {#if slskdSharesStatus?.managed && slskdSharesStatus.canEdit}
         <p class="share-setup-note">Choose one music folder at a time. Burrata mounts managed shares read-only for slskd; it does not alter your files.</p>
         <label>Folder path on this computer<input aria-label="Folder path on this computer" type="text" autocomplete="off" bind:value={shareDirectoryPath} placeholder="Absolute path to a music folder" /></label>
-        <p class="sharing-warning">Files in a folder you add become visible to other Soulseek users. Share only music you intend to make public; never your home or personal-document folders.</p>
         <button disabled={sharesBusy || sharesLoading || !shareDirectoryPath.trim()} onclick={() => void addManagedShare()}>{sharesBusy ? "Adding folder…" : "Add folder to shares"}</button>
       {:else if slskdSharesStatus?.managed && !slskdSharesStatus.canEdit}
         <p class="share-setup-note">Folder changes are unavailable for this managed service. {slskdSharesStatus.guidance}</p>
@@ -171,6 +173,7 @@
       {#if slskdSharesStatus?.warning}<p role="status">Could not read the running daemon’s shares: {slskdSharesStatus.warning}</p>{/if}
       {#if sharesMessage}<p role="status">{sharesMessage}</p>{/if}
     </section>
+    <details class="slskd-download-details"><summary>Advanced: slskd download behavior</summary>
     <section class="slskd-download-settings" aria-labelledby="slskd-download-settings-title">
       <h3 id="slskd-download-settings-title">Download behavior</h3>
       {#if downloadLoading}<p role="status">Reading download settings…</p>
@@ -192,11 +195,12 @@
       {/if}
       {#if downloadMessage && downloadState?.canEdit}<p role="status">{downloadMessage}</p>{/if}
     </section>
+    </details>
     <button onclick={() => void guide("https://github.com/slskd/slskd#quick-start")}>slskd setup guide ↗</button>
   </details>
   <details id="discogs-connection">
     <summary>Discogs · {credentialLabel(status?.discogsCredential)}</summary>
-    <p>Burrata can look up known public releases with this setting on. A personal token enables Discogs catalog search.</p>
+    <div class="connection-intro"><p>Release lookups; a personal token adds catalog search.</p><InfoPopover label="About Discogs">Burrata can look up known public releases with this setting on. A personal token enables Discogs catalog search.</InfoPopover></div>
     <button disabled={busy} onclick={() => void importOneTagger()}>Import token from OneTagger</button>
     <label class="check"><input type="checkbox" bind:checked={config.discogsEnabled} /> Use Discogs metadata</label>
     <label>Personal token<input aria-label="Discogs token" type="password" autocomplete="off" bind:value={discogsToken} placeholder={status?.discogsCredential.present ? "Leave blank to keep saved token" : "Discogs personal access token"} /></label>
@@ -205,28 +209,39 @@
   </details>
   <details id="lastfm-connection">
     <summary>Last.fm · {credentialLabel(status?.lastfmCredential)}</summary>
-    <p>Popularity-ranked tracks on artist pages. MusicBrainz identities and credits work without a key.</p>
+    <div class="connection-intro"><p>Popularity-ranked tracks on artist pages.</p><InfoPopover label="About Last.fm">MusicBrainz identities and credits work without a key.</InfoPopover></div>
     <label class="check"><input type="checkbox" bind:checked={config.lastfmEnabled} /> Use Last.fm top tracks</label>
     <label>API key<input aria-label="Last.fm API key" type="password" autocomplete="off" bind:value={lastfmKey} placeholder={status?.lastfmCredential.present ? "Leave blank to keep saved key" : "Last.fm API key"} /></label>
     <label class="check"><input type="checkbox" bind:checked={clear.lastfm} /> Remove saved Last.fm key</label>
     <button onclick={() => void guide("https://www.last.fm/api/account/create")}>Get a Last.fm API key ↗</button>
   </details>
   <details id="acoustid-connection"><summary>AcoustID · {credentialLabel(status?.acoustidCredential)}</summary>
-    <p>Optional audio-fingerprint identification for newly downloaded tracks. Requires a registered application key; fingerprints are generated locally and looked up online.</p>
+    <div class="connection-intro"><p>Identify new downloads by audio fingerprint.</p><InfoPopover label="About AcoustID">Optional audio-fingerprint identification for newly downloaded tracks. Requires a registered application key; fingerprints are generated locally and looked up online.</InfoPopover></div>
     <label class="check"><input type="checkbox" bind:checked={config.acoustidEnabled} /> Use AcoustID recognition</label>
     <label>Application key<input aria-label="AcoustID application key" type="password" autocomplete="off" bind:value={acoustidKey} placeholder={status?.acoustidCredential?.present ? "Leave blank to keep saved key" : "AcoustID application key"} /></label>
     <label class="check"><input type="checkbox" bind:checked={clear.acoustid} /> Remove saved AcoustID key</label>
     <button onclick={()=>void guide("https://acoustid.org/webservice")}>AcoustID setup ↗</button>
   </details>
-  <label class="check"><input type="checkbox" bind:checked={sessionOnly} /> Keep new credentials only for this session</label>
-  <small>Credentials use your operating system’s secure store. Choose session-only if it is unavailable; keys are never saved in the library database.</small>
+  <SettingRow id="credential-session-setting" label="Keep new keys for this session only" infoLabel="About credential storage" info="Keys normally use your operating system’s secure store. Turn this on if it is unavailable. Keys are never saved in the library database.">
+    <input type="checkbox" class="setting-switch" bind:checked={sessionOnly} />
+  </SettingRow>
   <div class="detail-actions"><button class="primary" disabled={busy || !status} onclick={() => void save()}>Save connections</button><button disabled={busy || !status} onclick={() => void test()}>Test saved connections</button></div>
   {#if message}<p role="status">{message}</p>{/if}
-  {#each checks as check}<p>{check.available ? "✓" : "○"} {check.provider}: {check.message}</p>{/each}
+  {#if checks.length && !failedChecks.length}<p role="status">All saved connections responded.</p>{/if}
+  {#each failedChecks as check}<p class="connection-check-failed">○ {check.provider}: {check.message}</p>{/each}
 </section>
 
 <style>
-  details { margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+  details { margin: 10px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+  .settings-group-hint { margin: 4px 0 0; font-size: 12px; }
+  .connection-intro { display: flex; align-items: center; gap: 8px; }
+  .connection-intro p { margin: 8px 0; font-size: 12px; }
+  .connection-subsection { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
+  .connection-subsection h3 { margin: 0; font-size: 13px; }
+  .slskd-download-details { padding: 10px 12px; }
+  .slskd-download-details > summary { font-size: 12px; }
+  .connection-check-failed { color: var(--warning, #d39c45); }
+  .detail-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
   summary { cursor: pointer; font-weight: 600; }
   p, small { color: var(--muted); line-height: 1.5; }
   label { display: grid; gap: 6px; margin: 12px 0; }

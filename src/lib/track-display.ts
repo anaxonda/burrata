@@ -108,3 +108,22 @@ export function trackDisplayVersion(track: Track): string {
   }
   return label;
 }
+
+export type ShortArtistCredit = { text: string; full: string; truncated: boolean; hidden: number };
+
+/** Names in a comma/ampersand-separated credit string. */
+export function artistCreditNames(artist: string): string[] {
+  return artist.split(/\s*(?:,|&)\s*/u).map(name => name.trim()).filter(Boolean);
+}
+
+/**
+ * Long credit lists show the first two names plus "+N more" when more than
+ * three names are credited. `full` keeps the original string for tooltips.
+ */
+export function shortArtistCredit(artist: string | null | undefined): ShortArtistCredit {
+  const full = (artist ?? "").trim();
+  const names = artistCreditNames(full);
+  if (names.length <= 3) return { text: full, full, truncated: false, hidden: 0 };
+  const hidden = names.length - 2;
+  return { text: `${names[0]}, ${names[1]} +${hidden} more`, full, truncated: true, hidden };
+}

@@ -290,6 +290,85 @@ async fn choose_music_directory(
     save_settings(app, state, settings)?;
     Ok(Some(directory))
 }
+/// A Spotify link passed on the command line (for example by the desktop's
+/// URL handler). Held until the frontend asks for it after registering its
+/// listeners, so the link is never emitted before anything can receive it.
+static LAUNCH_SPOTIFY_LINK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Canonical `https://open.spotify.com/{kind}/{id}` for a supported argument:
+/// an open.spotify.com URL (optionally with an `intl-xx` locale segment and a
+/// query) or a `spotify:{kind}:{id}` URI.
+fn spotify_link_from_arg(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.len() > 2048 {
+        return None;
+    }
+    let valid = |kind: &str, id: &str| {
+        matches!(kind, "track" | "artist" | "album" | "playlist")
+            && id.len() == 22
+            && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    };
+    if let Some(rest) = raw.strip_prefix("spotify:") {
+        let (kind, id) = rest.split_once(':')?;
+        return valid(kind, id).then(|| format!("https://open.spotify.com/{kind}/{id}"));
+    }
+    let url = url::Url::parse(raw).ok()?;
+    if url.scheme() != "https"
+        || url.host_str() != Some("open.spotify.com")
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    let segments = url
+        .path_segments()?
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>();
+    let (kind, id) = match segments.as_slice() {
+        [kind, id] => (*kind, *id),
+        [locale, kind, id] if locale.starts_with("intl-") && locale.len() <= 10 => (*kind, *id),
+        _ => return None,
+    };
+    valid(kind, id).then(|| format!("https://open.spotify.com/{kind}/{id}"))
+}
+
+fn launch_spotify_link(args: impl IntoIterator<Item = String>) -> Option<String> {
+    args.into_iter()
+        .take(32)
+        .find_map(|arg| spotify_link_from_arg(&arg))
+}
+
+#[tauri::command]
+fn take_launch_spotify_link() -> Option<String> {
+    LAUNCH_SPOTIFY_LINK
+        .lock()
+        .ok()
+        .and_then(|mut link| link.take())
+}
+
+#[cfg(test)]
+mod launch_spotify_link_tests {
+    use super::*;
+
+    #[test]
+    fn launch_arguments_accept_spotify_urls_and_uris_only() {
+        assert_eq!(
+            launch_spotify_link(["--flag".to_owned(), "spotify:track:4uLU6hMCjMI75M1A2tKUQC".to_owned()]),
+            Some("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC".into())
+        );
+        assert_eq!(
+            spotify_link_from_arg("https://open.spotify.com/intl-de/album/4uLU6hMCjMI75M1A2tKUQC?si=abc"),
+            Some("https://open.spotify.com/album/4uLU6hMCjMI75M1A2tKUQC".into())
+        );
+        assert_eq!(spotify_link_from_arg("http://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"), None);
+        assert_eq!(spotify_link_from_arg("https://evil.test/track/4uLU6hMCjMI75M1A2tKUQC"), None);
+        assert_eq!(spotify_link_from_arg("spotify:show:4uLU6hMCjMI75M1A2tKUQC"), None);
+        assert_eq!(spotify_link_from_arg("spotify:track:short"), None);
+        assert_eq!(launch_spotify_link(["/home/user/music.mp3".to_owned()]), None);
+    }
+}
+
 #[tauri::command]
 fn get_browser_install_status() -> install_integration::InstallStatus {
     install_integration::status()
@@ -577,6 +656,13 @@ async fn resolve_radio_station_artwork(
     station_id: String,
 ) -> Result<Option<String>> {
     radio::resolve_station_artwork(station_id, &state.store).await
+}
+#[tauri::command]
+async fn resolve_radio_station_artwork_large(
+    state: State<'_, AppState>,
+    station_id: String,
+) -> Result<Option<String>> {
+    radio::resolve_station_artwork_large(station_id, &state.store).await
 }
 
 #[tauri::command]
@@ -882,11 +968,16 @@ fn ack_factory_reset(state: State<'_, AppState>, reset_id: uuid::Uuid) -> Result
     factory_reset::acknowledge(&state.profile_dir, reset_id)
 }
 
+// Async + blocking pool: counting pending source preparation reads the whole
+// library, and a synchronous command would run on (and freeze) the main thread.
 #[tauri::command]
-fn get_restore_work_policy(
+async fn get_restore_work_policy(
     state: State<'_, AppState>,
 ) -> Result<restore_work_policy::RestoreWorkPolicyState> {
-    restore_work_policy::state(&state.store)
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || restore_work_policy::state(&store))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -3834,9 +3925,17 @@ fn playback_snapshot_track_id(snapshot: &serde_json::Value) -> Option<String> {
         .map(str::to_owned)
 }
 #[tauri::command]
-fn set_automation_frontend_ready(state: State<'_, AppState>, ready: bool) {
+fn set_automation_frontend_ready(
+    state: State<'_, AppState>,
+    ready: bool,
+    startup_timings: Option<serde_json::Value>,
+    time_origin_ms: Option<f64>,
+) {
     state.automation.set_frontend_ready(ready);
     if ready {
+        state
+            .automation
+            .record_startup_timings(startup_timings.as_ref(), time_origin_ms);
         state
             .startup_readiness
             .store(true, std::sync::atomic::Ordering::Release);
@@ -6518,6 +6617,92 @@ async fn get_saved_track_detections(
         let key = saved_track_detection_key(&state.store, &track)
             .ok_or("This track has no stable saved source identity for track detections")?;
         playing_track_detections::read(&state.store, &key)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn track_bookmark_source_key(store: &Store, track: &models::Track) -> Result<String> {
+    saved_track_detection_key(store, track)
+        .map(|key| key.as_str().to_owned())
+        .ok_or_else(|| "This track has no stable source identity for bookmarks".to_owned())
+}
+
+/// Bookmarks for one playable source. Keys come from the same persisted
+/// source identity as saved track detections; callers cannot choose a key.
+#[tauri::command]
+async fn list_track_bookmarks(
+    app: tauri::AppHandle,
+    track: models::Track,
+) -> Result<Vec<storage::bookmarks::TrackBookmark>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let key = track_bookmark_source_key(&state.store, &track)?;
+        state.store.list_track_bookmarks(&key)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn create_track_bookmark(
+    app: tauri::AppHandle,
+    track: models::Track,
+    position_seconds: f64,
+    name: Option<String>,
+) -> Result<storage::bookmarks::TrackBookmark> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let key = track_bookmark_source_key(&state.store, &track)?;
+        let recording_id = (!track.id.is_empty()).then(|| track.id.clone());
+        state.store.create_track_bookmark(
+            &key,
+            recording_id.as_deref(),
+            &track,
+            position_seconds,
+            name.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn update_track_bookmark(
+    app: tauri::AppHandle,
+    id: String,
+    name: String,
+    note: String,
+) -> Result<storage::bookmarks::TrackBookmark> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>()
+            .store
+            .update_track_bookmark(&id, &name, &note)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn delete_track_bookmark(app: tauri::AppHandle, id: String) -> Result<bool> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>().store.delete_track_bookmark(&id)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn list_all_track_bookmarks(
+    app: tauri::AppHandle,
+    query: Option<String>,
+    limit: u32,
+    offset: u32,
+) -> Result<storage::bookmarks::TrackBookmarkPage> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>()
+            .store
+            .list_all_track_bookmarks(query.as_deref(), limit, offset)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -9558,9 +9743,35 @@ fn webview_media_event_trace_script() -> &'static str {
     }
 }
 
+/// A second launch (e.g. the OS opening a Spotify link) hands its arguments to
+/// the running app instead of starting another one. Isolated development and
+/// qualification launches set BURRATA_MULTI_INSTANCE=1 so they can run beside
+/// the user's app with their own profile.
+fn app_builder() -> tauri::Builder<tauri::Wry> {
+    let builder = tauri::Builder::default();
+    if std::env::var("BURRATA_MULTI_INSTANCE").is_ok_and(|value| value == "1") {
+        return builder;
+    }
+    builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+        if let Some(link) = launch_spotify_link(argv.into_iter().skip(1)) {
+            let _ = app.emit_to("main", "open-spotify-link", link);
+        }
+    }))
+}
+
 pub fn run() {
     // Opt-in diagnostic; default builds install no logger and alter no protocol behavior.
     artwork_protocol_trace::initialize();
+    if let Some(link) = launch_spotify_link(std::env::args().skip(1)) {
+        if let Ok(mut pending) = LAUNCH_SPOTIFY_LINK.lock() {
+            *pending = Some(link);
+        }
+    }
     let mut context = tauri::generate_context!();
     if let Some(main_window) = context
         .config_mut()
@@ -9572,7 +9783,7 @@ pub fn run() {
         // Windows keeps native drag/drop disabled so HTML file reordering remains available.
         main_window.drag_drop_enabled = !cfg!(target_os = "windows");
     }
-    tauri::Builder::default()
+    app_builder()
         .append_invoke_initialization_script(webview_media_event_trace_script())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -9969,9 +10180,89 @@ pub fn run() {
             // and newly acquired-file processing keep their separate actions.
             let startup_diagnostics = Arc::new(std::sync::Mutex::new(diagnostics));
             let sort_availability_backfill = Arc::new(SortAvailabilityBackfill::new(store.clone(), playback.clone(), playback_resolution.clone(), app.handle().clone()));
+            // Fill library search text for listings saved before it existed; the
+            // worker yields to playback startup and stops once nothing is stale.
+            sort_availability_backfill.request();
+            {
+                // Rebuild the artist/album projection in the background once it has
+                // been stale for a few seconds (pages keep serving the previous one),
+                // at most every 20 s during bulk changes, and never during playback start.
+                storage::library::SERVE_PREVIOUS_ENTITIES.store(true, std::sync::atomic::Ordering::Relaxed);
+                // The rebuild reads every saved track for seconds; run it on its own
+                // connection (WAL lets the app's connection keep reading meanwhile)
+                // so it never holds the shared store lock that every command waits on.
+                let rebuild_database = dir.join("burrata.sqlite");
+                let store = store.clone();
+                let playback = playback.clone();
+                let app_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut stale_ticks = 0u32;
+                    let mut last_rebuild: Option<std::time::Instant> = None;
+                    let mut rebuild_store: Option<Arc<Store>> = None;
+                    // Leave startup I/O alone; the previous projection is served meanwhile.
+                    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        let starting = {
+                            let updates = playback.subscribe();
+                            let snapshot = updates.borrow();
+                            let status = snapshot["status"].as_str().unwrap_or_default();
+                            status == "resolving"
+                                || (status == "buffering" && snapshot["diagnostics"]["firstAudioMs"].is_null())
+                        };
+                        let dirty = {
+                            let store = store.clone();
+                            tokio::task::spawn_blocking(move || store.library_entities_dirty())
+                                .await
+                                .ok()
+                                .and_then(|result| result.ok())
+                                .unwrap_or(false)
+                        };
+                        stale_ticks = if dirty { stale_ticks + 1 } else { 0 };
+                        let spaced = last_rebuild.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(20));
+                        if stale_ticks < 2 || starting || !spaced {
+                            continue;
+                        }
+                        if rebuild_store.is_none() {
+                            let path = rebuild_database.clone();
+                            rebuild_store = tokio::task::spawn_blocking(move || Store::open(&path).map(Arc::new))
+                                .await
+                                .ok()
+                                .and_then(|opened| opened.ok());
+                        }
+                        let Some(worker_store) = rebuild_store.clone() else { continue };
+                        let rebuilt = tokio::task::spawn_blocking(move || worker_store.refresh_library_entities_if_dirty()).await;
+                        last_rebuild = Some(std::time::Instant::now());
+                        stale_ticks = 0;
+                        if matches!(rebuilt, Ok(Ok(true))) {
+                            let _ = app_handle.emit("library-entities-refreshed", ());
+                        }
+                    }
+                });
+            }
+            startup_mark("background_workers.started");
+            if startup_trace {
+                // Diagnostic only: report how long the main thread takes to run a no-op
+                // during the first seconds, which exposes anything blocking IPC dispatch.
+                let probe_app = app.handle().clone();
+                std::thread::spawn(move || {
+                    for _ in 0..60 {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        let sent = std::time::Instant::now();
+                        let (done_tx, done_rx) = std::sync::mpsc::channel();
+                        if probe_app.run_on_main_thread(move || { let _ = done_tx.send(()); }).is_err() { return; }
+                        let _ = done_rx.recv_timeout(std::time::Duration::from_secs(30));
+                        let lag = sent.elapsed().as_millis();
+                        if lag > 100 {
+                            eprintln!("[startup] main_thread_lag_ms={lag} at_ms={}", startup_started.elapsed().as_millis());
+                        }
+                    }
+                });
+            }
             let playback_provider_session_status = std::sync::Mutex::new(managed_provider_session.status());
             source_preparation::schedule_saved(acquisition.clone());
             app.manage(AppState { discovery, autotag, store, _profile_lock: profile_lock, profile_dir: dir, factory_reset_freeze: Arc::default(), backup_manager, import_drops, directory_browser, automation, playback, _system_media: system_media, #[cfg(target_os = "linux")] _mpris: mpris, local_audio, subsonic, jellyfin, webview_audio_transport, webview_audio_transcoder, acquisition, diagnostics: startup_diagnostics, browser, managed_provider_session, playback_provider_session_status, remote_playlists, preview_warmup_cancel:std::sync::Mutex::new(None), playback_resolution, startup_readiness, webview_identification: webview_identification::WebViewIdentification::default(), connections, artists, analysis, analysis_selection_jobs: analysis_selection::AnalysisSelectionJobs::new(), stream_analysis_selection_jobs: analysis_stream_selection::SelectedStreamAnalysisJobs::new(), loudness_analysis_jobs: Arc::default(), waveform_analysis_jobs: Arc::default(), history, playlist_watcher: std::sync::Mutex::new(playlist_watcher), provider_reads: Arc::new(provider_read_requests::ProviderReadRequests::default()), sort_availability_backfill, backup_frontend_preference_session_id });
+            startup_mark("setup.end");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -9989,7 +10280,7 @@ pub fn run() {
             browse_subsonic, get_subsonic_track_artwork, refresh_subsonic, seed_subsonic,
             get_jellyfin_status, connect_jellyfin, disconnect_jellyfin, refresh_jellyfin, set_jellyfin_preferences, browse_jellyfin, get_jellyfin_track_artwork,
             youtube_support_status,youtube_support_check,youtube_support_update,youtube_support_rollback,youtube_support_diagnose,
-            get_radio_stations, rename_radio_station,  resolve_radio_station_artwork, get_station_details, poll_radio_station, identify_radio_station, get_mpv_status, open_in_mpv,
+            get_radio_stations, rename_radio_station,  resolve_radio_station_artwork, resolve_radio_station_artwork_large, take_launch_spotify_link, get_station_details, poll_radio_station, identify_radio_station, get_mpv_status, open_in_mpv,
             search_radio_stations, add_radio_station, add_custom_radio_station, edit_radio_station_url, get_radio_playlist_option, set_radio_playlist_option, list_radio_playlist_targets, remove_radio_station,
             get_radio_metadata,
             get_sidebar_layout,
@@ -10023,6 +10314,11 @@ pub fn run() {
             cancel_playing_track_identification,
             get_playing_track_detections,
             get_saved_track_detections,
+            list_track_bookmarks,
+            create_track_bookmark,
+            update_track_bookmark,
+            delete_track_bookmark,
+            list_all_track_bookmarks,
             set_playing_track_detection_enabled,
             detect_playing_track_segment,
             set_favorite,

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import InfoPopover from "./InfoPopover.svelte";
+  import SettingRow from "./SettingRow.svelte";
   let { enabled = false, softNext = false, softTrackSelection = false, seconds = 5, onchange, onsoftnextchange, onsofttrackselectionchange }: {
     enabled?: boolean;
     softNext?: boolean;
@@ -10,16 +10,21 @@
     onsofttrackselectionchange?: (enabled: boolean) => void;
   } = $props();
 </script>
-<div class="crossfade">
-  <div class="heading"><label><input id="crossfade-settings" type="checkbox" checked={enabled} onchange={event => onchange(event.currentTarget.checked, seconds)} /><span>Crossfade songs</span></label><InfoPopover label="About crossfade">Blend songs during natural transitions, including albums. Changes apply to the next transition.</InfoPopover></div>
-  {#if onsoftnextchange}
-    <div class="heading"><label><input id="soft-next-setting" type="checkbox" checked={softNext} onchange={event => onsoftnextchange?.(event.currentTarget.checked)} /><span>Soft Next</span></label><InfoPopover label="About Soft Next">Fade when you skip to the next queued track. The current track keeps playing while the next track loads.</InfoPopover></div>
-  {/if}
-  {#if onsofttrackselectionchange}
-    <div class="heading"><label><input id="soft-track-selection-setting" type="checkbox" checked={softTrackSelection} onchange={event => onsofttrackselectionchange?.(event.currentTarget.checked)} /><span>Fade when selecting a track</span></label></div>
-  {/if}
-  {#if enabled || softNext || softTrackSelection}<label class="duration">Fade duration <select aria-label="Crossfade duration" value={seconds} onchange={event => onchange(enabled, Number(event.currentTarget.value))}>{#each Array.from({length:12}, (_, i) => i + 1) as n}<option value={n}>{n} {n === 1 ? "second" : "seconds"}</option>{/each}</select></label>{/if}
-</div>
-<style>
-  .crossfade{display:grid;gap:.5rem;padding:.85rem 0;border-top:1px solid var(--line,#454a50)}.heading{display:flex;align-items:center;gap:.45rem}.heading label{display:flex;flex-direction:row;align-items:center;gap:.5rem;margin:0;color:var(--text);font-size:.86rem}.heading input{width:auto;flex:none;margin:0}.duration{display:grid;gap:.35rem;margin:0;font-size:.86rem;max-width:15rem}
-</style>
+<SettingRow label="Crossfade songs" info="Blend songs during natural transitions, including albums. Changes apply to the next transition.">
+  <input id="crossfade-settings" class="setting-switch" type="checkbox" checked={enabled} onchange={event => onchange(event.currentTarget.checked, seconds)} />
+</SettingRow>
+{#if onsoftnextchange}
+  <SettingRow label="Fade when skipping" infoLabel="About Soft Next" info="Fade out when you skip to the next queued track. The current track keeps playing while the next one loads.">
+    <input id="soft-next-setting" class="setting-switch" type="checkbox" checked={softNext} onchange={event => onsoftnextchange?.(event.currentTarget.checked)} />
+  </SettingRow>
+{/if}
+{#if onsofttrackselectionchange}
+  <SettingRow label="Fade when picking a song" info="Fade into a song you choose from a list instead of cutting to it.">
+    <input id="soft-track-selection-setting" class="setting-switch" type="checkbox" checked={softTrackSelection} onchange={event => onsofttrackselectionchange?.(event.currentTarget.checked)} />
+  </SettingRow>
+{/if}
+{#if enabled || softNext || softTrackSelection}
+  <SettingRow label="Fade length" indent>
+    <select aria-label="Crossfade duration" value={seconds} onchange={event => onchange(enabled, Number(event.currentTarget.value))}>{#each Array.from({length:12}, (_, i) => i + 1) as n}<option value={n}>{n} {n === 1 ? "second" : "seconds"}</option>{/each}</select>
+  </SettingRow>
+{/if}

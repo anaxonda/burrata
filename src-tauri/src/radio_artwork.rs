@@ -8,6 +8,13 @@ use std::{collections::HashSet, time::Duration};
 const CACHE: &str = "radio.station-artwork.v2";
 const MAX_HTML: usize = 256 * 1024;
 const MAX_IMAGE: usize = 2 * 1024 * 1024;
+/// Full-screen station art: separate cache, larger inputs and output.
+const LARGE_CACHE: &str = "radio.station-artwork-large.v1";
+const MAX_LARGE_IMAGE: usize = 4 * 1024 * 1024;
+const MAX_MANIFEST: usize = 128 * 1024;
+const LARGE_EDGE: u32 = 600;
+const LARGE_MIN_EDGE: u32 = 192;
+const MAX_LARGE_OUTPUT: usize = 2 * 1024 * 1024;
 
 pub async fn resolve_station_artwork(
     station_id: String,
@@ -85,9 +92,274 @@ pub async fn resolve_station_artwork(
     Ok(data)
 }
 
+/// A higher-resolution station image for full-screen Now Playing. Ranks
+/// declared icon sizes (apple-touch-icon, `<link sizes>`, the web app
+/// manifest, `/apple-touch-icon.png`) and scales the winner to fit 600 px.
+/// Returns `None` when nothing better than a favicon exists; callers then
+/// keep the regular station favicon.
+pub async fn resolve_station_artwork_large(
+    station_id: String,
+    store: &Store,
+) -> Result<Option<String>, String> {
+    let station = get_radio_stations_saved(store)?
+        .into_iter()
+        .find(|s| s.id == station_id)
+        .ok_or("Radio station no longer exists")?;
+    let key = stable_url_hash(
+        &json!([
+            station.id,
+            station.stream_url,
+            station.favicon_url,
+            station.homepage_url
+        ])
+        .to_string(),
+    );
+    if let Some(cached) = store.get_provider_cache(LARGE_CACHE, &key)? {
+        return Ok(cached["dataUrl"].as_str().map(str::to_owned));
+    }
+    static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let work = async {
+        let _permit = LIMIT
+            .acquire()
+            .await
+            .map_err(|_| "Station artwork recovery stopped")?;
+        let mut candidates = Vec::new();
+        if let Some(homepage) = station
+            .homepage_url
+            .as_deref()
+            .and_then(|homepage| validate_stream_url(homepage).ok())
+        {
+            if let Ok((final_homepage, headers, html)) =
+                fetch_bounded(homepage, ArtworkResource::Homepage).await
+            {
+                let mime = headers
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if mime.starts_with("text/html") {
+                    let html = String::from_utf8_lossy(&html);
+                    let (icons, manifest) = discover_large_icons(&html, &final_homepage);
+                    candidates.extend(icons);
+                    if let Some(manifest) = manifest {
+                        if let Ok((manifest_url, _, body)) =
+                            fetch_bounded(manifest, ArtworkResource::Manifest).await
+                        {
+                            candidates.extend(manifest_icons(&body, &manifest_url));
+                        }
+                    }
+                }
+                if let Ok(touch) = final_homepage.join("/apple-touch-icon.png") {
+                    if touch.scheme() == "https" {
+                        candidates.push(IconCandidate {
+                            url: touch,
+                            declared: 180,
+                            touch: true,
+                        });
+                    }
+                }
+            }
+        }
+        if let Some(favicon) = station
+            .favicon_url
+            .as_deref()
+            .and_then(|value| url::Url::parse(value).ok())
+            .filter(|url| url.scheme() == "https")
+        {
+            candidates.push(IconCandidate {
+                url: favicon,
+                declared: 0,
+                touch: false,
+            });
+        }
+        let mut best: Option<(u32, Vec<u8>)> = None;
+        for candidate in rank_large_candidates(candidates).into_iter().take(5) {
+            let Ok((_, headers, bytes)) =
+                fetch_bounded(candidate.url, ArtworkResource::LargeIcon).await
+            else {
+                continue;
+            };
+            let mime = headers
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default();
+            if !supported_raster(mime, &bytes) {
+                continue;
+            }
+            let Ok(png) = decode_large(&bytes, LARGE_EDGE).await else {
+                continue;
+            };
+            let edge = png_edge(&png).unwrap_or(0);
+            if edge >= LARGE_MIN_EDGE {
+                best = Some((edge, png));
+                break;
+            }
+            if best.as_ref().map_or(true, |(seen, _)| edge > *seen) {
+                best = Some((edge, png));
+            }
+        }
+        // A tiny result would look no better than the favicon thumbnail.
+        best.filter(|(edge, _)| *edge > 128)
+            .map(|(_, png)| {
+                format!(
+                    "data:image/png;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(png)
+                )
+            })
+            .ok_or_else(|| "Station has no large artwork".to_owned())
+    };
+    let data = tokio::time::timeout(Duration::from_secs(15), work)
+        .await
+        .ok()
+        .and_then(Result::ok);
+    let _ = store.set_provider_cache(
+        LARGE_CACHE,
+        &key,
+        &json!({"dataUrl":data}),
+        if data.is_some() { 7 * 86400 } else { 3600 },
+    );
+    Ok(data)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct IconCandidate {
+    url: url::Url,
+    /// Largest declared edge in pixels; 0 when unknown.
+    declared: u32,
+    touch: bool,
+}
+
+/// Largest edge of a `sizes` attribute such as `"16x16 32x32"`; `any` and
+/// malformed values count as unknown.
+fn declared_icon_edge(sizes: &str) -> u32 {
+    sizes
+        .split_ascii_whitespace()
+        .filter_map(|size| {
+            let size = size.to_ascii_lowercase();
+            let (width, height) = size.split_once('x')?;
+            Some(width.parse::<u32>().ok()?.max(height.parse::<u32>().ok()?))
+        })
+        .max()
+        .unwrap_or(0)
+        .min(8192)
+}
+
+fn https_icon_url(base: &url::Url, href: &str) -> Option<url::Url> {
+    let mut url = base.join(href).ok()?;
+    if url.scheme() == "http" {
+        url.set_scheme("https").ok()?;
+    }
+    (url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.host_str().is_some())
+    .then_some(url)
+}
+
+fn discover_large_icons(
+    html: &str,
+    homepage: &url::Url,
+) -> (Vec<IconCandidate>, Option<url::Url>) {
+    let document = scraper::Html::parse_document(html);
+    let selector = scraper::Selector::parse("link[rel][href]").unwrap();
+    let mut icons = Vec::new();
+    let mut manifest = None;
+    for element in document.select(&selector).take(64) {
+        let (Some(rel), Some(href)) = (element.value().attr("rel"), element.value().attr("href"))
+        else {
+            continue;
+        };
+        let parts = rel.split_ascii_whitespace().map(str::to_ascii_lowercase).collect::<Vec<_>>();
+        if parts.iter().any(|part| part == "manifest") {
+            if manifest.is_none() {
+                manifest = https_icon_url(homepage, href);
+            }
+            continue;
+        }
+        let touch = parts
+            .iter()
+            .any(|part| part == "apple-touch-icon" || part == "apple-touch-icon-precomposed");
+        if !touch && !parts.iter().any(|part| part == "icon") {
+            continue;
+        }
+        let Some(url) = https_icon_url(homepage, href) else {
+            continue;
+        };
+        let declared = element
+            .value()
+            .attr("sizes")
+            .map(declared_icon_edge)
+            .filter(|edge| *edge > 0)
+            .unwrap_or(if touch { 180 } else { 0 });
+        icons.push(IconCandidate {
+            url,
+            declared,
+            touch,
+        });
+    }
+    (icons, manifest)
+}
+
+fn manifest_icons(body: &[u8], manifest_url: &url::Url) -> Vec<IconCandidate> {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    value["icons"]
+        .as_array()
+        .map(|icons| {
+            icons
+                .iter()
+                .take(32)
+                .filter_map(|icon| {
+                    let url = https_icon_url(manifest_url, icon["src"].as_str()?)?;
+                    if icon["type"].as_str().is_some_and(|kind| kind.contains("svg")) {
+                        return None;
+                    }
+                    Some(IconCandidate {
+                        url,
+                        declared: icon["sizes"].as_str().map(declared_icon_edge).unwrap_or(0),
+                        touch: false,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Largest declared first (apple-touch-icon wins ties), unknown sizes last.
+/// Declared-small icons are dropped when a candidate of at least 192 px exists.
+fn rank_large_candidates(candidates: Vec<IconCandidate>) -> Vec<IconCandidate> {
+    let mut seen = HashSet::new();
+    let mut unique = candidates
+        .into_iter()
+        .filter(|candidate| seen.insert(candidate.url.to_string()))
+        .collect::<Vec<_>>();
+    if unique.iter().any(|candidate| candidate.declared >= LARGE_MIN_EDGE) {
+        unique.retain(|candidate| candidate.declared == 0 || candidate.declared >= LARGE_MIN_EDGE);
+    }
+    unique.sort_by(|a, b| {
+        b.declared
+            .cmp(&a.declared)
+            .then_with(|| b.touch.cmp(&a.touch))
+    });
+    unique
+}
+
+/// Largest edge of a PNG from its IHDR chunk.
+fn png_edge(png: &[u8]) -> Option<u32> {
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n") || png.get(12..16) != Some(b"IHDR") {
+        return None;
+    }
+    let width = u32::from_be_bytes(png.get(16..20)?.try_into().ok()?);
+    let height = u32::from_be_bytes(png.get(20..24)?.try_into().ok()?);
+    Some(width.max(height))
+}
+
 enum ArtworkResource {
     Homepage,
     Icon,
+    LargeIcon,
+    Manifest,
 }
 
 async fn fetch_bounded(
@@ -97,7 +369,12 @@ async fn fetch_bounded(
     // A homepage is only read for its icon link declarations. Images must
     // fit in full before decoding, whereas a long homepage can be truncated.
     let allow_prefix = matches!(resource, ArtworkResource::Homepage);
-    let max = if allow_prefix { MAX_HTML } else { MAX_IMAGE };
+    let max = match resource {
+        ArtworkResource::Homepage => MAX_HTML,
+        ArtworkResource::Icon => MAX_IMAGE,
+        ArtworkResource::LargeIcon => MAX_LARGE_IMAGE,
+        ArtworkResource::Manifest => MAX_MANIFEST,
+    };
     let mut seen = HashSet::new();
     for hop in 0..=3 {
         url = validate_stream_url(url.as_str())?;
@@ -231,6 +508,30 @@ fn supported_raster(mime: &str, bytes: &[u8]) -> bool {
 }
 
 async fn decode_thumbnail(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    decode_scaled(
+        bytes,
+        "scale=128:128:force_original_aspect_ratio=decrease".to_owned(),
+        128 * 1024,
+        Duration::from_secs(2),
+    )
+    .await
+}
+
+/// Fit within `edge` x `edge`, preserving aspect ratio and never upscaling.
+async fn decode_large(bytes: &[u8], edge: u32) -> Result<Vec<u8>, String> {
+    decode_scaled(bytes, large_scale_filter(edge), MAX_LARGE_OUTPUT, Duration::from_secs(5)).await
+}
+
+fn large_scale_filter(edge: u32) -> String {
+    format!("scale='min({edge},iw)':'min({edge},ih)':force_original_aspect_ratio=decrease")
+}
+
+async fn decode_scaled(
+    bytes: &[u8],
+    filter: String,
+    output_cap: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
     let file = tempfile::NamedTempFile::new().map_err(|_| "Could not prepare station artwork")?;
     tokio::fs::write(file.path(), bytes)
         .await
@@ -255,7 +556,7 @@ async fn decode_thumbnail(bytes: &[u8]) -> Result<Vec<u8>, String> {
             "-frames:v",
             "1",
             "-vf",
-            "scale=128:128:force_original_aspect_ratio=decrease",
+            filter.as_str(),
             "-f",
             "image2pipe",
             "-c:v",
@@ -263,12 +564,12 @@ async fn decode_thumbnail(bytes: &[u8]) -> Result<Vec<u8>, String> {
             "pipe:1",
         ])
         .stdin(std::process::Stdio::null());
-    let output = tokio::time::timeout(Duration::from_secs(2), command.output())
+    let output = tokio::time::timeout(timeout, command.output())
         .await
         .map_err(|_| "Station artwork decoding timed out")?
         .map_err(|_| "Station artwork decoder unavailable")?;
     if !output.status.success()
-        || output.stdout.len() > 128 * 1024
+        || output.stdout.len() > output_cap
         || !output.stdout.starts_with(b"\x89PNG\r\n\x1a\n")
     {
         return Err("Station artwork could not be decoded".into());
@@ -326,6 +627,68 @@ mod tests {
             "https://www.radiofrance.fr/external/favicons/franceinter/favicon.png"
         );
     }
+    #[test]
+    fn large_icon_discovery_ranks_declared_sizes_and_finds_manifest() {
+        let base = url::Url::parse("https://station.test/live").unwrap();
+        let (icons, manifest) = discover_large_icons(
+            r#"<link rel="icon" href="/favicon-32.png" sizes="32x32"><link rel="apple-touch-icon" href="/touch.png"><link rel="icon" href="/big.png" sizes="16x16 512x512"><link rel="manifest" href="/site.webmanifest"><link rel="icon" href="javascript:alert(1)">"#,
+            &base,
+        );
+        assert_eq!(
+            manifest.unwrap().as_str(),
+            "https://station.test/site.webmanifest"
+        );
+        let ranked = rank_large_candidates(icons);
+        assert_eq!(
+            ranked.iter().map(|c| c.url.path()).collect::<Vec<_>>(),
+            ["/big.png"],
+            "declared-small icons are skipped when a 192 px+ icon exists"
+        );
+        let without_large = rank_large_candidates(vec![
+            IconCandidate { url: base.join("/a.png").unwrap(), declared: 32, touch: false },
+            IconCandidate { url: base.join("/unknown.png").unwrap(), declared: 0, touch: false },
+            IconCandidate { url: base.join("/t.png").unwrap(), declared: 180, touch: true },
+            IconCandidate { url: base.join("/t.png").unwrap(), declared: 180, touch: true },
+        ]);
+        assert_eq!(
+            without_large.iter().map(|c| c.url.path()).collect::<Vec<_>>(),
+            ["/t.png", "/a.png", "/unknown.png"]
+        );
+    }
+
+    #[test]
+    fn manifest_icons_resolve_against_manifest_and_skip_svg() {
+        let manifest = url::Url::parse("https://cdn.station.test/app/manifest.json").unwrap();
+        let icons = manifest_icons(
+            br#"{"icons":[{"src":"icon-192.png","sizes":"192x192","type":"image/png"},{"src":"logo.svg","sizes":"any","type":"image/svg+xml"},{"src":"/icon-1024.png","sizes":"1024x1024"}]}"#,
+            &manifest,
+        );
+        assert_eq!(
+            icons.iter().map(|c| (c.url.as_str(), c.declared)).collect::<Vec<_>>(),
+            [
+                ("https://cdn.station.test/app/icon-192.png", 192),
+                ("https://cdn.station.test/icon-1024.png", 1024)
+            ]
+        );
+        assert!(manifest_icons(b"not json", &manifest).is_empty());
+    }
+
+    #[test]
+    fn declared_sizes_png_edges_and_large_filter() {
+        assert_eq!(declared_icon_edge("16x16 32X32"), 32);
+        assert_eq!(declared_icon_edge("any"), 0);
+        assert_eq!(declared_icon_edge("180x120"), 180);
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&300u32.to_be_bytes());
+        png.extend_from_slice(&600u32.to_be_bytes());
+        assert_eq!(png_edge(&png), Some(600));
+        assert_eq!(png_edge(b"GIF89a"), None);
+        assert_eq!(
+            large_scale_filter(600),
+            "scale='min(600,iw)':'min(600,ih)':force_original_aspect_ratio=decrease"
+        );
+    }
+
     #[test]
     fn image_type_must_match_raster_signature_and_active_formats_are_rejected() {
         assert!(supported_raster("image/png", b"\x89PNG\r\n\x1a\nfixture"));

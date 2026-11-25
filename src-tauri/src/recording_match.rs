@@ -1697,6 +1697,33 @@ fn valid_musicbrainz_id(value: &str) -> bool {
             part.len() == *length && part.bytes().all(|byte| byte.is_ascii_hexdigit())
         })
 }
+/// Composer names a server library declared separately from the performers
+/// (Subsonic `contributors`/`displayComposer`, Jellyfin `People`).
+fn declared_composer_names(track: &Track) -> Vec<String> {
+    let provenance = &track.provenance;
+    provenance["composers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .chain(
+            [&provenance["composerCredits"], &provenance["artistCredits"]]
+                .into_iter()
+                .filter_map(Value::as_array)
+                .flatten()
+                .filter(|credit| {
+                    credit["role"]
+                        .as_str()
+                        .is_some_and(|role| role.trim().eq_ignore_ascii_case("composer"))
+                })
+                .filter_map(|credit| credit["name"].as_str()),
+        )
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && name.len() <= 256)
+        .take(16)
+        .map(str::to_owned)
+        .collect()
+}
 fn structured_primary_credits(track: &Track, fallback_artist: &str) -> Vec<String> {
     if track.provenance["manualFields"]["artist"] == true {
         // A user-edited artist supersedes the provider's older credit rows.
@@ -3574,6 +3601,70 @@ fn build_comparison(
                     observed,
                 )
             });
+    // A catalogue-numbered classical caption may differ only in composer
+    // prefix, sub-number or movement-numeral format ("J.S. Bach: …, BWV
+    // 846/1" against "…, BWV 846/1"). Different works, movements or version
+    // text still compare by the ordinary title key below.
+    // A "Composer: <exact Spotify movement title>" caption of a Spotify
+    // numbered-movement request is verified only by its edition-bound
+    // playback check (album and complete credits). The generic classical
+    // title/credit rules below must not accept it when that check fails.
+    let spotify_numbered_movement_claim = candidate.provider == "youtube"
+        && crate::spotify_catalog_identity::numbered_movement_album_request(track).is_some_and(
+            |(_, fingerprint)| {
+                candidate.duration_seconds.is_some_and(|duration| {
+                    crate::spotify_catalog_identity::numbered_movement_caption_matches(
+                        &fingerprint,
+                        &candidate.title,
+                        duration,
+                    )
+                })
+            },
+        );
+    // The uploader or artist rows may name the arranger of a requested
+    // "(Arr. …)" annotation that the caption itself omits.
+    let classical_observed_credits = filename_observations
+        .is_none()
+        .then(|| {
+            candidate
+                .uploader
+                .iter()
+                .map(String::as_str)
+                .chain(meta["channel"].as_str())
+                .chain(meta["artist"].as_str())
+                .chain(
+                    meta["artists"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str),
+                )
+                .map(|name| name.strip_suffix(" - Topic").unwrap_or(name).to_owned())
+                .take(34)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let classical_requested_credits = structured_primary_credits(track, &track.artist)
+        .into_iter()
+        .chain(declared_composer_names(track))
+        .collect::<Vec<_>>();
+    // Every observed caption (display title, structured track/catalog title)
+    // must agree: an unrelated leading phrase on the display title ("Wrong
+    // performance J.S. Bach: …") keeps the ordinary comparison.
+    let classical_catalogue_match = !classical_caption_match
+        && !spotify_numbered_movement_claim
+        && [Some(caption_title), Some(raw_candidate), meta["title"].as_str()]
+            .into_iter()
+            .flatten()
+            .all(|observed| {
+                crate::classical_movement_title::classical_titles_equivalent(
+                    &track.title,
+                    observed,
+                    &classical_requested_credits,
+                    &classical_observed_credits,
+                )
+            });
+    let classical_caption_match = classical_caption_match || classical_catalogue_match;
     let unresolved_annotation = !recording_scoped_title_alias
         && !classical_caption_match
         && prepared_unknown_annotation(
@@ -3925,6 +4016,30 @@ fn build_comparison(
         names.extend(caption_names);
     }
     names = expanded_credits(&names, &comparison_credit_parts);
+    // YouTube's auto-generated "<Artist> - Topic" channels name the release
+    // artist. When that name is one of the requested credits it is positive
+    // performer evidence (it never introduces an unrequested name).
+    if filename_observations.is_none()
+        && !spotify_numbered_movement_claim
+        && candidate.provider == "youtube"
+        && meta["identityMetadataUncertain"] != true
+        && !artist_array_observation.uncertain
+    {
+        let topic_artist = candidate
+            .uploader
+            .as_deref()
+            .or_else(|| meta["channel"].as_str())
+            .and_then(|channel| channel.trim().strip_suffix(" - Topic"))
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        if let Some(requested) = topic_artist.and_then(|topic| {
+            request_credit_parts
+                .iter()
+                .find(|credit| norm_artist(credit) == norm_artist(topic))
+        }) {
+            names.push(requested.clone());
+        }
+    }
     let mut seen_credit_keys = std::collections::HashSet::new();
     names.retain(|name| seen_credit_keys.insert(norm_artist(name)));
     let actual_guests = if lexical_credit_override {
@@ -4006,6 +4121,26 @@ fn build_comparison(
         || track.provenance["performerCreditsComplete"] == true
             && track.provenance["manualFields"]["performerCreditsComplete"] == true
         || track.provenance["manualFields"]["artist"] == true && request_primary_credits.len() > 1;
+    // Classical providers credit the composer beside the performers
+    // ("Johann Sebastian Bach, Yo-Yo Ma"). When the title's catalogue number
+    // implies that composer, compare only the performers. A composer-only
+    // request keeps the ordinary (conservative) comparison.
+    let catalogue_composer_split = if spotify_numbered_movement_claim {
+        None
+    } else {
+        crate::classical_movement_title::split_classical_composer_credits(
+            &track.title,
+            raw_candidate,
+            &request_primary_credits,
+            &names,
+            &declared_composer_names(track),
+        )
+    };
+    let (artist_match_primary, artist_match_names): (&[String], &[String]) =
+        match &catalogue_composer_split {
+            Some((requested, observed)) => (requested.as_slice(), observed.as_slice()),
+            None => (request_primary_credits.as_slice(), names.as_slice()),
+        };
     let artist_comparison = |level, flexible_guests| {
         let artist_guests = if flexible_guests && guests == Comparison::Unknown {
             &[][..]
@@ -4017,8 +4152,8 @@ fn build_comparison(
         } else {
             artist_match(
                 comparison_artist,
-                &request_primary_credits,
-                &names,
+                artist_match_primary,
+                artist_match_names,
                 artist_guests,
                 level,
                 credits_complete,
@@ -11709,3 +11844,7 @@ mod local_verified_credit_override_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "recording_match_classical_tests.rs"]
+mod classical_catalogue_tests;

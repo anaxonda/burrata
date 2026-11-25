@@ -16,4 +16,35 @@ The Bug / YL Hooi · 'Ladybug 5'" no album membership found.
 - "Skipped The Beatles — Blackbird - Remastered 2009: Audio source access was denied; refresh or
 "
 - option in library to hide duplicates.
-- open spotify web links in burrata 
+- open spotify web links in burrata
+
+- do 'toast' messages dissapear automatically and can we make them less intrusive
+- app startup time is too slow
+- we should fetch correct coverart if a track is playing and no art exists.
+- when playing in tracks, search results, default is just to play a single track or does it continue playing?
+- optimize playback latency more from every source possible that we support. work to make our matching engine less fragile
+- for latency: research ways to improve. are we currently caching reusable stream information? 
+- sidebar items like spotify, youtube, traxsource, etc, all online ones don't need to show unless user imports a playlist from them or signed in (for youtube, spotify). readme should be clear what sources are supported. for cleaner ui for new user. 
+
+- classical tracks: random playback tests from diverse composers discographies should play, sample from musicbrainz, spotify, youtube, monochrome. of these youtube seems to already work, and fast. playing from musicbrains, spotify, monochrome seems to usually fail (classical parsing issues?) and it has to match tracks while youtube already has id after search?
+- here's anothe rplayback failure: Could not play Jupiter (The Planets).
+Retry
+×
+Details
+Could not play The London Symphony Orchestra, André Previn — Jupiter (The Planets): Playback candidate search timed out; soundcloud: search timed out
+
+Track info
+
+- the message "Continue with next results" is confusing (that is to queue seach results, yes?)
+- here's a random monochrome classical album that won't play: "Monochrome
+"Allegro" - Berlin Philharmoniker plays Bach, Beethoven & Mozart
+2025· UME - Global Clearing House
+ALBUM· 80 tracks"
+- the hide duplicates button doesnt seem to work.
+- improve the ai summary. this is fairly poor for this recording: "ontext for Chopin: Nocturne No. 20 in C-Sharp Minor, Op. Posth. — Frédéric Chopin, Mikhail Pletnev
+This is a solo piano recording, not a concert or DJ set: Mikhail Pletnev performs Chopin’s Nocturne No. 20 in C-sharp minor, Op. posth. The track is about 4 minutes 26 seconds and appears on the album Chopin: Piano Sonata No. 2, Nocturnes, Barcarolle & Scherzo, released by Warner Classics/Erato in 2000. [3] [2]
+
+Chopin composed this posthumously published nocturne in C-sharp minor; the album listing also identifies it as B. 49 and gives it the subtitle “Reminiscence.” [6]" ie no need ot say this is is not a concert or dj set... can say about the musician, when was it recorded? information about when it was written etc etc. summary for all tracks can be better.
+- for their main page, radio stations show last identified track even if it is not playing anymore, can be form very long time before.
+- "Edit stream URL
+Remove station" can be in a "..." menu, user don't need to see them all the time. 

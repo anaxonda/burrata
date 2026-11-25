@@ -59,7 +59,7 @@ describe("ConnectionsSetup Soulseek shares", () => {
     target.querySelector<HTMLButtonElement>('[role="option"]')!.click();await settle();
     const key = target.querySelector<HTMLInputElement>('[aria-label="AI API key"]')!;
     key.value = "synthetic-secret"; key.dispatchEvent(new Event("input", { bubbles: true }));
-    [...target.querySelectorAll<HTMLLabelElement>("label.check")].find(label => label.textContent?.includes("Keep new credentials only for this session"))?.querySelector<HTMLInputElement>("input")?.click();
+    target.querySelector<HTMLInputElement>("#credential-session-setting input")!.click();
     target.querySelector<HTMLButtonElement>(".detail-actions button.primary")!.click(); await settle();
     expect(saveUpdate.settings.lyricsTranslation).toEqual({ enabled: true, baseUrl: "https://translator.example/v1", model: "synthetic-model", targetLanguage: "es" });
     expect(saveUpdate.lyricsTranslationApiKey).toBe("synthetic-secret");
@@ -106,7 +106,8 @@ describe("ConnectionsSetup Soulseek shares", () => {
     expect(target.querySelector<HTMLInputElement>('[aria-label="slskd API key"]')?.type).toBe("password");
     const pathInput = target.querySelector<HTMLInputElement>('[aria-label="Folder path on this computer"]')!;
     pathInput.value = "/music/new"; pathInput.dispatchEvent(new Event("input", { bubbles: true })); await settle();
-    const warning = [...target.querySelectorAll(".sharing-warning")].find((node) => node.textContent?.includes("Files in a folder you add"))!;
+    expect(target.querySelectorAll(".sharing-warning")).toHaveLength(1);
+    const warning = [...target.querySelectorAll(".sharing-warning")].find((node) => node.textContent?.includes("This includes any folder you add"))!;
     const add = target.querySelector<HTMLButtonElement>('[aria-label="Folder path on this computer"]')?.closest("section")?.querySelector<HTMLButtonElement>('button:not(.remove-share)');
     expect(warning.compareDocumentPosition(add!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     add!.click(); await settle();

@@ -13,7 +13,7 @@ const collections = [
 let destroy: (() => void) | undefined;
 afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; });
 async function openShortcuts(target: HTMLElement) {
-  const details = target.querySelector('details')!;
+  const details = target.querySelector<HTMLDetailsElement>('details.playlist-shortcuts')!;
   details.open = true; details.dispatchEvent(new Event('toggle')); await settle();
 }
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await tick(); }
@@ -58,7 +58,8 @@ describe("PlaylistSettings", () => {
     const change = vi.fn();
     const target = render(vi.fn(async () => ({})), true, change);
     await settle();
-    const search = target.querySelector<HTMLInputElement>('[aria-label="Include search links by default"]')!;
+    const search = target.querySelector<HTMLInputElement>("#playlist-export-search-links-setting")!;
+    expect(search.closest("label")?.textContent).toContain("Include yt-dlp search links in exports");
     expect(search.checked).toBe(true);
     search.checked = false; search.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();

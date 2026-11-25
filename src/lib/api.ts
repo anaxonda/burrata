@@ -1,3 +1,4 @@
+import { trackStartupIpc } from "./startup-timing";
 /** Tauri's supported global API, enabled by app.withGlobalTauri. */
 declare global {
   interface Window {
@@ -24,7 +25,7 @@ export async function call<T>(
     throw new Error(
       "Open Burrata as a desktop application to access providers and your library.",
     );
-  return window.__TAURI__.core.invoke<T>(command, args);
+  return trackStartupIpc(command, window.__TAURI__.core.invoke<T>(command, args));
 }
 export async function listen<T>(
   event: string,

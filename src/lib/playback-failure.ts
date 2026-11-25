@@ -48,6 +48,8 @@ export function classifyPlaybackFailure(reason: string): PlaybackFailure {
   if (has("cancel", "superseded")) return failure("cancelled", "resolver", "operation", false);
   if (httpStatus === 429 || has("rate limit", "too many requests")) return failure("rate_limited", "transport", "source", true);
   if (message === "native http audio stream ended before the recording finished") return failure("source_unavailable", "transport", "source", true, null);
+  // Monochrome transport failures concern that one source; other sources can still play.
+  if (message.startsWith("monochrome audio transport ") && message.endsWith(" failed")) return failure(message.includes("transport timeout failed") ? "timeout" : "network", "transport", "source", true);
   if (message.includes("transport timeout failed")) return failure("timeout", "transport", "global", true);
   if (has("transport connect failed", "transport body failed", "transport request failed")) return failure("network", "transport", "global", true);
   if (message === "audio startup timed out while buffering.") return failure("timeout", "output", "operation", true, null);

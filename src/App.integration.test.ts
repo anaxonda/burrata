@@ -1653,6 +1653,29 @@ describe("selected playback restore startup gate", () => {
     expect(document.querySelector("audio")).toBeNull();
   });
 
+  it("starts native playback restore before background reads and defers them until the shell is interactive", async () => {
+    const original=mocks.call.getMockImplementation()!;
+    let releaseMigration!: () => void;
+    const migrationGate=new Promise<void>(resolve=>{releaseMigration=resolve;});
+    mocks.call.mockImplementation(async(command,args)=>{
+      if(command==="migrate_native_playback")await migrationGate;
+      return original(command,args);
+    });
+    const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
+    const commands=()=>mocks.call.mock.calls.map(([command])=>command);
+    expect(document.querySelector<HTMLElement>(".app-shell")?.inert).toBe(true);
+    const migrateAt=commands().indexOf("migrate_native_playback");
+    expect(migrateAt).toBeGreaterThanOrEqual(0);
+    for(const command of ["get_sidebar_layout","get_playlist_preferences","get_settings","list_collections"]) {
+      expect(commands().indexOf(command)).toBeGreaterThan(migrateAt);
+    }
+    const deferred=["get_radio_stations","get_radio_history_setting","get_diagnostics","get_automation_status","get_connections","list_remote_playlist_bindings","list_browser_imports","playlist_watcher_running","remote_playlist_connection_status"];
+    for(const command of deferred) expect(commands()).not.toContain(command);
+    releaseMigration();await settle();
+    expect(document.querySelector<HTMLElement>(".app-shell")?.inert).toBe(false);
+    for(const command of deferred) expect(commands()).toContain(command);
+  });
+
   function pendingRestore() {
     return {
       version: 1, nonce: "a1b2c3d4-e5f6-4711-8222-334455667788",
@@ -5460,7 +5483,9 @@ describe("saved recording navigation", () => {
       requestId:"navigate-playback-settings",target:{kind:"view",view:"settings",settingsCategory:"playback"},
     }});await settle();await settle();
     expect(document.querySelector('.settings-nav [aria-current="page"]')?.textContent).toBe("Playback");
-    const timeout=[...document.querySelectorAll<HTMLLabelElement>(".settings-grid label")].find(label=>label.textContent?.startsWith("Playback startup timeout"))!.querySelector("select")!;
+    const timeout=document.getElementById("playback-startup-timeout") as HTMLSelectElement;
+    expect(timeout.closest("label")?.textContent).toContain("Playback startup timeout");
+    expect(timeout.closest<HTMLDetailsElement>("details#playback-advanced")?.open).toBe(false);
     expect([...timeout.options].map(option=>option.textContent)).toEqual(["20 seconds","30 seconds","45 seconds"]);
     expect(timeout.value).toBe("20");
     expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",{requestId:"navigate-playback-settings",destination:"settings",status:"complete"});
@@ -5493,6 +5518,7 @@ describe("saved recording navigation", () => {
       expect(document.querySelector('.settings-nav [aria-current="page"]')?.textContent).toBe("Connections");
       expect(document.activeElement).toBe(document.getElementById("jellyfin-settings"));
       expect(document.activeElement?.querySelector("h3")?.textContent).toBe("Jellyfin");
+      expect(document.activeElement?.querySelector("details")?.open).toBe(true);
       expect(search.value).toBe("");
 
       await searchFor("startup time");
@@ -5561,12 +5587,28 @@ describe("saved recording navigation", () => {
       downloadFallbackEnabled: false,
     });
 
+    expect(document.querySelector("#recording-matching")?.closest(".setting-row")?.textContent).toContain("Choose which alternatives to allow under Advanced.");
+    expect(document.querySelector("#playback-advanced #flexible-matching-settings")).not.toBeNull();
+    expect(document.querySelectorAll('[aria-label="Recording match level"]')).toHaveLength(1);
+
     [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")]
       .find(button => button.textContent?.trim() === "Downloads")!.click();
     await settle();
-    const downloadsControl = document.querySelector<HTMLSelectElement>('[aria-label="Recording match level"]')!;
-    expect(downloadsControl.value).toBe("flexible");
-    expect(document.body.textContent).toContain("Choose which alternatives to allow.");
+    expect(document.querySelector('[aria-label="Recording match level"]')).toBeNull();
+    const downloadsMatching = document.querySelector<HTMLButtonElement>("#download-recording-matching")!;
+    expect(downloadsMatching.textContent).toBe("Flexible");
+    const previousScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+    try {
+      downloadsMatching.click();
+      await settle();
+      expect(document.querySelector('.settings-nav [aria-current="page"]')?.textContent).toBe("Playback");
+      expect(document.activeElement).toBe(document.querySelector('[aria-label="Recording match level"]'));
+      expect(document.querySelector<HTMLSelectElement>('[aria-label="Recording match level"]')?.value).toBe("flexible");
+    } finally {
+      if (previousScrollIntoView) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: previousScrollIntoView });
+      else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+    }
   });
 
   it("scrolls to and focuses only the fixed startup timeout control before completing navigation", async () => {
@@ -6931,17 +6973,22 @@ describe("saved recording navigation", () => {
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
     document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.dispatchEvent(new MouseEvent("click",{bubbles:true}));await settle();
     [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find(item=>item.textContent?.trim()==="Playback")!.click();await settle();
-    const source=document.querySelector('[aria-label="Streaming fallback 1"]') as HTMLSelectElement;
-    source.value="soundcloud";source.dispatchEvent(new Event("change",{bubbles:true}));await settle();
+    const playbackOrder=()=>[...document.querySelectorAll<HTMLElement>('#preferred-streaming-source .source-order-item:not(.off)')].map(item=>item.dataset.source);
+    expect(playbackOrder()).toEqual(["monochrome","youtube","soundcloud","bandcamp"]);
+    (document.querySelector('[aria-label="Move SoundCloud up"]') as HTMLButtonElement).click();await settle();
     expect(streamingFallbackSources).toEqual(["soundcloud","youtube","bandcamp"]);
-    const off=document.querySelector('[aria-label="Try another source if playback fails"]') as HTMLInputElement;
-    off.checked=false;off.dispatchEvent(new Event("change",{bubbles:true}));await settle();
-    expect(streamingFallbackEnabled).toBe(false);expect(document.querySelector('[aria-label="Streaming fallback 1"]')).toBeNull();
+    expect(playbackOrder()).toEqual(["monochrome","soundcloud","youtube","bandcamp"]);
+    for (const name of ["SoundCloud","YouTube","Bandcamp"]) {
+      const toggle=document.querySelector(`[aria-label="Use ${name} for playback"]`) as HTMLInputElement;
+      toggle.checked=false;toggle.dispatchEvent(new Event("change",{bubbles:true}));await settle();
+    }
+    expect(streamingFallbackEnabled).toBe(false);expect(playbackOrder()).toEqual(["monochrome"]);
+    expect((document.querySelector('[aria-label="Use Monochrome for playback"]') as HTMLInputElement).disabled).toBe(true);
     [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find(item=>item.textContent?.trim()==="Downloads")!.click();await settle();
-    const downloads=document.querySelector('[aria-label="Try another source if download fails"]') as HTMLInputElement;
+    const downloads=document.querySelector('[aria-label="Use SoundCloud for downloads"]') as HTMLInputElement;
     downloads.checked=true;downloads.dispatchEvent(new Event("change",{bubbles:true}));await settle();
     expect(downloadFallbackEnabled).toBe(true);expect(streamingFallbackEnabled).toBe(false);
-    expect((mocks.call.mock.calls.filter(([command])=>command==="save_settings").slice(-1)[0]![1] as {settings:Settings}).settings).toMatchObject({streamingFallbackSources:["soundcloud","youtube","bandcamp"],streamingFallbackPolicyVersion:1,bandcampFallbackEnabled:true});
+    expect((mocks.call.mock.calls.filter(([command])=>command==="save_settings").slice(-1)[0]![1] as {settings:Settings}).settings).toMatchObject({preferredStreamingSource:"monochrome",streamingFallbackSources:["bandcamp"],streamingFallbackPolicyVersion:1,downloadFallbackSources:["soundcloud"]});
   });
 
   it("can disable saved-radio preparation without changing streaming fallback", async () => {
@@ -6966,7 +7013,7 @@ describe("saved recording navigation", () => {
     await settle();
     const compact = document.querySelector<HTMLInputElement>('[aria-label="Compact playback bar"]')!;
     expect(compact.checked).toBe(false);
-    expect(compact.closest("label")?.textContent).toContain("Leave more room for your library");
+    expect(compact.closest("label")?.textContent).toContain("Shrinks the bottom player.");
     compact.checked = true;
     compact.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();
@@ -6981,7 +7028,7 @@ describe("saved recording navigation", () => {
     await settle();
     document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click();
     await settle();
-    const counts = document.querySelector<HTMLInputElement>('[aria-label="Show Spotify plays and YouTube views"]')!;
+    const counts = document.querySelector<HTMLInputElement>('[aria-label="Show play and view counts"]')!;
     expect(counts.checked).toBe(true);
     counts.click();
     await vi.waitFor(() => expect(mocks.call).toHaveBeenCalledWith("save_settings", {
@@ -7032,10 +7079,11 @@ describe("saved recording navigation", () => {
       .find((item) => item.textContent?.trim() === "Library")!.click();
     await settle();
 
-    const toggle = document.querySelector<HTMLInputElement>('[aria-label="Keep local M3U playlist copies"]')!;
+    const toggle = document.querySelector<HTMLInputElement>("#playlist-mirroring-setting")!;
     expect(toggle.checked).toBe(true);
-    expect(toggle.closest("label")?.textContent).toContain("playlists, Liked Songs, and listening history as M3U8 files");
-    expect(toggle.closest("label")?.textContent).toContain("Manual playlist import and export remain available");
+    expect(toggle.closest("label")?.textContent).toContain("Keep playlist files (M3U) in sync");
+    expect(toggle.closest(".setting-row")?.textContent).toContain("playlists, Liked Songs, and listening history as M3U8 files");
+    expect(toggle.closest(".setting-row")?.textContent).toContain("Manual playlist import and export remain available");
     toggle.checked = false;
     toggle.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();
@@ -7072,7 +7120,7 @@ describe("saved recording navigation", () => {
     expect(mirroringLink).toBeDefined();
     mirroringLink.click();
     await settle();
-    expect(document.querySelector<HTMLInputElement>('[aria-label="Keep local M3U playlist copies"]')?.checked).toBe(false);
+    expect(document.querySelector<HTMLInputElement>("#playlist-mirroring-setting")?.checked).toBe(false);
   });
 
   it("sets per-playlist M3U inclusion and link overrides, with a metadata-only warning and defaults reset", async () => {
@@ -7132,14 +7180,16 @@ describe("saved recording navigation", () => {
     configuredMusicDirectory="/saved/music";
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
     document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.dispatchEvent(new MouseEvent("click",{bubbles:true}));await settle();
-    [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find(item=>item.textContent?.trim()==="Library")!.click();await settle();
+    [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find(item=>item.textContent?.trim()==="Downloads")!.click();await settle();
     const folder=document.querySelector('input[placeholder="/home/you/Music/DJ"]') as HTMLInputElement;
     folder.value="/unsaved/music";folder.dispatchEvent(new Event("input",{bubbles:true}));
     [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find(item=>item.textContent?.trim()==="Playback")!.click();await settle();
-    const delay=document.querySelector('input[type="number"][max="5000"]') as HTMLInputElement;
-    delay.value="500";delay.dispatchEvent(new Event("input",{bubbles:true}));delay.dispatchEvent(new Event("change",{bubbles:true}));await settle();
+    expect(document.querySelector('input[type="number"][max="5000"]')).toBeNull();
+    const autoPreview=document.querySelector('#auto-preview-setting') as HTMLInputElement;
+    const autoPreviewBefore=autoPreview.checked;
+    autoPreview.click();await settle();
     const save=mocks.call.mock.calls.filter(([command])=>command==="save_settings").slice(-1)[0]!;
-    expect((save[1] as {settings:Settings}).settings).toMatchObject({musicDirectory:"/saved/music",previewDelayMs:500});
+    expect((save[1] as {settings:Settings}).settings).toMatchObject({musicDirectory:"/saved/music",autoPreview:!autoPreviewBefore});
     expect(folder.value).toBe("/unsaved/music");
   });
 
@@ -7160,7 +7210,7 @@ describe("saved recording navigation", () => {
     });
     const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
     document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click(); await settle();
-    [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find(button => button.textContent?.trim() === "Library")!.click(); await settle();
+    [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find(button => button.textContent?.trim() === "Downloads")!.click(); await settle();
     const folder = document.querySelector<HTMLInputElement>('input[placeholder="/home/you/Music/DJ"]')!;
     folder.value = "/unsaved/music"; folder.dispatchEvent(new Event("input", { bubbles: true }));
     [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find(button => button.textContent?.trim() === "General")!.click(); await settle();
@@ -7200,19 +7250,20 @@ describe("saved recording navigation", () => {
     document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!
       .dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await settle();
-    [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find((item) => item.textContent?.trim()==="Library")!.click();
+    [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find((item) => item.textContent?.trim()==="Downloads")!.click();
     await settle();
     const folder = document.querySelector('input[placeholder="/home/you/Music/DJ"]') as HTMLInputElement;
     folder.value = "/unsaved/music";
     folder.dispatchEvent(new Event("input", { bubbles: true }));
-    [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find((item) => item.textContent?.trim()==="Downloads")!.click();
+    const soundcloud = document.querySelector('[aria-label="Use SoundCloud for downloads"]') as HTMLInputElement;
+    soundcloud.checked = true;
+    soundcloud.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();
-    const source = document.querySelector('[aria-label="Preferred download source"]') as HTMLSelectElement;
-    source.value = "soundcloud";
-    source.dispatchEvent(new Event("change", { bubbles: true }));
+    (document.querySelector('[aria-label="Move SoundCloud up"]') as HTMLButtonElement).click();
     await settle();
-    const save = mocks.call.mock.calls.find(([command]) => command === "save_settings");
-    expect((save?.[1] as { settings: Settings }).settings).toMatchObject({ musicDirectory: "/saved/music", preferredDownloadSource: "soundcloud" });
+    const saves = mocks.call.mock.calls.filter(([command]) => command === "save_settings");
+    expect(saves.every(([, args]) => (args as { settings: Settings }).settings.musicDirectory === "/saved/music")).toBe(true);
+    expect((saves.slice(-1)[0]![1] as { settings: Settings }).settings).toMatchObject({ musicDirectory: "/saved/music", preferredDownloadSource: "soundcloud", downloadFallbackEnabled: true, downloadFallbackSources: ["youtube"] });
     expect(folder.value).toBe("/unsaved/music");
     expect(document.body.textContent).toContain("Preferred download source saved: SoundCloud.");
   });
@@ -9299,7 +9350,7 @@ describe("native playback frontend", () => {
     await settle();
     expect(document.querySelector(".player-error")).toBeNull();
     expect(document.querySelector(".player-status")?.textContent).toBe("Playing audio");
-    expect(document.querySelector(".banner.notice")?.textContent).toContain("Skipped Visible Artist — Saved Recording");
+    expect(document.querySelector(".banner.notice")?.textContent).toContain("Couldn't play Saved Recording by Visible Artist");
     expect(document.querySelector(".banner.notice")?.textContent).toContain("No playable audio match");
     vi.useFakeTimers();
     try {
@@ -11221,7 +11272,7 @@ it("filters combined Library sources immediately and carries the selection betwe
   expect(trigger()?.getAttribute("aria-expanded")).toBe("true");
   expect(document.querySelector('.source-menu button')).toBeNull();
   const tabs = [...document.querySelectorAll<HTMLButtonElement>('nav[aria-label="Library views"] button')];
-  expect(tabs.map(button => button.textContent)).toEqual(["Tracks", "Artists", "Albums", "Works"]);
+  expect(tabs.map(button => button.textContent)).toEqual(["Tracks", "Artists", "Albums", "Works", "Bookmarks"]);
   tabs.find(button => button.textContent === "Artists")!.click();
   await vi.waitFor(() => expect(trigger()?.textContent).toContain("Local library + Jellyfin"));
   expect(mocks.call.mock.calls.some(([command]) => command === "set_jellyfin_preferences")).toBe(false);
@@ -11512,7 +11563,8 @@ it("hides Soulseek actions when it is enabled but the API key is missing", async
   [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")]
     .find(button => button.textContent?.trim() === "Downloads")!.click();
   await vi.waitFor(() => expect(document.querySelector('#preferred-download-source')).not.toBeNull());
-  expect(document.querySelector('#preferred-download-source option[value="slskd"]')).toBeNull();
+  expect(document.querySelector('#preferred-download-source [data-source="youtube"]')).not.toBeNull();
+  expect(document.querySelector('#preferred-download-source [data-source="slskd"]')).toBeNull();
   expect(document.querySelector('#soulseek-policy-settings')).toBeNull();
 });
 

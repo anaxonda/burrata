@@ -1186,7 +1186,10 @@
 </section>
 
 <style>
-  .tabs.sticky-toolbar { z-index:5; flex-wrap:nowrap; overflow:auto hidden; }
+  /* .artist-page is the scroller and has 1.25rem padding; a sticky bar at top:0 would
+     leave that strip open, so scrolled rows showed above it. Stick to the edge instead
+     and fill the strip with the bar's own background. */
+  .tabs.sticky-toolbar { z-index:5; flex-wrap:nowrap; overflow:auto hidden; top:-1.25rem; margin-top:-1rem; padding-top:calc(1.25rem + .4rem); }
   .tabs.sticky-toolbar button { flex:none; white-space:nowrap; }
   .artist-page{display:flex;flex:1;flex-direction:column;gap:1rem;padding:1.25rem;color:var(--text,#eee);background:var(--panel,#17191c);border-radius:12px;min-width:0;min-height:0;height:100%;overflow:auto;overflow-x:hidden;container-name:artist-pane;container-type:inline-size}
   .artist-page > * { flex-shrink: 0;min-width:0;max-width:100% }

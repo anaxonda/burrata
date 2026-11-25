@@ -1024,6 +1024,11 @@ fn server_track(provider: &str, account: &str, song: &Song) -> Track {
             "subsonicWorkMbid": song.work_mbid,
             "subsonicMovement": song.movement,
             "subsonicMovementNumber": song.movement_number,
+            // Server composer credits stay out of the performer credit list
+            // (declared_credit_names treats any non-performer row as
+            // undeclared). Works and classical matching read these keys.
+            "composers": song.composers,
+            "composerCredits": song.composers.iter().map(|name| json!({"name":name,"role":"composer"})).collect::<Vec<_>>(),
         }),
         ..Track::default()
     }

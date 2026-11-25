@@ -763,6 +763,11 @@ const OPTIONAL_PLAYBACK_RESEARCH_MAX: Duration = Duration::from_secs(3);
 const PLAYBACK_ACCESS_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 pub(crate) const PLAYBACK_EXTRACTION_RESERVE: Duration = Duration::from_secs(8);
 const PREVIEW_AUDIO_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+/// A signed stream URL that states its own expiry (YouTube: ~6 h) can be
+/// reused well past the generic lifetime: a replay within this window skips
+/// the 4-5 s extractor run. Expiry minus 30 s still bounds it, the provider
+/// session stamp still invalidates it, and a later 403 invalidates the entry.
+const SIGNED_PREVIEW_AUDIO_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const PREVIEW_AUDIO_CACHE_MAX: usize = 64;
 const DIRECT_YOUTUBE_FORMAT_MISS_TTL: Duration = Duration::from_secs(300);
 const PLAYBACK_EXTRACTION_PROFILE: &str = "playback-metadata-v1-managed-mweb-progressive";
@@ -4277,7 +4282,7 @@ fn preview_audio_cache_ttl_at(raw_url: &str, now: i64) -> Duration {
         };
     };
     Duration::from_secs(expiry.saturating_sub(now).saturating_sub(30).max(0) as u64)
-        .min(PREVIEW_AUDIO_CACHE_TTL)
+        .min(SIGNED_PREVIEW_AUDIO_CACHE_TTL)
 }
 
 /// Bandcamp CDN stream tokens are opaque and do not expose a trustworthy
@@ -23465,6 +23470,13 @@ echo "$result"
         assert_eq!(
             preview_audio_cache_ttl("https://cdn.example/audio"),
             PREVIEW_AUDIO_CACHE_TTL
+        );
+        let six_hours = Utc::now().timestamp() + 6 * 3600;
+        assert_eq!(
+            preview_audio_cache_ttl(&format!(
+                "https://rr1---sn-x.googlevideo.com/videoplayback?expire={six_hours}"
+            )),
+            SIGNED_PREVIEW_AUDIO_CACHE_TTL
         );
     }
 

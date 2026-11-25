@@ -6,8 +6,11 @@
   import { waveformStatus, type WaveformSnapshot } from "./lib/waveform-data";
   import { detectionMarkers } from "./lib/detection-markers";
   import type { DetectedTrackObservation } from "./lib/playing-track-detection";
+  import { bookmarkMarkerTitle, contextMenuSeekPosition, visibleBookmarkMarkers, type SeekBookmarkMarker, type SeekBookmarkRequest } from "./lib/track-bookmarks";
 
-  let { position, duration, disabled, onSeek, waveform = null, generation, trackId, detections = [], detectionSourceOffset = 0, playing = false, playbackIdentity = null, seekIdentity }: {
+  let { position, duration, disabled, onSeek, waveform = null, generation, trackId, detections = [], detectionSourceOffset = 0, playing = false, playbackIdentity = null, seekIdentity, bookmarks = [], onBookmarkRequest }: {
+    bookmarks?: SeekBookmarkMarker[];
+    onBookmarkRequest?: (request: SeekBookmarkRequest) => void;
     playing?: boolean;
     playbackIdentity?: unknown;
     seekIdentity?: unknown;
@@ -67,6 +70,19 @@
   });
   const markers = $derived(detectionMarkers(detections, duration, detectionSourceOffset));
   const previewPosition = $derived(gesture.preview);
+  const bookmarkMarkers = $derived(visibleBookmarkMarkers(bookmarks, duration));
+  function seekContextMenu(event: MouseEvent & { currentTarget: HTMLInputElement }) {
+    if (!onBookmarkRequest || disabled || !hasTimeline) return;
+    event.preventDefault();
+    gesture.cancel();
+    onBookmarkRequest({ kind: "add", positionSeconds: contextMenuSeekPosition(event, event.currentTarget, duration, safePosition), anchor: { x: event.clientX, y: event.clientY } });
+  }
+  function bookmarkContextMenu(event: MouseEvent, bookmark: SeekBookmarkMarker) {
+    if (!onBookmarkRequest) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onBookmarkRequest({ kind: "bookmark", bookmark, anchor: { x: event.clientX, y: event.clientY } });
+  }
   const status = $derived.by(() => {
     if (!hasTimeline) return "Playback timeline unavailable because the recording duration is unknown.";
     if (current) return waveformStatus(current);
@@ -84,7 +100,7 @@
   </div>
 {:else if !current}
   <div class="waveform-seek-frame waveform-standard">
-    <SeekSlider position={safePosition} {duration} {disabled} {onSeek} {playbackIdentity} {seekIdentity} />
+    <SeekSlider position={safePosition} {duration} {disabled} {onSeek} {playbackIdentity} {seekIdentity} {bookmarks} {onBookmarkRequest} />
     <span class="waveform-status" id={waveformId} role="status">{status}</span>
   </div>
 {:else}
@@ -116,13 +132,17 @@
       title={`Click or drag anywhere in this lane to seek. ${status}`}
       onpointermove={gesture.pointerMove}
       onpointerleave={gesture.pointerLeave}
-      onpointerdown={gesture.pointerDown}
+      onpointerdown={(event) => { if (event.button !== 2) gesture.pointerDown(event); }}
+      oncontextmenu={seekContextMenu}
       oninput={gesture.input}
       onpointerup={gesture.commit}
       onlostpointercapture={gesture.lostPointerCapture}
       onpointercancel={gesture.cancel}
       onblur={gesture.commit}
     />
+    {#each bookmarkMarkers as bookmark (bookmark.id)}
+      <button type="button" class="bookmark-marker" style={`left:${100 * Math.min(bookmark.positionSeconds, duration) / duration}%`} aria-label={`Bookmark ${bookmark.name} at ${timeLabel(bookmark.positionSeconds)}`} title={bookmarkMarkerTitle(bookmark)} disabled={disabled} onclick={() => onSeek(bookmark.positionSeconds)} oncontextmenu={(event) => bookmarkContextMenu(event, bookmark)}></button>
+    {/each}
     {#if previewPosition !== null && !disabled}
       <span class="waveform-hover-guide" style={`left:${100 * previewPosition / duration}%`} aria-hidden="true"></span>
       <span class="waveform-hover-time" style={`left:clamp(32px, ${100 * previewPosition / duration}%, calc(100% - 32px))`} aria-hidden="true">{timeLabel(previewPosition)}</span>
@@ -138,6 +158,11 @@
   .waveform-seek:not(.disabled):hover{background:color-mix(in srgb,var(--text,#eef5f0) 11%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent,#71bda2) 65%,transparent)}
   .waveform-played-region{position:absolute;inset:0 auto 0 0;width:100%;transform-origin:left center;background:color-mix(in srgb,var(--accent,#71bda2) 12%,transparent);pointer-events:none}
   .detection-marker{position:absolute;z-index:1;top:0;height:3px;min-width:2px;opacity:.9;pointer-events:none}
+  .bookmark-marker{position:absolute;z-index:3;top:0;bottom:0;width:7px;min-width:0;min-height:0;margin:0 0 0 -3.5px;padding:0;border:0;background:linear-gradient(var(--accent,#71bda2) 0 8px,color-mix(in srgb,var(--accent,#71bda2) 55%,transparent) 8px) center/2px 100% no-repeat;cursor:pointer}
+  .bookmark-marker::before{content:"";position:absolute;top:0;left:0;width:7px;height:7px;border-radius:0 0 50% 50%;background:var(--accent,#71bda2)}
+  .bookmark-marker:hover::before,.bookmark-marker:focus-visible::before{background:var(--text,#eef5f0)}
+  .bookmark-marker:focus-visible{outline:none}
+  .bookmark-marker:disabled{cursor:default;opacity:.6}
   .detection-color-0{background:#62d6b0}.detection-color-1{background:#f2b84b}.detection-color-2{background:#e879a9}.detection-color-3{background:#78aaff}.detection-color-4{background:#bf91f5}.detection-color-5{background:#f27d61}
   .waveform-hover-guide{position:absolute;inset-block:0;width:1px;background:var(--text,#eef5f0);opacity:.65;pointer-events:none}
   .waveform-hover-time{position:absolute;top:2px;transform:translateX(-50%);padding:2px 5px;border-radius:3px;background:var(--surface,#17191c);color:var(--text,#eef5f0);font-size:10px;line-height:1.2;font-variant-numeric:tabular-nums;pointer-events:none;box-shadow:0 1px 4px #0006}

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 #[path = "radio_artwork.rs"]
 mod radio_artwork;
-pub use radio_artwork::resolve_station_artwork;
+pub use radio_artwork::{resolve_station_artwork, resolve_station_artwork_large};
 
 #[path = "radio_metadata.rs"]
 mod radio_metadata;

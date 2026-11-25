@@ -109,3 +109,29 @@ it("animates between playback reports without issuing seeks", async () => {
     expect(onSeek).not.toHaveBeenCalled();
   } finally { await unmount(instance); instance = undefined as never; clock.mockRestore(); vi.unstubAllGlobals(); }
 });
+it("offers a bookmark at the right-clicked time and seeks from bookmark markers", async () => {
+  const onSeek = vi.fn(), onBookmarkRequest = vi.fn();
+  const bookmark = { id: "b1", positionSeconds: 40, name: "Drop", note: "big one" };
+  instance = mount(SeekSlider, {target:document.body,props:{position:0,duration:100,disabled:false,onSeek,bookmarks:[bookmark],onBookmarkRequest}});
+  await tick();
+  const input = document.querySelector<HTMLInputElement>("input.seek")!;
+  vi.spyOn(input, "getBoundingClientRect").mockReturnValue({left:0,width:200} as DOMRect);
+  const menu = new MouseEvent("contextmenu", {bubbles:true,cancelable:true,clientX:50,clientY:5});
+  input.dispatchEvent(menu);
+  expect(menu.defaultPrevented).toBe(true);
+  expect(onBookmarkRequest).toHaveBeenCalledWith({kind:"add",positionSeconds:25,anchor:{x:50,y:5}});
+  const marker = document.querySelector<HTMLButtonElement>(".bookmark-marker")!;
+  expect(marker.getAttribute("aria-label")).toBe("Bookmark Drop at 0:40");
+  expect(marker.title).toContain("big one");
+  marker.click();
+  expect(onSeek).toHaveBeenCalledExactlyOnceWith(40);
+  marker.dispatchEvent(new MouseEvent("contextmenu", {bubbles:true,cancelable:true,clientX:80,clientY:6}));
+  expect(onBookmarkRequest).toHaveBeenLastCalledWith({kind:"bookmark",bookmark,anchor:{x:80,y:6}});
+});
+it("keeps the browser context menu when bookmarks are unavailable", async () => {
+  const {input} = render();
+  const menu = new MouseEvent("contextmenu", {bubbles:true,cancelable:true,clientX:50});
+  input.dispatchEvent(menu);
+  expect(menu.defaultPrevented).toBe(false);
+  expect(document.querySelector(".bookmark-marker")).toBeNull();
+});

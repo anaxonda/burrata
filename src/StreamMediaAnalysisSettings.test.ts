@@ -72,7 +72,7 @@ describe("StreamMediaAnalysisSettings", () => {
     destroy = () => unmount(instance);
     await tick();
 
-    const backgroundLabel = target.querySelector("label.stream-media-analysis-setting")!;
+    const backgroundLabel = target.querySelector("#stream-media-analysis-setting label")!;
     const mediaCancel = target.querySelector<HTMLButtonElement>('[aria-label="Cancel faster-than-realtime full stream analysis"]')!;
     const observedCancel = target.querySelector<HTMLButtonElement>('[aria-label="Cancel whole-track BPM and key analysis"]')!;
     expect(backgroundLabel.contains(mediaCancel)).toBe(false);
@@ -93,7 +93,7 @@ describe("StreamMediaAnalysisSettings", () => {
     destroy = () => unmount(instance);
     await tick();
 
-    const streamOptIn = target.querySelector("label.stream-media-analysis-setting")!;
+    const streamOptIn = target.querySelector("#stream-media-analysis-setting label")!;
     const localControl = target.querySelector(".local-waveform-analysis-control")!;
     expect(localControl).not.toBeNull();
     expect(streamOptIn.contains(localControl)).toBe(false);

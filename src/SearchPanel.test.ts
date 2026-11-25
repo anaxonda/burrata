@@ -858,9 +858,12 @@ describe("SearchPanel", () => {
     expect(details.open).toBe(false);
     expect(target.querySelector(".track-toolbar > fieldset.track-controls [aria-label='Sort loaded tracks']")).not.toBeNull();
     expect(target.querySelector(".track-toolbar > .collect-more")).not.toBeNull();
-    const continuation = details.querySelector<HTMLInputElement>(".continue-setting input")!;
-    details.querySelector("summary")!.click(); continuation.click();
-    details.querySelector("summary")!.click(); details.querySelector("summary")!.click();
+    // The continue option is a primary control: visible next to the results, not inside the filters.
+    const continuation = target.querySelector<HTMLInputElement>(".track-toolbar > .continue-results input[aria-label='Play remaining loaded search results']")!;
+    expect(details.contains(continuation)).toBe(false);
+    expect(continuation.closest("label")?.textContent).toContain("Queue the rest of the results");
+    continuation.click();
+    details.querySelector("summary")!.click(); details.querySelector("summary")!.click(); details.querySelector("summary")!.click();
     expect(details.open).toBe(true);
     expect(continuation.checked).toBe(true);
     const minimum = details.querySelector<HTMLInputElement>("[aria-label='Minimum loaded track duration']")!;

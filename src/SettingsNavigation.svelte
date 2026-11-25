@@ -9,7 +9,7 @@
   } = $props();
   let query = $state("");
   let searchInput: HTMLInputElement;
-  const current = $derived(active === "integrations" ? "connections" : active);
+  const current = $derived(active);
   const results = $derived(findSettings(query, desktop)
     .filter(setting => soulseekConfigured || setting.target !== "soulseek-policy-settings"));
 

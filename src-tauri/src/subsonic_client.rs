@@ -59,6 +59,43 @@ pub(crate) struct Song {
     pub work: Option<String>,
     pub work_mbid: Option<String>,
     pub movement_number: Option<u32>,
+    /// Composer credits (OpenSubsonic `contributors` role "composer" or
+    /// `displayComposer`; Jellyfin `People` of type "Composer"). Kept apart
+    /// from `performers` so classical views can separate the two.
+    pub composers: Vec<String>,
+}
+
+const MAX_COMPOSERS: usize = 16;
+
+/// Normalize composer names: trimmed, bounded, de-duplicated (case-insensitive).
+pub(crate) fn composer_names(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut composers = Vec::new();
+    for name in names {
+        let Some(name) = optional_text(Some(name)).filter(|name| name.len() <= 256) else {
+            continue;
+        };
+        if seen.insert(name.to_lowercase()) {
+            composers.push(name);
+        }
+        if composers.len() == MAX_COMPOSERS {
+            break;
+        }
+    }
+    composers
+}
+
+/// A display composer string joins several names with " • ", "; " or " / ".
+/// Commas are not separators ("Bach, Johann Sebastian").
+fn split_display_composer(value: &str) -> Vec<String> {
+    let mut parts = vec![value.to_owned()];
+    for separator in [" • ", "; ", ";", " / "] {
+        parts = parts
+            .iter()
+            .flat_map(|part| part.split(separator).map(str::to_owned).collect::<Vec<_>>())
+            .collect();
+    }
+    parts
 }
 
 pub(crate) fn canonical_endpoint(input: &str) -> Result<String, String> {
@@ -594,6 +631,12 @@ struct RawSong {
     works: Vec<RawWork>,
     #[serde(default)]
     movements: Vec<RawMovement>,
+    /// OpenSubsonic: `[{role, subRole?, artist:{id,name}}]`. Parsed leniently
+    /// so an unexpected shape never rejects the song.
+    #[serde(default)]
+    contributors: Option<serde_json::Value>,
+    #[serde(default)]
+    display_composer: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -635,8 +678,38 @@ impl RawSong {
                 .is_none_or(|kind| kind.is_empty() || kind == "music")
     }
 
+    fn composers(&self) -> Vec<String> {
+        let from_contributors = self
+            .contributors
+            .as_ref()
+            .and_then(serde_json::Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .take(64)
+                    .filter(|row| {
+                        row["role"]
+                            .as_str()
+                            .is_some_and(|role| role.trim().eq_ignore_ascii_case("composer"))
+                    })
+                    .filter_map(|row| row["artist"]["name"].as_str().map(str::to_owned))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let composers = composer_names(from_contributors);
+        if !composers.is_empty() {
+            return composers;
+        }
+        self.display_composer
+            .as_ref()
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| value.len() <= 4096)
+            .map(|value| composer_names(split_display_composer(value)))
+            .unwrap_or_default()
+    }
+
     fn into_song(self) -> Result<Song, String> {
         validate_id(&self.id)?;
+        let composers = self.composers();
         let album_id = self.album_id.filter(|id| !id.is_empty());
         if let Some(album_id) = &album_id {
             validate_id(album_id)?;
@@ -701,6 +774,7 @@ impl RawSong {
             work,
             work_mbid,
             movement_number,
+            composers,
         })
     }
 }
@@ -913,6 +987,58 @@ mod tests {
         let encoded = serde_json::to_string(&song).unwrap();
         assert!(!encoded.contains("/private/"));
         assert!(!encoded.contains("secret"));
+    }
+
+    #[test]
+    fn open_subsonic_composers_are_separate_from_performers() {
+        let raw: RawSong = serde_json::from_value(serde_json::json!({
+            "id":"song", "title":"Suite No. 6 in D major, BWV 1012: I. Prélude",
+            "artist":"Yo-Yo Ma", "artists":[{"id":"a1","name":"Yo-Yo Ma"}],
+            "displayComposer":"Johann Sebastian Bach",
+            "contributors":[
+                {"role":"composer","artist":{"id":"c1","name":"Johann Sebastian Bach"}},
+                {"role":"performer","subRole":"cello","artist":{"id":"a1","name":"Yo-Yo Ma"}},
+                {"role":"Composer","artist":{"id":"c1","name":"johann sebastian bach"}},
+                {"role":"composer","artist":{"id":"bad"}},
+                {"role":"producer","artist":{"id":"p1","name":"Steven Epstein"}}
+            ]
+        }))
+        .unwrap();
+        let song = raw.into_song().unwrap();
+        assert_eq!(song.composers, ["Johann Sebastian Bach"]);
+        assert_eq!(song.performers, ["Yo-Yo Ma"]);
+
+        // displayComposer is the fallback when contributors carry no composer.
+        let raw: RawSong = serde_json::from_value(serde_json::json!({
+            "id":"song", "title":"Le quattro stagioni", "artist":"I Musici",
+            "displayComposer":"Antonio Vivaldi • Johann Sebastian Bach",
+            "contributors":[{"role":"conductor","artist":{"name":"Someone"}}]
+        }))
+        .unwrap();
+        assert_eq!(
+            raw.into_song().unwrap().composers,
+            ["Antonio Vivaldi", "Johann Sebastian Bach"]
+        );
+        let raw: RawSong = serde_json::from_value(serde_json::json!({
+            "id":"song", "title":"Track", "displayComposer":"Bach, Johann Sebastian"
+        }))
+        .unwrap();
+        assert_eq!(raw.into_song().unwrap().composers, ["Bach, Johann Sebastian"]);
+    }
+
+    #[test]
+    fn absent_or_malformed_composer_fields_leave_songs_unchanged() {
+        for value in [
+            serde_json::json!({"id":"song","title":"Track","artist":"Artist"}),
+            serde_json::json!({"id":"song","title":"Track","artist":"Artist",
+                "contributors":"not an array","displayComposer":7}),
+            serde_json::json!({"id":"song","title":"Track","artist":"Artist",
+                "contributors":[{"role":7},{"artist":null},"text"],"displayComposer":"  "}),
+        ] {
+            let song = serde_json::from_value::<RawSong>(value).unwrap().into_song().unwrap();
+            assert!(song.composers.is_empty());
+            assert_eq!(song.artist.as_deref(), Some("Artist"));
+        }
     }
 
     #[test]

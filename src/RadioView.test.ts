@@ -253,8 +253,13 @@ describe("RadioView", () => {
     for (let i = 0; i < 8; i++) await Promise.resolve();
     await tick();
     expect([...document.querySelectorAll("button")].some(button => button.textContent?.includes("Add station"))).toBe(false);
-    document.querySelector<HTMLButtonElement>(".station-actions button:nth-child(2)")!.click();
+    // Editing and removal live in the station's "…" menu, not as always-visible buttons.
+    expect([...document.querySelectorAll(".station-actions button")].map(button => button.textContent?.trim())).toEqual(["▶ Play station", "…"]);
+    document.querySelector<HTMLButtonElement>('.station-actions [aria-label="More actions for Main Mix"]')!.click();
     await tick();
+    [...document.querySelectorAll<HTMLButtonElement>('.station-more-menu [role="menuitem"]')].find(button => button.textContent === "Edit stream URL")!.click();
+    await tick();
+    expect(document.querySelector(".station-more-menu")).toBeNull();
     const input = document.querySelector<HTMLInputElement>('[aria-label="Edit stream URL"]')!;
     expect(input.value).toBe(stations[0]!.streamUrl);
     document.querySelector<HTMLButtonElement>(".edit-station-url button[type=button]")!.click();
@@ -289,7 +294,9 @@ describe("RadioView", () => {
     cleanup = () => { void unmount(instance); };
     for (let i = 0; i < 8; i++) await Promise.resolve();
     await tick();
-    document.querySelector<HTMLButtonElement>(".station-actions button:nth-child(2)")!.click();
+    document.querySelector<HTMLButtonElement>('.station-actions [aria-label="More actions for Main Mix"]')!.click();
+    await tick();
+    [...document.querySelectorAll<HTMLButtonElement>('.station-more-menu [role="menuitem"]')].find(button => button.textContent === "Edit stream URL")!.click();
     await tick();
     document.querySelector<HTMLButtonElement>(".edit-station-url button[type=button]")!.click();
     for (let i = 0; i < 8; i++) await Promise.resolve();
@@ -362,6 +369,28 @@ describe("RadioView", () => {
     expect(mocks.call).toHaveBeenCalledWith("identify_radio_station", { stationId: "main" });
     expect(document.querySelector(".radio-track-copy h2")?.textContent).toBe("Recognized Song");
     expect(onNowPlaying).toHaveBeenCalledWith(stations[0], recognized);
+  });
+  it.each([[3, true], [30, false]])("shows a past identification from %i hours ago only while recent, labelled with its age", async (hours, shown) => {
+    const old = {stationId: "main", artist: "Cassius", title: "Earlier song", sourceUrl: "", metadataConfidence: "SongRec fingerprint", observedAt: new Date(Date.now() - hours * 60 * 60_000 - 60_000).toISOString()};
+    mocks.call.mockImplementation(async (command: string) => {
+      if (command === "get_radio_stations") return stations;
+      if (command === "get_station_details") return {stationId: "main", nowPlaying: old, history: [old], historyAvailable: true};
+      if (command === "poll_radio_station") return {stationId: "main", nowPlaying: null, history: [old], historyAvailable: true, note: ""};
+      if (command === "search_playback_history") return {items: [], total: 0};
+      throw new Error(command);
+    });
+    const instance = mount(RadioView, {target: document.body, props: {onPlayStation: vi.fn(), onArtist: vi.fn(), selectedStationId: "main"}});
+    cleanup = () => {void unmount(instance);};
+    for (let i = 0; i < 16; i++) await Promise.resolve(); await tick();
+    const eyebrow = document.querySelector(".radio-now-playing .eyebrow")?.textContent ?? "";
+    if (shown) {
+      expect(document.querySelector(".radio-track-copy h2")?.textContent).toBe("Earlier song");
+      expect(eyebrow).toContain("LAST IDENTIFIED");
+      expect(eyebrow).toContain(`Identified ${hours} h ago`);
+    } else {
+      expect(document.querySelector(".radio-track-copy")).toBeNull();
+      expect(eyebrow).not.toContain("LAST IDENTIFIED");
+    }
   });
   it("keeps the latest identified song in history when a later poll has no current match", async()=>{
     vi.useFakeTimers();
@@ -442,8 +471,8 @@ describe("RadioView", () => {
   });
 
   it.each([true, false])("keeps the newest identification above stale station details independently of history filters (current audio: %s)", async (hasCurrentAudio) => {
-    const old = {stationId: "main", artist: "Cassius", title: "Old station song", sourceUrl: "", metadataConfidence: "station-reported", observedAt: "2026-10-18T12:00:00Z"};
-    const heard = {...old, artist: "Ruthee", title: "Zoblazo", metadataConfidence: "SongRec fingerprint", observedAt: "2026-10-18T11:00:00Z"};
+    const old = {stationId: "main", artist: "Cassius", title: "Old station song", sourceUrl: "", metadataConfidence: "station-reported", observedAt: new Date(Date.now() - 60 * 60_000).toISOString()};
+    const heard = {...old, artist: "Ruthee", title: "Zoblazo", metadataConfidence: "SongRec fingerprint", observedAt: new Date(Date.now() - 2 * 60 * 60_000).toISOString()};
     mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
       if (command === "get_radio_stations") return stations;
       if (command === "get_station_details") return {stationId: "main", nowPlaying: old, history: [old], historyAvailable: true};
@@ -656,7 +685,9 @@ it("removes a saved station independently of the add dialog", async () => {
     cleanup=()=>{void unmount(instance);};
     for(let i=0;i<8;i++)await Promise.resolve();
     await tick();
-    document.querySelector<HTMLButtonElement>('[aria-label="Remove Main Mix"]')!.click();
+    document.querySelector<HTMLButtonElement>('[aria-label="More actions for Main Mix"]')!.click();
+    await tick();
+    document.querySelector<HTMLButtonElement>('.station-more-menu [aria-label="Remove Main Mix"]')!.click();
     for(let i=0;i<8;i++)await Promise.resolve();
     await tick();
     expect(mocks.call).toHaveBeenCalledWith("remove_radio_station",{stationId:"main"});

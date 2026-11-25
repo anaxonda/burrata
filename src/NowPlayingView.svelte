@@ -8,10 +8,11 @@
   import LyricsPanel, { type CurrentTrackLyrics, type LyricsSyncResult, type LyricCandidates } from "./LyricsPanel.svelte";
   import type {RecordingInformationResult, RecordingReleaseInfo} from "./lib/recording-information";
   import type { Track } from "./lib/types";
-  import { youtubeFeaturedArtist } from "./lib/track-display";
+  import { shortArtistCredit, youtubeFeaturedArtist } from "./lib/track-display";
   import { fullscreenArtworkUpgradeCandidates } from "./lib/fullscreen-artwork";
   import type { ArtistProfile, ArtistRef } from "./lib/artist-types";
-  let { track, setTrack = track, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onAlbum, onQueue, panelOpen = false, onFavorite }: {
+  let { fallbackArtworkUrl = null, track, setTrack = track, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onAlbum, onQueue, panelOpen = false, onFavorite }: {
+    fallbackArtworkUrl?: string | null;
     track: Track; setTrack?: Track; contextLookupConfigured?: boolean; contextLookupRevision?: number; nextTrack?: Track | null; title: string; artworkUrl?: string | null; sourceArtworkUrl?: string | null; bottom?: number; context?: string;
     detectedArtworkUrl?: string | null; artworkMode?: "set" | "detected" | "both"; onArtworkModeChange?: (mode: "set" | "detected" | "both") => void;
     onSeek?: (seconds: number) => void;
@@ -57,7 +58,7 @@
     {/if}
     <div class="hero-art" class:both-art={artworkMode === "both" && Boolean(detectedArtworkUrl)}>
       {#if showSetArtwork}
-        <ArtworkImage urls={[artworkUrl, track.artworkUrl]} upgradeCandidates={fullscreenArtworkUpgradeCandidates(sourceArtworkUrl ? {...track, artworkUrl:sourceArtworkUrl} : track)} ambient />
+        <ArtworkImage urls={[artworkUrl, track.artworkUrl, fallbackArtworkUrl]} upgradeCandidates={fullscreenArtworkUpgradeCandidates(sourceArtworkUrl ? {...track, artworkUrl:sourceArtworkUrl} : track)} ambient />
       {/if}
       {#if (artworkMode === "detected" || artworkMode === "both") && detectedArtworkUrl}
         <img class="detected-artwork" src={detectedArtworkUrl} alt="Detected track artwork" />
@@ -83,7 +84,7 @@
     {/if}
     <div class="recording">
       <h1>{title}</h1>
-      {#if track.artist.trim()}<button class="artist-link" onclick={onArtist}>{track.artist}</button>
+      {#if track.artist.trim()}{@const shownArtist = shortArtistCredit(track.artist)}<button class="artist-link" title={shownArtist.truncated ? shownArtist.full : undefined} onclick={onArtist}>{shownArtist.text}</button>
       {:else if featuredArtist}<button class="artist-link" title="Featured artist from the video title" onclick={onArtist}>{featuredArtist}</button>
       {:else}<p class="artist-caption">Artist unknown</p>{/if}
       {#if track.album}

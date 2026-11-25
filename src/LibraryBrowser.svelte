@@ -9,13 +9,16 @@
   import LibrarySourcePicker from './LibrarySourcePicker.svelte';
   import AlbumDetailView from './AlbumDetailView.svelte';
   import ClassicalWorks from './ClassicalWorks.svelte';
+  import LibraryBookmarks from './LibraryBookmarks.svelte';
+  import type { TrackBookmark } from './lib/track-bookmarks';
   import LocalAlbumMatch from './LocalAlbumMatch.svelte';
   import { parseDurationBound } from './lib/track-sort';
   import { serverLibraryEntityId, subsonicArtworkDataUrl, subsonicTrackArtworkKey } from './lib/subsonic';
   import { groupLibraryEntities, initialLibraryBrowserState, saveLibraryArtistGrouping, saveLibraryEntityLayouts, type LibraryArtistGrouping, type LibraryBrowserState, type LibraryEntity, type LibraryEntityPage } from './lib/library';
   import type { Track } from './lib/types';
   import type { LoudnessResourceIdentity } from './lib/loudness-normalization';
-  let { browserState, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, call, onNavigate, onStateChange, onBrowse, onPlay, onQueue, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onDownloadAlbum, onSearchAlbumSoulseek, soulseekSearchAvailable = false, onAddAlbumToPlaylist, onAnalyzeLoudness, playingTrack, bufferingTrack, bufferingTrackId = '', playbackFailed = false, paused = false, showProviderCounts = true }: {
+  let { browserState, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, call, onNavigate, onStateChange, onBrowse, onPlay, onQueue, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onDownloadAlbum, onSearchAlbumSoulseek, soulseekSearchAvailable = false, onAddAlbumToPlaylist, onAnalyzeLoudness, playingTrack, bufferingTrack, bufferingTrackId = '', playbackFailed = false, paused = false, showProviderCounts = true, onPlayBookmark }: {
+    onPlayBookmark?: (bookmark: TrackBookmark) => void | Promise<void>;
     browserState: LibraryBrowserState;
     libraryServers?: { jellyfin: boolean; subsonic: boolean };
     showCatalogProviderFilter?: boolean;
@@ -62,6 +65,7 @@
     };
   }
   const worksView = $derived(browserState.tab === 'works' && !browserState.entity);
+  const bookmarksView = $derived(browserState.tab === 'bookmarks' && !browserState.entity);
   const familyProvider = $derived.by(() => {
     if (!browserState.familyListingId || !tracks.length) return null;
     const provider = tracks[0]?.provider;
@@ -260,11 +264,26 @@
   }
   // Scroll updates do not trigger a new query.
   const queryKey = $derived(JSON.stringify([browserState.tab,browserState.entity?.id,browserState.section,browserState.query,browserState.sort,browserState.descending,browserState.availability,browserState.minDuration,browserState.maxDuration,filteredEntitySource(browserState.entitySource),browserState.entityYear,browserState.entitySort,browserState.entityDescending,artistListView ? browserState.artistGrouping : null]));
-  $effect(() => { queryKey; trackActionGeneration++; trackActionPending = ''; trackActionError = ''; if (!worksView) untrack(() => void load({ ...browserState })); return () => { generation++; trackActionGeneration++; trackActionPending = ''; }; });
+  // A text-only change is applied after a short pause so typing does not run one backend scan per keystroke.
+  let lastLoadedQuery: string | null = null;
+  $effect(() => {
+    queryKey; trackActionGeneration++; trackActionPending = ''; trackActionError = '';
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (!worksView && !bookmarksView) untrack(() => {
+      const snapshot = { ...browserState };
+      const typed = lastLoadedQuery !== null && snapshot.query !== lastLoadedQuery && snapshot.query.trim() !== '';
+      lastLoadedQuery = snapshot.query;
+      if (typed && import.meta.env.MODE !== 'test') timer = setTimeout(() => void load(snapshot), 220);
+      else void load(snapshot);
+    });
+    return () => { if (timer) clearTimeout(timer); generation++; trackActionGeneration++; trackActionPending = ''; };
+  });
   onMount(() => {
-    const refresh = () => { if (worksView) return; scopeRevision++; trackActionGeneration++; trackActionPending = ''; trackActionError = ''; void load({ ...browserState }); };
+    const refresh = () => { if (worksView || bookmarksView) return; scopeRevision++; trackActionGeneration++; trackActionPending = ''; trackActionError = ''; void load({ ...browserState }); };
     window.addEventListener('library-changed', refresh);
-    return () => { generation++; trackActionGeneration++; window.removeEventListener('library-changed', refresh); };
+    // The backend rebuilt stale artists/albums in the background; show the new projection.
+    window.addEventListener('library-entities-refreshed', refresh);
+    return () => { generation++; trackActionGeneration++; window.removeEventListener('library-changed', refresh); window.removeEventListener('library-entities-refreshed', refresh); };
   });
   async function removeSave() {
     const entry = browserState.entity;
@@ -279,7 +298,9 @@
 </script>
 
 <section class="library-browser" aria-label="Saved library" bind:this={scrollElement} onscroll={() => onStateChange({ ...browserState, scroll: scrollElement.scrollTop })}>
-  {#if worksView}
+  {#if bookmarksView}
+    <LibraryBookmarks {call} query={browserState.query} onQuery={query => change({ query })} onPlayBookmark={bookmark => onPlayBookmark?.(bookmark)} />
+  {:else if worksView}
     <ClassicalWorks {call} query={browserState.query} workKey={browserState.workKey ?? null}
       onQuery={query => change({ query })} onOpen={workKey => { scrollElement.scrollTop = 0; onNavigate({ ...browserState, workKey, scroll: 0 }); }}
       trackActions={{ onPlay, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onQueue: track => onQueue([track], 'append'),

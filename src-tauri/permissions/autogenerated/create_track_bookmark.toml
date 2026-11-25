@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-create-track-bookmark"
+description = "Enables the create_track_bookmark command without any pre-configured scope."
+commands.allow = ["create_track_bookmark"]
+
+[[permission]]
+identifier = "deny-create-track-bookmark"
+description = "Denies the create_track_bookmark command without any pre-configured scope."
+commands.deny = ["create_track_bookmark"]

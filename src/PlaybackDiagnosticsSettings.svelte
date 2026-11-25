@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import InfoPopover from "./InfoPopover.svelte";
+  import SettingRow from "./SettingRow.svelte";
 
   export type PlaybackDiagnosticsStatus = { enabled: boolean; eventCount: number; maxEvents: number; droppedEvents?: number; nativeEventCount?: number; maxNativeEvents?: number; droppedNativeEvents?: number };
   type ExportResult = { cancelled: boolean; path?: string; eventCount?: number };
@@ -67,14 +68,15 @@
   }
 </script>
 
-<section class="playback-diagnostics" aria-labelledby="playback-diagnostics-title">
+<section class="settings-group playback-diagnostics" aria-labelledby="playback-diagnostics-title">
   <div class="heading"><h2 id="playback-diagnostics-title">Playback reports</h2><InfoPopover label="About playback reports">Reports include timestamps, public source links, playback stages and redacted errors. They exclude credentials, signed stream URLs, private-link tokens, titles and user-agent strings. Events stay in memory until exported. Export saves a file; it does not upload a report.</InfoPopover></div>
-  <p>Turn on recording, reproduce the playback problem, then export a report before closing Burrata.</p>
-  <label class="diagnostics-toggle">
-    <input type="checkbox" aria-label="Enable playback diagnostics" checked={enabled} disabled={working} onchange={event => void toggle(event.currentTarget.checked)} />
-    <span>Record playback problems</span>
-  </label>
-  <div><button class="export" type="button" disabled={working} onclick={() => void exportReport()}>{working ? "Working…" : "Export report…"}</button></div>
+  <p class="settings-group-hint">Record, reproduce the playback problem, then export before closing Burrata.</p>
+  <SettingRow label="Record playback problems">
+    <input type="checkbox" class="setting-switch" aria-label="Enable playback diagnostics" checked={enabled} disabled={working} onchange={event => void toggle(event.currentTarget.checked)} />
+  </SettingRow>
+  <SettingRow label="Report" hint="Saves a file; nothing is uploaded." wrap={false}>
+    <button class="export" type="button" disabled={working} onclick={() => void exportReport()}>{working ? "Working…" : "Export report…"}</button>
+  </SettingRow>
   <details class="report-details"><summary>Report details</summary>
     {#if loading}<p role="status">Loading diagnostics status…</p>
     {:else if status}<p class="diagnostics-count" role="status">{status.eventCount} of {status.maxEvents} source events stored{#if status.droppedEvents} · {status.droppedEvents} older source events dropped{/if} · {status.enabled ? "logging enabled" : "logging disabled"}{#if status.maxNativeEvents} · {status.nativeEventCount ?? 0} of {status.maxNativeEvents} Native timeline events{#if status.droppedNativeEvents} · {status.droppedNativeEvents} older Native events dropped{/if}{/if}</p>
@@ -95,11 +97,9 @@
 </section>
 
 <style>
-  .playback-diagnostics{display:grid;gap:.55rem;padding:15px 16px;border-top:1px solid var(--line,#454a50)}
+  .playback-diagnostics{display:grid;gap:.35rem}
   .heading{display:flex;align-items:center;gap:.4rem}.report-details{font-size:.82rem}.report-details > :not(summary){margin-top:.55rem}.report-details label{display:flex;flex-direction:column;align-items:stretch;gap:.35rem;margin:.55rem 0 0}
-  h2{margin:0;font-size:1rem}p{margin:0;color:var(--muted,#a3a8ae);font-size:.82rem;line-height:1.45}
-  .diagnostics-toggle{display:flex;flex-direction:row;align-items:center;gap:.55rem;margin:0;color:var(--text,#eee);font-size:.86rem}
-  .playback-diagnostics .diagnostics-toggle input[type="checkbox"]{width:auto;flex:none;margin:0}
+  h2{margin:0}p{margin:0;color:var(--muted,#a3a8ae);font-size:12px;line-height:1.45}.report-details > summary{cursor:pointer;padding:8px 0;font-size:12px}
   .diagnostics-count{font-size:.78rem}.diagnostics-actions{display:flex;gap:.45rem;flex-wrap:wrap}
   button{border:1px solid var(--line,#454a50);border-radius:7px;padding:.4rem .6rem;color:inherit;background:#ffffff0a;cursor:pointer}
   button:disabled{opacity:.55;cursor:not-allowed}.diagnostics-message{color:var(--success,#75d49a)}.diagnostics-error{color:var(--danger,#ff8c8c)}

@@ -932,6 +932,11 @@ struct State {
     recent_stall: Option<(String, String, Instant)>,
     recurring_source_swaps: u8,
     failed_recurring_candidates: Vec<(String, String)>,
+    /// One bounded startup rescue per queue occurrence: before first audio, a
+    /// failed source resolution retries the remaining sources instead of
+    /// skipping the recording.
+    startup_source_rescue: bool,
+    startup_failed_sources: Vec<(String, String)>,
     replace_source_on_recovery: bool,
     bypass_failed_local: bool,
     recovery_failure_generation: Option<u64>,
@@ -1033,6 +1038,8 @@ impl Default for State {
             recent_stall: None,
             recurring_source_swaps: 0,
             failed_recurring_candidates: Vec::new(),
+            startup_source_rescue: false,
+            startup_failed_sources: Vec::new(),
             replace_source_on_recovery: false,
             bypass_failed_local: false,
             recovery_failure_generation: None,
@@ -4818,6 +4825,8 @@ impl PlaybackService {
                 s.healthy_output_since = None;
                 s.replace_source_on_recovery = false;
                 s.bypass_failed_local = false;
+                s.startup_source_rescue = false;
+                s.startup_failed_sources.clear();
             }
             s.candidate = candidate.clone();
             s.steady_http_stream = false;
@@ -5017,6 +5026,15 @@ impl PlaybackService {
                             &failed_candidates, deadline, 1,
                         ).await
                     } else {
+                        let backoff = explicit_youtube_recovery_backoff(recovery, &track);
+                        if !backoff.is_zero() {
+                            let mut backoff_cancel = rx.clone();
+                            tokio::select! {
+                                biased;
+                                _ = backoff_cancel.wait_for(|cancelled| *cancelled) => {}
+                                _ = tokio::time::sleep(backoff) => {}
+                            }
+                        }
                         crate::playback_sources::recover_with_trace_context_until(
                             &service.inner.store,
                             &service.inner.acquisition,
@@ -5408,7 +5426,16 @@ impl PlaybackService {
         // The source resolver binds reviewed online identities after validating
         // local assets, so downloaded recordings never need an online lookup.
         let provider_attempts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let result = crate::playback_sources::resolve_with_provider_attempt_collector(
+        let failed_sources = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let excluded = {
+            let state = self.inner.state.lock().unwrap();
+            if state.generation == g {
+                startup_rescue_exclusions(&state)
+            } else {
+                Vec::new()
+            }
+        };
+        let result = crate::playback_sources::resolve_excluding_with_failure_collectors(
             &self.inner.store,
             &self.inner.acquisition,
             track,
@@ -5417,10 +5444,29 @@ impl PlaybackService {
             operation_id,
             seek_operation_id,
             None,
+            &excluded,
             crate::playback_sources::PlaybackDeadline::at(tokio::time::Instant::from_std(deadline)),
             provider_attempts.clone(),
+            failed_sources.clone(),
         )
         .await;
+        if result.is_err() {
+            let failed = failed_sources
+                .lock()
+                .map(|items| items.clone())
+                .unwrap_or_default();
+            if let Ok(mut state) = self.inner.state.lock() {
+                if state.generation == g {
+                    for candidate in failed {
+                        remember_startup_failed_source(
+                            &mut state,
+                            &candidate.provider,
+                            &candidate.id,
+                        );
+                    }
+                }
+            }
+        }
         if result.is_err() {
             let attempts = provider_attempts
                 .lock()
@@ -5576,6 +5622,23 @@ impl PlaybackService {
                 record_recovery_facts(&mut s, trigger);
                 s.recovery += 1;
                 Some((s.candidate.clone(), s.position))
+            } else if settings
+                .as_ref()
+                .is_some_and(|settings| can_rescue_startup_source(&s, settings, message, trigger))
+            {
+                // Before first audio another provider/source may still work.
+                // Exclude the failed source and resolve again on a fresh,
+                // bounded budget instead of skipping the recording.
+                s.startup_source_rescue = true;
+                if let Some(candidate) = s.candidate.clone() {
+                    remember_startup_failed_source(&mut s, &candidate.provider, &candidate.id);
+                }
+                s.recovery_deadline = Some(Instant::now() + STARTUP_SOURCE_RESCUE_BUDGET);
+                s.recovered_audio_since = None;
+                s.healthy_output_since = None;
+                s.replace_source_on_recovery = false;
+                record_recovery_facts(&mut s, trigger);
+                Some((None, s.position))
             } else {
                 None
             }
@@ -7691,7 +7754,7 @@ impl PlaybackService {
                         self.inner
                             .store
                             .get_track(id)?
-                            .ok_or_else(|| format!("Track not found: {id}"))
+                            .ok_or_else(|| missing_track_error(id))
                     })
                     .collect::<Result<Vec<_>, String>>()?;
                 json!({"action":if action=="play"{"play"}else{"queue"},"tracks":tracks,"mode":mode.unwrap_or_else(||"append".into()),"index":0})
@@ -8363,6 +8426,17 @@ fn camelot_sort_value(value: &str) -> Option<TrackSortValue> {
         .map(|sort_value| TrackSortValue::Number(sort_value as f64))
 }
 
+/// A catalog ID that is not saved locally. When the Spotify lookup that would
+/// have supplied it is rate limited, say so instead of "not found".
+fn missing_track_error(id: &str) -> String {
+    if id.starts_with("spotify:") {
+        if let Some(reason) = crate::remote_playlists::spotify_rate_limited_reason() {
+            return format!("{reason}: {id}");
+        }
+    }
+    format!("Track not found: {id}")
+}
+
 fn should_skip_failed_track(message: &str) -> bool {
     crate::playback_failure::should_skip_recording(&crate::playback_failure::classify(message))
 }
@@ -8382,6 +8456,90 @@ fn should_skip_exhausted_failure(message: &str) -> bool {
         crate::playback_failure::classify(message).category,
         FailureCategory::Cancelled | FailureCategory::Output | FailureCategory::Storage
     )
+}
+
+/// Fresh budget for the single startup source rescue. It is independent of the
+/// original startup deadline, which a slow provider may already have spent.
+const STARTUP_SOURCE_RESCUE_BUDGET: Duration = Duration::from_secs(10);
+/// Matches `playback_sources::validate_failed_candidates`.
+const MAX_STARTUP_FAILED_SOURCES: usize = 2;
+
+fn can_rescue_startup_source(
+    state: &State,
+    settings: &crate::models::Settings,
+    message: &str,
+    trigger: RecoveryTrigger,
+) -> bool {
+    use crate::playback_failure::FailureCategory;
+    let failure = crate::playback_failure::classify(message);
+    trigger == RecoveryTrigger::SourceResolution
+        && !state.startup_source_rescue
+        && state.first_audio_ms.is_none()
+        && state.seek_requested.is_none()
+        && state.station.is_none()
+        && !state.explicit_source
+        && !state.bypass_failed_local
+        && !matches!(
+            failure.category,
+            FailureCategory::Cancelled | FailureCategory::Output | FailureCategory::Storage
+        )
+        // An exhausted recording verdict (no results / every source rejected
+        // as a different recording) would only repeat on another pass.
+        // ...unless a provider's search did not finish, so it never had a chance.
+        && (!crate::playback_failure::should_skip_recording(&failure)
+            || incomplete_provider_search(state))
+        && state.track().is_some_and(|track| {
+            track.provider != "radio"
+                && track.local_path.is_none()
+                && !crate::playback_sources::source_resolution_is_pinned(track, false, settings, true)
+        })
+}
+
+fn incomplete_provider_search(state: &State) -> bool {
+    use crate::playback_failure::{FailureCategory, ProviderAttemptPhase};
+    state.failure_attempt_generation == Some(state.generation)
+        && state.failure_provider_attempts.iter().any(|attempt| {
+            attempt.phase == ProviderAttemptPhase::Search
+                && matches!(
+                    attempt.category,
+                    FailureCategory::Timeout | FailureCategory::Network | FailureCategory::RateLimited
+                )
+        })
+}
+
+fn remember_startup_failed_source(state: &mut State, provider: &str, id: &str) {
+    if provider.is_empty() || id.is_empty() {
+        return;
+    }
+    let key = (provider.to_owned(), id.to_owned());
+    state.startup_failed_sources.retain(|entry| entry != &key);
+    state.startup_failed_sources.push(key);
+    while state.startup_failed_sources.len() > MAX_STARTUP_FAILED_SOURCES {
+        state.startup_failed_sources.remove(0);
+    }
+}
+
+fn startup_rescue_exclusions(
+    state: &State,
+) -> Vec<crate::playback_sources::FailedPlaybackCandidate> {
+    if !state.startup_source_rescue {
+        return Vec::new();
+    }
+    state
+        .startup_failed_sources
+        .iter()
+        .filter(|(provider, id)| {
+            !provider.is_empty()
+                && provider.len() <= 32
+                && provider.bytes().all(|byte| byte.is_ascii_lowercase())
+                && id.len() <= 512
+                && !id.chars().any(char::is_control)
+        })
+        .map(|(provider, id)| crate::playback_sources::FailedPlaybackCandidate {
+            provider: provider.clone(),
+            id: id.clone(),
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -8553,7 +8711,7 @@ fn can_retry_failed_stream_at_stage(state: &State, message: &str, output_failed:
                     && now.duration_since(*at) <= RECURRING_STALL_WINDOW
             });
     (state.first_audio_ms.is_some() || startup_transport || refreshed_source_denied)
-        && state.recovery < crate::playback_policy::MAX_RECOVERY_ATTEMPTS
+        && state.recovery < max_recovery_attempts(state)
         && state
             .recovery_deadline
             .is_none_or(|deadline| Instant::now() < deadline)
@@ -8604,7 +8762,7 @@ enum RecurringStallDecision {
 fn record_recurring_transport_stall(state: &mut State, now: Instant) -> RecurringStallDecision {
     if state.station.is_some()
         || state.seek_requested.is_some()
-        || state.recovery >= crate::playback_policy::MAX_RECOVERY_ATTEMPTS
+        || state.recovery >= max_recovery_attempts(state)
     {
         return RecurringStallDecision::NoRepeatedStall;
     }
@@ -8698,12 +8856,50 @@ fn native_recovery_output_is_healthy(
     })
 }
 
+/// A YouTube track that *is* one video (`youtube:<id>`), such as a long Tiny
+/// Desk concert. Its recovery refreshes that same video at the current
+/// position; another upload is never an acceptable substitute.
+fn explicit_youtube_video(track: &Track) -> bool {
+    track.provider == "youtube"
+        && !track.provider_id.is_empty()
+        && track.id.strip_prefix("youtube:") == Some(track.provider_id.as_str())
+        && track.local_path.is_none()
+        && track.playback_range.is_none()
+}
+
+/// Same-video refreshes after audio started. A mid-stream stall, 403 or URL
+/// expiry on a long video gets more bounded fresh-URL attempts (with backoff)
+/// before the occurrence is given up; everything else keeps the shared limit.
+const EXPLICIT_YOUTUBE_MAX_RECOVERY_ATTEMPTS: u8 = 4;
+
+fn max_recovery_attempts(state: &State) -> u8 {
+    if state.first_audio_ms.is_some()
+        && state.station.is_none()
+        && state.track().is_some_and(explicit_youtube_video)
+    {
+        EXPLICIT_YOUTUBE_MAX_RECOVERY_ATTEMPTS
+    } else {
+        crate::playback_policy::MAX_RECOVERY_ATTEMPTS
+    }
+}
+
+/// Backoff before the second and later same-video refreshes: 1 s, 2 s, 4 s.
+fn explicit_youtube_recovery_backoff(recovery: u8, track: &Track) -> Duration {
+    if recovery < 2 || !explicit_youtube_video(track) {
+        return Duration::ZERO;
+    }
+    Duration::from_secs(1u64 << (recovery - 2).min(2))
+}
+
 fn recovery_can_replace_source(
     attempt: u8,
     explicit: bool,
     track: &Track,
     settings: &crate::models::Settings,
 ) -> bool {
+    if explicit_youtube_video(track) {
+        return false;
+    }
     crate::playback_policy::recovery_step(
         attempt,
         !explicit
@@ -8735,6 +8931,8 @@ fn recurring_stall_requires_terminal_failure(
     decision == RecurringStallDecision::ReplaceSource
         && !is_radio
         && !seek_pending
+        // An explicit video is refreshed in place rather than replaced or failed.
+        && !explicit_youtube_video(track)
         && settings
             .is_some_and(|settings| !recovery_can_replace_source(2, explicit, track, settings))
 }
@@ -15145,6 +15343,116 @@ mod reliability_policy_tests {
         assert!(!can_retry_failed_stream(&state, "network connection reset"));
         state.seek_requested = Some(now);
         assert_eq!(restart_deadline(&state), now + Duration::from_secs(45));
+    }
+    #[test]
+    fn startup_failure_rescues_once_with_remaining_sources_instead_of_skipping() {
+        let settings = crate::models::Settings::default();
+        let mut state = State::default();
+        state.queue = vec![Track {
+            id: "spotify:abc".into(),
+            provider: "spotify".into(),
+            ..Track::default()
+        }];
+        let trigger = RecoveryTrigger::SourceResolution;
+        for message in [
+            "Playback startup timed out",
+            crate::playback_failure::STARTUP_BUFFERING_TIMEOUT,
+            "Audio source access was denied; refresh or choose another source",
+            "Monochrome audio transport timeout failed",
+        ] {
+            assert!(can_rescue_startup_source(&state, &settings, message, trigger), "{message}");
+        }
+        for message in ["Cancelled", "Audio source storage operation failed", "Audio output device failed"] {
+            assert!(!can_rescue_startup_source(&state, &settings, message, trigger), "{message}");
+        }
+        // A completed recording verdict is final unless a provider search was cut short.
+        let rejected = crate::playback_sources::SOURCE_NO_RESULTS;
+        assert!(!can_rescue_startup_source(&state, &settings, rejected, trigger));
+        state.failure_attempt_generation = Some(state.generation);
+        state.failure_provider_attempts.push(crate::playback_failure::ProviderAttemptSummary {
+            provider: crate::playback_failure::PlaybackProvider::Soundcloud,
+            phase: crate::playback_failure::ProviderAttemptPhase::Search,
+            stage: crate::playback_failure::FailureStage::Resolver,
+            category: crate::playback_failure::FailureCategory::Timeout,
+            retryable: true,
+            observed_elapsed_ms: 8026,
+            phase_elapsed_ms: Some(8005),
+            http_status: None,
+        });
+        assert!(can_rescue_startup_source(&state, &settings, rejected, trigger));
+        // Not after first audio, not for pinned sources, and only once.
+        assert!(!can_rescue_startup_source(&state, &settings, "Playback startup timed out", RecoveryTrigger::OutputFailed));
+        state.explicit_source = true;
+        assert!(!can_rescue_startup_source(&state, &settings, "Playback startup timed out", trigger));
+        state.explicit_source = false;
+        state.first_audio_ms = Some(10);
+        assert!(!can_rescue_startup_source(&state, &settings, "Playback startup timed out", trigger));
+        state.first_audio_ms = None;
+        state.startup_source_rescue = true;
+        assert!(!can_rescue_startup_source(&state, &settings, "Playback startup timed out", trigger));
+
+        for id in ["youtube:a", "soundcloud:b", "youtube:c", "soundcloud:b"] {
+            let (provider, _) = id.split_once(':').unwrap();
+            remember_startup_failed_source(&mut state, provider, id);
+        }
+        let excluded = startup_rescue_exclusions(&state);
+        assert_eq!(excluded.len(), 2);
+        assert_eq!(excluded[0].id, "youtube:c");
+        assert_eq!(excluded[1].id, "soundcloud:b");
+        assert!(crate::playback_sources::validate_failed_candidates(&excluded).is_ok());
+        state.startup_source_rescue = false;
+        assert!(startup_rescue_exclusions(&state).is_empty());
+    }
+    #[test]
+    fn explicit_youtube_video_refreshes_in_place_with_bounded_backoff() {
+        let settings = crate::models::Settings::default();
+        let concert = Track {
+            id: "youtube:_l1DbqVacBc".into(),
+            provider: "youtube".into(),
+            provider_id: "_l1DbqVacBc".into(),
+            ..Track::default()
+        };
+        assert!(explicit_youtube_video(&concert));
+        assert!(!recovery_can_replace_source(2, false, &concert, &settings));
+        assert!(!recovery_should_replace_source(2, false, &concert, &settings, true, 0));
+        assert!(!recurring_stall_requires_terminal_failure(
+            RecurringStallDecision::ReplaceSource,
+            &concert,
+            true,
+            Some(&settings),
+            false,
+            false,
+        ));
+        assert_eq!(explicit_youtube_recovery_backoff(1, &concert), Duration::ZERO);
+        assert_eq!(explicit_youtube_recovery_backoff(2, &concert), Duration::from_secs(1));
+        assert_eq!(explicit_youtube_recovery_backoff(3, &concert), Duration::from_secs(2));
+        assert_eq!(explicit_youtube_recovery_backoff(9, &concert), Duration::from_secs(4));
+
+        let mut state = State::default();
+        state.queue = vec![concert.clone()];
+        state.candidate = Some(Candidate {
+            id: concert.id.clone(),
+            provider: "youtube".into(),
+            ..Candidate::default()
+        });
+        state.first_audio_ms = Some(900);
+        let stall = "Native HTTP audio stream ended before the recording finished";
+        for attempt in 0..EXPLICIT_YOUTUBE_MAX_RECOVERY_ATTEMPTS {
+            state.recovery = attempt;
+            assert!(can_retry_failed_stream_at_stage(&state, stall, true), "{attempt}");
+        }
+        state.recovery = EXPLICIT_YOUTUBE_MAX_RECOVERY_ATTEMPTS;
+        assert!(!can_retry_failed_stream_at_stage(&state, stall, true));
+        // Before first audio and for other tracks the shared limit applies.
+        state.first_audio_ms = None;
+        assert_eq!(max_recovery_attempts(&state), crate::playback_policy::MAX_RECOVERY_ATTEMPTS);
+        let search_result = Track {
+            id: "spotify:abc".into(),
+            provider: "spotify".into(),
+            ..Track::default()
+        };
+        assert!(!explicit_youtube_video(&search_result));
+        assert_eq!(explicit_youtube_recovery_backoff(3, &search_result), Duration::ZERO);
     }
     #[test]
     fn recovery_replaces_only_automatic_unpinned_sources_after_a_refresh() {

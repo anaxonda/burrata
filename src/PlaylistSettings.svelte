@@ -1,7 +1,10 @@
 <script lang="ts">
+  import SettingRow from "./SettingRow.svelte";
   type Collection = { id: string; name: string; trackCount: number };
   type Preferences = { favoritesPlaylistId: string; shortcuts: (string | null)[]; shortcutBindings?: string[] };
-  let { preferences, collections, call, onchange, oncollections, includeYtdlpSearchDefault = false, onYtdlpSearchDefaultChange = () => {} }: {
+  let { part = "all", preferences, collections, call, onchange, oncollections, includeYtdlpSearchDefault = false, onYtdlpSearchDefaultChange = () => {} }: {
+    /** Render one part so Settings can place each in its own group. */
+    part?: "all" | "favorites" | "shortcuts" | "exports";
     preferences: Preferences;
     collections: Collection[];
     call: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -70,13 +73,8 @@
   $effect(() => { bindings = [...(preferences.shortcutBindings ?? Array.from({ length: 9 }, (_, index) => `Alt+${index + 1}`))]; });
 </script>
 
-<section class="playlist-settings" aria-labelledby="playlist-settings-title">
-  <header>
-    <h3 id="playlist-settings-title">Favorites playlist</h3>
-    <p>Choose the editable playlist used by the heart control. Existing playlists keep their tracks when you switch.</p>
-  </header>
-  <label class="favorites-target">
-    <span>Favorites</span>
+{#if part === "all" || part === "favorites"}
+  <SettingRow id="playlist-settings-title" label="Favorites playlist" hint="Playlist the heart button saves to." info="Existing playlists keep their tracks when you switch.">
     <select aria-label="Favorites playlist" value={preferences.favoritesPlaylistId} disabled={saving}
       onchange={event => void setFavoritesPlaylist(event.currentTarget.value)}>
       {#if !collections.some(collection => collection.id === preferences.favoritesPlaylistId)}
@@ -84,8 +82,10 @@
       {/if}
       {#each collections as collection}<option value={collection.id}>{collection.name}</option>{/each}
     </select>
-  </label>
-  <details bind:open={shortcutsOpen}>
+  </SettingRow>
+{/if}
+{#if part === "all" || part === "shortcuts"}
+  <details class="playlist-shortcuts" id="playlist-shortcuts-settings" bind:open={shortcutsOpen}>
     <summary>Playlist shortcuts</summary>
     {#if shortcutsOpen}
     <p>Assign playlists and keys to the nine shortcut slots.</p>
@@ -114,34 +114,25 @@
   </form>
     {/if}
   </details>
-  <header>
-    <h3>Playlist exports</h3>
-    <p>Choose whether optional search links are included by default. Each export can override this.</p>
-  </header>
-  <label class="export-search-default">
-    <input type="checkbox" aria-label="Include search links by default" checked={includeYtdlpSearchDefault}
+{/if}
+{#if part === "all" || part === "exports"}
+  <SettingRow id="playlist-export-settings" label="Include yt-dlp search links in exports" info="Adds optional search links to exported playlist files by default. Each export can override this.">
+    <input type="checkbox" class="setting-switch" id="playlist-export-search-links-setting" checked={includeYtdlpSearchDefault}
       onchange={event => onYtdlpSearchDefaultChange(event.currentTarget.checked)} />
-    <span>Include search links by default</span>
-  </label>
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
-</section>
+  </SettingRow>
+{/if}
+{#if error}<p class="error" role="alert">{error}</p>{/if}
 
 <style>
-  .playlist-settings { display:grid; gap:14px; }
-  header { display:block; padding:0; border:0; background:transparent; }
-  .export-search-default input { width:16px; height:16px; flex:none; }
-  h3 { margin:0 0 4px; font-size:15px; }
-  p { margin:0; color:var(--muted); font-size:12px; }
-  summary { cursor:pointer; font-weight:600; padding:10px 0; }
-  .slots { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+  p { margin:0 0 8px; color:var(--muted); font-size:12px; }
+  .playlist-shortcuts > summary { cursor:pointer; font-weight:600; padding:10px 0; font-size:13px; }
+  .slots { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-bottom:8px; }
   .slot-card { min-width:0; display:grid; gap:6px; padding:8px; border:1px solid var(--line); border-radius:8px; }
-  .favorites-target { display:flex; align-items:center; gap:10px; max-width:480px; }
-  .favorites-target > span { width:90px; flex:none; }
   .binding { margin-left:34px; }
   .binding > span { width:25px; color:var(--muted); font-size:10px; }
-  label { display:flex; flex-direction:row; align-items:center; gap:8px; min-width:0; }
+  .slot-card label { display:flex; flex-direction:row; align-items:center; gap:8px; min-width:0; margin:0; }
   .key { display:grid; place-items:center; width:26px; height:26px; flex:none; border:1px solid var(--line); border-radius:6px; color:var(--muted); font-size:11px; }
-  select,input { min-width:0; width:100%; }
+  .slot-card select,.slot-card input,form input { min-width:0; width:100%; }
   form { display:flex; gap:8px; }
   form button { flex:none; }
   .error { color:var(--danger,#d66); }
