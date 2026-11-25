@@ -23,7 +23,7 @@
     onDirectoryBrowser = () => {},
     selectedFolder = null, rootsRevision = 0, onSelectFolder = () => {}, onRootsChanged = () => {},
     playlistNames={}, onRadioContext,
-    radioStations=[], activeRadioStationId="", playingRadioStationId="", onRadioStation=()=>{}, onAddRadio=()=>{},
+    radioStations=[], activeRadioStationId="", playingRadioStationId="", radioPaused=false, onRadioStation=()=>{}, onAddRadio=()=>{},
     sections=[], assignments={}, onCreateSection=()=>{}, onRenameSection=()=>{}, onDeleteSection=()=>{}, onMovePlaylist=()=>{}, onCreatePlaylist=()=>{},
     collections,
     browserImports,
@@ -54,7 +54,7 @@
     onSelectFolder?: (location: { rootId: string; relativePath: string } | null) => void;
     onRootsChanged?: () => void;
     view: string;playlistNames?:Record<string,string>;onRadioContext?:(station:RadioStation,event:MouseEvent)=>void;
-    radioStations?:RadioStation[];activeRadioStationId?:string;playingRadioStationId?:string;onRadioStation?:(station:RadioStation)=>void;onAddRadio?:()=>void;
+    radioStations?:RadioStation[];activeRadioStationId?:string;playingRadioStationId?:string;radioPaused?:boolean;onRadioStation?:(station:RadioStation)=>void;onAddRadio?:()=>void;
     sections?:PlaylistSection[];assignments?:Record<string,string>;
     onCreateSection?:(name:string)=>void;onRenameSection?:(id:string,name:string)=>void;onDeleteSection?:(id:string)=>void;onMovePlaylist?:(id:string,sectionId:string|null)=>void;onCreatePlaylist?:(sectionId?:string)=>void;
     collections: Collection[];
@@ -413,7 +413,7 @@
       <div class="source-playlists">
         {#each radioStations.filter(station => matchesPlaylist(station.name, station.country, "Radio")) as station (station.id)}
           <button class="playlist-card" class:active={(view==="radio" && activeRadioStationId===station.id) || playingRadioStationId===station.id} class:playing={playingRadioStationId===station.id} aria-current={playingRadioStationId===station.id ? "true" : undefined} onclick={()=>{onRadioStation(station);closeDrawer();}} oncontextmenu={(event)=>{if(onRadioContext){event.preventDefault();onRadioContext(station,event);closeDrawer();}}} title={station.name}>
-            <span class="playlist-glyph radio-glyph" aria-hidden="true"><StationArtwork src={stationArtworkSource(station)} onImageError={() => onStationArtworkError(station)} alt="" fallbackLabel={`${station.name} station artwork`} imageClass="radio-station-icon" placeholderClass="radio-station-placeholder" symbol="◉" /></span><span class="playlist-copy"><strong>{station.name}</strong><small>{playingRadioStationId===station.id ? "Playing · " : ""}{station.country || "Live radio"}</small></span>
+            <span class="playlist-glyph radio-glyph" aria-hidden="true"><StationArtwork src={stationArtworkSource(station)} onImageError={() => onStationArtworkError(station)} alt="" fallbackLabel={`${station.name} station artwork`} imageClass="radio-station-icon" placeholderClass="radio-station-placeholder" symbol="◉" /></span><span class="playlist-copy"><strong>{station.name}</strong><small>{playingRadioStationId===station.id ? (radioPaused ? "Paused · " : "Playing · ") : ""}{station.country || "Live radio"}</small></span>
           </button>
         {/each}
         <button class="browse-source" aria-label="Add radio station" onclick={()=>{onAddRadio();closeDrawer();}}>＋ Add station</button>

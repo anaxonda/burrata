@@ -278,3 +278,111 @@ fn cross_composer_requests_agree_with_composer_prefixed_uploads() {
         }
     }
 }
+
+fn musicbrainz_request(id: &str, title: &str, credits: &[&str], join: &str, duration: f64) -> Track {
+    Track {
+        id: format!("musicbrainz:{id}"),
+        provider: "musicbrainz".into(),
+        provider_id: id.into(),
+        title: title.into(),
+        artist: credits.join(join),
+        duration_seconds: Some(duration),
+        provenance: json!({
+            "catalog": {
+                "artistCredit": credits,
+                "artists": credits.iter().enumerate().map(|(index, name)| json!({
+                    "canonicalName": name,
+                    "id": format!("00000000-0000-4000-8000-00000000000{index}"),
+                    "joinPhrase": (index + 1 < credits.len()).then_some(join),
+                    "name": name,
+                    "provider": "musicbrainz",
+                    "role": "artist credit",
+                })).collect::<Vec<_>>(),
+                "provider": "musicbrainz",
+                "recordingId": id,
+                "verified": true,
+            },
+            "manualFields": {},
+        }),
+        ..Track::default()
+    }
+}
+
+/// yt-dlp full-info metadata of a "Provided to YouTube" upload.
+fn extracted(id: &str, title: &str, channel: &str, artists: &[&str], album: &str, duration: f64) -> Candidate {
+    Candidate {
+        id: format!("youtube:{id}"),
+        provider: "youtube".into(),
+        url: format!("https://www.youtube.com/watch?v={id}"),
+        title: title.into(),
+        uploader: Some(channel.into()),
+        duration_seconds: Some(duration),
+        source_metadata: Some(json!({
+            "provider": "youtube",
+            "track": title,
+            "artist": artists.join(", "),
+            "artists": artists,
+            "artistCount": artists.len(),
+            "album": album,
+            "channel": channel,
+            "duration": duration,
+            "extractor": true,
+            "resolvedProviderId": id,
+            "sourceMetadataOrigin": "ytDlpFullInfo",
+        })),
+        ..Candidate::default()
+    }
+}
+
+#[test]
+fn musicbrainz_classical_requests_verify_their_provided_to_youtube_uploads() {
+    // Live failures: each request was rejected with recording_identity_mismatch
+    // because every search caption was a title conflict.
+    let cases = [
+        (
+            musicbrainz_request("65129a91-3272-4a8c-b995-9c55989bd86d", "Debussy: Clair de Lune", &["Earl Wild"], " & ", 272.0),
+            topic_upload("HWtNGOkK6i0", "Clair de Lune (From Suite Bergamasque)", "Earl Wild", 272.0),
+            extracted("HWtNGOkK6i0", "Clair de Lune (From Suite Bergamasque)", "Earl Wild", &["Earl Wild", "Claude Debussy"], "Reader's Digest Music: Earl Wild: Piano Classics", 272.0),
+        ),
+        (
+            musicbrainz_request("cb259f84-7653-4a58-9164-5cec748d93db", "Mozart: Eine Kleine Nachtmusik (I)", &["Academy of St Martin in the Fields", "Sir Neville Marriner"], " & ", 352.0),
+            topic_upload("F8XjdrWCDSQ", "Mozart: Eine kleine Nachtmusik, K. 525: I. Allegro", "Academy of St Martin in the Fields", 354.0),
+            extracted("F8XjdrWCDSQ", "Mozart: Eine kleine Nachtmusik, K. 525: I. Allegro", "Academy of St Martin in the Fields", &["Academy of St Martin in the Fields", "Sir Neville Marriner", "Wolfgang Amadeus Mozart"], "Essential Mozart", 353.0),
+        ),
+        (
+            musicbrainz_request("1725400b-a337-44f9-a65b-730c403f9f4c", "Handel: Messiah: Hallelujah", &["John Butt", "Dunedin Consort"], ": ", 238.36),
+            topic_upload("mRgDFQ5MuyE", "Messiah, Pt. 2: 45. Chorus \"Hallelujah\"", "Dunedin Consort - Topic", 243.0),
+            extracted("mRgDFQ5MuyE", "Messiah, Pt. 2: 45. Chorus \"Hallelujah\"", "Dunedin Consort - Topic", &["Dunedin Consort", "John Butt"], "Handel: Messiah", 243.0),
+        ),
+    ];
+    for (track, search, resolved) in cases {
+        let assessment = assess(&track, &search, MatchLevel::Balanced, MatchStage::Search);
+        assert_eq!(assessment.dimensions.title, Comparison::Agree, "{}: {assessment:?}", track.title);
+        assert!(!assessment.reasons.contains(&MatchReason::TitleConflict), "{}", track.title);
+        assert_ne!(assessment.action, MatchAction::Reject, "{}: {assessment:?}", track.title);
+        let assessment = assess(&track, &resolved, MatchLevel::Flexible, MatchStage::Resolved);
+        assert_eq!(assessment.dimensions.title, Comparison::Agree, "{}: {assessment:?}", track.title);
+        assert_eq!(assessment.dimensions.artists, Comparison::Agree, "{}: {assessment:?}", track.title);
+        assert_eq!(assessment.action, MatchAction::Accept, "{}: {assessment:?}", track.title);
+    }
+}
+
+#[test]
+fn musicbrainz_classical_requests_still_reject_other_pieces_and_movements() {
+    let debussy = musicbrainz_request("65129a91-3272-4a8c-b995-9c55989bd86d", "Debussy: Clair de Lune", &["Earl Wild"], " & ", 272.0);
+    let mozart = musicbrainz_request("cb259f84-7653-4a58-9164-5cec748d93db", "Mozart: Eine Kleine Nachtmusik (I)", &["Academy of St Martin in the Fields", "Sir Neville Marriner"], " & ", 352.0);
+    let handel = musicbrainz_request("1725400b-a337-44f9-a65b-730c403f9f4c", "Handel: Messiah: Hallelujah", &["John Butt", "Dunedin Consort"], ": ", 238.36);
+    for (track, wrong, uploader) in [
+        (&debussy, "Passepied (From Suite Bergamasque)", "Earl Wild"),
+        (&mozart, "Mozart: Eine kleine Nachtmusik, K. 525: II. Romance. Andante", "Academy of St Martin in the Fields"),
+        (&mozart, "Mozart: Eine kleine Nachtmusik, K. 525: IV. Rondo. Allegro", "Academy of St Martin in the Fields"),
+        (&mozart, "Mozart: Divertimento in D, K. 136: I. Allegro", "Academy of St Martin in the Fields"),
+        (&handel, "Messiah, Pt. 2: 41. Soli and Chorus \"How Beautiful Are the Feet\"", "Dunedin Consort - Topic"),
+        (&handel, "Messiah, Pt. 1: 2. Recit \"Comfort Ye\"", "Dunedin Consort - Topic"),
+    ] {
+        let candidate = topic_upload("HWtNGOkK6i0", wrong, uploader, track.duration_seconds.unwrap());
+        let assessment = assess(track, &candidate, MatchLevel::Balanced, MatchStage::Search);
+        assert_ne!(assessment.dimensions.title, Comparison::Agree, "{wrong}: {assessment:?}");
+        assert_ne!(assessment.action, MatchAction::Accept, "{wrong}");
+    }
+}

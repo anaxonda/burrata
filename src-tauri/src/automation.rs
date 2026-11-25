@@ -4915,6 +4915,48 @@ impl AutomationService {
         self.queued_notify.notify_waiters();
         Ok(self.queued_playback_status(id))
     }
+    /// Saved tracks come from the store. An exact `spotify:<22 chars>` ID that
+    /// is not saved is read from the Spotify catalog (honouring the shared
+    /// rate-limit gate) and played unsaved, like Spotify artist and album
+    /// pages in the UI do.
+    async fn playback_tracks(&self, ids: &[String]) -> Result<Vec<Track>, ToolError> {
+        if ids.len() > 500 {
+            return Err(ToolError::bad("At most 500 tracks can be requested"));
+        }
+        let mut tracks = Vec::with_capacity(ids.len());
+        let mut remote_lookups = 0usize;
+        for id in ids {
+            if let Some(track) = self.store.get_track(id).map_err(ToolError::failed)? {
+                tracks.push(track);
+                continue;
+            }
+            let Some(spotify_id) = id
+                .strip_prefix("spotify:")
+                .filter(|value| crate::spotify_catalog_identity::valid_spotify_id(value))
+            else {
+                return Err(ToolError::failed(crate::playback::missing_track_error(id)));
+            };
+            remote_lookups += 1;
+            if remote_lookups > MAX_UNSAVED_REMOTE_PLAYBACK_TRACKS {
+                return Err(ToolError::bad(format!(
+                    "At most {MAX_UNSAVED_REMOTE_PLAYBACK_TRACKS} unsaved Spotify tracks can be played per request"
+                )));
+            }
+            let track = self
+                .remote_service()?
+                .get_remote_track("spotify", spotify_id)
+                .await
+                .map_err(|error| remote_track_lookup_error(id, &error))?;
+            if track.id != *id {
+                return Err(ToolError::failed(format!(
+                    "Spotify returned a different track for {id}"
+                )));
+            }
+            tracks.push(track);
+        }
+        Ok(tracks)
+    }
+
     async fn queued_play_tracks(&self, id: String, ids: Vec<String>) -> Result<Value, ToolError> {
         if ids.is_empty() {
             return Err(ToolError::bad("trackIds must not be empty"));
@@ -4955,19 +4997,29 @@ impl AutomationService {
         };
         if let Some(playback) = self.playback.get().filter(|p| p.native_enabled()).cloned() {
             use crate::queued_playback::Status;
-            let tracks = ids
-                .iter()
-                .map(|id| {
-                    self.store
-                        .get_track(id)?
-                        .ok_or_else(|| "Unknown track ID".to_string())
-                })
-                .collect::<Result<Vec<Track>, String>>();
-            let tracks = match tracks {
-                Ok(tracks) => tracks,
-                Err(e) => {
-                    self.update_queued_playback(&id, &transport, "failed", json!({"reason":e}));
-                    return Err(ToolError::failed(e));
+            let tracks = match tokio::time::timeout_at(deadline, self.playback_tracks(&ids)).await {
+                Ok(Ok(tracks)) => tracks,
+                Ok(Err(e)) => {
+                    self.update_queued_playback(
+                        &id,
+                        &transport,
+                        "failed",
+                        json!({"reason":e.message}),
+                    );
+                    return Err(e);
+                }
+                Err(_) => {
+                    let e = ToolError {
+                        code: "TIMEOUT",
+                        message: "Remote track lookup did not finish in time".into(),
+                    };
+                    self.update_queued_playback(
+                        &id,
+                        &transport,
+                        "failed",
+                        json!({"reason":e.message}),
+                    );
+                    return Err(e);
                 }
             };
             let gate = self.queued_playback.clone();
@@ -5133,8 +5185,13 @@ impl AutomationService {
         volume: Option<f64>,
     ) -> Result<Value, ToolError> {
         if let Some(playback) = self.playback.get().filter(|p| p.native_enabled()) {
+            let tracks = if matches!(action, "play" | "queue") && !track_ids.is_empty() {
+                Some(self.playback_tracks(&track_ids).await?)
+            } else {
+                None
+            };
             let mut result = playback
-                .execute_ids(action, track_ids, mode, position, volume)
+                .execute_resolved(action, tracks, mode, position, volume)
                 .await
                 .map_err(ToolError::failed);
             if let Ok(value) = &mut result {
@@ -5645,6 +5702,9 @@ impl AutomationService {
                     })
                     .await
                     .map_err(ToolError::failed)?;
+                self.store
+                    .cache_missing_tracks(&page.tracks)
+                    .map_err(ToolError::failed)?;
                 serde_json::to_value(page)
                     .map_err(|_| ToolError::failed("Artist tracks serialization failed"))?
             }
@@ -5699,13 +5759,16 @@ impl AutomationService {
                 let service = self.remote_service()?;
                 let album_id = spotify_id_arg(&a, "albumId")?;
                 let cursor = numeric_spotify_cursor_arg(&a)?;
-                serde_json::to_value(
-                    service
-                        .browse_album_tracks(&album_id, cursor.as_deref())
-                        .await
-                        .map_err(ToolError::failed)?,
-                )
-                .map_err(|e| ToolError::failed(e.to_string()))?
+                let page = service
+                    .browse_album_tracks(&album_id, cursor.as_deref())
+                    .await
+                    .map_err(ToolError::failed)?;
+                // Like browsed YouTube channel and remote playlist pages: register
+                // the listed tracks (not in the Library) so their IDs can be played.
+                self.store
+                    .cache_missing_tracks(&page.tracks)
+                    .map_err(ToolError::failed)?;
+                serde_json::to_value(page).map_err(|e| ToolError::failed(e.to_string()))?
             }
             "inspect_spotify_profile_page" => {
                 let request: crate::remote_playlists::SpotifyProfileInspectionRequest =
@@ -7609,6 +7672,20 @@ fn cancel_identification_registries(
     let native_cancelled = cancel_native(capture_id);
     let webview_cancelled = cancel_webview(capture_id);
     native_cancelled || webview_cancelled
+}
+
+const MAX_UNSAVED_REMOTE_PLAYBACK_TRACKS: usize = 50;
+
+/// Exact Spotify lookups for unsaved playback tracks keep the shared
+/// `RATE_LIMITED` code so callers can back off instead of retrying.
+fn remote_track_lookup_error(id: &str, error: &str) -> ToolError {
+    match error.strip_prefix("RATE_LIMITED:") {
+        Some(message) => ToolError {
+            code: "RATE_LIMITED",
+            message: format!("{}: {id}", message.trim()),
+        },
+        None => ToolError::failed(format!("Spotify track lookup failed for {id}: {error}")),
+    }
 }
 
 fn public_duration_repair_error(error: &str) -> ToolError {
@@ -11167,6 +11244,21 @@ mod tests {
         let mut oversized_length = base;
         oversized_length["diagnostics"]["sourceFormat"]["expectedContentLength"] = json!(u64::MAX);
         assert!(sanitize_webview_media_inspection(oversized_length).is_err());
+    }
+
+    #[test]
+    fn unsaved_spotify_playback_lookup_keeps_rate_limit_code() {
+        let limited = remote_track_lookup_error(
+            "spotify:4vQeG6xXH2uV1eD3FZvp8P",
+            "RATE_LIMITED: Spotify is rate limiting requests (retry in 30 seconds, HTTP 429)",
+        );
+        assert_eq!(limited.code, "RATE_LIMITED");
+        assert!(limited.message.contains("retry in 30 seconds"));
+        assert!(limited.message.ends_with("spotify:4vQeG6xXH2uV1eD3FZvp8P"));
+        assert_eq!(
+            remote_track_lookup_error("spotify:4vQeG6xXH2uV1eD3FZvp8P", "network down").code,
+            "OPERATION_FAILED"
+        );
     }
 
     #[test]

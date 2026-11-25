@@ -295,10 +295,19 @@ impl YouTubeSupportManager {
         match self.load_recommended().await {
             Ok(Some((release_version, published))) => {
                 let current = self.version(&self.active_executable()).await.ok();
+                let available = recommended_update_available(current.as_deref(), &release_version);
+                let message = if available {
+                    "Recommended yt-dlp update came from the configured Burrata GitHub release and includes both SHA2 checksums.".into()
+                } else {
+                    format!(
+                        "The installed yt-dlp {} is already the same as or newer than the recommended {release_version}; installing it would be a rollback, not an update.",
+                        current.as_deref().unwrap_or("version")
+                    )
+                };
                 UpdateCheck { channel: "recommended".into(),
-                    available: current.as_deref() != Some(&release_version),
+                    available,
                     version: Some(release_version), published_at: published,
-                    message: "Recommended yt-dlp update came from the configured Burrata GitHub release and includes both SHA2 checksums.".into() }
+                    message }
             }
             Ok(None) => UpdateCheck {
                 channel: "recommended".into(),
@@ -405,6 +414,11 @@ impl YouTubeSupportManager {
     pub async fn update_recommended(&self) -> Result<SupportStatus, String> {
         let _update_guard = self.update_lock.lock().await;
         let (target, asset, version) = self.load_recommended_bundle().await?;
+        let current = self.version(&self.active_executable()).await.ok();
+        if !recommended_update_available(current.as_deref(), &version) {
+            // Never silently downgrade a newer managed yt-dlp; rollback() is the explicit path.
+            return Ok(self.status().await);
+        }
         let bytes = fetch_bytes(&github_client()?, &asset.url).await?;
         verify_digest_hex("SHA256", &target.sha256, &bytes)?;
         verify_digest_hex("SHA512", &target.sha512, &bytes)?;
@@ -1578,6 +1592,19 @@ fn numeric_yt_dlp_version(version: &str) -> Option<Vec<u32>> {
     (3..=4).contains(&fields.len()).then_some(fields)
 }
 
+/// The recommended channel only offers strictly newer builds. When either side
+/// is not a numeric yt-dlp version, any difference still counts as available so
+/// an unknown or corrupt installed version can be repaired.
+fn recommended_update_available(current: Option<&str>, recommended: &str) -> bool {
+    match (
+        current.and_then(numeric_yt_dlp_version),
+        numeric_yt_dlp_version(recommended),
+    ) {
+        (Some(installed), Some(recommended)) => installed < recommended,
+        _ => current != Some(recommended),
+    }
+}
+
 fn official_update_available(
     repo: &str,
     current: Option<&str>,
@@ -2052,6 +2079,23 @@ mod tests {
                 panic!("Stable yt-dlp update could not be qualified: {error}");
             }
         }
+    }
+
+    #[test]
+    fn recommended_update_is_only_available_for_a_strictly_newer_version() {
+        assert!(!recommended_update_available(
+            Some("2026.11.23"),
+            "2026.10.10.233141"
+        ));
+        assert!(!recommended_update_available(
+            Some("2026.10.10.233141"),
+            "2026.10.10.233141"
+        ));
+        assert!(recommended_update_available(
+            Some("2026.10.10.233141"),
+            "2026.11.23"
+        ));
+        assert!(recommended_update_available(None, "2026.11.23"));
     }
 
     #[test]

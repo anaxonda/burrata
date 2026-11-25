@@ -95,9 +95,8 @@
 </script>
 
 {#if policy?.snapshotId || policy?.reviewRequired || loading || error}
-  <section class="restore-work-review" aria-labelledby="restore-work-review-title">
+  <section class="restore-work-review settings-group" aria-labelledby="restore-work-review-title">
     <header>
-      <p class="eyebrow">RESTORE REVIEW</p>
       <h2 id="restore-work-review-title">{policy?.reviewRequired ? "Automatic work is paused" : "Automatic work review"}</h2>
       {#if policy?.reviewRequired}
         <p>A restored profile can contain queued work that changes audio files or contacts providers. Review each category and explicitly select what may resume.</p>
@@ -135,10 +134,8 @@
 {/if}
 
 <style>
-  .restore-work-review { margin: 18px 0; padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
-  .restore-work-review header h2 { margin: 0 0 6px; }
-  .restore-work-review header p { margin: 6px 0 12px; color: var(--muted); }
-  .restore-work-review .eyebrow { margin: 0 0 5px; font-size: 11px; letter-spacing: .08em; color: var(--accent); }
+  .restore-work-review header { display: block; padding: 0; }
+  .restore-work-review header p { margin: 4px 0 12px; color: var(--muted); font-size: 12px; line-height: 1.5; }
   .restore-work-review .snapshot { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
   .restore-work-review fieldset { display: grid; gap: 8px; border: 0; border-top: 1px solid var(--line); padding: 12px 0 0; }
   .restore-work-review legend { padding: 0 8px 0 0; font-size: 13px; font-weight: 650; }

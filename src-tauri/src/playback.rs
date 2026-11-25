@@ -7743,12 +7743,12 @@ impl PlaybackService {
         position: Option<f64>,
         volume: Option<f64>,
     ) -> Result<Value, String> {
-        let command = match action {
-            "play" | "queue" if !track_ids.is_empty() => {
-                if track_ids.len() > 500 {
-                    return Err("At most 500 tracks can be requested".into());
-                }
-                let tracks = track_ids
+        let tracks = if matches!(action, "play" | "queue") && !track_ids.is_empty() {
+            if track_ids.len() > 500 {
+                return Err("At most 500 tracks can be requested".into());
+            }
+            Some(
+                track_ids
                     .iter()
                     .map(|id| {
                         self.inner
@@ -7756,9 +7756,34 @@ impl PlaybackService {
                             .get_track(id)?
                             .ok_or_else(|| missing_track_error(id))
                     })
-                    .collect::<Result<Vec<_>, String>>()?;
+                    .collect::<Result<Vec<_>, String>>()?,
+            )
+        } else {
+            None
+        };
+        self.execute_resolved(action, tracks, mode, position, volume)
+            .await
+    }
+
+    /// Same as `execute_ids`, for callers that already resolved the track
+    /// rows (for example exact remote catalog tracks that are not saved
+    /// locally, the way the UI plays Spotify artist and album pages).
+    pub async fn execute_resolved(
+        &self,
+        action: &str,
+        tracks: Option<Vec<Track>>,
+        mode: Option<String>,
+        position: Option<f64>,
+        volume: Option<f64>,
+    ) -> Result<Value, String> {
+        let command = match (action, tracks) {
+            ("play" | "queue", Some(tracks)) if !tracks.is_empty() => {
+                if tracks.len() > 500 {
+                    return Err("At most 500 tracks can be requested".into());
+                }
                 json!({"action":if action=="play"{"play"}else{"queue"},"tracks":tracks,"mode":mode.unwrap_or_else(||"append".into()),"index":0})
             }
+            (action, _) => match action {
             "resume" | "play" => json!({"action":"resume"}),
             "pause" | "stop" | "next" | "previous" => json!({"action":action}),
             "seek" => json!({"action":"seek","position":position.ok_or("Position missing")?}),
@@ -7782,6 +7807,7 @@ impl PlaybackService {
                 json!({"action":"play","tracks":[track],"index":0})
             }
             _ => return Err("Unsupported playback action".into()),
+            },
         };
         let should_wait = matches!(action, "play" | "resume" | "next" | "previous" | "openUri");
         let snapshot = self.execute(command).await?;
@@ -8428,7 +8454,7 @@ fn camelot_sort_value(value: &str) -> Option<TrackSortValue> {
 
 /// A catalog ID that is not saved locally. When the Spotify lookup that would
 /// have supplied it is rate limited, say so instead of "not found".
-fn missing_track_error(id: &str) -> String {
+pub(crate) fn missing_track_error(id: &str) -> String {
     if id.starts_with("spotify:") {
         if let Some(reason) = crate::remote_playlists::spotify_rate_limited_reason() {
             return format!("{reason}: {id}");

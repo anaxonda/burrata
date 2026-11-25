@@ -3,7 +3,7 @@
 Source: `nov-todo` plus items raised while working on it (2026-11-24). Status: [ ] open, [~] in progress, [x] done and verified in the running app.
 
 ## Library performance
-- [~] Library track search CPU spike / multi-second "beatles" delay: debounce (done), persisted `search_text` + backfill (done), covering index `catalog_listings_library_cover`, search fallback via rowid subquery, ID-only page sorting (written, not yet built). Target <100 ms per request on the real library copy.
+- [~] Library track search CPU spike (multi-second → ~0.2–0.4 s per page with optimized SQLite in a debug build; release expected lower) / multi-second "beatles" delay: debounce (done), persisted `search_text` + backfill (done), covering index `catalog_listings_library_cover`, search fallback via rowid subquery, ID-only page sorting (written, not yet built). Target <100 ms per request on the real library copy.
 - [~] Artists/albums first load ~10 s (written: serve previous projection + background rebuild worker + `library-entities-refreshed` event) after any library change: `storage_library::refresh` rebuilds the whole projection inside the request while holding the single DB lock. Rebuild in the background, serve the previous projection, don't block other requests.
 - [~] `library_stats` 7 s: replaced full load with COUNT queries (written, not built).
 - [~] Hide duplicates option in library: written (persisted `dup_key`/`dup_pref`, `hideLibraryDuplicates` setting, toolbar toggle); not built.
@@ -38,7 +38,7 @@ Source: `nov-todo` plus items raised while working on it (2026-11-24). Status: [
 
 ## Added to nov-todo later
 - [~] Toast messages: never auto-dismissed (`expiry` was unused). Written: transient notices dismiss after 6–12 s (held on hover/focus), stack floats above the player instead of pushing content.
-- [ ] App startup time is too slow (measure startup phases; `startup_mark` exists in lib.rs).
+- [~] App startup time: installed 0.1.65 = 7.8 s to interactive (backend 0.31 s). Root cause: synchronous get_restore_work_policy loaded the whole library on the main thread to count radio-song preparation; fixed (async + radio songs only). Debug build 10.2 s → 3.3 s. Remaining: other sync commands waiting on the store lock (agent converting to async).
 - [~] Fetch correct cover art when a track is playing and has no art (src/lib/playing-cover.ts).
 - [~] Playing from track lists / search results: answered — search plays one track unless "Play remaining loaded search results" is checked (off by default, remembered); library/playlist/history lists continue through the displayed list. TODO: make the search option more visible near results.
 - [ ] Optimise playback latency for every supported source; make the matching engine less fragile.
@@ -56,3 +56,9 @@ Source: `nov-todo` plus items raised while working on it (2026-11-24). Status: [
 - [~] Radio "Edit stream URL" / "Remove station" into a "…" menu (UI agent).
 
 - [~] Bookmarks in backup/restore: `track_bookmarks` TableSpec + restore loop remapping recording IDs (not built).
+
+## Status after verification (2026-11-25)
+- Verified live: hide duplicates, bookmarks tab, Works tab, sidebar source hiding, radio "Paused" label, settings layout, yt-dlp update via the app, Tiny Desk 5 min + seek, MusicBrainz Clair de lune / Eine kleine Nachtmusik / Hallelujah, Spotify Bach Inventions 1–2 and Brandenburg 1, YouTube classical sample (5/5), Monochrome-ID sample (4/4 via YouTube; Monochrome is disabled in the user's Play-from list).
+- Startup: setup ~0.94 s with no main-thread stalls >100 ms (debug); shell interactive 2.2–3.5 s (debug), limited by ~1 s store-lock holds in track_page_rows.
+- Open: Spotify "BWV 1001 … – Live" (Schneider) is rejected because Spotify's title has "- Live" and the YouTube upload credits an extra performer; accepting it needs a new same-release proof (policy decision).
+- Open: blank webview seen once during a run while another agent hot-reloaded App.svelte; not reproduced since.

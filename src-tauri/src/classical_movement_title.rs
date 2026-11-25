@@ -1003,6 +1003,161 @@ pub(crate) fn classical_titles_equivalent(
     requested_credits: &[String],
     observed_credits: &[String],
 ) -> bool {
+    if classical_titles_equivalent_exact(requested, observed, requested_credits, observed_credits) {
+        return true;
+    }
+    // A parent-work annotation ("Clair de Lune (From Suite Bergamasque)")
+    // names the work a piece belongs to, not a different recording. Compare
+    // without it when only one side carries it, or both name the same work.
+    let (requested_base, requested_parent) = split_parent_work(requested);
+    let (observed_base, observed_parent) = split_parent_work(observed);
+    let parents_compatible = match (&requested_parent, &observed_parent) {
+        (Some(requested), Some(observed)) => canonical_tokens(requested) == canonical_tokens(observed),
+        _ => true,
+    };
+    if !parents_compatible {
+        return false;
+    }
+    if (requested_parent.is_some() || observed_parent.is_some())
+        && classical_titles_equivalent_exact(
+            requested_base,
+            observed_base,
+            requested_credits,
+            observed_credits,
+        )
+    {
+        return true;
+    }
+    // Oratorio/opera number captions ('Messiah, Pt. 2: 45. Chorus
+    // "Hallelujah"') name the same piece as "Messiah: Hallelujah"; edition
+    // numbering differs, so the part and number labels are not compared.
+    let requested_number = vocal_number_caption(requested_base);
+    let observed_number = vocal_number_caption(observed_base);
+    (requested_number.is_some() || observed_number.is_some())
+        && classical_titles_equivalent_exact(
+            requested_number.as_deref().unwrap_or(requested_base),
+            observed_number.as_deref().unwrap_or(observed_base),
+            requested_credits,
+            observed_credits,
+        )
+}
+
+/// A trailing "(From …)" / "[from the …]" parent-work annotation.
+static PARENT_WORK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\s*[(\[]\s*from\s+(?:the\s+)?(?<work>[^()\[\]]{1,120})[)\]]\s*$")
+        .expect("parent work regex")
+});
+
+fn split_parent_work(title: &str) -> (&str, Option<String>) {
+    match PARENT_WORK.captures(title) {
+        Some(captures) => {
+            let whole = captures.get(0).expect("whole match");
+            let base = title[..whole.start()].trim_end();
+            if base.is_empty() {
+                (title, None)
+            } else {
+                (base, Some(captures["work"].to_owned()))
+            }
+        }
+        None => (title, None),
+    }
+}
+
+/// "<prefix: >Work[, Pt. N]: [NN.] <Chorus|Aria|Air|Recit…> "Name"" →
+/// "<prefix: >Work: Name". Only a quoted number name after a vocal number
+/// type is rewritten; anything else keeps its caption.
+static VOCAL_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r#"(?i)^(?<prefix>[^:"“]{1,80}:\s*)??(?<work>[^:"“,]{1,120}?)"#,
+        r"(?:,\s*(?:pt|part|act)\.?\s*(?:[ivx]{1,4}|[0-9]{1,2}))?\s*:\s*",
+        r"(?:(?:no\.?\s*)?[0-9]{1,3}[a-z]?\.?\s+)?",
+        r"(?:(?:soli|solo|duet|trio|quartet)\s+(?:and|&)\s+)?",
+        r"(?:chorus|aria|air|recit(?:ative)?\.?|accompagnato|arioso|duet|trio|coro|chorale)\.?\s*",
+        r#"["“](?<name>[^"”]{1,80})["”]\s*$"#,
+    ))
+    .expect("vocal number regex")
+});
+
+fn vocal_number_caption(title: &str) -> Option<String> {
+    let title = title.trim();
+    if title.len() > 1024 {
+        return None;
+    }
+    let captures = VOCAL_NUMBER.captures(title)?;
+    Some(format!(
+        "{}{}: {}",
+        captures.name("prefix").map_or("", |prefix| prefix.as_str()),
+        captures["work"].trim(),
+        captures["name"].trim()
+    ))
+}
+
+/// A caption without a catalogue number against one with a single
+/// composer-unique catalogue number ("Mozart: Eine Kleine Nachtmusik (I)"
+/// against "Mozart: Eine kleine Nachtmusik, K. 525: I. Allegro"). The plain
+/// caption must name that composer (prefix) or the request must credit them;
+/// the work words must be identical and the plain caption must name the same
+/// movement numeral, optionally with the same movement name.
+fn catalogue_free_caption_matches(
+    plain: &str,
+    catalogued: &str,
+    composer_id: &str,
+    requested_credits: &[String],
+) -> bool {
+    let Some((_, composer)) = CATALOGUE_COMPOSERS
+        .iter()
+        .find(|(_, composer)| composer.id == composer_id)
+    else {
+        return false;
+    };
+    let plain = plain.trim();
+    if plain.len() > 1024 || plain.chars().any(char::is_control) {
+        return false;
+    }
+    let (body, named) = match prefix_segment(plain) {
+        Some((segment, rest, _)) if composer_credit_matches(composer, segment) => (rest, true),
+        _ => (plain, false),
+    };
+    if !named
+        && !requested_credits
+            .iter()
+            .any(|credit| composer_credit_matches(composer, credit))
+    {
+        return false;
+    }
+    if ARRANGEMENT.is_match(body) || ARRANGEMENT.is_match(catalogued) {
+        return false;
+    }
+    let Some(caption) = CatalogueCaption::parse(catalogued, requested_credits) else {
+        return false;
+    };
+    if caption.catalogues.len() != 1 || !caption.unique_catalogue || caption.head.is_empty() {
+        return false;
+    }
+    let tokens = canonical_tokens(body);
+    let mut expected = caption.head.clone();
+    match &caption.ordinal {
+        Some(ordinal) => {
+            expected.push(ordinal.clone());
+            if tokens == expected {
+                return true;
+            }
+            expected.extend(caption.tail.iter().cloned());
+            tokens == expected
+        }
+        None => {
+            expected.extend(caption.tail.iter().cloned());
+            tokens == expected
+        }
+    }
+}
+
+fn classical_titles_equivalent_exact(
+    requested: &str,
+    observed: &str,
+    requested_credits: &[String],
+    observed_credits: &[String],
+) -> bool {
     if numbered_movement_titles_equivalent(requested, observed) {
         return true;
     }
@@ -1039,7 +1194,14 @@ pub(crate) fn classical_titles_equivalent(
         (None, None) => PlainCaption::parse(requested, requested_credits)
             .zip(PlainCaption::parse(observed, requested_credits))
             .is_some_and(|(requested, observed)| requested.compatible(&observed, observed_credits)),
-        // One side names a catalogue number the other omits: not proven.
+        // One side names a composer-unique catalogue number the other omits:
+        // only the same work words and movement numeral are equivalent.
+        (None, Some(composer)) if !composer.is_empty() => {
+            catalogue_free_caption_matches(requested, observed, composer, requested_credits)
+        }
+        (Some(composer), None) if !composer.is_empty() => {
+            catalogue_free_caption_matches(observed, requested, composer, requested_credits)
+        }
         _ => false,
     }
 }
@@ -1320,6 +1482,51 @@ mod catalogue_title_tests {
         assert_eq!(numbers[0].key(), "bwv 846");
         assert_eq!(numbers[0].sub.as_deref(), Some("1"));
         assert_eq!(catalogue_numbers("Book 1, BWV 846-869: Fuga 21")[0].key(), "bwv 846-869");
+    }
+
+    #[test]
+    fn musicbrainz_classical_captions_match_their_live_uploads() {
+        let equivalent = |requested: &str, observed: &str, credits: &[&str]| {
+            classical_titles_equivalent(requested, observed, &names(credits), &[])
+        };
+        // Parent-work annotation on one side only.
+        assert!(equivalent("Debussy: Clair de Lune", "Clair de Lune (From Suite Bergamasque)", &["Earl Wild"]));
+        assert!(equivalent("Debussy: Clair de Lune (from Suite bergamasque)", "Clair de Lune (From Suite Bergamasque)", &["Earl Wild"]));
+        assert!(!equivalent("Debussy: Clair de Lune", "Passepied (From Suite Bergamasque)", &["Earl Wild"]));
+        assert!(!equivalent(
+            "Mascagni: Intermezzo (From Cavalleria rusticana)",
+            "Intermezzo (From Manon Lescaut)",
+            &["Berliner Philharmoniker"]
+        ));
+        assert!(!equivalent("Clair de Lune", "Clair de Lune (From Suite Bergamasque)", &["Earl Wild"]));
+        // A movement numeral without the catalogue number the upload adds.
+        let mozart = ["Academy of St Martin in the Fields", "Sir Neville Marriner"];
+        assert!(equivalent("Mozart: Eine Kleine Nachtmusik (I)", "Mozart: Eine kleine Nachtmusik, K. 525: I. Allegro", &mozart));
+        assert!(equivalent("Mozart: Eine Kleine Nachtmusik (I)", "Eine kleine Nachtmusik, K. 525: I. Allegro", &mozart));
+        assert!(equivalent("Mozart: Eine kleine Nachtmusik: I. Allegro", "Eine kleine Nachtmusik, K. 525: I. Allegro", &mozart));
+        for wrong in [
+            "Mozart: Eine kleine Nachtmusik, K. 525: II. Romance. Andante",
+            "Mozart: Eine kleine Nachtmusik, K. 525: IV. Rondo. Allegro",
+            "Mozart: Eine kleine Nachtmusik, K. 525: I. Allegro (Arr. for Guitar)",
+            "Mozart: Divertimento in D, K. 136: I. Allegro",
+            "Mozart: Eine kleine Nachtmusik, K. 525",
+        ] {
+            assert!(!equivalent("Mozart: Eine Kleine Nachtmusik (I)", wrong, &mozart), "{wrong}");
+        }
+        // The catalogue fixes the composer: another composer's prefix is not it.
+        assert!(!equivalent("Haydn: Eine Kleine Nachtmusik (I)", "Eine kleine Nachtmusik, K. 525: I. Allegro", &mozart));
+        assert!(!equivalent("Eine Kleine Nachtmusik (I)", "Eine kleine Nachtmusik, K. 525: I. Allegro", &mozart));
+        // Oratorio number captions.
+        let handel = ["John Butt", "Dunedin Consort"];
+        assert!(equivalent("Handel: Messiah: Hallelujah", "Messiah, Pt. 2: 45. Chorus \"Hallelujah\"", &handel));
+        assert!(equivalent("Handel: Messiah: Hallelujah", "Messiah, Part II: No. 44 Chorus \"Hallelujah\"", &handel));
+        for wrong in [
+            "Messiah, Pt. 2: 41. Soli and Chorus \"How Beautiful Are the Feet\"",
+            "Messiah, Pt. 1: 2. Recit \"Comfort Ye\"",
+            "Judas Maccabaeus, Pt. 3: 58. Chorus \"Hallelujah\"",
+        ] {
+            assert!(!equivalent("Handel: Messiah: Hallelujah", wrong, &handel), "{wrong}");
+        }
     }
 
     #[test]
