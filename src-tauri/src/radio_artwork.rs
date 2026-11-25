@@ -9,7 +9,7 @@ const CACHE: &str = "radio.station-artwork.v2";
 const MAX_HTML: usize = 256 * 1024;
 const MAX_IMAGE: usize = 2 * 1024 * 1024;
 /// Full-screen station art: separate cache, larger inputs and output.
-const LARGE_CACHE: &str = "radio.station-artwork-large.v1";
+const LARGE_CACHE: &str = "radio.station-artwork-large.v2";
 const MAX_LARGE_IMAGE: usize = 4 * 1024 * 1024;
 const MAX_MANIFEST: usize = 128 * 1024;
 const LARGE_EDGE: u32 = 600;
@@ -124,11 +124,18 @@ pub async fn resolve_station_artwork_large(
             .await
             .map_err(|_| "Station artwork recovery stopped")?;
         let mut candidates = Vec::new();
-        if let Some(homepage) = station
+        // Station directories often list an http:// or stale deep-link homepage.
+        // Try it over HTTPS first, then the site root, which carries the same icons.
+        let homepages = station
             .homepage_url
             .as_deref()
             .and_then(|homepage| validate_stream_url(homepage).ok())
-        {
+            .map(|homepage| homepage_candidates(&homepage))
+            .unwrap_or_default();
+        for homepage in homepages {
+            if !candidates.is_empty() {
+                break;
+            }
             if let Ok((final_homepage, headers, html)) =
                 fetch_bounded(homepage, ArtworkResource::Homepage).await
             {
@@ -163,7 +170,8 @@ pub async fn resolve_station_artwork_large(
         if let Some(favicon) = station
             .favicon_url
             .as_deref()
-            .and_then(|value| url::Url::parse(value).ok())
+            .map(unescape_html_ampersands)
+            .and_then(|value| url::Url::parse(&value).ok())
             .filter(|url| url.scheme() == "https")
         {
             candidates.push(IconCandidate {
@@ -577,8 +585,40 @@ async fn decode_scaled(
     Ok(output.stdout)
 }
 
+
+/// HTTPS form of a station homepage, then its site root.
+fn homepage_candidates(homepage: &url::Url) -> Vec<url::Url> {
+    let mut secure = homepage.clone();
+    if secure.scheme() == "http" {
+        let _ = secure.set_scheme("https");
+    }
+    let mut out = vec![secure.clone()];
+    if let Ok(root) = secure.join("/") {
+        if root != secure {
+            out.push(root);
+        }
+    }
+    out
+}
+
+/// Radio Browser stores some favicon URLs with HTML-escaped ampersands.
+fn unescape_html_ampersands(value: &str) -> String {
+    value.replace("&#038;", "&").replace("&#38;", "&").replace("&amp;", "&")
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn station_homepages_are_tried_over_https_then_at_the_site_root() {
+        let homepage = url::Url::parse("http://www.nova.fr/radionova/radio-nova").unwrap();
+        let tried: Vec<String> = super::homepage_candidates(&homepage).iter().map(|u| u.to_string()).collect();
+        assert_eq!(tried, ["https://www.nova.fr/radionova/radio-nova", "https://www.nova.fr/"]);
+        assert_eq!(
+            super::unescape_html_ampersands("https://x.test/a.png?fit=180%2c180&#038;quality=75"),
+            "https://x.test/a.png?fit=180%2c180&quality=75"
+        );
+    }
+
     use super::*;
 
     #[tokio::test]

@@ -3588,7 +3588,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         showFullscreenLyrics = false;
         openPlayerPanel("info", track);
       } catch (failure) {
-        if (current()) error = `Could not open the Spotify track. ${failure instanceof Error ? failure.message : String(failure)}`;
+        if (current()) error = `Could not open the Spotify track. ${friendlySpotifyError(failure)}`;
       } finally {
         if (current()) setNotice("");
       }
@@ -7817,6 +7817,15 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     settings = reset;
     persistedMusicDirectory = reset.musicDirectory;
     invalidateLegacyArtistAssets();
+  }
+  // Spotify lookups report rate limits as "RATE_LIMITED: … Try again in N seconds. (phase=…, HTTP 429)".
+  function friendlySpotifyError(failure: unknown): string {
+    const message = failure instanceof Error ? failure.message : String(failure);
+    if (/RATE_LIMITED|HTTP 429/.test(message)) {
+      const seconds = message.match(/(\d+)\s*seconds?/)?.[1];
+      return seconds ? `Spotify is busy; try again in about ${seconds} seconds.` : "Spotify is busy; try again shortly.";
+    }
+    return message;
   }
   async function setHideLibraryDuplicates(hide: boolean) {
     settings = { ...settings, hideLibraryDuplicates: hide };
