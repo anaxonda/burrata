@@ -62,3 +62,9 @@ Source: `nov-todo` plus items raised while working on it (2026-11-24). Status: [
 - Startup: setup ~0.94 s with no main-thread stalls >100 ms (debug); shell interactive 2.2–3.5 s (debug), limited by ~1 s store-lock holds in track_page_rows.
 - Open: Spotify "BWV 1001 … – Live" (Schneider) is rejected because Spotify's title has "- Live" and the YouTube upload credits an extra performer; accepting it needs a new same-release proof (policy decision).
 - Open: blank webview seen once during a run while another agent hot-reloaded App.svelte; not reproduced since.
+
+## Release-build measurements (2026-11-25, user profile)
+- Launch → frontend mounted: 3.3 s (installed 0.1.65: 7.8 s); shell interactive 1.9 s; backend setup 0.15 s.
+- Library page "beatles" 200 rows ≈ 0.23 s (1 row ≈ 0.13 s); no filter 200 rows ≈ 0.35 s; artists/albums 30–40 ms warm.
+- Verified live after fixes: Spotify link hand-off to the running app (single instance), full-screen radio art (Radio Nova high-res logo), seek-bar bookmark marker, floating playback error toast (persists with Retry by design; transient notices auto-dismiss).
+- Blank window: only seen while another agent hot-reloaded App.svelte in the dev server; not reproduced in 8+ relaunches or the bundled release build.
