@@ -88,6 +88,29 @@ describe("TrackList", () => {
     expect(openArtist).toHaveBeenCalledWith({ provider: "musicbrainz", id: conductor.id });
   });
 
+  it("leads recognised classical movements with their work, the composer apart and the movement and performers below", async () => {
+    const onArtist = vi.fn(), onPlay = vi.fn();
+    const movement = { ...tracks[0], id: "suite", provider: "spotify", title: "Cello Suite No. 1 in G Major, BWV 1007: I. Prélude", artist: "Johann Sebastian Bach, Yo-Yo Ma", album: "Six Suites" };
+    const target = render({ tracks: [movement, tracks[1]], onArtist, onPlay });
+    await tick();
+    const [classical, plain] = [...target.querySelectorAll("li")];
+    expect(classical!.querySelector(".track-title")?.textContent?.trim()).toBe("Cello Suite No. 1 in G Major, BWV 1007");
+    expect(classical!.querySelector(".track-title")?.getAttribute("title")).toBe(movement.title);
+    expect(classical!.querySelector('.classical-heading [title="Composer"]')?.textContent).toBe("Johann Sebastian Bach");
+    expect(classical!.querySelector(".track-subtitle")?.textContent?.replace(/\s+/g, " ").trim()).toBe("I. Prélude · Yo-Yo Ma · Six Suites");
+    classical!.querySelector<HTMLButtonElement>(".track-subtitle .artist-link")!.click();
+    expect(onArtist).toHaveBeenCalledWith(movement);
+    classical!.querySelector<HTMLButtonElement>(".track-title")!.click();
+    expect(onPlay).toHaveBeenCalledWith(movement, [movement, tracks[1]], 0);
+    // Unrecognised tracks keep the normal title and artist rendering.
+    expect(plain!.querySelector(".classical-heading")).toBeNull();
+    expect(plain!.querySelector(".track-title")?.textContent?.trim()).toBe("Other Song");
+    resetRendered();
+    const movementsOnly = render({ tracks: [movement], classicalHeading: "movement" });
+    await tick();
+    expect(movementsOnly.querySelector(".track-title")?.textContent?.trim()).toBe("I. Prélude");
+  });
+
   it("shows provider-reported Spotify plays and YouTube views without filling in missing counts", async () => {
     const target = render({
       showProviderCounts: true,

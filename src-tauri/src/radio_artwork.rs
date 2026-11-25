@@ -9,7 +9,7 @@ const CACHE: &str = "radio.station-artwork.v2";
 const MAX_HTML: usize = 256 * 1024;
 const MAX_IMAGE: usize = 2 * 1024 * 1024;
 /// Full-screen station art: separate cache, larger inputs and output.
-const LARGE_CACHE: &str = "radio.station-artwork-large.v2";
+const LARGE_CACHE: &str = "radio.station-artwork-large.v3";
 const MAX_LARGE_IMAGE: usize = 4 * 1024 * 1024;
 const MAX_MANIFEST: usize = 128 * 1024;
 const LARGE_EDGE: u32 = 600;
@@ -207,7 +207,9 @@ pub async fn resolve_station_artwork_large(
             }
         }
         // A tiny result would look no better than the favicon thumbnail.
-        best.filter(|(edge, _)| *edge > 128)
+        // Prefer large icons, but a small station-specific icon still beats none;
+        // the full-screen view sizes small ones instead of stretching them.
+        best.filter(|(edge, _)| *edge >= 32)
             .map(|(_, png)| {
                 format!(
                     "data:image/png;base64,{}",

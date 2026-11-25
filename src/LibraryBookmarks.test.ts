@@ -6,7 +6,7 @@ import LibraryBookmarks from "./LibraryBookmarks.svelte";
 // @ts-expect-error Use Svelte browser runtime for lifecycle hooks.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 let instance: ReturnType<typeof mount> | undefined;
-afterEach(async () => { if (instance) await unmount(instance); instance = undefined; document.body.innerHTML = ""; });
+afterEach(async () => { if (instance) await unmount(instance); instance = undefined; document.body.innerHTML = ""; vi.unstubAllGlobals(); });
 const settle = async () => { for (let i = 0; i < 4; i++) { await new Promise(resolve => setTimeout(resolve, 0)); await tick(); } };
 
 it("lists bookmarks grouped by track, filters through the backend and plays from a position", async () => {
@@ -19,7 +19,7 @@ it("lists bookmarks grouped by track, filters through the backend and plays from
   const onQuery = vi.fn(), onPlayBookmark = vi.fn();
   instance = mount(LibraryBookmarks, { target: document.body, props: { call, query: "peak", onQuery, onPlayBookmark } });
   await settle();
-  expect(call).toHaveBeenCalledWith("list_all_track_bookmarks", { query: "peak", limit: 200, offset: 0 });
+  expect(call).toHaveBeenCalledWith("list_all_track_bookmarks", { query: "peak", limit: 500, offset: 0 });
   expect(document.querySelectorAll(".bookmark-group")).toHaveLength(1);
   expect(document.querySelector(".bookmark-group header span")?.textContent).toBe("A, B +2 more");
   const rows = [...document.querySelectorAll<HTMLButtonElement>(".bookmark-row")];
@@ -30,4 +30,47 @@ it("lists bookmarks grouped by track, filters through the backend and plays from
   const filter = document.querySelector<HTMLInputElement>('[aria-label="Filter bookmarks"]')!;
   filter.value = "intro"; filter.dispatchEvent(new Event("input", { bubbles: true }));
   expect(onQuery).toHaveBeenCalledWith("intro");
+});
+
+it("shows compact one-line rows, filters by source, sorts, switches to a flat list and expands a note", async () => {
+  const stored = new Map<string, string>();
+  vi.stubGlobal("localStorage", { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => stored.set(key, value), removeItem: (key: string) => stored.delete(key) });
+  const song = { id: "s1", title: "Zebra Song", artist: "Solo", provider: "spotify", providerId: "s" };
+  const video = { id: "v1", title: "Alpha Video", artist: "Band", provider: "youtube", providerId: "v" };
+  const items = [
+    { id: "a", sourceKey: "v", recordingId: "v1", track: video, positionSeconds: 30, name: "Chorus", note: "Line one\nLine two", createdAt: "2026-01-01", updatedAt: "2026-01-01" },
+    { id: "b", sourceKey: "s", recordingId: "s1", track: song, positionSeconds: 90, name: "Solo", note: "", createdAt: "2026-03-01", updatedAt: "2026-03-01" },
+    { id: "c", sourceKey: "s", recordingId: "s1", track: song, positionSeconds: 10, name: "Start", note: "", createdAt: "2026-02-01", updatedAt: "2026-02-01" },
+  ];
+  const onPlayBookmark = vi.fn();
+  instance = mount(LibraryBookmarks, { target: document.body, props: { call: vi.fn(async () => ({ items, total: 3 })), onQuery: vi.fn(), onPlayBookmark } });
+  await settle();
+  // Grouped by track, most recent first; positions ascend within a track.
+  expect([...document.querySelectorAll(".bookmark-group header strong")].map(node => node.textContent)).toEqual(["Zebra Song", "Alpha Video"]);
+  expect([...document.querySelectorAll(".bookmark-row .bookmark-name")].map(node => node.textContent)).toEqual(["Start", "Solo", "Chorus"]);
+  const choose = async (label: string, value: string) => {
+    const select = document.querySelector<HTMLSelectElement>(`[aria-label="${label}"]`)!;
+    select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+  };
+  [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Bookmark layout"] button')].find(button => button.textContent === "Flat list")!.click();
+  await settle();
+  expect(document.querySelector(".bookmark-group")).toBeNull();
+  const names = () => [...document.querySelectorAll(".bookmark-row .bookmark-name")].map(node => node.textContent);
+  expect(names()).toEqual(["Solo", "Start", "Chorus"]);
+  expect(document.querySelector(".bookmark-row .bookmark-track")?.textContent).toBe("Zebra Song — Solo");
+  await choose("Sort bookmarks", "position");
+  expect(names()).toEqual(["Start", "Chorus", "Solo"]);
+  await choose("Sort bookmarks", "title");
+  expect(names()).toEqual(["Chorus", "Start", "Solo"]);
+  expect(JSON.parse(stored.get("burrata.libraryBookmarks.view")!)).toEqual({ sort: "title", grouped: false });
+  // The note shows as a one-line excerpt with the full text on hover or expanded.
+  const chorus = document.querySelector(".bookmark-item")!;
+  expect(chorus.getAttribute("title")).toBe("Line one\nLine two");
+  chorus.querySelector<HTMLButtonElement>(".note-toggle")!.click();
+  await settle();
+  expect(chorus.querySelector(".bookmark-note-full")?.textContent).toBe("Line one\nLine two");
+  await choose("Filter bookmarks by source", "youtube");
+  expect(names()).toEqual(["Chorus"]);
+  document.querySelector<HTMLButtonElement>(".bookmark-row")!.click();
+  expect(onPlayBookmark).toHaveBeenCalledWith(items[0]);
 });

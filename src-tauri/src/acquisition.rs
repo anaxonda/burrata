@@ -5648,6 +5648,95 @@ async fn extract_preview_audio_with_prepared_alternate(
     Ok(audio)
 }
 
+/// Run the same yt-dlp extractor, client and provider arguments as an ordinary
+/// playback extraction, but skip the player JavaScript and stream selection.
+/// The response keeps every recording-identity field (webpage owner badges,
+/// music rows, description, player details) and omits only stream formats,
+/// which the caller obtains from the direct same-ID transport instead.
+async fn extract_youtube_identity_info(
+    candidate: &Candidate,
+    settings: &Settings,
+    cancel: watch::Receiver<bool>,
+    trace: crate::playback_sources::SourceTrace,
+    deadline: crate::playback_sources::PlaybackDeadline,
+) -> Result<Value, String> {
+    if *cancel.borrow() {
+        return Err("Cancelled".into());
+    }
+    if candidate.provider != "youtube" {
+        return Err("Identity-only extraction is limited to YouTube".into());
+    }
+    let source = validate_source_url(&candidate.url, &candidate.provider)?;
+    run_playback_stage(
+        cancel.clone(),
+        deadline.instant(),
+        "yt-dlp operation timed out",
+        public_addresses(&source),
+    )
+    .await?;
+    let mut args = base_args(settings);
+    let (managed_provider_args_installed, mut provider_invocation) = run_playback_stage(
+        cancel.clone(),
+        deadline.instant(),
+        "yt-dlp operation timed out",
+        add_youtube_support_args(
+            &mut args,
+            &candidate.provider,
+            settings,
+            Some((deadline.instant(), cancel.clone(), Some(trace.clone()))),
+        ),
+    )
+    .await?;
+    let forced_mweb = should_force_managed_mweb_for_extraction(
+        &candidate.provider,
+        &settings.yt_dlp_path,
+        managed_provider_args_installed,
+        None,
+    );
+    args.extend([
+        "--extractor-args".into(),
+        if forced_mweb {
+            "youtube:player_client=mweb;player_skip=js".into()
+        } else {
+            "youtube:player_skip=js".into()
+        },
+        "--dump-single-json".into(),
+        "--no-playlist".into(),
+        "--skip-download".into(),
+        "--ignore-no-formats-error".into(),
+        "--".into(),
+        candidate.url.clone(),
+    ]);
+    let started = Instant::now();
+    trace.event(
+        "identity_extraction_start",
+        &candidate.provider,
+        serde_json::json!({"youtubeClient":if forced_mweb { "mweb" } else { "extractor_default" }}),
+    );
+    let result = run_tool_until(settings, args, cancel.clone(), deadline.instant(), |_| {}).await;
+    if result.is_ok() {
+        if let Some(invocation) = provider_invocation.as_mut() {
+            invocation.complete();
+        }
+    }
+    trace.event(
+        "identity_extraction_end",
+        &candidate.provider,
+        serde_json::json!({"durationMs":started.elapsed().as_millis(),"ok":result.is_ok()}),
+    );
+    let raw = result.map_err(|error| {
+        if error == "Cancelled" {
+            error
+        } else {
+            crate::playback_failure::safe_extractor_error(&error)
+        }
+    })?;
+    serde_json::from_str::<Value>(&raw)
+        .ok()
+        .filter(Value::is_object)
+        .ok_or_else(|| "yt-dlp returned invalid audio stream metadata".to_string())
+}
+
 async fn validate_prepared_preview_audio(
     mut audio: PreviewAudio,
     mut cancel: watch::Receiver<bool>,
@@ -6704,6 +6793,41 @@ pub(super) fn preview_audio_from_metadata(
     } else {
         audio_mime_type(info["ext"].as_str().unwrap_or_default(), codec)?
     };
+    let identity = extractor_identity_fields(candidate, info);
+    Ok(PreviewAudio {
+        provider_session: None,
+        url: stream_url.into(),
+        mime_type,
+        codec: Some(codec.to_owned()),
+        bitrate_kbps: info["abr"]
+            .as_f64()
+            .filter(|value| value.is_finite() && *value > 0.0),
+        duration_seconds: identity.duration_seconds,
+        selected_format_id: safe_extractor_format_id(info["format_id"].as_str()),
+        selected_format_has_video: info["vcodec"].as_str().is_some_and(|codec| codec != "none"),
+        source_metadata: identity.source_metadata,
+        resolved_title: identity.resolved_title,
+        resolved_provider_id: identity.resolved_provider_id,
+        chapters: identity.chapters,
+        expected_content_length: info["filesize"]
+            .as_u64()
+            .filter(|size| *size > 0 && *size <= MAX_PREVIEW_FILE_SIZE),
+        headers: preview_audio_headers(info),
+    })
+}
+
+/// Recording-identity facts of one extractor response. These are derived only
+/// from the response's non-format fields, so a metadata-only extraction of the
+/// same video yields exactly the facts that a full extraction would.
+pub(crate) struct ExtractorIdentityFields {
+    pub(crate) duration_seconds: Option<f64>,
+    pub(crate) source_metadata: Option<Value>,
+    pub(crate) resolved_title: Option<String>,
+    pub(crate) resolved_provider_id: Option<String>,
+    pub(crate) chapters: Option<Vec<Chapter>>,
+}
+
+pub(crate) fn extractor_identity_fields(candidate: &Candidate, info: &Value) -> ExtractorIdentityFields {
     let duration_seconds = info["duration"]
         .as_f64()
         .filter(|duration| duration.is_finite() && *duration > 0.0);
@@ -6731,25 +6855,79 @@ pub(super) fn preview_audio_from_metadata(
         .and_then(|metadata| metadata["track"].as_str())
         .or_else(|| info["title"].as_str())
         .map(str::to_owned);
-    Ok(PreviewAudio {
-        provider_session: None,
-        url: stream_url.into(),
-        mime_type,
-        codec: Some(codec.to_owned()),
-        bitrate_kbps: info["abr"]
-            .as_f64()
-            .filter(|value| value.is_finite() && *value > 0.0),
+    ExtractorIdentityFields {
         duration_seconds,
-        selected_format_id: safe_extractor_format_id(info["format_id"].as_str()),
-        selected_format_has_video: info["vcodec"].as_str().is_some_and(|codec| codec != "none"),
         source_metadata,
         resolved_title,
         resolved_provider_id: info["id"].as_str().map(str::to_owned),
         chapters: Some(parse_source_chapters(info).unwrap_or_default()),
-        expected_content_length: info["filesize"]
-            .as_u64()
-            .filter(|size| *size > 0 && *size <= MAX_PREVIEW_FILE_SIZE),
-        headers: preview_audio_headers(info),
+    }
+}
+
+/// Fields of a yt-dlp response that describe the selected stream rather than
+/// the recording. A metadata-only extraction omits or changes only these.
+#[cfg(test)]
+const EXTRACTOR_FORMAT_FIELDS: &[&str] = &[
+    "url", "ext", "protocol", "acodec", "vcodec", "abr", "vbr", "tbr", "asr", "filesize",
+    "filesize_approx", "format", "format_id", "format_note", "formats", "requested_formats",
+    "requested_downloads", "http_headers", "width", "height", "resolution", "fps",
+    "audio_channels", "audio_ext", "video_ext", "container", "downloader_options", "quality",
+    "dynamic_range", "manifest_url", "fragments", "__working",
+];
+
+/// Combine the recording identity of a metadata-only extractor response with
+/// the stream of an independently resolved same-ID direct transport. The
+/// identity fields are produced by the same builder as a full extraction, so
+/// recording verification sees exactly what it would see after yt-dlp selected
+/// a stream itself. Any disagreement between the two responses is rejected.
+pub(crate) fn split_youtube_preview_audio(
+    candidate: &Candidate,
+    info: &Value,
+    direct: PreviewAudio,
+) -> Result<PreviewAudio, String> {
+    if candidate.provider != "youtube"
+        || info["entries"].is_array()
+        || matches!(info["_type"].as_str(), Some("playlist" | "multi_video"))
+    {
+        return Err("Split extraction requires one individual YouTube recording".into());
+    }
+    let resolved_id = info["id"].as_str().unwrap_or_default();
+    if resolved_id.is_empty()
+        || candidate.id != format!("youtube:{resolved_id}")
+        || direct.resolved_provider_id.as_deref() != Some(resolved_id)
+    {
+        return Err("Source identity changed during audio resolution; select it again".into());
+    }
+    if info["is_live"] == true || info["was_live"] == true || info["live_status"].as_str().is_some_and(|status| status != "not_live") {
+        return Err("Split extraction is limited to finished on-demand uploads".into());
+    }
+    let identity = extractor_identity_fields(candidate, info);
+    let (Some(identity_duration), Some(stream_duration)) =
+        (identity.duration_seconds, direct.duration_seconds)
+    else {
+        return Err("Split extraction needs both response durations".into());
+    };
+    if (identity_duration - stream_duration).abs() > 1.0 {
+        return Err("Split extraction responses disagree on duration".into());
+    }
+    if direct.selected_format_has_video || direct.selected_format_id.as_deref() != Some("140") {
+        return Err("Split extraction transport format changed".into());
+    }
+    Ok(PreviewAudio {
+        provider_session: direct.provider_session,
+        url: direct.url,
+        mime_type: direct.mime_type,
+        codec: direct.codec,
+        bitrate_kbps: direct.bitrate_kbps,
+        duration_seconds: identity.duration_seconds,
+        selected_format_id: direct.selected_format_id,
+        selected_format_has_video: false,
+        source_metadata: identity.source_metadata,
+        resolved_title: identity.resolved_title,
+        resolved_provider_id: identity.resolved_provider_id,
+        chapters: identity.chapters,
+        expected_content_length: direct.expected_content_length,
+        headers: direct.headers,
     })
 }
 
@@ -9542,6 +9720,83 @@ impl AcquisitionManager {
                 time.elapsed() < DIRECT_YOUTUBE_FORMAT_MISS_TTL && session.is_current()
             })
             .map(|_| "recent_direct_format_miss")
+    }
+
+    /// Resolve a searched YouTube candidate as two concurrent same-ID reads:
+    /// a metadata-only run of the ordinary extractor (identity evidence) and
+    /// the direct AAC transport (stream). `Ok(None)` means the split was not
+    /// available and the caller must use the ordinary extraction unchanged.
+    /// This spends no extraction budget; the caller spends it on use.
+    pub(crate) async fn extract_youtube_split_playback_audio(
+        &self,
+        candidate: &Candidate,
+        settings: &Settings,
+        cancel: watch::Receiver<bool>,
+        trace: crate::playback_sources::SourceTrace,
+        deadline: crate::playback_sources::PlaybackDeadline,
+    ) -> Result<Option<PreviewAudio>, String> {
+        if *cancel.borrow() {
+            return Err("Cancelled".into());
+        }
+        let Some(video_id) = candidate.id.strip_prefix("youtube:").map(str::to_owned) else {
+            return Ok(None);
+        };
+        if let Some(reason) = self.direct_youtube_skip_reason(candidate, settings) {
+            trace.event("split_extraction_skipped", "youtube", serde_json::json!({"reason":reason}));
+            return Ok(None);
+        }
+        let stamp = self.playback_provider_stamp("youtube")?;
+        let trace = trace.with_event_provider("youtube");
+        let started = Instant::now();
+        trace.event(
+            "split_extraction_start",
+            "youtube",
+            serde_json::json!({"budgetMs":deadline.remaining().as_millis(),"sourcePageUrl":candidate.url}),
+        );
+        let direct_budget = deadline
+            .remaining()
+            .min(Duration::from_secs(8))
+            .as_millis()
+            .max(1) as u64;
+        let (identity, direct) = tokio::join!(
+            extract_youtube_identity_info(candidate, settings, cancel.clone(), trace.clone(), deadline),
+            crate::youtube_direct_experiment::resolve_explicit_aac(&video_id, direct_budget, cancel.clone()),
+        );
+        let outcome = (|| {
+            let info = identity.map_err(|error| ("identity", error))?;
+            let direct = direct.map_err(|failure| {
+                if failure.stage == "format"
+                    && matches!(failure.code, "FORMAT_MISMATCH" | "FORMAT_UNAVAILABLE")
+                {
+                    self.remember_direct_youtube_format_miss(candidate, stamp.clone());
+                }
+                ("direct", failure.code.to_owned())
+            })?;
+            if direct.valid_until_unix_ms - chrono::Utc::now().timestamp_millis() as f64 <= 30_000.0 {
+                return Err(("direct", "expired".to_owned()));
+            }
+            let mut audio = direct.audio;
+            audio.provider_session = Some(stamp.clone());
+            split_youtube_preview_audio(candidate, &info, audio).map_err(|error| ("combine", error))
+        })();
+        trace.event(
+            "split_extraction_end",
+            "youtube",
+            serde_json::json!({
+                "durationMs":started.elapsed().as_millis(),
+                "ok":outcome.is_ok(),
+                "failedStage":outcome.as_ref().err().map(|(stage, _)| *stage),
+            }),
+        );
+        if *cancel.borrow() {
+            return Err("Cancelled".into());
+        }
+        match outcome {
+            Ok(audio) if audio.provider_session_current() => Ok(Some(audio)),
+            Ok(_) => Err("Audio source provider session changed during resolution".into()),
+            Err((_, error)) if error == "Cancelled" || error == "CANCELLED" => Err("Cancelled".into()),
+            Err(_) => Ok(None),
+        }
     }
 
     pub(crate) fn remember_direct_youtube_format_miss(

@@ -684,6 +684,23 @@ impl SourceTrace {
             .send_replace(Some(available));
     }
 
+    /// True while this request's role read was started and has not finished.
+    pub(crate) fn spotify_track_role_pending(&self) -> bool {
+        self.spotify_track_role_started
+            .load(std::sync::atomic::Ordering::Acquire)
+            && self.spotify_track_role_finished.borrow().is_none()
+    }
+
+    /// Wait for the started role read to finish, independent of the Search
+    /// gate's two-second window, but never past `until`.
+    pub(crate) async fn wait_for_spotify_track_role_completion(&self, until: tokio::time::Instant) {
+        if !self.spotify_track_role_pending() {
+            return;
+        }
+        let mut completed = self.spotify_track_role_finished.subscribe();
+        let _ = tokio::time::timeout_at(until, completed.wait_for(Option::is_some)).await;
+    }
+
     pub(crate) async fn await_spotify_track_role_context(
         &self,
         original: &Track,
@@ -4675,6 +4692,139 @@ where
     }
 }
 
+/// The searched YouTube row that the extraction loop would try first, when
+/// it qualifies for a split (identity-only extractor + direct transport) read.
+/// Rows of competing editions are left to the ordinary ordered loop.
+#[allow(clippy::too_many_arguments)]
+fn speculative_split_candidate(
+    track: &Track,
+    settings: &Settings,
+    gate_filtered: &[(Candidate, CandidateGateResult)],
+    failed: &[FailedPlaybackCandidate],
+    attempted_mapping_id: Option<&str>,
+    pinned: bool,
+    attempt_limit: usize,
+    deadline: PlaybackDeadline,
+    provider: &str,
+) -> Option<Candidate> {
+    if provider != "youtube"
+        || pinned
+        || gate_filtered.iter().any(|(_, gate)| {
+            gate.shared.relationship == crate::recording_match::MatchRelationship::Alternative
+        })
+    {
+        return None;
+    }
+    let mut ranked = gate_filtered.to_vec();
+    ranked.sort_by_key(|(candidate, path)| {
+        policy_matching::priority(track, candidate, *path, settings.matching_level)
+    });
+    let leading = eligible_after_webview_failure(
+        ranked.into_iter().map(|(candidate, _)| candidate),
+        failed,
+        attempted_mapping_id,
+        1,
+    )
+    .pop()?;
+    split_extraction_eligible(track, &leading, settings, pinned, attempt_limit, deadline)
+        .then_some(leading)
+}
+
+/// A split read replaces the ordinary extractor run only for a searched,
+/// unpinned YouTube row whose identity must be verified, with enough time
+/// left for the ordinary extraction if the split is unavailable.
+fn split_extraction_eligible(
+    track: &Track,
+    candidate: &Candidate,
+    settings: &Settings,
+    pinned: bool,
+    attempt_limit: usize,
+    deadline: PlaybackDeadline,
+) -> bool {
+    !pinned
+        && attempt_limit == 2
+        && candidate.provider == "youtube"
+        && candidate.source.is_none()
+        && candidate
+            .chapters
+            .as_ref()
+            .is_none_or(|chapters| chapters.is_empty())
+        && track.playback_range.is_none()
+        && track.local_path.is_none()
+        && direct_youtube_enabled()
+        && acquisition::uses_managed_ytdlp(&settings.yt_dlp_path)
+        && deadline.remaining() > Duration::from_secs(8)
+        && candidate
+            .id
+            .strip_prefix("youtube:")
+            .is_some_and(|id| acquisition::youtube_video_id(&candidate.url).as_deref() == Some(id))
+}
+
+/// A split read started while the Search gate waits for the bounded Spotify
+/// role read. It is consumed only by the identical row; otherwise it is
+/// aborted. It never spends extraction budget until it is consumed.
+struct SpeculativeSplit {
+    candidate_id: String,
+    task: Option<tokio::task::JoinHandle<Result<Option<acquisition::PreviewAudio>, String>>>,
+}
+
+impl SpeculativeSplit {
+    fn start(
+        acquisition: &AcquisitionManager,
+        settings: &Settings,
+        candidate: Candidate,
+        cancel: watch::Receiver<bool>,
+        trace: &SourceTrace,
+        deadline: PlaybackDeadline,
+    ) -> Self {
+        let acquisition = acquisition.clone();
+        let settings = settings.clone();
+        let trace = trace.clone();
+        let candidate_id = candidate.id.clone();
+        trace.event(
+            "split_extraction_speculative_start",
+            "youtube",
+            json!({"sourcePageUrl":candidate.url,"sourceFingerprint":source_diagnostic_fingerprint(&candidate)}),
+        );
+        let task = tokio::spawn(async move {
+            acquisition
+                .extract_youtube_split_playback_audio(&candidate, &settings, cancel, trace, deadline)
+                .await
+        });
+        Self {
+            candidate_id,
+            task: Some(task),
+        }
+    }
+
+    async fn take_for(
+        slot: &mut Option<Self>,
+        candidate: &Candidate,
+        trace: &SourceTrace,
+    ) -> Option<Result<Option<acquisition::PreviewAudio>, String>> {
+        let speculative = slot.take()?;
+        if speculative.candidate_id != candidate.id {
+            trace.event(
+                "split_extraction_speculative_discarded",
+                "youtube",
+                json!({"reason":"different_leading_row"}),
+            );
+            return None;
+        }
+        let mut speculative = speculative;
+        let task = speculative.task.take()?;
+        Some(task.await.unwrap_or(Ok(None)))
+    }
+}
+
+impl Drop for SpeculativeSplit {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
 fn automatic_bandcamp_discovery(
     provider: &str,
     pinned: bool,
@@ -5411,6 +5561,7 @@ async fn resolve_serial(
                 }
             }
         }
+        let mut speculative_split: Option<SpeculativeSplit> = None;
         if candidates.is_empty()
             && !pinned
             && !alias_pass.retry
@@ -5576,70 +5727,118 @@ async fn resolve_serial(
             for candidate in &found {
                 include_candidate_aliases(&mut verified_artist_aliases, track, candidate, None);
             }
-            let _ = trace.await_spotify_track_role_context(track).await;
-            let mut gate_evidence = CandidateGateEvidence::new_if_trace_enabled(&trace);
-            for candidate in &mut found {
-                rescore_candidate_with_verified_aliases(
-                    track,
-                    verified_artist_aliases.tracks(),
-                    verified_artist_aliases.isrc_enriched(),
-                    candidate,
-                );
-            }
-            let mut gate_filtered = found
-                .into_iter()
-                .filter_map(|candidate| {
-                    let (path, shared_diagnostic) = if gate_evidence.is_some() {
-                        let (path, diagnostic) =
-                            policy_matching::evaluate_with_diagnostics_trace_and_options(
+            // Score the rows before waiting for the Spotify role read, and start
+            // the leading row's same-ID identity/transport reads meanwhile. The
+            // role read keeps its bounded wait; when it lands within that window
+            // the rows are scored again, exactly as if scoring had waited for it.
+            let role_context_at_first_score = trace.spotify_track_role_context(track).is_some();
+            let role_pending_at_first_score = trace.spotify_track_role_pending();
+            let unscored = role_pending_at_first_score.then(|| found.clone());
+            let evaluate_gate = |mut found: Vec<Candidate>| {
+                let mut gate_evidence = CandidateGateEvidence::new_if_trace_enabled(&trace);
+                for candidate in &mut found {
+                    rescore_candidate_with_verified_aliases(
+                        track,
+                        verified_artist_aliases.tracks(),
+                        verified_artist_aliases.isrc_enriched(),
+                        candidate,
+                    );
+                }
+                let mut alias_rejections = Vec::new();
+                let gate_filtered = found
+                    .into_iter()
+                    .filter_map(|candidate| {
+                        let (path, shared_diagnostic) = if gate_evidence.is_some() {
+                            let (path, diagnostic) =
+                                policy_matching::evaluate_with_diagnostics_trace_and_options(
+                                    track,
+                                    verified_artist_aliases.tracks(),
+                                    verified_artist_aliases.isrc_enriched(),
+                                    verified_artist_aliases.verified_recording_isrc(),
+                                    &candidate,
+                                    settings.matching_level,
+                                    store,
+                                    settings.flexible_matching,
+                                    trace,
+                                );
+                            (path, Some(diagnostic))
+                        } else {
+                            (
+                                policy_matching::evaluate_with_trace_and_options(
+                                    track,
+                                    verified_artist_aliases.tracks(),
+                                    verified_artist_aliases.isrc_enriched(),
+                                    verified_artist_aliases.verified_recording_isrc(),
+                                    &candidate,
+                                    settings.matching_level,
+                                    store,
+                                    settings.flexible_matching,
+                                    trace,
+                                ),
+                                None,
+                            )
+                        };
+                        if let (Some(evidence), Some(diagnostic)) =
+                            (gate_evidence.as_mut(), shared_diagnostic.as_ref())
+                        {
+                            evidence.observe_with_proofs(
                                 track,
                                 verified_artist_aliases.tracks(),
                                 verified_artist_aliases.isrc_enriched(),
-                                verified_artist_aliases.verified_recording_isrc(),
                                 &candidate,
-                                settings.matching_level,
-                                store,
-                                settings.flexible_matching,
-                                trace,
+                                path.path,
+                                Some(diagnostic),
                             );
-                        (path, Some(diagnostic))
-                    } else {
-                        (
-                            policy_matching::evaluate_with_trace_and_options(
-                                track,
-                                verified_artist_aliases.tracks(),
-                                verified_artist_aliases.isrc_enriched(),
-                                verified_artist_aliases.verified_recording_isrc(),
-                                &candidate,
-                                settings.matching_level,
-                                store,
-                                settings.flexible_matching,
-                                trace,
-                            ),
-                            None,
-                        )
-                    };
-                    if let (Some(evidence), Some(diagnostic)) =
-                        (gate_evidence.as_mut(), shared_diagnostic.as_ref())
-                    {
-                        evidence.observe_with_proofs(
-                            track,
-                            verified_artist_aliases.tracks(),
-                            verified_artist_aliases.isrc_enriched(),
-                            &candidate,
-                            path.path,
-                            Some(diagnostic),
-                        );
-                    }
-                    if !trace.catalog_duration_enriched
-                        && !path.accepted()
-                        && plausible_artist_alias_block(track, &candidate)
-                    {
-                        alias_pass.remember(&candidate);
-                    }
-                    path.accepted().then_some((candidate, path))
-                })
-                .collect::<Vec<_>>();
+                        }
+                        if !trace.catalog_duration_enriched
+                            && !path.accepted()
+                            && plausible_artist_alias_block(track, &candidate)
+                        {
+                            alias_rejections.push(candidate.clone());
+                        }
+                        path.accepted().then_some((candidate, path))
+                    })
+                    .collect::<Vec<_>>();
+                (gate_evidence, gate_filtered, alias_rejections)
+            };
+            let (mut gate_evidence, mut gate_filtered, mut alias_rejections) = evaluate_gate(found);
+            if role_pending_at_first_score {
+                if let Some(leading) = speculative_split_candidate(
+                    track,
+                    &settings,
+                    &gate_filtered,
+                    failed,
+                    attempted_mapping_id.as_deref(),
+                    pinned,
+                    attempt_limit,
+                    deadline,
+                    &provider,
+                ) {
+                    speculative_split = Some(SpeculativeSplit::start(
+                        acquisition,
+                        &settings,
+                        leading,
+                        cancel.clone(),
+                        trace,
+                        deadline,
+                    ));
+                }
+                let role = trace.await_spotify_track_role_context(track).await;
+                if role.is_some() && !role_context_at_first_score {
+                    trace.event(
+                        "candidate_gate_rescored",
+                        &provider,
+                        json!({"reason":"spotify_role_context_arrived"}),
+                    );
+                    (gate_evidence, gate_filtered, alias_rejections) =
+                        evaluate_gate(unscored.unwrap_or_default());
+                }
+            } else {
+                let _ = trace.await_spotify_track_role_context(track).await;
+            }
+            for candidate in &alias_rejections {
+                alias_pass.remember(candidate);
+            }
             if let Some(competition) = (settings.matching_level
                 != crate::recording_match::MatchLevel::Flexible)
                 .then(|| alternative_version_history.observe(&gate_filtered))
@@ -5915,8 +6114,55 @@ async fn resolve_serial(
             );
             let prepared_alternate = std::sync::Arc::new(std::sync::Mutex::new(None));
             let mut extracted_identity_rejected = false;
+            let split_eligible = split_extraction_eligible(
+                track,
+                &candidate,
+                &settings,
+                pinned,
+                attempt_limit,
+                deadline,
+            ) && trace.can_spend_extraction_for("youtube");
             let resolved = async {
-                let audio = if crate::bandcamp::is_exact_direct_source_request(track, &candidate)
+                let split_audio = if split_eligible {
+                    let split = match SpeculativeSplit::take_for(&mut speculative_split, &candidate, trace).await {
+                        Some(result) => result,
+                        None => {
+                            acquisition
+                                .extract_youtube_split_playback_audio(
+                                    &candidate,
+                                    &settings,
+                                    cancel.clone(),
+                                    trace.clone(),
+                                    deadline,
+                                )
+                                .await
+                        }
+                    }?;
+                    // The split read replaces this attempt's extractor run.
+                    split.filter(|_| trace.try_spend_extraction_for("youtube"))
+                } else {
+                    speculative_split = None;
+                    None
+                };
+                if split_audio.is_some() && trace.spotify_track_role_pending() {
+                    // The ordinary extractor run outlasted the bounded role read;
+                    // keep its contributor facts available to this verification.
+                    let until = deadline
+                        .instant()
+                        .checked_sub(Duration::from_secs(4))
+                        .unwrap_or_else(tokio::time::Instant::now)
+                        .min(tokio::time::Instant::now() + Duration::from_millis(2500));
+                    let started = Instant::now();
+                    trace.wait_for_spotify_track_role_completion(until).await;
+                    trace.event(
+                        "split_extraction_role_wait",
+                        "spotify",
+                        json!({"durationMs":started.elapsed().as_millis(),"available":trace.spotify_track_role_context(track).is_some()}),
+                    );
+                }
+                let audio = if let Some(audio) = split_audio {
+                    audio
+                } else if crate::bandcamp::is_exact_direct_source_request(track, &candidate)
                 {
                     // A Bandcamp signed stream token has no trustworthy expiry
                     // field. Force this exact-source request through a fresh
@@ -19280,3 +19526,7 @@ mod incomplete_catalog_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "playback_split_extraction_tests.rs"]
+mod split_extraction_tests;

@@ -2820,6 +2820,8 @@ struct ComparisonFacts {
     missing_performers: Vec<String>,
     extra_performers: Vec<String>,
     scoped_artist_credit_set_alias: Option<ScopedArtistCreditSetAliasEvidence>,
+    /// Fresh, source-bound release fields name the requested release.
+    same_release: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -3412,6 +3414,99 @@ fn conflicting_soundtrack_works(
         .flat_map(|text| text.parsed.soundtrack_work_keys())
         .peekable();
     actual.peek().is_some() && !actual.any(|work| requested.contains(&work))
+}
+
+/// Parse a release day as (year, month?, day?) from "YYYY", "YYYY-MM",
+/// "YYYY-MM-DD" or an RFC 3339 timestamp's date part.
+fn release_day_parts(value: &str) -> Option<(u32, Option<u32>, Option<u32>)> {
+    let date = value.trim().split('T').next()?;
+    let mut parts = date.split('-');
+    let number = |part: &str, len: usize| {
+        (part.len() == len && part.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| part.parse::<u32>().ok())
+            .flatten()
+    };
+    let year = number(parts.next()?, 4)?;
+    let month = match parts.next() {
+        Some(part) => Some(number(part, 2).filter(|month| (1..=12).contains(month))?),
+        None => None,
+    };
+    let day = match parts.next() {
+        Some(part) => Some(number(part, 2).filter(|day| (1..=31).contains(day))?),
+        None => None,
+    };
+    if parts.next().is_some() || month.is_none() && day.is_some() {
+        return None;
+    }
+    Some((year, month, day))
+}
+
+/// Agree to the coarser precision of the two release days.
+fn release_days_agree(requested: &str, observed: &str) -> bool {
+    let (Some(a), Some(b)) = (release_day_parts(requested), release_day_parts(observed)) else {
+        return false;
+    };
+    a.0 == b.0
+        && a.1.zip(b.1).is_none_or(|(x, y)| x == y)
+        && a.2.zip(b.2).is_none_or(|(x, y)| x == y)
+}
+
+/// The freshly extracted, source-ID-bound YouTube release block (distributor
+/// album line and "Released on" date, both validated against the description
+/// at extraction) names the requested release: normalised album titles agree
+/// and, when both sides carry a release date, so do the dates. This is release
+/// evidence only; title, runtime and performer agreement are checked by policy.
+fn fresh_same_release_evidence(track: &Track, candidate: &Candidate) -> bool {
+    let Some(meta) = candidate.source_metadata.as_ref() else {
+        return false;
+    };
+    let Some(requested_album) = track
+        .album
+        .as_deref()
+        .map(norm)
+        .filter(|album| !album.is_empty())
+    else {
+        return false;
+    };
+    let source_bound = candidate.provider == "youtube"
+        && meta["provider"] == "youtube"
+        && meta["sourceMetadataOrigin"] == "ytDlpFullInfo"
+        && meta["identityMetadataUncertain"] != true
+        && meta["isPreview"] != true
+        && meta["isFullAlbum"] != true
+        && candidate
+            .id
+            .strip_prefix("youtube:")
+            .is_some_and(|id| !id.is_empty() && meta["resolvedProviderId"].as_str() == Some(id))
+        && !candidate
+            .chapters
+            .as_ref()
+            .is_some_and(|chapters| !chapters.is_empty());
+    if !source_bound {
+        return false;
+    }
+    let albums = ["topicAlbum", "youtubeGeneratedAlbum"]
+        .iter()
+        .filter_map(|field| meta[*field].as_str())
+        .collect::<Vec<_>>();
+    if albums.is_empty() || albums.iter().any(|album| norm(album) != requested_album) {
+        return false;
+    }
+    let requested_date = track
+        .release_date
+        .as_deref()
+        .map(str::trim)
+        .filter(|date| !date.is_empty());
+    let observed_dates = ["topicReleaseDate", "youtubeGeneratedReleaseDate"]
+        .iter()
+        .filter_map(|field| meta[*field].as_str())
+        .collect::<Vec<_>>();
+    match requested_date {
+        Some(requested) => observed_dates
+            .iter()
+            .all(|observed| release_days_agree(requested, observed)),
+        None => true,
+    }
 }
 
 fn build_comparison(
@@ -4360,6 +4455,34 @@ fn build_comparison(
         artists_flexible = Comparison::Agree;
         artists_exact = Comparison::Agree;
     }
+    // Flexible only: on the evidenced same release with agreeing title and
+    // runtime, a candidate that credits every requested performer plus others
+    // (an accompanist or arranger the request omitted) is a superset, not a
+    // different artist. Any missing requested performer still conflicts.
+    let same_release = fresh_same_release_evidence(track, candidate);
+    if same_release
+        && artists_flexible == Comparison::Conflict
+        && title == Comparison::Agree
+        && runtime == Comparison::Agree
+        && artist_match(
+            comparison_artist,
+            artist_match_primary,
+            artist_match_names,
+            if guests == Comparison::Unknown {
+                &[][..]
+            } else {
+                &requested_guests[..]
+            },
+            MatchLevel::Flexible,
+            credits_complete,
+            false,
+            exact_recording_bound,
+            verified_name_alias,
+            verified_credit_set_alias,
+        ) == Comparison::Agree
+    {
+        artists_flexible = Comparison::Agree;
+    }
     let work_ids = [meta["workId"].as_str(), meta["work_id"].as_str()]
         .into_iter()
         .flatten()
@@ -4620,6 +4743,7 @@ fn build_comparison(
                 evidence_scope: alias.evidence_scope.clone(),
             }
         }),
+        same_release,
     }
 }
 
@@ -4780,6 +4904,33 @@ fn assess_prepared_inner(
         conflicting_candidate_versions,
         ..
     } = facts.clone();
+    // Flexible only: fresh release fields bind the candidate to the requested
+    // release, and title and runtime agree. A version tag printed on only one
+    // side (a Topic upload dropping "- Live") then describes the same recording,
+    // so it is unknown rather than a conflict. Tags on both sides still compare,
+    // and a lone mix or cover tag still names a different recording.
+    let same_release_one_sided_version = level == MatchLevel::Flexible
+        && facts.same_release
+        && title == Comparison::Agree
+        && runtime == Comparison::Agree
+        && isrc != Comparison::Conflict
+        && !conflicting_request_versions
+        && !conflicting_candidate_versions
+        && requested_semantic.is_empty() != actual_version.is_empty()
+        && {
+            let lone = if requested_semantic.is_empty() {
+                &actual_version
+            } else {
+                &requested_semantic
+            };
+            let category = crate::recording_identity::version_categories(lone);
+            !category.mix && !category.cover
+        };
+    let version = if same_release_one_sided_version {
+        Comparison::Unknown
+    } else {
+        version
+    };
     let version_is_requested = !requested_semantic.is_empty();
     // Explicit length alternatives are bounded independently in each direction.
     // Missing/invalid target or candidate runtime cannot satisfy this exception.
@@ -5061,7 +5212,7 @@ fn assess_prepared_inner(
     {
         reasons.push(MatchReason::DurationLimitUnavailable);
     }
-    if broad_unversioned_alternative {
+    if broad_unversioned_alternative || same_release_one_sided_version {
         reasons.push(MatchReason::UnspecifiedVersionAllowed);
     }
     if isrc == Comparison::Conflict {
@@ -5259,12 +5410,14 @@ fn assess_prepared_inner(
         && !actual_kind.is_empty()
         && !alternative
         && !runtime_only_extension
+        && !same_release_one_sided_version
     {
         MatchAction::Reject
     } else if version_is_requested
         && actual_version.is_empty()
         && !unknown_version_substitute
         && !broad_unversioned_alternative
+        && !same_release_one_sided_version
     {
         MatchAction::Enrich
     } else if policy.require_structured_credits
@@ -5397,6 +5550,14 @@ fn assess_prepared_inner(
     };
     let mut evidence = compare_prepared(input);
     evidence.dimensions.version = version;
+    // Report the same-release performer superset that Flexible accepted.
+    if level == MatchLevel::Flexible
+        && facts.same_release
+        && artists == Comparison::Agree
+        && evidence.dimensions.artists == Comparison::Conflict
+    {
+        evidence.dimensions.artists = Comparison::Agree;
+    }
     MatchAssessment {
         relationship,
         action,
@@ -11848,3 +12009,7 @@ mod local_verified_credit_override_tests {
 #[cfg(test)]
 #[path = "recording_match_classical_tests.rs"]
 mod classical_catalogue_tests;
+
+#[cfg(test)]
+#[path = "recording_match_same_release_tests.rs"]
+mod same_release_tests;

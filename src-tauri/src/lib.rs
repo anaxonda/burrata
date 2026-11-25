@@ -6805,10 +6805,44 @@ async fn get_saved_track_detections(
     .map_err(|error| error.to_string())?
 }
 
+#[cfg(test)]
+mod track_bookmark_key_tests {
+    #[test]
+    fn tracks_without_a_detection_source_are_bookmarked_by_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::Store::open(&dir.path().join("library.sqlite")).unwrap();
+        // An imported row without a provider ID has no detection source.
+        let track = crate::models::Track {
+            id: "import:partita-no-1".into(),
+            provider: "import".into(),
+            provider_id: String::new(),
+            title: "Partita No. 1".into(),
+            ..Default::default()
+        };
+        let key = super::track_bookmark_source_key(&store, &track).unwrap();
+        assert!(key.starts_with("recording:"), "{key}");
+        assert_eq!(key, super::track_bookmark_source_key(&store, &track).unwrap());
+        let empty = crate::models::Track::default();
+        assert!(super::track_bookmark_source_key(&store, &empty).is_err());
+    }
+}
+
 fn track_bookmark_source_key(store: &Store, track: &models::Track) -> Result<String> {
-    saved_track_detection_key(store, track)
-        .map(|key| key.as_str().to_owned())
-        .ok_or_else(|| "This track has no stable source identity for bookmarks".to_owned())
+    // Prefer the exact source identity used for track detections; tracks without
+    // one (Spotify, catalog, imports) are bookmarked by their recording ID.
+    if let Some(key) = saved_track_detection_key(store, track) {
+        return Ok(key.as_str().to_owned());
+    }
+    let recording = track.id.trim();
+    if recording.is_empty() {
+        return Err("This track has no identity to attach bookmarks to".to_owned());
+    }
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(recording.as_bytes());
+    Ok(format!(
+        "recording:{}",
+        digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+    ))
 }
 
 /// Bookmarks for one playable source. Keys come from the same persisted

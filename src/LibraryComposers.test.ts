@@ -1,0 +1,158 @@
+// @vitest-environment jsdom
+// @ts-expect-error Exercise Svelte's browser runtime in jsdom.
+import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
+import { afterEach, expect, it, vi } from "vitest";
+// @ts-expect-error Svelte internal client runtime lacks public declarations
+vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+import LibraryComposers from "./LibraryComposers.svelte";
+import { invalidateClassicalLibrary } from "./lib/classical-library";
+import { initialLibraryBrowserState, type LibraryBrowserState } from "./lib/library";
+import type { Track } from "./lib/types";
+
+const mbid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const tagged: Track[] = [1, 2].map(part => ({
+  id: `local:${part}`, provider: "local", providerId: String(part), sourceUrl: `local:${part}`, artist: "Pianist",
+  title: `Movement ${part}`, album: "Piano sonatas", localPath: `/music/sonatas/${part}.flac`, trackNumber: part, favorite: false,
+  provenance: {
+    source: "local file tags",
+    embeddedClassical: { version: 1, work: "Sonata, Op. 2", movement: `Movement ${part}`, movementNumber: part, movementTotal: 2, composers: ["Beethoven"] },
+  },
+}));
+const titled: Track[] = [
+  ["Cello Suite No. 1 in G Major, BWV 1007: II. Allemande", "Johann Sebastian Bach, Yo-Yo Ma", "Suites", 2],
+  ["Cello Suite No. 1 in G Major, BWV 1007: I. Prélude", "Johann Sebastian Bach, Yo-Yo Ma", "Suites", 1],
+  ["Bach: Cello Suite No. 1 in G Major, BWV 1007: I. Prelude", "Mischa Maisky", "Maisky plays Bach", 1],
+  ["Cello Suite No. 2 in D Minor, BWV 1008: I. Prélude", "Johann Sebastian Bach, Yo-Yo Ma", "Suites", 7],
+  ["Symphonie Nr.41 in C-dur KV 551 (Jupiter) - 4. Molto Allegro", "Wiener Philarmoniker - Leonard Bernstein", "Mozart 3D", 8],
+].map(([title, artist, album, trackNumber]) => ({
+  id: `subsonic:${title}`, provider: "subsonic", providerId: String(title), sourceUrl: "", title: String(title), artist: String(artist),
+  album: String(album), trackNumber: Number(trackNumber), favorite: false, provenance: {},
+}));
+// The same composer under a sort-name spelling and a MusicBrainz composer ID.
+const sortName: Track = {
+  id: "local:partita", provider: "local", providerId: "partita", sourceUrl: "", localPath: "/music/partita.flac", artist: "Hilary Hahn",
+  title: "Partita No. 2 in D Minor, BWV 1004: V. Ciaccona", album: "Bach: Partitas", favorite: false,
+  provenance: { composers: ["Bach, Johann Sebastian"], catalog: { artists: [{ provider: "musicbrainz", id: mbid(9), name: "Johann Sebastian Bach" }] } },
+};
+
+let instance: ReturnType<typeof mount> | undefined;
+afterEach(async () => {
+  if (instance) await unmount(instance);
+  instance = undefined;
+  document.body.innerHTML = "";
+  invalidateClassicalLibrary();
+});
+const settle = async () => { for (let i = 0; i < 6; i++) { await new Promise(resolve => setTimeout(resolve, 0)); await tick(); } };
+
+async function render(patch: Partial<LibraryBrowserState> = {}, rows: Track[] = [...titled, ...tagged, sortName], call = vi.fn(async (_command: string, args?: Record<string, unknown>) => {
+  const offset = Number(args?.offset ?? 0), limit = Number(args?.limit ?? 0);
+  return { tracks: [...rows].reverse().slice(offset, offset + limit), total: rows.length };
+})) {
+  const onNavigate = vi.fn(), onStateChange = vi.fn(), onPlay = vi.fn(), onOpenComposerArtist = vi.fn();
+  const target = document.createElement("div"); document.body.append(target);
+  const browserState = { ...initialLibraryBrowserState(), tab: "works" as const, artistLayout: "list" as const, ...patch };
+  instance = mount(LibraryComposers, { target, props: { call, browserState, onNavigate, onStateChange, onOpenComposerArtist, trackActions: { onPlay } } as never });
+  await settle();
+  return { target, call, onNavigate, onStateChange, onPlay, onOpenComposerArtist };
+}
+const cardNames = (target: HTMLElement) => [...target.querySelectorAll(".composer-card strong")].map(node => node.textContent);
+
+it("lists one row per composer, merging spellings, with works and recordings counts and the shared list controls", async () => {
+  const { target, call, onStateChange, onNavigate } = await render();
+  expect(call).toHaveBeenCalledWith("list_tracks_page", { view: "works", limit: 500, offset: 0 });
+  expect(cardNames(target)).toEqual(["Johann Sebastian Bach", "Ludwig van Beethoven", "Wolfgang Amadeus Mozart"]);
+  const bach = target.querySelector(".composer-card")!;
+  expect(bach.textContent).toContain("3 works · 4 recordings");
+  // The composer chip row is gone; the controls match the Artists tab.
+  expect(target.querySelector(".composer-chips")).toBeNull();
+  for (const label of ["Filter composers", "Sort composers", "Classical recording availability", "Toggle classical sort direction"]) {
+    expect(target.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
+  }
+  const input = target.querySelector<HTMLInputElement>('[aria-label="Filter composers"]')!;
+  input.value = "Sonata";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  expect(onStateChange).toHaveBeenCalledWith(expect.objectContaining({ query: "Sonata" }));
+  (bach as HTMLButtonElement).click();
+  expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ composerKey: "bach", workKey: null, query: "" }));
+});
+
+it("filters composers by work text, availability and source, and sorts by recordings", async () => {
+  expect(cardNames((await render({ query: "Sonata" })).target)).toEqual(["Ludwig van Beethoven"]);
+  await unmount(instance); instance = undefined; document.body.innerHTML = "";
+  expect(cardNames((await render({ query: "551" })).target)).toEqual(["Wolfgang Amadeus Mozart"]);
+  await unmount(instance); instance = undefined; document.body.innerHTML = "";
+  const local = await render({ availability: "local" });
+  expect(cardNames(local.target)).toEqual(["Johann Sebastian Bach", "Ludwig van Beethoven"]);
+  expect(local.target.querySelector(".composer-card")!.textContent).toContain("1 work · 1 recording");
+  await unmount(instance); instance = undefined; document.body.innerHTML = "";
+  const source = await render({ classicalSource: "subsonic", classicalSort: "recordings", entityDescending: true });
+  expect(cardNames(source.target)).toEqual(["Johann Sebastian Bach", "Wolfgang Amadeus Mozart"]);
+});
+
+it("reuses the loaded index between visits and reloads after a library change", async () => {
+  const reads = (call: ReturnType<typeof vi.fn>) => call.mock.calls.filter(([command]) => command === "list_tracks_page").length;
+  const first = await render();
+  expect(reads(first.call)).toBe(1);
+  await unmount(instance); instance = undefined; document.body.innerHTML = "";
+  const second = await render({}, [], first.call);
+  expect(reads(first.call)).toBe(1);
+  expect(cardNames(second.target)).toHaveLength(3);
+  window.dispatchEvent(new Event("library-changed"));
+  await settle();
+  expect(reads(first.call)).toBe(2);
+});
+
+it("opens a composer like an artist, with provider links and works in catalogue order", async () => {
+  const { target, onNavigate, onOpenComposerArtist, onStateChange } = await render({ composerKey: "bach" });
+  expect(target.querySelector(".artist-name")?.textContent).toBe("Johann Sebastian Bach");
+  expect(target.querySelector(".composer-counts")?.textContent).toContain("3 works · 4 recordings");
+  expect([...target.querySelectorAll(".work-row strong")].map(node => node.textContent)).toEqual([
+    "Partita No. 2 in D Minor, BWV 1004", "Cello Suite No. 1 in G Major, BWV 1007", "Cello Suite No. 2 in D Minor, BWV 1008",
+  ]);
+  expect(target.querySelectorAll(".work-row")[1]!.textContent).toContain("BWV 1007 · Suite · G major");
+  expect(target.querySelectorAll(".work-row")[1]!.textContent).toContain("2 recordings");
+  const forms = [...target.querySelectorAll<HTMLButtonElement>('[aria-label="Filter by form"] button')];
+  expect(forms.map(button => button.textContent)).toEqual(["All forms", "Partita", "Suite"]);
+  forms[2]!.click();
+  expect(onStateChange).toHaveBeenCalledWith(expect.objectContaining({ classicalForm: "Suite" }));
+  target.querySelector<HTMLButtonElement>('[aria-label="Open Johann Sebastian Bach on MusicBrainz"]')!.click();
+  expect(onOpenComposerArtist).toHaveBeenCalledWith("Johann Sebastian Bach", "musicbrainz", { musicbrainz: mbid(9) });
+  target.querySelector<HTMLButtonElement>('[aria-label="Open Johann Sebastian Bach on Spotify"]')!.click();
+  expect(onOpenComposerArtist).toHaveBeenLastCalledWith("Johann Sebastian Bach", "spotify", { spotify: null });
+  target.querySelectorAll<HTMLButtonElement>(".work-row")[1]!.click();
+  expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ workKey: "bach|c:bwv 1007" }));
+});
+
+it("lists one recording per performance, fullest first, and plays a recording or a movement within it", async () => {
+  const { target, onPlay } = await render({ composerKey: "bach", workKey: "bach|c:bwv 1007" });
+  expect(target.querySelector(".work-catalogue")?.textContent).toBe("BWV 1007 · Suite · G major");
+  expect([...target.querySelectorAll(".work-movements li")].map(node => node.textContent)).toEqual(["I. Prélude", "II. Allemande"]);
+  const rows = [...target.querySelectorAll(".recording-row")];
+  expect(rows.map(row => row.querySelector("summary strong")?.textContent)).toEqual(["Yo-Yo Ma", "Mischa Maisky"]);
+  expect(rows[0]!.querySelector(".recording-badge")?.textContent).toBe("2 movements");
+  expect(rows[1]!.querySelector(".recording-badge")?.textContent).toBe("1 of 2 movements");
+  rows[0]!.querySelector<HTMLButtonElement>('[aria-label="Play recording: Yo-Yo Ma — Suites"]')!.click();
+  await tick();
+  expect(onPlay).toHaveBeenCalledWith(titled[1], [titled[1], titled[0]], 0);
+  const movements = [...rows[0]!.querySelectorAll<HTMLButtonElement>(".track-title")];
+  expect(movements.map(button => button.textContent?.trim())).toEqual(["I. Prélude", "II. Allemande"]);
+  movements[1]!.click();
+  await tick();
+  expect(onPlay).toHaveBeenLastCalledWith(titled[0], [titled[1], titled[0]], 1);
+});
+
+it("marks a recording complete when tags state every movement", async () => {
+  const { target, onPlay } = await render({ workKey: "ludwig van beethoven|c:op 2" });
+  expect(target.querySelector(".composer-link")?.textContent).toBe("Ludwig van Beethoven");
+  const row = target.querySelector(".recording-row")!;
+  expect(row.querySelector(".recording-badge")?.textContent).toBe("Complete");
+  row.querySelector<HTMLButtonElement>(".icon-action.play")!.click();
+  await tick();
+  expect(onPlay).toHaveBeenCalledWith(tagged[0], tagged, 0);
+});
+
+it("explains how works are recognised when none are saved", async () => {
+  const { target } = await render({}, []);
+  expect(target.textContent).toContain("catalogue number");
+  expect(target.textContent).toContain("MusicBrainz");
+});

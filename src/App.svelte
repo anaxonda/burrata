@@ -116,6 +116,8 @@
   import type { ImportChoice } from "./ImportHub.svelte";
   import type { DirectoryBrowserLocation, DirectoryBrowserSnapshot } from "./DirectoryBrowser.svelte";
   import type { SearchKind, SearchPlaybackChapters, SearchRow, SearchTrackActions } from "./SearchPanel.svelte";
+  import { classicalWorkPlacement, composerIdentity } from "./lib/classical-works";
+  import type { ComposerArtistTarget } from "./lib/classical-library";
   import LazyView from "./LazyView.svelte";
   import {
     applyBackupFrontendPreferences,
@@ -2623,7 +2625,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     "settings",
   ];
   let durationMinimum = $state(""), durationMaximum = $state("");
-  const activeDurationFilterCount = $derived([durationMinimum, durationMaximum].filter(value => parseDurationBound(value) !== null).length);
+  // Tracks view "Classical works only": recognised on the loaded pages, so it
+  // narrows what is loaded rather than querying the whole library.
+  let classicalOnly = $state(false);
+  const activeDurationFilterCount = $derived([durationMinimum, durationMaximum].filter(value => parseDurationBound(value) !== null).length + (view === "library" && classicalOnly ? 1 : 0));
   let localPageTotal = $state(0), localPageLoading = $state(false);
   let playlistPlaybackAction = $state<"play" | "queue" | null>(null);
   let playlistPlaybackRequest = 0;
@@ -3145,6 +3150,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   });
 
   const sorted = $derived.by(() => {
+    if (view === "library" && classicalOnly) return tracks.filter(track => classicalWorkPlacement(track) !== null);
     if (["library","favorites","collections"].includes(view)) return tracks;
     const q = filter.toLowerCase();
     const list = filterTracks(tracks, {minDurationSeconds:parseDurationBound(durationMinimum)??undefined,maxDurationSeconds:parseDurationBound(durationMaximum)??undefined}).filter((t) => {
@@ -4444,6 +4450,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     try {
       const bookmark = await call<TrackBookmark>("create_track_bookmark", { track, positionSeconds, name: null });
       if (token === bookmarkLoadToken) playingBookmarks = [...playingBookmarks, bookmark].sort((left, right) => left.positionSeconds - right.positionSeconds);
+      if (error.startsWith("Could not add the bookmark")) error = "";
       setNotice(`Added ${bookmark.name}.`);
       announceBookmarksChanged();
     } catch (failure) {
@@ -4493,7 +4500,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     }, import.meta.env.MODE === "test" ? 0 : 400);
     return () => clearTimeout(timer);
   });
-  const playingFallbackCover = $derived(playingTrack && !playingTrack.artworkUrl && fetchedPlayingCover?.trackId === playingTrack.id ? fetchedPlayingCover.url : null);
+  // Used when the track has no artwork or its artwork URL failed to load (e.g. a
+  // dead station favicon): resolved station art for radio, else the cover lookup.
+  const playingFallbackCover = $derived.by(() => {
+    if (!playingTrack || (playingTrack.artworkUrl && !failedArtwork[playingTrack.artworkUrl])) return null;
+    if (playingRadioStation && radioLargeArtwork?.stationId === playingRadioStation.id && radioLargeArtwork.url) return radioLargeArtwork.url;
+    return fetchedPlayingCover?.trackId === playingTrack.id ? fetchedPlayingCover.url : null;
+  });
   // A library bookmark plays its track, then seeks once the new source can seek.
   let pendingBookmarkSeek = $state<{ trackId: string; position: number; expires: number } | null>(null);
   async function playTrackBookmark(bookmark: TrackBookmark) {
@@ -5611,6 +5624,43 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     spotifyArtistSearchFallback = { id: artist.id, title: artist.name, url: `https://open.spotify.com/artist/${artist.id}`, artworkUrl: null };
     activeArtistName = artist.name; activeArtistRef = null; activeArtistTrack = null; artistSection = "overview"; artistScroll = 0;
     await navigate("artist", false);
+  }
+  /**
+   * Open a composer's MusicBrainz or Spotify artist page inside Burrata: the
+   * credited ID when the library knows one, otherwise the best search result
+   * whose name is the same composer (spellings merged), otherwise the
+   * provider's artist search for the name.
+   */
+  async function openComposerArtist(name: string, target: ComposerArtistTarget, ids: { musicbrainz?: string | null; spotify?: string | null } = {}) {
+    const composer = name.trim();
+    if (!composer) return;
+    const identity = composerIdentity(composer)?.key;
+    const sameComposer = (candidate: string | null | undefined) => Boolean(candidate)
+      && (normalizeArtistLookup(candidate!) === normalizeArtistLookup(composer) || (identity !== undefined && composerIdentity(candidate!)?.key === identity));
+    const owner = navigationRequest;
+    if (target === "musicbrainz") {
+      if (ids.musicbrainz && canBrowseArtistCredit("musicbrainz")) return discoverArtistRef({ provider: "musicbrainz", id: ids.musicbrainz });
+      if (canBrowseArtistCredit("musicbrainz")) {
+        const page = await searchArtists(composer, 1, 10).catch(() => null);
+        if (owner !== navigationRequest) return;
+        const results = (page?.results ?? []).filter(row => row.artist.provider === "musicbrainz");
+        const best = results.find(row => normalizeArtistLookup(row.name) === normalizeArtistLookup(composer))
+          ?? results.find(row => sameComposer(row.name) || sameComposer(row.sortName));
+        if (best) return discoverArtistRef(best.artist);
+      }
+      return browseArtistProvider(composer, "musicbrainz");
+    }
+    if (ids.spotify && /^[A-Za-z0-9]{22}$/.test(ids.spotify)) return openSpotifyTrackArtist({ provider: "spotify", id: ids.spotify, name: composer });
+    if (availableSources.find(source => source.id === "spotify")?.enabled !== false) {
+      const page = await call<{complete?:boolean; nextCursor?:string|null; results?:SearchRow[]}>("search_source", {
+        query: composer, sourceIds: ["spotify"], kinds: ["artist"], cursor: null,
+      }).catch(() => null);
+      if (owner !== navigationRequest) return;
+      const rows = (page?.results ?? []).filter(row => row.sourceId === "spotify" && row.kind === "artist" && /^spotify:(?:artist:)?[a-zA-Z0-9]{22}$/.test(row.id ?? ""));
+      const best = rows.find(row => normalizeArtistLookup(row.title) === normalizeArtistLookup(composer)) ?? rows.find(row => sameComposer(row.title));
+      if (best) return openRemoteSearchResult(best);
+    }
+    return browseArtistProvider(composer, "spotify");
   }
   setContext<(artist: ArtistRef) => void>(OPEN_CREDIT_ARTIST, artist => void discoverArtistRef(artist));
   async function discoverArtistRef(artist: ArtistRef, initialSection: "overview" | "releases" | "tracks" = "overview") {
@@ -7370,7 +7420,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let radioLargeArtwork = $state<{ stationId: string; url: string | null } | null>(null);
   $effect(() => {
     const station = playingRadioStation;
-    if (!showFullNowPlaying || !station || !desktop()) return;
+    // Resolved whenever a station plays: full screen uses it as the cover and the
+    // mini player falls back to it when the listed favicon fails.
+    if (!station || !desktop()) return;
     if (untrack(() => radioLargeArtwork?.stationId === station.id)) return;
     const stationId = station.id;
     radioLargeArtwork = { stationId, url: null };
@@ -8826,7 +8878,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     {/if}
     {#if view === "library"}
       <nav class="library-view-tabs section-switcher" aria-label="Library views">
-        {#each [["tracks", "Tracks"], ["artists", "Artists"], ["albums", "Albums"], ["works", "Works"], ["bookmarks", "Bookmarks"]] as [tab, label]}
+        {#each [["tracks", "Tracks"], ["artists", "Artists"], ["albums", "Albums"], ["works", "Composers"], ["bookmarks", "Bookmarks"]] as [tab, label]}
           <button aria-pressed={libraryBrowser.tab === tab} onclick={() => switchLibraryTab(tab as LibraryBrowserState["tab"])}>{label}</button>
         {/each}
       </nav>
@@ -9144,7 +9196,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         <p>Enable the server in Connections to browse its library.</p>
       {/if}
     {:else if view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)}
-      <LazyView loader={loadLibraryBrowser} label="library" componentProps={{ onPlayBookmark: (bookmark: TrackBookmark) => void playTrackBookmark(bookmark), browserState: libraryBrowser, libraryServers, showCatalogProviderFilter: settings.showLibraryCatalogFilter === true, showProviderCounts, call, onNavigate: navigateLibraryBrowser, onStateChange: updateLibraryBrowser, onBrowse: (entry: LibraryEntity, familyProvider?: string | null) => void run(() => browseLibraryEntity(entry, familyProvider)), onPlay: playArtistTrack, onQueue: queueArtistTracks, onDownload: (track: Track) => void openDownloadChooser(track), onFavorite: (track: Track) => void favorite(track), onPlaylist: (track: Track) => void addArtistTrack(track), onArtist: (track: Track) => void discoverArtist(track), onAlbum: (track: Track) => void openTrackAlbum(track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: (items: Track[]) => void addTracksToPlaylist(items), onDownloadAlbum: (items: Track[]) => queueSelected(items), onSearchAlbumSoulseek: (entry: LibraryEntity) => openSoulseekAlbumSearchByTitle(entry.name, entry.artist), soulseekSearchAvailable: soulseekAlbumSearchAvailable, onAddAlbumToPlaylist: addAlbumToPlaylist, onAnalyzeLoudness: (items: Track[], gaps: number) => prepareReleaseLoudnessAnalysis(items, gaps, true), playingTrack, bufferingTrack: loadingPlaybackTrack, bufferingTrackId: loadingPlaybackTrack?.id ?? "", playbackFailed, paused }} />
+      <LazyView loader={loadLibraryBrowser} label="library" componentProps={{ onPlayBookmark: (bookmark: TrackBookmark) => void playTrackBookmark(bookmark), onOpenComposerArtist: (name: string, target: ComposerArtistTarget, ids: { musicbrainz?: string | null; spotify?: string | null }) => void run(() => openComposerArtist(name, target, ids)), browserState: libraryBrowser, libraryServers, showCatalogProviderFilter: settings.showLibraryCatalogFilter === true, showProviderCounts, call, onNavigate: navigateLibraryBrowser, onStateChange: updateLibraryBrowser, onBrowse: (entry: LibraryEntity, familyProvider?: string | null) => void run(() => browseLibraryEntity(entry, familyProvider)), onPlay: playArtistTrack, onQueue: queueArtistTracks, onDownload: (track: Track) => void openDownloadChooser(track), onFavorite: (track: Track) => void favorite(track), onPlaylist: (track: Track) => void addArtistTrack(track), onArtist: (track: Track) => void discoverArtist(track), onAlbum: (track: Track) => void openTrackAlbum(track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: (items: Track[]) => void addTracksToPlaylist(items), onDownloadAlbum: (items: Track[]) => queueSelected(items), onSearchAlbumSoulseek: (entry: LibraryEntity) => openSoulseekAlbumSearchByTitle(entry.name, entry.artist), soulseekSearchAvailable: soulseekAlbumSearchAvailable, onAddAlbumToPlaylist: addAlbumToPlaylist, onAnalyzeLoudness: (items: Track[], gaps: number) => prepareReleaseLoudnessAnalysis(items, gaps, true), playingTrack, bufferingTrack: loadingPlaybackTrack, bufferingTrackId: loadingPlaybackTrack?.id ?? "", playbackFailed, paused }} />
     {:else}
       {#snippet mainTrackActions()}
       <div class="toolbar" class:playlist-toolbar={view === "collections"} class:chart-toolbar={view === "charts"} class:library-toolbar={view === "library"} class:empty-library-toolbar={view === "library" && !showCreatePlaylist}>
@@ -9297,9 +9349,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
               </select>
             </label>
 
+                  {#if view === "library"}<label class="classical-filter" title="Show recognised classical movements and works among the loaded tracks. Load more tracks to search further."><input type="checkbox" aria-label="Classical works only" bind:checked={classicalOnly} /> Classical works only</label>{/if}
                   <label>Minimum duration<input aria-label="Minimum duration" placeholder="seconds or mm:ss" bind:value={durationMinimum}/></label>
                   <label>Maximum duration<input aria-label="Maximum duration" placeholder="seconds or mm:ss" bind:value={durationMaximum}/></label>
-                  {#if activeDurationFilterCount}<button type="button" class="clear-duration-filters" onclick={() => { durationMinimum = ""; durationMaximum = ""; }}>Clear duration filters</button>{/if}
+                  {#if activeDurationFilterCount}<button type="button" class="clear-duration-filters" onclick={() => { durationMinimum = ""; durationMaximum = ""; classicalOnly = false; }}>Clear filters</button>{/if}
                 </div>
               </details>
               <span class="track-count" title={`${sorted.length}${localPageTotal>tracks.length?` of ${localPageTotal}`:""} tracks`} aria-label={`${sorted.length}${localPageTotal>tracks.length?` of ${localPageTotal}`:""} tracks`}>{sorted.length}{localPageTotal>tracks.length?`/${localPageTotal}`:""}<span class="sr-only"> tracks</span></span>

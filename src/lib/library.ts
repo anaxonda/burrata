@@ -74,6 +74,14 @@ export function groupLibraryEntities(items: readonly LibraryEntity[]): LibraryEn
 export interface LibraryBrowserState {
   tab: 'tracks' | 'artists' | 'albums' | 'works' | 'bookmarks' | 'subsonic';
   workKey?: string | null;
+  /** Composers tab: the open composer identity (see classical-library.ts). */
+  composerKey?: string | null;
+  /** Composers tab sort: 'name' | 'works' | 'recordings' (list) or 'catalogue' | 'title' | 'recordings' (composer page). */
+  classicalSort?: string;
+  /** Composers tab source filter: a track provider, or '' for all sources. */
+  classicalSource?: string;
+  /** Composer page musical-form filter, or '' for all forms. */
+  classicalForm?: string;
   subsonicScope?: SubsonicScope;
   entity: LibraryEntity | null;
   familyListingId: string | null;

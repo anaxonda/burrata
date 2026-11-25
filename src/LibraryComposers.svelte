@@ -1,0 +1,338 @@
+<script lang="ts">
+  import { onMount, untrack, type ComponentProps } from "svelte";
+  import TrackList from "./TrackList.svelte";
+  import ArtistBanner from "./ArtistBanner.svelte";
+  import ArtworkImage from "./ArtworkImage.svelte";
+  import type { ArtworkLookup } from "./lib/visible-artwork";
+  import {
+    buildClassicalIndex, cachedClassicalLibrary, classicalTextMatches, compareWorksByCatalogue, invalidateClassicalLibrary,
+    isLocalTrack, loadClassicalLibrary, movementLabel, CLASSICAL_MAX_TRACKS,
+    type ClassicalLibrarySnapshot, type ClassicalRecording, type ComposerArtistTarget, type LibraryComposer, type LibraryWork,
+  } from "./lib/classical-library";
+  import { saveLibraryEntityLayouts, type LibraryBrowserState } from "./lib/library";
+  import type { Track } from "./lib/types";
+
+  type TrackActions = Pick<ComponentProps<typeof TrackList>,
+    "onPlay" | "onQueue" | "onNext" | "onDownload" | "onFavorite" | "onArtist" | "onAlbum" | "onPlaylist" | "onContext"
+    | "playingTrack" | "bufferingTrack" | "bufferingTrackId" | "playbackFailed" | "paused" | "showProviderCounts">;
+  let { call, browserState, onStateChange, onNavigate, trackActions, onOpenComposerArtist }: {
+    call: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
+    browserState: LibraryBrowserState;
+    /** Filter and sort changes (no history entry). */
+    onStateChange: (next: LibraryBrowserState) => void;
+    /** Opening a composer or work (adds a history entry). */
+    onNavigate: (next: LibraryBrowserState) => void;
+    trackActions: TrackActions;
+    onOpenComposerArtist?: (name: string, target: ComposerArtistTarget, ids: { musicbrainz?: string | null; spotify?: string | null }) => void | Promise<void>;
+  } = $props();
+
+  // A cached index (from an earlier visit) renders at once; no library read runs for it.
+  let snapshot = $state.raw<ClassicalLibrarySnapshot | null>(untrack(() => cachedClassicalLibrary(call)));
+  let loading = $state(untrack(() => !snapshot));
+  let error = $state("");
+  let playbackError = $state("");
+  let recordingFilter = $state("");
+  let generation = 0;
+
+  const sourceLabels: Readonly<Record<string, string>> = {
+    local: "Local files", jellyfin: "Jellyfin", subsonic: "Subsonic", spotify: "Spotify", musicbrainz: "MusicBrainz",
+    catalog: "MusicBrainz", discogs: "Discogs", youtube: "YouTube", bandcamp: "Bandcamp", deezer: "Deezer", monochrome: "Monochrome",
+  };
+  const sourceLabel = (provider: string) => sourceLabels[provider] ?? provider;
+  const sourceKey = (provider: string) => provider === "catalog" ? "musicbrainz" : provider;
+
+  const availability = $derived(browserState.availability === "local" || browserState.availability === "not-local" ? browserState.availability : "all");
+  const source = $derived(browserState.classicalSource ?? "");
+  const sources = $derived([...new Set((snapshot?.entries ?? []).map(entry => sourceKey(entry.track.provider)))].sort());
+  // Filters narrow recordings, so composers and works recount from the matching tracks.
+  const index = $derived.by(() => {
+    if (!snapshot) return null;
+    if (availability === "all" && !source) return snapshot.index;
+    return buildClassicalIndex(snapshot.entries.filter(({ track }) =>
+      (availability === "all" || isLocalTrack(track) === (availability === "local"))
+      && (!source || sourceKey(track.provider) === source)));
+  });
+  const workKey = $derived(browserState.workKey ?? null);
+  const composerKey = $derived(browserState.composerKey ?? null);
+  const work = $derived(workKey ? index?.works.get(workKey) ?? null : null);
+  const composer = $derived.by(() => {
+    const key = work ? work.composerKey : composerKey;
+    return key === null ? null : index?.composers.find(entry => entry.key === key) ?? null;
+  });
+  const descending = $derived(browserState.entityDescending);
+  const direction = $derived(descending ? -1 : 1);
+
+  const listSort = $derived(["works", "recordings"].includes(browserState.classicalSort ?? "") ? browserState.classicalSort! : "name");
+  const visibleComposers = $derived.by(() => {
+    const query = browserState.query;
+    const rows = (index?.composers ?? []).filter(entry => classicalTextMatches(query, entry.name, ...entry.aliases)
+      || entry.works.some(work => classicalTextMatches(query, entry.name, work.title, work.catalogue)));
+    const byName = (a: LibraryComposer, b: LibraryComposer) => Number(!a.key) - Number(!b.key) || a.name.localeCompare(b.name);
+    return [...rows].sort((a, b) => direction * (listSort === "works" ? a.works.length - b.works.length
+      : listSort === "recordings" ? a.recordingCount - b.recordingCount : 0) || direction * byName(a, b));
+  });
+
+  const pageSort = $derived(["title", "recordings"].includes(browserState.classicalSort ?? "") ? browserState.classicalSort! : "catalogue");
+  const form = $derived(browserState.classicalForm ?? "");
+  const forms = $derived([...new Set((composer?.works ?? []).map(work => work.form).filter((value): value is string => Boolean(value)))].sort());
+  const visibleWorks = $derived.by(() => {
+    const rows = (composer?.works ?? []).filter(work => (!form || work.form === form)
+      && classicalTextMatches(browserState.query, work.title, work.catalogue, work.form, work.musicalKey));
+    return [...rows].sort((a, b) => direction * (pageSort === "title" ? a.title.localeCompare(b.title)
+      : pageSort === "recordings" ? a.recordings.length - b.recordings.length || compareWorksByCatalogue(a, b) : compareWorksByCatalogue(a, b)));
+  });
+  const visibleRecordings = $derived((work?.recordings ?? []).filter(recording =>
+    classicalTextMatches(recordingFilter, ...recording.performers, recording.album, recording.year, ...recording.providers.map(sourceLabel))));
+  const layout = $derived(browserState.artistLayout);
+
+  $effect(() => { workKey; composerKey; playbackError = ""; recordingFilter = ""; });
+
+  async function load() {
+    const request = ++generation;
+    if (!snapshot) loading = true;
+    error = "";
+    try {
+      const next = await loadClassicalLibrary(call);
+      if (request === generation) snapshot = next;
+    } catch (failure) {
+      if (request === generation) error = failure instanceof Error ? failure.message : String(failure);
+    } finally {
+      if (request === generation) loading = false;
+    }
+  }
+  onMount(() => {
+    const refresh = () => { invalidateClassicalLibrary(); void load(); };
+    void load();
+    window.addEventListener("library-changed", refresh);
+    window.addEventListener("library-entities-refreshed", refresh);
+    return () => {
+      generation++;
+      window.removeEventListener("library-changed", refresh);
+      window.removeEventListener("library-entities-refreshed", refresh);
+    };
+  });
+
+  function change(patch: Partial<LibraryBrowserState>) { onStateChange({ ...browserState, ...patch, scroll: 0 }); }
+  function openComposer(key: string) {
+    onNavigate({ ...browserState, composerKey: key, workKey: null, query: "", classicalSort: "catalogue", classicalForm: "", entityDescending: false, scroll: 0 });
+  }
+  function openWork(key: string) { onNavigate({ ...browserState, workKey: key, scroll: 0 }); }
+  function setLayout(next: "grid" | "list") {
+    saveLibraryEntityLayouts({ artistLayout: next, albumLayout: browserState.albumLayout });
+    onStateChange({ ...browserState, artistLayout: next });
+  }
+  function count(value: number, singular: string, plural = `${singular}s`) { return `${value} ${value === 1 ? singular : plural}`; }
+  function composerArtwork(entry: LibraryComposer): ArtworkLookup | undefined {
+    const id = entry.musicbrainzId;
+    if (!id) return undefined;
+    return {
+      key: `artist:musicbrainz:${id}`,
+      load: async () => (await call<{ imageUrl?: string | null }>("get_artist_artwork", { artist: { provider: "musicbrainz", id } }))?.imageUrl ?? null,
+    };
+  }
+  function performersLabel(recording: ClassicalRecording) { return recording.performers.join(" · ") || "Unknown performers"; }
+  function completeness(recording: ClassicalRecording, entry: LibraryWork) {
+    if (recording.complete) return "Complete";
+    const total = recording.movementTotal ?? (entry.movements.length > 1 ? entry.movements.length : null);
+    if (total && recording.movementCount < total) return `${recording.movementCount} of ${total} movements`;
+    return count(recording.movementCount, "movement");
+  }
+  function workSummary(entry: LibraryWork) {
+    return [entry.catalogue, entry.form, entry.musicalKey].filter(Boolean).join(" · ");
+  }
+  async function play(tracks: Track[], index = 0) {
+    const key = workKey;
+    playbackError = "";
+    try {
+      if (tracks[index]) await trackActions.onPlay?.(tracks[index]!, tracks, index);
+    } catch (failure) {
+      if (key === workKey) playbackError = failure instanceof Error ? failure.message : String(failure);
+    }
+  }
+</script>
+
+{#snippet availabilityControls()}
+  <select aria-label="Classical recording availability" value={availability} onchange={event => change({ availability: event.currentTarget.value })}>
+    <option value="all">All recordings</option>
+    <option value="local">On this device</option>
+    <option value="not-local">Not on this device</option>
+  </select>
+  {#if sources.length > 1 || source}
+    <select aria-label="Filter classical recordings by source" value={source} onchange={event => change({ classicalSource: event.currentTarget.value })}>
+      <option value="">All sources</option>
+      {#each sources as provider (provider)}<option value={provider}>{sourceLabel(provider)}</option>{/each}
+    </select>
+  {/if}
+  <button aria-label="Toggle classical sort direction" onclick={() => change({ entityDescending: !descending })}>{descending ? "Descending" : "Ascending"}</button>
+{/snippet}
+
+<section class="library-composers" aria-label="Composers">
+  {#if loading && !snapshot}
+    <p role="status">Loading composers…</p>
+  {:else if error && !snapshot}
+    <p role="alert">{error}</p>
+    <button type="button" onclick={() => void load()}>Retry</button>
+  {:else if workKey}
+    {#if work}
+      <ArtistBanner class="entity-header" name={work.title} label={work.fromTitles ? "Work · recognised from track titles" : "Work"}
+        artworkLookup={composer ? composerArtwork(composer) : undefined}>
+        {#snippet details()}
+          <p class="work-details">
+            {#if composer}<button type="button" class="composer-link" onclick={() => openComposer(composer.key)}>{composer.name || "Unknown composer"}</button>{/if}
+            {#if workSummary(work)}<span class="work-catalogue">{workSummary(work)}</span>{/if}
+          </p>
+          {#if work.movements.length > 1}
+            <ol class="work-movements" aria-label="Movements">
+              {#each work.movements as movement, index (`${movement.part}:${movement.title}:${index}`)}<li>{movementLabel(movement.part, movement.title)}</li>{/each}
+            </ol>
+          {/if}
+        {/snippet}
+      </ArtistBanner>
+      <div class="controls">
+        <input type="search" aria-label="Filter recordings" placeholder="Performer, album, year or source…" bind:value={recordingFilter} />
+        <small>{count(work.recordings.length, "recording")}{work.hasComplete ? "" : " · no complete recording saved"}</small>
+      </div>
+      {#if playbackError}<p role="alert">{playbackError}</p>{/if}
+      <section class="work-recordings" aria-label="Recordings">
+        <h3>Recordings</h3>
+        <ul class="recording-list">
+          {#each visibleRecordings as recording (recording.key)}
+            {@const label = `${performersLabel(recording)}${recording.album ? ` — ${recording.album}` : ""}`}
+            <li class="recording-row" class:complete={recording.complete}>
+              <button type="button" class="icon-action play" aria-label={`Play recording: ${label}`} title="Play recording" onclick={() => void play(recording.tracks)}>▶</button>
+              <details>
+                <summary>
+                  <strong title={performersLabel(recording)}>{performersLabel(recording)}</strong>
+                  <span class="recording-meta">{[recording.album, recording.year, recording.providers.map(sourceLabel).join(", ")].filter(Boolean).join(" · ")}</span>
+                  <span class="recording-badge" class:complete={recording.complete}>{completeness(recording, work)}</span>
+                </summary>
+                <TrackList tracks={recording.tracks} {...trackActions} classicalHeading="movement" presentation="playlist"
+                  listLabel={`Movements of ${work.title}: ${label}`} position={(_, index) => index + 1}
+                  onPlay={(_, tracks, index) => play(tracks, index)} />
+              </details>
+            </li>
+          {:else}
+            <li class="empty">No recordings match this filter.</li>
+          {/each}
+        </ul>
+      </section>
+    {:else}
+      <p>This work is no longer in the saved library{availability !== "all" || source ? " or does not match the current filters" : ""}.</p>
+    {/if}
+  {:else if composerKey !== null}
+    {#if composer}
+      {@const entry = composer}
+      <ArtistBanner class="entity-header" name={entry.name || "Unknown composer"} label="Composer" artworkLookup={composerArtwork(entry)}>
+        {#snippet details()}
+          <p class="composer-counts">{count(entry.works.length, "work")} · {count(entry.recordingCount, "recording")}{#if entry.aliases.length}<span title={entry.aliases.join("\n")}> · also credited as {entry.aliases.slice(0, 3).join(", ")}{entry.aliases.length > 3 ? "…" : ""}</span>{/if}</p>
+        {/snippet}
+        {#snippet actions()}
+          {#if onOpenComposerArtist && entry.name}
+            <button type="button" aria-label={`Open ${entry.name} on MusicBrainz`} onclick={() => void onOpenComposerArtist?.(entry.name, "musicbrainz", { musicbrainz: entry.musicbrainzId })}>MusicBrainz artist</button>
+            <button type="button" aria-label={`Open ${entry.name} on Spotify`} onclick={() => void onOpenComposerArtist?.(entry.name, "spotify", { spotify: entry.spotifyId })}>Spotify artist</button>
+          {/if}
+        {/snippet}
+      </ArtistBanner>
+      <div class="controls">
+        <input type="search" aria-label="Filter works" placeholder="Work, catalogue number, form or key…" value={browserState.query} oninput={event => change({ query: event.currentTarget.value })} />
+        <select aria-label="Sort works" value={pageSort} onchange={event => change({ classicalSort: event.currentTarget.value })}>
+          <option value="catalogue">Catalogue number</option>
+          <option value="title">Title</option>
+          <option value="recordings">Recordings</option>
+        </select>
+        {@render availabilityControls()}
+      </div>
+      {#if forms.length > 1}
+        <div class="section-switcher form-filter" role="group" aria-label="Filter by form">
+          <button type="button" aria-pressed={!form} onclick={() => change({ classicalForm: "" })}>All forms</button>
+          {#each forms as value (value)}<button type="button" aria-pressed={form === value} onclick={() => change({ classicalForm: value })}>{value}</button>{/each}
+        </div>
+      {/if}
+      <small>{visibleWorks.length} of {count(entry.works.length, "work")}</small>
+      <ul class="work-list">
+        {#each visibleWorks as item (item.key)}
+          <li><button type="button" class="work-row" onclick={() => openWork(item.key)}>
+            <strong>{item.title}</strong>
+            <span class="work-meta">{workSummary(item)}</span>
+            <small>{count(item.recordings.length, "recording")}{#if item.hasComplete}<span class="recording-badge complete">Complete</span>{/if}{#if item.fromTitles}<span class="recording-badge" title="Recognised from track titles with a catalogue number">from titles</span>{/if}</small>
+          </button></li>
+        {:else}
+          <li class="empty">No works match this filter.</li>
+        {/each}
+      </ul>
+    {:else}
+      <p>This composer is no longer in the saved library{availability !== "all" || source ? " or does not match the current filters" : ""}.</p>
+    {/if}
+  {:else}
+    <div class="controls">
+      <input type="search" aria-label="Filter composers" placeholder="Composer, work or catalogue number…" value={browserState.query} oninput={event => change({ query: event.currentTarget.value })} />
+      <select aria-label="Sort composers" value={listSort} onchange={event => change({ classicalSort: event.currentTarget.value })}>
+        <option value="name">Name</option>
+        <option value="works">Works</option>
+        <option value="recordings">Recordings</option>
+      </select>
+      {@render availabilityControls()}
+      <div class="layout-toggle section-switcher" role="group" aria-label="Library layout"><button aria-label="View composers as a list" aria-pressed={layout === "list"} onclick={() => setLayout("list")}><span aria-hidden="true">☰</span> List</button><button aria-label="View composers as a grid" aria-pressed={layout === "grid"} onclick={() => setLayout("grid")}><span aria-hidden="true">▦</span> Grid</button></div>
+    </div>
+    {#if error}<p role="alert">{error}</p>{/if}
+    {#if snapshot?.truncated}<p role="status">Showing composers from the first {CLASSICAL_MAX_TRACKS.toLocaleString()} candidate recordings.</p>{/if}
+    {#if visibleComposers.length}
+      <small>{visibleComposers.length} {visibleComposers.length === 1 ? "composer" : "composers"}</small>
+      <div class="entity-grid" class:entity-list={layout === "list"}>
+        {#each visibleComposers as entry (entry.key)}
+          <button class="entity-card composer-card" onclick={() => openComposer(entry.key)}>
+            <div class="card-art"><ArtworkImage artworkLookup={composerArtwork(entry)} /></div>
+            <strong>{entry.name || "Unknown composer"}</strong>
+            <small>{count(entry.works.length, "work")} · {count(entry.recordingCount, "recording")}</small>
+          </button>
+        {/each}
+      </div>
+    {:else if browserState.query.trim() || availability !== "all" || source}
+      <p>No composers match these filters.</p>
+    {:else}
+      <p>No classical works are saved yet. Composers and works are recognised from MusicBrainz work data, from work and movement tags in imported files, or from track titles that carry a catalogue number (for example “Cello Suite No. 1 in G Major, BWV 1007: I. Prélude”).</p>
+    {/if}
+  {/if}
+</section>
+
+<style>
+  .library-composers{display:flex;flex-direction:column;gap:1rem;min-width:0}
+  .library-composers p{margin:0}
+  .library-composers h3{margin:0;font-size:1rem}
+  .controls{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
+  .controls input{min-width:160px}
+  .layout-toggle{display:flex;gap:.25rem}
+  /* Entity cards mirror LibraryBrowser's Artists/Albums grid and list. */
+  .entity-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:1rem}
+  .entity-card{display:flex;flex-direction:column;gap:.4rem;padding:.7rem;text-align:left;min-width:0;max-width:100%;box-sizing:border-box;white-space:normal}
+  .entity-card>strong,.entity-card>small{display:block;min-width:0;max-width:100%;overflow-wrap:anywhere;line-height:1.4}
+  .entity-card small{color:var(--muted)}
+  .card-art{width:100%;aspect-ratio:1;overflow:hidden;border-radius:6px;flex:none}
+  .entity-list{display:flex;flex-direction:column;gap:.4rem}
+  .entity-list .entity-card{width:100%;min-height:4.25rem;flex-direction:row;align-items:center;gap:.75rem;padding:.45rem .65rem}
+  .entity-list .card-art{width:3.25rem;height:3.25rem;aspect-ratio:1}
+  .entity-list .entity-card>strong{flex:1 1 9rem}
+  .entity-list .entity-card>small{flex:0 1 auto}
+  .composer-counts,.work-details{color:var(--muted)}
+  .work-details{display:flex;flex-wrap:wrap;align-items:baseline;gap:.3rem .6rem}
+  .composer-link{padding:0;border:0;background:transparent;color:var(--text);font:inherit;font-weight:600;text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+  .work-movements{display:flex;flex-wrap:wrap;gap:.15rem .9rem;margin:.35rem 0 0;padding:0;list-style:none;color:var(--muted);font-size:.8rem}
+  .form-filter{display:flex;flex-wrap:wrap;gap:.25rem}
+  .work-list,.recording-list{display:flex;flex-direction:column;list-style:none;margin:0;padding:0;min-width:0}
+  .work-list>li,.recording-list>li{border-bottom:1px solid var(--line)}
+  .work-row{display:flex;flex-wrap:wrap;align-items:baseline;gap:.2rem .75rem;width:100%;padding:.5rem .4rem;border:0;border-radius:0;background:transparent;color:inherit;text-align:left;white-space:normal}
+  .work-row:hover,.recording-row:hover{background:color-mix(in srgb,var(--raised) 72%,transparent)}
+  .work-row strong{flex:1 1 16rem;min-width:0;overflow-wrap:anywhere;font-size:13px}
+  .work-meta,.work-row small,.recording-meta{color:var(--muted);font-size:12px}
+  .recording-row{display:flex;align-items:flex-start;gap:.6rem;padding:.3rem .25rem;min-width:0}
+  .recording-row details{flex:1;min-width:0}
+  .recording-row summary{display:flex;align-items:center;gap:.6rem;min-height:36px;cursor:pointer;list-style:none;min-width:0}
+  .recording-row summary::-webkit-details-marker{display:none}
+  .recording-row summary strong{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+  .recording-meta{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .icon-action{display:grid;place-items:center;flex:none;width:36px;height:36px;padding:0;border:1px solid var(--line);border-radius:50%;background:transparent;color:var(--accent);font-size:15px;cursor:pointer}
+  .icon-action:hover{border-color:var(--accent)}
+  .recording-badge{flex:none;margin-inline-start:.4rem;padding:0 .45rem;border:1px solid var(--line);border-radius:999px;color:var(--muted);font-size:11px;white-space:nowrap}
+  .recording-badge.complete{border-color:color-mix(in srgb,var(--accent) 60%,transparent);color:var(--accent)}
+  .empty{padding:.5rem .4rem;color:var(--muted)}
+</style>

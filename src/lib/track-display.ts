@@ -1,6 +1,6 @@
 import type { Track } from "./types";
 import type { ArtistRef } from "./artist-types";
-import { classicalWorkPlacement } from "./classical-works";
+import { classicalWorkPlacement, movementLabel, placementComposer } from "./classical-works";
 
 export const OPEN_CREDIT_ARTIST = Symbol("open credited artist");
 
@@ -81,6 +81,34 @@ export function classicalTrackDisplay(track: Track) {
     }
   }
   return movement || credits.length ? { workTitle, movement, credits } : null;
+}
+
+export interface ClassicalRowDisplay {
+  /** Line 1: the work ("Cello Suite No. 1 in G Major, BWV 1007"). */
+  work: string;
+  /** Line 2, first: the movement with its number ("I. Prélude"). */
+  movement: string;
+  /** Shown apart from performers. */
+  composer: string;
+  performers: string[];
+}
+
+/**
+ * Work-first row text for a recognised classical movement in general track
+ * lists (Tracks, artist and search views). Returns null for unrecognised
+ * tracks and for single-piece works, which keep their normal rendering.
+ */
+export function classicalRowDisplay(track: Track): ClassicalRowDisplay | null {
+  const placement = classicalWorkPlacement(track);
+  if (!placement) return null;
+  const movement = movementLabel(placement.part, placement.movement);
+  if (!movement || !placement.title) return null;
+  return {
+    work: placement.title,
+    movement,
+    composer: placement.composers[0] || placementComposer(placement)?.name || "",
+    performers: placement.performers,
+  };
 }
 
 function titleKey(value: string): string {

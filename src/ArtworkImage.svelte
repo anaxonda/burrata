@@ -63,9 +63,16 @@
     loadNext(0);
   }
 
+  // A source much smaller than its frame (a station favicon, a tiny thumbnail)
+  // is shown at up to twice its natural size, centred, instead of stretched.
+  let smallSourceSize = $state<number | null>(null);
+  $effect(() => { source; smallSourceSize = null; });
   function onImageLoad(event: Event) {
     const node = event.currentTarget as HTMLImageElement;
-    tryUpgrade(node, shortSide(node.naturalWidth, node.naturalHeight));
+    const natural = shortSide(node.naturalWidth, node.naturalHeight);
+    const frame = node.parentElement?.clientWidth ?? 0;
+    smallSourceSize = natural > 0 && frame > natural * 2.5 ? Math.round(Math.min(natural * 2, frame * 0.45)) : null;
+    tryUpgrade(node, natural);
   }
 
   function onImageError(event: Event) {
@@ -84,7 +91,7 @@
     {@const lookup = artworkLookup}
     {#key lookup.key}<span class="artwork-sentinel" use:observeArtwork={{ ...lookup, apply: url => loadedArtwork = { key: lookup.key, url } }}></span>{/key}
   {/if}
-  {#if source}<img src={source} alt="" loading="lazy" onload={onImageLoad} onerror={onImageError} />
+  {#if source}<img src={source} alt="" loading="lazy" class:small-source={smallSourceSize !== null} style={smallSourceSize ? `width:${smallSourceSize}px;height:${smallSourceSize}px` : undefined} onload={onImageLoad} onerror={onImageError} />
     {#if ambient}<img class="artwork-ambient" src={source} alt="" loading="lazy" decoding="async" />{/if}
   {:else}<span class="placeholder">♫</span>{/if}
 </span>
@@ -92,5 +99,6 @@
 <style>
   .artwork-sentinel{position:absolute;inset:0;pointer-events:none}
   .image-frame{position:relative;display:grid;place-items:center;width:100%;height:100%;overflow:hidden;border-radius:inherit;background:var(--raised)}
-  img:not(.artwork-ambient){width:100%;height:100%;object-fit:cover}.placeholder{color:var(--muted)}
+  img:not(.artwork-ambient){width:100%;height:100%;object-fit:cover}
+  img.small-source{object-fit:contain;border-radius:12%}.placeholder{color:var(--muted)}
 </style>

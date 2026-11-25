@@ -8,7 +8,8 @@
   import InfoPopover from './InfoPopover.svelte';
   import LibrarySourcePicker from './LibrarySourcePicker.svelte';
   import AlbumDetailView from './AlbumDetailView.svelte';
-  import ClassicalWorks from './ClassicalWorks.svelte';
+  import LibraryComposers from './LibraryComposers.svelte';
+  import type { ComposerArtistTarget } from './lib/classical-library';
   import LibraryBookmarks from './LibraryBookmarks.svelte';
   import type { TrackBookmark } from './lib/track-bookmarks';
   import LocalAlbumMatch from './LocalAlbumMatch.svelte';
@@ -17,8 +18,9 @@
   import { groupLibraryEntities, initialLibraryBrowserState, saveLibraryArtistGrouping, saveLibraryEntityLayouts, type LibraryArtistGrouping, type LibraryBrowserState, type LibraryEntity, type LibraryEntityPage } from './lib/library';
   import type { Track } from './lib/types';
   import type { LoudnessResourceIdentity } from './lib/loudness-normalization';
-  let { browserState, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, call, onNavigate, onStateChange, onBrowse, onPlay, onQueue, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onDownloadAlbum, onSearchAlbumSoulseek, soulseekSearchAvailable = false, onAddAlbumToPlaylist, onAnalyzeLoudness, playingTrack, bufferingTrack, bufferingTrackId = '', playbackFailed = false, paused = false, showProviderCounts = true, onPlayBookmark }: {
+  let { browserState, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, call, onNavigate, onStateChange, onBrowse, onPlay, onQueue, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onDownloadAlbum, onSearchAlbumSoulseek, soulseekSearchAvailable = false, onAddAlbumToPlaylist, onAnalyzeLoudness, playingTrack, bufferingTrack, bufferingTrackId = '', playbackFailed = false, paused = false, showProviderCounts = true, onPlayBookmark, onOpenComposerArtist }: {
     onPlayBookmark?: (bookmark: TrackBookmark) => void | Promise<void>;
+    onOpenComposerArtist?: (name: string, target: ComposerArtistTarget, ids: { musicbrainz?: string | null; spotify?: string | null }) => void | Promise<void>;
     browserState: LibraryBrowserState;
     libraryServers?: { jellyfin: boolean; subsonic: boolean };
     showCatalogProviderFilter?: boolean;
@@ -301,8 +303,8 @@
   {#if bookmarksView}
     <LibraryBookmarks {call} query={browserState.query} onQuery={query => change({ query })} onPlayBookmark={bookmark => onPlayBookmark?.(bookmark)} />
   {:else if worksView}
-    <ClassicalWorks {call} query={browserState.query} workKey={browserState.workKey ?? null}
-      onQuery={query => change({ query })} onOpen={workKey => { scrollElement.scrollTop = 0; onNavigate({ ...browserState, workKey, scroll: 0 }); }}
+    <LibraryComposers {call} {browserState} {onOpenComposerArtist} onStateChange={onStateChange}
+      onNavigate={next => { scrollElement.scrollTop = 0; onNavigate(next); }}
       trackActions={{ onPlay, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onQueue: track => onQueue([track], 'append'),
         onNext: track => onQueue([track], 'next'), playingTrack, bufferingTrack, bufferingTrackId, playbackFailed, paused, showProviderCounts }} />
   {:else}

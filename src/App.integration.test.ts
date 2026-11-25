@@ -11272,7 +11272,7 @@ it("filters combined Library sources immediately and carries the selection betwe
   expect(trigger()?.getAttribute("aria-expanded")).toBe("true");
   expect(document.querySelector('.source-menu button')).toBeNull();
   const tabs = [...document.querySelectorAll<HTMLButtonElement>('nav[aria-label="Library views"] button')];
-  expect(tabs.map(button => button.textContent)).toEqual(["Tracks", "Artists", "Albums", "Works", "Bookmarks"]);
+  expect(tabs.map(button => button.textContent)).toEqual(["Tracks", "Artists", "Albums", "Composers", "Bookmarks"]);
   tabs.find(button => button.textContent === "Artists")!.click();
   await vi.waitFor(() => expect(trigger()?.textContent).toContain("Local library + Jellyfin"));
   expect(mocks.call.mock.calls.some(([command]) => command === "set_jellyfin_preferences")).toBe(false);

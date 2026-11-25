@@ -137,6 +137,42 @@ function knownComposer(credit: string): string | null {
   return KNOWN_COMPOSERS.find(known => creditNameMatches(known, credit)) ?? null;
 }
 
+/** Spellings of one composer in KNOWN_COMPOSERS, keyed by their folded name. */
+const COMPOSER_ALIASES: Record<string, string> = {
+  "fryderyk chopin": "frederic chopin",
+  "peter tchaikovsky": "pyotr ilyich tchaikovsky",
+  "sergei rachmaninov": "sergei rachmaninoff",
+};
+
+export interface ComposerIdentity {
+  /** Stable grouping key: a catalogue composer id ("bach") or a folded full name. */
+  key: string;
+  /** Display name: the full catalogue or known spelling when recognised. */
+  name: string;
+}
+
+/**
+ * One identity for the spellings of a composer credit: "J.S. Bach", "Bach",
+ * "Bach, Johann Sebastian" and "Johann Sebastian Bach" share the key "bach".
+ */
+export function composerIdentity(raw: string): ComposerIdentity | null {
+  const name = text(raw);
+  if (!name) return null;
+  for (const composer of Object.values(CATALOGUE_COMPOSERS)) {
+    if (composerCreditMatches(composer, name)) return { key: composer.id, name: composer.name };
+  }
+  const known = knownComposer(name);
+  if (known) {
+    const key = COMPOSER_ALIASES[fold(known)] ?? fold(known);
+    return { key, name: KNOWN_COMPOSERS.find(entry => fold(entry) === key) ?? known };
+  }
+  // "Surname, Given names" is the sort-name form of "Given names Surname".
+  const inverted = /^([^,]+),\s*([^,]+)$/.exec(name);
+  const display = inverted ? `${inverted[2]!.trim()} ${inverted[1]!.trim()}` : name;
+  const key = fold(display);
+  return key ? { key, name: display } : null;
+}
+
 const CATALOGUE_LABELS: Record<string, string> = {
   bwv: "BWV", k: "K.", rv: "RV", hwv: "HWV", d: "D.", hob: "Hob.", buxwv: "BuxWV", mwv: "MWV", twv: "TWV", swv: "SWV", l: "L.",
   op: "Op.", woo: "WoO",
@@ -216,18 +252,20 @@ function catalogueLabel(number: CatalogueNumber): string {
   return `${label} ${value}`;
 }
 
-function labelFromKey(key: string): string {
+/** Display label for a normalised catalogue key: "bwv 1007" → "BWV 1007". */
+export function labelFromKey(key: string): string {
   const [prefix = "", ...rest] = key.split(" ");
   return catalogueLabel({ prefix, number: rest.join(" "), sub: null, index: 0, end: 0, composer: null });
 }
 
-function romanValue(value: string): number | null {
+export function romanValue(value: string): number | null {
   const romans = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii", "xiii", "xiv", "xv", "xvi", "xvii", "xviii", "xix", "xx"];
   const index = romans.indexOf(value.toLowerCase());
   return index >= 0 ? index + 1 : null;
 }
 
-function catalogueSortKey(key: string | null): [number, number, string] {
+/** Sort catalogue keys by catalogue family, then numerically. */
+export function catalogueSortKey(key: string | null): [number, number, string] {
   if (!key) return [CATALOGUE_ORDER.length, 0, ""];
   const [prefix = "", ...rest] = key.split(" ");
   const value = rest.join(" ");
@@ -569,10 +607,17 @@ export function findClassicalWorks(tracks: Track[], query = ""): ClassicalWork[]
 }
 
 function composerKeyFor(placement: WorkPlacement): string {
+  return placementComposer(placement)?.key ?? "";
+}
+
+/** The composer a placement belongs to, merging spellings (see composerIdentity). */
+export function placementComposer(placement: WorkPlacement): ComposerIdentity | null {
   const composer = placement.composers[0] ?? "";
   const implied = placement.catalogue ? CATALOGUE_COMPOSERS[placement.catalogue.split(" ")[0] ?? ""] : undefined;
-  if (implied && (!composer || placement.composers.some(name => composerCreditMatches(implied, name)))) return implied.id;
-  return fold(composer);
+  if (implied && (!composer || placement.composers.some(name => composerCreditMatches(implied, name)))) {
+    return { key: implied.id, name: implied.name };
+  }
+  return composerIdentity(composer);
 }
 
 function composerName(work: ClassicalWork): string {
@@ -628,3 +673,13 @@ export function filterClassicalWorks(works: ClassicalWork[], query: string): Cla
     return words.every(word => /^\d+$/.test(word) ? terms.includes(word) : searchable.includes(word));
   });
 }
+const ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII", "XIII", "XIV", "XV", "XVI", "XVII", "XVIII", "XIX", "XX"];
+
+/** Movement label with its number ("I. Prélude") unless the title already carries one. */
+export function movementLabel(part: number | null, movement: string): string {
+  if (!movement) return part ? `${ROMAN[part - 1] ?? part}.` : "";
+  if (!part || /^(?:[ivxlc]+|\d+)[.:)]\s/i.test(movement)) return movement;
+  return `${ROMAN[part - 1] ?? part}. ${movement}`;
+}
+
+export { fold as foldClassicalText, text as classicalText };

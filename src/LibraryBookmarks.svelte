@@ -11,14 +11,51 @@
     onPlayBookmark: (bookmark: TrackBookmark) => void | Promise<void>;
   } = $props();
 
-  const pageSize = 200;
+  type BookmarkSort = "recent" | "title" | "position";
+  const preferenceKey = "burrata.libraryBookmarks.view";
+  function readPreferences(): { sort: BookmarkSort; grouped: boolean } {
+    try {
+      const saved = JSON.parse(globalThis.localStorage?.getItem(preferenceKey) ?? "null") as { sort?: unknown; grouped?: unknown } | null;
+      return {
+        sort: saved?.sort === "title" || saved?.sort === "position" ? saved.sort : "recent",
+        grouped: saved?.grouped !== false,
+      };
+    } catch { return { sort: "recent", grouped: true }; }
+  }
+  const initial = readPreferences();
+  const pageSize = 500;
   let items = $state<TrackBookmark[]>([]);
   let total = $state(0);
   let loading = $state(false);
   let error = $state("");
+  let sort = $state<BookmarkSort>(initial.sort);
+  let grouped = $state(initial.grouped);
+  let source = $state("");
+  let expanded = $state<string[]>([]);
   let generation = 0;
-  const groups = $derived(groupBookmarksByTrack(items));
 
+  const sourceLabels: Readonly<Record<string, string>> = {
+    local: "Local files", jellyfin: "Jellyfin", subsonic: "Subsonic", spotify: "Spotify", musicbrainz: "MusicBrainz", catalog: "MusicBrainz",
+    youtube: "YouTube", soundcloud: "SoundCloud", bandcamp: "Bandcamp", deezer: "Deezer", monochrome: "Monochrome", radio_song: "Radio",
+  };
+  const sourceLabel = (provider: string) => sourceLabels[provider] ?? provider;
+  const sources = $derived([...new Set(items.map(item => item.track?.provider).filter((value): value is string => Boolean(value)))].sort());
+  const recency = (bookmark: TrackBookmark) => bookmark.updatedAt || bookmark.createdAt || "";
+  const titleKey = (bookmark: TrackBookmark) => (bookmark.track?.title || "").toLocaleLowerCase();
+  const visible = $derived.by(() => {
+    const rows = items.filter(item => !source || item.track?.provider === source);
+    const compare = (left: TrackBookmark, right: TrackBookmark) =>
+      sort === "recent" ? recency(right).localeCompare(recency(left)) || left.positionSeconds - right.positionSeconds
+        : sort === "title" ? titleKey(left).localeCompare(titleKey(right)) || left.positionSeconds - right.positionSeconds
+          : left.positionSeconds - right.positionSeconds || titleKey(left).localeCompare(titleKey(right));
+    return [...rows].sort(compare);
+  });
+  // Groups follow the chosen order of their first bookmark; bookmarks within a track stay in position order.
+  const groups = $derived(groupBookmarksByTrack(visible));
+
+  function savePreferences() {
+    try { globalThis.localStorage?.setItem(preferenceKey, JSON.stringify({ sort, grouped })); } catch { /* Preferences are optional. */ }
+  }
   async function load(text: string, append = false) {
     const request = ++generation;
     loading = true;
@@ -45,56 +82,96 @@
     window.addEventListener("track-bookmarks-changed", refresh);
     return () => window.removeEventListener("track-bookmarks-changed", refresh);
   });
+  function toggleNote(id: string) {
+    expanded = expanded.includes(id) ? expanded.filter(value => value !== id) : [...expanded, id];
+  }
+  function trackLabel(bookmark: TrackBookmark) {
+    const artist = shortArtistCredit(bookmark.track?.artist);
+    return `${bookmark.track?.title || "Untitled recording"}${artist.text ? ` — ${artist.text}` : ""}`;
+  }
 </script>
+
+{#snippet bookmarkRow(bookmark: TrackBookmark, showTrack: boolean)}
+  {@const note = bookmark.note.trim()}
+  {@const open = expanded.includes(bookmark.id)}
+  <li class="bookmark-item" title={note || undefined}>
+    <button class="bookmark-row" aria-label={`Play ${bookmark.track?.title ?? "recording"} from ${bookmark.name} at ${formatSeekTime(bookmark.positionSeconds)}`} onclick={() => void onPlayBookmark(bookmark)}>
+      <span class="bookmark-time">{formatSeekTime(bookmark.positionSeconds)}</span>
+      <span class="bookmark-name">{bookmark.name}</span>
+      {#if note && !open}<span class="bookmark-note">{note}</span>{/if}
+      {#if showTrack}<span class="bookmark-track" title={bookmark.track?.artist ?? undefined}>{trackLabel(bookmark)}</span>{/if}
+    </button>
+    {#if note}
+      <button type="button" class="note-toggle" aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} the note for ${bookmark.name}`} title={open ? "Hide note" : "Show full note"} onclick={() => toggleNote(bookmark.id)}>{open ? "▴" : "▾"}</button>
+      {#if open}<p class="bookmark-note-full">{bookmark.note}</p>{/if}
+    {/if}
+  </li>
+{/snippet}
 
 <section class="library-bookmarks" aria-label="Bookmarks">
   <div class="controls">
-    <input type="search" aria-label="Filter bookmarks" placeholder="Filter bookmarks by name, note, title or artist…" value={query} oninput={event => onQuery(event.currentTarget.value)} />
-    <small>{items.length} of {total} bookmarks</small>
+    <input type="search" aria-label="Filter bookmarks" placeholder="Filter by name, note, title or artist…" value={query} oninput={event => onQuery(event.currentTarget.value)} />
+    {#if sources.length > 1 || source}
+      <select aria-label="Filter bookmarks by source" bind:value={source}>
+        <option value="">All sources</option>
+        {#each sources as provider (provider)}<option value={provider}>{sourceLabel(provider)}</option>{/each}
+      </select>
+    {/if}
+    <select aria-label="Sort bookmarks" bind:value={sort} onchange={savePreferences}>
+      <option value="recent">Most recent</option>
+      <option value="title">Track title</option>
+      <option value="position">Position</option>
+    </select>
+    <div class="section-switcher" role="group" aria-label="Bookmark layout">
+      <button type="button" aria-pressed={grouped} onclick={() => { grouped = true; savePreferences(); }}>By track</button>
+      <button type="button" aria-pressed={!grouped} onclick={() => { grouped = false; savePreferences(); }}>Flat list</button>
+    </div>
+    <small>{visible.length === items.length ? `${items.length} of ${total}` : `${visible.length} shown · ${items.length} of ${total} loaded`} bookmarks</small>
   </div>
   {#if error}<p role="alert">{error}</p><button onclick={() => void load(query)}>Retry</button>{/if}
   {#if loading && !items.length}<p role="status">Loading bookmarks…</p>{/if}
-  {#if !loading && !error && !items.length}
-    <p>{query.trim() ? "No bookmarks match this filter." : "No bookmarks yet. Right-click the seek bar while a track plays to add one."}</p>
+  {#if !loading && !error && !visible.length}
+    <p>{query.trim() || source ? "No bookmarks match this filter." : "No bookmarks yet. Right-click the seek bar while a track plays to add one."}</p>
   {/if}
-  <ul class="bookmark-groups">
-    {#each groups as group (group.key)}
-      {@const artist = shortArtistCredit(group.track.artist)}
-      <li class="bookmark-group">
-        <header>
-          <strong>{group.track.title || "Untitled recording"}</strong>
-          {#if artist.text}<span title={artist.truncated ? artist.full : undefined}>{artist.text}</span>{/if}
-        </header>
-        <ul>
-          {#each group.bookmarks as bookmark (bookmark.id)}
-            <li>
-              <button class="bookmark-row" aria-label={`Play ${group.track.title} from ${bookmark.name} at ${formatSeekTime(bookmark.positionSeconds)}`} onclick={() => void onPlayBookmark(bookmark)}>
-                <span class="bookmark-time">{formatSeekTime(bookmark.positionSeconds)}</span>
-                <span class="bookmark-copy"><span class="bookmark-name">{bookmark.name}</span>{#if bookmark.note.trim()}<small class="bookmark-note">{bookmark.note}</small>{/if}</span>
-              </button>
-            </li>
-          {/each}
-        </ul>
-      </li>
-    {/each}
-  </ul>
+  {#if grouped}
+    <ul class="bookmark-groups">
+      {#each groups as group (group.key)}
+        {@const artist = shortArtistCredit(group.track?.artist)}
+        <li class="bookmark-group">
+          <header>
+            <strong>{group.track?.title || "Untitled recording"}</strong>
+            {#if artist.text}<span title={artist.truncated ? artist.full : undefined}>{artist.text}</span>{/if}
+            <small>{group.bookmarks.length}</small>
+          </header>
+          <ul>{#each group.bookmarks as bookmark (bookmark.id)}{@render bookmarkRow(bookmark, false)}{/each}</ul>
+        </li>
+      {/each}
+    </ul>
+  {:else}
+    <ul class="bookmark-flat">{#each visible as bookmark (bookmark.id)}{@render bookmarkRow(bookmark, true)}{/each}</ul>
+  {/if}
   {#if items.length < total}<button disabled={loading} onclick={() => void load(query, true)}>Load more</button>{/if}
 </section>
 
 <style>
-  .library-bookmarks{display:flex;flex-direction:column;gap:1rem;min-width:0}
+  .library-bookmarks{display:flex;flex-direction:column;gap:.75rem;min-width:0}
   .controls{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
-  .controls input{min-width:min(320px,100%);flex:0 1 420px}
-  .bookmark-groups,.bookmark-group ul{list-style:none;margin:0;padding:0}
-  .bookmark-groups{display:flex;flex-direction:column;gap:.75rem}
-  .bookmark-group{padding:.6rem .75rem;border:1px solid var(--line);border-radius:8px;min-width:0}
-  .bookmark-group header{display:flex;flex-wrap:wrap;align-items:baseline;gap:.25rem .6rem;margin-bottom:.4rem;min-width:0}
-  .bookmark-group header strong{overflow-wrap:anywhere}
-  .bookmark-group header span{color:var(--muted);font-size:.85rem;overflow-wrap:anywhere}
-  .bookmark-row{display:flex;align-items:flex-start;gap:.75rem;width:100%;padding:.35rem .4rem;border:0;border-radius:5px;background:transparent;color:inherit;text-align:left;white-space:normal}
-  .bookmark-row:hover{background:color-mix(in srgb,var(--accent) 12%,transparent)}
-  .bookmark-time{flex:none;min-width:3.5rem;font-variant-numeric:tabular-nums;color:var(--accent)}
-  .bookmark-copy{display:flex;flex-direction:column;gap:.15rem;min-width:0}
-  .bookmark-name{overflow-wrap:anywhere}
-  .bookmark-note{color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere}
+  .controls input{min-width:160px;flex:0 1 360px}
+  .controls small{color:var(--muted)}
+  .bookmark-groups,.bookmark-group ul,.bookmark-flat{list-style:none;margin:0;padding:0;min-width:0}
+  .bookmark-groups{display:flex;flex-direction:column;gap:.35rem}
+  .bookmark-group header{display:flex;align-items:baseline;gap:.5rem;min-width:0;padding:.3rem .4rem .15rem;font-size:13px}
+  .bookmark-group header strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .bookmark-group header span{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}
+  .bookmark-group header small{margin-inline-start:auto;color:var(--muted);font-size:11px}
+  .bookmark-item{display:flex;flex-wrap:wrap;align-items:center;gap:0 .25rem;min-width:0;border-bottom:1px solid var(--line)}
+  .bookmark-item:hover{background:color-mix(in srgb,var(--raised) 72%,transparent)}
+  .bookmark-row{display:flex;align-items:baseline;gap:.6rem;flex:1 1 0;min-width:0;min-height:32px;padding:.3rem .4rem;border:0;border-radius:0;background:transparent;color:inherit;text-align:left;white-space:nowrap;font-size:13px}
+  .bookmark-time{flex:none;min-width:3.2rem;font-variant-numeric:tabular-nums;color:var(--accent)}
+  .bookmark-name{flex:0 1 auto;min-width:0;max-width:40%;overflow:hidden;text-overflow:ellipsis}
+  .bookmark-note{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:12px}
+  .bookmark-track{flex:0 1 auto;min-width:0;max-width:45%;margin-inline-start:auto;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:12px}
+  .note-toggle{flex:none;width:28px;height:28px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--muted);cursor:pointer}
+  .note-toggle:hover{color:var(--accent)}
+  .bookmark-note-full{flex:1 0 100%;margin:0;padding:0 .6rem .45rem 4.2rem;color:var(--muted);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
 </style>

@@ -15,7 +15,7 @@
   import { trackSource } from "./lib/source-link";
   import { sameTrackIdentity } from "./lib/track-identity";
   import { playableDuration } from "./lib/track-sort";
-  import { classicalTrackDisplay, isUpcomingYouTubeUpload, OPEN_CREDIT_ARTIST, shortArtistCredit, trackDisplayVersion, youtubeFeaturedArtist } from "./lib/track-display";
+  import { classicalRowDisplay, classicalTrackDisplay, isUpcomingYouTubeUpload, OPEN_CREDIT_ARTIST, shortArtistCredit, trackDisplayVersion, youtubeFeaturedArtist } from "./lib/track-display";
   import type { ClassicalTrackListRow, WorkProgramme } from "./lib/classical-works";
   import { trackProviderCount } from "./lib/provider-counts";
   import { rowWindow } from "./lib/table";
@@ -43,8 +43,9 @@
     };
   }
 
+  type ClassicalCredit = NonNullable<ReturnType<typeof classicalTrackDisplay>>["credits"][number];
   let {
-    tracks, orderedRows, onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onPlaylist, onArtist, onAlbum, onInfo, showLibraryStatus = false, showProviderCounts = false, showUpcomingAvailability = false,
+    tracks, orderedRows, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onPlaylist, onArtist, onAlbum, onInfo, showLibraryStatus = false, showProviderCounts = false, showUpcomingAvailability = false,
     onContext, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder,
   }: {
     tracks: Track[];
@@ -52,6 +53,8 @@
     showProviderCounts?: boolean;
     showUpcomingAvailability?: boolean;
     orderedRows?: Array<ClassicalTrackListRow | { kind: "status"; key: string; title: string; detail: string }>;
+    /** "work": recognised classical movements outside a work group show the work on line 1 and the movement on line 2. "movement": always lead with the movement (a list of one work's movements). */
+    classicalHeading?: "work" | "movement";
     onPlay?: (track: Track, tracks: Track[], index: number) => void | Promise<void>;
     onPlayWork?: (programme: WorkProgramme) => void | Promise<void>;
     onDownload?: (track: Track) => void | Promise<void>;
@@ -147,6 +150,9 @@
   });
   const rowHeight = $derived(fixedRowHeight ?? (presentation === "playlist" ? 60 : 88));
   const displayRows = $derived(orderedRows ?? tracks.map((track, trackIndex) => ({ kind: "track" as const, key: rowKeys?.[trackIndex] ?? `${track.id}:${trackIndex}`, trackIndex })));
+  // Movements under a work heading row already have their work shown.
+  const groupedTrackIndexes = $derived(new Set(displayRows.flatMap(row => row.kind === "work"
+    ? row.programme.tracks.map((_, offset) => row.programme.startIndex + offset) : [])));
   const virtualized = $derived(displayRows.length > virtualizationThreshold);
   const visibleRange = $derived(virtualized
     ? rowWindow(displayRows.length, scrollTop, viewportHeight, rowHeight, 6, virtualizationThreshold)
@@ -375,6 +381,9 @@
     {@const duration = playableDuration(track)}
     {@const displayVersion = trackDisplayVersion(track)}
     {@const classical = classicalTrackDisplay(track)}
+    {@const classicalRow = classicalHeading === "work" && !groupedTrackIndexes.has(index) ? classicalRowDisplay(track) : null}
+    {@const composerCredit = classicalRow ? classical?.credits.find(credit => credit.role === "Composer") : undefined}
+    {@const performerCredits = classicalRow ? classical?.credits.filter(credit => credit.role !== "Composer") ?? [] : []}
     {@const upcomingYoutube = showUpcomingAvailability && isUpcomingYouTubeUpload(track)}
     {@const featuredArtist = youtubeFeaturedArtist(track)}
     {@const artistName = track.artist || featuredArtist}
@@ -396,9 +405,33 @@
       <span class="artwork placeholder" aria-hidden="true"><ArtworkImage urls={trackArtworkSources(track)} artworkLookup={trackArtworkLookup(track)} /></span>
       {#if presentation !== "playlist"}{@render playbackStatus()}{/if}
       <div class="track-copy">
-        <button class="track-title" disabled={upcomingYoutube} aria-label={upcomingYoutube ? `Upcoming YouTube video: ${track.title}` : `Play ${track.title}`} title={trackTitle?.(track, index) ?? track.title} onclick={(event) => { if (event.shiftKey || event.ctrlKey || event.metaKey) onRowSelect?.(track, event, index); else onPlay?.(track, tracks, index); }}>
-          <strong>{classical?.movement || track.title}{#if displayVersion}<small>{" "}({displayVersion})</small>{/if}</strong>
-        </button>
+        {#snippet creditLinks(credits: ClassicalCredit[])}
+          {#each credits as credit, creditIndex (`${credit.artist.id}:${credit.role}`)}
+            {#if creditIndex > 0}<span aria-hidden="true"> · </span>{/if}
+            {#if openCreditArtist}<button class="artist-link" aria-label={`${credit.name}, ${credit.role.toLowerCase()}`} title={credit.role} onclick={() => openCreditArtist(credit.artist)}>{credit.name}</button>{:else}<span title={credit.role}>{credit.name}</span>{/if}
+          {/each}
+        {/snippet}
+        {#snippet titleButton(label: string)}
+          <button class="track-title" disabled={upcomingYoutube} aria-label={upcomingYoutube ? `Upcoming YouTube video: ${track.title}` : `Play ${track.title}`} title={trackTitle?.(track, index) ?? track.title} onclick={(event) => { if (event.shiftKey || event.ctrlKey || event.metaKey) onRowSelect?.(track, event, index); else onPlay?.(track, tracks, index); }}>
+            <strong>{label}{#if displayVersion}<small>{" "}({displayVersion})</small>{/if}</strong>
+          </button>
+        {/snippet}
+        {#if classicalRow}
+          <div class="classical-heading">
+            {@render titleButton(classicalRow.work)}
+            {#if composerCredit}{@render creditLinks([composerCredit])}{:else if classicalRow.composer}<span class="track-composer" title="Composer">{classicalRow.composer}</span>{/if}
+          </div>
+          <div class="track-subtitle">
+            {#if providerCount}<span class="source-count" title={providerCount.full}>{providerCount.label}</span>{" · "}{/if}
+            <span class="classical-movement">{classicalRow.movement}</span>
+            {#if performerCredits.length}<span aria-hidden="true">{" · "}</span>{@render creditLinks(performerCredits)}
+            {:else if classicalRow.performers.length}{@const performers = classicalRow.performers.join(", ")}<span aria-hidden="true">{" · "}</span>{#if onArtist}<button class="artist-link" aria-label={`Find recordings by ${track.artist}`} title={track.artist} onclick={() => onArtist?.(track)}>{performers}</button>{:else}<span title={track.artist}>{performers}</span>{/if}{/if}
+            {#if track.album}<span class="album">{" · "}{#if onAlbum}<button class="album-link" aria-label={`Open album ${track.album}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}{track.album}{/if}</button>{:else}{track.album}{/if}</span>{/if}
+            {#if track.localAvailability === "available" || track.localAvailability === "missing"}<span class="local-asset-status" class:local-asset-missing={track.localAvailability === "missing"}>{track.localAvailability === "available" ? "Downloaded" : "Missing file"}</span>{/if}
+            {#if rowMeta}<span>{" · "}{rowMeta}</span>{/if}
+          </div>
+        {:else}
+        {@render titleButton(classical?.movement || (classicalHeading === "movement" ? classicalRowDisplay(track)?.movement : "") || track.title)}
         <div class="track-subtitle">
           {#if providerCount}<span class="source-count" title={providerCount.full}>{providerCount.label}</span>{#if artistName || track.album || rowMeta}{" · "}{/if}{/if}
           {#if classical?.movement && classical.workTitle}<span>{classical.workTitle} · </span>{/if}
@@ -413,6 +446,7 @@
           {#if rowMeta}<span>{artistName || track.album ? " · " : ""}{rowMeta}</span>{/if}
           {#if upcomingYoutube}<span>{artistName || track.album || rowMeta ? " · " : ""}Upcoming on YouTube</span>{/if}
         </div>
+        {/if}
         {#if presentation !== "playlist" && timestamp?.(track, index)}<time class="track-time" title={timestamp(track, index)?.full}>{timestamp(track, index)?.label}</time>{/if}
       </div>
       {#if showLibraryStatus && savedLibraryIds.has(track.id)}<span class="library-saved-status" role="img" aria-label="In library" title={`${track.title} is in your library`}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8 3 3 7-7" /></svg></span>{/if}
@@ -454,7 +488,7 @@
   .track-copy .track-title, .track-copy .track-subtitle { max-width:100%; }
   .track-title, .artist-link, .album-link { min-height: 0; }
   .track-list-viewport{min-width:0}.track-list-viewport.virtualized{max-height:70vh;overflow:auto;overflow-anchor:none;overscroll-behavior:contain;scrollbar-gutter:stable}.track-list-viewport:is(.virtualized,.fixed-rows) .shared-track-list li:not(.virtual-spacer){box-sizing:border-box;height:var(--track-row-height,88px);max-height:var(--track-row-height,88px);overflow:hidden}.track-list-viewport.virtualized .track-subtitle{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;white-space:normal;overflow:hidden;text-overflow:ellipsis}.track-list-viewport.virtualized .track-time{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.track-list-viewport .virtual-spacer{display:block;padding:0!important;border:0!important;pointer-events:none}
-  .shared-track-list{list-style:none;margin:0;padding:0;min-width:0;container-type:inline-size}.shared-track-list li{display:flex;align-items:center;gap:12px;min-width:0;padding:8px 4px;border-bottom:1px solid var(--line);transition:background 120ms ease}.shared-track-list li:hover{background:color-mix(in srgb,var(--raised) 72%,transparent)}.shared-track-list li.current{background:color-mix(in srgb,var(--accent) 12%,transparent)}.shared-track-list li.focused-history-occurrence{outline:2px solid var(--accent);outline-offset:-2px;background:color-mix(in srgb,var(--accent) 16%,var(--surface))}.track-position{flex:0 0 24px;text-align:right;color:var(--muted);font-size:12px}.playback-state{display:grid;place-items:center;flex:0 0 22px;color:var(--accent);font-size:15px;font-weight:700}.playback-state.status-buffering-has-play{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}.artwork{flex:0 0 42px;width:42px;height:42px;object-fit:cover;border-radius:5px;background:var(--raised)}.placeholder{display:grid;place-items:center;color:var(--muted)}.track-copy{display:flex;flex:1;flex-direction:column;gap:3px;min-width:0}.track-title{display:block;max-width:100%;min-width:0;padding:0;border:0;background:transparent;color:var(--text);text-align:left}.track-title strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:600}.track-title small{color:var(--muted);font-weight:400}.track-subtitle{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:11px}.artist-link,.album-link{padding:0;border:0;background:transparent;color:inherit;text-decoration:underline;text-underline-offset:2px;font:inherit;cursor:pointer}.track-time{color:var(--muted);font-size:10px}.duration{flex:0 0 38px;text-align:right;color:var(--muted);font-size:11px}.row-actions{display:flex;flex:0 0 auto;align-items:center;gap:4px}.icon-action,.more-trigger{display:grid;place-items:center;width:36px;height:36px;padding:0;border:1px solid var(--line);border-radius:50%;background:transparent;color:var(--muted);font-size:18px;cursor:pointer;touch-action:manipulation}.icon-action:hover,.more-trigger:hover{color:var(--accent);border-color:var(--accent)}.icon-action.play{color:var(--accent)}.icon-action.favorite.active{color:#f1768d}.icon-action.play.buffering{position:relative;color:transparent}.icon-action.play.buffering::before{content:"";position:absolute;width:17px;height:17px;box-sizing:border-box;border:2px solid color-mix(in srgb,var(--accent) 38%,transparent);border-top-color:var(--accent);border-right-color:var(--accent);border-radius:50%;animation:track-row-buffering 850ms linear infinite;pointer-events:none}.row-play.buffering{display:grid;place-items:center;box-sizing:border-box;opacity:1}
+  .shared-track-list{list-style:none;margin:0;padding:0;min-width:0;container-type:inline-size}.shared-track-list li{display:flex;align-items:center;gap:12px;min-width:0;padding:8px 4px;border-bottom:1px solid var(--line);transition:background 120ms ease}.shared-track-list li:hover{background:color-mix(in srgb,var(--raised) 72%,transparent)}.shared-track-list li.current{background:color-mix(in srgb,var(--accent) 12%,transparent)}.shared-track-list li.focused-history-occurrence{outline:2px solid var(--accent);outline-offset:-2px;background:color-mix(in srgb,var(--accent) 16%,var(--surface))}.track-position{flex:0 0 24px;text-align:right;color:var(--muted);font-size:12px}.playback-state{display:grid;place-items:center;flex:0 0 22px;color:var(--accent);font-size:15px;font-weight:700}.playback-state.status-buffering-has-play{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}.artwork{flex:0 0 42px;width:42px;height:42px;object-fit:cover;border-radius:5px;background:var(--raised)}.placeholder{display:grid;place-items:center;color:var(--muted)}.track-copy{display:flex;flex:1;flex-direction:column;gap:3px;min-width:0}.classical-heading{display:flex;align-items:baseline;gap:8px;min-width:0;max-width:100%}.classical-heading .track-title{flex:0 1 auto}.classical-heading>.track-composer,.classical-heading>.artist-link{flex:0 1 auto;min-width:0;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:11px}.track-title{display:block;max-width:100%;min-width:0;padding:0;border:0;background:transparent;color:var(--text);text-align:left}.track-title strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:600}.track-title small{color:var(--muted);font-weight:400}.track-subtitle{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:11px}.artist-link,.album-link{padding:0;border:0;background:transparent;color:inherit;text-decoration:underline;text-underline-offset:2px;font:inherit;cursor:pointer}.track-time{color:var(--muted);font-size:10px}.duration{flex:0 0 38px;text-align:right;color:var(--muted);font-size:11px}.row-actions{display:flex;flex:0 0 auto;align-items:center;gap:4px}.icon-action,.more-trigger{display:grid;place-items:center;width:36px;height:36px;padding:0;border:1px solid var(--line);border-radius:50%;background:transparent;color:var(--muted);font-size:18px;cursor:pointer;touch-action:manipulation}.icon-action:hover,.more-trigger:hover{color:var(--accent);border-color:var(--accent)}.icon-action.play{color:var(--accent)}.icon-action.favorite.active{color:#f1768d}.icon-action.play.buffering{position:relative;color:transparent}.icon-action.play.buffering::before{content:"";position:absolute;width:17px;height:17px;box-sizing:border-box;border:2px solid color-mix(in srgb,var(--accent) 38%,transparent);border-top-color:var(--accent);border-right-color:var(--accent);border-radius:50%;animation:track-row-buffering 850ms linear infinite;pointer-events:none}.row-play.buffering{display:grid;place-items:center;box-sizing:border-box;opacity:1}
   @keyframes track-row-buffering{to{transform:rotate(360deg)}}
   @media(prefers-reduced-motion:reduce){.icon-action.play.buffering::before{animation:none;border-style:dashed;border-color:color-mix(in srgb,var(--accent) 42%,transparent);border-top-color:transparent;border-right-color:var(--accent)}}
   .local-asset-status{display:inline-flex;align-items:center;margin-left:6px;padding:1px 5px;border-radius:4px;background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--accent);font-size:9px;font-weight:650;line-height:1.3;white-space:nowrap}.local-asset-status.local-asset-missing{background:color-mix(in srgb,var(--danger,#ef8b73) 12%,transparent);color:var(--danger,#ef8b73)}

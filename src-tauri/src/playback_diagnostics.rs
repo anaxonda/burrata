@@ -1105,7 +1105,10 @@ fn enum_values(key: &str) -> Option<&'static [&'static str]> {
             "negative_cache",
             "cached_extractor_metadata",
             "recent_direct_format_miss",
+            "different_leading_row",
+            "spotify_role_context_arrived",
         ]),
+        "failedStage" => Some(&["identity", "direct", "combine"]),
         "decision" => Some(&["inspect"]),
         "sharedAction" => Some(&["inspect", "accept", "enrich", "reject"]),
         "sharedRelationship" => Some(&["exact", "probable", "alternative", "unresolved"]),
@@ -1380,6 +1383,15 @@ pub(crate) fn phase_is_allowed(value: &str) -> bool {
             | "direct_youtube_failure"
             | "direct_youtube_end"
             | "mapped_direct_youtube_start"
+            | "split_extraction_start"
+            | "split_extraction_end"
+            | "split_extraction_skipped"
+            | "split_extraction_speculative_start"
+            | "split_extraction_speculative_discarded"
+            | "split_extraction_role_wait"
+            | "identity_extraction_start"
+            | "identity_extraction_end"
+            | "candidate_gate_rescored"
             | "mapped_direct_youtube_failure"
             | "mapped_direct_youtube_end"
             | "extract_and_validate_start"

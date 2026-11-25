@@ -3758,8 +3758,14 @@ impl Store {
                 vec![{
                     // Title-recognised works (any source, incl. visible Subsonic/Jellyfin
                     // tracks) are pre-filtered by catalogue markers here; the frontend
-                    // parser decides exact placement.
-                    let title = "(' '||lower(COALESCE(json_extract(l.metadata,'$.title'),''))||' ')";
+                    // parser decides exact placement. The folded title is the first
+                    // field of the persisted search_text when it is current; only
+                    // listings the backfill has not reached parse their metadata,
+                    // in a rowid subquery (as the library text filter does).
+                    let revision = crate::track_sort_sql::AVAILABILITY_MASK_REVISION;
+                    let separator = u32::from(LISTING_SEARCH_SEPARATOR);
+                    let folded = format!("COALESCE(CASE WHEN l.sort_projection_revision={revision} THEN l.search_text END,(SELECT lower(COALESCE(json_extract(sl.metadata,'$.title'),''))||char({separator}) FROM catalog_listings sl WHERE sl.rowid=l.rowid))");
+                    let title = format!("(' '||substr({folded},1,instr({folded},char({separator}))-1)||' ')");
                     let markers = ["bwv", "k. ", "kv", "k.", "rv ", "hwv", "d. ", " d ", "hob", "buxwv", "mwv", "twv", "swv", "woo", " l. ", "op.", " op "]
                         .iter()
                         .map(|marker| format!("instr({title},'{marker}')>0"))
@@ -3770,10 +3776,12 @@ impl Store {
                     } else {
                         "l.in_library=1".to_owned()
                     };
+                    // A plain instr() over the stored JSON text rejects most rows
+                    // before json_extract parses them.
                     format!("{membership} AND (
-                    (l.provider IN ('catalog','musicbrainz') AND json_extract(l.metadata,'$.provenance.classicalWork.classical')=1) OR
-                    (l.provider='local' AND json_extract(l.metadata,'$.provenance.embeddedClassical.version')=1) OR
-                    (instr({title},'0')+instr({title},'1')+instr({title},'2')+instr({title},'3')+instr({title},'4')+instr({title},'5')+instr({title},'6')+instr({title},'7')+instr({title},'8')+instr({title},'9')>0 AND ({markers}))
+                    (l.provider IN ('catalog','musicbrainz') AND instr(l.metadata,'\"classicalWork\"')>0 AND json_extract(l.metadata,'$.provenance.classicalWork.classical')=1) OR
+                    (l.provider='local' AND instr(l.metadata,'\"embeddedClassical\"')>0 AND json_extract(l.metadata,'$.provenance.embeddedClassical.version')=1) OR
+                    ({title} GLOB '*[0-9]*' AND ({markers}))
                 )")
                 }],
                 vec![],
@@ -11824,8 +11832,29 @@ mod tests {
         let mut cached = catalog.clone();
         cached.id = "musicbrainz:00000000-0000-4000-8000-000000000002".into();
         cached.provider_id = "00000000-0000-4000-8000-000000000002".into();
+        let titled = Track {
+            title: "Cello Suite No. 1 in G Major, BWV 1007: I. Prélude".into(),
+            ..track("work-titled", "")
+        };
+        // A marker without a digit, or a digit without a marker, is not a catalogue number.
+        let no_digit = Track { title: "Bwv without number".into(), ..track("no-digit", "") };
+        let no_marker = Track { title: "Track 12".into(), ..track("no-marker", "") };
+        // Local rows that merely mention the key in another field are not tagged works.
+        let mut untagged_local = local.clone();
+        untagged_local.id = "local:untagged".into();
+        untagged_local.provider_id = "untagged".into();
+        untagged_local.source_url = "local:untagged".into();
+        untagged_local.provenance = serde_json::json!({"note":"embeddedClassical"});
         store
-            .save_library_tracks(&[catalog.clone(), local.clone(), track("ordinary", "")])
+            .save_library_tracks(&[
+                catalog.clone(),
+                local.clone(),
+                track("ordinary", ""),
+                titled.clone(),
+                no_digit,
+                no_marker,
+                untagged_local,
+            ])
             .unwrap();
         store.save_track(&cached).unwrap();
         store
@@ -11836,15 +11865,51 @@ mod tests {
                 [&cached.id],
             )
             .unwrap();
-        let page = store
-            .list_tracks_page_with_sort_state("works", None, 200, 0, None, None, None, None, None, None, None)
+        let works = || {
+            let page = store
+                .list_tracks_page_with_sort_state("works", None, 200, 0, None, None, None, None, None, None, None)
+                .unwrap();
+            assert!(page.2.is_none());
+            assert_eq!(page.1, page.0.len());
+            page.0.into_iter().map(|row| row.id).collect::<Vec<_>>()
+        };
+        let expected = [catalog.id.clone(), local.id.clone(), titled.id.clone()];
+        // Before the backfill, titles come from the metadata fallback.
+        assert_eq!(works(), expected);
+        // After it, the persisted search text answers the catalogue-marker filter.
+        while store.backfill_sort_availability_batch(500).unwrap() != 0 {}
+        let revision: Option<i64> = store
+            .lock_connection()
+            .unwrap()
+            .query_row(
+                "SELECT sort_projection_revision FROM catalog_listings WHERE id=?1",
+                [&titled.id],
+                |row| row.get(0),
+            )
             .unwrap();
-        assert_eq!(page.1, 2);
-        assert_eq!(
-            page.0.into_iter().map(|row| row.id).collect::<Vec<_>>(),
-            [catalog.id, local.id]
-        );
-        assert!(page.2.is_none());
+        assert_eq!(revision, Some(crate::track_sort_sql::AVAILABILITY_MASK_REVISION));
+        assert_eq!(works(), expected);
+        // The stored text is authoritative while current: a title stored in
+        // search_text alone still selects the row, so metadata is not re-parsed.
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE catalog_listings SET search_text='symphony no. 5, op. 67'||char(31)||'artist'||char(31) WHERE id='fixture:ordinary'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(works().len(), 4);
+        // A metadata change invalidates the stored text; the fallback reads the new title.
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE catalog_listings SET metadata=json_set(metadata,'$.title','Plain title') WHERE id=?1",
+                [&titled.id],
+            )
+            .unwrap();
+        assert!(!works().contains(&titled.id));
     }
 
     #[test]

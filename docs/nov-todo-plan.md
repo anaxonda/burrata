@@ -68,3 +68,39 @@ Source: `nov-todo` plus items raised while working on it (2026-11-24). Status: [
 - Library page "beatles" 200 rows ≈ 0.23 s (1 row ≈ 0.13 s); no filter 200 rows ≈ 0.35 s; artists/albums 30–40 ms warm.
 - Verified live after fixes: Spotify link hand-off to the running app (single instance), full-screen radio art (Radio Nova high-res logo), seek-bar bookmark marker, floating playback error toast (persists with Retry by design; transient notices auto-dismiss).
 - Blank window: only seen while another agent hot-reloaded App.svelte in the dev server; not reproduced in 8+ relaunches or the bundled release build.
+
+## Follow-ups from review (2026-11-25)
+- [ ] Rename Library "Works" → "Composers"; styled like Artists/Albums with the same filter/sort controls; composer page like an artist page with MusicBrainz/Spotify links; works by catalogue number; work page with recordings (complete vs partial). Remove composer chips.
+- [ ] Classical pieces in Tracks/Albums: two-line work/movement display, composer separate; "Classical" filter.
+- [ ] Bookmarks page: compact rows; filter, sort, group-by-track toggle.
+- [ ] Works/Composers slow to load (e.g. returning from Bookmarks): pre-filter via search_text, cache parsed index.
+- [ ] Matching engine: written map (docs/matching-engine.md) and deeper study before a fragility audit; then audit a broad non-classical sample.
+- [~] Flexible mode: same-release candidate with a one-sided "Live" tag or extra credited performer should play (BWV 1001 Live).
+- [ ] Latency: cache verified Monochrome sources per recording; Bandcamp/SoundCloud searches in parallel; A/B a non-SABR yt-dlp client.
+- [~] Search view slow to open: lazy SearchPanel chunk is compiled on demand by the dev server on first open after each launch (dev cache is per launch); release ships a prebuilt 76 KB chunk. To verify: time first open in the release build; instrument view switches if still slow.
+- [~] Radio art generalised: resolver returns the best icon even when small (cache v3); ArtworkImage shows sources much smaller than their frame at ≤2× natural size, centred, instead of stretching; a failed artwork URL counts as missing so the fallback applies (radio → resolved station art). France Inter case: dead favicon (410) + 48 px icon.
+- [~] Bookmarks failed for tracks without a detection source (Spotify/catalog/import): fall back to a hashed recording-ID key; stale error cleared on success.
+- [x] Matching engine map written: docs/matching-engine.md (top risk to fix first: classical PlainCaption path can loosen pop titles).
+
+## Next round (agreed with user 2026-11-25)
+### Latency
+- [ ] Skip yt-dlp for a chosen YouTube candidate: verify from search metadata + InnerTube player data, stream via the direct visionos path; yt-dlp as fallback (~5 s).
+- [ ] Spotify role/credit lookup in parallel with search instead of before it (~3.7 s).
+- [ ] Verified source per recording: check why it didn't apply to the matched case; extend to Monochrome.
+- [ ] Remaining provider searches in parallel; stop early on a strong candidate (~2 s).
+- [ ] Residual 403-then-recover on matched YouTube starts (~0.9 s).
+### Matching
+- [ ] Fence classical title rules to classical requests (catalogue number or credited composer); negative pop-title tests (e.g. "In My Life" vs "Artist - My Life").
+- [ ] Wide test corpus: many genres; every UI entry point (library, playlists, search results per source, Spotify/MusicBrainz/Discogs/Monochrome artist & album pages, radio song captures, history, imports, Subsonic/Jellyfin); cold vs warm (stream cached / verified source cached vs not); legacy rows. Frozen accept/reject decisions as regression cases; extend the held-out gate beyond 8 synthetic cases and through aliases/projections/pipeline.
+- [ ] Flexible consistency without loosening: allow_different_lengths non-monotonic; unknown-length asymmetry; competing-version guard never runs in Flexible.
+- [ ] Channel/uploader names not proof in Exact/Strict.
+- [ ] Generalise provider-specific hacks (Traxsource rules, hard-coded credit fix); Monochrome resolver honours options + aliases.
+- [ ] Version vocabulary: "(X Version)" catch-all; "live" beats "remix" ordering.
+- [ ] Better pre-extraction ranking so 2 extraction attempts aren't wasted.
+- [ ] Two user-facing matching modes: Strict (today's Balanced) and Flexible; Exact internal only; migrate Exact users to Strict. Default for new users: Flexible (user decision 2026-11-25).
+### Legacy data
+- [x] Audit (2026-11-25): import 1553 rows lack duration/credits/ISRC/catalog (1322 have no source URL: bare chart/text imports); lastfm 600 lack album/ISRC/credits (104 no duration); beatport 100 no duration; youtube 273 no duration; radio_song 43 no duration.
+- [ ] Background enrichment job for legacy rows: throttled, pausable (automatic-work controls), exact title+artist matches only via Spotify catalog identity (prepare_playback_catalog_identity), MusicBrainz, Bandcamp; fills duration/ISRC/album/credits as enrichment, never overwriting manual edits; progress reported.
+- [ ] Prove it: cold playback sample of legacy rows before vs after enrichment; include legacy rows in the matching corpus.
+- [x] Composers section (Works → Composers, composer/work pages, MusicBrainz/Spotify links), classical two-line rows + "Classical works only" filter, compact Bookmarks with sort/group, Works slow-load fix — implemented (frontend 1930 tests pass; storage.rs compile check pending in latency round).
+- [ ] Queue erased when a different track is played (user report): split queue into "Next up" (Play next / Add to queue items, preserved) and context (the list played from, replaced). Undo on context replacement of a long queue. Needs per-entry origin in the native playback queue (playback.rs) + queue UI; after the latency round.
