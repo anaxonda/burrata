@@ -341,6 +341,11 @@ fn local_artist_alias_requires_verified_crosswalk_and_exact_version_and_runtime(
         ("wrong-version", true, 191.0, Some("Live")),
     ] {
         let (dir, store) = db();
+        // Strict: new profiles default to Flexible, whose wider runtime
+        // tolerance is covered separately.
+        let mut settings = store.settings().unwrap();
+        settings.matching_level = crate::recording_match::MatchLevel::Balanced;
+        store.save_settings(&settings).unwrap();
         let request = verified_spotify_bulgarian_track();
         store.save_track(&request).unwrap();
         if verified {
@@ -631,7 +636,8 @@ fn no_isrc_exact_identity_respects_balanced_flexible_and_exact_modes_without_mer
     for (level, expected_available) in [
         (crate::recording_match::MatchLevel::Balanced, true),
         (crate::recording_match::MatchLevel::Flexible, true),
-        (crate::recording_match::MatchLevel::Exact, false),
+        // Exact is no longer a user setting: a stored Exact is Strict.
+        (crate::recording_match::MatchLevel::Exact, true),
     ] {
         let mut settings = store.settings().unwrap();
         settings.matching_level = level;
@@ -691,15 +697,17 @@ fn retained_cross_file_playback_hint_is_rechecked_for_title_version_mode_and_sou
     assert!(prepared.asset_id.is_none());
 
     let mut settings = store.settings().unwrap();
+    // Exact is no longer a user setting: saving it stores Strict, which
+    // keeps this no-ISRC hint.
     settings.matching_level = crate::recording_match::MatchLevel::Exact;
     store.save_settings(&settings).unwrap();
+    assert_eq!(
+        store.settings().unwrap().matching_level,
+        crate::recording_match::MatchLevel::Balanced
+    );
     let prepared =
         crate::playback_sources::reconcile_stale_local_asset(&store, &retained, false).unwrap();
-    assert!(
-        prepared.local_path.is_none(),
-        "a policy change must invalidate a no-ISRC hint"
-    );
-    assert!(prepared.asset_id.is_none());
+    assert!(prepared.local_path.is_some());
 
     settings.matching_level = crate::recording_match::MatchLevel::Balanced;
     store.save_settings(&settings).unwrap();

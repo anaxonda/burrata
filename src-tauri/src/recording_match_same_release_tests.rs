@@ -270,3 +270,106 @@ fn closed_world_request_superset_is_flexible_only_and_missing_performer_still_co
         assert_eq!(assessment.dimensions.artists, Comparison::Conflict, "{assessment:?}");
     }
 }
+
+fn pop_request() -> Track {
+    Track {
+        id: "spotify:popSameRelease01".into(),
+        provider: "spotify".into(),
+        provider_id: "popSameRelease01".into(),
+        title: "Corazón".into(),
+        artist: "Band".into(),
+        album: Some("Canciones".into()),
+        duration_seconds: Some(200.0),
+        provenance: json!({"artistCredits": [{"name": "Band", "role": null}]}),
+        ..Track::default()
+    }
+}
+
+fn pop_upload(title: &str, album: &str) -> Candidate {
+    let mut candidate = topic_upload("PopUpload01", title, &["Band"], 200.0);
+    meta(&mut candidate)["topicAlbum"] = json!(album);
+    meta(&mut candidate)["topicReleaseDate"] = json!(null);
+    candidate
+}
+
+#[test]
+fn descriptive_one_sided_label_on_the_same_release_is_not_a_hard_reject() {
+    let track = pop_request();
+    let candidate = pop_upload("Corazón (Spanish Version)", "Canciones");
+    let flexible = flexible(&track, &candidate);
+    assert_eq!(flexible.dimensions.version, Comparison::Unknown, "{flexible:?}");
+    assert_eq!(flexible.action, MatchAction::Accept, "{flexible:?}");
+    // Strict: no hard reject, but no acceptance on a descriptive label alone.
+    let strict = assess(&track, &candidate, MatchLevel::Balanced, MatchStage::Resolved);
+    assert_eq!(strict.dimensions.version, Comparison::Unknown, "{strict:?}");
+    assert_eq!(strict.action, MatchAction::Enrich, "{strict:?}");
+    // Exact keeps the conflict.
+    assert_ne!(
+        assess(&track, &candidate, MatchLevel::Exact, MatchStage::Resolved).action,
+        MatchAction::Accept
+    );
+}
+
+#[test]
+fn descriptive_label_without_same_release_evidence_stays_rejected() {
+    let track = pop_request();
+    let candidate = pop_upload("Corazón (Spanish Version)", "Other Album");
+    for level in [MatchLevel::Exact, MatchLevel::Balanced, MatchLevel::Flexible] {
+        let assessment = assess(&track, &candidate, level, MatchStage::Resolved);
+        assert_eq!(assessment.action, MatchAction::Reject, "{level:?} {assessment:?}");
+    }
+}
+
+#[test]
+fn live_remix_acoustic_and_radio_edit_labels_stay_rejected_on_the_same_release() {
+    let track = pop_request();
+    // (label, Flexible accepts it on the evidenced same release). Only the
+    // existing one-sided performance rule (a Topic upload dropping "Live")
+    // applies; mixes, edits and combined live+mix tags stay rejected.
+    for (label, flexible_same_release) in [
+        ("Corazón (Live)", true),
+        ("Corazón (Acoustic)", true),
+        ("Corazón (Club Remix)", false),
+        ("Corazón (Radio Edit)", false),
+        ("Corazón (Live Remix)", false),
+        ("Corazón (Remix) (Live)", false),
+    ] {
+        let candidate = pop_upload(label, "Canciones");
+        let strict = assess(&track, &candidate, MatchLevel::Balanced, MatchStage::Resolved);
+        assert_ne!(strict.action, MatchAction::Accept, "{label} {strict:?}");
+        let flexible = assess(&track, &candidate, MatchLevel::Flexible, MatchStage::Resolved);
+        assert_eq!(
+            flexible.action == MatchAction::Accept,
+            flexible_same_release,
+            "{label} {flexible:?}"
+        );
+        // Without same-release evidence every tag mismatch is rejected.
+        let other_release = pop_upload(label, "Other Album");
+        for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
+            let assessment = assess(&track, &other_release, level, MatchStage::Resolved);
+            assert_ne!(assessment.action, MatchAction::Accept, "{label} {level:?} {assessment:?}");
+        }
+    }
+}
+
+#[test]
+fn version_kinds_are_order_independent_and_multi_tag() {
+    assert_eq!(version_kinds("Live Remix"), ["live", "remix"]);
+    assert_eq!(version_kinds("Remix Live"), ["live", "remix"]);
+    assert_eq!(version_kind("Remix Live"), version_kind("Live Remix"));
+    assert_eq!(version_kinds("Acoustic Live"), ["live", "acoustic"]);
+    assert_eq!(version_kinds("Beatles Cover"), ["cover"]);
+    assert_eq!(version_kinds("Radio Edit"), ["radio edit"]);
+    assert_eq!(version_kinds("Spanish Version"), Vec::<String>::new());
+    // Different labels in one dimension conflict; different dimensions,
+    // and an unknown facet beside a known one, do not.
+    let conflicts = |values: &[&str]| {
+        conflicting_semantic_observations(&values.iter().map(|v| v.to_string()).collect::<Vec<_>>())
+    };
+    assert!(conflicts(&["live", "live at wembley remix"]));
+    assert!(conflicts(&["alice remix", "bob remix"]));
+    assert!(conflicts(&["spanish version", "english version"]));
+    assert!(!conflicts(&["spanish version", "radio edit"]));
+    assert!(!conflicts(&["live", "remastered 2011"]));
+    assert!(conflicts(&["cover by a", "cover by b"]));
+}

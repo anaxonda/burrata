@@ -34,6 +34,27 @@ const SOURCE_COMPETING_VERSIONS: &str = "Several distinct versions match this re
 /// Store methods use a synchronous rusqlite connection. Resolver callers run on
 /// Tokio's multithread runtime, so isolate the settings read from async timers
 /// while preserving the single-connection mutex and profile-lock ordering.
+/// Resolved-stage assessment for the Monochrome lossless resolver: the
+/// user's matching level and Flexible options with verified artist aliases,
+/// as for every other playback candidate.
+fn monochrome_resolver_assessment(
+    store: &Store,
+    settings: &Settings,
+    track: &Track,
+    candidate: &Candidate,
+) -> crate::recording_match::MatchAssessment {
+    crate::recording_match_context::assess_with_context(
+        store,
+        track,
+        candidate,
+        settings.matching_level,
+        crate::recording_match::MatchStage::Resolved,
+        &mut crate::recording_match_context::AssessmentContext::with_flexible_options(
+            settings.flexible_matching,
+        ),
+    )
+}
+
 fn store_settings_blocking(store: &Store) -> Result<Settings, String> {
     store.playback_settings()
 }
@@ -5128,10 +5149,14 @@ async fn resolve_serial(
         {
             if let Some(service) = acquisition.monochrome_playback_service() {
                 let started = Instant::now();
+                let assess = |candidate: &Candidate| {
+                    monochrome_resolver_assessment(store, &settings, track, candidate)
+                };
                 match service
                     .resolve(
                         track,
                         settings.matching_level,
+                        &assess,
                         ffmpeg.clone(),
                         trace.webview_generation.unwrap_or_default(),
                         deadline,
@@ -5230,10 +5255,7 @@ async fn resolve_serial(
                     path.accepted().then_some((candidate, path))
                 })
                 .collect::<Vec<_>>();
-            if let Some(competition) = (settings.matching_level
-                != crate::recording_match::MatchLevel::Flexible)
-                .then(|| alternative_version_history.observe(&ranked))
-                .flatten()
+            if let Some(competition) = alternative_version_history.observe(&ranked)
             {
                 trace.event(
                     "candidate_gate_ambiguous_versions",
@@ -5321,10 +5343,7 @@ async fn resolve_serial(
                                 gate.accepted().then_some((candidate, gate))
                             })
                             .collect::<Vec<_>>();
-                        if let Some(competition) = (settings.matching_level
-                            != crate::recording_match::MatchLevel::Flexible)
-                            .then(|| alternative_version_history.observe(&ranked))
-                            .flatten()
+                        if let Some(competition) = alternative_version_history.observe(&ranked)
                         {
                             trace.event(
                                 "candidate_gate_ambiguous_versions",
@@ -5839,10 +5858,7 @@ async fn resolve_serial(
             for candidate in &alias_rejections {
                 alias_pass.remember(candidate);
             }
-            if let Some(competition) = (settings.matching_level
-                != crate::recording_match::MatchLevel::Flexible)
-                .then(|| alternative_version_history.observe(&gate_filtered))
-                .flatten()
+            if let Some(competition) = alternative_version_history.observe(&gate_filtered)
             {
                 trace.event(
                     "candidate_gate_ambiguous_versions",
@@ -7093,6 +7109,7 @@ struct AlternativeVersionHistory {
 /// Prevent a flexible request from extracting an arbitrary member of a set of
 /// distinct plausible editions. Duplicate sources for one semantic version
 /// remain eligible, and any same-recording Exact/Probable candidate wins first.
+/// Runs at every level (Alternative relationships exist only in Flexible).
 impl AlternativeVersionHistory {
     fn observe(
         &mut self,
@@ -7120,12 +7137,23 @@ impl AlternativeVersionHistory {
                     }
                 }
             }
+            // Release-only labels (remasters, restored editions) name the
+            // same recording on another release: they never make two
+            // candidates competing editions.
+            let edition_version = |version: &str| {
+                let category = crate::recording_identity::version_categories(version);
+                !(category.known()
+                    && category.release
+                    && !category.performance
+                    && !category.mix
+                    && !category.cover)
+            };
             let mut candidate_versions = std::collections::BTreeSet::new();
             for value in text_values {
                 let parsed = crate::recording_identity::parse_recording_text(value);
                 for version in parsed.semantic_versions() {
                     let normalized = crate::matching::normalize_version(version);
-                    if !normalized.is_empty() {
+                    if !normalized.is_empty() && edition_version(version) {
                         candidate_versions.insert(normalized);
                     }
                 }
@@ -7140,7 +7168,7 @@ impl AlternativeVersionHistory {
                         let parsed = crate::recording_identity::parse_recording_text(&synthetic);
                         for version in parsed.semantic_versions() {
                             let normalized = crate::matching::normalize_version(version);
-                            if !normalized.is_empty() {
+                            if !normalized.is_empty() && edition_version(version) {
                                 candidate_versions.insert(normalized);
                             }
                         }
@@ -9392,10 +9420,14 @@ async fn recover_inner(
         let service = acquisition
             .monochrome_playback_service()
             .ok_or("Monochrome resolver authorization is unavailable")?;
+        let assess = |fresh: &Candidate| {
+            monochrome_resolver_assessment(store, &settings, track, fresh)
+        };
         let fresh = service
             .resolve(
                 track,
                 settings.matching_level,
+                &assess,
                 crate::tools::executable(&settings.ffmpeg_path, "ffmpeg"),
                 trace.webview_generation.unwrap_or_default(),
                 deadline,
@@ -12406,6 +12438,44 @@ mod tests {
         );
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].id, "youtube:CZg0jfBo8Gc");
+    }
+
+    #[test]
+    fn competing_version_guard_ignores_release_only_editions_but_holds_live_and_remix_sets() {
+        let alternative_gate = CandidateGateResult {
+            path: CandidateGatePath::PolicyAlternative,
+            artist_alias_lookahead: false,
+            shared: policy_matching::SharedEvidenceRank {
+                relationship: crate::recording_match::MatchRelationship::Alternative,
+                action: crate::recording_match::MatchAction::Inspect,
+                proof_strength: crate::recording_match::ProofStrength::MetadataOnly,
+                ambiguity_count: 0,
+                alternative_category: 0,
+            },
+        };
+        let titled = |id: &str, title: &str| Candidate {
+            id: id.into(),
+            title: title.into(),
+            ..Candidate::default()
+        };
+        // Two remasters of one recording are not distinct editions.
+        let mut remasters = AlternativeVersionHistory::default();
+        assert!(remasters
+            .observe(&[
+                (titled("youtube:r2009", "Song (Remastered 2009)"), alternative_gate),
+                (titled("youtube:r2019", "Song (2019 Remaster)"), alternative_gate),
+            ])
+            .is_none());
+        // A live performance and a remix are; neither may be picked arbitrarily.
+        let mut editions = AlternativeVersionHistory::default();
+        let competition = editions
+            .observe(&[
+                (titled("youtube:live", "Song (Live)"), alternative_gate),
+                (titled("youtube:remix", "Song (Alice Remix)"), alternative_gate),
+                (titled("youtube:remaster", "Song (Remastered 2009)"), alternative_gate),
+            ])
+            .expect("distinct performances and mixes are held");
+        assert_eq!(competition.candidate_ids.len(), 2);
     }
 
     #[test]
@@ -17074,7 +17144,9 @@ mod tests {
             max_longer_by_seconds: 0,
             ..Default::default()
         };
-        assert!(!policy_matching::cached_direct_allowed(
+        // Length limits only widen Flexible, so zero limits keep a cached
+        // source that matches inside the usual tolerance.
+        assert!(policy_matching::cached_direct_allowed(
             &store, &track, &other_level, crate::recording_match::MatchLevel::Flexible, strict_runtime,
         ));
     }
@@ -17261,6 +17333,7 @@ mod tests {
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let settings = Settings {
             yt_dlp_path: executable.to_string_lossy().into(),
+            matching_level: crate::recording_match::MatchLevel::Balanced,
             ..Settings::default()
         };
         let events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));

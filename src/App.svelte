@@ -8915,9 +8915,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         </section>
         <section class="settings-group" aria-labelledby="matching-settings-title">
           <h2 id="matching-settings-title">Matching</h2>
-          <SettingRow label="Recording matching" hint={settings.matchingLevel === "flexible" ? "Choose which alternatives to allow under Advanced." : "Applies to playback and downloads."} infoLabel="About recording matching" info="This app-wide rule applies to both playback and downloads. Exact requires complete recording agreement. Balanced allows metadata and credit variations while preserving the requested recording. Flexible can substitute another live version, cover or remix, labeled when used.">
-            <select id="recording-matching" aria-label="Recording match level" value={settings.matchingLevel ?? "balanced"} onchange={(event) => { settings.matchingLevel = event.currentTarget.value as "exact" | "balanced" | "flexible"; void saveSettingsFields(["matchingLevel"], "Recording matching saved."); }}>
-              <option value="exact">Exact</option><option value="balanced">Balanced</option><option value="flexible">Flexible</option>
+          <SettingRow label="Recording matching" hint={settings.matchingLevel === "flexible" ? "Also uses the alternatives you allow under Advanced." : "Plays only the requested recording; metadata may differ."} infoLabel="About recording matching" info="This app-wide rule applies to both playback and downloads. Strict plays only the requested recording, allowing metadata and credit variations. Flexible can also use the alternatives you allow under Advanced, such as another release, live version or remix, labeled when used.">
+            <select id="recording-matching" aria-label="Recording match level" value={settings.matchingLevel === "flexible" ? "flexible" : "balanced"} onchange={(event) => { settings.matchingLevel = event.currentTarget.value as "balanced" | "flexible"; void saveSettingsFields(["matchingLevel"], "Recording matching saved."); }}>
+              <option value="balanced">Strict</option><option value="flexible">Flexible</option>
             </select>
           </SettingRow>
         </section>

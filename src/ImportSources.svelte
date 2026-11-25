@@ -8,7 +8,7 @@
   type Call = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
   type LocalAudioFileSeal = { path: string; sizeBytes: string; modifiedNs: string | null; fileIdentity: string };
   type ApplyOptions = { destinationId: string; newPlaylistName: string; folderPath: string; sectionName: string; duplicatePolicy: "keep" | "skip-repeated"; localAssetsImported?: boolean };
-  type PortableMatchingLevel = "exact" | "balanced" | "flexible";
+  type PortableMatchingLevel = "balanced" | "flexible";
   type PortableImportMode = "create" | "update" | "merge";
   type PortableDuplicatePolicy = "keep" | "skip";
   type PortableProviderOption = { provider: string; sourceId: string; title: string; artist?: string | null; version?: string | null; durationSeconds?: number | null; relationship: string; action: string; evidence: string[] };
@@ -450,9 +450,8 @@
   {#if portableInput}
     <fieldset><legend>Matching policy</legend>
       <label>Resolve entries<select bind:value={portableMatchingLevel} disabled={busy} onchange={portableReviewChanged}>
-        <option value="exact">Exact — require structured performer credit and recording evidence</option>
-        <option value="balanced">Balanced — allow reasonable same-recording catalog evidence</option>
-        <option value="flexible">Flexible — consider missing guest evidence and identified alternatives</option>
+        <option value="balanced">Strict — only the requested recording; metadata may differ</option>
+        <option value="flexible">Flexible — also allow identified alternatives and missing guest evidence</option>
       </select></label>
       <small>Changing this policy reruns matching against registered local assets and configured providers. Selected provider recordings are rechecked before they are bound as playback sources; no audio is downloaded.</small>
     </fieldset>

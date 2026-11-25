@@ -5544,7 +5544,7 @@ describe("saved recording navigation", () => {
     }
   });
 
-  it("defaults legacy settings to Balanced and exposes exactly three recording match levels", async () => {
+  it("defaults legacy settings to Strict and exposes exactly two recording match modes", async () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
@@ -5556,9 +5556,10 @@ describe("saved recording navigation", () => {
     const control = document.querySelector<HTMLSelectElement>('[aria-label="Recording match level"]')!;
     expect(control.value).toBe("balanced");
     expect([...control.options].map(option => [option.value, option.textContent])).toEqual([
-      ["exact", "Exact"], ["balanced", "Balanced"], ["flexible", "Flexible"],
+      ["balanced", "Strict"], ["flexible", "Flexible"],
     ]);
-    expect(document.body.textContent).toContain("Balanced allows metadata and credit variations while preserving the requested recording.");
+    expect(document.body.textContent).toContain("Plays only the requested recording; metadata may differ.");
+    expect(document.body.textContent).toContain("Strict plays only the requested recording, allowing metadata and credit variations.");
   });
 
   it("saves Flexible matching with fresh settings and shares the selection with Downloads", async () => {
@@ -5587,7 +5588,7 @@ describe("saved recording navigation", () => {
       downloadFallbackEnabled: false,
     });
 
-    expect(document.querySelector("#recording-matching")?.closest(".setting-row")?.textContent).toContain("Choose which alternatives to allow under Advanced.");
+    expect(document.querySelector("#recording-matching")?.closest(".setting-row")?.textContent).toContain("Also uses the alternatives you allow under Advanced.");
     expect(document.querySelector("#playback-advanced #flexible-matching-settings")).not.toBeNull();
     expect(document.querySelectorAll('[aria-label="Recording match level"]')).toHaveLength(1);
 

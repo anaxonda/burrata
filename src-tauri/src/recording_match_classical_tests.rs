@@ -386,3 +386,36 @@ fn musicbrainz_classical_requests_still_reject_other_pieces_and_movements() {
         assert_ne!(assessment.action, MatchAction::Accept, "{wrong}");
     }
 }
+
+#[test]
+fn pop_titles_do_not_use_classical_caption_equivalence() {
+    // (request title, artist, observed caption) — each observed caption is
+    // a different song whose canonical classical tokens equal the request's.
+    for (title, artist, caption) in [
+        ("In My Life", "The Beatles", "The Beatles - My Life"),
+        ("One", "Daft Punk", "Daft Punk - One More Time"),
+        ("2 Become 1", "Spice Girls", "Spice Girls - Two Become One"),
+        ("Love and Theft", "Bob Dylan", "Bob Dylan - Love Theft"),
+    ] {
+        let track = request(title, artist, 200.0);
+        for level in [MatchLevel::Exact, MatchLevel::Balanced, MatchLevel::Flexible] {
+            for stage in [MatchStage::Search, MatchStage::Resolved] {
+                let assessment = assess(&track, &youtube(caption, &[artist], 200.0), level, stage);
+                assert_ne!(assessment.dimensions.title, Comparison::Agree, "{title} / {caption}: {assessment:?}");
+                assert_eq!(assessment.action, MatchAction::Reject, "{title} / {caption} {level:?} {stage:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn classical_plain_captions_still_match_with_a_credited_composer() {
+    let track = request("Clair de lune", "Claude Debussy, Isao Tomita", 300.0);
+    let assessment = assess(
+        &track,
+        &youtube("Debussy: Clair de lune", &["Isao Tomita"], 300.0),
+        MatchLevel::Balanced,
+        MatchStage::Resolved,
+    );
+    assert_eq!(assessment.dimensions.title, Comparison::Agree, "{assessment:?}");
+}

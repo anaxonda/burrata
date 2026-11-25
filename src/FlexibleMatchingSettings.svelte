@@ -12,7 +12,7 @@
     { key: "allowOtherPerformances", label: "Other performances by the same artist", help: "For example, a live performance instead of the studio recording." },
     { key: "allowOtherMixes", label: "Other remixes or edits", help: "For example, a radio edit or another remix." },
     { key: "allowOtherArtists", label: "The same song performed by other artists", help: "For example, a cover by another artist." },
-    { key: "allowDifferentLengths", label: "Allow different durations for identified recordings", help: "Set limits on the difference between two known durations. These limits include Flexible matching's usual duration tolerance." },
+    { key: "allowDifferentLengths", label: "Allow different durations for identified recordings", help: "Allow identified recordings whose known duration differs by up to these limits. They extend Flexible matching's usual duration tolerance and never narrow it." },
     { key: "allowUnknownLength", label: "Allow matches without a known length", help: "Allow a match if the saved recording or source has no duration. Recording identity checks still apply." },
   ];
   const normalized = $derived({
@@ -42,7 +42,7 @@
         <legend>Total difference from requested duration</legend>
         <label>Shorter by up to<input aria-label="Maximum shorter duration difference (seconds)" type="number" min="0" max="3600" step="1" value={normalized.maxShorterBySeconds} onchange={event => updateDurationLimit("maxShorterBySeconds", event.currentTarget.value)} />seconds</label>
         <label>Longer by up to<input aria-label="Maximum longer duration difference (seconds)" type="number" min="0" max="3600" step="1" value={normalized.maxLongerBySeconds} onchange={event => updateDurationLimit("maxLongerBySeconds", event.currentTarget.value)} />seconds</label>
-        <p>A 0-second limit requires equal known durations.</p>
+        <p>Flexible's usual duration tolerance always applies.</p>
       </fieldset>
     {/if}
   {/each}

@@ -794,8 +794,10 @@ fn all_version_categories_allow_only_a_fresh_unversioned_single_recording_altern
     let mut over_cap_request = request.clone();
     over_cap_request.duration_seconds = Some(200.0);
     let mut over_cap_candidate = candidate.clone();
-    over_cap_candidate.duration_seconds = Some(203.0);
-    over_cap_candidate.source_metadata.as_mut().unwrap()["duration"] = json!(203.0);
+    // Outside both the usual Flexible tolerance (30 s at 200 s) and the cap:
+    // configured limits only widen what Flexible accepts.
+    over_cap_candidate.duration_seconds = Some(240.0);
+    over_cap_candidate.source_metadata.as_mut().unwrap()["duration"] = json!(240.0);
     let over_cap_options = FlexibleMatchingOptions {
         max_longer_by_seconds: 2,
         ..options

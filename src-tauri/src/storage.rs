@@ -1544,6 +1544,8 @@ impl Store {
         settings.validate_playback_preferences()?;
         crate::playlist_sync::validate_dj_xml_target_root(&settings.dj_xml_target_music_root)?;
         let mut settings = settings.clone();
+        // Exact is internal; a user setting is Strict or Flexible.
+        settings.matching_level = settings.matching_level.user_mode();
         normalize_streaming_fallback_policy(&mut settings)?;
         let encoded = encode(&settings)?;
         let conn = self.lock_connection()?;

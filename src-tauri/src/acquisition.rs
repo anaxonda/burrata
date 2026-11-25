@@ -17151,7 +17151,10 @@ Remixer: Bugz in the Attic"
             artist: "Performer".into(),
             ..Default::default()
         };
-        let balanced = Settings::default();
+        let balanced = Settings {
+            matching_level: crate::recording_match::MatchLevel::Balanced,
+            ..Settings::default()
+        };
         let mut flexible = balanced.clone();
         flexible.matching_level = crate::recording_match::MatchLevel::Flexible;
         assert_eq!(
@@ -20666,6 +20669,8 @@ printf 'BURRATA_FILE "%s"\n' "$destination"
                 .to_string_lossy()
                 .into_owned();
             settings.download_audio_verification_enabled = scenario != "disabled";
+            // The job snapshot below was created under Strict ("balanced").
+            settings.matching_level = crate::recording_match::MatchLevel::Balanced;
             std::fs::create_dir(&settings.music_directory).unwrap();
             let store = Arc::new(Store::open(&directory.path().join("library.sqlite")).unwrap());
             store.save_settings(&settings).unwrap();

@@ -106,9 +106,11 @@ describe("ImportSources", () => {
     const textarea = document.querySelector("textarea")!;
     textarea.value = portable; textarea.dispatchEvent(new Event("input", { bubbles: true })); await settlePortable();
 
-    const matching = [...document.querySelectorAll<HTMLSelectElement>("select")].find(select => [...select.options].some(option => option.value === "exact"))!;
-    matching.value = "exact"; matching.dispatchEvent(new Event("change", { bubbles: true })); await settle();
-    expect(call).toHaveBeenCalledWith("preview_portable_playlist_import", { text: portable, options: { matchingLevel: "exact", mode: "create", targetCollectionId: null, duplicatePolicy: "keep", destinationName: "Imported", destinationFolderPath: null } });
+    const matching = [...document.querySelectorAll<HTMLSelectElement>("select")].find(select => [...select.options].some(option => option.value === "flexible"))!;
+    expect([...matching.options].map(option => option.value)).toEqual(["balanced", "flexible"]);
+    expect(matching.options[0].textContent).toMatch(/^Strict/);
+    matching.value = "flexible"; matching.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    expect(call).toHaveBeenCalledWith("preview_portable_playlist_import", { text: portable, options: { matchingLevel: "flexible", mode: "create", targetCollectionId: null, duplicatePolicy: "keep", destinationName: "Imported", destinationFolderPath: null } });
     matching.value = "balanced"; matching.dispatchEvent(new Event("change", { bubbles: true })); await settle();
 
     const mode = [...document.querySelectorAll<HTMLSelectElement>("select")].find(select => [...select.options].some(option => option.value === "update"))!;

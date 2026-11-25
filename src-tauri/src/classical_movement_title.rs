@@ -731,17 +731,25 @@ static MOVEMENT_NUMERAL: LazyLock<Regex> = LazyLock::new(|| {
 struct PlainCaption {
     tokens: Vec<String>,
     arrangement: Option<Arrangement>,
-    stripped: bool,
+    /// The removed prefix names a composer of this request: a requested
+    /// credit that is a known or declared composer, or (on the request's own
+    /// caption) a known composer. Stripping a pop artist's name ("The
+    /// Beatles - My Life") is not classical evidence.
+    composer_stripped: bool,
     numbered: bool,
 }
 
 impl PlainCaption {
-    fn parse(title: &str, names: &[String]) -> Option<Self> {
+    fn parse(title: &str, credits: &ClassicalRequestCredits<'_>, request_side: bool) -> Option<Self> {
         let title = title.trim();
         if title.len() > 1024 || title.chars().any(char::is_control) {
             return None;
         }
-        let (body, stripped) = strip_credit_prefix(title, None, names);
+        let (body, stripped) = strip_credit_prefix(title, None, credits.credits);
+        let composer_stripped = stripped
+            && prefix_segment(title).is_some_and(|(segment, _, _)| {
+                credits.names_composer(segment) || request_side && is_known_composer(segment)
+            });
         let mut arrangements = ARRANGEMENT
             .captures_iter(body)
             .map(|captures| Arrangement::parse(&captures[0], &captures["inner"]))
@@ -754,7 +762,7 @@ impl PlainCaption {
         (!tokens.is_empty()).then(|| Self {
             tokens,
             arrangement: arrangements.pop(),
-            stripped,
+            composer_stripped,
             numbered: MOVEMENT_NUMERAL.is_match(body),
         })
     }
@@ -768,7 +776,37 @@ impl PlainCaption {
         };
         arrangement
             && self.tokens == other.tokens
-            && (self.stripped || other.stripped || self.numbered && other.numbered)
+            // Canonical-token equality (numerals, dropped "in/no/and") is a
+            // classical caption rule: only a request shown to be classical
+            // (a composer prefix removed, or numbered movements on both
+            // sides) may use it.
+            && (self.composer_stripped || other.composer_stripped || self.numbered && other.numbered)
+    }
+}
+
+/// The request's credits for classical caption comparison. `composers` are
+/// the credits known to be composers (well-known composer names and
+/// source-declared composer credits).
+struct ClassicalRequestCredits<'a> {
+    credits: &'a [String],
+    composers: Vec<&'a str>,
+}
+
+impl<'a> ClassicalRequestCredits<'a> {
+    fn new(credits: &'a [String], declared_composers: &'a [String]) -> Self {
+        let composers = credits
+            .iter()
+            .filter(|credit| is_known_composer(credit))
+            .chain(declared_composers)
+            .map(String::as_str)
+            .collect();
+        Self { credits, composers }
+    }
+
+    fn names_composer(&self, segment: &str) -> bool {
+        self.composers
+            .iter()
+            .any(|composer| credit_name_matches(composer, segment))
     }
 }
 
@@ -1003,6 +1041,23 @@ pub(crate) fn classical_titles_equivalent(
     requested_credits: &[String],
     observed_credits: &[String],
 ) -> bool {
+    classical_titles_equivalent_with_composers(requested, observed, requested_credits, &[], observed_credits)
+}
+
+/// As [`classical_titles_equivalent`], with the request's source-declared
+/// composer credits (composer-role rows, server composer tags). Composer
+/// credits decide whether a plain caption (no catalogue number) is a
+/// classical caption at all: without a composer prefix or numbered
+/// movements, the ordinary title key decides.
+pub(crate) fn classical_titles_equivalent_with_composers(
+    requested: &str,
+    observed: &str,
+    requested_credits: &[String],
+    declared_composers: &[String],
+    observed_credits: &[String],
+) -> bool {
+    let credits = ClassicalRequestCredits::new(requested_credits, declared_composers);
+    let requested_credits = &credits;
     if classical_titles_equivalent_exact(requested, observed, requested_credits, observed_credits) {
         return true;
     }
@@ -1155,12 +1210,13 @@ fn catalogue_free_caption_matches(
 fn classical_titles_equivalent_exact(
     requested: &str,
     observed: &str,
-    requested_credits: &[String],
+    credits: &ClassicalRequestCredits<'_>,
     observed_credits: &[String],
 ) -> bool {
     if numbered_movement_titles_equivalent(requested, observed) {
         return true;
     }
+    let requested_credits = credits.credits;
     match (catalogue_composer_identity(requested), catalogue_composer_identity(observed)) {
         (Some(requested_composer), Some(observed_composer)) => {
             let shared_prefixes_only = requested_composer != observed_composer;
@@ -1191,8 +1247,8 @@ fn classical_titles_equivalent_exact(
                     requested.compatible(&observed, observed_credits, shared_prefixes_only)
                 })
         }
-        (None, None) => PlainCaption::parse(requested, requested_credits)
-            .zip(PlainCaption::parse(observed, requested_credits))
+        (None, None) => PlainCaption::parse(requested, credits, true)
+            .zip(PlainCaption::parse(observed, credits, false))
             .is_some_and(|(requested, observed)| requested.compatible(&observed, observed_credits)),
         // One side names a composer-unique catalogue number the other omits:
         // only the same work words and movement numeral are equivalent.
@@ -1772,6 +1828,40 @@ mod catalogue_title_tests {
                 "{requested} | {observed}"
             );
         }
+    }
+
+    #[test]
+    fn plain_caption_rules_apply_only_to_classical_requests() {
+        let equivalent = |requested: &str, observed: &str, credits: &[&str], declared: &[&str]| {
+            classical_titles_equivalent_with_composers(
+                requested,
+                observed,
+                &names(credits),
+                &names(declared),
+                &[],
+            )
+        };
+        // Pop requests: stripping the artist's own name must not enable the
+        // canonical-token equivalence ("in" dropped, numerals folded).
+        assert!(!equivalent("In My Life", "The Beatles - My Life", &["The Beatles"], &[]));
+        assert!(!equivalent("One", "Daft Punk - One More Time", &["Daft Punk"], &[]));
+        assert!(!equivalent("2 Become 1", "Spice Girls - Two Become One", &["Spice Girls"], &[]));
+        assert!(!equivalent("Love and Theft", "Bob Dylan - Love Theft", &["Bob Dylan"], &[]));
+        assert!(!equivalent("Symphony No 9", "Big Thief - Symphony 9", &["Big Thief"], &[]));
+        assert!(!equivalent("Track II", "Someone: Track 2", &["Someone"], &[]));
+        // An observed known-composer prefix the request does not credit is
+        // not evidence that the request is classical.
+        assert!(!equivalent("In My Life", "Bach: My Life", &["The Beatles"], &[]));
+        // Classical requests keep the rules: a credited known composer, a
+        // declared composer, the request's own composer prefix, or numbered
+        // movements on both sides.
+        assert!(equivalent("Clair de lune", "Debussy: Clair de lune", &["Claude Debussy", "Isao Tomita"], &[]));
+        assert!(equivalent("Spiegel im Spiegel", "Pärt: Spiegel im Spiegel", &["Tasmin Little", "Arvo Pärt"], &["Arvo Pärt"]));
+        assert!(!equivalent("Spiegel im Spiegel", "Pärt: Spiegel im Spiegel", &["Tasmin Little", "Arvo Pärt"], &[]));
+        assert!(equivalent("Debussy: Clair de lune", "Clair de lune", &["Earl Wild"], &[]));
+        assert!(equivalent("Sonata in A: I. Allegro", "Sonata in A - 1. Allegro", &["Someone"], &[]));
+        // A classical request still rejects different works.
+        assert!(!equivalent("Clair de lune", "Debussy: Rêverie", &["Claude Debussy"], &[]));
     }
 
     #[test]

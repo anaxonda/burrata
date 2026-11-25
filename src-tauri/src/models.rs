@@ -452,7 +452,12 @@ pub struct Settings {
     pub playback_diagnostics_enabled: bool,
     #[serde(default)]
     pub live_bpm_enabled: bool,
-    #[serde(default = "default_matching_level")]
+    /// Strict ("balanced") or Flexible. A stored "exact" from older
+    /// versions loads as Strict; a profile without the key keeps Strict.
+    #[serde(
+        default = "default_matching_level",
+        deserialize_with = "deserialize_user_matching_level"
+    )]
     pub matching_level: crate::recording_match::MatchLevel,
     #[serde(default)]
     pub flexible_matching: crate::recording_match::FlexibleMatchingOptions,
@@ -539,8 +544,21 @@ fn default_playback_startup_timeout_seconds() -> u32 {
 fn default_crossfade_seconds() -> u8 {
     5
 }
+/// Existing profiles that never stored a level keep Strict.
 fn default_matching_level() -> crate::recording_match::MatchLevel {
     crate::recording_match::MatchLevel::Balanced
+}
+/// New profiles start in Flexible.
+fn new_profile_matching_level() -> crate::recording_match::MatchLevel {
+    crate::recording_match::MatchLevel::Flexible
+}
+fn deserialize_user_matching_level<'de, D>(
+    deserializer: D,
+) -> Result<crate::recording_match::MatchLevel, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    crate::recording_match::MatchLevel::deserialize(deserializer).map(|level| level.user_mode())
 }
 impl Settings {
     pub fn from_persisted_value(value: serde_json::Value) -> Result<Self, String> {
@@ -620,7 +638,7 @@ impl Default for Settings {
             play_radio_on_click: false,
             playback_diagnostics_enabled: false,
             live_bpm_enabled: false,
-            matching_level: default_matching_level(),
+            matching_level: new_profile_matching_level(),
             flexible_matching: Default::default(),
             flexible_matching_notice_pending: false,
             crossfade_enabled: false,
@@ -782,13 +800,35 @@ mod matching_level_settings_tests {
     use serde_json::json;
 
     #[test]
-    fn legacy_settings_default_to_balanced_matching() {
+    fn legacy_settings_default_to_strict_and_new_profiles_to_flexible() {
         let mut legacy = serde_json::to_value(Settings::default()).unwrap();
         legacy.as_object_mut().unwrap().remove("matchingLevel");
 
         let settings: Settings = serde_json::from_value(legacy).unwrap();
         assert_eq!(settings.matching_level, MatchLevel::Balanced);
-        assert_eq!(Settings::default().matching_level, MatchLevel::Balanced);
+        assert_eq!(Settings::default().matching_level, MatchLevel::Flexible);
+    }
+
+    #[test]
+    fn stored_exact_matching_migrates_to_strict() {
+        for (stored, expected) in [
+            ("exact", MatchLevel::Balanced),
+            ("balanced", MatchLevel::Balanced),
+            ("strict", MatchLevel::Balanced),
+            ("flexible", MatchLevel::Flexible),
+        ] {
+            let mut value = serde_json::to_value(Settings::default()).unwrap();
+            value["matchingLevel"] = json!(stored);
+            let restored = Settings::from_persisted_value(value.clone()).unwrap();
+            assert_eq!(restored.matching_level, expected, "{stored}");
+            let decoded: Settings = serde_json::from_value(value).unwrap();
+            assert_eq!(decoded.matching_level, expected, "{stored}");
+            // Strict persists as "balanced"; Exact is never written back.
+            assert_ne!(serde_json::to_value(&restored).unwrap()["matchingLevel"], json!("exact"));
+        }
+        let mut invalid = serde_json::to_value(Settings::default()).unwrap();
+        invalid["matchingLevel"] = json!("loose");
+        assert!(Settings::from_persisted_value(invalid).is_err());
     }
 
     #[test]
@@ -812,7 +852,6 @@ mod matching_level_settings_tests {
     #[test]
     fn matching_level_serializes_and_deserializes_all_choices() {
         for (level, serialized) in [
-            (MatchLevel::Exact, "exact"),
             (MatchLevel::Balanced, "balanced"),
             (MatchLevel::Flexible, "flexible"),
         ] {

@@ -7,12 +7,12 @@
 use crate::{
     models::{Candidate, Track},
     monochrome_resolver::{
-        assess_playback_resource, AuthConfig, EphemeralMediaKey, RecordingRequest, ResolverClient,
+        assess_playback_resource_with, AuthConfig, EphemeralMediaKey, RecordingRequest, ResolverClient,
         ResolverFailure, ResolverMatchFailure, TargetQuality,
     },
     native_output::{AudioSource, CencDecryptionKey, EncryptedMp4Audio},
     playback_sources::PlaybackDeadline,
-    recording_match::MatchLevel,
+    recording_match::{MatchAssessment, MatchLevel},
 };
 use serde_json::{json, Value};
 use std::{fmt, path::PathBuf, sync::Arc};
@@ -216,6 +216,7 @@ impl MonochromePlaybackService {
         &self,
         requested: &Track,
         level: MatchLevel,
+        assess: &(dyn Fn(&Candidate) -> MatchAssessment + Sync),
         ffmpeg: PathBuf,
         generation: u64,
         deadline: PlaybackDeadline,
@@ -257,7 +258,9 @@ impl MonochromePlaybackService {
             }
             Err(error) => return Err(MonochromePlaybackFailure::Resolver(error)),
         };
-        let assessed = match assess_playback_resource(requested, &response, level) {
+        // The caller's assessment applies the user's matching level, Flexible
+        // options and alias context, as the main source pipeline does.
+        let assessed = match assess_playback_resource_with(requested, &response, assess) {
             Ok(value) => value,
             Err(ResolverMatchFailure::UnsupportedResource) => return Ok(None),
             Err(error) => return Err(MonochromePlaybackFailure::Match(error)),
@@ -409,6 +412,14 @@ mod tests {
             .resolve(
                 &track,
                 MatchLevel::Balanced,
+                &|candidate| {
+                    crate::recording_match::assess(
+                        &track,
+                        candidate,
+                        MatchLevel::Balanced,
+                        crate::recording_match::MatchStage::Resolved,
+                    )
+                },
                 PathBuf::new(),
                 1,
                 deadline,
@@ -427,6 +438,14 @@ mod tests {
             .resolve(
                 &track,
                 MatchLevel::Balanced,
+                &|candidate| {
+                    crate::recording_match::assess(
+                        &track,
+                        candidate,
+                        MatchLevel::Balanced,
+                        crate::recording_match::MatchStage::Resolved,
+                    )
+                },
                 PathBuf::new(),
                 1,
                 deadline,

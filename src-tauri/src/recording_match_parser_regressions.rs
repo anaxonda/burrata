@@ -1,7 +1,7 @@
 use crate::models::{Candidate, Track};
 use crate::recording_match::{
-    assess, assess_with_options, FlexibleMatchingOptions, MatchAction, MatchLevel,
-    MatchRelationship, MatchStage,
+    assess, assess_with_options, one_edit_credit_variant, Comparison, FlexibleMatchingOptions,
+    MatchAction, MatchLevel, MatchRelationship, MatchStage,
 };
 use serde_json::json;
 
@@ -124,7 +124,10 @@ fn traxsource_extended_mix_can_credit_the_remixer_in_the_version() {
 }
 
 #[test]
-fn sambei_credit_correction_is_scoped_to_the_catalog_occurrence() {
+fn single_edit_credit_spelling_needs_an_agreeing_isrc() {
+    // Traxsource spells "NOTHANKYOUU"; the label and the upload spell
+    // "NOTHANKYOU". No catalog-occurrence special case: only an agreeing
+    // ISRC may corroborate a one-edit spelling variant.
     let mut request = traxsource_mix(
         "Sambei",
         "Extended Mix (4:58)",
@@ -133,29 +136,55 @@ fn sambei_credit_correction_is_scoped_to_the_catalog_occurrence() {
     );
     request.provider_id = "15140553".into();
     request.source_url = "https://www.traxsource.com/track/15140553/sambei-extended-mix".into();
+    let candidate = |caption: &str, stage, isrc: Option<&str>| {
+        let mut candidate = youtube_mix("lUGIZE0oX2U", caption, 298.0, stage);
+        if let Some(isrc) = isrc {
+            candidate.source_metadata.as_mut().unwrap()["isrc"] = json!(isrc);
+        }
+        candidate
+    };
     let caption = "Eran Hersh, Aycond, NOTHANKYOU - Sambei (Extended Mix)";
-    let candidate = |stage| youtube_mix("lUGIZE0oX2U", caption, 298.0, stage);
-    let assess_source =
-        |request: &Track, stage| assess(request, &candidate(stage), MatchLevel::Flexible, stage);
-    assert!(matches!(
-        assess_source(&request, MatchStage::Search).action,
-        MatchAction::Inspect | MatchAction::Accept
-    ));
-    assert_eq!(
-        assess_source(&request, MatchStage::Resolved).action,
-        MatchAction::Accept
-    );
-    let mut edited = request.clone();
-    edited.provenance["manualFields"] = json!({"artistCredits": true});
-    assert_ne!(
-        assess_source(&edited, MatchStage::Resolved).action,
-        MatchAction::Accept
-    );
-    request.provider_id = "another-release".into();
-    assert_ne!(
-        assess_source(&request, MatchStage::Resolved).action,
-        MatchAction::Accept
-    );
+    // Without an identifier the misspelled credit is not proof.
+    for level in [MatchLevel::Exact, MatchLevel::Balanced, MatchLevel::Flexible] {
+        assert_ne!(
+            assess(&request, &candidate(caption, MatchStage::Resolved, None), level, MatchStage::Resolved).action,
+            MatchAction::Accept,
+            "{level:?}"
+        );
+    }
+    let mut identified = request.clone();
+    identified.isrc = Some("GBKQU2400001".into());
+    for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
+        let accepted = assess(
+            &identified,
+            &candidate(caption, MatchStage::Resolved, Some("GBKQU2400001")),
+            level,
+            MatchStage::Resolved,
+        );
+        assert_eq!(accepted.dimensions.artists, Comparison::Agree, "{accepted:?}");
+        assert_eq!(accepted.action, MatchAction::Accept, "{level:?} {accepted:?}");
+    }
+    // Negatives: a different ISRC, a two-edit name, or a different short name.
+    for (caption, isrc) in [
+        (caption, "GBKQU2400002"),
+        ("Eran Hersh, Aycond, NOTHANKYOUUUU - Sambei (Extended Mix)", "GBKQU2400001"),
+        ("Eran Hersh, Aycond, THANKYOU - Sambei (Extended Mix)", "GBKQU2400001"),
+        ("Eran Hersh, Aycond, Someone Else - Sambei (Extended Mix)", "GBKQU2400001"),
+    ] {
+        for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
+            assert_ne!(
+                assess(&identified, &candidate(caption, MatchStage::Resolved, Some(isrc)), level, MatchStage::Resolved)
+                    .dimensions
+                    .artists,
+                Comparison::Agree,
+                "{caption} {isrc} {level:?}"
+            );
+        }
+    }
+    assert!(one_edit_credit_variant("nothankyouu", "nothankyou"));
+    assert!(!one_edit_credit_variant("nothankyouuu", "nothankyou"));
+    assert!(!one_edit_credit_variant("abba", "abbo"));
+    assert!(!one_edit_credit_variant("madonna", "madonna"));
 }
 
 #[test]
@@ -263,8 +292,12 @@ fn traxsource_runtime_only_label_accepts_a_matching_generic_extension_as_probabl
         )
     };
     assert_eq!(assess_close(&options).action, MatchAction::Accept);
+    // Length limits only widen Flexible: a 1.5 s difference is runtime
+    // agreement, so a tighter 1 s limit cannot reject it.
     options.max_shorter_by_seconds = 1;
-    assert_eq!(assess_close(&options).action, MatchAction::Reject);
+    assert_eq!(assess_close(&options).action, MatchAction::Accept);
+    options.allow_different_lengths = false;
+    assert_eq!(assess_close(&options).action, MatchAction::Accept);
     for (caption, duration) in [
         ("DJ Chus, Someone Else - Foreva (Extended Mix)", 328.0),
         ("DJ Chus, SIIRO (ES) - Foreva (Other Remixer Remix)", 328.0),

@@ -781,7 +781,7 @@ pub(super) fn priority(
     candidate: &Candidate,
     result: CandidateGateResult,
     _level: MatchLevel,
-) -> (u8, u8, u8, u8, u8, u64, u8, u16, u8, u8) {
+) -> (u8, u8, u8, u8, u8, u8, u64, u8, u16, u8, u8) {
     let source_preference = if result.shared.relationship == MatchRelationship::Alternative {
         4
     } else if result.shared.proof_strength != ProofStrength::MetadataOnly {
@@ -820,12 +820,17 @@ pub(super) fn priority(
             || result.path != CandidateGatePath::PolicyInspect
             || !recording_match::youtube_presenter_inspection_hint(_track, candidate),
     );
+    // Only two extraction attempts exist: among equally assessed candidates,
+    // spend them on the most plausible (runtime, artist channel signal,
+    // album, version tags). Ordering only; acceptance is unchanged.
+    let plausibility = recording_match::search_plausibility_penalty(_track, candidate);
     (
         source_preference,
         relationship,
         action,
         result.shared.alternative_category,
         proof,
+        plausibility,
         duration_delta,
         presenter_priority,
         ambiguity,
@@ -2707,6 +2712,62 @@ mod tests {
         }
     }
     #[test]
+    fn search_ranking_spends_attempts_on_plausible_candidates_first() {
+        let request = Track {
+            title: "Song".into(),
+            artist: "Band".into(),
+            album: Some("Album".into()),
+            duration_seconds: Some(200.0),
+            ..Track::default()
+        };
+        let inspect = CandidateGateResult {
+            path: CandidateGatePath::PolicyInspect,
+            artist_alias_lookahead: false,
+            shared: SharedEvidenceRank {
+                relationship: MatchRelationship::Unresolved,
+                action: MatchAction::Inspect,
+                proof_strength: ProofStrength::MetadataOnly,
+                ambiguity_count: 0,
+                alternative_category: 0,
+            },
+        };
+        let candidate = |id: &str, title: &str, uploader: &str, duration: f64, album: Option<&str>| {
+            Candidate {
+                id: format!("youtube:{id}"),
+                provider: "youtube".into(),
+                title: title.into(),
+                uploader: Some(uploader.into()),
+                duration_seconds: Some(duration),
+                source_metadata: Some(json!({
+                    "provider":"youtube","sourceMetadataOrigin":"ytDlpCandidateMetadata",
+                    "resolvedProviderId":id,"track":title,"duration":duration,"album":album
+                })),
+                ..Candidate::default()
+            }
+        };
+        let topic = candidate("topic", "Song", "Band - Topic", 200.5, Some("Album"));
+        let lyric = candidate("lyric", "Song", "Lyrics Channel", 200.5, None);
+        let wrong_length = candidate("long", "Song", "Band", 260.0, None);
+        let live = candidate("live", "Song (Live)", "Band", 200.0, None);
+        for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
+            let rank = |candidate: &Candidate| priority(&request, candidate, inspect, level);
+            assert!(rank(&topic) < rank(&lyric), "{level:?}");
+            assert!(rank(&lyric) < rank(&wrong_length), "{level:?}");
+            assert!(rank(&lyric) < rank(&live), "{level:?}");
+            // Stronger policy evidence still outranks plausibility.
+            let probable = CandidateGateResult {
+                path: CandidateGatePath::PolicyProbable,
+                shared: SharedEvidenceRank {
+                    relationship: MatchRelationship::Probable,
+                    ..inspect.shared
+                },
+                ..inspect
+            };
+            assert!(priority(&request, &wrong_length, probable, level) < rank(&topic), "{level:?}");
+        }
+    }
+
+    #[test]
     fn live_amame_search_candidate_is_eligible_for_bounded_inspection() {
         let (_dir, store) = store();
         let track = Track {
@@ -2746,12 +2807,16 @@ mod tests {
             MatchLevel::Exact,
             &store,
         );
-        assert!(matches!(
-            gate.path,
-            CandidateGatePath::PolicyExact
-                | CandidateGatePath::PolicyProbable
-                | CandidateGatePath::PolicyInspect
-        ));
+        assert!(
+            matches!(
+                gate.path,
+                CandidateGatePath::PolicyExact
+                    | CandidateGatePath::PolicyProbable
+                    | CandidateGatePath::PolicyInspect
+            ),
+            "{gate:?} {:?}",
+            crate::recording_match::assess(&track, &candidate, MatchLevel::Exact, MatchStage::Search)
+        );
     }
     #[test]
     fn flexible_shared_rank_keeps_same_recording_ahead_of_version_alternative() {

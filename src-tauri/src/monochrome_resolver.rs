@@ -306,6 +306,19 @@ pub fn assess_playback_resource<'a>(
     response: &'a ResolverResponse,
     level: MatchLevel,
 ) -> Result<AssessedPlaybackResource<'a>, ResolverMatchFailure> {
+    assess_playback_resource_with(requested, response, |candidate| {
+        recording_match::assess(requested, candidate, level, MatchStage::Resolved)
+    })
+}
+
+/// As [`assess_playback_resource`], with the caller's resolved-stage
+/// assessment: playback supplies the user's matching level, Flexible options
+/// and verified artist-alias context, like the main source pipeline.
+pub fn assess_playback_resource_with<'a>(
+    requested: &Track,
+    response: &'a ResolverResponse,
+    assess: impl FnOnce(&Candidate) -> recording_match::MatchAssessment,
+) -> Result<AssessedPlaybackResource<'a>, ResolverMatchFailure> {
     let resource = response
         .direct_lossless_cenc_flac()
         .ok_or(ResolverMatchFailure::UnsupportedResource)?;
@@ -359,7 +372,7 @@ pub fn assess_playback_resource<'a>(
         })),
         ..Candidate::default()
     };
-    let assessment = recording_match::assess(requested, &candidate, level, MatchStage::Resolved);
+    let assessment = assess(&candidate);
     if assessment.action != MatchAction::Accept {
         return Err(ResolverMatchFailure::MatchRejected);
     }
@@ -946,6 +959,45 @@ mod tests {
             )
             .unwrap_err(),
             ResolverMatchFailure::SourceBindingMismatch
+        );
+    }
+
+    #[test]
+    fn resolver_uses_the_callers_policy_after_identity_guards() {
+        let response =
+            resolver_match_response("Alvafro", &["Latin Mafia & Fred again.."], "GBAHS2600508");
+        let shared = |action| {
+            move |candidate: &Candidate| {
+                let mut assessment = recording_match::assess(
+                    &resolver_requested_track(),
+                    candidate,
+                    MatchLevel::Flexible,
+                    MatchStage::Resolved,
+                );
+                assessment.action = action;
+                assessment
+            }
+        };
+        // The caller's decision (user level, Flexible options, aliases) is final.
+        let accepted =
+            assess_playback_resource_with(&resolver_requested_track(), &response, shared(MatchAction::Accept))
+                .expect("caller accepted");
+        assert_eq!(accepted.candidate.id, "monochrome:B0HCDL81N4");
+        assert_eq!(
+            assess_playback_resource_with(&resolver_requested_track(), &response, shared(MatchAction::Enrich))
+                .unwrap_err(),
+            ResolverMatchFailure::MatchRejected
+        );
+        // Identity guards still run first: the caller cannot accept a
+        // conflicting ISRC or a mismatched source binding.
+        let conflicting =
+            resolver_match_response("Alvafro", &["Latin Mafia & Fred again.."], "USABC2600001");
+        assert_eq!(
+            assess_playback_resource_with(&resolver_requested_track(), &conflicting, |_| {
+                panic!("identity conflict must not reach the policy")
+            })
+            .unwrap_err(),
+            ResolverMatchFailure::ConflictingIsrc
         );
     }
 

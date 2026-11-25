@@ -5186,7 +5186,7 @@ fn safe_setting_value(key: &str, value: &Value) -> bool {
         "downloadLayout" => matches!(value.as_str(), Some("flat" | "artistAlbum" | "playlist")),
         "playlistMirroringEnabled" => value.is_boolean(),
         "compactPlaybackBar" => value.is_boolean(),
-        "matchingLevel" => matches!(value.as_str(), Some("exact" | "balanced" | "flexible")),
+        "matchingLevel" => matches!(value.as_str(), Some("exact" | "balanced" | "strict" | "flexible")),
         "theme" => matches!(value.as_str(), Some("dark" | "light" | "system")),
         "previewDelayMs" => value.as_u64().is_some_and(|n| n <= 5000),
         "crossfadeSeconds" => value.as_u64().is_some_and(|n| (1..=12).contains(&n)),

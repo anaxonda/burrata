@@ -28,7 +28,7 @@ const settings: Setting[] = [
   { category: "general", label: "Compact playback bar", target: "compact-playback-setting", keywords: "appearance mini player layout size" },
   { category: "general", label: "Search suggestions", target: "search-suggestions-setting", keywords: "artist autocomplete typeahead completion" },
   { category: "playback", label: "Play from", target: "preferred-streaming-source", keywords: "primary preferred streaming source fallback order priority alternatives audio provider youtube soundcloud bandcamp monochrome" },
-  { category: "playback", label: "Recording matching", target: "recording-matching", keywords: "match identity exact balanced flexible remix live cover version alternatives" },
+  { category: "playback", label: "Recording matching", target: "recording-matching", keywords: "match identity strict exact balanced flexible remix live cover version alternatives" },
   { category: "playback", label: "Crossfade songs", target: "crossfade-settings", keywords: "transitions fade length duration blend gapless" },
   { category: "playback", label: "Fade when skipping", target: "soft-next-setting", keywords: "transitions soft next skip track" },
   { category: "playback", label: "Fade when picking a song", target: "soft-track-selection-setting", keywords: "transitions soft track selection crossfade" },
