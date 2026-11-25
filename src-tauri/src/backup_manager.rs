@@ -1783,6 +1783,22 @@ impl BackupManager {
         Ok(())
     }
 
+    pub(crate) fn stage_factory_reset(&self, protected_paths: &[PathBuf]) -> Result<(), String> {
+        const RESET: &str = "factory-reset";
+        self.reserve_job(RESET)?;
+        let result = pending_restore_exists(&self.data_dir).and_then(|pending| {
+            if pending {
+                Err("A backup restore is already pending. Restart Burrata to complete the restore first.".into())
+            } else {
+                crate::factory_reset::stage(&self.data_dir, protected_paths)
+            }
+        });
+        if result.is_err() {
+            self.release_job(RESET);
+        }
+        result
+    }
+
     fn trim_finished_jobs(&self) {
         let Ok(mut jobs) = self.jobs.lock() else {
             return;
@@ -1913,6 +1929,16 @@ impl BackupManager {
     }
 }
 
+pub(crate) fn pending_restore_exists(data_dir: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(data_dir.join(PENDING_RESTORE_FILE)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!(
+            "Could not check for a pending backup restore: {error}"
+        )),
+    }
+}
+
 fn hash_file_cancellable(path: &Path, canceled: &AtomicBool) -> Result<String, String> {
     let mut file = File::open(path).map_err(|e| e.to_string())?;
     let mut hasher = sha2::Sha256::new();
@@ -1931,7 +1957,7 @@ fn hash_file_cancellable(path: &Path, canceled: &AtomicBool) -> Result<String, S
 }
 
 #[cfg(unix)]
-fn free_bytes_available(path: &Path) -> Option<u64> {
+pub(crate) fn free_bytes_available(path: &Path) -> Option<u64> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let path = CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -3634,6 +3660,7 @@ fn preserve_current_machine_state(current: &Store, staged: &Store) -> Result<(),
     staged_settings.ffprobe_path = current_settings.ffprobe_path;
     staged_settings.js_runtime_path = current_settings.js_runtime_path;
     staged_settings.playlist_directories = current_settings.playlist_directories;
+    staged_settings.dj_xml_target_music_root = current_settings.dj_xml_target_music_root;
     staged_settings.download_audio_verification_enabled =
         current_settings.download_audio_verification_enabled;
     staged_settings.playback_diagnostics_enabled = current_settings.playback_diagnostics_enabled;
@@ -3647,6 +3674,7 @@ fn preserve_current_machine_state(current: &Store, staged: &Store) -> Result<(),
         let safe = serde_json::to_value(typed).map_err(|error| error.to_string())?;
         staged.set_json_preference("connections", &safe)?;
     }
+    crate::subsonic::preserve_current_connection(current, staged)?;
 
     if let Some(raw) = current.get_json_preference("connections_session_only")? {
         let accepted = [

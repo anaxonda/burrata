@@ -11,9 +11,13 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub(crate) const EVALUATOR_VERSION: &str = "42";
+#[path = "recording_match_beatport_release.rs"]
+mod beatport_release;
+pub(crate) use beatport_release::soundcloud_purchase_release_id;
+
+pub(crate) const EVALUATOR_VERSION: &str = "59";
 // Repeated whitespace is also a common uploader artist/title separator.
-const CAPTION_SEPARATORS: [&str; 5] = [" - ", " – ", " — ", " | ", "  "];
+const CAPTION_SEPARATORS: [&str; 8] = [" - ", " – ", " — ", " | ", "  ", "－", "｜", "："];
 
 /// Caption boundaries are presentation evidence, never a recording identifier.
 /// Quoted titles must be complete and balanced; dangling or nested quotes stay
@@ -495,22 +499,11 @@ pub(crate) fn verified_soulseek_folder_artist(candidate: &Candidate) -> Option<S
 fn strip_caption_presentation(mut raw: &str) -> &str {
     for _ in 0..4 {
         let bracketed = crate::matching::split_balanced_trailing_parenthetical(raw)
-            .or_else(|| raw.strip_suffix(']').and_then(|s| s.rsplit_once('[')));
+            .or_else(|| crate::matching::split_balanced_trailing_square_group(raw));
         let Some((base, label)) = bracketed else {
             break;
         };
-        if !matches!(
-            norm(label).as_str(),
-            "audio"
-                | "official audio"
-                | "audio oficial"
-                | "official video"
-                | "official music video"
-                | "official lyric video"
-                | "lyric video"
-                | "lyrics"
-                | "visualizer"
-        ) {
+        if !crate::recording_identity::is_presentation_label(label) {
             break;
         }
         raw = base.trim_end();
@@ -709,7 +702,12 @@ fn base_title(raw: &str) -> String {
             break;
         }
     }
-    let mut t = t.trim_end_matches([')', ']']).trim();
+    let without_closing_delimiters = t.trim_end_matches([')', ']']).trim();
+    let mut t = if without_closing_delimiters.is_empty() {
+        t.as_str()
+    } else {
+        without_closing_delimiters
+    };
     let low = t.to_ascii_lowercase();
     for marker in [
         " - with ",
@@ -735,7 +733,6 @@ fn base_title(raw: &str) -> String {
         " official music video",
         " official lyric video",
         " visualizer",
-        " preview",
     ] {
         if let Some(prefix) = normalized.strip_suffix(suffix) {
             normalized = prefix.trim().to_owned();
@@ -744,7 +741,12 @@ fn base_title(raw: &str) -> String {
     normalized
 }
 fn title_key(raw: &str) -> String {
-    base_title(raw).replace('\'', "")
+    base_title(raw)
+}
+
+pub(crate) fn same_retrieval_title(requested: &str, observed: &str) -> bool {
+    let requested = title_key(requested);
+    !requested.is_empty() && requested == title_key(observed)
 }
 fn features_match(expected: &[String], actual: &[String]) -> Comparison {
     if expected.is_empty() {
@@ -776,7 +778,7 @@ fn accent_folded_covers_requested_credits(expected: &[String], actual: &[String]
     let mut used_accent_variant = false;
     for requested in expected {
         let requested_key = norm_artist(requested);
-        let folded_key = crate::recording_identity::search_fold(requested);
+        let folded_key = crate::recording_identity::artist_search_fold(requested);
         if requested_key.is_empty() || folded_key.is_empty() {
             return false;
         }
@@ -787,7 +789,7 @@ fn accent_folded_covers_requested_credits(expected: &[String], actual: &[String]
             .iter()
             .enumerate()
             .filter(|(_, candidate)| {
-                crate::recording_identity::search_fold(candidate) == folded_key
+                crate::recording_identity::artist_search_fold(candidate) == folded_key
             })
             .collect::<Vec<_>>();
         if matches.len() != 1 || !matched_actual.insert(matches[0].0) {
@@ -810,7 +812,7 @@ fn search_folded_covers_requested_credits(expected: &[String], actual: &[String]
     let mut matched_actual = std::collections::HashSet::new();
     for requested in expected {
         let requested_key = norm_artist(requested);
-        let folded_key = crate::recording_identity::search_fold(requested);
+        let folded_key = crate::recording_identity::artist_search_fold(requested);
         if requested_key.is_empty() || folded_key.is_empty() {
             return false;
         }
@@ -821,7 +823,7 @@ fn search_folded_covers_requested_credits(expected: &[String], actual: &[String]
             .iter()
             .enumerate()
             .filter(|(_, candidate)| {
-                crate::recording_identity::search_fold(candidate) == folded_key
+                crate::recording_identity::artist_search_fold(candidate) == folded_key
             })
             .collect::<Vec<_>>();
         if matches.len() != 1 || !matched_actual.insert(matches[0].0) {
@@ -906,6 +908,15 @@ fn prepared_semantic_observations(
                 | "sourceMetadata.mix"
                 | "sourceMetadata.performanceVersion"
         ) {
+            if field == "version"
+                && crate::matching::parse_runtime_only_version(&observation.parsed.original)
+                    .is_some()
+            {
+                // A catalog clock supplies duration evidence. An empty version
+                // key here would otherwise be treated as an explicit Original
+                // alongside a named edition already present in the title.
+                continue;
+            }
             if !observation.parsed.original.trim().is_empty() {
                 values.push(semantic_version(
                     context_title,
@@ -963,14 +974,37 @@ fn prepared_semantic_observations(
 /// intentionally does not infer that two different performance/mix labels
 /// identify one recording just because they occur together.
 fn conflicting_semantic_observations(values: &[String]) -> bool {
-    if values.len() <= 1 {
-        return false;
+    #[derive(PartialEq)]
+    enum EditionFacet {
+        Mastering,
+        Performance,
+        Arrangement,
+        Mix,
+        Edit,
     }
-    let mastering = values
-        .iter()
-        .filter(|value| crate::recording_identity::is_release_version(value))
-        .count();
-    !(values.len() == 2 && mastering == 1)
+    let facet = |value: &str| {
+        if crate::recording_identity::is_release_version(value) {
+            return Some(EditionFacet::Mastering);
+        }
+        match version_kind(value).as_str() {
+            "live" => Some(EditionFacet::Performance),
+            "acoustic" | "instrumental" | "a cappella" => Some(EditionFacet::Arrangement),
+            "remix" | "dub" => Some(EditionFacet::Mix),
+            "radio edit" | "extended mix" | "edit" => Some(EditionFacet::Edit),
+            _ => None,
+        }
+    };
+    values.iter().enumerate().any(|(index, left)| {
+        values[index + 1..]
+            .iter()
+            .any(|right| match (facet(left), facet(right)) {
+                (Some(a), Some(b)) => a == b,
+                (Some(EditionFacet::Mastering), None) | (None, Some(EditionFacet::Mastering)) => {
+                    false
+                }
+                _ => true,
+            })
+    })
 }
 
 fn prepared_unknown_annotation(
@@ -1003,6 +1037,154 @@ fn prepared_unknown_annotation(
                             })
                     }))
         })
+}
+
+fn captured_traxsource_collaboration_edition(track: &Track) -> Option<&str> {
+    let manual = &track.provenance["manualFields"];
+    if track.provider != "traxsource"
+        || track.playback_range.is_some()
+        || [
+            "title",
+            "version",
+            "artist",
+            "artistCredits",
+            "durationSeconds",
+        ]
+        .iter()
+        .any(|field| manual[*field] == true)
+    {
+        return None;
+    }
+    let version = track.version.as_deref()?;
+    let (edition, clock) = crate::matching::split_balanced_trailing_parenthetical(version)?;
+    let duration = crate::matching::parse_runtime_only_version(&format!("({clock})"))?;
+    if (valid_duration(track.duration_seconds)? - duration).abs() > 1.0
+        || !crate::matching::has_exact_chart_version_capture(track, version)
+    {
+        return None;
+    }
+    let (left, right) = edition
+        .split_once(" x ")
+        .or_else(|| edition.split_once(" X "))?;
+    let (left, right) = (norm_artist(left), norm_artist(right));
+    let credits = structured_primary_credits(track, &track.artist);
+    let [first, second] = credits.as_slice() else {
+        return None;
+    };
+    let (first, second) = (norm_artist(first), norm_artist(second));
+    (!left.is_empty() && left != right && (left, right) == (first, second)).then_some(edition)
+}
+
+fn split_captured_chart_edition<'a>(
+    raw: &'a str,
+    requested_title: &str,
+    edition: Option<&str>,
+) -> Option<&'a str> {
+    let edition = edition?;
+    let (title, suffix) = crate::matching::split_balanced_trailing_parenthetical(raw)
+        .or_else(|| crate::matching::split_balanced_trailing_square_group(raw))?;
+    let requested_title =
+        crate::matching::normalize_title_ignoring_intraword_apostrophes(requested_title);
+    (!requested_title.is_empty()
+        && crate::matching::normalize_title_ignoring_intraword_apostrophes(title)
+            == requested_title
+        && crate::matching::normalize(suffix) == crate::matching::normalize(edition))
+    .then_some(title)
+}
+
+/// Require a label already present on the exact captured occurrence. The
+/// generated distributor can spell out the corporate suffix on the same name.
+fn captured_chart_names_distributor(track: &Track, distributor: &str) -> bool {
+    let (Some(label), Some(version)) = (track.label.as_deref(), track.version.as_deref()) else {
+        return false;
+    };
+    if track.provenance["manualFields"]["label"] == true {
+        return false;
+    }
+    let distributor = norm(distributor);
+    if distributor.is_empty()
+        || !label.split('/').any(|name| {
+            let name = norm(name);
+            !name.is_empty()
+                && (name == distributor
+                    || distributor.strip_suffix(" enterprises") == Some(name.as_str()))
+        })
+    {
+        return false;
+    }
+    track.provenance["rawCaptures"]
+        .as_array()
+        .is_some_and(|captures| {
+            captures.iter().any(|row| {
+                row["providerId"].as_str() == Some(track.provider_id.as_str())
+                    && row["sourceUrl"].as_str() == Some(track.source_url.as_str())
+                    && row["title"].as_str() == Some(track.title.as_str())
+                    && row["version"].as_str() == Some(version)
+                    && row["label"].as_str() == Some(label)
+            })
+        })
+}
+
+// A fresh distributor-generated recording corroborates the exact chart's
+// two leading credits without classifying the additional names as writers
+// or declaring the performer list complete.
+fn captured_collaboration_matches_distributor(
+    track: &Track,
+    candidate: &Candidate,
+    meta: &Value,
+    edition: Option<&str>,
+    names: &[String],
+) -> bool {
+    let (Some(edition), Some(id), Some(generated), [primary, partner, ..]) = (
+        edition,
+        candidate.id.strip_prefix("youtube:"),
+        meta["youtubeGeneratedArtistCredits"].as_array(),
+        names,
+    ) else {
+        return false;
+    };
+    candidate.provider == "youtube"
+        && candidate.url == format!("https://www.youtube.com/watch?v={id}")
+        && id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        && meta["provider"] == "youtube"
+        && meta["sourceMetadataOrigin"] == "ytDlpFullInfo"
+        && meta["resolvedProviderId"].as_str() == Some(id)
+        && meta["identityMetadataUncertain"] != true
+        && meta["channelIsVerified"] == true
+        && meta["channelId"]
+            .as_str()
+            .is_some_and(crate::youtube_recording_metadata::channel_id)
+        && meta["channel"]
+            .as_str()
+            .is_some_and(|name| norm_artist(name) == norm_artist(primary))
+        && meta["youtubeGeneratedDistributor"]
+            .as_str()
+            .is_some_and(|name| captured_chart_names_distributor(track, name))
+        && norm(edition) == norm(&format!("{primary} x {partner}"))
+        && generated.len() == names.len()
+        && generated
+            .iter()
+            .zip(names)
+            .all(|(observed, name)| observed.as_str() == Some(name))
+        && split_captured_chart_edition(&candidate.title, &track.title, Some(edition)).is_some()
+        && meta["track"].as_str().is_some_and(|title| {
+            split_captured_chart_edition(title, &track.title, Some(edition)).is_some()
+        })
+        && valid_duration(track.duration_seconds)
+            .zip(valid_duration(candidate.duration_seconds))
+            .zip(valid_duration(meta["duration"].as_f64()))
+            .is_some_and(|((requested, actual), extracted)| {
+                (requested - actual).abs() <= 1.0 && (actual - extracted).abs() < 0.001
+            })
+        && candidate
+            .chapters
+            .as_ref()
+            .is_none_or(|chapters| chapters.is_empty())
+        && meta["isPreview"] != true
+        && meta["isFullAlbum"] != true
 }
 
 fn verified_request_catalog(track: &Track) -> bool {
@@ -1298,6 +1480,138 @@ fn requested_credit_parts(artist: &str, guests: &[String]) -> Vec<String> {
         .chain(guests.iter().cloned())
         .collect()
 }
+
+fn split_corroborated_credits(credit: &str, names: &[String]) -> Option<Vec<String>> {
+    if names.len() < 2 {
+        return None;
+    }
+    let observed = names
+        .iter()
+        .map(|name| norm_artist(name))
+        .collect::<std::collections::HashSet<_>>();
+    if observed.contains(&norm_artist(credit)) {
+        return None;
+    }
+    static SEPARATORS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)[，、،×]|\s+(?:x|and|&)\s+").expect("credit separators")
+    });
+    let parts = SEPARATORS.split(credit).map(str::trim).collect::<Vec<_>>();
+    let mut seen = std::collections::HashSet::new();
+    (parts.len() > 1
+        && parts.iter().all(|part| {
+            let key = norm_artist(part);
+            !key.is_empty() && observed.contains(&key) && seen.insert(key)
+        }))
+    .then(|| parts.into_iter().map(str::to_owned).collect())
+}
+
+fn named_remix_credit(version: &str, decimal_separator: char) -> Option<&str> {
+    version
+        .strip_suffix(" extended remix")
+        .or_else(|| version.strip_suffix(" extended mix"))
+        .or_else(|| version.strip_suffix(" remix"))
+        .or_else(|| version.strip_suffix(" remix full vocal version"))
+        .or_else(|| crate::recording_identity::numbered_remix_name(version, decimal_separator))
+}
+
+/// Early chart imports flattened performer and remixer names into one
+/// comma-separated string. Reinterpret those slots only when both the
+/// original import and the fresh source caption name the same full remix.
+fn captured_chart_composite_remixers(
+    track: &Track,
+    caption: &str,
+    primary_credits: &[String],
+) -> Option<Vec<String>> {
+    let version = track.version.as_deref()?;
+    if !matches!(track.provider.as_str(), "beatport" | "traxsource")
+        || track.provider_id.is_empty()
+        || !track.provider_id.bytes().all(|byte| byte.is_ascii_digit())
+        || track.id != format!("{}:{}", track.provider, track.provider_id)
+        || track.provenance["sourceKind"] != "chart"
+        || track.provenance["captureProvider"].as_str() != Some(track.provider.as_str())
+        || ["artist", "artistCredits", "title", "version"]
+            .iter()
+            .any(|field| track.provenance["manualFields"][*field] == true)
+        || !(3..=16).contains(&primary_credits.len())
+    {
+        return None;
+    }
+    let mut credit_keys = primary_credits
+        .iter()
+        .map(|name| norm_artist(name))
+        .collect::<Vec<_>>();
+    if !track
+        .artist
+        .split(',')
+        .map(norm_artist)
+        .eq(credit_keys.iter().map(String::as_str))
+    {
+        return None;
+    }
+    credit_keys.sort_unstable();
+    if credit_keys.first().is_some_and(String::is_empty)
+        || credit_keys.windows(2).any(|pair| pair[0] == pair[1])
+    {
+        return None;
+    }
+    // The exact provider refresh can reorder artist rows. Only permit that
+    // change when its request-local observation binds the same track and mix.
+    let refreshed_credit_order =
+        serde_json::from_value::<Track>(track.provenance["playbackCatalogAnnotations"].clone())
+            .ok()
+            .is_some_and(|fresh| {
+                native_catalog_annotation_source(&fresh)
+                    && fresh.provider == track.provider
+                    && fresh.provider_id == track.provider_id
+                    && fresh.title == track.title
+                    && fresh.version == track.version
+                    && fresh.artist == track.artist
+                    && fresh.duration_seconds == track.duration_seconds
+            });
+    let mut captures = track.provenance["rawCaptures"]
+        .as_array()?
+        .iter()
+        .filter(|row| {
+            row["providerId"].as_str() == Some(track.provider_id.as_str())
+                && row["sourceUrl"].as_str() == Some(track.source_url.as_str())
+        })
+        .peekable();
+    if captures.peek().is_none()
+        || !captures.all(|row| {
+            row["title"].as_str() == Some(track.title.as_str())
+                && row["version"].as_str() == Some(version)
+                && (row["artistCredits"].is_null()
+                    || row["artistCredits"].as_array().is_some_and(Vec::is_empty))
+                && row["artist"].as_str().is_some_and(|artist| {
+                    if artist == track.artist {
+                        return true;
+                    }
+                    if !refreshed_credit_order {
+                        return false;
+                    }
+                    let mut captured = artist.split(',').map(norm_artist).collect::<Vec<_>>();
+                    captured.sort_unstable();
+                    captured == credit_keys
+                })
+        })
+    {
+        return None;
+    }
+    // Preserve explicit joins in both raw version labels. Generic version
+    // normalization would turn an ampersand into a space, obscuring the
+    // distinction between two named remixers and an atomic act name.
+    let composite_credits = |label: &str| {
+        let label = label.trim().to_lowercase();
+        let names = split_corroborated_credits(named_remix_credit(&label, '.')?, primary_credits)?;
+        let keys = names.iter().map(|name| norm_artist(name)).collect::<Vec<_>>();
+        Some(keys)
+    };
+    let request_remixers = composite_credits(version)?;
+    let caption_remixers = composite_credits(&caption_semantic_version(caption)?)?;
+    (request_remixers.len() < primary_credits.len() && request_remixers == caption_remixers)
+        .then_some(request_remixers)
+}
+
 fn valid_artist_credit_set_alias(
     track: &Track,
     alias: &crate::recording_identity::VerifiedArtistCreditSetVariant,
@@ -1398,13 +1712,27 @@ fn structured_primary_credits(track: &Track, fallback_artist: &str) -> Vec<Strin
             .unwrap_or_default();
     }
     let identity = RecordingIdentity::from_track(track);
-    let credits = identity
+    let mut credits = identity
         .credits
         .into_iter()
         .filter(|credit| crate::recording_identity::is_primary_performer_role(&credit.role))
         .map(|credit| credit.name)
         .filter(|name| !name.trim().is_empty())
         .collect::<Vec<_>>();
+    // MoBlack's Sambei credits and the Beatport release both spell the name
+    // NOTHANKYOU. Traxsource's occurrence has an extra U. Apply the correction
+    // to this catalog occurrence only, and keep saved/user-edited tags intact.
+    // https://moblack.bandcamp.com/track/sambei
+    // https://www.beatport.com/release/sambei/7598231
+    if track.provider == "traxsource"
+        && track.provider_id == "15140553"
+        && track.source_url == "https://www.traxsource.com/track/15140553/sambei-extended-mix"
+        && track.title == "Sambei"
+        && track.provenance["manualFields"]["artistCredits"] != true
+        && credits == ["Eran Hersh", "Aycond", "NOTHANKYOUU"]
+    {
+        credits[2] = "NOTHANKYOU".into();
+    }
     // A structured row preserves each credited artist as an atomic name even
     // when it is not complete enough to close the request's performer set.
     if !credits.is_empty() {
@@ -2018,7 +2346,7 @@ fn collaboration_caption_credits(prefix: &str, expected: &[String]) -> Vec<Strin
                 marker => marker.to_ascii_lowercase(),
             })
             .collect::<Vec<_>>();
-        (crate::recording_identity::search_fold(name), joins)
+        (crate::recording_identity::artist_search_fold(name), joins)
     };
     let mut remaining = expected
         .iter()
@@ -2055,6 +2383,73 @@ fn collaboration_caption_credits(prefix: &str, expected: &[String]) -> Vec<Strin
     }
 }
 
+fn presenter_caption_credits(
+    prefix: &str,
+    expected: &[String],
+    corroborates_presenter: impl FnOnce(&str) -> bool,
+) -> Vec<String> {
+    static PRESENTS: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\s+presents\s+").unwrap());
+    let Some(join) = PRESENTS.find(prefix) else {
+        return Vec::new();
+    };
+    let presenter = &prefix[..join.start()];
+    let presenter_key = crate::recording_identity::artist_search_fold(presenter);
+    if !expected
+        .iter()
+        .any(|name| crate::recording_identity::artist_search_fold(name) == presenter_key)
+        || !corroborates_presenter(presenter)
+    {
+        return Vec::new();
+    }
+    collaboration_caption_credits(&format!("{presenter}, {}", &prefix[join.end()..]), expected)
+}
+
+/// Rank two already-inspectable YouTube results. Search captions and the
+/// display uploader can choose which to inspect first, but cannot prove
+/// recording identity. Resolved matching still requires the verified channel.
+pub(crate) fn youtube_presenter_inspection_hint(track: &Track, candidate: &Candidate) -> bool {
+    if candidate.provider != "youtube"
+        || candidate.title.len() > 512
+        || !candidate
+            .title
+            .as_bytes()
+            .windows(b"presents".len())
+            .any(|part| part.eq_ignore_ascii_case(b"presents"))
+        || track
+            .version
+            .as_ref()
+            .is_some_and(|version| !version.trim().is_empty())
+        || parse_recording_text(&track.title)
+            .semantic_versions()
+            .next()
+            .is_some()
+    {
+        return false;
+    }
+    let Some(uploader) = candidate.uploader.as_deref() else {
+        return false;
+    };
+    let expected = crate::recording_identity::declared_credit_names(track)
+        .unwrap_or_else(|| split_credits(&track.artist));
+    if !(2..=16).contains(&expected.len()) {
+        return false;
+    }
+    let title = title_key(&base_title(&track.title));
+    caption_splits(&candidate.title, false).any(|(prefix, suffix)| {
+        title_key(&base_title(suffix)) == title
+            && guest_from_title(suffix).is_empty()
+            && parse_recording_text(suffix)
+                .semantic_versions()
+                .next()
+                .is_none()
+            && !presenter_caption_credits(prefix, &expected, |presenter| {
+                uploader_matches_request_artist(uploader, presenter)
+            })
+            .is_empty()
+    })
+}
+
 /// Interpret collaboration joins only between the complete requested credits.
 /// Accent folding supplies comparison evidence for the source caption.
 fn request_scoped_collaboration_caption(
@@ -2077,13 +2472,52 @@ fn request_scoped_collaboration_caption(
     {
         return Vec::new();
     }
+    let verified_youtube_channel = |artist: &str| {
+        candidate.provider == "youtube"
+            && meta["provider"] == "youtube"
+            && meta["sourceMetadataOrigin"] == "ytDlpFullInfo"
+            && meta["channelIsVerified"] == true
+            && meta["identityMetadataUncertain"] != true
+            && meta["channel"]
+                .as_str()
+                .is_some_and(|channel| uploader_matches_request_artist(channel, artist))
+    };
     for (prefix, suffix) in caption_splits(&candidate.title, false) {
-        if title_key(&base_title(suffix)) != title_key(requested_title)
-            || !guest_from_title(suffix).is_empty()
-        {
+        if title_key(&base_title(suffix)) != title_key(requested_title) {
             continue;
         }
-        let credits = collaboration_caption_credits(prefix, expected);
+        let credits = if guest_from_title(suffix).is_empty() {
+            let mut credits = collaboration_caption_credits(prefix, expected);
+            if credits.is_empty() {
+                // A presenter can be one of the catalog artists. Require the
+                // fresh verified presenter channel and the full requested
+                // lineup before interpreting "presents" as a credit boundary.
+                credits = presenter_caption_credits(prefix, expected, |presenter| {
+                    verified_youtube_channel(presenter)
+                        && meta["channelId"]
+                            .as_str()
+                            .is_some_and(crate::youtube_recording_metadata::channel_id)
+                });
+            }
+            credits
+        } else if let Some((group, lineup)) =
+            crate::matching::split_balanced_trailing_parenthetical(prefix)
+        {
+            // A group can name its members in parentheses and its guest on
+            // the recording title. Use this shape only when the verified
+            // channel independently corroborates the group.
+            if !verified_youtube_channel(group) {
+                continue;
+            }
+            let guests = caption_feature_credits(suffix);
+            if guests.is_empty() {
+                continue;
+            }
+            let caption = format!("{group}, {lineup}, {}", guests.join(", "));
+            collaboration_caption_credits(&caption, expected)
+        } else {
+            continue;
+        };
         if !credits.is_empty() {
             return credits;
         }
@@ -2098,7 +2532,7 @@ struct RequestCorroboratedCaptionOrientation {
 }
 
 fn uploader_matches_request_artist(uploader: &str, requested_artist: &str) -> bool {
-    let requested = crate::recording_identity::search_fold(
+    let requested = crate::recording_identity::artist_search_fold(
         &crate::matching::normalize_single_artist_name(requested_artist),
     );
     if requested.is_empty() {
@@ -2108,13 +2542,13 @@ fn uploader_matches_request_artist(uploader: &str, requested_artist: &str) -> bo
     if uploader.is_empty() {
         return false;
     }
-    if crate::recording_identity::search_fold(&uploader) == requested {
+    if crate::recording_identity::artist_search_fold(&uploader) == requested {
         return true;
     }
     for suffix in [" official", " oficial", " topic"] {
         if let Some(base) = uploader.strip_suffix(suffix) {
             if !base.trim().is_empty()
-                && crate::recording_identity::search_fold(base.trim()) == requested
+                && crate::recording_identity::artist_search_fold(base.trim()) == requested
             {
                 return true;
             }
@@ -2164,7 +2598,7 @@ fn request_corroborated_caption_orientation(
         }
     }
     let requested_artist = track.artist.trim();
-    let requested_artist_key = crate::recording_identity::search_fold(requested_artist);
+    let requested_artist_key = crate::recording_identity::artist_search_fold(requested_artist);
     if requested_artist_key.is_empty()
         || matches!(
             requested_artist_key.as_str(),
@@ -2225,9 +2659,9 @@ fn request_corroborated_caption_orientation(
             continue;
         }
         let right_artist_matches =
-            crate::recording_identity::search_fold(right) == requested_artist_key;
-        let left_title_matches = crate::recording_identity::search_fold(&title_key(left))
-            == crate::recording_identity::search_fold(&requested_title_key);
+            crate::recording_identity::artist_search_fold(right) == requested_artist_key;
+        let left_title_matches = crate::recording_identity::title_search_fold(&title_key(left))
+            == crate::recording_identity::title_search_fold(&requested_title_key);
         if !right_artist_matches || !left_title_matches {
             continue;
         }
@@ -2235,9 +2669,9 @@ fn request_corroborated_caption_orientation(
         // the ordinary artist-first orientation. That protects short or
         // identical artist/title captions from ambiguous reinterpretation.
         let left_artist_matches =
-            crate::recording_identity::search_fold(left) == requested_artist_key;
-        let right_title_matches = crate::recording_identity::search_fold(&title_key(right))
-            == crate::recording_identity::search_fold(&requested_title_key);
+            crate::recording_identity::artist_search_fold(left) == requested_artist_key;
+        let right_title_matches = crate::recording_identity::title_search_fold(&title_key(right))
+            == crate::recording_identity::title_search_fold(&requested_title_key);
         if left_artist_matches && right_title_matches {
             continue;
         }
@@ -2259,9 +2693,9 @@ fn request_corroborated_caption_orientation(
     // mistaken left-side value. Ignore only that value or the corroborated
     // right-side artist; any third artist remains a contradiction.
     if field_artist_names(meta).iter().any(|name| {
-        crate::recording_identity::search_fold(name)
-            != crate::recording_identity::search_fold(&orientation.title)
-            && crate::recording_identity::search_fold(name) != requested_artist_key
+        crate::recording_identity::artist_search_fold(name)
+            != crate::recording_identity::artist_search_fold(&orientation.title)
+            && crate::recording_identity::artist_search_fold(name) != requested_artist_key
     }) {
         return None;
     }
@@ -2320,6 +2754,8 @@ struct ComparisonFacts {
     requested_version: String,
     actual_kind: String,
     requested_kind: String,
+    runtime_only_version: bool,
+    runtime_only_extended_label: bool,
     target_runtime: Option<f64>,
     candidate_runtime: Option<f64>,
     authoritative: bool,
@@ -2330,7 +2766,7 @@ struct ComparisonFacts {
     exact_recording_bound: bool,
     topic_full: bool,
     contextual_game_title: bool,
-    caption_orientation_requires_full_info: bool,
+    requires_fresh_credit_evidence: bool,
     linked: bool,
     explicit_alt: bool,
     full_album_content: bool,
@@ -2344,6 +2780,7 @@ struct ComparisonFacts {
     unresolved_annotation: bool,
     unresolved_candidate_title_gloss: bool,
     catalog_annotation_title_gloss: bool,
+    captured_distributor_collaboration: bool,
     empty_title: bool,
     empty_artist: bool,
     conflicting_request_versions: bool,
@@ -2482,6 +2919,7 @@ pub struct ScopedArtistCreditSetAliasEvidence {
 fn prepare_observations(
     track: &Track,
     candidate: &Candidate,
+    captured_edition: Option<&str>,
 ) -> (PreparedRecordingEvidence, PreparedRecordingEvidence) {
     let source_metadata = candidate.source_metadata.as_ref().unwrap_or(&Value::Null);
     let filename_observations = verified_soulseek_filename_observations(candidate, source_metadata);
@@ -2505,6 +2943,19 @@ fn prepare_observations(
                 })
             {
                 annotation.kind = AnnotationKind::EstablishedLabel;
+            }
+        }
+        parsed
+    };
+    let parse_candidate_title = |raw: &str| {
+        let mut parsed = parse_text(raw);
+        // The exact chart gives this otherwise ambiguous suffix edition meaning.
+        // Keep the original caption and do not change performer or source proof.
+        if split_captured_chart_edition(raw, &track.title, captured_edition).is_some() {
+            if let Some(annotation) = parsed.annotations.last_mut() {
+                if annotation.kind == AnnotationKind::Unresolved {
+                    annotation.kind = AnnotationKind::SemanticVersion;
+                }
             }
         }
         parsed
@@ -2662,7 +3113,7 @@ fn prepare_observations(
                 &candidate_group,
                 EvidenceAuthority::UploaderCaption,
             ),
-            parsed: parse_text(&candidate.title),
+            parsed: parse_candidate_title(&candidate.title),
         });
     }
     if let Some(orientation) = &caption_orientation {
@@ -2705,7 +3156,11 @@ fn prepare_observations(
                         EvidenceAuthority::ProviderMetadata
                     },
                 ),
-                parsed: parse_text(text),
+                parsed: if matches!(field, "track" | "catalogTitle") {
+                    parse_candidate_title(text)
+                } else {
+                    parse_text(text)
+                },
             });
         }
     }
@@ -2817,17 +3272,20 @@ fn prepare_with_primary_credit_override_and_mode(
     verified_credit_set_alias: Option<&crate::recording_identity::VerifiedArtistCreditSetVariant>,
     lexical_credit_override: bool,
 ) -> PreparedMatchInput {
+    let track = &crate::matching::chart_playback_identity(track);
     let enabled = crate::diagnostic_metrics::is_enabled();
     let started = enabled.then(std::time::Instant::now);
     let cpu_started = enabled
         .then(crate::diagnostic_metrics::thread_cpu_time_ns)
         .flatten();
-    let (request, candidate_evidence) = prepare_observations(track, candidate);
+    let captured_edition = captured_traxsource_collaboration_edition(track);
+    let (request, candidate_evidence) = prepare_observations(track, candidate, captured_edition);
     let facts = build_comparison(
         track,
         candidate,
         &request,
         &candidate_evidence,
+        captured_edition,
         primary_credit_override,
         recording_scoped_title_alias,
         verified_name_alias,
@@ -2934,6 +3392,7 @@ fn build_comparison(
     candidate: &Candidate,
     request_evidence: &PreparedRecordingEvidence,
     candidate_evidence: &PreparedRecordingEvidence,
+    captured_edition: Option<&str>,
     primary_credit_override: Option<&[String]>,
     recording_scoped_title_alias: bool,
     verified_name_alias: Option<(&str, &str)>,
@@ -3005,6 +3464,10 @@ fn build_comparison(
                 .map(|orientation| orientation.title.clone())
         })
         .or_else(|| title_first_caption.as_ref().map(|(title, _)| title.clone()))
+        .or_else(|| {
+            split_captured_chart_edition(raw_candidate, &track.title, captured_edition)
+                .map(str::to_owned)
+        })
         .unwrap_or_else(|| {
             if canonical_catalog.is_some() {
                 bound_catalog_title(raw_candidate, &wanted_title, meta, known_label)
@@ -3012,10 +3475,13 @@ fn build_comparison(
                 caption_track_title(raw_candidate, &wanted_title, caption_title, known_label)
             }
         });
-    let requested_version = track
+    let catalog_version = track
         .version
         .as_deref()
-        .filter(|value| !value.trim().is_empty())
+        .filter(|value| !value.trim().is_empty());
+    let printed_runtime = catalog_version.and_then(crate::matching::parse_runtime_only_version);
+    let requested_version = catalog_version
+        .filter(|_| printed_runtime.is_none())
         .or(request_title.version.as_deref())
         .unwrap_or("");
     let observations = prepared_semantic_observations(
@@ -3054,18 +3520,62 @@ fn build_comparison(
     } else {
         request_observations.join(" ")
     };
-    let actual_semantic = semantic_version(&candidate_title, &actual_version);
-    let same_remix = version_kind(&requested_semantic) == "remix"
-        && version_kind(&actual_semantic) == "remix"
-        && requested_semantic == actual_semantic;
-    let mut comparison_artist = track.artist.clone();
-    if same_remix {
-        let pieces = split_credits(&comparison_artist);
-        if pieces.len() > 1 && norm(&requested_semantic).contains(&norm(&pieces[1])) {
-            comparison_artist = pieces[0].clone();
+    let actual_semantic = if conflicting_candidate_versions || observations.is_empty() {
+        semantic_version(&candidate_title, &actual_version)
+    } else {
+        observations.join(" ")
+    };
+    let components = |values: Vec<String>, fallback: &str| {
+        if values.is_empty() && !fallback.is_empty() {
+            vec![fallback.to_owned()]
+        } else {
+            values
         }
-    }
+    };
+    let request_observations = components(request_observations, &requested_semantic);
+    let observations = components(observations, &actual_semantic);
+    let shared_remix_name = (!conflicting_request_versions
+        && !conflicting_candidate_versions
+        && request_observations == observations)
+        .then(|| {
+            request_observations
+                .iter()
+                .find_map(|version| named_remix_credit(version, ' '))
+        })
+        .flatten();
+    let release_caption = (!lexical_credit_override
+        && primary_credit_override.is_none()
+        && !conflicting_request_versions
+        && !conflicting_candidate_versions)
+        .then(|| {
+            beatport_release::release_caption(
+                track,
+                candidate,
+                meta,
+                &request_observations,
+                &observations,
+            )
+        })
+        .flatten();
+    let (observations, actual_semantic) = if release_caption.is_some() {
+        actual_version = requested_semantic.clone();
+        (request_observations.clone(), requested_semantic.clone())
+    } else {
+        (observations, actual_semantic)
+    };
+    let comparison_artist = &track.artist;
+    let classical_caption_match = track.provider == "musicbrainz"
+        && [Some(caption_title), meta["track"].as_str(), canonical_catalog]
+            .into_iter()
+            .flatten()
+            .all(|observed| {
+                crate::classical_movement_title::bwv_movement_titles_equivalent(
+                    &track.title,
+                    observed,
+                )
+            });
     let unresolved_annotation = !recording_scoped_title_alias
+        && !classical_caption_match
         && prepared_unknown_annotation(
             candidate_evidence,
             &wanted_title,
@@ -3088,14 +3598,14 @@ fn build_comparison(
     let catalog_annotation_title_gloss = gloss_match.catalog_annotations_corroborated;
     let empty_title =
         title_key(&request_title.title).is_empty() || title_key(&candidate_title).is_empty();
-    let title = if recording_scoped_title_alias {
+    let title = if recording_scoped_title_alias || classical_caption_match {
         Comparison::Agree
     } else if empty_title || unresolved_annotation {
         Comparison::Unknown
     } else if title_key(&request_title.title) == title_key(&candidate_title)
         || caption_orientation.is_some()
-            && crate::recording_identity::search_fold(&title_key(&request_title.title))
-                == crate::recording_identity::search_fold(&title_key(&candidate_title))
+            && crate::recording_identity::title_search_fold(&title_key(&request_title.title))
+                == crate::recording_identity::title_search_fold(&title_key(&candidate_title))
     {
         Comparison::Agree
     } else {
@@ -3138,7 +3648,97 @@ fn build_comparison(
     let mut request_primary_credits = primary_credit_override
         .filter(|credits| !credits.is_empty() && credits.len() <= 16)
         .map(ToOwned::to_owned)
-        .unwrap_or_else(|| structured_primary_credits(track, &comparison_artist));
+        .unwrap_or_else(|| structured_primary_credits(track, comparison_artist));
+    // An artist join can also be part of an act's name. Require separate
+    // source credits before splitting an unstructured request display name.
+    if primary_credit_override.is_none()
+        && request_identity.credits.is_empty()
+        && !request_credit_source_uncertain
+        && track.provenance["manualFields"]["artist"] != true
+        && !artist_array_observation.uncertain
+    {
+        let observed_names = &artist_array_observation.names;
+        if explicit_performer_credit_completeness(candidate, meta)
+            && observed_names
+                .iter()
+                .any(|name| norm_artist(name) == norm_artist(comparison_artist))
+        {
+            request_primary_credits = vec![comparison_artist.clone()];
+        } else {
+            request_primary_credits = request_primary_credits
+                .into_iter()
+                .flat_map(|credit| {
+                    split_corroborated_credits(&credit, observed_names)
+                        .unwrap_or_else(|| vec![credit])
+                })
+                .collect();
+        }
+    }
+    // A named remixer may also appear as a catalog artist. When both sides
+    // name the same remix, its version already identifies that credit; the
+    // caption need only identify the remaining performers.
+    let source_bound_extractor_caption =
+        matches!(
+            meta["sourceMetadataOrigin"].as_str(),
+            Some("ytDlpCandidateMetadata" | "ytDlpFullInfo")
+        ) && matches!(candidate.provider.as_str(), "youtube" | "soundcloud")
+            && candidate.id.split_once(':').is_some_and(|(provider, id)| {
+                provider == candidate.provider
+                    && !id.is_empty()
+                    && meta["resolvedProviderId"].as_str() == Some(id)
+            });
+    let omitted_remixers = shared_remix_name
+        .filter(|_| request_primary_credits.len() > 1)
+        .and_then(|name| {
+            // A provider can spell the same named edition as "DJ Name Vocal
+            // Remix". Prefer an exact credit for the entirety of the name
+            // before recognizing the explicit vocal qualifier.
+            std::iter::once(name)
+                .chain(name.strip_suffix(" vocal"))
+                .find(|remixer| {
+                    request_primary_credits
+                        .iter()
+                        .any(|name| norm_artist(name) == norm_artist(remixer))
+                })
+        })
+        .filter(|remixer| {
+            !artist_array_observation
+                .names
+                .iter()
+                .any(|name| norm_artist(name) == norm_artist(remixer))
+        })
+        .map(|remixer| vec![norm_artist(remixer)])
+        .or_else(|| {
+            if shared_remix_name.is_none()
+                || title != Comparison::Agree
+                || !source_bound_extractor_caption
+                || meta["sourceMetadataOrigin"] != "ytDlpFullInfo"
+                || meta["provider"].as_str() != Some(candidate.provider.as_str())
+                || filename_observations.is_some()
+                || canonical_catalog.is_some()
+                || meta["identityMetadataUncertain"] == true
+                || artist_array_observation.declared
+                || !field_artist_names(meta).is_empty()
+                || lexical_credit_override
+                || primary_credit_override.is_some()
+                || request_credit_source_uncertain
+                || !request_identity.credits.is_empty()
+                || !valid_duration(track.duration_seconds)
+                    .zip(valid_duration(candidate.duration_seconds))
+                    .is_some_and(|(requested, actual)| (requested - actual).abs() <= 1.5)
+            {
+                return None;
+            }
+            captured_chart_composite_remixers(track, caption_title, &request_primary_credits)
+        });
+    if let Some(remixers) = &omitted_remixers {
+        if request_primary_credits
+            .iter()
+            .any(|credit| !remixers.contains(&norm_artist(credit)))
+        {
+            request_primary_credits.retain(|credit| !remixers.contains(&norm_artist(credit)));
+        }
+    }
     let requested_performer_count = request_primary_credits
         .iter()
         .chain(requested_guests.iter())
@@ -3146,20 +3746,6 @@ fn build_comparison(
         .filter(|credit| !credit.is_empty())
         .collect::<std::collections::HashSet<_>>()
         .len();
-    // A named remixer may also appear as a catalog artist. When both sides
-    // name the same remix, its version already identifies that credit; the
-    // caption need only identify the remaining performers.
-    if same_remix && request_primary_credits.len() > 1 {
-        let remixer = requested_semantic.strip_suffix(" remix").unwrap_or("");
-        let retained = request_primary_credits
-            .iter()
-            .filter(|credit| norm_artist(credit) != norm_artist(remixer))
-            .cloned()
-            .collect::<Vec<_>>();
-        if !retained.is_empty() {
-            request_primary_credits = retained;
-        }
-    }
     let request_credit_parts = request_primary_credits
         .iter()
         .cloned()
@@ -3180,29 +3766,77 @@ fn build_comparison(
                 .unwrap_or_else(|| credit.clone())
         })
         .collect::<Vec<_>>();
-    let mut names = if artist_array_observation.uncertain {
+    let generated_remix_performers = if !meta["youtubeGeneratedArtistRoles"].is_null()
+        && title == Comparison::Agree
+        && !artist_array_observation.uncertain
+        && !lexical_credit_override
+        && primary_credit_override.is_none()
+        && !request_credit_source_uncertain
+        && requested_guests.is_empty()
+        && valid_duration(track.duration_seconds)
+            .zip(valid_duration(candidate.duration_seconds))
+            .is_some_and(|(requested, actual)| (requested - actual).abs() <= 1.5)
+    {
+        shared_remix_name.and_then(|remixer| {
+            crate::youtube_recording_metadata::generated_named_remix_performers(
+                track,
+                candidate,
+                meta,
+                &comparison_credit_parts,
+                remixer,
+            )
+        })
+    } else {
+        None
+    };
+    let mut names = if let Some(release) = &release_caption {
+        release.credits.clone()
+    } else if let Some(performers) = &generated_remix_performers {
+        performers.clone()
+    } else if artist_array_observation.uncertain {
         Vec::new()
     } else if let Some(orientation) = &caption_orientation {
         expanded_credits(&[orientation.artist.clone()], &comparison_credit_parts)
     } else if filename_observations.is_some() {
         Vec::new()
     } else {
-        field_artist_names(meta)
+        let linked = field_artist_names(meta);
+        crate::youtube_recording_metadata::generated_album_credits_for_request(
+            track,
+            candidate,
+            meta,
+            &request_credit_parts,
+            &linked,
+        )
+        .unwrap_or(linked)
     };
     // Providers sometimes serialize absent credit arrays as JSON null or an
     // empty array. Both are no evidence and may fall back to an independent
     // exact caption prefix; malformed non-null structures remain blockers.
     let metadata_declares_artists = filename_observations.is_none()
         && (meta["identityMetadataUncertain"] == true || artist_array_observation.declared);
-    let mut caption_names = if artist_array_observation.uncertain || caption_orientation.is_some() {
+    let mut caption_names = if release_caption.is_some()
+        || artist_array_observation.uncertain
+        || caption_orientation.is_some()
+    {
         Vec::new()
     } else {
-        caption_artist_names(
-            canonical_catalog.unwrap_or(caption_title),
-            &comparison_artist,
+        let caption = canonical_catalog.unwrap_or(caption_title);
+        let mut observed = caption_artist_names(
+            caption,
+            comparison_artist,
             &requested_guests,
             Some(&comparison_credit_parts),
-        )
+        );
+        if observed.is_empty() && omitted_remixers.is_some() {
+            observed = caption_artist_names(
+                caption,
+                &request_primary_credits.join(", "),
+                &requested_guests,
+                Some(&comparison_credit_parts),
+            );
+        }
+        observed
     };
     let collaboration_caption = if !lexical_credit_override
         && filename_observations.is_none()
@@ -3236,15 +3870,7 @@ fn build_comparison(
         && meta["identityMetadataUncertain"] != true
         && canonical_catalog.is_none()
         && !caption_names.is_empty()
-        && matches!(candidate.provider.as_str(), "youtube" | "soundcloud")
-        && candidate
-            .id
-            .strip_prefix(&format!("{}:", candidate.provider))
-            .is_some_and(|id| !id.is_empty() && meta["resolvedProviderId"].as_str() == Some(id))
-        && matches!(
-            meta["sourceMetadataOrigin"].as_str(),
-            Some("ytDlpCandidateMetadata" | "ytDlpFullInfo")
-        )
+        && source_bound_extractor_caption
         && (!metadata_declares_artists || {
             let parsed_structured = expanded_credits(&names, &comparison_credit_parts)
                 .iter()
@@ -3372,6 +3998,7 @@ fn build_comparison(
     // Flat artist arrays and generic captions stay open-world. The narrowly
     // validated full-caption case above is an explicit structure witness.
     let credits_complete = structured_credits_complete
+        || release_caption.as_ref().is_some_and(|release| release.fresh)
         || fresh_caption_credits_complete
         || bound_caption_credits_complete;
     let request_credits_complete = (request_identity.credits_complete
@@ -3389,7 +4016,7 @@ fn build_comparison(
             Comparison::Agree
         } else {
             artist_match(
-                &comparison_artist,
+                comparison_artist,
                 &request_primary_credits,
                 &names,
                 artist_guests,
@@ -3415,7 +4042,7 @@ fn build_comparison(
         Comparison::Conflict
     } else if requested_semantic.is_empty() && actual_semantic.is_empty() {
         Comparison::Unknown
-    } else if requested_semantic == actual_semantic {
+    } else if request_observations == observations {
         Comparison::Agree
     } else if actual_semantic.is_empty() {
         Comparison::Unknown
@@ -3505,13 +4132,89 @@ fn build_comparison(
         && !request_credits_complete
         && requested_guests.is_empty()
         && accent_folded_covers_requested_credits(&request_credit_parts, &names);
+    // An exact album row independently binds the title, timing and linked
+    // artist. Use spelling equivalence for retrieval, then require the fresh
+    // extractor to corroborate the same linked credits before playback.
+    let verified_album_credits = meta["sourceMetadataOrigin"] == "ytDlpFullInfo"
+        && meta["artistCreditSource"] == "youtubeMusicCatalogVerifiedAlbum"
+        && meta["channelIsVerified"] == true
+        && candidate
+            .id
+            .strip_prefix("youtube:")
+            .is_some_and(|id| meta["resolvedProviderId"].as_str() == Some(id));
+    let album_accent_match = title == Comparison::Agree
+        && runtime == Comparison::Agree
+        && version != Comparison::Conflict
+        && isrc != Comparison::Conflict
+        && meta["identityMetadataUncertain"] != true
+        && !artist_array_observation.uncertain
+        && !request_credit_source_uncertain
+        && track.provenance["manualFields"]["artist"] != true
+        && requested_guests.is_empty()
+        && (meta["sourceMetadataOrigin"].is_null() || verified_album_credits)
+        && accent_folded_covers_requested_credits(&request_credit_parts, &names)
+        && crate::youtube_recording_metadata::preferred_album_locator(track, candidate);
+    let extractor_bound = matches!(candidate.provider.as_str(), "youtube" | "soundcloud")
+        && matches!(
+            meta["sourceMetadataOrigin"].as_str(),
+            Some("ytDlpCandidateMetadata" | "ytDlpFullInfo")
+        )
+        && candidate.id.split_once(':').is_some_and(|(provider, id)| {
+            provider == candidate.provider
+                && !id.is_empty()
+                && meta["resolvedProviderId"].as_str() == Some(id)
+        })
+        && meta["identityMetadataUncertain"] != true;
+    // A source-bound structured collaboration can corroborate an accent
+    // spelling when every credit maps uniquely and another credit is exact.
+    let corroborated_performers = generated_remix_performers
+        .as_deref()
+        .unwrap_or(&artist_array_observation.names);
+    let catalog_collaboration_accent_match = track.provider == "traxsource"
+        && track.provenance["manualFields"]["artist"] != true
+        && track.provenance["manualFields"]["artistCredits"] != true
+        && !request_credit_source_uncertain
+        && extractor_bound
+        && !artist_array_observation.uncertain
+        && request_credit_parts.len() >= 2
+        && corroborated_performers.len() == request_credit_parts.len()
+        && title == Comparison::Agree
+        && target_runtime
+            .zip(candidate_runtime)
+            .is_some_and(|(a, b)| (a - b).abs() <= 2.0)
+        && version != Comparison::Conflict
+        && isrc != Comparison::Conflict
+        && requested_guests.is_empty()
+        && actual_guests.is_empty()
+        && request_credit_parts.iter().any(|credit| {
+            corroborated_performers
+                .iter()
+                .any(|name| norm_artist(name) == norm_artist(credit))
+        })
+        && accent_folded_covers_requested_credits(&request_credit_parts, corroborated_performers);
+    let runtime_only_extended_label = track.provider == "traxsource"
+        && track.provenance["manualFields"]["version"] != true
+        && request_observations.is_empty()
+        && observations == ["extended mix"]
+        && printed_runtime
+            .zip(target_runtime)
+            .is_some_and(|(printed, runtime)| (printed - runtime).abs() <= 1.0)
+        && target_runtime
+            .zip(candidate_runtime)
+            .is_some_and(|(a, b)| (a - b).abs() <= 2.0)
+        && (extractor_bound || authoritative);
     let accent_folded_performer_match = isrc_bound_accent_performer_match
         || verified_channel_accent_match
+        || album_accent_match
+        || catalog_collaboration_accent_match
         || collaboration_caption_artist_match
             && accent_folded_covers_requested_credits(&comparison_credit_parts, &names);
     if accent_folded_performer_match {
         artists = Comparison::Agree;
         artists_flexible = Comparison::Agree;
+    }
+    if catalog_collaboration_accent_match && (exact_recording_bound || isrc == Comparison::Agree) {
+        artists_exact = Comparison::Agree;
     }
     if collaboration_caption_artist_match {
         artists = Comparison::Agree;
@@ -3609,19 +4312,23 @@ fn build_comparison(
         .map(|s| norm_artist(s))
         .collect::<Vec<_>>();
     let mut actual = names.iter().map(|s| norm_artist(s)).collect::<Vec<_>>();
-    if request_corroborated_caption_artist_match || verified_channel_accent_match {
+    if request_corroborated_caption_artist_match
+        || verified_channel_accent_match
+        || album_accent_match
+        || catalog_collaboration_accent_match
+    {
         // Preserve provider spelling in `names` and evidence, but compare the
         // single uploader-and-caption-verified accent variant as the request
         // credit. This closes missing/extra bookkeeping only for the same
         // request-scoped path that already passed title, runtime, version,
         // source-ID and uploader checks above.
         for requested in &expected {
-            let folded = crate::recording_identity::search_fold(requested);
+            let folded = crate::recording_identity::artist_search_fold(requested);
             let matches = actual
                 .iter()
                 .enumerate()
                 .filter(|(_, candidate)| {
-                    crate::recording_identity::search_fold(candidate) == folded
+                    crate::recording_identity::artist_search_fold(candidate) == folded
                 })
                 .map(|(index, _)| index)
                 .collect::<Vec<_>>();
@@ -3667,6 +4374,17 @@ fn build_comparison(
         || names.iter().any(|name| norm_artist(name).is_empty());
     let unverified_credit_hint = unverified_by_credit_hint(raw_candidate).is_some()
         || unverified_by_credit_hint(&candidate.title).is_some();
+    let captured_distributor_collaboration = !artist_array_observation.uncertain
+        && !request_credit_source_uncertain
+        && requested_guests.is_empty()
+        && actual_guests.is_empty()
+        && captured_collaboration_matches_distributor(
+            track,
+            candidate,
+            meta,
+            captured_edition,
+            &artist_array_observation.names,
+        );
     ComparisonFacts {
         dimensions,
         proof_strength,
@@ -3675,23 +4393,17 @@ fn build_comparison(
         requested_guests,
         requested_performer_count,
         names,
-        actual_version_components: if observations.is_empty() && !actual_semantic.is_empty() {
-            vec![actual_semantic]
-        } else {
-            observations
-        },
-        requested_version_components: if request_observations.is_empty()
-            && !requested_semantic.is_empty()
-        {
-            vec![requested_semantic.clone()]
-        } else {
-            request_observations
-        },
+        actual_version_components: observations,
+        requested_version_components: request_observations,
         actual_version,
         requested_semantic,
-        requested_version: requested_version.to_owned(),
+        // Preserve Exact's review for an unverified catalog field, even
+        // when the printed runtime is excluded from edition comparison.
+        requested_version: catalog_version.unwrap_or(requested_version).to_owned(),
         actual_kind,
         requested_kind,
+        runtime_only_version: printed_runtime.is_some(),
+        runtime_only_extended_label,
         target_runtime,
         candidate_runtime,
         authoritative,
@@ -3702,8 +4414,10 @@ fn build_comparison(
         exact_recording_bound,
         topic_full,
         contextual_game_title,
-        caption_orientation_requires_full_info: caption_orientation.is_some()
-            && meta["sourceMetadataOrigin"].as_str() != Some("ytDlpFullInfo"),
+        requires_fresh_credit_evidence: (caption_orientation.is_some()
+            && meta["sourceMetadataOrigin"].as_str() != Some("ytDlpFullInfo"))
+            || (album_accent_match && !verified_album_credits)
+            || release_caption.is_some_and(|release| !release.fresh),
         linked,
         explicit_alt,
         full_album_content,
@@ -3743,6 +4457,7 @@ fn build_comparison(
         unresolved_annotation,
         unresolved_candidate_title_gloss,
         catalog_annotation_title_gloss,
+        captured_distributor_collaboration,
         empty_title,
         empty_artist,
         conflicting_request_versions,
@@ -3846,6 +4561,24 @@ fn assess_prepared_inner(
         MatchLevel::Exact => facts.artists_exact,
         MatchLevel::Balanced => facts.dimensions.artists,
         MatchLevel::Flexible => facts.artists_flexible,
+    };
+    // A runtime-only field does not specify an edition. Balanced and
+    // Flexible can use the tightly corroborated source as a probable match.
+    // Exact still needs an independent recording identifier for this case.
+    let runtime_only_extension = facts.runtime_only_extended_label
+        && (level != MatchLevel::Exact || facts.exact_recording_bound || isrc == Comparison::Agree)
+        && title == Comparison::Agree
+        && artists == Comparison::Agree
+        && facts.requested_guests.is_empty()
+        && facts.missing_performers.is_empty()
+        && facts.extra_performers.is_empty()
+        && isrc != Comparison::Conflict
+        && !facts.conflicting_request_versions
+        && !facts.conflicting_candidate_versions;
+    let version = if runtime_only_extension {
+        Comparison::Unknown
+    } else {
+        version
     };
     let legacy_unresolved_gloss_identity = policy.allow_catalog_runtime_exception
         && stage == MatchStage::Resolved
@@ -4283,7 +5016,10 @@ fn assess_prepared_inner(
         && (requested_guests.is_empty() || guests == Comparison::Agree)
         && credits_complete
         && version != Comparison::Conflict;
-    let identity_exact = (!facts.filename_observations_used
+    let identity_exact = ((!runtime_only_extension
+        || exact_recording_bound
+        || isrc == Comparison::Agree)
+        && !facts.filename_observations_used
         && (exact_recording_bound || isrc == Comparison::Agree || runtime == Comparison::Agree))
         && (!version_is_requested || version == Comparison::Agree);
     // A validated Soulseek path and filename are caption evidence, not a
@@ -4302,7 +5038,12 @@ fn assess_prepared_inner(
         && !exact_recording_bound
         && isrc != Comparison::Agree;
     let balanced_open_credit_match = unbound_unrequested_credits
-        && facts.credits_complete
+        && (facts.credits_complete
+            || facts.captured_distributor_collaboration
+                && stage == MatchStage::Resolved
+                && level == MatchLevel::Balanced
+                && facts.missing_performers.is_empty()
+                && version == Comparison::Agree)
         && title == Comparison::Agree
         && artists == Comparison::Agree
         && runtime == Comparison::Agree
@@ -4315,6 +5056,8 @@ fn assess_prepared_inner(
         MatchRelationship::Unresolved
     } else if alternative {
         MatchRelationship::Alternative
+    } else if runtime_only_extension && !identity_exact {
+        MatchRelationship::Probable
     } else if filename_caption_match && level != MatchLevel::Exact {
         MatchRelationship::Probable
     } else if enough
@@ -4377,7 +5120,11 @@ fn assess_prepared_inner(
         } else {
             MatchAction::Reject
         }
-    } else if requested_kind.is_empty() && !actual_kind.is_empty() && !alternative {
+    } else if requested_kind.is_empty()
+        && !actual_kind.is_empty()
+        && !alternative
+        && !runtime_only_extension
+    {
         MatchAction::Reject
     } else if version_is_requested
         && actual_version.is_empty()
@@ -4393,6 +5140,8 @@ fn assess_prepared_inner(
     } else if policy.require_structured_credits
         && !requested_version.is_empty()
         && requested_semantic.is_empty()
+        && !runtime_only_extension
+        && (!facts.runtime_only_version || (!exact_recording_bound && isrc != Comparison::Agree))
     {
         MatchAction::Inspect
     } else if policy.require_structured_credits
@@ -4416,6 +5165,7 @@ fn assess_prepared_inner(
             }
             MatchRelationship::Probable if balanced_missing_runtime_ok => MatchAction::Accept,
             MatchRelationship::Probable if balanced_runtime_variance => MatchAction::Accept,
+            MatchRelationship::Probable if runtime_only_extension => MatchAction::Accept,
             MatchRelationship::Probable if balanced_open_credit_match => MatchAction::Accept,
             MatchRelationship::Probable if unresolved_gloss_identity => MatchAction::Accept,
             MatchRelationship::Probable if filename_caption_match && level != MatchLevel::Exact => {
@@ -4439,7 +5189,7 @@ fn assess_prepared_inner(
         }
     };
     if stage == MatchStage::Resolved
-        && facts.caption_orientation_requires_full_info
+        && facts.requires_fresh_credit_evidence
         && action != MatchAction::Reject
     {
         action = MatchAction::Enrich;
@@ -4510,14 +5260,16 @@ fn assess_prepared_inner(
             None
         }
     };
+    let mut evidence = compare_prepared(input);
+    evidence.dimensions.version = version;
     MatchAssessment {
         relationship,
         action,
         alternative_kind,
         reasons,
-        dimensions: facts.dimensions.clone(),
+        dimensions: evidence.dimensions.clone(),
         proof_strength: facts.proof_strength,
-        evidence: Some(compare_prepared(input)),
+        evidence: Some(evidence),
     }
 }
 
@@ -5855,6 +6607,367 @@ mod tests {
                 let result = assess(&request, &other, MatchLevel::Balanced, MatchStage::Search);
                 assert_ne!(result.action, MatchAction::Accept, "{suffix}: {result:?}");
             }
+        }
+    }
+
+    #[test]
+    fn fresh_extended_remix_caption_can_disambiguate_legacy_chart_remixers() {
+        let provider_id = "29216617";
+        let source_url = "https://www.beatport.com/track/mundian-to-bach-ke/29216617";
+        let artist = "Panjabi MC, Dario Nunez, Juany Bravo";
+        let title = "Mundian To Bach Ke";
+        let version = "Dario Nunez & Juany Bravo Extended Remix";
+        let track = Track {
+            id: format!("beatport:{provider_id}"),
+            provider: "beatport".into(),
+            provider_id: provider_id.into(),
+            source_url: source_url.into(),
+            artist: artist.into(),
+            title: title.into(),
+            version: Some(version.into()),
+            duration_seconds: Some(277.097),
+            provenance: json!({
+                "sourceKind": "chart",
+                "captureProvider": "beatport",
+                "rawCaptures": [{
+                    "providerId": provider_id,
+                    "sourceUrl": source_url,
+                    "title": title,
+                    "artist": artist,
+                    "version": version,
+                    "durationSeconds": null
+                }]
+            }),
+            ..Track::default()
+        };
+        let caption = format!("Panjabi MC - {title} ({version})");
+        let candidate = Candidate {
+            id: "youtube:1zL_Xrw2bJM".into(),
+            provider: "youtube".into(),
+            title: caption.clone(),
+            uploader: Some("kobbertron69".into()),
+            duration_seconds: Some(277.0),
+            source_metadata: Some(json!({
+                "provider": "youtube",
+                "sourceMetadataOrigin": "ytDlpFullInfo",
+                "resolvedProviderId": "1zL_Xrw2bJM",
+                "duration": 277.0
+            })),
+            ..Candidate::default()
+        };
+        let evaluate = |track: &Track, candidate: &Candidate| {
+            assess(track, candidate, MatchLevel::Balanced, MatchStage::Resolved)
+        };
+        let accepted = evaluate(&track, &candidate);
+        assert_eq!(accepted.action, MatchAction::Accept, "{accepted:?}");
+
+        for wrong_caption in [
+            caption.replace("Panjabi MC", "Another Performer"),
+            caption.replace("Panjabi MC", "Panjabi MC feat. Unexpected Guest"),
+            caption.replace(version, "Dario Nunez & Juany Bravo Remix"),
+            caption.replace(version, "Dario Nunez Extended Remix"),
+            caption.replace(version, "Dario Nunez & Juany Bravo & Other Extended Remix"),
+            caption.replace(" & ", " "),
+        ] {
+            let mut wrong = candidate.clone();
+            wrong.title = wrong_caption;
+            assert_ne!(
+                evaluate(&track, &wrong).action,
+                MatchAction::Accept,
+                "{}",
+                wrong.title
+            );
+        }
+        for (field, value) in [
+            ("sourceMetadataOrigin", json!("ytDlpCandidateMetadata")),
+            ("resolvedProviderId", json!("different")),
+            ("provider", json!("soundcloud")),
+            ("identityMetadataUncertain", json!(true)),
+            ("artists", json!(["Another Performer"])),
+        ] {
+            let mut wrong = candidate.clone();
+            wrong.source_metadata.as_mut().unwrap()[field] = value;
+            assert_ne!(
+                evaluate(&track, &wrong).action,
+                MatchAction::Accept,
+                "{field}"
+            );
+        }
+        for duration in [148.0, 280.0] {
+            let mut wrong = candidate.clone();
+            wrong.duration_seconds = Some(duration);
+            wrong.source_metadata.as_mut().unwrap()["duration"] = json!(duration);
+            assert_ne!(
+                evaluate(&track, &wrong).action,
+                MatchAction::Accept,
+                "{duration}"
+            );
+        }
+        let mut edited = track.clone();
+        edited.provenance["manualFields"] = json!({"artist": true});
+        assert_ne!(evaluate(&edited, &candidate).action, MatchAction::Accept);
+
+        let mut conflicting_capture = track.clone();
+        let mut second = track.provenance["rawCaptures"][0].clone();
+        second["artist"] = json!("Panjabi MC, Dario Nunez, Juany Bravo, Other");
+        conflicting_capture.provenance["rawCaptures"]
+            .as_array_mut()
+            .unwrap()
+            .push(second);
+        assert_ne!(
+            evaluate(&conflicting_capture, &candidate).action,
+            MatchAction::Accept
+        );
+
+        let mut explicit_performers = track.clone();
+        explicit_performers.provenance["artistCredits"] = json!([
+            {"name":"Panjabi MC","role":"artist"},
+            {"name":"Dario Nunez","role":"artist"},
+            {"name":"Juany Bravo","role":"artist"}
+        ]);
+        assert_ne!(
+            evaluate(&explicit_performers, &candidate).action,
+            MatchAction::Accept
+        );
+    }
+
+    #[test]
+    fn spotify_numbered_remix_keeps_edition_and_matches_the_named_remixer_role() {
+        let request = Track {
+            provider: "spotify".into(),
+            artist: "Danidane, MAAURA, Ape Drums".into(),
+            title: "Like Dat - Ape Drums Remix 2.0".into(),
+            duration_seconds: Some(293.0),
+            ..Track::default()
+        };
+        for (label, expected) in [
+            ("Ape Drums Remix 2.0", Comparison::Agree),
+            ("Ape Drums Remix 2.1", Comparison::Conflict),
+            ("Ape Drums Remix", Comparison::Conflict),
+            ("Ape Drums Remix 2.0 Extended", Comparison::Conflict),
+        ] {
+            let title = format!("Like Dat ({label})");
+            let candidate = Candidate {
+                id: "youtube:UT4KozFa7KY".into(),
+                provider: "youtube".into(),
+                title: title.clone(),
+                uploader: Some("Danidane - Topic".into()),
+                duration_seconds: Some(293.0),
+                source_metadata: Some(json!({
+                    "sourceMetadataOrigin":"ytDlpFullInfo","extractor":true,
+                    "resolvedProviderId":"UT4KozFa7KY","catalogTitle":title,"track":title,
+                    "artists":["Danidane","MAAURA"],"artistCount":2,"duration":293
+                })),
+                ..Candidate::default()
+            };
+            let result = assess(
+                &request,
+                &candidate,
+                MatchLevel::Balanced,
+                MatchStage::Resolved,
+            );
+            assert_eq!(result.dimensions.version, expected, "{result:?}");
+            assert_eq!(
+                result.action == MatchAction::Accept,
+                expected == Comparison::Agree,
+                "{result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn spotify_group_caption_counts_named_members_and_guest_on_verified_channel() {
+        let request = Track {
+            provider: "spotify".into(),
+            artist: "Rampa, Adam Port, &ME, chuala, Keinemusik".into(),
+            title: "Say What".into(),
+            duration_seconds: Some(182.0),
+            ..Track::default()
+        };
+        let official = "Keinemusik (Rampa, &ME, Adam Port) - Say What (feat. Chuala)";
+        for (title, channel, bound, verified, accepted) in [
+            (official, "keinemusik", "1EVeFp-oKZg", true, true),
+            (official, "HouseDistrict", "1EVeFp-oKZg", true, false),
+            (official, "keinemusik", "1EVeFp-oKZg", false, false),
+            (official, "keinemusik", "oLlIA4hLUUw", true, false),
+            (
+                "Keinemusik (Rampa, &ME) - Say What (feat. Chuala)",
+                "keinemusik",
+                "1EVeFp-oKZg",
+                true,
+                false,
+            ),
+            (
+                "Keinemusik (Rampa, &ME, Adam Port) - Say What (feat. Other Guest)",
+                "keinemusik",
+                "1EVeFp-oKZg",
+                true,
+                false,
+            ),
+        ] {
+            let candidate = Candidate {
+                id: "youtube:1EVeFp-oKZg".into(),
+                provider: "youtube".into(),
+                title: title.into(),
+                uploader: Some(channel.into()),
+                duration_seconds: Some(182.0),
+                source_metadata: Some(json!({
+                    "provider":"youtube","sourceMetadataOrigin":"ytDlpFullInfo",
+                    "channel":channel,"channelIsVerified":verified,
+                    "resolvedProviderId":bound,"duration":182
+                })),
+                ..Candidate::default()
+            };
+            let result = assess(
+                &request,
+                &candidate,
+                MatchLevel::Balanced,
+                MatchStage::Resolved,
+            );
+            assert_eq!(result.action == MatchAction::Accept, accepted, "{result:?}");
+        }
+    }
+
+    #[test]
+    fn dashed_remix_with_full_vocal_qualifier_matches_parenthesized_release() {
+        let mut request = Track {
+            artist: "Gregory Porter, Claptone".into(),
+            title: "Liquid Spirit - Claptone Remix / Full Vocal Version".into(),
+            duration_seconds: Some(164.0),
+            ..Track::default()
+        };
+        let title = "Liquid Spirit (Claptone Remix / Full Vocal Version)";
+        let source = Candidate {
+            provider: "youtube".into(),
+            title: title.into(),
+            duration_seconds: Some(165.0),
+            source_metadata: Some(json!({
+                "sourceMetadataOrigin":"ytDlpFullInfo",
+                "track":title,
+                "artists":["Gregory Porter"],
+                "artistCount":1
+            })),
+            ..Candidate::default()
+        };
+        for credits in [
+            Value::Null,
+            json!({"artistCredits": [
+                {"name":"Gregory Porter","role":"artist"},
+                {"name":"Claptone","role":"artist"}
+            ]}),
+        ] {
+            request.provenance = credits;
+            let result = assess(
+                &request,
+                &source,
+                MatchLevel::Flexible,
+                MatchStage::Resolved,
+            );
+            assert_eq!(result.dimensions.title, Comparison::Agree, "{result:?}");
+            assert_eq!(result.dimensions.version, Comparison::Agree, "{result:?}");
+            assert_eq!(result.action, MatchAction::Accept, "{result:?}");
+        }
+
+        let different_title = "Liquid Spirit (Claptone Remix)";
+        let mut different = source;
+        different.title = different_title.into();
+        different.source_metadata.as_mut().unwrap()["track"] = json!(different_title);
+        let result = assess(
+            &request,
+            &different,
+            MatchLevel::Flexible,
+            MatchStage::Resolved,
+        );
+        assert_eq!(
+            result.dimensions.version,
+            Comparison::Conflict,
+            "{result:?}"
+        );
+        assert_eq!(result.action, MatchAction::Reject, "{result:?}");
+    }
+
+    #[test]
+    fn catalog_cut_labels_match_across_title_formats_without_merging_distinct_cuts() {
+        for (title, source_title, other_cut) in [
+            (
+                "Feels Like Summer - Acoustic",
+                "Feels Like Summer (Acoustic Version)",
+                "Feels Like Summer",
+            ),
+            (
+                "Truck Drivin' Man - Demo Version",
+                "Truck Drivin' Man (Demo)",
+                "Truck Drivin' Man (Live)",
+            ),
+            (
+                "Black Coffee - Single Version",
+                "Black Coffee (Single Version)",
+                "Black Coffee (Album Version)",
+            ),
+            (
+                "Ritmo De La Noche - Radio Version",
+                "Ritmo De La Noche (Radio Version)",
+                "Ritmo De La Noche (Extended Version)",
+            ),
+            (
+                "Tightrope (the solo version)",
+                "Tightrope (Solo Version)",
+                "Tightrope (Radio Version)",
+            ),
+            (
+                "Yo No Se Manana - Salsa Version",
+                "Yo No Se Manana (Salsa Version)",
+                "Yo No Se Manana (Bachata Version)",
+            ),
+            (
+                "Lithium - 1992/Live at Reading",
+                "Lithium (Live at Reading 1992)",
+                "Lithium (Live at Reading 1993)",
+            ),
+        ] {
+            let request = Track {
+                title: title.into(),
+                artist: "Test Artist".into(),
+                duration_seconds: Some(200.0),
+                ..Track::default()
+            };
+            let mut source = Candidate {
+                provider: "youtube".into(),
+                title: source_title.into(),
+                duration_seconds: Some(200.0),
+                source_metadata: Some(json!({"artists":["Test Artist"],"artistCount":1})),
+                ..Candidate::default()
+            };
+            let result = assess(
+                &request,
+                &source,
+                MatchLevel::Balanced,
+                MatchStage::Resolved,
+            );
+            assert_eq!(
+                result.dimensions.title,
+                Comparison::Agree,
+                "{title}: {result:?}"
+            );
+            assert_eq!(
+                result.dimensions.version,
+                Comparison::Agree,
+                "{title}: {result:?}"
+            );
+            assert_eq!(result.action, MatchAction::Accept, "{title}: {result:?}");
+
+            source.title = other_cut.into();
+            let result = assess(
+                &request,
+                &source,
+                MatchLevel::Balanced,
+                MatchStage::Resolved,
+            );
+            assert_ne!(
+                result.action,
+                MatchAction::Accept,
+                "{other_cut}: {result:?}"
+            );
         }
     }
 
@@ -9813,15 +10926,15 @@ mod stage_one_regressions {
         }
     }
     #[test]
-    fn empty_normalized_title_and_artist_are_uncertain_not_agreement() {
+    fn missing_title_and_artist_are_uncertain_not_agreement() {
         for artist_case in [false, true] {
             let mut t = request();
             let mut c = candidate();
             if artist_case {
-                t.artist = "!!!".into();
+                t.artist.clear();
                 c.source_metadata.as_mut().unwrap()["artists"] = json!(["???"]);
             } else {
-                t.title = "!!!".into();
+                t.title.clear();
                 c.title = "???".into();
                 c.source_metadata.as_mut().unwrap()["track"] = json!("???");
             }

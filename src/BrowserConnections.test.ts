@@ -18,6 +18,49 @@ function render(call: (command: string, args?: Record<string, unknown>) => Promi
 }
 
 describe("BrowserConnections", () => {
+  it.each(["Spotify", "YouTube"])("opens and restores %s sign-in before native access is enabled", async label => {
+    const provider = label.toLowerCase();
+    const firstStatus = {
+      enabled: false, nativeLoginAvailable: true, running: false, mode: "stopped",
+      transport: "companion", credentialStorage: "not-confirmed", accountRevisions: {},
+      connectionSeen: false, message: "Ready to connect",
+    };
+    const loginStatus = {
+      ...firstStatus, enabled: true, running: true, mode: `native-login:${provider}`,
+      transport: "native-webview-http",
+    };
+    let loginAttempts = 0;
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "public_spotify_duration_repair_running") return false;
+      if (command === "remote_playlist_connection_status")
+        return { provider: args?.provider, connected: false, error: "Browser companion is not connected" };
+      if (command === "get_managed_provider_session_status") return firstStatus;
+      if (command === "start_managed_provider_login") {
+        loginAttempts++;
+        if (loginAttempts === 1) throw new Error("Could not open the isolated provider sign-in window");
+        return loginStatus;
+      }
+      throw new Error(`Unexpected command ${command}`);
+    });
+    const { target } = render(call);
+    const button = (label: string) => [...target.querySelectorAll("button")]
+      .find(item => item.textContent?.trim() === label)!;
+    await settle();
+    expect(button(`Sign in to ${label}`).disabled).toBe(false);
+    button(`Connect ${label}`).click();
+    await settle();
+    expect(call).toHaveBeenCalledWith("start_managed_provider_login", { provider });
+    expect(target.querySelector(".remote-account-panel > [role=status].remote-account-message")?.textContent)
+      .toContain("Could not open the isolated provider sign-in window");
+    button(`Sign in to ${label}`).click();
+    await settle();
+    expect(button("I’ve signed in — continue")).toBeTruthy();
+    button(`Show ${label} sign-in window`).click();
+    await settle();
+    expect(loginAttempts).toBe(3);
+    expect(call.mock.calls.some(([command]) => command === "connect_remote_playlist_provider")).toBe(false);
+  });
+
   it("keeps stopped native access paused despite cached connected cards and resumes only once on user action", async () => {
     let mode="stopped";
     const call=vi.fn(async(command:string,args?:Record<string,unknown>)=>{
@@ -100,6 +143,45 @@ describe("BrowserConnections", () => {
     expect(call).toHaveBeenCalledWith("connect_remote_playlist_provider", { provider: "youtube" });
     expect(target.textContent).toContain("Choose Connect YouTube to open your browser and sign in.");
     expect(target.textContent).not.toContain("Check again");
+  });
+
+  it.each([false, true])("reconnects a forgotten Spotify account through native sign-in (native already enabled: %s)", async nativeEnabled => {
+    let confirmed = false;
+    const session = {
+      enabled: nativeEnabled, nativeLoginAvailable: true, running: false,
+      mode: "stopped", transport: nativeEnabled ? "native-webview-http" : "companion",
+      credentialStorage: "not-confirmed", spotifyAccountId: nativeEnabled ? "saved-account" : null,
+      accountRevisions: {}, connectionSeen: false, message: "Ready to connect",
+    };
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      switch (command) {
+        case "public_spotify_duration_repair_running": return false;
+        case "get_managed_provider_session_status": return session;
+        case "remote_playlist_connection_status":
+          return args?.provider === "spotify"
+            ? { provider: "spotify", connected: confirmed, error: confirmed ? null : "Connection was forgotten in Burrata" }
+            : { provider: "youtube", connected: false };
+        case "connect_remote_playlist_provider": throw new Error("Browser companion is not connected");
+        case "start_managed_provider_login":
+          return { ...session, enabled: true, transport: "native-webview-http", mode: "native-login:spotify" };
+        case "confirm_managed_provider_account":
+          confirmed = true;
+          return { ...session, enabled: true, transport: "native-webview-http", mode: "native-ready", spotifyAccountId: "saved-account" };
+        default: throw new Error(`Unexpected command ${command}`);
+      }
+    });
+    const {target, onBrowse} = render(call);
+    const spotify = target.querySelector<HTMLElement>('[aria-label="Spotify account"]')!;
+    const click = (label: string) => [...spotify.querySelectorAll("button")].find(button => button.textContent?.trim() === label)!.click();
+    await settle();
+    click("Connect Spotify");
+    await settle();
+    expect(call).toHaveBeenCalledWith("start_managed_provider_login", {provider: "spotify"});
+    expect(call.mock.calls.filter(([command]) => command === "connect_remote_playlist_provider")).toHaveLength(nativeEnabled ? 0 : 1);
+    click("I’ve signed in — continue");
+    await settle();
+    click("Search playlists");
+    expect(onBrowse).toHaveBeenCalledWith("spotify");
   });
 
   it("clears only the selected browser account connection", async () => {

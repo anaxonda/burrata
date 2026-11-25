@@ -7,6 +7,7 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 import TrackList from "./TrackList.svelte";
 import * as api from "./lib/api";
 import { SOURCE_OPENER } from "./lib/source-opening";
+import { OPEN_CREDIT_ARTIST } from "./lib/track-display";
 // @ts-expect-error Reuse the reactive prop proxy for context-replacement coverage.
 import { proxy } from "../node_modules/svelte/src/internal/client/proxy.js";
 import trackListSource from "./TrackList.svelte?raw";
@@ -36,6 +37,85 @@ function render(props: Record<string, unknown> = {}) {
 }
 
 describe("TrackList", () => {
+  it("labels scheduled YouTube uploads and disables their row play controls", async () => {
+    const onPlay = vi.fn();
+    const target = render({
+      presentation: "playlist", showUpcomingAvailability: true, onPlay,
+      tracks: [
+        { ...tracks[0], provider: "youtube", title: "Scheduled set", provenance: { youtubeUpcoming: true } },
+        { ...tracks[1], provider: "youtube" },
+      ],
+    });
+    await tick();
+    const pending = target.querySelector<HTMLButtonElement>('[aria-label="Upcoming YouTube video: Scheduled set"]')!;
+    expect(pending.disabled).toBe(true);
+    expect(target.textContent).toContain("Upcoming on YouTube");
+    expect(target.querySelector('[aria-label="Play Scheduled set"]')).toBeNull();
+    pending.click();
+    expect(onPlay).not.toHaveBeenCalled();
+    target.querySelector<HTMLButtonElement>('[aria-label="Play Other Song"]')!.click();
+    expect(onPlay).toHaveBeenCalledTimes(1);
+    resetRendered();
+    const saved = render({
+      onPlay,
+      tracks: [{ ...tracks[0], provider: "youtube", title: "Saved set", provenance: { youtubeUpcoming: true } }],
+    });
+    await tick();
+    saved.querySelector<HTMLButtonElement>('[aria-label="Play Saved set"]')!.click();
+    expect(onPlay).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves a classical title tooltip and links each verified credited artist", async () => {
+    const composer = { id: "00000000-0000-4000-8000-000000000001", name: "Ludwig van Beethoven" };
+    const conductor = { id: "00000000-0000-4000-8000-000000000002", name: "Carlos Kleiber" };
+    const title = "Symphony No. 5, Op. 67: I. Allegro con brio";
+    const track = { ...tracks[0], provider: "catalog", title, provenance: {
+      catalogProvider: "musicbrainz",
+      classicalWork: { classical: true, title: "Symphony No. 5, Op. 67", movement: "I. Allegro con brio", composers: [composer] },
+      recordingRelations: [{ type: "conductor", artist: conductor }],
+    } };
+    const openArtist = vi.fn();
+    const target = document.createElement("div");
+    document.body.append(target);
+    const instance = mount(TrackList, { target, props: { tracks: [track] }, context: new Map([[OPEN_CREDIT_ARTIST, openArtist]]) });
+    cleanup = () => unmount(instance);
+    await tick();
+    expect(target.querySelector(".track-title")?.getAttribute("title")).toBe(title);
+    expect(target.querySelector(".track-title")?.textContent?.trim()).toBe("I. Allegro con brio");
+    expect(target.querySelector('[title="Composer"]')?.textContent).toBe(composer.name);
+    expect(target.querySelector('[title="Conductor"]')?.textContent).toBe(conductor.name);
+    target.querySelector<HTMLButtonElement>('button[title="Conductor"]')!.click();
+    expect(openArtist).toHaveBeenCalledWith({ provider: "musicbrainz", id: conductor.id });
+  });
+
+  it("shows provider-reported Spotify plays and YouTube views without filling in missing counts", async () => {
+    const target = render({
+      showProviderCounts: true,
+      tracks: [
+        { ...tracks[0], provider: "spotify", provenance: { remoteCatalog: { plays: 0 } } },
+        { ...tracks[1], provider: "youtube", provenance: { remoteCatalog: { views: 1_200 } } },
+        { ...tracks[1], id: "approximate", provider: "youtube", provenance: { remoteCatalog: { viewCountText: "2.4M views" } } },
+        { ...tracks[1], id: "missing", provider: "spotify", provenance: { remoteCatalog: { popularity: 95 } } },
+      ],
+    });
+    await tick();
+    const counts = [...target.querySelectorAll(".source-count")];
+    expect(counts.map(node => node.getAttribute("title"))).toEqual([
+      "0 Spotify plays",
+      `${(1_200).toLocaleString()} YouTube views`,
+      "2.4M views on YouTube",
+    ]);
+  });
+
+  it("hides provider counts on lists that do not opt in", async () => {
+    const target = render({
+      presentation: "playlist",
+      tracks: [{ ...tracks[0], provider: "spotify", provenance: { remoteCatalog: { plays: 100 } } }],
+    });
+    await tick();
+    expect(target.querySelector(".source-count")).toBeNull();
+  });
+
   it("shows green saved marks only for confirmed library members and refreshes after a save", async () => {
     const membership = vi.spyOn(api, "call").mockResolvedValue([tracks[0]!.id]);
     const target = render({ showLibraryStatus: true });

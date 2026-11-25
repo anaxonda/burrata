@@ -55,11 +55,47 @@ async function chooseSources(target: ParentNode, ids: string[]) {
   sourceAction(picker, "Clear").click(); await settle();
   for (const id of ids) picker.querySelector<HTMLInputElement>(`input[data-source-id="${id}"]`)!.click();
   await settle();
-  sourceAction(picker, "Apply").click(); await settle();
+  sourceToggle(target).click(); await settle();
 }
 
 describe("SearchPanel", () => {
-  it("edits a source draft with Clear and Select all, then searches only after Apply", async () => {
+  it("loads exact MusicBrainz credits only on request and opens the credited conductor", async () => {
+    const recordingId = "00000000-0000-4000-8000-000000000021";
+    const conductorId = "00000000-0000-4000-8000-000000000022";
+    const creditLookup = deferred();
+    apiCall.mockImplementation((command) =>
+      command === "get_musicbrainz_recording_credits" ? creditLookup.promise : Promise.resolve(undefined));
+    const track = {
+      id: `musicbrainz:${recordingId}`, provider: "musicbrainz", providerId: recordingId,
+      artist: "The Orchestra", title: "Concerto movement", durationSeconds: 311, favorite: false, provenance: {},
+    };
+    const onContext = vi.fn();
+    const onArtist = vi.fn();
+    const target = render({
+      query: "Concerto movement", initialSources: ["musicbrainz"],
+      searchSource: async () => ({ complete: true, results: [
+        { id: track.id, kind: "track", sourceId: "musicbrainz", title: track.title, track },
+      ] }),
+      onContext, onArtist,
+    });
+    await settle();
+    expect(apiCall).not.toHaveBeenCalledWith("get_musicbrainz_recording_credits", expect.anything());
+    target.querySelector<HTMLButtonElement>('[aria-label="Actions for Concerto movement"]')!.click();
+    onContext.mock.lastCall![2].showRecordingCredits();
+    await settle();
+    expect(apiCall).toHaveBeenCalledWith("get_musicbrainz_recording_credits", { recordingId });
+    expect(target.textContent).toContain("Loading recording credits");
+    creditLookup.resolve({ classicalWork: null, recordingRelations: [
+      { type: "conductor", artist: { id: conductorId, name: "The Conductor" } },
+    ] });
+    await settle();
+    const link = target.querySelector<HTMLButtonElement>(".recording-credits button")!;
+    expect(link.textContent).toBe("The Conductor");
+    link.click();
+    expect(onArtist).toHaveBeenCalledWith({ provider: "musicbrainz", id: conductorId });
+  });
+
+  it("changes the search scope immediately and disables regular search when no sources are selected", async () => {
     const searchSource = vi.fn(async () => ({complete:true,results:[]}));
     const target = render({query:"ambient",initialSources:["youtube"],availableSources:[
       {id:"youtube",name:"YouTube",enabled:true,kinds:["track"]},
@@ -70,57 +106,99 @@ describe("SearchPanel", () => {
     await settle();
     const calls = searchSource.mock.calls.length;
     expect(calls).toBe(1);
-    expect(sourceToggle(target).textContent).toContain("Sources · YouTube");
+    expect(sourceToggle(target).getAttribute("aria-label")).toBe("Sources, YouTube");
+    expect(sourceToggle(target).textContent?.trim()).toBe("YouTube");
     const picker = await openSources(target);
     expect(document.body.contains(picker)).toBe(true);
     expect(target.contains(picker)).toBe(false);
-    expect([...picker.querySelectorAll("button")].map(button=>button.textContent?.trim())).toEqual(["Clear","Select all","Cancel","Apply"]);
+    expect([...picker.querySelectorAll("button")].map(button=>button.textContent?.trim())).toEqual(["Clear","Select all"]);
     expect(picker.querySelector('[data-source-id="spotify"]')).toBeNull();
     sourceAction(picker,"Select all").click(); await settle();
     expect([...picker.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].every(input=>input.checked)).toBe(true);
+    expect(sourceChoice(target)).toBe("all");
+    expect(searchSource).toHaveBeenCalledTimes(calls + 3);
     sourceAction(picker,"Clear").click(); await settle();
-    expect(sourceAction(picker,"Apply").disabled).toBe(true);
+    const searchButton = target.querySelector<HTMLButtonElement>('.search-form button[type="submit"]')!;
+    expect(searchButton.disabled).toBe(true);
+    expect(target.textContent).toContain("Choose at least one source to search.");
+    expect(searchSource).toHaveBeenCalledTimes(calls + 3);
     expect([...picker.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].some(input=>input.checked)).toBe(false);
+    expect(sourceChoice(target)).toBe("custom");
+    expect(JSON.parse(storage.get("burrata.discovery.search-scope.v2")!)).toEqual({mode:"online",sourceId:"custom",sourceIds:[]});
     picker.querySelector<HTMLInputElement>('[data-source-id="bandcamp"]')!.click(); await settle();
-    expect(sourceAction(picker,"Apply").disabled).toBe(false);
-    expect(searchSource).toHaveBeenCalledTimes(calls);
-    expect(sourceChoice(target)).toBe("youtube");
-    expect(JSON.parse(storage.get("burrata.discovery.search-scope.v2")!)).toMatchObject({sourceId:"youtube"});
-    sourceAction(picker,"Apply").click(); await settle();
-    expect(document.querySelector('[aria-label="Choose online sources"]')).toBeNull();
-    expect(sourceToggle(target).getAttribute("aria-expanded")).toBe("false");
-    expect(sourceToggle(target).textContent).toContain("Sources · Bandcamp");
-    expect(document.activeElement).toBe(sourceToggle(target));
-    expect(searchSource).toHaveBeenCalledTimes(calls+1);
+    expect(searchButton.disabled).toBe(false);
+    expect(sourceChoice(target)).toBe("bandcamp");
+    expect(sourceToggle(target).getAttribute("aria-expanded")).toBe("true");
+    expect(sourceToggle(target).getAttribute("aria-label")).toBe("Sources, Bandcamp");
+    expect(searchSource).toHaveBeenCalledTimes(calls + 4);
     expect(searchSource).toHaveBeenLastCalledWith(expect.objectContaining({sourceIds:["bandcamp"]}));
     expect(JSON.parse(storage.get("burrata.discovery.search-scope.v2")!)).toMatchObject({sourceId:"bandcamp"});
   });
 
-  it("discards unapplied source changes on Cancel, Escape, and outside pointer dismissal", async () => {
+  it("retains source changes after Escape, outside dismissal, and reopening Search", async () => {
     const searchSource = vi.fn(async () => ({complete:true,results:[]}));
-    const target = render({query:"ambient",initialSources:["youtube"],availableSources:[
+    const availableSources = [
       {id:"youtube",name:"YouTube",enabled:true,kinds:["track"]},
       {id:"bandcamp",name:"Bandcamp",enabled:true,kinds:["track"]},
-    ],searchSource});
+    ];
+    const target = render({query:"ambient",initialSources:["youtube"],availableSources,searchSource});
     await settle();
-    const calls=searchSource.mock.calls.length;
     let picker=await openSources(target);
-    sourceAction(picker,"Select all").click(); await settle();
-    sourceAction(picker,"Cancel").click(); await settle();
-    expect(sourceChoice(target)).toBe("youtube");
-    picker=await openSources(target);
-    expect(picker.querySelector<HTMLInputElement>('[data-source-id="bandcamp"]')!.checked).toBe(false);
-    sourceAction(picker,"Clear").click(); await settle();
+    picker.querySelector<HTMLInputElement>('[data-source-id="bandcamp"]')!.click(); await settle();
     picker.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}));await settle();
     expect(document.querySelector('[aria-label="Choose online sources"]')).toBeNull();
     expect(document.activeElement).toBe(sourceToggle(target));
+    expect(sourceChoice(target)).toBe("all");
     picker=await openSources(target);
-    sourceAction(picker,"Select all").click(); await settle();
+    expect(picker.querySelector<HTMLInputElement>('[data-source-id="bandcamp"]')!.checked).toBe(true);
+    expect(picker.querySelector<HTMLInputElement>('[data-source-id="youtube"]')!.checked).toBe(true);
+    sourceAction(picker,"Clear").click(); await settle();
     document.body.dispatchEvent(new Event("pointerdown",{bubbles:true}));await settle();
     expect(document.querySelector('[aria-label="Choose online sources"]')).toBeNull();
-    expect(sourceChoice(target)).toBe("youtube");
-    expect(searchSource).toHaveBeenCalledTimes(calls);
-    expect(JSON.parse(storage.get("burrata.discovery.search-scope.v2")!)).toMatchObject({sourceId:"youtube"});
+    expect(JSON.parse(storage.get("burrata.discovery.search-scope.v2")!)).toEqual({mode:"online",sourceId:"custom",sourceIds:[]});
+
+    destroy?.();
+    searchSource.mockClear();
+    const reopened = render({query:"ambient",initialSources:undefined,availableSources,searchSource});
+    await settle();
+    expect(sourceToggle(reopened).textContent?.trim()).toBe("No sources");
+    expect(reopened.querySelector<HTMLButtonElement>('.search-form button[type="submit"]')!.disabled).toBe(true);
+    expect(searchSource).not.toHaveBeenCalled();
+  });
+
+  it("focuses the selected source and describes unsupported result types without dropping the source", async () => {
+    const target = render({
+      initialSources: ["youtube", "bandcamp"],
+      availableSources: [
+        { id: "youtube", name: "YouTube", kinds: ["track", "video", "set"] },
+        { id: "bandcamp", name: "Bandcamp", kinds: ["track", "album"] },
+      ],
+    });
+    await settle();
+    const videos = [...target.querySelectorAll<HTMLButtonElement>(".filters button")]
+      .find(button => button.textContent === "Videos / Sets")!;
+    videos.click();
+    await settle();
+    const picker = await openSources(target);
+    expect(sourceToggle(target).getAttribute("aria-controls")).toBe(picker.id);
+    const youtube = picker.querySelector<HTMLInputElement>('[data-source-id="youtube"]')!;
+    const bandcamp = picker.querySelector<HTMLInputElement>('[data-source-id="bandcamp"]')!;
+    expect(document.activeElement).toBe(youtube);
+    expect(bandcamp.getAttribute("aria-label")).toBe("Bandcamp");
+    expect(document.getElementById(bandcamp.getAttribute("aria-describedby")!)?.textContent)
+      .toBe("Unavailable for this result type");
+    expect(bandcamp.checked).toBe(true);
+
+    bandcamp.focus();
+    bandcamp.click();
+    await settle();
+    expect(sourceToggle(target).getAttribute("aria-expanded")).toBe("true");
+    const searchInput = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    searchInput.focus();
+    await settle();
+    expect(document.activeElement).toBe(searchInput);
+    expect(sourceToggle(target).getAttribute("aria-expanded")).toBe("false");
+    expect((await openSources(target)).querySelector<HTMLInputElement>('[data-source-id="bandcamp"]')?.checked).toBe(false);
   });
 
   it("applies Select all as the all-sources preference and leaves unchanged selections idle", async () => {
@@ -130,15 +208,13 @@ describe("SearchPanel", () => {
       {id:"bandcamp",name:"Bandcamp",enabled:true,kinds:["track"]},
     ],searchSource});
     await settle();
-    let picker=await openSources(target);
+    const picker=await openSources(target);
     sourceAction(picker,"Select all").click();await settle();
-    sourceAction(picker,"Apply").click();await settle();
     expect(sourceChoice(target)).toBe("all");
     expect(sourceToggle(target).textContent).toContain("All sources");
     expect(JSON.parse(storage.get("burrata.discovery.search-scope.v2")!)).toEqual({mode:"online",sourceId:"all"});
     const calls=searchSource.mock.calls.length;
-    picker=await openSources(target);
-    sourceAction(picker,"Apply").click();await settle();
+    sourceAction(picker,"Select all").click();await settle();
     expect(searchSource).toHaveBeenCalledTimes(calls);
   });
 
@@ -157,29 +233,65 @@ describe("SearchPanel", () => {
     expect(labels.find(label=>label.textContent?.trim()==="Spotify")!.querySelector<HTMLInputElement>("input")!.checked).toBe(true);
     const bandcamp=labels.find(label=>label.textContent?.trim()==="Bandcamp")!.querySelector<HTMLInputElement>("input")!;
     bandcamp.checked=true;bandcamp.dispatchEvent(new Event("change",{bubbles:true}));await settle();
-    expect(searchSource).toHaveBeenCalledTimes(calls);
-    sourceAction(document.querySelector<HTMLElement>('[aria-label="Choose online sources"]')!, "Apply").click();await settle();
+    expect(searchSource).toHaveBeenCalledTimes(calls + 2);
+    expect(sourceToggle(target).getAttribute("aria-expanded")).toBe("true");
     expect(searchSource.mock.calls.some(([request])=>request.sourceIds.includes("spotify"))).toBe(true);
     expect(searchSource.mock.calls.some(([request])=>request.sourceIds.includes("bandcamp"))).toBe(true);
     expect(searchSource.mock.calls.some(([request])=>request.sourceIds.includes("musicbrainz"))).toBe(false);
     expect(JSON.parse(storage.get("burrata.discovery.search-scope.v2")!)).toMatchObject({sourceId:"custom",sourceIds:["spotify","bandcamp"]});
   });
 
-  it.each(["Artists","Albums"])("shows Bandcamp %s filters and links their results to the source page", async label => {
+  it.each([
+    { initialSources: ["youtube"], exact: true },
+    { initialSources: ["youtube", "soundcloud"], exact: false },
+  ])("requests exact video lookup only for a single YouTube Videos search ($initialSources)", async ({ initialSources, exact }) => {
+    const searchSource = vi.fn(async (_request: { sourceIds: string[]; exactVideoUrl?: boolean }) => ({
+      complete: true, results: [],
+    }));
+    const target = render({ initialSources, searchSource, availableSources: [
+      { id: "youtube", name: "YouTube", enabled: true, kinds: ["video", "set"] },
+      { id: "soundcloud", name: "SoundCloud", enabled: true, kinds: ["video", "set"] },
+    ] });
+    await settle();
+    [...target.querySelectorAll<HTMLButtonElement>(".filters button")]
+      .find(button => button.textContent?.trim() === "Videos / Sets")!.click();
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    input.value = "https://youtu.be/UT4KozFa7KY";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    const requests = searchSource.mock.calls.map(([request]) => request);
+    const youtube = requests.find(request => request.sourceIds.includes("youtube"))!;
+    expect(youtube.exactVideoUrl === true).toBe(exact);
+    expect(requests.some(request => request.sourceIds.includes("soundcloud"))).toBe(!exact);
+  });
+
+  it.each(["Artists","Albums"])("shows Bandcamp %s results with the supported actions", async label => {
     const kind=label==="Artists"?"artist":"album";
     const url=kind==="artist"?"https://fixture.bandcamp.com/":"https://fixture.bandcamp.com/album/record";
     const album = { release: { provider: "bandcamp", id: "1" }, title: "Fixture", sourceUrl: url, credits: [], tracks: [] };
-    const searchSource=vi.fn(async()=>({complete:true,results:[{id:`bandcamp:${kind}:1`,sourceId:"bandcamp",kind,title:"Fixture",url,data:kind==="album"?album:undefined}]}));
+    const artworkUrl = "https://f4.bcbits.com/img/0020118623_23.jpg";
+    const searchSource=vi.fn(async()=>({complete:true,results:[{id:`bandcamp:${kind}:1`,sourceId:"bandcamp",kind,title:"Fixture",url,artworkUrl,data:kind==="album"?album:undefined}]}));
     const onAlbum = vi.fn();
     const target=render({initialSources:["bandcamp"],searchSource,onAlbum});await settle();
     [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button=>button.textContent===label)!.click();
     const input=target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;input.value="Fixture";input.dispatchEvent(new Event("input",{bubbles:true}));
     target.querySelector("form")!.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));await settle();
     expect(searchSource).toHaveBeenCalledWith(expect.objectContaining({sourceIds:["bandcamp"],kinds:[kind]}));
-    expect(target.querySelector<HTMLAnchorElement>(`a[href="${url}"]`)?.textContent).toContain(`Open ${kind} page`);
+    expect(target.querySelector(`a[href="${url}"]`)).toBeNull();
+    expect(target.querySelector(".search-result-art img")?.getAttribute("src")).toBe(artworkUrl);
+    expect(Boolean(target.querySelector(".search-result-art.portrait"))).toBe(kind === "artist");
     if (kind === "album") {
+      target.querySelector(".result-row")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      await settle();
+      const menu = target.querySelector<HTMLDialogElement>('[aria-label="Actions for Fixture"]')!;
+      expect(menu.querySelector(`a[href="${url}"]`)?.textContent).toContain("Open album source");
+      menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await settle();
       target.querySelector<HTMLButtonElement>('[aria-label="Open album: Fixture"]')!.click();
       expect(onAlbum).toHaveBeenCalledWith(album);
+    } else {
+      expect(target.querySelector(".open-result")).toBeNull();
     }
   });
 
@@ -199,26 +311,87 @@ describe("SearchPanel", () => {
     expect(searchSource).not.toHaveBeenCalled();
   });
 
-  it("does not request artist suggestions while typing; results require explicit search", async () => {
+  it("debounces artist suggestions and opens a keyboard-selected artist without submitting", async () => {
     vi.useFakeTimers();
     const artist = { provider: "musicbrainz", id: "nipsey" } as const;
     const searchArtists = vi.fn(async () => [{ artist, name: "Nipsey Hussle", country: "US", sourceUrl: "https://musicbrainz.org/artist/nipsey" }]);
-    const target = render({ searchArtists });
+    const searchSource = vi.fn(async () => ({ complete: true, results: [] }));
+    const onArtist = vi.fn();
+    const target = render({ initialSources: ["musicbrainz"], searchArtists, searchSource, onArtist });
+    await settle();
     const input = target.querySelector<HTMLInputElement>("[aria-label='Search music']")!;
     input.focus();
     input.value = "nipsey"; input.dispatchEvent(new Event("input", { bubbles: true }));
-    await settle();
-    await vi.advanceTimersByTimeAsync(1000); await settle();
+    await vi.advanceTimersByTimeAsync(299);
     expect(searchArtists).not.toHaveBeenCalled();
-    expect(input.getAttribute("role")).toBe("combobox");
-    expect(input.getAttribute("aria-autocomplete")).toBe("none");
+    await vi.advanceTimersByTimeAsync(1); await settle();
+    expect(searchArtists).toHaveBeenCalledExactlyOnceWith("nipsey");
+    expect(searchSource).not.toHaveBeenCalled();
+    expect(input.getAttribute("aria-autocomplete")).toBe("list");
+    expect(input.getAttribute("aria-expanded")).toBe("true");
+    const option = target.querySelector('[aria-label="Artist suggestions"] [role="option"]')!;
+    expect(option.textContent).toContain("Nipsey Hussle");
+    for (const key of ["ArrowDown", "Enter"]) {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      input.dispatchEvent(event);
+      await settle();
+      expect(event.defaultPrevented).toBe(true);
+      if (key === "ArrowDown") expect(input.getAttribute("aria-activedescendant")).toBe(option.id);
+    }
+    expect(onArtist).toHaveBeenCalledWith(artist);
     expect(input.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps explicit and recent searches available when artist suggestions are disabled", async () => {
+    vi.useFakeTimers();
+    const searchArtists = vi.fn(async () => []);
+    const searchSource = vi.fn(async () => ({ complete: true, results: [] }));
+    const target = render({ initialSources: ["musicbrainz"], searchSuggestionsEnabled: false, searchArtists, searchSource });
+    await settle();
+    const input = target.querySelector<HTMLInputElement>("[aria-label='Search music']")!;
+    input.focus();
+    input.value = "nipsey"; input.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(searchArtists).not.toHaveBeenCalled();
+    expect(searchSource).not.toHaveBeenCalled();
+    expect(input.getAttribute("aria-autocomplete")).toBe("none");
+    input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(searchSource).toHaveBeenCalledWith(expect.objectContaining({ query: "nipsey" }));
+    input.value = ""; input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(target.querySelector('[aria-label="Recent searches"]')?.textContent).toContain("nipsey");
+  });
+
+  it("ignores late artist suggestions after submitting and does not look up pasted links", async () => {
+    vi.useFakeTimers();
+    const result = deferred();
+    const searchArtists = vi.fn(() => result.promise);
+    const searchSource = vi.fn(async () => ({ complete: true, results: [] }));
+    const target = render({ initialSources: ["musicbrainz"], searchArtists, searchSource });
+    await settle();
+    const input = target.querySelector<HTMLInputElement>("[aria-label='Search music']")!;
+    input.focus();
+    input.value = "https://www.youtube.com/watch?v=example";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(searchArtists).not.toHaveBeenCalled();
+
+    input.value = "Bach Brandenburg";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(searchArtists).toHaveBeenCalledExactlyOnceWith("Bach Brandenburg");
+    input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    result.resolve([{ artist: { provider: "musicbrainz", id: "bach" }, name: "Bach" }]);
+    await settle();
+    expect(searchSource).toHaveBeenCalledWith(expect.objectContaining({ query: "Bach Brandenburg" }));
     expect(target.querySelector('[aria-label="Artist suggestions"]')).toBeNull();
   });
 
   it("labels a Soulseek peer folder as unverified and uses the browsed exact tracks for batch actions", async () => {
     const track = { id: "slsk-file-a", provider: "youtube", providerId: "candidate-a", sourceUrl: "https://youtube.test/watch?v=candidate-a", title: "Folder Song", artist: "Folder Artist", favorite: false, provenance: { audioCandidate: { id: "youtube:candidate-a", provider: "youtube", url: "https://youtube.test/watch?v=candidate-a" } } };
     const onDownloadTracks = vi.fn();
+    const onQueueTracks = vi.fn();
     apiCall.mockResolvedValue({ username: "peer-a", directory: "Folder", tracks: [track], candidates: [], complete: true });
     const target = render({
       initialSources: ["soulseek"],
@@ -227,7 +400,7 @@ describe("SearchPanel", () => {
         id: "soulseek:folder:abc", kind: "album", sourceId: "soulseek", title: "Folder",
         data: { soulseekGroup: { kind: "peerFolder", identity: "folder-abc", peer: "peer-a", directory: "Folder", folderName: "Folder", inferredArtist: "Folder Artist", observedFileCount: 1, completeness: "unknown" } },
       }] }),
-      onDownloadTracks,
+      onDownloadTracks, onQueueTracks,
     });
     const input = target.querySelector<HTMLInputElement>("[aria-label='Search music']")!;
     input.value = "Folder Artist"; input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -237,8 +410,14 @@ describe("SearchPanel", () => {
     expect(target.textContent).toContain("do not establish the complete folder listing");
     target.querySelector<HTMLButtonElement>(".soulseek-browse")!.click(); await settle();
     expect(apiCall).toHaveBeenCalledWith("browse_soulseek_directory", expect.objectContaining({ username: "peer-a", directory: "Folder", requestId: expect.any(String) }));
-    expect(target.textContent).toContain("Folder listing complete · 1 audio files");
+    expect(target.textContent).toContain("Folder listing complete · 1 audio file");
     expect(target.textContent).toContain("Folder Song");
+    expect(target.querySelector(".soulseek-download-folder")?.textContent?.trim()).toBe("Download 1 track");
+    const queueFolder = target.querySelector<HTMLButtonElement>(".soulseek-queue-folder")!;
+    expect(queueFolder.textContent).toBe("Add to playback queue");
+    queueFolder.click();
+    expect(onQueueTracks).toHaveBeenCalledWith([track], "append");
+    expect(onDownloadTracks).not.toHaveBeenCalled();
     target.querySelector<HTMLButtonElement>(".soulseek-download-folder")!.click(); await settle();
     expect(onDownloadTracks).toHaveBeenCalledWith([track]);
   });
@@ -315,7 +494,7 @@ describe("SearchPanel", () => {
     expect(sourceChoice(target)).toBe("custom");
     const picker = await openSources(target);
     expect(picker.textContent).not.toContain("Spotify");
-    sourceAction(picker, "Cancel").click(); await settle();
+    sourceToggle(target).click(); await settle();
     const input = target.querySelector<HTMLInputElement>("[aria-label='Search music']")!;
     input.value = "mix"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector<HTMLFormElement>(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
@@ -387,6 +566,29 @@ describe("SearchPanel", () => {
     expect(target.querySelector('[aria-label="Bandcamp track result"]')).not.toBeNull();
   });
 
+  it.each([true, false])("respects the provider count preference (%s) in track results", async (showProviderCounts) => {
+    const track = {
+      id: "count-track", provider: "youtube", providerId: "count-video",
+      title: "A video", artist: "An artist", favorite: false,
+      provenance: { remoteCatalog: { views: 42 } },
+    };
+    const target = render({
+      showProviderCounts, initialSources: ["youtube"],
+      availableSources: [{ id: "youtube", name: "YouTube", enabled: true, kinds: ["track"] }],
+      searchSource: async () => ({
+        sourceId: "youtube", complete: true,
+        results: [{ id: "count-result", kind: "track", sourceId: "youtube", title: track.title, track }],
+      }),
+    });
+    const query = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    query.value = "A video";
+    query.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector<HTMLFormElement>(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(target.querySelector(".compact-track .track-title")?.textContent).toContain(track.title);
+    expect(target.querySelector(".compact-track .source-count")?.textContent ?? null).toBe(showProviderCounts ? "42 views" : null);
+  });
+
   it("plays only the exact inspected search occurrence and rejects stale row handles", async () => {
     const first = { id: "same-track", provider: "youtube", providerId: "video-one", sourceUrl: "https://youtube.test/watch?v=one", title: "Same Song", artist: "Artist", favorite: false, provenance: {} };
     const second = { ...first, providerId: "video-two", sourceUrl: "https://youtube.test/watch?v=two", provenance: { remoteEntryId: "duplicate-occurrence" } };
@@ -395,10 +597,11 @@ describe("SearchPanel", () => {
       { id: "row-two", kind: "track", sourceId: "youtube", title: second.title, track: second },
     ] }));
     const onPlay = vi.fn();
+    const artworkUpdate = deferred<typeof second & { artworkUrl: string }>();
     const target = document.createElement("div"); document.body.append(target);
     const instance = mount(SearchPanel, { target, props: {
       initialSources: ["youtube"], availableSources: [{ id: "youtube", name: "YouTube", enabled: true, kinds: ["track"] }],
-      searchSource, onPlay,
+      searchSource, onPlay, enrichTrack: (track: typeof first) => track.providerId === second.providerId ? artworkUpdate.promise : Promise.resolve(track),
     } as never });
     destroy = () => unmount(instance);
     const query = target.querySelector<HTMLInputElement>("[aria-label='Search music']")!;
@@ -411,11 +614,169 @@ describe("SearchPanel", () => {
     const snapshot = instance.inspectAutomationSearchUi(0, 10) as { revision: string; total: number; rows: { occurrenceToken: string }[] };
     expect(snapshot.total).toBe(2);
     expect(snapshot.rows[0]!.occurrenceToken).not.toBe(snapshot.rows[1]!.occurrenceToken);
+    const enriched = { ...second, artworkUrl: "https://example.com/cover.jpg" };
+    artworkUpdate.resolve(enriched);
+    await settle();
     expect(instance.playAutomationSearchResult(snapshot.revision, snapshot.rows[1]!.occurrenceToken, Number.MAX_SAFE_INTEGER)).toMatchObject({ status: "dispatched" });
-    expect(onPlay).toHaveBeenCalledWith(second, [first, second], 1);
+    expect(onPlay).toHaveBeenCalledWith(enriched, [first, enriched], 1);
     target.querySelector<HTMLButtonElement>("[aria-label='Toggle loaded track sort direction']")!.click(); await settle();
     expect(instance.playAutomationSearchResult(snapshot.revision, snapshot.rows[0]!.occurrenceToken, Number.MAX_SAFE_INTEGER)).toMatchObject({ status: "stale" });
     expect(onPlay).toHaveBeenCalledOnce();
+  });
+  it("opens exact visible playlist and channel cards through the normal callback", async () => {
+    const rows = [
+      { id: "yt-channel", sourceId: "youtube", kind: "channel", title: "Station", url: "https://www.youtube.com/@station" },
+      { id: "yt-first", sourceId: "youtube", kind: "playlist", title: "Identical title", url: "https://www.youtube.com/playlist?list=first" },
+      { id: "yt-second", sourceId: "youtube", kind: "playlist", title: "Identical title", url: "https://www.youtube.com/playlist?list=second" },
+      { id: "spotify-list", sourceId: "spotify", kind: "playlist", title: "Mix", url: "https://open.spotify.com/playlist/playlist-id" },
+      { id: "spotify-profile", sourceId: "spotify", kind: "profile", title: "Profile", url: "https://open.spotify.com/user/profile-id" },
+    ];
+    const searchSource = vi.fn(async ({ sourceIds }: { sourceIds: string[] }) => ({
+      sourceId: sourceIds[0], complete: true, results: rows.filter(row => row.sourceId === sourceIds[0]),
+    }));
+    const onRemoteResult = vi.fn();
+    const onAddRemotePlaylist = vi.fn();
+    const target = document.createElement("div");
+    document.body.append(target);
+    const props = {
+      initialSources: [], availableSources: [
+        { id: "youtube", name: "YouTube", enabled: true, kinds: ["track", "playlist", "channel"] },
+        { id: "spotify", name: "Spotify", enabled: true, kinds: ["track", "playlist", "profile"] },
+      ], searchSource, onRemoteResult, onAddRemotePlaylist,
+    } as never;
+    const instance = mount(SearchPanel, { target, props });
+    destroy = () => unmount(instance);
+    const input = target.querySelector<HTMLInputElement>("[aria-label='Search music']")!;
+    input.value = "search fixture";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); await settle();
+
+    type Card = { cardToken: string; sourceId: string; kind: string; title: string };
+    type Page = { revision: string; total: number; offset: number; cards: Card[] };
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const page = instance.inspectAutomationSearchCards() as Page;
+    expect(page.total).toBe(4);
+    expect(page.cards.map(({ cardToken, ...card }) => {
+      expect(cardToken).toMatch(/^[0-9a-f-]{36}$/);
+      return card;
+    })).toEqual(expect.arrayContaining(rows.slice(0, 4).map(({ sourceId, kind, title }) => ({ sourceId, kind, title }))));
+    expect(JSON.stringify(page)).not.toMatch(/https:\/\/|search fixture|spotify-profile/);
+    expect(instance.inspectAutomationSearchUi()).toMatchObject({ total: 0, rows: [] });
+    const duplicatePage = instance.inspectAutomationSearchCards(2, 1) as Page;
+    expect(duplicatePage).toMatchObject({ revision: page.revision, total: 4, offset: 2, cards: [expect.objectContaining({ title: page.cards[2]!.title })] });
+    const duplicates = page.cards.filter(card => card.title === "Identical title");
+    expect(duplicates[0]!.cardToken).not.toBe(duplicates[1]!.cardToken);
+    expect(instance.openAutomationSearchCard(page.revision, duplicates[1]!.cardToken, now + 5000)).toMatchObject({
+      status: "dispatched", sourceId: "youtube", kind: "playlist",
+    });
+    expect(onRemoteResult).toHaveBeenCalledExactlyOnceWith(rows[2]);
+    expect(instance.openAutomationSearchCard(page.revision, duplicates[1]!.cardToken, now + 5000)).toMatchObject({ status: "stale" });
+    const channel = page.cards.find(card => card.kind === "channel")!;
+    const spotify = page.cards.find(card => card.sourceId === "spotify")!;
+    expect(instance.openAutomationSearchCard(page.revision, spotify.cardToken, now)).toMatchObject({ status: "expired" });
+    clock.mockReturnValue(now + 30_000);
+    expect(instance.openAutomationSearchCard(page.revision, spotify.cardToken, now + 35_000)).toMatchObject({ status: "expired" });
+    clock.mockRestore();
+
+    const current = instance.inspectAutomationSearchCards() as Page;
+    const currentChannel = current.cards.find(card => card.kind === "channel")!;
+    expect(instance.openAutomationSearchCard(current.revision, currentChannel.cardToken, Number.MAX_SAFE_INTEGER)).toMatchObject({
+      status: "dispatched", sourceId: "youtube", kind: "channel",
+    });
+    expect(onRemoteResult).toHaveBeenLastCalledWith(rows[0]);
+    target.querySelector<HTMLButtonElement>("[aria-label='Collapse YouTube results']")!.click(); await settle();
+    expect(instance.openAutomationSearchCard(page.revision, channel.cardToken, Number.MAX_SAFE_INTEGER)).toMatchObject({ status: "stale" });
+    const collapsed = instance.inspectAutomationSearchCards() as Page;
+    expect(collapsed.cards).toEqual([expect.objectContaining({ sourceId: "spotify", kind: "playlist", title: "Mix" })]);
+    await unmount(instance);
+    const replacement = mount(SearchPanel, { target, props });
+    destroy = () => unmount(replacement);
+    expect(replacement.openAutomationSearchCard(collapsed.revision, collapsed.cards[0]!.cardToken, Number.MAX_SAFE_INTEGER)).toMatchObject({ status: "stale" });
+    expect(onRemoteResult).toHaveBeenCalledTimes(2);
+    expect(onAddRemotePlaylist).not.toHaveBeenCalled();
+  });
+
+  it("keeps the inspected occurrence when an earlier provider finishes or appends search results", async () => {
+    const track = { id: "track", provider: "musicbrainz", providerId: "recording", sourceUrl: "https://musicbrainz.org/recording/recording", title: "Song", artist: "Artist", favorite: false, provenance: {} };
+    const duplicate = { ...track, provenance: { remoteEntryId: "second-occurrence" } };
+    const discogs = { ...track, id: "first-discogs", provider: "discogs", providerId: "release", sourceUrl: "", title: "Earlier provider" };
+    const later = { ...discogs, id: "second-discogs", title: "Later page" };
+    const row = (item: typeof track, sourceId: string, id: string) => ({ id, kind: "track", sourceId, title: item.title, track: item });
+    const firstDiscogsPage = deferred<{ sourceId: string; complete: boolean; nextCursor: string; results: ReturnType<typeof row>[] }>();
+    const onPlay = vi.fn();
+    const target = document.createElement("div"); document.body.append(target);
+    const instance = mount(SearchPanel, { target, props: {
+      initialSources: [],
+      availableSources: [
+        { id: "musicbrainz", name: "MusicBrainz", enabled: true, kinds: ["track"] },
+        { id: "discogs", name: "Discogs", enabled: true, kinds: ["track"] },
+      ],
+      searchSource: async ({ sourceIds: [sourceId], cursor }: { sourceIds: string[]; cursor?: string | null }) => {
+        if (sourceId === "discogs") return cursor
+          ? { sourceId, complete: true, results: [row(later, sourceId, "discogs-two")] }
+          : firstDiscogsPage.promise;
+        return { sourceId, complete: true, results: [row(track, sourceId, "first"), row(duplicate, sourceId, "second")] };
+      },
+      onPlay,
+    } as never });
+    destroy = () => unmount(instance);
+    const query = target.querySelector<HTMLInputElement>("[aria-label='Search music']")!;
+    query.value = "song"; query.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    target.querySelector<HTMLInputElement>(".continue-setting input")!.click();
+    await settle();
+    const initial = instance.inspectAutomationSearchUi() as { revision: string; rows: { occurrenceToken: string; sourceId: string }[] };
+    expect(initial.rows.map(item => item.sourceId)).toEqual(["musicbrainz", "musicbrainz"]);
+    const { occurrenceToken } = initial.rows[1];
+
+    firstDiscogsPage.resolve({ sourceId: "discogs", complete: false, nextCursor: "page-two", results: [row(discogs, "discogs", "discogs-one")] });
+    await settle();
+    expect(instance.playAutomationSearchResult(initial.revision, occurrenceToken, Number.MAX_SAFE_INTEGER)).toMatchObject({ status: "dispatched" });
+    expect(onPlay).toHaveBeenLastCalledWith(duplicate, [discogs, track, duplicate], 2);
+
+    target.querySelector<HTMLButtonElement>("[aria-label='Discogs results'] .load-more")!.click();
+    await settle();
+    expect(instance.playAutomationSearchResult(initial.revision, occurrenceToken, Number.MAX_SAFE_INTEGER)).toMatchObject({ status: "dispatched" });
+    expect(onPlay).toHaveBeenLastCalledWith(duplicate, [discogs, later, track, duplicate], 3);
+  });
+  it.each([
+    { minimum: "", status: "dispatched", plays: 1 },
+    { minimum: "375", status: "stale", plays: 0 },
+  ])("checks visible membership after an exact-source duration refinement with minimum '$minimum'", async ({ minimum, status, plays }) => {
+    const track = {
+      id: "youtube:DQCXk4rQmCQ", provider: "youtube", providerId: "DQCXk4rQmCQ",
+      sourceUrl: "https://www.youtube.com/watch?v=DQCXk4rQmCQ",
+      title: "Right Here Right Now (Jill Scott x Terry Hunter)", artist: "Jill Scott", durationSeconds: 375,
+      favorite: false, provenance: {},
+    };
+    const details = deferred<typeof track>();
+    const onPlay = vi.fn();
+    const target = document.createElement("div"); document.body.append(target);
+    const instance = mount(SearchPanel, { target, props: {
+      initialSources: ["youtube"],
+      availableSources: [{ id: "youtube", name: "YouTube", enabled: true, kinds: ["track"] }],
+      searchSource: async () => ({ sourceId: "youtube", complete: true, results: [{ id: "row", sourceId: "youtube", kind: "track", title: track.title, track }] }),
+      enrichTrack: () => details.promise,
+      onPlay,
+    } as never });
+    destroy = () => unmount(instance);
+    const query = target.querySelector<HTMLInputElement>("[aria-label='Search music']")!;
+    query.value = "Right Here Right Now"; query.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    const durationFilter = target.querySelector<HTMLInputElement>("[aria-label='Minimum loaded track duration']")!;
+    durationFilter.value = minimum;
+    durationFilter.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    const initial = instance.inspectAutomationSearchUi() as { revision: string; rows: { occurrenceToken: string; durationSeconds: number }[] };
+    expect(initial.rows[0]!.durationSeconds).toBe(375);
+    const refreshed = { ...track, durationSeconds: 374 };
+    details.resolve(refreshed);
+    await settle();
+    expect(instance.playAutomationSearchResult(initial.revision, initial.rows[0]!.occurrenceToken, Number.MAX_SAFE_INTEGER)).toMatchObject({ status });
+    expect(onPlay.mock.calls).toEqual(plays ? [[refreshed]] : []);
   });
   it("rejects a prior component's revision when a later search panel remounts", async () => {
     const track = { id:"remount-track", provider:"youtube", providerId:"remount", sourceUrl:"https://youtube.test/watch?v=remount", title:"Remount Song", artist:"Artist", favorite:false, provenance:{} };
@@ -640,6 +1001,35 @@ describe("SearchPanel", () => {
       sourceCoverage: { musicbrainz: { hasMore: false, incomplete: false } },
     });
     expect(JSON.stringify(onAutomationSearchComplete.mock.calls[0][0])).not.toContain("Daft Punk");
+  });
+
+  it.each([true, false])("distinguishes provider failure from an empty search (failed=%s)", async (failed) => {
+    let requestFails = failed;
+    apiCall.mockImplementation(async (command: string) => {
+      if (command !== "search_source") throw new Error(`Unexpected command: ${command}`);
+      if (requestFails) throw new Error("MusicBrainz returned HTTP 503");
+      return { complete: true, results: [] };
+    });
+    const target = document.createElement("div");
+    document.body.append(target);
+    const instance = mount(SearchPanel, { target, props: {
+      initialSources: ["musicbrainz"],
+      availableSources: [{ id: "musicbrainz", name: "MusicBrainz", enabled: true, kinds: ["track"] }],
+      automationSearch: { requestId: "auto-empty-or-failed", query: "Rachmaninoff", sourceId: "musicbrainz", kind: "tracks" },
+    } as never });
+    destroy = () => unmount(instance);
+    await settle(); await new Promise(resolve => setTimeout(resolve, 0)); await settle();
+    expect(target.textContent).toContain(failed ? "Unavailable" : "No results from MusicBrainz.");
+    expect(instance.inspectAutomationSearchUi()).toMatchObject({
+      status: "ready", total: 0, rows: [], unavailableSourceIds: failed ? ["musicbrainz"] : [],
+    });
+    if (failed) {
+      requestFails = false;
+      target.querySelector<HTMLButtonElement>(".notice.error button")!.click();
+      await settle();
+      expect(target.textContent).toContain("No results from MusicBrainz.");
+      expect(instance.inspectAutomationSearchUi()).toMatchObject({ unavailableSourceIds: [] });
+    }
   });
 
   it("reports partial automation coverage without changing operation status", async () => {
@@ -882,8 +1272,9 @@ describe("SearchPanel", () => {
     input.value = "virtual"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
-    const panel = target.querySelector<HTMLElement>(".search-panel")!;
+    const panel = target.querySelector<HTMLElement>(".search-content")!;
     const virtualResults = target.querySelector<HTMLElement>(".virtual-results")!;
+    expect(panel.querySelector(":scope > .search-form")).not.toBeNull();
     Object.defineProperty(panel, "clientHeight", { configurable: true, value: 600 });
     let simulatedScrollTop = panel.scrollTop;
     Object.defineProperty(panel, "scrollTop", { configurable: true, get: () => simulatedScrollTop, set: (value: number) => { simulatedScrollTop = value; } });
@@ -894,7 +1285,7 @@ describe("SearchPanel", () => {
     expect(target.textContent).not.toContain("Virtual result 999");
 
     // SearchPanel keeps nontrack hits before sorted track rows in each source group.
-    panel.scrollTop = 200 + 500 * 76 + 350 * 56;
+    panel.scrollTop = 200 + 500 * 76 + 350 * 64;
     panel.dispatchEvent(new Event("scroll"));
     await new Promise(resolve => setTimeout(resolve, 30));
     await settle();
@@ -937,7 +1328,7 @@ describe("SearchPanel", () => {
       input.value = "resize"; input.dispatchEvent(new Event("input", { bubbles: true }));
       target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
       await settle();
-      const panel = target.querySelector<HTMLElement>(".search-panel")!;
+      const panel = target.querySelector<HTMLElement>(".search-content")!;
       const before = target.querySelectorAll(".virtual-result-item").length;
       Object.defineProperty(panel, "clientHeight", { configurable: true, value: 100 });
       const observer = observers.find(entry => entry.targets.has(panel));
@@ -968,6 +1359,7 @@ describe("SearchPanel", () => {
       searchSource,
     });
     await settle();
+    expect(target.querySelector("#unsupported-result-kinds")?.textContent).toContain("enable Browser-assisted access");
     const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "video search"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
@@ -1072,7 +1464,7 @@ describe("SearchPanel", () => {
     expect(artistButton.textContent?.match(new RegExp(longName, "g"))).toHaveLength(1);
     expect(artistButton.getAttribute("aria-label")).toContain(longName);
     expect(rows[0]!.textContent).toContain("Choir · Bulgaria");
-    expect(rows[0]!.querySelector(".spotify-identity-art img")?.getAttribute("src")).toBe("https://commons.wikimedia.org/fixture.jpg");
+    expect(rows[0]!.querySelector(".search-result-art img")?.getAttribute("src")).toBe("https://commons.wikimedia.org/fixture.jpg");
     artistButton.click();
     expect(onArtist).toHaveBeenCalledWith({ provider: "musicbrainz", id: "mb-artist" });
 
@@ -1182,6 +1574,44 @@ describe("SearchPanel", () => {
     expect(target.textContent).toContain("Second");
   });
 
+  it("queues loaded results in displayed order without fetching another page or starting playback", async () => {
+    const tracks = ["First", "Second", "Short"].map((title, index) => ({
+      id: `result-${index}`, provider: "library", providerId: `result-${index}`,
+      sourceUrl: "", artist: "Artist", title, durationSeconds: index === 2 ? 30 : 90,
+      favorite: false, provenance: {},
+    }));
+    const searchSource = vi.fn(async () => ({
+      complete: false, nextCursor: "next-page",
+      results: tracks.map(track => ({ id: track.id, kind: "track", sourceId: "library", title: track.title, track })),
+    }));
+    const onQueueTracks = vi.fn();
+    const onPlay = vi.fn();
+    const target = render({ searchSource, onQueueTracks, onPlay });
+    const queueButton = () => target.querySelector<HTMLButtonElement>(".queue-search-results");
+    await settle();
+    expect(queueButton()).toBeNull();
+
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    input.value = "tracks";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    const minimum = target.querySelector<HTMLInputElement>('[aria-label="Minimum loaded track duration"]')!;
+    minimum.value = "60";
+    minimum.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector<HTMLButtonElement>('[aria-label="Toggle loaded track sort direction"]')!.click();
+    await settle();
+
+    queueButton()!.click();
+    expect(onQueueTracks).toHaveBeenCalledExactlyOnceWith([tracks[1], tracks[0]], "append");
+    expect(searchSource).toHaveBeenCalledTimes(1);
+    expect(onPlay).not.toHaveBeenCalled();
+
+    target.querySelector<HTMLButtonElement>(".source-toggle")!.click();
+    await settle();
+    expect(queueButton()).toBeNull();
+  });
+
   it("auto-queues only new search rows when enabled and never starts playback", async () => {
     const track = (id: string) => ({ id, provider: "library", providerId: id, sourceUrl: `local:${id}`, artist: "Artist", title: `Song ${id}`, favorite: false, provenance: {} });
     const first = { id: "row-a", kind: "track", sourceId: "library", title: "Song a", track: track("a") };
@@ -1212,6 +1642,27 @@ describe("SearchPanel", () => {
     expect(onQueueTracks).toHaveBeenLastCalledWith([third.track], "append");
     expect(onQueueTracks).not.toHaveBeenCalledWith([first.track], "append");
     expect(onPlay).not.toHaveBeenCalled();
+  });
+
+  it("keeps upcoming YouTube results visible and out of the auto-queue", async () => {
+    storage.set("burrata.discovery.auto-queue-search-results.v1", "true");
+    const upcoming = {id:"youtube:obKEphN9qSA",provider:"youtube",providerId:"obKEphN9qSA",title:"Upcoming set",artist:"",favorite:false,provenance:{youtubeUpcoming:true}};
+    const published = {...upcoming,id:"youtube:MdVbn7zA-aA",providerId:"MdVbn7zA-aA",title:"Published set",provenance:{}};
+    const onQueueTracks = vi.fn();
+    const target = render({
+      initialSources:["youtube"],availableSources:[{id:"youtube",name:"YouTube",enabled:true,kinds:["track"]}],onQueueTracks,
+      searchSource:async () => ({sourceId:"youtube",complete:true,results:[upcoming,published].map(track=>({
+        id:track.id,kind:"track",sourceId:"youtube",title:track.title,track,
+      }))}),
+    });
+    await settle();
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    input.value = "Boiler Room";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(target.querySelector<HTMLButtonElement>('[aria-label="Upcoming YouTube video: Upcoming set"]')?.disabled).toBe(true);
+    expect(onQueueTracks).toHaveBeenCalledExactlyOnceWith([published],"append");
   });
 
   it("scopes automatic queue deduplication to each search generation", async () => {
@@ -1317,6 +1768,51 @@ describe("SearchPanel", () => {
     expect(target.textContent).toContain("Incomplete results; no continuation is available");
     expect(target.textContent).not.toContain("More results available");
     expect(target.querySelector(".load-more")).toBeNull();
+  });
+
+  it("plays the selected Monochrome audio source without pinning the remaining search results", async () => {
+    const exact = "170796013471154176";
+    const other = "240966681495732224";
+    const makeTrack = (providerId: string, title: string) => {
+      const id = `monochrome:${providerId}`;
+      const sourceUrl = `https://tracks.monochrome.st/track/${providerId}`;
+      return {
+        id, providerId, provider: "monochrome", sourceUrl, artist: "Manos Loizos", title, favorite: false,
+        provenance: { sourceKind: "audioSearch", audioCandidate: { id, provider: "monochrome", url: sourceUrl, title } },
+      };
+    };
+    const shorter = makeTrack(other, "Shorter result");
+    const track = makeTrack(exact, "Zeibekiko (From Evdokia)");
+    const mismatched = {
+      ...track,
+      title: "Unbound result",
+      provenance: { ...track.provenance, audioCandidate: { ...track.provenance.audioCandidate, url: shorter.sourceUrl } },
+    };
+    const searchSource = vi.fn(async () => ({
+      complete: true,
+      results: [shorter, track, mismatched].map((result, index) => ({
+        id: `mono-row-${index}`, kind: "track", sourceId: "monochrome", title: result.title, track: result,
+      })),
+    }));
+    const onPlay = vi.fn();
+    const target = render({
+      query: "Zeibekiko", searchSource, onPlay, initialSources: ["monochrome"],
+      availableSources: [{ id: "monochrome", name: "Monochrome", enabled: true, kinds: ["track"] }],
+    });
+    await settle();
+
+    const selected = { ...track, provenance: { ...track.provenance, userSelectedSource: true } };
+    const play = (title: string) => target.querySelector<HTMLButtonElement>(`[aria-label="Play ${title}"]`)!.click();
+    play(track.title);
+    expect(onPlay).toHaveBeenLastCalledWith(selected);
+    expect(track.provenance).not.toHaveProperty("userSelectedSource");
+    play(mismatched.title);
+    expect(onPlay).toHaveBeenLastCalledWith(mismatched);
+
+    target.querySelector<HTMLInputElement>('[aria-label="Play remaining loaded search results"]')!.click();
+    await settle();
+    play(track.title);
+    expect(onPlay).toHaveBeenLastCalledWith(selected, [shorter, selected, mismatched], 1);
   });
 
   it("continues collected tracks from the selected row when enabled", async () => {
@@ -1438,7 +1934,7 @@ describe("SearchPanel", () => {
     expect(sourceChoice(target)).toBe("all");
     const picker = await openSources(target);
     expect([...picker.querySelectorAll<HTMLInputElement>("input[data-source-id]")].map(input => input.dataset.sourceId)).toEqual(["musicbrainz", "discogs"]);
-    sourceAction(picker, "Cancel").click(); await settle();
+    sourceToggle(target).click(); await settle();
     expect(storage.get("burrata.discovery.search-scope.v2")).toBe(JSON.stringify({ mode: "online", sourceId: "all" }));
   });
 
@@ -1637,13 +2133,18 @@ describe("SearchPanel", () => {
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
     expect(searchSource).toHaveBeenCalledTimes(1);
-    expect(target.textContent).toContain("searching");
+    const status = target.querySelector('[aria-label="Soulseek results"] [role="status"]');
+    expect(status?.textContent?.trim()).toBe("Searching Soulseek…");
+    expect(status?.querySelector(".source-search-spinner")).not.toBeNull();
+    expect(target.querySelector(".load-more")).toBeNull();
 
     await new Promise((resolve) => setTimeout(resolve, 950));
     await settle();
     expect(apiCall).toHaveBeenCalledWith("poll_search_source", { searchId: "slsk-search-1", sourceId: "soulseek" });
     expect(target.textContent).toContain("Peer Track 1");
     expect(target.textContent).not.toContain("Peer Track 50");
+    expect(status?.textContent?.trim()).toBe("More results available");
+    expect(status?.querySelector(".source-search-spinner")).toBeNull();
     expect(target.querySelectorAll(".virtual-result-item").length).toBeLessThan(40);
     expect(target.querySelector<HTMLButtonElement>(".load-more")).not.toBeNull();
 
@@ -1654,6 +2155,74 @@ describe("SearchPanel", () => {
       query: "peer track", sourceIds: ["soulseek"], cursor: "slsk-search-1@50", limit: 30,
     }));
     expect(target.querySelectorAll(".virtual-result-item").length).toBeLessThan(40);
+  });
+
+  it("keeps a new Soulseek search active when an old poll completes late", async () => {
+    vi.useFakeTimers();
+    const oldPoll = deferred<unknown>();
+    const searchSource = vi.fn(async ({ query }: { query: string }) => ({
+      sourceId: "soulseek", complete: false, nextCursor: `session-${query}`, results: [],
+    }));
+    apiCall.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "cancel_slskd_search") return null;
+      if (command === "poll_search_source") {
+        return args?.searchId === "session-old"
+          ? oldPoll.promise
+          : { sourceId: "soulseek", complete: true, nextCursor: null, results: [] };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const target = render({ initialSources: ["soulseek"], searchSource });
+    await settle();
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    const submit = (value: string) => {
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    };
+    submit("old");
+    await settle();
+    await vi.advanceTimersByTimeAsync(900);
+    await settle();
+    submit("new");
+    await settle();
+    oldPoll.resolve({ sourceId: "soulseek", complete: false, nextCursor: "session-old", results: [] });
+    await settle();
+    expect(apiCall).toHaveBeenCalledWith("cancel_slskd_search", { searchId: "session-old" });
+    expect(apiCall).not.toHaveBeenCalledWith("cancel_slskd_search", { searchId: "session-new" });
+    expect(target.querySelector(".source-search-spinner")).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(900);
+    await settle();
+    expect(target.textContent).toContain("No results from Soulseek");
+  });
+
+  it("announces an empty Soulseek search only after polling finishes", async () => {
+    vi.useFakeTimers();
+    const searchSource = vi.fn(async () => ({
+      sourceId: "soulseek", complete: false, nextCursor: "peer-search", progress: "searching", results: [],
+    }));
+    apiCall.mockResolvedValueOnce({
+      sourceId: "soulseek", complete: false, nextCursor: "peer-search", progress: "InProgress · 0 results", results: [],
+    }).mockResolvedValueOnce({
+      sourceId: "soulseek", complete: true, nextCursor: null, progress: "Completed · 0 results", results: [],
+    });
+    const target = render({ initialSources: ["soulseek"], searchSource });
+    await settle();
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    input.value = "No peer album"; input.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    await vi.advanceTimersByTimeAsync(900);
+    await settle();
+    expect(target.querySelector('[aria-label="Soulseek results"] [role="status"]')?.textContent?.trim()).toBe("Searching Soulseek…");
+    expect(target.textContent).not.toContain("InProgress");
+    expect(target.textContent).not.toContain("No results from Soulseek");
+    expect(target.querySelector(".load-more")).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(900);
+    await settle();
+    expect(target.querySelector(".source-search-spinner")).toBeNull();
+    expect(target.textContent).toContain("No results from Soulseek");
   });
 
   it("drops an expired Soulseek cursor and lets Retry start a fresh search while keeping loaded rows", async () => {
@@ -1706,26 +2275,29 @@ describe("SearchPanel", () => {
     expect(badge.textContent).toContain("Chapters · 1");
     expect(target.querySelectorAll(".chapter-row")).toHaveLength(0);
     badge.click();
-    await new Promise(resolve => setTimeout(resolve, 0));
-    await settle();
-    expect(target.querySelectorAll(".chapter-row")).toHaveLength(1);
+    expect(badge.closest("details")?.open).toBe(true);
+    await vi.waitFor(() => expect(target.querySelectorAll(".chapter-row")).toHaveLength(1));
     target.querySelector<HTMLButtonElement>(".chapter-row button")!.click();
     expect(onPlayChapter).toHaveBeenCalledWith(track, track.provenance.audioCandidate, chapter);
     badge.click();
-    await new Promise(resolve => setTimeout(resolve, 0));
-    await settle();
-    expect(target.querySelectorAll(".chapter-row")).toHaveLength(0);
+    expect(badge.closest("details")?.open).toBe(false);
+    await vi.waitFor(() => expect(target.querySelectorAll(".chapter-row")).toHaveLength(0));
     expect(target.querySelector(".chapter-badge.available")?.textContent).toContain("Chapters · 1");
   });
 
   it("mounts inspected chapter actions only while expanded and keeps metadata cached when collapsed", async () => {
     const chapter = { id: "lazy-1", title: "Queued set section", startTime: 30, endTime: 90, confidence: "high" };
-    const track = { id: "lazy-video", provider: "youtube", providerId: "lazy-video", sourceUrl: "https://youtube.com/watch?v=lazy", artist: "DJ", title: "Long set", favorite: false, provenance: {} };
-    const candidate = { id: "candidate-lazy", provider: "youtube", url: track.sourceUrl, title: track.title, formats: [], permission: "unknown", confidence: "high", score: 1, reasons: [], official: false, chapters: [chapter] };
+    const track = { id: "youtube:6CVsBOjeDzk", provider: "youtube", providerId: "6CVsBOjeDzk", sourceUrl: "https://youtube.com/watch?v=6CVsBOjeDzk", artist: "DJ", title: "Long set", favorite: false, provenance: {} };
+    const candidate = { id: track.id, provider: "youtube", url: track.sourceUrl, title: track.title, formats: [], permission: "unknown", confidence: "high", score: 1, reasons: [], official: false, chapters: [chapter] };
     const searchSource = vi.fn(async ({ sourceIds }: { sourceIds: string[] }) => ({ sourceId: sourceIds[0], complete: true, results: [{ id: track.id, kind: "video", sourceId: "youtube", title: track.title, url: track.sourceUrl, track }] }));
     const enrichSource = vi.fn(async () => candidate);
     const onPlayChapter = vi.fn();
-    const target = render({ initialSources: ["youtube"], searchSource, enrichSource, onPlayChapter });
+    const onPlay = vi.fn();
+    const onNext = vi.fn();
+    const onQueue = vi.fn();
+    const onInspectedChapters = vi.fn();
+    const target = render({ initialSources: ["youtube"], searchSource, enrichSource, onPlayChapter, onPlay,
+      onNext, onQueue, onInspectedChapters, playingTrack: track });
     await settle();
     const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "Long set"; input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -1740,20 +2312,34 @@ describe("SearchPanel", () => {
     const badge = target.querySelector<HTMLElement>(".chapter-badge.available")!;
     expect(enrichSource).toHaveBeenCalledTimes(1);
     expect(target.querySelectorAll(".chapter-row")).toHaveLength(0);
+    const hint = { videoId: track.providerId, chapters: [
+      { id: chapter.id, title: chapter.title, startTime: 30, endTime: 90 },
+    ] };
+    const playbackTrack = { ...track, provenance: { searchPlaybackChapters: hint } };
+    expect(onInspectedChapters).toHaveBeenCalledWith(hint);
 
     badge.click();
-    await new Promise(resolve => setTimeout(resolve, 0));
-    await settle();
-    expect(target.querySelectorAll(".chapter-row")).toHaveLength(1);
+    expect(badge.closest("details")?.open).toBe(true);
+    await vi.waitFor(() => expect(target.querySelectorAll(".chapter-row")).toHaveLength(1));
     target.querySelector<HTMLButtonElement>(".chapter-row button")!.click();
     expect(onPlayChapter).toHaveBeenCalledWith(track, candidate, chapter);
 
     badge.click();
-    await new Promise(resolve => setTimeout(resolve, 0));
-    await settle();
-    expect(target.querySelectorAll(".chapter-row")).toHaveLength(0);
+    expect(badge.closest("details")?.open).toBe(false);
+    await vi.waitFor(() => expect(target.querySelectorAll(".chapter-row")).toHaveLength(0));
     expect(enrichSource).toHaveBeenCalledTimes(1);
     expect(target.querySelector(".chapter-badge.available")?.textContent).toContain("Chapters · 1");
+
+    target.querySelector<HTMLButtonElement>(".track-title")!.click();
+    expect(onPlay.mock.calls[0]?.[0]).toEqual(playbackTrack);
+    for (const [label, action] of [["Play next", onNext], ["Add to queue", onQueue]] as const) {
+      target.querySelector<HTMLButtonElement>('[aria-label="Actions for Long set"]')!.click();
+      await settle();
+      Array.from(target.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent?.trim() === label)!.click();
+      await settle();
+      expect(action).toHaveBeenCalledWith(playbackTrack);
+    }
+    expect(enrichSource).toHaveBeenCalledTimes(1);
   });
 
   it("does not advertise empty or unusable cached chapter lists", async () => {

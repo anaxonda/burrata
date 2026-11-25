@@ -50,6 +50,24 @@ function render(props: Record<string, unknown>) {
 }
 
 describe("ArtistPage", () => {
+  it.each([
+    ["not configured", "Connect Last.fm in Settings to load top tracks."],
+    ["unavailable", "Last.fm profile details could not be loaded for this artist."],
+    ["available", "No Last.fm top tracks to display for this artist."],
+  ])("shows the specific Last.fm empty state for %s", async (status, message) => {
+    const ref = artist("lastfm-coverage-artist", "Fixture Artist");
+    const target = render({
+      initialArtistRef: ref.artist,
+      initialSection: "overview",
+      getArtistProfile: async () => ({
+        ...profile(ref),
+        sourceCoverage: [{ provider: "lastfm", status, detail: "" }],
+      }),
+    });
+    await settle();
+    expect(target.querySelector(".top-tracks")?.textContent).toContain(message);
+  });
+
   it("saves a verified complete release when its album card has no reported track count", async () => {
     const ref=artist('complete-library-artist','Complete Artist');
     const album=release('complete-library-album','Complete Record','https://musicbrainz.org/release/complete','Album');
@@ -107,6 +125,8 @@ describe("ArtistPage", () => {
     await settle();
     const menu = target.querySelector<HTMLDetailsElement>(".release-menu")!;
     const summary = menu.querySelector<HTMLElement>("summary")!;
+    expect(summary.textContent).toBe("⋯");
+    expect(menu.parentElement?.lastElementChild).toBe(menu);
     summary.focus(); summary.click();
     expect(menu.open).toBe(true);
     const search = menu.querySelector<HTMLButtonElement>('[aria-label="Search album The Parisian Series on Soulseek"]')!;
@@ -342,7 +362,12 @@ describe("ArtistPage", () => {
     expect(onScroll).toHaveBeenCalledWith(46);
     expect(target.textContent).toContain("Dragon New Warm Mountain");
     expect(target.textContent).not.toContain("Little Things");
-    expect(target.querySelector<HTMLAnchorElement>('a[href="https://musicbrainz.org/release-group/album-1"]')?.textContent).toContain("Open edition source");
+    const card = target.querySelector(".release-card")!;
+    const menu = card.querySelector<HTMLDetailsElement>(".release-menu")!;
+    expect(menu.open).toBe(false);
+    card.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    expect(menu.open).toBe(true);
+    expect(menu.querySelector<HTMLAnchorElement>('a[href="https://musicbrainz.org/release-group/album-1"]')?.textContent).toContain("Open edition source");
     expect(target.querySelector<HTMLButtonElement>(".release-actions button")?.disabled).toBe(true);
   });
 

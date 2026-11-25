@@ -68,6 +68,7 @@ export interface Chart {
 }
 export interface BrowserStatus {
   connected: boolean; pendingCount: number; lastSeen: string | null; hostName: string;
+  providerProtocolVersion?: number | null;
 }
 export interface BrowserImportResult {
   id: string; provider: string; kind: "chart" | "playlist" | "album" | "collection"; title: string; sourceUrl: string; fetchedAt: string; collectionId: string; capturedCount: number; importedCount: number; expectedTotal: number | null; complete: boolean; warnings: string[]; failedSources?: string[]; changes?: {added:number;removed:number;moved:number;retainedFromEarlierCapture:number;partial:boolean};
@@ -82,7 +83,7 @@ export interface CandidatePreviewStatus {
   sessionId: string; sourceId: string; provider: string; paused: boolean; position: number; duration: number; canSeek: boolean; canVolume: boolean; error?: string | null; closed?: boolean;
 }
 export interface Preview {
-  matching?: {evaluatorVersion:string;level:"exact"|"balanced"|"flexible";assessment:{relationship:"exact"|"probable"|"alternative"|"unresolved"};resolvedRecording:{title:string;artist?:string|null;version?:string|null;sourceId:string};requestedRecording?:{title?:string|null;artist?:string|null}};
+  matching?: {evaluatorVersion:string;level:"exact"|"balanced"|"flexible";assessment:{relationship:"exact"|"probable"|"alternative"|"unresolved";dimensions?:{title?:"agree"|"unknown"|"conflict";artists?:"agree"|"unknown"|"conflict"}};resolvedRecording:{title:string;artist?:string|null;version?:string|null;sourceId:string};requestedRecording?:{title?:string|null;artist?:string|null}};
   approximateExcerpt?: Pick<ApproximateExcerptProvenance, "label" | "source"> | null;
   sourceTransport?: string;
   sourceHeaderPolicy?: {headerCount:number;authorization:boolean;cookie:boolean;referer:boolean;origin:boolean;userAgent:boolean;other:boolean};
@@ -131,6 +132,7 @@ export interface NativePlaybackSnapshot {
   trackId: string | null;
   entryId?: string | null;
   transition?: PlaybackTransition | null;
+  pendingSelectionTrackId?: string | null;
   track: (Track & { artworkFilePath?: string }) | null;
   candidate: Candidate | null;
   queue: Track[];
@@ -281,13 +283,14 @@ export interface Collection {
 }
 export interface PlaylistMirrorOptions {
   included: boolean;
+  includeDjXml?: boolean;
   includeMediaLinks: boolean | null;
   includeYtdlpSearch: boolean | null;
 }
 export interface PlaylistMirrorOptionsView {
   collectionId: string;
   options: PlaylistMirrorOptions;
-  effective: { included: boolean; includeMediaLinks: boolean; includeYtdlpSearch: boolean };
+  effective: { included: boolean; includeDjXml?: boolean; includeMediaLinks: boolean; includeYtdlpSearch: boolean };
   defaults: { includeMediaLinks: boolean; includeYtdlpSearch: boolean };
   globallyEnabled: boolean;
 }
@@ -318,6 +321,8 @@ export interface Settings {
   flexibleMatching?: FlexibleMatching;
   flexibleMatchingNoticePending?: boolean;
   crossfadeEnabled?: boolean;
+  softNextEnabled?: boolean;
+  softTrackSelectionEnabled?: boolean;
   crossfadeSeconds?: number;
   downloadAudioVerificationEnabled?: boolean;
   embedLyricsOnDownload?: boolean;
@@ -327,6 +332,9 @@ export interface Settings {
   previewDelayMs: number;
   playbackStartupTimeoutSeconds?: 20 | 30 | 45;
   theme: string;
+  showProviderCounts?: boolean;
+  searchSuggestionsEnabled?: boolean;
+  showLibraryCatalogFilter?: boolean;
   ytDlpPath: string;
   ffmpegPath: string;
   ffprobePath: string;
@@ -346,6 +354,7 @@ export interface Settings {
   soulseekLosslessUpgrades?: boolean;
   playlistDirectories?: string[];
   playlistMirroringEnabled?: boolean;
+  djXmlTargetMusicRoot?: string;
   compactPlaybackBar?: boolean;
 }
 export interface Dependency {

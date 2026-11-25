@@ -65,6 +65,13 @@ Registration explicitly covers Firefox, Chrome, Chromium and Edge. Other browser
 variants and Snap/Flatpak browser packages are not qualified. See
 [system-specific troubleshooting](../docs/install.md#updates-and-common-problems).
 
+### Open Spotify links in Burrata
+
+Right-click a Spotify track, album, artist, or playlist page or link and choose
+**Open in Burrata**. The companion sends the Spotify link to the running app.
+This action uses the installed browser host and works with browser-assisted
+access turned off.
+
 ### Connections and account access
 
 Manual page import needs no provider pairing code. In the popup's **Connections**,
@@ -121,9 +128,8 @@ access and consent.
 - Bandcamp album capture reads the album's explicit embedded tracklist. Collection pages
   are imported only when they render actual song rows; album cards are not converted into
   tracks. Bandcamp Discover imports up to 20 rendered album URLs and then reads each album’s explicit public tracklist; failed albums produce partial-import warnings.
-- **Preview changes** reads the current page without saving tracks and shows additions,
-  removals, moves and warnings. **Apply reviewed import** commits that exact preview;
-  changed sources require a fresh preview. **Import current page** remains available.
+- **Import current page** saves the current capture and reports additions, removals,
+  moves, and any incomplete-capture warnings.
 - Bandcamp imports now retain artwork, page links and available public release
   descriptions/credits/tags. Other parsers retain available artwork, source links,
   separate remix credits, explicit availability and public counts. Missing values

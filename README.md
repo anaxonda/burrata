@@ -28,10 +28,18 @@ and the [vendored source inventory](src-tauri/vendor/SOURCES.md).
 ## What it does
 
 - Build a local library from audio files, imports, charts, and playlists.
+- Browse and play connected [Subsonic and Jellyfin music libraries](docs/connections.md#subsonic-and-jellyfin-music-servers).
 - Search music catalogs and online audio sources, then compare candidates and
   preview available audio.
+- Paste a Spotify track, album, artist, or playlist link into Search and press
+  Enter to open it with a connected Spotify account. The browser companion
+  also offers **Open in Burrata** on Spotify pages and links.
 - Save playlists and collections, manage local files, and review metadata,
   artwork, BPM, and key information.
+- In **Settings → Library → Local playlist copies**, choose which playlists to
+  include in `Music/Playlists/Burrata iTunes Library.xml`. It preserves playlist
+  order and includes available local audio. In Mixxx, right-click **iTunes** in
+  the library tree and choose **Choose Library** to open the file.
 - Acquire a source only after you choose to start a download; validate and tag
   the saved file before adding it to your library.
 
@@ -62,6 +70,8 @@ npm run tauri -- dev
 The development command starts Vite and the desktop app together. Development
 checkouts may need runtime tools configured through [tool setup](docs/tool-setup.md).
 Test and packaging commands are in the [release workflow](.github/workflows/release.yml).
+
+Contributors working on the interface should follow the [UI style guide](docs/ui-style.md).
 
 ## License
 

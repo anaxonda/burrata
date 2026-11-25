@@ -22,6 +22,7 @@ describe("automatic queue failure classification",()=>{
       [FIXED_RESOLVER_FAILURES.noAudioResults, "no_audio_results"],
       [FIXED_RESOLVER_FAILURES.recordingIdentityUnverified, "recording_identity_unverified"],
       [FIXED_RESOLVER_FAILURES.missingDurationIdentityUnverified, "recording_identity_unverified"],
+      [FIXED_RESOLVER_FAILURES.soulseekDownloadRequired, "unsupported_audio_stream"],
     ] as const;
     for (const [reason, category] of contracts) {
       expect(shouldSkipFailedTrack(reason), reason).toBe(true);
@@ -58,6 +59,8 @@ describe("bounded queue failure history", () => {
     const encoded=JSON.stringify(failure);
     for (const secret of ["private.invalid","url-secret","music.flac","token-secret","cookie-secret","api-secret","bearer-secret","sourceUrl"]) expect(encoded).not.toContain(secret);
     expect(failure?.operationId).toBeNull();
+    expect(safeTrackFailureText("Remix / Full Vocal Version /home/private/music.flac"))
+      .toBe("Remix / Full Vocal Version [source]");
     expect(safeTrackFailureText("x".repeat(400))).toHaveLength(250);
   });
   it("categorizes only exact resolver outcomes and never infers no-match from a title", () => {

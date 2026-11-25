@@ -5,7 +5,7 @@ const ts = require("typescript");
 
 const app = fs.readFileSync("src/App.svelte", "utf8").split('<script lang="ts">')[1].split("</script>")[0];
 const ast = ts.createSourceFile("app.ts", app, ts.ScriptTarget.Latest, true);
-const names = ["startPreview", "startPreviewInner", "sameNativePlaybackTrack", "sameNativePlaybackQueue", "nativeQueueSelectIdentity", "playQueueIndex", "playArtistTrack", "rememberQueueCandidate", "inspectQueueChapters", "sourceIsAuthoritative"];
+const names = ["startPreview", "startPreviewInner", "sameNativePlaybackTrack", "sameNativePlaybackQueue", "nativeQueueSelectIdentity", "playQueueIndex", "playArtistTrack", "rememberQueueCandidate", "inspectQueueChapters", "sourceIsAuthoritative", "cancelPendingArtistPlayback", "cancelNaturalQueueRadioContinuation", "artistPlaybackMatchKey"];
 const functions = ast.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text));
 assert.equal(functions.length, names.length, "all playback functions were extracted from App.svelte");
 const lock = fs.readFileSync("src/lib/source-lock.ts", "utf8").replace(/^import .*;$/gm, "").replace(/export /g, "");
@@ -22,15 +22,19 @@ function deferred() {
 function context() {
   const commands = [];
   const value = {
-    commands, console, clearTimeout, portablePlaybackSource: () => null, error: "",
+    commands, console, clearTimeout, setTimeout, AbortController, untrack: read => read(), portablePlaybackSource: () => null, error: "",
     clearPlaybackSkipNotice: () => {}, nativeSnapshot: null, playbackLoadSequence: 0,
-    resolvingPlayback: false, playbackOperationTrace: () => ({}), playbackRunGeneration: 0,
+    resolvingPlayback: false, pendingPlaybackTrack: null, lastRequestedPlaybackTrack: null,
+    playbackOperationTrace: () => ({}), playbackRunGeneration: 0,
     cancelRadioIdentification: () => {}, autoTimer: undefined, setAutomationPlaybackOwner: () => {},
     systemPausedTrack: false, queueTracks: [], view: "search", historyItems: [], sorted: [],
     queueCandidates: {}, audioSearchTrackIds: new Set(), settings: {}, candidateForQueue: () => null,
     importedAudioCandidate: track => track.provenance?.audioCandidate,
     nativeCommand: async command => commands.push(command), call: async () => {},
-    artistPlaybackMatchGeneration: 0, matchArtistPlaybackSources: async tracks => tracks, selected: null,
+    ARTIST_LOCAL_MATCH_WAIT_MS: 125, pendingArtistPlayback: null, artistPlaybackMatchRevision: 0,
+    preparedNoLocalArtistMatches: new Map(), queueRadio: { cancel() {} }, preparedRadioKey: "",
+    normalizeArtistLookup: value => value.toLowerCase().trim(),
+    matchArtistPlaybackSources: async tracks => tracks, selected: null,
   };
   vm.createContext(value);
   vm.runInContext(javascript, value);
@@ -53,6 +57,22 @@ const track = id => ({
     assert.deepEqual(app.commands.map(command => command.tracks[0].id), ["A", "B"]);
     assert.equal(app.commands[0].loudnessAlbumResource, resourceA);
     assert.equal(app.commands[1].loudnessAlbumResource, resourceB);
+  }
+
+  {
+    const app = context();
+    const first = deferred(), second = deferred();
+    app.nativeCommand = command => command.tracks[0].id === "A" ? first.promise : second.promise;
+    const playA = app.startPreview(track("A"), false, false, [track("A")], 0);
+    assert.equal(app.pendingPlaybackTrack.id, "A");
+    const playB = app.startPreview(track("B"), false, false, [track("B")], 0);
+    first.resolve();
+    await playA;
+    assert.equal(app.pendingPlaybackTrack.id, "B");
+    second.resolve();
+    await playB;
+    assert.equal(app.pendingPlaybackTrack, null);
+    assert.equal(app.lastRequestedPlaybackTrack.id, "B");
   }
 
   {
@@ -101,7 +121,7 @@ const track = id => ({
     app.queueTracks = rows;
     app.nativeSnapshot = { queue: rows, queueRevision: 23, queueEntryIds: ["occurrence-a", "occurrence-b"] };
     app.playQueueIndex(1);
-    assert.equal(JSON.stringify(app.commands[0]), JSON.stringify({ action: "select", index: 1, expectedQueueRevision: 23, expectedEntryId: "occurrence-b" }));
+    assert.equal(JSON.stringify(app.commands[0]), JSON.stringify({ action: "select", index: 1, expectedQueueRevision: 23, expectedEntryId: "occurrence-b", trackSelection: true }));
     app.commands.length = 0;
     app.nativeSnapshot.queueEntryIds = ["duplicate-entry", "duplicate-entry"];
     app.playQueueIndex(1);
@@ -132,7 +152,7 @@ const track = id => ({
     const row = track("reuse");
     app.nativeSnapshot = { queue: [row], queueRevision: 25, queueEntryIds: ["entry-25"] };
     await app.startPreview(row, false, false, [row], 0);
-    assert.equal(JSON.stringify(app.commands[0]), JSON.stringify({ action: "select", index: 0, expectedQueueRevision: 25, expectedEntryId: "entry-25", loudnessAlbumResource: null }));
+    assert.equal(JSON.stringify(app.commands[0]), JSON.stringify({ action: "select", index: 0, expectedQueueRevision: 25, expectedEntryId: "entry-25", loudnessAlbumResource: null, trackSelection: true }));
   }
 
   console.log("UI playback race and queue occurrence regression checks passed (8 cases).");

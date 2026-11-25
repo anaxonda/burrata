@@ -11,7 +11,6 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
-use std::time::Duration;
 
 const MAX_PAGE: usize = 50;
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -27,6 +26,8 @@ pub struct DiscoveryRequest {
     pub limit: Option<usize>,
     #[serde(default)]
     pub isrc: Option<String>,
+    #[serde(default)]
+    pub exact_video_url: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -117,6 +118,19 @@ struct AudioPageCursor {
     progress: Option<String>,
     #[serde(default)]
     warnings: Vec<String>,
+}
+
+fn is_single_youtube_video_search(request: &DiscoveryRequest, source_id: &str) -> bool {
+    request.exact_video_url
+        && source_id == "youtube"
+        && request.source_ids.as_slice() == ["youtube"]
+        && request.cursor.is_none()
+        && request.isrc.is_none()
+        && request.kinds.iter().any(|kind| kind == "video")
+        && request
+            .kinds
+            .iter()
+            .all(|kind| matches!(kind.as_str(), "video" | "set"))
 }
 
 fn should_search_youtube_music(
@@ -334,7 +348,7 @@ pub async fn source_registry_with_remote(
     if let Some(remote) = remote {
         if let Some(youtube) = sources
             .iter_mut()
-            .find(|source| source.id == "youtube" && remote.browser_connected())
+            .find(|source| source.id == "youtube" && remote.provider_operations_ready("youtube"))
         {
             youtube.kinds.push("playlist".into());
             youtube.kinds.push("channel".into());
@@ -448,6 +462,22 @@ fn rank_youtube_results(
             false
         };
         (r.0, r.1, r.2, r_kind).cmp(&(l.0, l.1, l.2, l_kind))
+    });
+}
+
+fn rank_bandcamp_results(rows: &mut [crate::providers::bandcamp::SearchResult], query: &str) {
+    use crate::matching::normalize;
+
+    let query = normalize(query);
+    // Preserve Bandcamp's ordering except for explicit artist-and-title matches.
+    rows.sort_by_cached_key(|row| {
+        !row.track.as_ref().is_some_and(|track| {
+            let artist = normalize(&track.artist);
+            let title = normalize(&track.title);
+            !artist.is_empty()
+                && !title.is_empty()
+                && (query == format!("{artist} {title}") || query == format!("{title} {artist}"))
+        })
     });
 }
 
@@ -567,49 +597,26 @@ fn library_search_page(
     Ok((rows, next))
 }
 async fn search_musicbrainz_recordings(
+    artists: &ArtistService,
     query: &str,
     isrc: Option<&str>,
     limit: usize,
     page: u32,
 ) -> Result<(Vec<Value>, bool), String> {
-    let mut url =
-        url::Url::parse("https://musicbrainz.org/ws/2/recording").map_err(|e| e.to_string())?;
     let isrc = isrc.filter(|s| {
         !s.trim().is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
     });
     let lucene = isrc
         .map(|s| format!("isrc:{}", s.trim()))
-        .unwrap_or_else(|| query.split_whitespace().collect::<Vec<_>>().join(" "));
+        .unwrap_or_else(|| {
+            classical_musicbrainz_query(query)
+                .unwrap_or_else(|| query.split_whitespace().collect::<Vec<_>>().join(" "))
+        });
     let limit = limit.clamp(1, 50);
-    url.query_pairs_mut()
-        .append_pair("query", &lucene)
-        .append_pair("fmt", "json")
-        .append_pair("limit", &limit.to_string())
-        .append_pair(
-            "offset",
-            &page
-                .saturating_sub(1)
-                .saturating_mul(limit as u32)
-                .to_string(),
-        )
-        .append_pair("inc", "artist-credits+isrcs+genres+releases");
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .user_agent("Burrata/0.1.0 (music discovery)")
-        .build()
-        .map_err(|e| e.to_string())?;
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("MusicBrainz recording search failed: {e}"))?;
-    if !response.status().is_success() {
-        return Err(format!("MusicBrainz returned HTTP {}", response.status()));
-    }
-    let body: Value = response
-        .json()
-        .await
-        .map_err(|e| format!("Invalid MusicBrainz recording response: {e}"))?;
+    let offset = page.saturating_sub(1).saturating_mul(limit as u32);
+    let body = artists
+        .discovery_recording_search(&lucene, limit, offset)
+        .await?;
     let more = body["count"]
         .as_u64()
         .is_some_and(|count| count > page.saturating_mul(limit as u32) as u64);
@@ -617,6 +624,49 @@ async fn search_musicbrainz_recordings(
         body["recordings"].as_array().cloned().unwrap_or_default(),
         more,
     ))
+}
+
+fn classical_musicbrainz_query(query: &str) -> Option<String> {
+    if query.contains([':', '"', '*', '?', '[', ']']) {
+        return None;
+    }
+    let normalized = crate::matching::normalize(query);
+    let words = normalized.split_whitespace().take(32).collect::<Vec<_>>();
+    let (start, end, required_recording) = words.iter().enumerate().find_map(|(index, title)| {
+        if !matches!(
+            *title,
+            "symphony" | "concerto" | "sonata" | "suite" | "quartet" | "partita"
+        ) {
+            return None;
+        }
+        let number = index
+            + if matches!(words.get(index + 1), Some(&"no" | &"number")) {
+                2
+            } else {
+                1
+            };
+        if let Some(number_word) = words.get(number).filter(|word| {
+            word.len() <= 3 && word.bytes().all(|byte| byte.is_ascii_digit())
+        }) {
+            return Some((index, number, format!("({title} AND {number_word})")));
+        }
+        let instrument_index = index.checked_sub(1)?;
+        let instrument = words[instrument_index];
+        (*title == "concerto"
+            && matches!(instrument, "violin" | "viola" | "cello" | "piano" | "flute" | "oboe" | "clarinet" | "bassoon" | "harp" | "trumpet" | "horn"))
+            .then(|| (instrument_index, index, format!("\"{instrument} concerto\"")))
+    })?;
+    let mut query = format!("+recording:{required_recording}");
+    for word in words[..start].iter().chain(&words[end + 1..]).take(18) {
+        if word.len() >= 2 && word.chars().all(char::is_alphanumeric) {
+            // Composer/performer words can occur in either indexed field.
+            // Require the work words so a rare name cannot fill the page.
+            query.push_str(&format!(
+                " (artistname:\"{word}\"^4 OR recording:\"{word}\")"
+            ));
+        }
+    }
+    Some(query)
 }
 
 fn musicbrainz_recording_result(recording: Value) -> DiscoveryResult {
@@ -662,6 +712,13 @@ fn musicbrainz_recording_result(recording: Value) -> DiscoveryResult {
         .and_then(|values| values.first())
         .and_then(|genre| genre["name"].as_str())
         .map(str::to_owned);
+    let release = recording["releases"]
+        .as_array()
+        .and_then(|values| values.first());
+    let artwork = release
+        .and_then(|release| Some((release, release["id"].as_str()?)))
+        .map(|(release, id)| crate::artists::musicbrainz_artwork_urls(release, "release", id))
+        .unwrap_or_default();
     let track = Track {
         id: id.clone(),
         provider: "musicbrainz".into(),
@@ -680,15 +737,17 @@ fn musicbrainz_recording_result(recording: Value) -> DiscoveryResult {
             .map(str::to_owned),
         duration_seconds: recording["length"].as_u64().map(|ms| ms as f64 / 1000.0),
         release_date: recording["first-release-date"].as_str().map(str::to_owned),
-        album: recording["releases"]
-            .as_array()
-            .and_then(|values| values.first())
+        album: release
             .and_then(|release| release["title"].as_str())
             .map(str::to_owned),
+        artwork_url: artwork.first().cloned(),
         genre: genre.clone(),
         normalized_genre: genre,
-        provenance: json!({"catalog":{
+        provenance: json!({"releaseId":release.and_then(|release| release["id"].as_str()).filter(|id| crate::spotify_mb_crosswalk::valid_mbid(id)),
+            "releaseGroupId":release.and_then(|release| release["release-group"]["id"].as_str()),
+            "artworkAlternates":artwork,"catalog":{
             "provider":"musicbrainz","recordingId":rid,"artistCredit":credit_names,
+            "video":recording["video"].as_bool(),
             "artists":artist_refs,"isrcs":recording["isrcs"],"verified":true,
         }}),
         ..Track::default()
@@ -700,7 +759,7 @@ fn musicbrainz_recording_result(recording: Value) -> DiscoveryResult {
         title: track.title.clone(),
         subtitle: (!artist.is_empty()).then_some(artist),
         url: Some(source_url),
-        artwork_url: None,
+        artwork_url: track.artwork_url.clone(),
         track: Some(track),
         data: recording,
     }
@@ -772,20 +831,11 @@ impl DiscoveryService {
         };
         let remote = self.remote_service();
         // A search for another provider must not wait on Spotify's browser session.
-        let mut sources = if registered_id == "spotify" {
+        let sources = if registered_id == "spotify" {
             source_registry_with_remote(&self.connections, remote.as_deref()).await?
         } else {
             source_registry(&self.connections)?
         };
-        if registered_id == "youtube"
-            && remote
-                .as_ref()
-                .is_some_and(|service| service.browser_connected())
-        {
-            if let Some(youtube) = sources.iter_mut().find(|source| source.id == "youtube") {
-                youtube.kinds.extend(["playlist".into(), "channel".into()]);
-            }
-        }
         let capability = sources.into_iter().find(|source| source.id == registered_id)
             .ok_or_else(|| format!("{source_id} is not a searchable catalog. Use My library to search saved/imported tracks."))?;
         if !capability.enabled {
@@ -980,11 +1030,12 @@ impl DiscoveryService {
                 }
                 if kind_ok(&request, "track") {
                     let search_limit = limit.min(crate::monochrome::INTERACTIVE_SEARCH_LIMIT);
-                    let (tracks, raw_count) = self.search_monochrome(q, search_limit).await?;
+                    let (mut tracks, raw_count) = self.search_monochrome(q, search_limit).await?;
                     // The public API provides no total count or continuation
                     // cursor. Mark a full result batch incomplete without
                     // inventing an offset that the endpoint ignores.
                     note_monochrome_search_coverage(&mut out, raw_count, search_limit);
+                    filter_monochrome_track_results(q, &mut tracks);
                     for (track, _) in tracks.into_iter().take(limit) {
                         let track = self.store.cache_track(&track)?;
                         out.results.push(track_result(source_id, track));
@@ -992,9 +1043,10 @@ impl DiscoveryService {
                 }
             }
             "bandcamp" => {
-                let items = crate::providers::bandcamp::Bandcamp::new()
+                let mut items = crate::providers::bandcamp::Bandcamp::new()
                     .search(q, &request.kinds)
                     .await?;
+                rank_bandcamp_results(&mut items, q);
                 for mut item in items {
                     if let Some(track) = item.track.take() {
                         let track = self.store.cache_track(&track)?;
@@ -1048,9 +1100,14 @@ impl DiscoveryService {
                     out.warnings = p.warnings;
                 }
                 if kind_ok(&request, "track") {
-                    let (recordings, more) =
-                        search_musicbrainz_recordings(q, request.isrc.as_deref(), limit, page)
-                            .await?;
+                    let (recordings, more) = search_musicbrainz_recordings(
+                        &self.artists,
+                        q,
+                        request.isrc.as_deref(),
+                        limit,
+                        page,
+                    )
+                    .await?;
                     if more && out.next_cursor.is_none() {
                         out.next_cursor = Some((page + 1).to_string());
                     }
@@ -1115,7 +1172,7 @@ impl DiscoveryService {
                             title: a.name.clone(),
                             subtitle: a.disambiguation.clone(),
                             url: Some(a.source_url.clone()),
-                            artwork_url: None,
+                            artwork_url: a.image_url.clone(),
                             track: None,
                             data: serde_json::to_value(a).unwrap_or(Value::Null),
                         });
@@ -1133,12 +1190,24 @@ impl DiscoveryService {
                         .filter(|a| a.release.provider == "discogs")
                         .take(limit)
                     {
+                        let subtitle = [
+                            a.credits.first().map(|credit| credit.name.clone()),
+                            a.year.map(|year| year.to_string()),
+                            a.country.clone(),
+                            a.format.clone(),
+                            a.catalog_number.clone(),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .filter(|part| !part.trim().is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · ");
                         out.results.push(DiscoveryResult {
                             id: format!("discogs:{}", a.release.id),
                             kind: "album".into(),
                             source_id: source_id.into(),
                             title: a.title.clone(),
-                            subtitle: a.credits.first().map(|c| c.name.clone()),
+                            subtitle: (!subtitle.is_empty()).then_some(subtitle),
                             url: Some(a.source_url.clone()),
                             artwork_url: a.artwork_urls.first().cloned(),
                             track: None,
@@ -1164,13 +1233,16 @@ impl DiscoveryService {
                         .filter(|kind| matches!(kind.as_str(), "playlist" | "channel"))
                         .cloned()
                         .collect();
-                    let catalog_result = match remote.as_ref() {
+                    let catalog_result = match remote
+                        .as_ref()
+                        .filter(|service| service.provider_operations_ready("youtube"))
+                    {
                         Some(service) => {
                             service
                                 .search_catalog("youtube", q, kinds, request.cursor.as_deref())
                                 .await
                         }
-                        None => Err("YouTube playlist and channel discovery is unavailable".into()),
+                        None => Err("YouTube playlist and channel search needs an active YouTube session or browser companion".into()),
                     };
                     match catalog_result {
                         Ok(page) => append_remote_catalog_results(&mut out, "youtube", &page),
@@ -1194,6 +1266,22 @@ impl DiscoveryService {
                     }
                 }
                 let settings = self.store.settings().map_err(|e| e.to_string())?;
+                // Only the initial video-only YouTube request can return
+                // a single, confirmed URL row ahead of ordinary search.
+                // The exact lookup shares the existing cancellable provider
+                // read future, and all misses fall through to current search.
+                if is_single_youtube_video_search(&request, source_id) {
+                    if let Some(track) = self
+                        .acquisition
+                        .search_exact_youtube_url(q, &settings)
+                        .await
+                    {
+                        let mut row = track_result(source_id, track);
+                        row.kind = "video".into();
+                        out.results.push(row);
+                        return Ok(out);
+                    }
+                }
                 let wants_track = kind_ok(&request, "track");
                 let wants_video = kind_ok(&request, "video") || kind_ok(&request, "set");
                 let remote_page_continuation = request
@@ -1321,7 +1409,7 @@ impl DiscoveryService {
                             .collect::<Vec<_>>();
                         let source_metadata = json!({"provider":"youtube","catalogVerified":false,"artist":r.artist,"song":r.title,"album":r.album,"albumBrowseId":r.album_browse_id,"artistCredits":artist_credits,"sourceGenres":[]});
                         let candidate = json!({"id":r.id,"provider":"youtube","url":r.url,"title":r.title,"uploader":r.artist,"durationSeconds":r.duration_seconds,"formats":[],"permission":"unknown","confidence":"review","score":0.0,"reasons":["YouTube Music result; source identity is unverified"],"official":false,"sourceMetadata":source_metadata});
-                        let track = Track {
+                        let mut track = Track {
                             id: format!("youtube:{}", r.id),
                             provider: "youtube".into(),
                             provider_id: r.id.clone(),
@@ -1335,6 +1423,11 @@ impl DiscoveryService {
                             provenance: json!({"source":{"provider":"youtube","id":r.id,"url":r.url,"catalogVerified":false},"sourceMetadata":source_metadata,"artistCredits":artist_credits,"albumBrowseId":r.album_browse_id,"audioCandidate":candidate}),
                             ..Track::default()
                         };
+                        if let Some(views) = r.views {
+                            track.provenance["remoteCatalog"]["views"] = json!(views);
+                        } else if let Some(label) = r.view_count_text.as_deref() {
+                            track.provenance["remoteCatalog"]["viewCountText"] = json!(label);
+                        }
                         out.results.push(DiscoveryResult {
                             id: format!("youtube:{}", r.id),
                             kind: "track".into(),
@@ -1630,6 +1723,15 @@ fn decode_slskd_discovery_cursor(value: &str) -> Option<SlskdDiscoveryCursor> {
     Some(cursor)
 }
 
+pub(crate) fn soulseek_cancellation_id(cursor: &str) -> Result<String, String> {
+    if cursor.starts_with("ssdk1:") {
+        return decode_slskd_discovery_cursor(cursor)
+            .map(|decoded| decoded.search_id)
+            .ok_or_else(|| "Invalid Soulseek discovery cursor".into());
+    }
+    Ok(cursor.split('@').next().unwrap_or_default().to_owned())
+}
+
 #[derive(Default)]
 struct SoulseekFolderGroup {
     peer: String,
@@ -1820,6 +1922,46 @@ fn note_monochrome_search_coverage(page: &mut DiscoveryPage, raw_count: usize, l
     }
 }
 
+fn filter_monochrome_track_results(
+    query: &str,
+    tracks: &mut Vec<(Track, crate::models::Candidate)>,
+) {
+    use crate::matching::normalize;
+
+    let query = normalize(query);
+    let terms = query.split_whitespace().collect::<Vec<_>>();
+    if terms.len() < 2 {
+        return;
+    }
+    // Keep the provider's fuzzy matches unless a row already covers the
+    // query. Only prune rows with no shared title, artist, or album terms.
+    let has_full_match = tracks.iter().any(|(track, _)| {
+        let title = normalize(&track.title);
+        let artist = normalize(&track.artist);
+        terms.iter().all(|term| {
+            title.split_whitespace().any(|word| word == *term)
+                || artist.split_whitespace().any(|word| word == *term)
+        })
+    });
+    if has_full_match {
+        tracks.retain(|(track, _)| {
+            [
+                Some(track.title.as_str()),
+                Some(track.artist.as_str()),
+                track.album.as_deref(),
+                track.album_artist.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|field| {
+                normalize(field)
+                    .split_whitespace()
+                    .any(|word| terms.contains(&word))
+            })
+        });
+    }
+}
+
 /// Convenient entry points for Tauri command registration.
 pub async fn search_source(
     service: &DiscoveryService,
@@ -1830,6 +1972,7 @@ pub async fn search_source(
     limit: Option<usize>,
     isrc: Option<String>,
     search_id: Option<String>,
+    exact_video_url: bool,
 ) -> Result<DiscoveryPage, String> {
     if let Some(id) = search_id {
         return service.poll_slskd(&id).await;
@@ -1844,6 +1987,7 @@ pub async fn search_source(
                 cursor,
                 limit,
                 isrc,
+                exact_video_url,
             },
             &source,
         )
@@ -1872,6 +2016,49 @@ pub async fn enrich_search_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_youtube_search_does_not_replace_grouped_or_paginated_discovery() {
+        let request = DiscoveryRequest {
+            query: "https://youtu.be/UT4KozFa7KY".into(),
+            source_ids: vec!["youtube".into()],
+            kinds: vec!["video".into(), "set".into()],
+            cursor: None,
+            limit: Some(30),
+            isrc: None,
+            exact_video_url: true,
+        };
+        assert!(is_single_youtube_video_search(&request, "youtube"));
+        assert!(!is_single_youtube_video_search(&request, "soundcloud"));
+        for changed in [
+            DiscoveryRequest {
+                exact_video_url: false,
+                ..request.clone()
+            },
+            DiscoveryRequest {
+                kinds: vec!["set".into()],
+                ..request.clone()
+            },
+            DiscoveryRequest {
+                cursor: Some("2".into()),
+                ..request.clone()
+            },
+            DiscoveryRequest {
+                source_ids: vec!["youtube".into(), "soundcloud".into()],
+                ..request.clone()
+            },
+            DiscoveryRequest {
+                kinds: vec!["video".into(), "track".into()],
+                ..request.clone()
+            },
+            DiscoveryRequest {
+                kinds: vec![],
+                ..request
+            },
+        ] {
+            assert!(!is_single_youtube_video_search(&changed, "youtube"));
+        }
+    }
 
     #[test]
     fn monochrome_search_reports_unknown_coverage_without_fabricating_a_cursor() {
@@ -1916,13 +2103,14 @@ mod tests {
 
         async fn search(Query(query): Query<HashMap<String, String>>) -> Json<Value> {
             assert_eq!(query.get("q").map(String::as_str), Some("Fixture Song"));
-            Json(json!({"tracks":[{
-                "trackId":"12345678901234567",
-                "title":"Fixture Song",
-                "artistNames":["Fixture Artist"],
-                "duration":180000,
-                "playable":true
-            }]}))
+            Json(json!({"tracks":[
+                {"trackId":"12345678901234567", "title":"Fixture Song",
+                 "artistNames":["Fixture Artist"], "duration":180000, "playable":true},
+                {"trackId":"12345678901234568", "title":"Animals",
+                 "artistNames":["Maroon 5"], "duration":180000, "playable":true},
+                {"trackId":"12345678901234569", "title":"Fixture Song (Live)",
+                 "artistNames":["Another Artist"], "duration":200000, "playable":true}
+            ]}))
         }
 
         let app = Router::new().route("/search/tracks", get(search));
@@ -1953,6 +2141,7 @@ mod tests {
                     cursor: None,
                     limit: Some(10),
                     isrc: None,
+                    exact_video_url: false,
                 },
                 "monochrome",
             )
@@ -1960,6 +2149,17 @@ mod tests {
             .unwrap();
         server.abort();
 
+        assert_eq!(
+            page.results
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            ["monochrome:12345678901234567", "monochrome:12345678901234569"]
+        );
+        assert!(store
+            .get_track("monochrome:12345678901234568")
+            .unwrap()
+            .is_none());
         let result = page
             .results
             .iter()
@@ -1997,6 +2197,136 @@ mod tests {
     use crate::browser_bridge::ProviderTransport;
     use serde_json::json;
     use std::sync::Arc;
+
+    struct CatalogTransportFixture {
+        active_provider: Option<&'static str>,
+        youtube_searches: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl ProviderTransport for CatalogTransportFixture {
+        fn provider_operations_supported(&self) -> bool {
+            self.active_provider.is_some()
+        }
+
+        fn provider_operations_supported_for(&self, provider: &str) -> bool {
+            self.active_provider == Some(provider)
+        }
+
+        async fn provider_operation(
+            &self,
+            provider: &str,
+            operation: &str,
+            args: Value,
+        ) -> Result<Value, String> {
+            assert_eq!(self.active_provider, Some(provider));
+            match (provider, operation) {
+                ("spotify", "status") => Ok(json!({})),
+                ("youtube", "search") => {
+                    self.youtube_searches
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let kind = args["kind"].as_str().unwrap();
+                    let (id, url) = match kind {
+                        "channel" => (
+                            "UC8TZwtZ17WKFJSmwTZQpBTA",
+                            "https://www.youtube.com/channel/UC8TZwtZ17WKFJSmwTZQpBTA",
+                        ),
+                        "playlist" => (
+                            "PLfixture",
+                            "https://www.youtube.com/playlist?list=PLfixture",
+                        ),
+                        _ => panic!("unexpected catalog kind"),
+                    };
+                    Ok(
+                        json!({"items":[{"id":id,"kind":kind,"url":url,"title":"Fixture"}],"nextCursor":null}),
+                    )
+                }
+                _ => panic!("unexpected provider operation"),
+            }
+        }
+
+        async fn provider_operation_cancellable(
+            &self,
+            provider: &str,
+            operation: &str,
+            args: Value,
+            _cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+        ) -> Result<Value, String> {
+            self.provider_operation(provider, operation, args).await
+        }
+    }
+
+    #[tokio::test]
+    async fn youtube_playlist_and_channel_kinds_follow_youtube_transport_readiness() {
+        for active_provider in [None, Some("spotify"), Some("youtube")] {
+            let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
+            let connections = Arc::new(ConnectionManager::new(store.clone()));
+            let acquisition = Arc::new(AcquisitionManager::new_for_playback_test(
+                store.clone(),
+                connections.clone(),
+            ));
+            let service = DiscoveryService::new(
+                Arc::new(ArtistService::new(store.clone()).unwrap()),
+                acquisition,
+                store.clone(),
+                connections.clone(),
+            );
+            let transport = Arc::new(CatalogTransportFixture {
+                active_provider,
+                youtube_searches: Default::default(),
+            });
+            let remote = Arc::new(crate::remote_playlists::RemotePlaylistService::new(
+                store,
+                transport.clone(),
+            ));
+            let sources = source_registry_with_remote(&connections, Some(&remote))
+                .await
+                .unwrap();
+            let youtube = sources
+                .iter()
+                .find(|source| source.id == "youtube")
+                .unwrap();
+            assert!(
+                youtube.enabled
+                    && youtube.kinds.contains(&"track".into())
+                    && youtube.kinds.contains(&"video".into())
+            );
+            let youtube_ready = active_provider == Some("youtube");
+            assert_eq!(youtube.kinds.contains(&"playlist".into()), youtube_ready);
+            assert_eq!(youtube.kinds.contains(&"channel".into()), youtube_ready);
+            service.set_remote_service(remote);
+
+            for kind in ["channel", "playlist"] {
+                let page = service
+                    .search_source(
+                        serde_json::from_value(json!({
+                            "query": "Fixture",
+                            "sourceIds": ["youtube"],
+                            "kinds": [kind],
+                            "limit": 25
+                        }))
+                        .unwrap(),
+                        "youtube",
+                    )
+                    .await;
+                if youtube_ready {
+                    let page = page.unwrap();
+                    assert_eq!(page.results.len(), 1);
+                    assert_eq!(page.results[0].kind, kind);
+                } else {
+                    assert!(page
+                        .unwrap_err()
+                        .contains("active YouTube session or browser companion"));
+                }
+            }
+            assert_eq!(
+                transport
+                    .youtube_searches
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                if youtube_ready { 2 } else { 0 }
+            );
+        }
+    }
 
     struct FailingYoutubeCatalogTransport;
 
@@ -2079,6 +2409,7 @@ mod tests {
                     cursor: None,
                     limit: Some(25),
                     isrc: None,
+                    exact_video_url: false,
                 },
                 "youtube",
             )
@@ -2131,6 +2462,7 @@ mod tests {
                     cursor: None,
                     limit: Some(25),
                     isrc: None,
+                    exact_video_url: false,
                 },
                 "youtube",
             )
@@ -2375,6 +2707,37 @@ mod tests {
         rank_youtube_results(&mut rows, "Mary Big Thief", false, true);
         assert_eq!(rows[0].id, "mary");
     }
+
+    #[test]
+    fn bandcamp_discovery_promotes_exact_artist_title_and_preserves_other_order() {
+        let raw = json!({"auto":{"results":[
+            {"type":"t","id":1,"name":"Gentleman (Remix)","band_name":"Sonic Funk Foundry",
+             "item_url_path":"https://sonicfunkfoundry.bandcamp.com/track/gentleman-remix"},
+            {"type":"a","id":2,"name":"Gentleman","band_name":"Fela Kuti",
+             "item_url_path":"https://felakuti.bandcamp.com/album/gentleman"},
+            {"type":"t","id":3,"name":"Gentleman","band_name":"Fela Kuti",
+             "item_url_path":"https://felakuti.bandcamp.com/track/gentleman"},
+            {"type":"t","id":4,"name":"Gentleman","band_name":"Fela Kuti",
+             "item_url_path":"https://label.bandcamp.com/track/gentleman"},
+            {"type":"t","id":5,"name":"Gentleman","band_name":"Another Artist",
+             "item_url_path":"https://anotherartist.bandcamp.com/track/gentleman"}
+        ]}});
+        for (query, expected) in [
+            ("Fela Kuti — Gentleman", [3, 4, 1, 2, 5]),
+            ("GENTLEMAN Fela Kuti", [3, 4, 1, 2, 5]),
+            ("Gentleman", [1, 2, 3, 4, 5]),
+            ("Fela Kuti Gentleman Live", [1, 2, 3, 4, 5]),
+        ] {
+            let mut rows = crate::providers::bandcamp::parse_results(&raw, &[]);
+            rank_bandcamp_results(&mut rows, query);
+            let ids = rows
+                .iter()
+                .map(|row| row.id.rsplit(':').next().unwrap().parse::<u64>().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(ids, expected, "{query}");
+        }
+    }
+
     #[test]
     fn registry_contains_searchable_catalogs_and_library_only() {
         let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
@@ -2524,6 +2887,35 @@ mod tests {
         );
     }
     #[test]
+    fn classical_musicbrainz_query_requires_the_numbered_work_and_boosts_artist_credits() {
+        let query = super::classical_musicbrainz_query(
+            "Beethoven Symphony No. 5 Op. 67 Carlos Kleiber Vienna Philharmonic",
+        )
+        .unwrap();
+        assert!(query.starts_with("+recording:(symphony AND 5)"));
+        assert!(query.contains("artistname:\"kleiber\"^4"));
+        assert!(query.contains("artistname:\"philharmonic\"^4"));
+        assert_eq!(
+            super::classical_musicbrainz_query("Kleiber field recordings"),
+            None
+        );
+        assert_eq!(
+            super::classical_musicbrainz_query("artist:Carlos Kleiber Symphony 5"),
+            None
+        );
+    }
+
+    #[test]
+    fn classical_musicbrainz_query_handles_an_unnumbered_instrumental_concerto() {
+        let query = super::classical_musicbrainz_query("Tchaikovsky Violin Concerto Hilary Hahn").unwrap();
+        assert!(query.starts_with("+recording:\"violin concerto\""));
+        for name in ["tchaikovsky", "hilary", "hahn"] {
+            assert!(query.contains(&format!("artistname:\"{name}\"^4")));
+        }
+        assert_eq!(super::classical_musicbrainz_query("festival concerto recording"), None);
+    }
+
+    #[test]
     fn musicbrainz_search_recording_preserves_provider_display_and_credited_alias() {
         let result = musicbrainz_recording_result(json!({
             "id":"10000000-0000-0000-0000-000000000003", "title":"Recording",
@@ -2547,6 +2939,26 @@ mod tests {
             "Guest Artist"
         );
         assert!(!identity.credits_complete);
+    }
+
+    #[test]
+    fn musicbrainz_search_recording_uses_the_displayed_release_cover() {
+        let result = musicbrainz_recording_result(json!({
+            "id":"10000000-0000-4000-8000-000000000001",
+            "title":"Track",
+            "releases":[
+                {"id":"10000000-0000-4000-8000-000000000002","title":"First release",
+                 "release-group":{"id":"10000000-0000-4000-8000-000000000003"}},
+                {"id":"10000000-0000-4000-8000-000000000004","title":"Another release"}
+            ]
+        }));
+        let track = result.track.unwrap();
+        assert_eq!(track.album.as_deref(), Some("First release"));
+        assert_eq!(result.artwork_url, track.artwork_url);
+        assert_eq!(track.provenance["artworkAlternates"], json!([
+            "https://coverartarchive.org/release/10000000-0000-4000-8000-000000000002/front-250",
+            "https://coverartarchive.org/release-group/10000000-0000-4000-8000-000000000003/front-250"
+        ]));
     }
 
     #[test]
@@ -2937,6 +3349,8 @@ mod tests {
                     url: "https://music.youtube.com/watch?v=duplicate01".into(),
                     artwork_url: None,
                     isrc: None,
+                    views: None,
+                    view_count_text: None,
                 },
                 crate::youtube_music::YouTubeMusicItem {
                     artist_credits: Vec::new(),
@@ -2949,6 +3363,8 @@ mod tests {
                     url: "https://music.youtube.com/watch?v=unique00001".into(),
                     artwork_url: None,
                     isrc: None,
+                    views: None,
+                    view_count_text: None,
                 },
             ],
             &mut seen_ids,
@@ -3184,6 +3600,15 @@ mod tests {
         assert_eq!(decoded.kinds, kinds);
         assert_eq!(decoded.search_id, "search-1");
         assert!(decode_slskd_discovery_cursor("legacy-search").is_none());
+        assert_eq!(
+            soulseek_cancellation_id(&encoded).unwrap(),
+            decoded.search_id
+        );
+        assert_eq!(
+            soulseek_cancellation_id("legacy-search@30").unwrap(),
+            "legacy-search"
+        );
+        assert!(soulseek_cancellation_id("ssdk1:malformed").is_err());
         assert_eq!(
             "legacy-search@50"
                 .split_once('@')

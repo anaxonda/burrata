@@ -1,0 +1,19 @@
+- radio use icon (fetch higher res one) as cover art in full screen mode if no tracks are playing
+- johann sebastian bach first tracks all fail matching from spotify artist page.
+- monochrome discrography page scrolling header filter bar has scrolling text above.
+- monochrome result from discogrphy wont play "Skipped Ludwig van Beethoven, Johann Sebastian Bach, Johannes Brahms, George Frideric Handel, Felix Mendelssohn, Wolfgang Amadeus Mozart, Antonio Vivaldi, Frédéric Chop — Lieder ohne Worte VIII, Op. 102: V. Allegro vivace, MWV U194 "The Joyous Peasant" (Arr. Ottensamer for Clarinet & Strings): Monochrome audio transport timeout failed
+- youtube track results for johnan sebastian back all play, is that because they have song id?
+- i saved a bach track yet library says "No classical works are saved yet. Save a MusicBrainz recording or import files with work and movement tags."
+- we should be able to right click on seek bar and create a bookmark at current time, rename it, have it show on seek bar. can name/rename bookmarks, add notes
+- then in library we can have filter to show bookmarks and their notes.
+- Will Liverman: Tiny Desk Concert- sometimes fails when hitting play, why doesnt fallback source play rather than being skipped?
+- "
+
+It Is What It Is (Losing Dub)
+The Bug / YL Hooi · 'Ladybug 5'" no album membership found.
+- track filtering (searching in library) causing fans to turn on, cpu spike
+- multi second delay searching lib track list for 'beatles', cpu spike, unaccetable
+- "Skipped The Beatles — Blackbird - Remastered 2009: Audio source access was denied; refresh or
+"
+- option in library to hide duplicates.
+- open spotify web links in burrata 

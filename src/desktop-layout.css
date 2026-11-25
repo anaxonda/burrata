@@ -1,11 +1,11 @@
 /* One persistent desktop shell, including split-screen and phone widths. */
 .app-shell { position:relative; }
 .player-panel-host { position:relative;grid-column:3;grid-row:1;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:hidden;background:var(--surface);border-left:1px solid var(--line); }
-.app-shell .player-panel-host.fullscreen-queue { position:fixed; z-index:56; inset:0 0 var(--player-height,96px) auto; grid-column:auto; grid-row:auto; box-sizing:border-box; width:min(var(--info-panel-width,340px),calc(100vw - 64px)); box-shadow:-12px 0 32px #0004; animation:fullscreen-queue-enter 200ms ease-out; }
-@keyframes fullscreen-queue-enter { from { transform:translateX(100%); } to { transform:translateX(0); } }
-@media (prefers-reduced-motion:reduce) { .app-shell .player-panel-host.fullscreen-queue { animation:none; } }
+.app-shell .player-panel-host.fullscreen-panel { position:fixed; z-index:56; inset:0 0 var(--player-height,96px) auto; grid-column:auto; grid-row:auto; box-sizing:border-box; width:min(var(--info-panel-width,340px),calc(100vw - 64px)); box-shadow:-12px 0 32px #0004; animation:fullscreen-panel-enter 200ms ease-out; }
+@keyframes fullscreen-panel-enter { from { transform:translateX(100%); } to { transform:translateX(0); } }
+@media (prefers-reduced-motion:reduce) { .app-shell .player-panel-host.fullscreen-panel { animation:none; } }
 @media (min-width:701px) {
-  .app-shell:has(.fullscreen-queue) .now-playing-view { right:min(var(--info-panel-width,340px),calc(100vw - 64px)); }
+  .app-shell:has(.fullscreen-panel) .now-playing-view { right:min(var(--info-panel-width,340px),calc(100vw - 64px)); }
 }
 .player-panel-tabs { display:flex;gap:6px;padding:10px;border-bottom:1px solid var(--line);flex:0 0 auto; }
 .player-panel-tabs button { background:transparent;color:var(--muted);padding:7px 10px; }
@@ -15,6 +15,7 @@
 .player-panel-host .playing-info { height:100%;border:0;border-radius:0;box-shadow:none; }
 .app-shell .player-panel-host .playback-queue-panel { position:relative;inset:auto;width:100%;flex:1;border:0;border-radius:0;box-shadow:none; }
 .player-panel-host .playing-info > header .close,.player-panel-host .playback-queue-panel > header .close { display:none; }
+.player-panel-host.fullscreen-panel .playing-info > header .close { display:inline-grid; place-items:center; }
 @media(min-width:1200px) { .app-shell.has-player-panel {grid-template-columns:var(--library-sidebar-width,200px) minmax(0,1fr) var(--info-panel-width,340px);} }
 @media(max-width:1199px) { .player-panel-host {position:absolute;z-index:35;grid-column:auto;grid-row:auto;left:var(--library-sidebar-width,200px);right:0;top:0;bottom:var(--player-height,96px);width:auto;} }
 @media(max-width:900px) { .player-panel-host {left:64px;} }
@@ -110,12 +111,13 @@
 .app-shell>main>header h1 { white-space:normal; overflow-wrap:anywhere; line-height:1.25; margin:0; }
 .library-toolbar { padding:8px 18px; }
 @media(max-width:599px) { .app-shell>main>header { padding:10px;gap:7px; }.app-shell>main>header h1 { font-size:19px; }.library-toolbar { padding:8px 12px; }.header-actions button { padding:7px; } }
-.playlist-trash { width:min(440px,calc(100vw - 32px));max-height:75dvh;overflow:auto; }
+.playlist-trash::backdrop { background:#0009; }
+.playlist-trash { padding:20px; border:1px solid var(--line); border-radius:12px; background:var(--surface); color:var(--text); width:min(440px,calc(100vw - 32px));max-height:75dvh;overflow:auto; }
 .trash-row { display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line); }
 .trash-row>span { flex:1;min-width:0;overflow-wrap:anywhere; }.trash-row small { display:block;color:var(--muted); }
 
 .downloaded-badge{display:inline-grid;place-items:center;width:20px;height:20px;flex:none;margin-left:7px;border-radius:50%;background:var(--accent);color:var(--base);font-size:13px;font-weight:800}
-.playlist-context-trigger { min-width:36px; min-height:36px; padding:0 .5rem; font-size:22px; line-height:1; }
+.playlist-context-trigger { margin-inline-start:auto; min-width:36px; min-height:36px; padding:0 .5rem; font-size:22px; line-height:1; }
 
 /* Keep a useful browser column alongside the player pane at desktop half-widths. */
 @media(min-width:901px) and (max-width:1199px) {
@@ -147,7 +149,8 @@
 .playlist-import-actions > summary::-webkit-details-marker { display: none; }
 
 .queue-panel-resize { position:absolute;z-index:50;left:0;top:0;width:8px;height:100%;cursor:col-resize;touch-action:none; }
-.queue-panel-resize:hover,.queue-panel-resize:focus-visible { background:color-mix(in srgb,var(--accent) 35%,transparent);outline:0; }
+.queue-panel-resize:hover { background:color-mix(in srgb,var(--accent) 35%,transparent); }
+.queue-panel-resize:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; background:var(--surface); }
 
 /* Let short split-window viewports show tracks between the filters and player. */
 @media (max-height: 600px) {
@@ -177,7 +180,7 @@
 .table-tools.compact-tools > input[aria-label="Filter tracks"] { flex:1 1 140px;min-width:100px;max-width:240px;width:auto; }
 .table-tools.compact-tools .local-filter { flex:0 1 auto;font-size:0;min-width:0; }
 .table-tools.compact-tools .local-filter select { width:132px;min-width:0;font-size:12px; }
-.table-tools.compact-tools .track-sort { flex:0 1 128px;width:128px;min-width:0;font-size:12px; }
+.table-tools.compact-tools .track-sort { flex:0 0 140px;width:140px;min-width:0;padding-inline:8px;font-size:12px; }
 .table-tools.compact-tools > span:not([aria-live]) { display:none; }
 .table-tools.compact-tools > span.track-count { display:inline-flex;flex:0 0 auto;max-width:110px;overflow:hidden;text-overflow:ellipsis;font-size:10px; }
 .duration-filter-tools { position:static;flex:none; }
@@ -198,7 +201,6 @@
 @media(max-width:900px) {
   .table-tools.compact-tools > input[aria-label="Filter tracks"] { max-width:180px; }
   .table-tools.compact-tools .local-filter select { width:120px; }
-  .table-tools.compact-tools .track-sort { flex-basis:120px;width:120px; }
   .duration-filter-tools > summary { padding-right:7px;padding-left:7px; }
   .table-tools.compact-tools > .sort-direction { min-width:52px; }
   .table-tools.compact-tools > span.track-count { display:inline-flex;flex:0 0 60px;max-width:60px;overflow:hidden;text-overflow:ellipsis;font-size:10px; }
@@ -207,14 +209,14 @@
   .table-tools.compact-tools { flex-wrap:wrap;gap:5px;padding:6px 10px; }
   .table-tools.compact-tools > input[aria-label="Filter tracks"] { flex:1 1 100%;max-width:none; }
   .table-tools.compact-tools .local-filter select { width:100px; }
-  .table-tools.compact-tools .track-sort { flex-basis:82px;width:82px; }
+  .table-tools.compact-tools .track-sort { flex-basis:128px;width:128px; }
   .table-tools.compact-tools > .sort-direction { min-width:50px; }
   .table-tools.compact-tools > span.track-count { display:none; }
 }
 @media(max-width:380px) {
   .table-tools.compact-tools { gap:4px;padding-right:8px;padding-left:8px; }
-  .table-tools.compact-tools .local-filter select { width:80px; }
-  .table-tools.compact-tools .track-sort { flex-basis:68px;width:68px; }
+  .table-tools.compact-tools .local-filter select { width:128px; }
+  .table-tools.compact-tools .track-sort { flex:1 1 116px;min-width:116px; }
   .table-tools.compact-tools > .sort-direction { min-width:36px;padding-right:5px;padding-left:5px; }
   .table-tools.compact-tools > .sort-direction > span:last-child { display:none; }
   .duration-filter-tools > summary { gap:3px;padding-right:5px;padding-left:5px; }
@@ -230,18 +232,28 @@
   .app-shell > main > header:not(.playlist-header) h1 { min-width:0; white-space:nowrap; overflow-wrap:normal; overflow:hidden; text-overflow:ellipsis; line-height:1.15; }
   .app-shell > main > header:not(.playlist-header) .header-actions { flex:1 1 100%; min-width:0; flex-wrap:wrap; justify-content:flex-start; }
 }
-.app-shell > main > header.playlist-header { flex-wrap:wrap; }
-.app-shell > main > header.playlist-header .header-actions { flex:1 1 100%; min-width:0; flex-wrap:wrap; gap:8px; }
 .playlist-header .playlist-action-scope { color:var(--muted); font-size:12px; }
+.library-source-filter {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  white-space: nowrap;
+}
+.library-source-filter select { min-width: 0; }
 .playlist-header > div:nth-child(2) { flex:1; min-width:0; }
 .chart-context.import-context { justify-content:flex-start; }
 .chart-context.import-context > span:empty { display:none; }
-.chart-context.import-context .chart-source-actions { flex-wrap:wrap; }
+.chart-context .chart-source-actions { flex:1; justify-content:flex-end; }
+.chart-context.import-context .chart-source-actions { flex-wrap:wrap; justify-content:flex-start; }
 .chart-context.import-context label { display:flex; align-items:center; gap:8px; min-width:0; }
 @media (min-width: 901px) {
   .table-tools.compact-tools .local-filter { flex-shrink:0; }
   .table-tools.compact-tools .local-filter select { min-width:132px; }
-  .table-tools.compact-tools .track-sort { flex-shrink:0; min-width:128px; }
+  .table-tools.compact-tools .track-sort { flex:0 0 168px; width:168px; min-width:168px; }
   @container main-pane (max-width: 600px) {
     .app-shell > main > header { padding:10px; gap:8px; }
     .app-shell > main > header h1 { font-size:20px; white-space:nowrap; overflow-wrap:normal; overflow:hidden; text-overflow:ellipsis; }
@@ -252,7 +264,7 @@
     .table-tools.compact-tools > input[aria-label="Filter tracks"] { flex:1 1 calc(100% - 150px); min-width:120px; max-width:none; }
     .table-tools.compact-tools .local-filter { flex:0 0 144px; }
     .table-tools.compact-tools .local-filter select { box-sizing:border-box; width:100%; min-width:144px; }
-    .table-tools.compact-tools .track-sort { flex:1 1 128px; min-width:128px; width:auto; }
+    .table-tools.compact-tools .track-sort { flex:1 1 140px; min-width:140px; width:auto; }
     .table-tools.compact-tools > span.track-count { display:inline-flex; flex:0 0 auto; max-width:70px; margin-left:auto; white-space:nowrap; }
   }
 }
@@ -310,9 +322,9 @@
 }
 
 /* Playlist identity and artwork share a compact, responsive hero. */
-.app-shell > main > header.playlist-header, .remote-detail-header.playlist-header { position:relative; overflow:hidden; isolation:isolate; padding:20px 22px; align-items:flex-start; background:linear-gradient(145deg,color-mix(in srgb,var(--accent) 13%,var(--surface)),var(--base)); }
+.playlist-scroll-header, .remote-detail-header.playlist-header { position:relative; overflow:hidden; isolation:isolate; padding:20px 22px; align-items:flex-start; background:linear-gradient(145deg,color-mix(in srgb,var(--accent) 13%,var(--surface)),var(--base)); }
 .playlist-header > :not(.playlist-ambient) { position:relative; z-index:1; }
-.playlist-header .playlist-ambient { position:absolute; inset:-35%; width:170%; height:170%; object-fit:cover; filter:blur(50px); opacity:.2; pointer-events:none; z-index:-1; }
+.playlist-header .playlist-ambient, img.artwork-ambient { position:absolute; inset:-35%; width:170%; height:170%; object-fit:cover; filter:blur(var(--artwork-ambient-blur,50px)); opacity:var(--artwork-ambient-opacity,.2); pointer-events:none; z-index:-1; }
 .playlist-header .playlist-identity { display:flex; align-items:flex-end; gap:20px; flex:1 1 300px; min-width:0; }
 .playlist-hero-cover { display:grid; flex:0 0 clamp(96px,15vw,164px); width:clamp(96px,15vw,164px); aspect-ratio:1; overflow:hidden; border-radius:6px; background:var(--surface); box-shadow:0 8px 24px #0004; }
 .playlist-hero-cover.collage { grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; }
@@ -320,13 +332,118 @@
 .playlist-hero-cover .fallback { font-size:44px; opacity:.5; }
 .playlist-title-copy { min-width:0; }
 .playlist-kind { display:block; font-size:12px; font-weight:600; margin-bottom:8px; }
-.app-shell > main > header.playlist-header h1, .remote-detail-header.playlist-header h2 { font-size:clamp(24px,3vw,42px); line-height:1.08; text-wrap:balance; }
+.playlist-scroll-header .playlist-hero-name, .remote-detail-header.playlist-header h2 { font-size:clamp(24px,3vw,42px); line-height:1.08; text-wrap:balance; }
 .playlist-summary { margin:10px 0 0; color:var(--muted); font-size:12px; }
 .toolbar.playlist-toolbar { padding-block-start:16px; }
-.app-shell > main > header.playlist-header .header-actions { flex:0 0 auto; margin-left:auto; }
 @container main-pane (max-width:600px) {
- .app-shell > main > header.playlist-header, .remote-detail-header.playlist-header { padding:14px 12px; gap:10px; }
+ .playlist-scroll-header, .remote-detail-header.playlist-header { padding:14px 12px; gap:10px; }
  .playlist-header .playlist-identity { gap:12px; flex-basis:calc(100% - 90px); }
  .playlist-hero-cover { flex-basis:84px; width:84px; }
- .app-shell > main > header.playlist-header .header-actions { flex-basis:100%; }
 }
+
+@container main-pane (max-width: 600px) {
+  .app-shell > main > header .header-actions:has(.header-library-tools) {
+    justify-content: flex-end;
+  }
+  .app-shell > main > header:not(.playlist-header) .header-actions:has(> .header-new-playlist):not(:has(> :not(.header-new-playlist, .header-library-tools))) {
+    flex: 0 0 auto;
+    justify-content: flex-end;
+  }
+  .header-new-playlist { white-space: nowrap; }
+}
+.header-new-playlist-compact { display: none; }
+@container main-pane (max-width: 390px) {
+  .app-shell > main > header:not(.playlist-header) {
+    padding-inline: 10px;
+    column-gap: 6px;
+  }
+  .app-shell > main > header:not(.playlist-header) h1 {
+    font-size: 20px;
+  }
+  .app-shell > main > header:not(.playlist-header) .navigation-controls > button {
+    min-inline-size: 30px;
+    padding-inline: 6px;
+  }
+  .app-shell > main > header:not(.playlist-header) .header-actions {
+    column-gap: 6px;
+  }
+  .app-shell > main > header:not(.playlist-header):has(> .header-actions > .header-new-playlist) > div:nth-child(2) {
+    flex-basis: 0;
+  }
+  .header-new-playlist {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    min-height: 34px;
+    font-size: 14px;
+  }
+  .header-new-playlist-label { display: none; }
+  .header-new-playlist-compact { display: inline; }
+}
+
+
+.app-shell > main > header.compact-playlist-heading {
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 4px 12px;
+}
+.app-shell > main > header .playlist-heading-label {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 20px;
+  font-weight: 650;
+}
+.playlist-hero-name { margin: 0; font-weight: 650; letter-spacing: -0.7px; }
+.playlist-scroll-intro .toolbar { padding-block: 8px; }
+.playlist-scroll-header .playlist-identity { flex-basis: 100%; }
+.table-tools.compact-tools.playlist-pinned-tools {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--surface);
+  min-height: 40px;
+  padding-block: 3px;
+}
+.table-tools.compact-tools > .duration-filter-tools .local-filter {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 4px;
+  font-size: 11px;
+}
+.table-tools.compact-tools > .duration-filter-tools .local-filter select { width: 100%; }
+.table-tools.compact-tools.playlist-pinned-tools:not(:has(> [aria-live], > [role="status"], > input[aria-label="New playlist for selection"])) { flex-wrap: nowrap; }
+@media (max-width: 650px) {
+  .table-tools.compact-tools.playlist-pinned-tools > input[aria-label="Filter tracks"] {
+    flex: 1 1 80px;
+    min-width: 56px;
+  }
+  .table-tools.compact-tools.playlist-pinned-tools .track-sort { flex: 0 1 88px; min-width: 68px; }
+  .table-tools.compact-tools.playlist-pinned-tools > .sort-direction { min-width: 32px; }
+  .table-tools.compact-tools.playlist-pinned-tools > .sort-direction > span:last-child,
+  .table-tools.compact-tools.playlist-pinned-tools > .track-count { display: none; }
+}
+
+/* Reserve one line for the controls that follow a scrolling album or playlist. */
+section .sticky-toolbar.compact-track-filter-bar {
+  display: flex;
+  flex: none;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding-block: 3px;
+}
+section .sticky-toolbar.compact-track-filter-bar > input { flex: 1 1 0; width: auto; min-width: 68px; }
+section .sticky-toolbar.compact-track-filter-bar > select { flex: 0 1 128px; min-width: 68px; max-width: 160px; }
+
+.action-menu.album-choice-menu::backdrop { background: transparent; }
+.action-menu > button.album-choice-row { padding: 7px 9px; }
+.album-choice-row strong, .album-choice-row small { display: block; }
+.album-choice-row small { margin-top: 2px; color: var(--muted); font-size: 11px; }

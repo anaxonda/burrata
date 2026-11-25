@@ -21,6 +21,14 @@
   type ImportResult = { bindingId?: string; id?: string; playlistId?: string; title?: string; provider?: string; collectionId?: string; trackCount?: number; complete?: boolean; error?: string };
   type ImportFailure = { playlistId: string; message: string };
   type PlaylistsSnapshot = { provider: Provider; sourceMode: "mine" | "profile" | "search" | "url"; profileUrl: string; directUrl: string; playlistUrls: string[]; query: string; searchKind: "playlist" | "channel"; items: RemotePlaylist[]; cursor: string | null; selected: string[]; seenCursors: string[]; currentBrowseComplete: boolean | null; pageNote: string; snapshotConsistency: "progressive" | null; scroll: number; loadedCount: number; needsRefetch: boolean; channelTab?: "videos" | "playlists" };
+  type ChannelSnapshot = {
+    page: RemoteYoutubeChannelVideosPage;
+    tab: "videos" | "playlists";
+    cursor: string | null;
+    seenCursors: string[];
+    scroll: number;
+    needsRefetch: boolean;
+  };
   type ImportJob = { jobId?: string; id?: string; state?: string; completed?: number; total?: number; results?: ImportResult[]; errors?: ImportFailure[]; error?: string | null };
 
   let { call, onImported = () => {}, onClose = () => {}, onOpenPlaylist = () => {}, onBrowseOwner, initialProvider = "spotify", initialOwner = "", initialPlaylistUrl = "", profileOnly = false,
@@ -54,6 +62,7 @@
     paused?: boolean;
   } = $props();
   const providerReads = new ProviderReadCancellation((command, args) => call(command, args ?? {}));
+  const pinnedProfile = $derived(profileOnly || (initialProvider === "youtube" && Boolean(initialOwner.trim())));
 
   let provider = $state<Provider>("spotify");
   let channelTab = $state<"videos" | "playlists">("videos");
@@ -111,14 +120,28 @@
   const SELECT_ALL_BUDGET_MS = 120_000;
   const RESTORE_BUDGET_MS = 120_000;
   const MAX_IMPORT_SELECTION = 500;
+  const publicChannelScope = "youtube:public-videos";
 
-  $effect(() => { provider; channelTab; if (!(profileOnly && provider === "youtube" && channelTab === "videos")) void loadBindings(); });
+  $effect(() => { provider; channelTab; if (!(pinnedProfile && provider === "youtube" && channelTab === "videos")) void loadBindings(); });
   $effect(() => { provider = initialProvider; });
   onMount(() => { provider = initialProvider; void restoreOrBrowse(); });
   onDestroy(() => {
     destroyed = true; profileSearchRequest += 1; providerReads.cancelAll(); finishPollWait?.();
     const snapshot: PlaylistsSnapshot = { provider, sourceMode, profileUrl, directUrl, playlistUrls, query, searchKind, items, cursor, selected, seenCursors: [...seenBrowseCursors], currentBrowseComplete, pageNote, snapshotConsistency, scroll: scrollElement?.scrollTop ?? scrollTop, loadedCount: items.length, needsRefetch: false, channelTab };
     if (accountScope) providerNavigationSnapshots.put({ kind: "playlists", key: playlistSnapshotKey(snapshot), accountScope, snapshot, rows: items.length, stripRows: value => ({ ...value, items: [], cursor: null, selected: [], needsRefetch: true }) });
+    const owner = initialProvider === "youtube" ? youtubeChannelOwner(initialOwner) : null;
+    if (owner && youtubeChannelOwner(profileUrl) === owner && channelPage) {
+      const snapshot: ChannelSnapshot = {
+        page: channelPage, tab: channelTab, cursor: channelCursor, seenCursors: [...channelSeenCursors],
+        scroll: scrollElement?.scrollTop ?? scrollTop,
+        needsRefetch: !channelPage.complete && !channelCursor,
+      };
+      providerNavigationSnapshots.put({
+        kind: "youtube-channel", key: owner, accountScope: publicChannelScope, snapshot,
+        rows: channelPage.tracks.length,
+        stripRows: value => ({ ...value, page: { ...value.page, tracks: [], complete: false, nextCursor: null }, cursor: null, seenCursors: [], needsRefetch: true }),
+      });
+    }
   });
 
   function playlistSnapshotKey(snapshot: Pick<PlaylistsSnapshot, "provider" | "sourceMode" | "profileUrl" | "query" | "searchKind" | "directUrl" | "playlistUrls">) {
@@ -130,11 +153,27 @@
     const generation = ++restoreGeneration;
     const routeKey = playlistSnapshotKey({ provider, sourceMode: initialOwner.trim() ? "profile" : initialPlaylistUrl.trim() ? "url" : "mine", profileUrl: initialOwner.trim(), query: "", searchKind: "playlist", directUrl: "", playlistUrls: [] });
     const isCurrent = () => !destroyed && generation === restoreGeneration && routeKey === playlistSnapshotKey({ provider, sourceMode, profileUrl, query, searchKind, directUrl, playlistUrls });
+    const owner = initialProvider === "youtube" ? youtubeChannelOwner(initialOwner) : null;
+    const publicVideos = owner ? providerNavigationSnapshots.get<ChannelSnapshot>("youtube-channel", owner, publicChannelScope) : null;
+    if (publicVideos?.tab === "videos") {
+      sourceMode = "profile"; profileUrl = initialOwner.trim(); channelTab = "videos";
+      channelPage = publicVideos.page;
+      channelTracks = publicVideos.page.tracks;
+      channelCursor = publicVideos.cursor;
+      channelSeenCursors = new Set(publicVideos.seenCursors);
+      channelNotice = publicVideos.page.warnings.join(" ");
+      scrollTop = publicVideos.scroll;
+      if (publicVideos.needsRefetch) void browseYoutubeChannelVideos(true);
+      void tick().then(() => requestAnimationFrame(() => {
+        if (isCurrent() && channelTab === "videos" && scrollElement) scrollElement.scrollTop = scrollTop;
+      }));
+    }
     const scope = await providerAccountScope(call, provider);
     if (!isCurrent()) return;
     accountScope = scope;
+    if (publicVideos?.tab === "videos") return;
     const saved = providerNavigationSnapshots.get<PlaylistsSnapshot>("playlists", routeKey, accountScope);
-    if (saved && isCurrent() && (!profileOnly || saved.sourceMode === "profile")) {
+    if (saved && isCurrent() && (!pinnedProfile || (saved.sourceMode === "profile" && saved.profileUrl.trim() === initialOwner.trim()))) {
       if (initialOwner.trim() && initialProvider === "youtube" && saved.channelTab === "videos") {
         provider = "youtube"; sourceMode = "profile"; profileUrl = initialOwner.trim(); channelTab = "videos";
         void browseYoutubeChannelVideos(true);
@@ -305,6 +344,9 @@
   }
 
   function getBrowseDescriptor(): BrowseDescriptor {
+    if (initialProvider === "youtube" && initialOwner.trim()) {
+      return { provider: "youtube", mode: "profile", profileUrl: initialOwner.trim(), query: "", searchKind: "playlist" };
+    }
     return { provider, mode: sourceMode, profileUrl: profileUrl.trim(), query: query.trim(), searchKind };
   }
   function sameBrowseDescriptor(a: BrowseDescriptor, b: BrowseDescriptor) {
@@ -322,7 +364,8 @@
       if (!descriptor.query) throw new Error("Enter a playlist or channel to search for.");
       return await providerReads.read<BrowseResult>("search_remote_playlists", { provider: descriptor.provider, query: descriptor.query, kind: descriptor.searchKind, ...(pageCursor ? { cursor: pageCursor } : {}) });
     }
-    const ownerId = descriptor.mode === "profile" ? descriptor.profileUrl : undefined;
+    const profile = descriptor.mode === "profile" ? descriptor.profileUrl : undefined;
+    const ownerId = descriptor.provider === "youtube" && profile ? youtubeChannelOwner(profile) ?? profile : profile;
     if (descriptor.mode === "profile" && !ownerId) throw new Error("Enter a public profile or channel URL.");
     if (descriptor.mode === "profile" && descriptor.provider === "spotify" && !isSpotifyProfileReference(ownerId!)) throw new Error("For a Spotify display name, use Search profiles and choose a result. Browse directly with an official Spotify profile URL or user ID.");
     return await providerReads.read<BrowseResult>("list_remote_playlists", { provider: descriptor.provider, ...(ownerId ? { ownerId } : {}), ...(pageCursor ? { cursor: pageCursor } : {}) });
@@ -598,22 +641,18 @@
 </script>
 
 <section class="remote-playlists" aria-label={provider === "youtube" && initialOwner.trim() ? "YouTube channel" : provider === "spotify" ? "Spotify playlists" : "YouTube playlists"} bind:this={scrollElement} onscroll={(event) => { scrollTop = (event.currentTarget as HTMLElement).scrollTop; }}>
-  {#if profileOnly}
+  {#if pinnedProfile}
     {@const channelUrl = provider === "youtube" ? safeYoutubeChannelUrl(profileUrl) : null}
     <header class="remote-profile-heading"><div><span>{provider === "youtube" ? "YouTube channel" : "Public playlists by"}</span><strong title={profileUrl}>{provider === "youtube" ? channelPage?.title || profileUrl : profileUrl}</strong></div>{#if channelUrl}<a class="remote-open-channel" href={channelUrl} target="_blank" rel="noreferrer">Open channel in YouTube ↗</a>{/if}<button disabled={loading || channelLoading || selectingAll || importing} onclick={() => channelTab === "videos" && provider === "youtube" ? void browseYoutubeChannelVideos(true) : void browse()}>{channelTab === "videos" && provider === "youtube" ? "Refresh videos" : "Refresh"}</button></header>
-  {:else}<nav class="remote-provider-tabs" aria-label="Playlist provider">
+  {:else}<nav class="remote-provider-tabs section-switcher" aria-label="Playlist provider">
     <button class:active={provider === "spotify"} aria-pressed={provider === "spotify"} disabled={selectingAll || importing} onclick={() => { invalidateBrowseContext(); provider = "spotify"; playlistUrls = []; directUrl = ""; sourceMode = "mine"; void browse(); }}>Spotify</button>
     <button class:active={provider === "youtube"} aria-pressed={provider === "youtube"} disabled={selectingAll || importing} onclick={() => { invalidateBrowseContext(); provider = "youtube"; playlistUrls = []; directUrl = ""; sourceMode = "mine"; void browse(); }}>YouTube</button>
     <button class="remote-close" aria-label="Close remote playlist picker" onclick={onClose}>×</button>
   </nav>{/if}
-  {#if !profileOnly && provider === "youtube" && initialOwner.trim()}
-    {@const channelUrl = safeYoutubeChannelUrl(profileUrl)}
-    <header class="remote-profile-heading"><div><span>YouTube channel</span><strong title={profileUrl}>{channelPage?.title || profileUrl}</strong></div>{#if channelUrl}<a class="remote-open-channel" href={channelUrl} target="_blank" rel="noreferrer">Open channel in YouTube ↗</a>{/if}<button disabled={loading || channelLoading || selectingAll || importing} onclick={() => channelTab === "videos" ? void browseYoutubeChannelVideos(true) : void browse()}>{channelTab === "videos" ? "Refresh videos" : "Refresh"}</button></header>
-  {/if}
 
   <div class="remote-picker-grid">
     {#if provider === "youtube" && initialOwner.trim()}
-      <nav class="remote-channel-tabs" role="group" aria-label="YouTube channel content">
+      <nav class="remote-channel-tabs section-switcher" role="group" aria-label="YouTube channel content">
         <button type="button" aria-pressed={channelTab === "videos"} class:active={channelTab === "videos"} onclick={() => changeChannelTab("videos")}>Videos</button>
         <button type="button" aria-pressed={channelTab === "playlists"} class:active={channelTab === "playlists"} onclick={() => changeChannelTab("playlists")}>Playlists</button>
       </nav>
@@ -624,7 +663,7 @@
         {#if channelLoading}<p class="remote-loading" role="status">Loading channel videos…</p>{/if}
         {#if channelError}<p class="remote-error" role="alert">{channelError}</p>{/if}
         {#if channelNotice}<p class="remote-notice" role="status">{channelNotice}</p>{/if}
-        {#if channelTracks.length}<TrackList presentation="playlist" tracks={channelTracks} selectionContext={`youtube-channel:${channelPage?.channelId || profileUrl}`} listLabel={`${channelPage?.title || "YouTube channel"} videos`} meta={(track) => {
+        {#if channelTracks.length}<TrackList presentation="playlist" tracks={channelTracks} showUpcomingAvailability selectionContext={`youtube-channel:${channelPage?.channelId || profileUrl}`} listLabel={`${channelPage?.title || "YouTube channel"} videos`} meta={(track) => {
           const provenance = track.provenance && typeof track.provenance === "object" ? track.provenance as Record<string, unknown> : {};
           const uploader = typeof provenance.uploaderChannelTitle === "string" ? provenance.uploaderChannelTitle : "YouTube channel";
           return `Uploaded by ${uploader} · recording artist unverified`;
@@ -635,14 +674,14 @@
       </section>
     {:else}
     <section class="remote-picker-main" aria-label="Browse remote playlists">
-      {#if !profileOnly}<div class="remote-source-tabs" aria-label="Playlist source">
+      {#if !pinnedProfile}<div class="remote-source-tabs section-switcher" aria-label="Playlist source">
         <button class:active={sourceMode === "mine"} aria-pressed={sourceMode === "mine"} disabled={selectingAll || importing} onclick={() => changeSourceMode("mine")}>Mine</button>
         <button class:active={sourceMode === "profile"} aria-pressed={sourceMode === "profile"} disabled={selectingAll || importing} onclick={() => changeSourceMode("profile")}>Public profile / channel</button>
         <button class:active={sourceMode === "search"} aria-pressed={sourceMode === "search"} disabled={selectingAll || importing} onclick={() => changeSourceMode("search")}>Search</button>
         <button class:active={sourceMode === "url"} aria-pressed={sourceMode === "url"} disabled={selectingAll || importing} onclick={() => changeSourceMode("url")}>Playlist URL</button>
       </div>{/if}
-      {#if profileOnly}
-        <p class="remote-profile-scope">{providerName(provider)} profile · playlist pages stay scoped to this profile.</p>
+      {#if pinnedProfile}
+        <p class="remote-profile-scope">{provider === "youtube" ? "Public playlists from this YouTube channel" : "Public playlists from this Spotify profile"}</p>
       {:else if sourceMode === "profile"}
         <form class="remote-search-form" onsubmit={event => { event.preventDefault(); void browse(); }}>
           <input aria-label={provider === "spotify" ? "Spotify profile name, URL, or user ID" : "YouTube channel URL or ID"} bind:value={profileUrl} oninput={invalidateBrowseContext} disabled={selectingAll || importing} placeholder={provider === "spotify" ? "Spotify profile name, URL, or user ID" : "YouTube channel URL or ID"} />
@@ -701,7 +740,7 @@
             {#if importedIds.includes(item.id) || item.imported}<span class="remote-imported">Imported</span>{/if}
           </li>
         {/each}
-        {:else if !loading && !error}<li class="remote-empty">{profileOnly ? `No public playlists found for ${provider === "youtube" ? "this YouTube channel" : "this profile"}.` : "No playlists shown. Choose a source and browse."}</li>
+        {:else if !loading && !error}<li class="remote-empty">{pinnedProfile ? `No public playlists found for ${provider === "youtube" ? "this YouTube channel" : "this profile"}.` : "No playlists shown. Choose a source and browse."}</li>
         {/if}
       </ul>
       {#if cursor}<button class="remote-more" disabled={loading || selectingAll} onclick={() => void browse(false)}>Load more</button>{/if}
@@ -728,12 +767,8 @@
   .remote-profile-heading button { flex:none; margin-left:auto; padding:4px 8px; font-size:11px; }
   .remote-profile-scope { margin:0; }
   .remote-channel-tabs { display:flex; gap:4px; padding:0 8px; border-bottom:1px solid var(--line); }
-  .remote-channel-tabs button { min-height:34px; padding:5px 12px; border:0; border-bottom:2px solid transparent; border-radius:0; background:transparent; color:var(--muted); font-size:12px; }
-  .remote-channel-tabs button.active { border-bottom-color:var(--accent); color:var(--text); }
   .remote-channel-videos { display:grid; gap:7px; min-width:0; padding:0 8px 8px; }
   .remote-provider-tabs,.remote-source-tabs { display:flex; flex-wrap:wrap; gap:4px; padding:0; border:0; border-radius:0; }
-  .remote-provider-tabs button,.remote-source-tabs button { min-width:0; padding:5px 8px; background:transparent; color:var(--muted); font-size:11px; }
-  .remote-provider-tabs button.active,.remote-source-tabs button.active { background:var(--raised); color:var(--text); }
   .remote-selection-actions { display:flex; flex-wrap:wrap; gap:6px; }
   .remote-selection-actions button { padding:5px 8px; font-size:10px; }
   .remote-picker-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; align-items:start; }

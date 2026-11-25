@@ -794,6 +794,7 @@ fn number_key(key: &str) -> bool {
             | "attempt"
             | "attemptCount"
             | "count"
+            | "classicalAliasCount"
             | "cacheHits"
             | "cacheMisses"
             | "waiterCount"
@@ -945,6 +946,9 @@ fn bounded_number(key: &str, number: &Number) -> Option<Number> {
 
 fn enum_values(key: &str) -> Option<&'static [&'static str]> {
     match key {
+        "classicalProofGate" => Some(&[
+            "catalog_context", "source_context", "topic_channel", "release_day", "duration", "movement", "credits", "performers",
+        ]),
         "urlClient" => Some(&["MWEB", "VISIONOS", "ANDROID", "WEB", "TVHTML5", "other"]),
         "youtubeClient" => Some(&["mweb", "visionos", "extractor_default", "not_youtube"]),
         "streamTransport" => Some(&["progressive", "hls", "other"]),
@@ -1013,6 +1017,7 @@ fn enum_values(key: &str) -> Option<&'static [&'static str]> {
             "network",
             "rate_limited",
             "access_denied",
+            "sign_in_verification",
             "private",
             "removed",
             "format_unavailable",
@@ -1098,6 +1103,8 @@ fn enum_values(key: &str) -> Option<&'static [&'static str]> {
             "source_binding_mismatch",
             "unsupported_or_unmatched",
             "negative_cache",
+            "cached_extractor_metadata",
+            "recent_direct_format_miss",
         ]),
         "decision" => Some(&["inspect"]),
         "sharedAction" => Some(&["inspect", "accept", "enrich", "reject"]),
@@ -1135,6 +1142,7 @@ fn enum_values(key: &str) -> Option<&'static [&'static str]> {
             "discogs",
             "independentCatalog",
             "shazamAppleExact",
+            "traxsourceSpotifyCompleteRelease",
         ]),
         "roleStage" => Some(&[
             "service",
@@ -1323,10 +1331,14 @@ pub(crate) fn phase_is_allowed(value: &str) -> bool {
             | "catalog_request_refresh"
             | "catalog_duration_lookup_start"
             | "catalog_duration_lookup_end"
+            | "classical_disc_lookup_end"
+            | "classical_source_proof_rejected"
             | "alias_lexical_preflight_start"
             | "alias_lexical_preflight_end"
             | "bandcamp_fallback_start"
             | "bandcamp_fallback_end"
+            | "bandcamp_linked_album_lookahead_start"
+            | "bandcamp_linked_album_lookup_end"
             | "canonical_search_warmup_end"
             | "catalog_alias_preparation_end"
             | "catalog_alias_preparation_skipped"
@@ -1364,6 +1376,7 @@ pub(crate) fn phase_is_allowed(value: &str) -> bool {
             | "early_candidate_verification_start"
             | "early_candidate_verification_end"
             | "direct_youtube_start"
+            | "direct_youtube_skipped"
             | "direct_youtube_failure"
             | "direct_youtube_end"
             | "mapped_direct_youtube_start"
@@ -1895,6 +1908,7 @@ mod tests {
             "helper_unpack_failed",
             "storage_unavailable",
             "access_denied",
+            "sign_in_verification",
             "other",
         ] {
             let safe = sanitize_details(
@@ -1909,6 +1923,26 @@ mod tests {
         )
         .get("extractorReason")
         .is_none());
+    }
+
+    #[test]
+    fn direct_youtube_skip_reasons_preserve_only_fixed_labels() {
+        for reason in ["cached_extractor_metadata", "recent_direct_format_miss"] {
+            let mut payload = event(1);
+            payload["phase"] = json!("direct_youtube_skipped");
+            payload["provider"] = json!("youtube");
+            payload["details"] = json!({ "reason":reason, "stderr":"secret" });
+            let safe = sanitize_event(payload).expect("direct skip event is retained");
+            assert_eq!(safe.details["reason"], reason);
+            assert!(safe.details.get("stderr").is_none());
+        }
+
+        let mut payload = event(2);
+        payload["phase"] = json!("direct_youtube_skipped");
+        payload["provider"] = json!("youtube");
+        payload["details"] = json!({ "reason":"https://private.invalid/?token=secret" });
+        let safe = sanitize_event(payload).expect("direct skip event is retained");
+        assert!(safe.details.get("reason").is_none());
     }
 
     #[test]
@@ -1955,6 +1989,23 @@ mod tests {
             assert_eq!(safe["destinationHostClass"], class);
             assert_eq!(safe["redirectHop"], 1);
         }
+    }
+
+    #[test]
+    fn bandcamp_linked_album_phases_keep_safe_timing_and_outcome() {
+        let mut start = event(1);
+        start["phase"] = json!("bandcamp_linked_album_lookahead_start");
+        start["provider"] = json!("bandcamp");
+        assert!(sanitize_event(start).is_some());
+
+        let mut end = event(2);
+        end["phase"] = json!("bandcamp_linked_album_lookup_end");
+        end["provider"] = json!("bandcamp");
+        end["details"] = json!({"elapsedMs":1975,"accepted":true,"rawAlbumHtml":"private value"});
+        let safe = sanitize_event(end).unwrap();
+        assert_eq!(safe.details["elapsedMs"], 1975);
+        assert_eq!(safe.details["accepted"], true);
+        assert!(!safe.details.contains_key("rawAlbumHtml"));
     }
 
     #[test]

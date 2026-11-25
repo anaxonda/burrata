@@ -927,6 +927,102 @@ impl ArtistService {
         })
     }
 
+    /// Find exact editions under the artist name printed on the release.
+    pub(crate) async fn find_musicbrainz_credited_editions(
+        &self,
+        title: &str,
+        credited_artist: &str,
+    ) -> Option<Vec<(ArtistReleaseRef, ArtistRef, String)>> {
+        if title.is_empty()
+            || title.chars().count() > 120
+            || credited_artist.trim().is_empty()
+            || credited_artist.chars().count() > 120
+        {
+            return None;
+        }
+        let query = format!(
+            "release:\"{}\" AND creditname:\"{}\"",
+            lucene_escape(title),
+            lucene_escape(credited_artist)
+        );
+        let result = self
+            .musicbrainz_json(
+                "release",
+                &[("query", query.clone()), ("limit", "12".into())],
+                "navigation.credited-edition.musicbrainz.v2",
+                &query,
+                SEARCH_TTL,
+            )
+            .await
+            .ok()?;
+        let rows = result["releases"].as_array()?;
+        if result["count"].as_u64() != Some(rows.len() as u64)
+            || result["offset"].as_u64() != Some(0)
+            || rows.len() > 12
+        {
+            return None;
+        }
+        let fold = crate::recording_identity::search_fold;
+        let wanted_title = fold(title);
+        let wanted_artist = fold(credited_artist);
+        let mut editions = rows
+            .iter()
+            .filter_map(|row| {
+                if fold(row["title"].as_str()?) != wanted_title {
+                    return None;
+                }
+                let id = row["id"].as_str().filter(|id| valid_mbid(id))?;
+                let [credit] = row["artist-credit"].as_array()?.as_slice() else {
+                    return None;
+                };
+                if fold(credit["name"].as_str()?) != wanted_artist {
+                    return None;
+                }
+                let artist = ArtistRef {
+                    provider: "musicbrainz".into(),
+                    id: credit["artist"]["id"]
+                        .as_str()
+                        .filter(|id| valid_mbid(id))?
+                        .to_owned(),
+                };
+                let group = row["release-group"]["id"]
+                    .as_str()
+                    .filter(|id| valid_mbid(id))
+                    .unwrap_or(id);
+                Some((
+                    row["status"] != "Official",
+                    parse_musicbrainz_release(row, &artist)?,
+                    artist,
+                    group.to_owned(),
+                ))
+            })
+            .collect::<Vec<_>>();
+        editions.sort_by(|a, b| {
+            (
+                a.0,
+                a.1.release_date
+                    .as_deref()
+                    .filter(|date| !date.is_empty())
+                    .unwrap_or("9999"),
+                &a.1.release.id,
+            )
+                .cmp(&(
+                    b.0,
+                    b.1.release_date
+                        .as_deref()
+                        .filter(|date| !date.is_empty())
+                        .unwrap_or("9999"),
+                    &b.1.release.id,
+                ))
+        });
+        Some(
+            editions
+                .into_iter()
+                .map(|(_, release, artist, group)| (release, artist, group))
+                .collect(),
+        )
+    }
+
     /// Provider-scoped release search used by unified discovery sources.
     /// The combined `search_albums` API remains unchanged for Artist Pages.
     pub async fn search_albums_for(
@@ -1560,14 +1656,7 @@ impl ArtistService {
                             biography_source = biography.as_ref().map(|_| "Last.fm".to_owned());
                         }
                         if image_url.is_none() {
-                            image_url = data["image"].as_array().and_then(|items| {
-                                items.iter().rev().find_map(|item| {
-                                    item["#text"]
-                                        .as_str()
-                                        .filter(|s| !s.is_empty())
-                                        .map(str::to_owned)
-                                })
-                            });
+                            image_url = lastfm_image(&data["image"]);
                         }
                         let lastfm_tags = named_items(&data["tags"]["tag"]);
                         source_tags.extend(lastfm_tags.iter().cloned().map(|name| ArtistTag {
@@ -1804,6 +1893,54 @@ impl ArtistService {
         }
         self.get_json("artists.tracks.lastfm", &artist.id, url, LIST_TTL, None)
             .await
+    }
+
+    pub(crate) async fn refresh_lastfm_top_track(
+        &self,
+        track: &Track,
+        api_key: &str,
+    ) -> Result<Option<Track>, String> {
+        Ok(self
+            .lastfm_top_track_info(track, api_key)
+            .await?
+            .and_then(|info| lastfm_top_track_metadata(track, &info)))
+    }
+
+    pub(crate) async fn lastfm_top_track_artwork(
+        &self,
+        track: &Track,
+        api_key: &str,
+    ) -> Result<Option<String>, String> {
+        Ok(self
+            .lastfm_top_track_info(track, api_key)
+            .await?
+            .and_then(|info| verified_lastfm_track_artwork(track, &info)))
+    }
+
+    async fn lastfm_top_track_info(
+        &self,
+        track: &Track,
+        api_key: &str,
+    ) -> Result<Option<Value>, String> {
+        if !lastfm_top_track_metadata_available(track) {
+            return Ok(None);
+        }
+        let mut url = Url::parse(&self.endpoints.lastfm).map_err(|error| error.to_string())?;
+        url.query_pairs_mut()
+            .append_pair("method", "track.getInfo")
+            .append_pair("artist", &track.artist)
+            .append_pair("track", &track.title)
+            .append_pair("autocorrect", "1")
+            .append_pair("api_key", api_key)
+            .append_pair("format", "json");
+        let cache_key = format!(
+            "{:x}",
+            Sha256::digest(format!("{}\0{}", track.artist, track.title))
+        );
+        let data = self
+            .get_json("artists.track_info.lastfm", &cache_key, url, LIST_TTL, None)
+            .await?;
+        Ok(data.get("track").cloned())
     }
 
     /// Compact album index for browsing. Exact edition discovery remains lazy
@@ -2109,14 +2246,80 @@ impl ArtistService {
     /// Resolve a release identity into its ordered catalog tracklist for playback and queueing.
     /// No audio is fetched here; tracks carry `sourceKind=catalog` so playback may search
     /// public audio sources while acquisition still requires an explicit user action.
+    async fn discogs_release_tracklist_data(
+        &self,
+        release_id: &str,
+        token: &str,
+    ) -> Result<Value, String> {
+        self.discogs_json(
+            &format!("releases/{release_id}"),
+            &[],
+            "artists.release-tracks.discogs-release",
+            release_id,
+            LIST_TTL,
+            token,
+        )
+        .await
+    }
+
+    pub(crate) async fn discogs_navigation_edition(
+        &self,
+        mut release: ArtistReleaseRef,
+        credentials: &ArtistCredentials,
+    ) -> Result<(ArtistReleaseRef, Vec<Track>), String> {
+        let id = &release.release.id;
+        let expected_id = id.parse::<u64>().ok().filter(|id| *id > 0);
+        if release.release.provider != "discogs"
+            || expected_id.is_none()
+            || trusted_discogs_release_entity(&release.source_url, id).as_deref() != Some("release")
+        {
+            return Err("Invalid Discogs release identity".into());
+        }
+        let token = credentials
+            .discogs_token
+            .as_deref()
+            .filter(|token| !token.trim().is_empty())
+            .ok_or("Connect a Discogs token to view this release tracklist")?;
+        let data = self.discogs_release_tracklist_data(id, token).await?;
+        if data["id"].as_u64() != expected_id {
+            return Err("Discogs returned a different release".into());
+        }
+        release.title = data["title"]
+            .as_str()
+            .filter(|title| !title.trim().is_empty())
+            .ok_or("Discogs did not provide a release title")?
+            .to_owned();
+        release.credits = discogs_credit_values(&data["artists"], &release.source_url, "Artist");
+        let tracks = mark_library_album_snapshot(
+            parse_discogs_release_tracks(&data, id, &release.source_url, false, None),
+            discogs_album_track_count(&data),
+        );
+        Ok((release, tracks))
+    }
+
     pub async fn get_release_tracks(
         &self,
         release: &ArtistReleaseRef,
         artist: &ArtistRef,
         credentials: &ArtistCredentials,
     ) -> Result<Vec<Track>, String> {
-        validate_artist_ref(artist)?;
+        self.get_release_tracks_with_artist_hint(release, Some(artist), credentials)
+            .await
+    }
+
+    pub(crate) async fn get_release_tracks_with_artist_hint(
+        &self,
+        release: &ArtistReleaseRef,
+        artist: Option<&ArtistRef>,
+        credentials: &ArtistCredentials,
+    ) -> Result<Vec<Track>, String> {
+        if let Some(artist) = artist {
+            validate_artist_ref(artist)?;
+        } else if release.release.provider != "discogs" {
+            return Err("Artist identity is required for this release".into());
+        }
         if release.release.provider == "monochrome" {
+            let artist = artist.ok_or("Artist identity is required for this release")?;
             if artist.provider != "monochrome" || !valid_monochrome_id(&release.release.id) {
                 return Err("Invalid Monochrome release identity".into());
             }
@@ -2189,7 +2392,7 @@ impl ArtistService {
                         &format!("release/{edition_id}"),
                         &[(
                             "inc",
-                            "artist-credits+labels+recordings+media+isrcs+release-groups+url-rels"
+                            "artist-credits+labels+recordings+media+isrcs+release-groups+url-rels+recording-level-rels+work-level-rels+artist-rels+work-rels+event-rels+place-rels"
                                 .into(),
                         )],
                         "artists.release-tracks.musicbrainz",
@@ -2200,7 +2403,8 @@ impl ArtistService {
                 if data["id"].as_str() == Some(edition_id.as_str()) {
                     self.record_library_url_links("album", "musicbrainz", &edition_id, &data);
                 }
-                let selected_name = selected_artist_name_for_release(release, artist);
+                let selected_name =
+                    artist.and_then(|artist| selected_artist_name_for_release(release, artist));
                 mark_library_album_snapshot(
                     parse_musicbrainz_release_tracks(
                         &data,
@@ -2249,30 +2453,17 @@ impl ArtistService {
                         })
                         .ok_or("Discogs master has no valid main release edition")?;
                     let data = self
-                        .discogs_json(
-                            &format!("releases/{main_release}"),
-                            &[],
-                            "artists.release-tracks.discogs-release",
-                            &main_release,
-                            LIST_TTL,
-                            token,
-                        )
+                        .discogs_release_tracklist_data(&main_release, token)
                         .await?;
                     (main_release, data)
                 } else {
                     let data = self
-                        .discogs_json(
-                            &format!("releases/{}", release.release.id),
-                            &[],
-                            "artists.release-tracks.discogs-release",
-                            &release.release.id,
-                            LIST_TTL,
-                            token,
-                        )
+                        .discogs_release_tracklist_data(&release.release.id, token)
                         .await?;
                     (release.release.id.clone(), data)
                 };
-                let selected_name = selected_artist_name_for_release(release, artist);
+                let selected_name =
+                    artist.and_then(|artist| selected_artist_name_for_release(release, artist));
                 mark_library_album_snapshot(
                     parse_discogs_release_tracks(
                         &data,
@@ -2811,6 +3002,74 @@ impl ArtistService {
             .await
     }
 
+    pub(crate) async fn musicbrainz_recording_credits(
+        &self,
+        recording_id: &str,
+    ) -> Result<Value, String> {
+        if !valid_mbid(recording_id) {
+            return Err("Invalid MusicBrainz recording ID".into());
+        }
+        let path = format!("recording/{recording_id}");
+        let includes = [("inc", "artist-rels+work-rels+work-level-rels".into())];
+        let recording = tokio::time::timeout(
+            Duration::from_secs(10),
+            self.musicbrainz_json(
+                &path,
+                &includes,
+                "recording.credits.musicbrainz.v1",
+                recording_id,
+                LIST_TTL,
+            ),
+        )
+        .await
+        .map_err(|_| "MusicBrainz recording credits lookup timed out")??;
+        if recording["id"].as_str() != Some(recording_id) {
+            return Err("MusicBrainz returned a different recording than requested".into());
+        }
+        let title = recording["title"].as_str().unwrap_or_default();
+        Ok(json!({
+            "classicalWork": musicbrainz_work_context(&recording, title),
+            "recordingRelations": musicbrainz_recording_relations(&recording),
+        }))
+    }
+
+    pub(crate) async fn musicbrainz_recording_video_details(
+        &self,
+        recording_id: &str,
+    ) -> Result<Value, String> {
+        if !valid_mbid(recording_id) {
+            return Err("Invalid MusicBrainz recording ID".into());
+        }
+        self.musicbrainz_json(
+            &format!("recording/{recording_id}"),
+            &[("inc", "artist-credits+url-rels+work-rels+artist-rels".into())],
+            "recording.video-link.musicbrainz.v1",
+            recording_id,
+            SEARCH_TTL,
+        )
+        .await
+    }
+
+    pub(crate) async fn discovery_recording_search(
+        &self,
+        query: &str,
+        limit: usize,
+        offset: u32,
+    ) -> Result<Value, String> {
+        self.musicbrainz_json(
+            "recording",
+            &[
+                ("query", query.into()),
+                ("limit", limit.to_string()),
+                ("offset", offset.to_string()),
+            ],
+            "discovery.recording-search.musicbrainz",
+            &format!("{limit}:{offset}:{query}"),
+            SEARCH_TTL,
+        )
+        .await
+    }
+
     pub(crate) async fn recording_search(&self, track: &Track) -> Result<Value, String> {
         let query = format!(
             "recording:\"{}\" AND artist:\"{}\"",
@@ -2830,6 +3089,29 @@ impl ArtistService {
                 track.artist.to_lowercase(),
                 track.title.to_lowercase()
             ),
+            SEARCH_TTL,
+        )
+        .await
+    }
+
+    pub(crate) async fn album_recording_search(
+        &self,
+        title: &str,
+        performers: &[String],
+        isrc: Option<&str>,
+    ) -> Result<Value, String> {
+        let mut query = format!("recording:\"{}\"", lucene_escape(title));
+        for artist in performers {
+            query.push_str(&format!(" AND artist:\"{}\"", lucene_escape(artist)));
+        }
+        if let Some(isrc) = isrc {
+            query.push_str(&format!(" AND isrc:\"{}\"", lucene_escape(isrc)));
+        }
+        self.musicbrainz_json(
+            "recording",
+            &[("query", query.clone()), ("limit", "12".into())],
+            "navigation.recording-search.musicbrainz.v1",
+            &query,
             SEARCH_TTL,
         )
         .await
@@ -3658,7 +3940,15 @@ fn parse_discogs_artist(value: &Value) -> Option<ArtistSearchResult> {
             id: id.clone(),
         },
         name,
-        image_url: None,
+        image_url: ["thumb", "cover_image"].iter().find_map(|field| {
+            let url = Url::parse(value[*field].as_str()?).ok()?;
+            (url.scheme() == "https"
+                && url.host_str() == Some("i.discogs.com")
+                && url.port().is_none()
+                && url.username().is_empty()
+                && url.password().is_none())
+            .then(|| url.to_string())
+        }),
         sort_name: None,
         disambiguation: nonempty(value["profile"].as_str()).map(|s| s.chars().take(140).collect()),
         artist_type: None,
@@ -3911,26 +4201,31 @@ fn musicbrainz_album_track_count(data: &Value) -> Option<usize> {
 }
 
 fn discogs_album_track_count(data: &Value) -> Option<usize> {
-    let mut total = 0usize;
-    for row in data.get("tracklist")?.as_array()? {
-        if row["type_"].as_str() == Some("heading") {
-            continue;
+    let rows = data.get("tracklist")?.as_array()?;
+    let mut total = 0;
+    visit_discogs_track_rows(rows, &mut Vec::new(), &mut |row, _| {
+        if row["type_"].as_str() != Some("heading") {
+            total += 1;
         }
-        let count = if let Some(children) = row
-            .get("sub_tracks")
-            .and_then(Value::as_array)
-            .filter(|v| !v.is_empty())
-        {
-            children
-                .iter()
-                .filter(|row| row["type_"].as_str() != Some("heading"))
-                .count()
-        } else {
-            1
-        };
-        total = total.checked_add(count)?;
-    }
+    });
     Some(total)
+}
+
+fn visit_discogs_track_rows<'a>(
+    rows: &'a [Value],
+    parents: &mut Vec<&'a Value>,
+    visit: &mut impl FnMut(&'a Value, &[&'a Value]),
+) {
+    for row in rows {
+        let children = row["sub_tracks"].as_array().filter(|rows| !rows.is_empty());
+        if let Some(children) = children.filter(|_| row["type_"].as_str() != Some("heading")) {
+            parents.push(row);
+            visit_discogs_track_rows(children, parents, visit);
+            parents.pop();
+        } else {
+            visit(row, parents);
+        }
+    }
 }
 
 pub(crate) fn mark_library_album_snapshot(
@@ -4025,8 +4320,56 @@ pub(crate) fn parse_musicbrainz_release_tracks(
             let recording_credits =
                 parse_musicbrainz_credits(&recording["artist-credit"], &release_url);
             let track_credits = parse_musicbrainz_credits(&track["artist-credit"], &release_url);
+            let work = musicbrainz_work_context(recording, title);
+            let relations = musicbrainz_recording_relations(recording);
+            let composers = work["composers"].as_array();
+            let composer_only_track_credit = work["classical"] == true
+                && recording_credits.is_empty()
+                && !track_credits.is_empty()
+                && composers.is_some_and(|composers| {
+                    track_credits.iter().all(|credit| {
+                        composers.iter().any(|composer| {
+                            credit
+                                .artist
+                                .as_ref()
+                                .is_some_and(|artist| composer["id"] == artist.id)
+                        })
+                    })
+                });
             let credits = if !recording_credits.is_empty() {
                 recording_credits.clone()
+            } else if composer_only_track_credit {
+                relations
+                    .iter()
+                    .filter_map(|relation| {
+                        if !matches!(
+                            relation["type"].as_str(),
+                            Some("performer" | "vocal" | "instrument" | "orchestra")
+                        ) {
+                            return None;
+                        }
+                        let artist = &relation["artist"];
+                        Some(ArtistCredit {
+                            name: artist["name"].as_str()?.to_owned(),
+                            artist: Some(ArtistRef {
+                                provider: "musicbrainz".into(),
+                                id: artist["id"].as_str()?.to_owned(),
+                            }),
+                            role: "performer".into(),
+                            credited_as: None,
+                            join_phrase: None,
+                            source_url: release_url.clone(),
+                        })
+                    })
+                    .fold(Vec::<ArtistCredit>::new(), |mut credits, credit| {
+                        if !credits
+                            .iter()
+                            .any(|existing| existing.artist == credit.artist)
+                        {
+                            credits.push(credit);
+                        }
+                        credits
+                    })
             } else if !track_credits.is_empty() {
                 track_credits.clone()
             } else {
@@ -4041,7 +4384,13 @@ pub(crate) fn parse_musicbrainz_release_tracks(
             };
             let track_artist_name = mb_credit_name(track_artist_credits);
             let album_artist_is_various = is_various_artist(&release_artist);
-            let artist_name = if !track_artist_name.trim().is_empty() {
+            let artist_name = if composer_only_track_credit {
+                credits
+                    .iter()
+                    .map(|credit| credit.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            } else if !track_artist_name.trim().is_empty() {
                 track_artist_name
             } else if !release_artist.trim().is_empty() && !album_artist_is_various {
                 release_artist.clone()
@@ -4087,12 +4436,14 @@ pub(crate) fn parse_musicbrainz_release_tracks(
                 source_disc_number,
                 track["position"].as_u64(),
                 medium["position"].as_u64(),
+                relations,
+                work,
             ));
         }
     }
     ordered.sort_by_key(|row| (row.0, row.1, row.2));
     let mut occurrences = std::collections::HashMap::<(u32, String), u32>::new();
-    ordered.into_iter().map(|(medium, _, _, title, position, credits, artist, reference_id, source_track_guid, duration_ms, isrc, track_number, disc_number, source_track_position, source_medium_position)| {
+    ordered.into_iter().map(|(medium, _, _, title, position, credits, artist, reference_id, source_track_guid, duration_ms, isrc, track_number, disc_number, source_track_position, source_medium_position, relations, work)| {
         let key = (medium, position.clone());
         let occurrence = occurrences.entry(key).and_modify(|value| *value += 1).or_insert(1);
         let (id, provider_id) = catalog_track_id("musicbrainz", edition_id, reference_id.as_deref(), &medium.to_string(), &position, *occurrence);
@@ -4110,7 +4461,8 @@ pub(crate) fn parse_musicbrainz_release_tracks(
                 "artworkAlternates":musicbrainz_artwork_urls(data, "release", edition_id),
                 "mediumPosition":medium, "trackPosition":position, "occurrence":occurrence,
                 "trackPositionOrdinal":source_track_position, "sourceMediumPosition":source_medium_position,
-                "recordingId":reference_id, "trackGuid":source_track_guid, "artistCredits":credits, "representativeEdition":representative}),
+                "recordingId":reference_id, "trackGuid":source_track_guid, "artistCredits":credits,
+                "recordingRelations":relations, "classicalWork":work, "representativeEdition":representative}),
             ..Track::default()
         }
     }).collect()
@@ -4148,43 +4500,27 @@ pub(crate) fn parse_discogs_release_tracks(
     let mut medium = 1u32;
     let mut occurrences = std::collections::HashMap::<(u32, String), u32>::new();
     let mut tracks = Vec::new();
-    let mut playable_rows = Vec::<(Value, Option<String>)>::new();
-    for value in data["tracklist"].as_array().into_iter().flatten() {
-        if value["type_"].as_str() == Some("heading") {
-            playable_rows.push((value.clone(), None));
-            continue;
-        }
-        let children = value["sub_tracks"]
-            .as_array()
-            .filter(|children| !children.is_empty());
-        if let Some(children) = children {
-            let parent_title = value["title"].as_str().map(str::to_owned);
-            playable_rows.extend(
-                children
-                    .iter()
-                    .cloned()
-                    .map(|child| (child, parent_title.clone())),
-            );
-        } else {
-            playable_rows.push((value.clone(), None));
-        }
-    }
-    for (index, (value, parent_title)) in playable_rows.into_iter().enumerate() {
+    let Some(rows) = data["tracklist"].as_array() else {
+        return tracks;
+    };
+    let mut row_position = 0;
+    visit_discogs_track_rows(rows, &mut Vec::new(), &mut |value, parents| {
+        row_position += 1;
         if value["type_"].as_str() == Some("heading") {
             medium = medium.saturating_add(1);
-            continue;
+            return;
         }
         let Some(title) = value["title"]
             .as_str()
             .filter(|title| !title.trim().is_empty())
         else {
-            continue;
+            return;
         };
         let position = value["position"]
             .as_str()
             .filter(|position| !position.trim().is_empty())
             .map(str::to_owned)
-            .unwrap_or_else(|| (index + 1).to_string());
+            .unwrap_or_else(|| row_position.to_string());
         let key = (medium, position.clone());
         let occurrence = occurrences
             .entry(key)
@@ -4192,31 +4528,37 @@ pub(crate) fn parse_discogs_release_tracks(
             .or_insert(1);
         let track_credits = discogs_credit_values(&value["artists"], &release_url, "Artist");
         let track_artist = format_discogs_credits(&track_credits);
-        let use_release_artist = track_artist.trim().is_empty();
-        let artist = if !track_artist.trim().is_empty() {
-            track_artist
-        } else if !release_artist.trim().is_empty() && !is_various_artist(&release_artist) {
-            release_artist.clone()
-        } else if is_various_artist(&release_artist) {
-            release_artist.clone()
-        } else {
-            selected_artist_name.unwrap_or("Unknown artist").to_owned()
-        };
-        let mut credits = if track_credits.is_empty() || use_release_artist {
-            release_credits.clone()
-        } else {
-            track_credits.clone()
-        };
-        if use_release_artist {
-            // Keep release-level context alongside the track's own artist credit.
-            // Contributors in `extraartists` remain separately role-labelled below.
+        let (artist, mut credits) = if track_artist.trim().is_empty() {
+            let inherited = parents.iter().rev().find_map(|parent| {
+                let credits = discogs_credit_values(&parent["artists"], &release_url, "Artist");
+                let artist = format_discogs_credits(&credits);
+                (!artist.trim().is_empty() && !is_various_artist(&artist))
+                    .then_some((artist, credits))
+            });
+            let (artist, mut credits) = inherited.unwrap_or_else(|| {
+                let artist = if release_artist.trim().is_empty() {
+                    selected_artist_name.unwrap_or("Unknown artist").to_owned()
+                } else {
+                    release_artist.clone()
+                };
+                (artist, release_credits.clone())
+            });
             credits.extend(track_credits);
-        }
+            (artist, credits)
+        } else {
+            (track_artist, track_credits)
+        };
         credits.extend(discogs_credit_values(
             &value["extraartists"],
             &release_url,
             "Contributor",
         ));
+        let parent_title = parents.iter().rev().find_map(|parent| {
+            parent["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+        });
         let reference_id = value["id"]
             .as_u64()
             .map(|id| id.to_string())
@@ -4241,11 +4583,11 @@ pub(crate) fn parse_discogs_release_tracks(
                 "trackId":reference_id, "parentTitle":parent_title, "artistCredits":credits, "representativeEdition":representative}),
             ..Track::default()
         });
-    }
+    });
     tracks
 }
 
-fn musicbrainz_artwork_urls(value: &Value, entity: &str, id: &str) -> Vec<String> {
+pub(crate) fn musicbrainz_artwork_urls(value: &Value, entity: &str, id: &str) -> Vec<String> {
     let mut urls = Vec::new();
     if !valid_crosswalk_mbid(id) {
         return urls;
@@ -4338,7 +4680,10 @@ fn parse_musicbrainz_release_page(
     (releases, more, raw_len, partial)
 }
 
-fn parse_musicbrainz_release(value: &Value, artist: &ArtistRef) -> Option<ArtistReleaseRef> {
+pub(crate) fn parse_musicbrainz_release(
+    value: &Value,
+    artist: &ArtistRef,
+) -> Option<ArtistReleaseRef> {
     let id = value["id"].as_str()?.to_owned();
     let title = value["title"]
         .as_str()
@@ -4429,10 +4774,10 @@ fn parse_discogs_release(value: &Value) -> Option<ArtistReleaseRef> {
         .to_owned();
     let role = value["role"].as_str().unwrap_or("artist credit").to_owned();
     let credited_as = value["artist"].as_str().map(str::to_owned);
-    let format = value["format"]
-        .as_str()
-        .map(str::to_owned)
-        .or_else(|| string_array(&value["format"]).into_iter().next());
+    let format = value["format"].as_str().map(str::to_owned).or_else(|| {
+        let formats = string_array(&value["format"]);
+        (!formats.is_empty()).then(|| formats.into_iter().take(5).collect::<Vec<_>>().join(", "))
+    });
     let primary_type = format.as_deref().and_then(|format| {
         let words: Vec<_> = format.split(',').map(str::trim).collect();
         if words.iter().any(|word| word.eq_ignore_ascii_case("Album")) {
@@ -4456,10 +4801,17 @@ fn parse_discogs_release(value: &Value) -> Option<ArtistReleaseRef> {
             id: id.clone(),
         },
         title,
-        year: value["year"].as_u64().map(|n| n as u32),
+        year: value["year"]
+            .as_u64()
+            .and_then(|year| u32::try_from(year).ok())
+            .or_else(|| value["year"].as_str()?.parse().ok())
+            .filter(|year| *year > 0),
         release_date: None,
-        country: None,
-        label: value["label"].as_str().map(str::to_owned),
+        country: value["country"].as_str().map(str::to_owned),
+        label: value["label"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| string_array(&value["label"]).into_iter().next()),
         catalog_number: value["catno"].as_str().map(str::to_owned),
         format,
         primary_type,
@@ -4475,6 +4827,155 @@ fn parse_discogs_release(value: &Value) -> Option<ArtistReleaseRef> {
             source_url: format!("https://www.discogs.com/{entity}/{raw_id}"),
         }],
     })
+}
+
+fn musicbrainz_relation_rows(value: &Value) -> impl Iterator<Item = &Value> {
+    value["relations"].as_array().into_iter().flatten().take(64)
+}
+
+fn musicbrainz_relation_artist(relation: &Value) -> Option<Value> {
+    let artist = &relation["artist"];
+    let id = artist["id"].as_str().filter(|id| valid_mbid(id))?;
+    let name = artist["name"].as_str()?.trim();
+    if name.is_empty() || name.len() > 512 || name.chars().any(char::is_control) {
+        return None;
+    }
+    Some(json!({"id": id, "name": name}))
+}
+
+fn musicbrainz_recording_relations(recording: &Value) -> Vec<Value> {
+    musicbrainz_relation_rows(recording)
+        .filter_map(|relation| {
+            let role = match relation["type"].as_str()? {
+                "performing orchestra" => "orchestra",
+                other => other,
+            };
+            if role == "performance" {
+                let id = relation["work"]["id"]
+                    .as_str()
+                    .filter(|id| valid_mbid(id))?;
+                return Some(json!({"type": role, "work": {"id": id}}));
+            }
+            if !matches!(
+                role,
+                "composer" | "conductor" | "orchestra" | "instrument" | "vocal" | "performer"
+            ) {
+                return None;
+            }
+            let artist = musicbrainz_relation_artist(relation)?;
+            Some(json!({"type": role, "artist": artist}))
+        })
+        .collect()
+}
+
+fn musicbrainz_work_context(recording: &Value, recording_title: &str) -> Value {
+    let mut works = musicbrainz_relation_rows(recording).filter(|relation| {
+        relation["type"] == "performance"
+            && relation["target-type"].as_str().is_none_or(|kind| kind == "work")
+    });
+    let Some(performance) = works.next().filter(|_| works.next().is_none()) else {
+        return Value::Null;
+    };
+    let work = &performance["work"];
+    let Some(work_id) = work["id"].as_str().filter(|id| valid_mbid(id)) else {
+        return Value::Null;
+    };
+    let bounded_title = |candidate: &Value| {
+        candidate["title"]
+            .as_str()
+            .map(str::trim)
+            .filter(|title| {
+                !title.is_empty() && title.len() <= 512 && !title.chars().any(char::is_control)
+            })
+            .map(str::to_owned)
+    };
+    let mut parents = musicbrainz_relation_rows(work)
+        .filter(|relation| relation["type"] == "parts" && relation["direction"] == "backward");
+    let parent_relation = parents.next().filter(|relation| {
+        parents.next().is_none()
+            && relation["work"]["id"].as_str().is_some_and(valid_mbid)
+            && bounded_title(&relation["work"]).is_some()
+    });
+    let parent = parent_relation.map(|relation| &relation["work"]);
+    let composers = musicbrainz_relation_rows(work)
+        .chain(parent.into_iter().flat_map(musicbrainz_relation_rows))
+        .filter(|relation| relation["type"] == "composer")
+        .filter_map(musicbrainz_relation_artist)
+        .fold(Vec::<Value>::new(), |mut credits, credit| {
+            if credits.len() < 16
+                && !credits
+                    .iter()
+                    .any(|existing| existing["id"] == credit["id"])
+            {
+                credits.push(credit);
+            }
+            credits
+        });
+    let work_title = parent
+        .and_then(bounded_title)
+        .or_else(|| bounded_title(work));
+    let movement = parent.and_then(bounded_title).and_then(|parent_title| {
+        let fold = crate::recording_identity::search_fold;
+        let parent_key = fold(&parent_title);
+        recording_title.match_indices(':').find_map(|(end, _)| {
+            let prefix = &recording_title[..end];
+            let suffix = recording_title[end + 1..].trim();
+            let title_matches = fold(prefix) == parent_key
+                || prefix
+                    .split_once(':')
+                    .is_some_and(|(_, prefix)| fold(prefix) == parent_key);
+            (title_matches && !suffix.is_empty()).then(|| suffix.to_owned())
+        })
+    });
+    let classical = [work, parent.unwrap_or(work)].iter().any(|work| {
+        matches!(
+            work["type"].as_str(),
+            Some(
+                "Aria"
+                    | "Cantata"
+                    | "Concerto"
+                    | "Mass"
+                    | "Opera"
+                    | "Oratorio"
+                    | "Partita"
+                    | "Sonata"
+                    | "Suite"
+                    | "Symphony"
+                    | "Movement"
+            )
+        )
+    }) || musicbrainz_relation_rows(recording).any(|relation| {
+        matches!(
+            relation["type"].as_str(),
+            Some("performing orchestra" | "orchestra" | "conductor")
+        )
+    });
+    let parent_id = parent.and_then(|parent| parent["id"].as_str());
+    let part_number = parent_relation
+        .and_then(|relation| relation["ordering-key"].as_u64())
+        .filter(|position| (1..=512).contains(position));
+    let location_id = |target: &str| {
+        if recording["relations"].as_array().is_some_and(|rows| rows.len() > 64) {
+            return None;
+        }
+        let mut matches = musicbrainz_relation_rows(recording).filter(|relation| {
+            relation["target-type"] == target && relation["type"] == "recorded at"
+        });
+        let relation = matches.next().filter(|_| matches.next().is_none())?;
+        relation[target]["id"]
+            .as_str()
+            .filter(|id| valid_mbid(id))
+            .map(str::to_owned)
+    };
+    let performance_date = performance["begin"].as_str().filter(|date| {
+        date.len() == 10
+            && chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
+            && performance["end"].as_str().is_none_or(|end| end == *date)
+    });
+    json!({"id": work_id, "parentId": parent_id, "partNumber": part_number,
+        "title": work_title, "movement": movement, "composers": composers, "classical": classical,
+        "performanceEventId": location_id("event"), "performancePlaceId": location_id("place"),
+        "performanceDate": performance_date})
 }
 
 fn parse_musicbrainz_recording(value: &Value, _artist: &ArtistRef) -> Option<Track> {
@@ -4514,6 +5015,7 @@ fn parse_musicbrainz_recording(value: &Value, _artist: &ArtistRef) -> Option<Tra
     } else {
         tags
     };
+    let work = musicbrainz_work_context(value, &title);
     Some(Track {
         id: format!("musicbrainz:{id}"),
         provider: "musicbrainz".into(),
@@ -4533,6 +5035,7 @@ fn parse_musicbrainz_recording(value: &Value, _artist: &ArtistRef) -> Option<Tra
             "artistCredits": credits,
             "recordingId": id,
             "recordingRelations": value["relations"],
+            "classicalWork": work,
             "recordingIsrcs": value["isrcs"],
             "recordingFirstReleaseDate": release_date,
             "dateMeaning": "Recording first release date; not the date this result was uploaded or searched",
@@ -4625,6 +5128,17 @@ pub(crate) fn parse_musicbrainz_credits(value: &Value, source_url: &str) -> Vec<
         .collect()
 }
 
+fn lastfm_image(images: &Value) -> Option<String> {
+    images.as_array()?.iter().rev().find_map(|image| {
+        let url = image["#text"].as_str()?;
+        // Last.fm returns this stock star when an image is unavailable.
+        if url.contains("2a96cbd8b46e442fc41c2b86b821562f") {
+            return None;
+        }
+        secure_url(url)
+    })
+}
+
 fn parse_lastfm_tracks(value: &Value, artist_name: &str, artist: &ArtistRef) -> Vec<Track> {
     value["toptracks"]["track"].as_array().into_iter().flatten().filter_map(|item| {
         let title = item["name"].as_str().filter(|title| !title.trim().is_empty())?.to_owned();
@@ -4636,10 +5150,58 @@ fn parse_lastfm_tracks(value: &Value, artist_name: &str, artist: &ArtistRef) -> 
             source_url: url.clone(),
             artist: artist_name.to_owned(),
             title,
+            artwork_url: lastfm_image(&item["album"]["image"]),
             provenance: json!({"source":"Last.fm top tracks", "provider":"lastfm", "artistRef":artist, "sourceUrl":url}),
             ..Track::default()
         })
     }).collect()
+}
+
+pub(crate) fn lastfm_top_track_metadata_available(track: &Track) -> bool {
+    track.provider == "lastfm"
+        && track.provenance["source"] == "Last.fm top tracks"
+        && track.provenance["provider"] == "lastfm"
+        && track.provenance["artistRef"]["id"]
+            .as_str()
+            .is_some_and(|id| track.provider_id == format!("{id}:{}", track.title.to_lowercase()))
+        && !track.artist.trim().is_empty()
+        && !track.title.trim().is_empty()
+        && track.provenance["manualFields"]["artist"] != true
+        && track.provenance["manualFields"]["title"] != true
+}
+
+fn lastfm_top_track_metadata(track: &Track, info: &Value) -> Option<Track> {
+    let artist = info["artist"]["name"].as_str()?;
+    if matching::normalize(artist) != matching::normalize(&track.artist) {
+        return None;
+    }
+    let title = info["name"]
+        .as_str()
+        .filter(|title| !title.trim().is_empty() && title.len() <= 512)
+        .filter(|title| !title.chars().any(char::is_control))?;
+    let duration = info["duration"]
+        .as_u64()
+        .or_else(|| info["duration"].as_str()?.parse::<u64>().ok())
+        .filter(|duration| (1000..=86_400_000).contains(duration))?;
+    let mut refreshed = track.clone();
+    refreshed.title = title.to_owned();
+    refreshed.duration_seconds = Some(duration as f64 / 1000.0);
+    if refreshed.artwork_url.is_none() && track.provenance["manualFields"]["artworkUrl"] != true {
+        refreshed.artwork_url = lastfm_image(&info["album"]["image"]);
+    }
+    Some(refreshed)
+}
+
+fn verified_lastfm_track_artwork(track: &Track, info: &Value) -> Option<String> {
+    let artist = info["artist"]["name"].as_str()?;
+    let title = info["name"].as_str()?;
+    if track.provenance["manualFields"]["artworkUrl"] == true
+        || matching::normalize(artist) != matching::normalize(&track.artist)
+        || matching::normalize(title) != matching::normalize(&track.title)
+    {
+        return None;
+    }
+    lastfm_image(&info["album"]["image"])
 }
 
 fn artist_relationship(
@@ -5146,7 +5708,7 @@ fn lucene_escape(value: &str) -> String {
         .collect()
 }
 
-async fn musicbrainz_rate_limit() {
+pub(crate) async fn musicbrainz_rate_limit() {
     use std::sync::OnceLock;
     use tokio::sync::Mutex;
     static LAST: OnceLock<Mutex<std::time::Instant>> = OnceLock::new();
@@ -5601,6 +6163,48 @@ mod tests {
         server.abort();
     }
 
+    #[tokio::test]
+    async fn exact_recording_credits_verify_the_musicbrainz_id_and_reuse_the_cache() {
+        use axum::{extract::Query, routing::get, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const RECORDING: &str = "00000000-0000-4000-8000-000000000021";
+        const CONDUCTOR: &str = "00000000-0000-4000-8000-000000000022";
+        const OTHER: &str = "00000000-0000-4000-8000-000000000023";
+        let requests = Arc::new(AtomicUsize::new(0));
+        let observed = requests.clone();
+        let app = Router::new().route(
+            "/recording/{id}",
+            get(move |Query(query): Query<std::collections::HashMap<String, String>>| async move {
+                observed.fetch_add(1, Ordering::Relaxed);
+                assert_eq!(query["inc"], "artist-rels+work-rels+work-level-rels");
+                Json(json!({
+                    "id": RECORDING, "title": "Concerto movement", "relations": [{
+                        "type": "conductor", "target-type": "artist",
+                        "artist": {"id": CONDUCTOR, "name": "The Conductor"},
+                    }],
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&temp.path().join("exact-recording.sqlite")).unwrap());
+        let mut service = ArtistService::new(store).unwrap();
+        service.endpoints.musicbrainz = format!("http://{address}");
+
+        let credits = service.musicbrainz_recording_credits(RECORDING).await.unwrap();
+        assert_eq!(credits["recordingRelations"][0]["artist"]["id"], CONDUCTOR);
+        assert!(credits["classicalWork"].is_null());
+        assert_eq!(service.musicbrainz_recording_credits(RECORDING).await.unwrap(), credits);
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
+        assert!(service.musicbrainz_recording_credits(OTHER).await.is_err());
+        assert!(service.musicbrainz_recording_credits("../release").await.is_err());
+        assert_eq!(requests.load(Ordering::Relaxed), 2);
+        server.abort();
+    }
+
     fn assert_tracks_round_trip(tracks: &[Track]) {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(&temp.path().join("catalog-track-roundtrip.sqlite")).unwrap();
@@ -5625,7 +6229,10 @@ mod tests {
             "life-span":{"begin":"1994"}, "country":"SE"
         }))
         .unwrap();
-        let discogs = parse_discogs_artist(&json!({"id":123,"title":"Pulse"})).unwrap();
+        let discogs = parse_discogs_artist(&json!({
+            "id":123,"title":"Pulse","thumb":"https://i.discogs.com/artist-portrait.jpeg"
+        }))
+        .unwrap();
         assert_ne!(mb.artist, discogs.artist);
         assert_eq!(
             mb.disambiguation.as_deref(),
@@ -5633,6 +6240,15 @@ mod tests {
         );
         assert_eq!(mb.begin_date.as_deref(), Some("1994"));
         assert_eq!(discogs.artist.provider, "discogs");
+        assert_eq!(
+            discogs.image_url.as_deref(),
+            Some("https://i.discogs.com/artist-portrait.jpeg")
+        );
+        let placeholder = parse_discogs_artist(&json!({
+            "id":123,"title":"Pulse", "cover_image":"https://st.discogs.com/default-artist.gif"
+        }))
+        .unwrap();
+        assert!(placeholder.image_url.is_none());
     }
 
     #[test]
@@ -5647,6 +6263,60 @@ mod tests {
         let injected = musicbrainz_release_group_search_query("Nipsey\" OR artist:*");
         assert!(injected.contains("Nipsey\\\" OR artist\\:\\*"));
         assert!(!injected.contains("OR artist:*\""));
+    }
+
+    #[tokio::test]
+    async fn discovery_recording_search_retries_musicbrainz_unavailable_and_caches_the_page() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for (status, body) in [
+                ("503 Service Unavailable", ""),
+                (
+                    "200 OK",
+                    r#"{"count":21,"recordings":[{"title":"Fixture Concerto"}]}"#,
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0];
+                while !request.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).await.unwrap();
+                    request.push(byte[0]);
+                }
+                let request = String::from_utf8(request).unwrap();
+                let path = request.split_whitespace().nth(1).unwrap();
+                let url = Url::parse(&format!("http://{address}{path}")).unwrap();
+                let params = url.query_pairs().collect::<std::collections::HashMap<_, _>>();
+                assert_eq!(url.path(), "/ws/2/recording");
+                assert_eq!(params["query"], "recording:\"Fixture Concerto\"");
+                assert_eq!(params["limit"], "10");
+                assert_eq!(params["offset"], "10");
+                assert!(!params.contains_key("inc"));
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+
+        let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
+        let mut service = ArtistService::new(store).unwrap();
+        service.endpoints.musicbrainz = format!("http://{address}/ws/2");
+        let query = "recording:\"Fixture Concerto\"";
+        let page = service
+            .discovery_recording_search(query, 10, 10)
+            .await
+            .unwrap();
+        assert_eq!(page["recordings"][0]["title"], "Fixture Concerto");
+        server.await.unwrap();
+        assert_eq!(
+            service.discovery_recording_search(query, 10, 10).await.unwrap(),
+            page
+        );
     }
 
     #[tokio::test]
@@ -5878,6 +6548,100 @@ mod tests {
         assert_ne!(master.source_url, release.source_url);
         assert_eq!(master.source_url, "https://www.discogs.com/master/123");
         assert_eq!(release.source_url, "https://www.discogs.com/release/123");
+    }
+
+    #[tokio::test]
+    async fn discogs_album_search_hit_loads_tracks_without_an_artist_hint() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&temp.path().join("discogs-album.sqlite")).unwrap());
+        store
+            .set_provider_cache(
+                "artists.release-tracks.discogs-release",
+                "123",
+                &json!({
+                    "id": 123, "title": "Abbey Road",
+                    "artists": [{"id": 82730, "name": "The Beatles"}],
+                    "tracklist": [{"type_": "track", "position": "A1",
+                        "title": "Come Together", "duration": "4:20"}]
+                }),
+                3600,
+            )
+            .unwrap();
+        let service = ArtistService::new(store).unwrap();
+        let release = parse_discogs_release(&json!({
+            "id": 123, "type": "release", "title": "The Beatles - Abbey Road",
+            "year": "1969", "country": "UK", "format": ["Vinyl", "LP", "Album"]
+        }))
+        .unwrap();
+        assert_eq!(release.year, Some(1969));
+        assert_eq!(release.country.as_deref(), Some("UK"));
+        assert_eq!(release.format.as_deref(), Some("Vinyl, LP, Album"));
+        let rows = service
+            .get_release_tracks_with_artist_hint(
+                &release,
+                None,
+                &ArtistCredentials {
+                    discogs_token: Some("fixture-token".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "Come Together");
+        assert_eq!(rows[0].artist, "The Beatles");
+    }
+
+    #[tokio::test]
+    async fn discogs_navigation_checks_full_edition_before_accepting_recording() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&temp.path().join("navigation.sqlite")).unwrap());
+        let request = Track {
+            title: "La Rumba de Tato".into(),
+            artist: "Antoine Tato Garcia".into(),
+            album: Some("Rumbason".into()),
+            duration_seconds: Some(215.57),
+            ..Track::default()
+        };
+        let credentials = ArtistCredentials {
+            discogs_token: Some("fixture-token".into()),
+            ..Default::default()
+        };
+        let service = ArtistService::new(store.clone()).unwrap();
+        for (id, duration, matches) in [(29389585, "3:36", true), (25433401, "", false)] {
+            store
+                .set_provider_cache(
+                    "artists.release-tracks.discogs-release",
+                    &id.to_string(),
+                    &json!({
+                        "id": id, "title": "Rumbason",
+                        "artists": [{"id": 1312634, "name": "Antoine \"Tato\" Garcia"}],
+                        "tracklist": [{"type_": "track", "position": "1",
+                            "title": "La Rumba de Tato", "duration": duration}]
+                    }),
+                    3600,
+                )
+                .unwrap();
+            let hit = parse_discogs_release(&json!({
+                "id": id, "type": "release", "title": "Antoine \"Tato\" Garcia - Rumbason"
+            }))
+            .unwrap();
+            assert!(hit.credits[0].artist.is_none());
+            let (edition, tracks) = service
+                .discogs_navigation_edition(hit, &credentials)
+                .await
+                .unwrap();
+            assert_eq!(edition.title, "Rumbason");
+            assert_eq!(edition.credits[0].artist.as_ref().unwrap().id, "1312634");
+            assert_eq!(
+                tracks[0].provenance["libraryAlbumSnapshot"]["complete"],
+                true
+            );
+            assert_eq!(
+                crate::album_navigation::recording_member(&request, &tracks),
+                matches
+            );
+        }
     }
 
     #[test]
@@ -6171,6 +6935,61 @@ mod tests {
         assert_eq!(parsed_tracks[0].title, "Signal Bloom");
         assert_eq!(requests.load(Ordering::SeqCst), 2);
         server.await.unwrap();
+    }
+
+    #[test]
+    fn lastfm_top_track_info_supplies_provider_corrections_for_playback() {
+        let artist = ArtistRef {
+            provider: "discogs".into(),
+            id: "11041".into(),
+        };
+        let original = "This In Not A Song, It's An Outburst: Or, The Establishment Blues";
+        let canonical = "This Is Not a Song, It's an Outburst: Or, the Establishment Blues";
+        let top_tracks = json!({"toptracks": {"track": [{"name": original}]}});
+        let track = parse_lastfm_tracks(&top_tracks, "Rodriguez", &artist)
+            .pop()
+            .unwrap();
+        let info = json!({
+            "name": canonical,
+            "artist": {"name": "Rodriguez"},
+            "duration": "127000",
+            "album": {"title": "Searching for Sugar Man", "image": [
+                {"#text": "https://lastfm.freetls.fastly.net/i/u/300x300/fixture-cover.png"},
+                {"#text": "https://lastfm.freetls.fastly.net/i/u/300x300/2a96cbd8b46e442fc41c2b86b821562f.png"}
+            ]},
+        });
+        assert!(lastfm_top_track_metadata_available(&track));
+        let refreshed = lastfm_top_track_metadata(&track, &info).unwrap();
+        assert_eq!(refreshed.id, track.id);
+        assert_eq!(refreshed.provider_id, track.provider_id);
+        assert_eq!(refreshed.source_url, track.source_url);
+        assert_eq!(refreshed.title, canonical);
+        assert_eq!(refreshed.duration_seconds, Some(127.0));
+        assert_eq!(refreshed.album, track.album);
+        assert_eq!(
+            refreshed.artwork_url.as_deref(),
+            Some("https://lastfm.freetls.fastly.net/i/u/300x300/fixture-cover.png")
+        );
+        assert_eq!(track.title, original);
+        assert_eq!(track.duration_seconds, None);
+        assert!(verified_lastfm_track_artwork(&track, &info).is_none());
+        let mut exact_artwork = info.clone();
+        exact_artwork["name"] = json!(original);
+        exact_artwork["duration"] = json!(0);
+        assert_eq!(
+            verified_lastfm_track_artwork(&track, &exact_artwork),
+            refreshed.artwork_url
+        );
+
+        let mut incorrect = info.clone();
+        incorrect["artist"]["name"] = json!("Another artist");
+        assert!(lastfm_top_track_metadata(&track, &incorrect).is_none());
+        incorrect = info;
+        incorrect["duration"] = json!("0");
+        assert!(lastfm_top_track_metadata(&track, &incorrect).is_none());
+        let mut manually_edited = track;
+        manually_edited.provenance["manualFields"] = json!({"title": true});
+        assert!(!lastfm_top_track_metadata_available(&manually_edited));
     }
 
     #[tokio::test]
@@ -6668,6 +7487,71 @@ mod tests {
     }
 
     #[test]
+    fn classical_musicbrainz_album_keeps_work_and_uses_recording_performers() {
+        let composer =
+            json!({"name":"Ludwig van Beethoven", "id":"00000000-0000-4000-8000-000000000001"});
+        let orchestra =
+            json!({"name":"Vienna Philharmonic", "id":"00000000-0000-4000-8000-000000000002"});
+        let conductor =
+            json!({"name":"Carlos Kleiber", "id":"00000000-0000-4000-8000-000000000003"});
+        let title = "Beethoven: Symphony No. 5, Op. 67: I. Allegro con brio";
+        let mut data = json!({"title":"Symphonies Nos. 5 & 7", "media":[{"position":1,"tracks":[{
+            "position":1, "number":"1", "title":title, "artist-credit":[{"artist":composer}],
+            "recording":{"id":"00000000-0000-4000-8000-000000000004","length":441946,"relations":[
+                {"type":"performance","begin":"1974-03-30","end":"1974-03-30","work":{"id":"00000000-0000-4000-8000-000000000005","title":"I. Allegro con brio",
+                    "relations":[{"type":"parts","direction":"backward","ordering-key":1,"work":{
+                        "id":"00000000-0000-4000-8000-000000000006","title":"Symphony No. 5, Op. 67","type":"Symphony",
+                        "relations":[{"type":"composer","artist":composer}]
+                    }}]
+                }},
+                {"type":"performing orchestra","artist":orchestra},
+                {"type":"conductor","artist":conductor},
+                {"type":"recorded at","target-type":"place","place":{"id":"00000000-0000-4000-8000-000000000008"}}
+            ]}
+        }]}]});
+        let parse = |data: &Value| {
+            parse_musicbrainz_release_tracks(
+                data,
+                "00000000-0000-4000-8000-000000000007",
+                "https://musicbrainz.org/release/00000000-0000-4000-8000-000000000007",
+                false,
+                None,
+            )
+        };
+        let rows = parse(&data);
+        assert_eq!(rows[0].title, title);
+        assert_eq!(rows[0].artist, "Vienna Philharmonic");
+        assert_eq!(
+            rows[0].provenance["classicalWork"]["movement"],
+            "I. Allegro con brio"
+        );
+        assert_eq!(
+            rows[0].provenance["classicalWork"]["composers"][0]["name"],
+            "Ludwig van Beethoven"
+        );
+        let work = &rows[0].provenance["classicalWork"];
+        assert_eq!(work["parentId"], "00000000-0000-4000-8000-000000000006");
+        assert_eq!(work["partNumber"], 1);
+        assert_eq!(work["performanceDate"], "1974-03-30");
+        assert_eq!(work["performancePlaceId"], "00000000-0000-4000-8000-000000000008");
+        assert_eq!(
+            rows[0].provenance["recordingRelations"][2]["type"],
+            "conductor"
+        );
+        let identity = crate::recording_identity::RecordingIdentity::from_track(&rows[0]);
+        assert_eq!(identity.work_ids, ["00000000-0000-4000-8000-000000000005"]);
+        assert!(identity
+            .credits
+            .iter()
+            .all(|credit| credit.name != "Ludwig van Beethoven"));
+        data["media"][0]["tracks"][0]["recording"]["relations"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(1);
+        assert_eq!(parse(&data)[0].artist, "");
+    }
+
+    #[test]
     fn musicbrainz_track_parser_uses_track_credit_when_recording_credit_is_empty() {
         let rows = parse_musicbrainz_release_tracks(
             &json!({
@@ -6717,6 +7601,49 @@ mod tests {
         assert_eq!(rows[0].artist, "Various");
         assert_eq!(rows[0].duration_seconds, Some(90.0));
         assert_eq!(rows[2].title, "End");
+        assert_tracks_round_trip(&rows);
+    }
+
+    #[test]
+    fn discogs_movements_inherit_the_nearest_primary_credit_and_preserve_child_overrides() {
+        let release = json!({
+            "title":"Collected Works","artists":[{"id":1,"name":"Various"}],
+            "tracklist":[
+                {"type_":"index","title":"First Suite","artists":[{"id":2,"name":"Quartet A"}],
+                    "sub_tracks":[
+                        {"title":"Allegro","position":"1"},
+                        {"title":"Movements","artists":[{"id":3,"name":"Composer","role":"Composer"}],
+                            "sub_tracks":[{"title":"Adagio","position":"2"}]}
+                    ]},
+                {"type_":"index","title":"Second Suite","artists":[{"id":4,"name":"Quartet B"}],
+                    "sub_tracks":[
+                        {"title":"Allegro","position":"3"},
+                        {"title":"Finale","position":"4","artists":[{"id":5,"name":"Quartet C"}]}
+                    ]}
+            ]
+        });
+        let rows = parse_discogs_release_tracks(
+            &release,
+            "123",
+            "https://www.discogs.com/release/123",
+            false,
+            None,
+        );
+        assert_eq!(discogs_album_track_count(&release), Some(4));
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.title.as_str(), row.artist.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("Allegro", "Quartet A"),
+                ("Adagio", "Quartet A"),
+                ("Allegro", "Quartet B"),
+                ("Finale", "Quartet C")
+            ]
+        );
+        assert_eq!(rows[0].provenance["parentTitle"], "First Suite");
+        assert_eq!(rows[1].provenance["parentTitle"], "Movements");
+        assert_eq!(rows[2].provenance["artistCredits"][0]["artist"]["id"], "4");
         assert_tracks_round_trip(&rows);
     }
 

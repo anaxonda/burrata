@@ -1,12 +1,13 @@
 //! Authoritative native playback session shared by the UI, automation and media controls.
 use crate::{
     acquisition::AcquisitionManager,
-    models::{Candidate, Track},
+    models::{Candidate, Chapter, Track},
     native_output::{
         BufferingDiagnostics, DecoderDiagnostics, NativeOutput, OutputCommand, OutputEvent,
     },
     playback_history::PlaybackHistory,
     playback_radio::RadioEvent,
+    playback_sources::PreloadResolution,
     playing_track_identification::PlayingTrackIdentifications,
     radio::RadioStation,
     storage::Store,
@@ -228,24 +229,48 @@ fn seek_watchdog_waiting_for_audio(
         && current_epoch == watched_epoch
         && status == "buffering"
 }
-fn automation_start_still_owned(original: &Value, current: &Value) -> bool {
+fn automation_start_still_owned(
+    original: &Value,
+    current: &Value,
+    current_failure_skip_origin: Option<&str>,
+) -> bool {
     let Some(generation) = original["generation"].as_u64() else {
         return false;
     };
     if current["generation"].as_u64() == Some(generation) {
+        // Soft transitions can take operation ownership before switching
+        // decoder generations. A queue edit can retain the decoder and seek
+        // position while replacing its queue entry.
+        return original.pointer("/diagnostics/operationId")
+            == current.pointer("/diagnostics/operationId")
+            && original["seekSerial"] == current["seekSerial"];
+    }
+    if !current["generation"]
+        .as_u64()
+        .is_some_and(|next| next > generation)
+        || original["seekSerial"] != current["seekSerial"]
+    {
+        return false;
+    }
+    // A failed occurrence starts a new decoder operation within the same queue.
+    let original_start = original["failureSkipOrigin"].as_str().or_else(|| {
+        original
+            .pointer("/diagnostics/operationId")
+            .and_then(Value::as_str)
+    });
+    if original_start.is_some_and(|id| current_failure_skip_origin == Some(id))
+        && original["queueRevision"]
+            .as_u64()
+            .is_some_and(|revision| current["queueRevision"].as_u64() == Some(revision))
+    {
         return true;
     }
     // Recovery owns a new decoder generation, but retains the initiating
     // operation/occurrence. A new play, queue transition or seek must still win.
-    current["generation"]
-        .as_u64()
-        .is_some_and(|next| next > generation)
-        && original.pointer("/diagnostics/operationId")
-            == current.pointer("/diagnostics/operationId")
+    original.pointer("/diagnostics/operationId") == current.pointer("/diagnostics/operationId")
         && original["entryId"]
             .as_str()
             .is_some_and(|id| current["entryId"].as_str() == Some(id))
-        && original["seekSerial"] == current["seekSerial"]
         && current
             .pointer("/diagnostics/recoveryCount")
             .and_then(Value::as_u64)
@@ -259,14 +284,14 @@ fn automation_start_still_owned(original: &Value, current: &Value) -> bool {
 async fn wait_for_automation_start(
     mut updates: watch::Receiver<Value>,
     original: Value,
-) -> Result<(), String> {
+) -> Result<Value, String> {
     loop {
         let value = updates.borrow().clone();
-        if !automation_start_still_owned(&original, &value) {
+        if !automation_start_still_owned(&original, &value, value["failureSkipOrigin"].as_str()) {
             return Err("Playback request was superseded".into());
         }
         match value["status"].as_str() {
-            Some("playing") => return Ok(()),
+            Some("playing") => return Ok(value),
             Some("failed") => {
                 return Err(value["playerMessage"]
                     .as_str()
@@ -508,6 +533,72 @@ fn exact_handoff_youtube_id<'a>(
     .then_some(id)
 }
 
+/// Search can send already-inspected chapter labels as display metadata.
+/// Apply them only after the resolver has selected the same whole video.
+fn attach_search_chapters(track: &Track, candidate: &mut Candidate, duration: Option<f64>) {
+    let hint = &track.provenance["searchPlaybackChapters"];
+    let Some(video_id) = hint["videoId"].as_str() else {
+        return;
+    };
+    if track.provider != "youtube"
+        || track.playback_range.is_some()
+        || track.provider_id != video_id
+        || candidate.provider != "youtube"
+        || candidate.id.strip_prefix("youtube:") != Some(video_id)
+        || crate::acquisition::youtube_video_id(&track.source_url).as_deref() != Some(video_id)
+        || crate::acquisition::youtube_video_id(&candidate.url).as_deref() != Some(video_id)
+        || candidate.chapters.as_ref().is_some_and(|chapters| {
+            chapters.iter().any(|chapter| {
+                !chapter.title.trim().is_empty()
+                    && !crate::models::is_placeholder_chapter_title(&chapter.title)
+            })
+        })
+    {
+        return;
+    }
+    let Some(rows) = hint["chapters"].as_array().filter(|rows| rows.len() <= 200) else {
+        return;
+    };
+    let duration = duration
+        .or(candidate.duration_seconds)
+        .filter(|value| value.is_finite() && *value > 0.);
+    let mut chapters = rows
+        .iter()
+        .filter_map(|row| {
+            let id = row["id"].as_str()?.trim();
+            let title = row["title"].as_str()?.trim();
+            let start = row["startTime"].as_f64()?;
+            let end = row["endTime"].as_f64()?;
+            if id.is_empty()
+                || id.len() > 128
+                || title.is_empty()
+                || title.len() > 512
+                || crate::models::is_placeholder_chapter_title(title)
+                || !start.is_finite()
+                || !end.is_finite()
+                || start < 0.
+                || end <= start
+                || duration.is_some_and(|duration| start >= duration || end > duration + 1.)
+            {
+                return None;
+            }
+            Some(Chapter {
+                id: id.to_owned(),
+                title: title.to_owned(),
+                start_seconds: start,
+                end_seconds: duration.map_or(end, |duration| end.min(duration)),
+                confidence: "source_metadata_unverified".into(),
+                suggested_track: None,
+                suggestion_confidence: None,
+            })
+        })
+        .collect::<Vec<_>>();
+    if !chapters.is_empty() {
+        chapters.sort_by(|left, right| left.start_seconds.total_cmp(&right.start_seconds));
+        candidate.chapters = Some(chapters);
+    }
+}
+
 fn handoff_stop_is_owned(expected: &str, current: Option<&str>) -> bool {
     current == Some(expected)
 }
@@ -585,9 +676,98 @@ struct PreloadPreparationOwner {
     cancel: watch::Sender<bool>,
 }
 
+struct PendingManualFade {
+    index: usize,
+    entry: String,
+    seconds: u8,
+    preparation: PreloadResolution,
+    claimed: Arc<AtomicBool>,
+    replacement: Option<PlaybackSelection>,
+}
+
+enum ManualFadeKind {
+    Next,
+    TrackSelection,
+}
+
+impl PendingManualFade {
+    fn start_fade(&self, output: &NativeOutput, generation: u64, preload: &Preloaded) {
+        if preload.index == self.index
+            && preload.entry == self.entry
+            && preload.crossfade_seconds.is_some()
+        {
+            let _ = output.send(OutputCommand::FadeToPreload {
+                generation,
+                next_generation: preload.generation,
+                seconds: self.seconds,
+                claimed: self.claimed.clone(),
+            });
+        }
+    }
+
+    fn activate(self, state: &mut State) -> Option<Candidate> {
+        self.claimed.store(true, Ordering::Release);
+        if let Some(replacement) = self.replacement {
+            replacement.activate(state, self.index, Some(self.entry), false)
+        } else {
+            state.index = self.index;
+            state.recovery = 0;
+            clear_current_source_failure(state);
+            None
+        }
+    }
+}
+
+struct PlaybackSelection {
+    tracks: Vec<Track>,
+    candidate: Option<Candidate>,
+    album_context: Option<crate::loudness::LoudnessResourceIdentity>,
+}
+
+impl PlaybackSelection {
+    fn activate(
+        self,
+        state: &mut State,
+        index: usize,
+        entry: Option<String>,
+        candidate_only: bool,
+    ) -> Option<Candidate> {
+        replace_play_queue(state, self.tracks, index);
+        if let Some(entry) = entry {
+            let replaced = std::mem::replace(&mut state.entries[state.index], entry.clone());
+            if let Some(original) = state
+                .unshuffled_entries
+                .as_mut()
+                .and_then(|order| order.iter_mut().find(|id| **id == replaced))
+            {
+                *original = entry;
+            }
+        }
+        state.preview_source_entry = candidate_only.then(|| state.entries[state.index].clone());
+        state.loudness_queue_contexts.clear();
+        let count = state.queue.len();
+        bind_loudness_context_to_queue_range(state, 0, count, self.album_context.as_ref());
+        clear_playback_failures(state);
+        state.recovery = 0;
+        state.failed_occurrence_ids.clear();
+        self.candidate
+    }
+}
+
+fn preload_entry(state: &State, index: usize) -> Option<&String> {
+    if let Some(request) = state
+        .manual_fade
+        .as_ref()
+        .filter(|request| request.index == index && request.replacement.is_some())
+    {
+        return Some(&request.entry);
+    }
+    state.entries.get(index)
+}
+
 fn preload_preparation_is_current(state: &State, owner: &PreloadPreparationOwner) -> bool {
     state.generation == owner.generation
-        && state.entries.get(owner.index) == Some(&owner.entry)
+        && preload_entry(state, owner.index) == Some(&owner.entry)
         && state.status == "playing"
         && !*owner.cancel.borrow()
         && state
@@ -620,6 +800,9 @@ fn cancel_preload_state(state: &mut State) {
         cancel.send_replace(true);
     }
     state.preload = None;
+    if let Some(request) = state.manual_fade.take() {
+        request.claimed.store(true, Ordering::Release);
+    }
 }
 
 fn invalidate_preload_for_settings_change(state: &mut State) -> Option<(u64, Option<u64>, bool)> {
@@ -689,6 +872,7 @@ struct State {
     natural_queue_end: bool,
     queue: Vec<Track>,
     entries: Vec<String>,
+    unshuffled_entries: Option<Vec<String>>,
     loudness_queue_contexts: HashMap<String, crate::loudness::LoudnessResourceIdentity>,
     queue_revision: u64,
     published_queue_revision: Option<u64>,
@@ -760,6 +944,7 @@ struct State {
     queued_intent_epoch: u64,
     queued_operation_id: Option<String>,
     operation_id: Option<String>,
+    failure_skip_origin: Option<String>,
     operation_kind: Option<String>,
     operation_received_at: Option<Instant>,
     operation_client_started_at_ms: Option<u64>,
@@ -777,6 +962,7 @@ struct State {
     output_ready: bool,
     preload: Option<Preloaded>,
     preload_cancel: Option<watch::Sender<bool>>,
+    manual_fade: Option<PendingManualFade>,
     native_decoder_diagnostic: Option<NativeDecoderDiagnosticContext>,
 }
 impl Default for State {
@@ -789,6 +975,7 @@ impl Default for State {
             natural_queue_end: false,
             queue: vec![],
             entries: vec![],
+            unshuffled_entries: None,
             loudness_queue_contexts: HashMap::new(),
             queue_revision: 0,
             published_queue_revision: None,
@@ -858,6 +1045,7 @@ impl Default for State {
             queued_intent_epoch: 0,
             queued_operation_id: None,
             operation_id: None,
+            failure_skip_origin: None,
             operation_kind: None,
             operation_received_at: None,
             operation_client_started_at_ms: None,
@@ -875,6 +1063,7 @@ impl Default for State {
             output_ready: false,
             preload: None,
             preload_cancel: None,
+            manual_fade: None,
             native_decoder_diagnostic: None,
         }
     }
@@ -916,6 +1105,14 @@ impl State {
         value["transition"] = self.crossfade_transition.as_ref().filter(|transition| self.generation == transition.to_generation).map_or(Value::Null, |transition| json!({
             "fromEntryId":transition.from_entry,"toEntryId":transition.to_entry,"progress":transition.progress
         }));
+        value["pendingSelectionTrackId"] = json!(self.manual_fade.as_ref().and_then(|request| {
+            request
+                .replacement
+                .as_ref()
+                .map_or(&self.queue, |selection| &selection.tracks)
+                .get(request.index)
+                .map(|track| &track.id)
+        }));
         value["handoffId"] = self
             .handoff_id
             .as_ref()
@@ -949,7 +1146,21 @@ impl State {
                 .as_str()
                 .is_none_or(str::is_empty)
             {
-                if let Some(art) = self.candidate.as_ref().and_then(|c| c.artwork_url.as_ref()) {
+                let art = self.candidate.as_ref().and_then(|candidate| {
+                    candidate
+                        .artwork_url
+                        .as_ref()
+                        .filter(|url| !url.trim().is_empty())
+                        .cloned()
+                        .or_else(|| {
+                            let video_id = (candidate.provider == "youtube")
+                                .then(|| crate::acquisition::youtube_video_id(&candidate.url))
+                                .flatten()?;
+                            (candidate.id.strip_prefix("youtube:") == Some(video_id.as_str()))
+                                .then(|| format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"))
+                        })
+                });
+                if let Some(art) = art {
                     value["track"]["artworkUrl"] = json!(art);
                 }
             }
@@ -967,13 +1178,21 @@ impl State {
         value
     }
 
-    fn backup_checkpoint_values(&self) -> (Value, Value) {
-        let queue = json!({
+    fn queue_checkpoint_value(&self) -> Value {
+        let mut queue = json!({
             "tracks": self.queue,
             "entryIds": self.entries,
             "queueRevision": self.queue_revision,
             "queueLoudnessContexts": self.loudness_queue_contexts,
         });
+        if let Some(order) = &self.unshuffled_entries {
+            queue["unshuffledEntryIds"] = json!(order);
+        }
+        queue
+    }
+
+    fn backup_checkpoint_values(&self) -> (Value, Value) {
+        let queue = self.queue_checkpoint_value();
         let session = json!({
             "index": self.index,
             "currentEntryId": self.entries.get(self.index),
@@ -1017,6 +1236,15 @@ impl State {
         value["queueHasMore"] = json!(end < self.queue.len());
         value
     }
+
+    fn automation_start_receipt(&self, native: bool, started: &Value) -> Result<Value, String> {
+        let page = self.snapshot_page(native, 0, 50);
+        if !automation_start_still_owned(started, &page, self.failure_skip_origin.as_deref()) {
+            return Err("Playback request was superseded".into());
+        }
+        Ok(page)
+    }
+
     fn chapter(&self) -> Value {
         if let Some(r) = self.track().and_then(|t| t.playback_range.as_ref()) {
             return json!({"title":self.track().map(|t|t.title.as_str()),"startSeconds":r.start_time,"endSeconds":r.end_time});
@@ -1052,6 +1280,22 @@ fn reorder_queue_state(
     let entry = s.entries.remove(from);
     s.queue.insert(to, track);
     s.entries.insert(to, entry);
+    if from != to {
+        if let Some(order) = &mut s.unshuffled_entries {
+            let moved = &s.entries[to];
+            let after = from < to;
+            let neighbor = &s.entries[if after { to - 1 } else { to + 1 }];
+            if let Some(old) = order.iter().position(|id| id == moved) {
+                order.remove(old);
+                let new = order
+                    .iter()
+                    .position(|id| id == neighbor)
+                    .map(|index| index + usize::from(after))
+                    .unwrap_or(order.len());
+                order.insert(new, moved.clone());
+            }
+        }
+    }
     mark_queue_changed(s);
     s.index = s.entries.iter().position(|id| *id == selected).unwrap_or(0);
     Ok(())
@@ -1117,6 +1361,9 @@ fn select_queue_occurrence<T>(
 fn mark_queue_changed(state: &mut State) {
     state.queue_revision = state.queue_revision.wrapping_add(1);
     let entries: HashSet<&str> = state.entries.iter().map(String::as_str).collect();
+    if let Some(order) = &mut state.unshuffled_entries {
+        order.retain(|entry| entries.contains(entry.as_str()));
+    }
     state
         .loudness_queue_contexts
         .retain(|entry_id, _| entries.contains(entry_id.as_str()));
@@ -1344,10 +1591,7 @@ fn apply_local_storage_failure(
     if let Some(cancel) = state.cancel.take() {
         let _ = cancel.send(true);
     }
-    if let Some(cancel) = state.preload_cancel.take() {
-        let _ = cancel.send(true);
-    }
-    state.preload = None;
+    cancel_preload_state(state);
     state.generation_counter += 1;
     state.generation = state.generation_counter;
     state.output_ready = false;
@@ -1376,7 +1620,8 @@ fn apply_normalization_selection(
         return true;
     }
     let preload_matches = state.preload.as_ref().is_some_and(|preload| {
-        preload.generation == generation && state.entries.get(preload.index) == Some(&preload.entry)
+        preload.generation == generation
+            && preload_entry(state, preload.index) == Some(&preload.entry)
     });
     if preload_matches {
         state.preload.as_mut().unwrap().loudness_status = status;
@@ -1513,9 +1758,8 @@ fn persist_playback_state<E>(
     let _persistence = persistence.lock().unwrap_or_else(|e| e.into_inner());
     let (queue_revision, queue, session_key, session) = {
         let s = state.lock().unwrap_or_else(|e| e.into_inner());
-        let queue = (s.persisted_queue_revision != Some(s.queue_revision)).then(
-            || json!({"tracks":s.queue,"entryIds":s.entries,"queueRevision":s.queue_revision,"queueLoudnessContexts":s.loudness_queue_contexts}),
-        );
+        let queue = (s.persisted_queue_revision != Some(s.queue_revision))
+            .then(|| s.queue_checkpoint_value());
         let key = persisted_session_key(&s);
         let session = (s.persisted_session.as_ref() != Some(&key)).then(|| {
                 json!({"index":s.index,"currentEntryId":s.entries.get(s.index),"queueRevision":s.queue_revision,"position":s.position,"volume":s.volume,"repeat":s.repeat,"shuffle":s.shuffle,"finished":s.status=="ended"})
@@ -1813,7 +2057,8 @@ fn gapless_completion_diagnostic(
         || position < 0.0
         || state.crossfade_transition.is_some()
         || !state.preload.as_ref().is_some_and(|next| {
-            next.generation == to_generation && state.entries.get(next.index) == Some(&next.entry)
+            next.generation == to_generation
+                && preload_entry(state, next.index) == Some(&next.entry)
         })
     {
         return None;
@@ -2232,7 +2477,16 @@ impl PlaybackService {
                     preload.generation,
                     preload.index,
                     preload.entry.clone(),
-                    state.queue.get(preload.index)?.clone(),
+                    state
+                        .manual_fade
+                        .as_ref()
+                        .filter(|request| request.entry == preload.entry)
+                        .and_then(|request| request.replacement.as_ref())
+                        .map_or_else(
+                            || state.queue.get(preload.index),
+                            |selection| selection.tracks.get(preload.index),
+                        )?
+                        .clone(),
                     preload.candidate.is_some(),
                     crate::loudness::AudioRange {
                         start_seconds: preload.offset,
@@ -2360,7 +2614,7 @@ impl PlaybackService {
                 Some((_, queued_index, queued_entry, _, _, _, _, _, _)),
             ) = (queued_plan.as_ref(), queued_preload.as_ref())
             {
-                let occurrence_matches = state.entries.get(*queued_index) == Some(queued_entry);
+                let occurrence_matches = preload_entry(&state, *queued_index) == Some(queued_entry);
                 if occurrence_matches {
                     if let Some(preload) = state.preload.as_mut().filter(|preload| {
                         preload.generation == *queued_generation
@@ -3562,9 +3816,13 @@ impl PlaybackService {
             crate::source_preparation::observe_playback_status(&s.status);
             let include_queue = s.published_queue_revision != Some(s.queue_revision);
             let revision = s.queue_revision;
+            let mut lite = s.snapshot(self.native_enabled(), false);
+            if let Some(origin) = &s.failure_skip_origin {
+                lite["failureSkipOrigin"] = json!(origin);
+            }
             (
                 s.snapshot(self.native_enabled(), include_queue),
-                s.snapshot(self.native_enabled(), false),
+                lite,
                 revision,
                 include_queue,
             )
@@ -3610,24 +3868,21 @@ impl PlaybackService {
         s.pending_seek_generation = None;
         s.steady_http_stream = false;
         s.seek_watchdog_epoch = s.seek_watchdog_epoch.wrapping_add(1);
-        if let Some(cancel) = s.preload_cancel.take() {
-            let _ = cancel.send(true);
-        }
-        s.preload = None;
+        cancel_preload_state(s);
         self.inner.audible.send_replace(false);
         let _ = self.inner.output.send(OutputCommand::Stop);
     }
     // Caller holds the command lock, so a newer pause, seek or queue change
     // cannot interleave between checking ownership and starting the next item.
     fn expire_generation_checked(&self, generation: u64, expected_seek_epoch: Option<u64>) -> bool {
-        let (eligible, diagnostic) = {
+        let (message, diagnostic) = {
             let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            let eligible =
-                deadline_owned_by_active_operation(&state, generation, expected_seek_epoch);
-            let diagnostic = eligible
+            let message =
+                deadline_failure_for_active_operation(&state, generation, expected_seek_epoch);
+            let diagnostic = message.is_some()
                 .then(|| state.native_decoder_diagnostic.take())
                 .flatten();
-            (eligible, diagnostic)
+            (message, diagnostic)
         };
         if let Some(context) = diagnostic.as_ref() {
             record_native_decoder_diagnostic(
@@ -3637,15 +3892,10 @@ impl PlaybackService {
                 Some("timeout"),
             );
         }
-        if eligible {
-            let message = if expected_seek_epoch.is_some() {
-                "Playback seek timed out"
-            } else {
-                "Playback startup timed out"
-            };
+        if let Some(message) = message {
             self.recover_failure(generation, message, RecoveryTrigger::SourceResolution);
         }
-        eligible
+        message.is_some()
     }
     fn watch_ready_seek(&self, generation: u64, epoch: u64, deadline: Instant) {
         let service = self.clone();
@@ -3710,11 +3960,8 @@ impl PlaybackService {
         let operation_received_at = Instant::now();
         let operation_received_wall_ms = system_time_ms();
         let _command = self.inner.commands.lock().await;
-        let budget = self
-            .inner
-            .store
-            .playback_settings()?
-            .playback_startup_timeout();
+        let playback_settings = self.inner.store.playback_settings()?;
+        let budget = playback_settings.playback_startup_timeout();
         self.inner.state.lock().unwrap().startup_budget = budget;
         if let Some(expected) = expected_epoch {
             let current = self.inner.state.lock().unwrap().queued_intent_epoch;
@@ -3790,6 +4037,10 @@ impl PlaybackService {
             .then(|| command.to_string().len());
         let click_to_ipc_ms = client_started_at_ms
             .and_then(|started| operation_received_wall_ms.checked_sub(started));
+        let selection_fade = playback_settings.soft_track_selection_enabled
+            && command["trackSelection"].as_bool() == Some(true)
+            && queued_operation_id.is_none()
+            && commit.is_none();
         if matches!(
             action,
             "queue"
@@ -3839,7 +4090,38 @@ impl PlaybackService {
                     return Err("Source audition requires a selected audio candidate".into());
                 }
                 let position = playback_position_value(command.get("position"), 0.)?;
+                let mut selection = Some(PlaybackSelection {
+                    tracks,
+                    candidate,
+                    album_context,
+                });
+                if selection_fade
+                    && !candidate_only
+                    && position == 0.0
+                    && self.request_soft_transition(
+                        index,
+                        playback_settings.crossfade_seconds,
+                        &mut selection,
+                        ManualFadeKind::TrackSelection,
+                    )
+                {
+                    self.change(|s| {
+                        begin_operation(
+                            s,
+                            operation_id.as_deref(),
+                            "transition",
+                            operation_received_at,
+                            client_started_at_ms,
+                            click_to_ipc_ms,
+                            command_bytes,
+                        );
+                        s.queued_operation_id = None;
+                        finish_external_queued_owner(s, "play");
+                    });
+                    return Ok(self.snapshot_without_queue());
+                }
                 self.cancel();
+                let mut candidate = None;
                 self.change(|s| {
                     begin_operation(
                         s,
@@ -3852,15 +4134,11 @@ impl PlaybackService {
                     );
                     s.queued_intent_epoch = s.queued_intent_epoch.wrapping_add(1);
                     s.queued_operation_id = queued_operation_id.clone();
-                    replace_play_queue(s, tracks, index);
-                    s.preview_source_entry = candidate_only.then(|| s.entries[s.index].clone());
-                    s.loudness_queue_contexts.clear();
-                    let queue_count = s.queue.len();
-                    bind_loudness_context_to_queue_range(s, 0, queue_count, album_context.as_ref());
-                    clear_playback_failures(s);
+                    candidate = selection
+                        .take()
+                        .unwrap()
+                        .activate(s, index, None, candidate_only);
                     s.position = position;
-                    s.recovery = 0;
-                    s.failed_occurrence_ids.clear();
                 });
                 self.start(candidate, position, false);
             }
@@ -3936,6 +4214,7 @@ impl PlaybackService {
                             s.entries
                                 .insert(at + offset, uuid::Uuid::new_v4().to_string());
                         }
+                        remember_shuffle_insertions(s, at, track_count, mode == "next");
                     }
                     bind_loudness_context_to_queue_range(
                         s,
@@ -3980,7 +4259,6 @@ impl PlaybackService {
                             if let Some(resource) = album_context.as_ref() {
                                 bind_loudness_context_to_matching_queue(s, resource)?;
                             }
-                            self.cancel_locked(s);
                             begin_operation(
                                 s,
                                 operation_id.as_deref(),
@@ -3990,17 +4268,28 @@ impl PlaybackService {
                                 click_to_ipc_ms,
                                 command_bytes,
                             );
-                            s.index = index;
-                            s.recovery = 0;
                             s.failed_occurrence_ids.clear();
-                            clear_current_source_failure(s);
                             Ok(())
                         },
                     )?;
                     s.revision += 1;
                 }
-                self.publish();
-                self.start(None, 0., false);
+                let soft = selection_fade
+                    && self.request_soft_transition(
+                        index,
+                        playback_settings.crossfade_seconds,
+                        &mut None,
+                        ManualFadeKind::TrackSelection,
+                    );
+                if !soft {
+                    self.change(|s| {
+                        self.cancel_locked(s);
+                        s.index = index;
+                        s.recovery = 0;
+                        clear_current_source_failure(s);
+                    });
+                    self.start(None, 0., false);
+                }
             }
             "pause" => {
                 let crossfade_owned = {
@@ -4263,13 +4552,7 @@ impl PlaybackService {
                 let enabled = command["enabled"]
                     .as_bool()
                     .ok_or("Shuffle setting missing")?;
-                self.change(|s| {
-                    if enabled && !s.shuffle {
-                        shuffle_upcoming(s);
-                        mark_queue_changed(s);
-                    }
-                    s.shuffle = enabled;
-                });
+                self.change(|s| set_queue_shuffle(s, enabled));
             }
             "sort_upcoming" => {
                 let field = command["field"].as_str().ok_or("Sort field is missing")?;
@@ -4309,7 +4592,13 @@ impl PlaybackService {
                         command_bytes,
                     )
                 });
-                self.advance(if action == "next" { 1 } else { -1 }, false);
+                if action == "previous" {
+                    self.advance(-1, false);
+                } else if !playback_settings.soft_next_enabled
+                    || !self.request_soft_next(playback_settings.crossfade_seconds)
+                {
+                    self.advance(1, false);
+                }
             }
             "remove" => {
                 let at = command["index"].as_u64().ok_or("Queue position missing")? as usize;
@@ -4442,6 +4731,7 @@ impl PlaybackService {
             resume,
             pause_when_ready,
             None,
+            None,
         );
     }
     fn start_with_resolved_source(
@@ -4457,6 +4747,7 @@ impl PlaybackService {
             true,
             pause_when_ready,
             Some(resolved),
+            None,
         );
     }
     fn start_with_pause_and_resolved_source(
@@ -4466,6 +4757,7 @@ impl PlaybackService {
         resume: bool,
         pause_when_ready: bool,
         resolved_source: Option<crate::playback_sources::ResolvedSource>,
+        startup_deadline: Option<Instant>,
     ) {
         let startup_budget = self
             .inner
@@ -4541,9 +4833,12 @@ impl PlaybackService {
                 s.radio_metadata_identity = None;
             }
             if !resume || s.session.is_empty() {
+                s.decoder_diagnostics = None;
                 s.recovery_deadline = None;
                 s.recovered_audio_since = None;
-                s.request_started = Instant::now();
+                s.request_started = startup_deadline
+                    .and_then(|deadline| deadline.checked_sub(startup_budget))
+                    .unwrap_or_else(Instant::now);
                 s.first_audio_ms = None;
                 s.source_ready_ms = None;
                 s.operation_source_ready_ms = None;
@@ -4750,12 +5045,15 @@ impl PlaybackService {
                 Ok(resolved) => {
                     let crate::playback_sources::ResolvedSource {
                         mut source,
-                        candidate,
+                        mut candidate,
                         quality,
                         station,
                         duration,
                         origin,
                     } = resolved;
+                    if let Some(candidate) = candidate.as_mut() {
+                        attach_search_chapters(&track, candidate, duration);
+                    }
                     let known_duration = duration
                         .or_else(|| {
                             track
@@ -4876,10 +5174,7 @@ impl PlaybackService {
                                 }
                             });
                         s.native_decoder_diagnostic = decoder_diagnostic.clone();
-                        s.source_ready_ms = Some(s.request_started.elapsed().as_millis() as u64);
-                        s.operation_source_ready_ms = s
-                            .operation_received_at
-                            .map(|at| at.elapsed().as_millis() as u64);
+                        note_startup_source_ready(&mut s, Instant::now());
                         if station.is_none() && offset == 0.0 && end.is_none() {
                             service.inner.observed_analysis.begin(
                                 service.inner.output.tap(),
@@ -5297,6 +5592,10 @@ impl PlaybackService {
             };
             self.cancel();
             self.change(|s| {
+                let origin = s
+                    .failure_skip_origin
+                    .take()
+                    .or_else(|| s.operation_id.clone());
                 begin_operation(
                     s,
                     Some(&format!("native-{}", uuid::Uuid::new_v4())),
@@ -5306,6 +5605,7 @@ impl PlaybackService {
                     None,
                     None,
                 );
+                s.failure_skip_origin = origin;
                 s.index = next;
                 s.recovery = 0;
                 clear_current_source_failure(s);
@@ -5352,10 +5652,7 @@ impl PlaybackService {
         if let Some(cancel) = s.cancel.take() {
             cancel.send_replace(true);
         }
-        if let Some(cancel) = s.preload_cancel.take() {
-            cancel.send_replace(true);
-        }
-        s.preload = None;
+        cancel_preload_state(&mut s);
         s.recovered_audio_since = None;
         s.healthy_output_since = None;
         s.replace_source_on_recovery = false;
@@ -5416,7 +5713,8 @@ impl PlaybackService {
                 let valid = s.generation == from_generation
                     && matches!(s.status.as_str(), "playing" | "paused")
                     && s.preload.as_ref().is_some_and(|p| {
-                        p.generation == to_generation && s.entries.get(p.index) == Some(&p.entry)
+                        p.generation == to_generation
+                            && preload_entry(&s, p.index) == Some(&p.entry)
                     });
                 if !valid {
                     return;
@@ -5919,8 +6217,158 @@ impl PlaybackService {
             }
         });
     }
+    fn request_soft_next(&self, seconds: u8) -> bool {
+        let index = {
+            let state = self.inner.state.lock().unwrap();
+            queue_next(state.queue.len(), state.index, &state.repeat, 1, false)
+        };
+        index.is_some_and(|index| {
+            self.request_soft_transition(index, seconds, &mut None, ManualFadeKind::Next)
+        })
+    }
+
+    fn request_soft_transition(
+        &self,
+        index: usize,
+        seconds: u8,
+        replacement: &mut Option<PlaybackSelection>,
+        kind: ManualFadeKind,
+    ) -> bool {
+        let replace_preload = {
+            let state = self.inner.state.lock().unwrap();
+            let incoming = replacement.as_ref().map_or_else(
+                || state.queue.get(index),
+                |selection| selection.tracks.get(index),
+            );
+            let can_fade =
+                |track: &Track| track.provider != "radio" && track.playback_range.is_none();
+            if state.status != "playing"
+                || state.station.is_some()
+                || state.crossfade_transition.is_some()
+                || state.end.is_some()
+                || state.offset != 0.0
+                || state.quality["sourceKind"] == "approximateAlbumExcerpt"
+                || (replacement.is_none() && index == state.index)
+                || !state.track().is_some_and(can_fade)
+                || !incoming.is_some_and(can_fade)
+            {
+                return false;
+            }
+            if replacement.is_none()
+                && state
+                    .manual_fade
+                    .as_ref()
+                    .is_some_and(|pending| pending.replacement.is_none() && pending.index == index)
+            {
+                return true;
+            }
+            let natural = queue_next(state.queue.len(), state.index, &state.repeat, 1, true);
+            replacement.is_some() || state.manual_fade.is_some() || natural != Some(index)
+        };
+        if replace_preload {
+            self.clear_preload();
+        }
+        let startup_budget = self
+            .inner
+            .store
+            .playback_settings()
+            .map(|settings| settings.playback_startup_timeout())
+            .unwrap_or(crate::playback_sources::PLAYBACK_RESOLUTION_DEADLINE);
+        let started = tokio::time::Instant::now();
+        let startup_deadline = started + startup_budget;
+        // Soft selection can keep the current track audible briefly. Leave
+        // foreground resolution most of the original click-to-audio budget
+        // when the new source is not ready for the fade.
+        let soft_deadline = started + (startup_budget / 2).min(Duration::from_secs(4));
+        let preparation = match kind {
+            ManualFadeKind::Next => PreloadResolution::ManualNext { startup_deadline },
+            ManualFadeKind::TrackSelection => PreloadResolution::ManualSelection {
+                startup_deadline,
+                soft_deadline,
+            },
+        };
+        let claimed = Arc::new(AtomicBool::new(false));
+        {
+            let mut state = self.inner.state.lock().unwrap();
+            let entry = if replacement.is_some() {
+                uuid::Uuid::new_v4().to_string()
+            } else {
+                state.entries[index].clone()
+            };
+            if state
+                .preload
+                .as_ref()
+                .is_some_and(|preload| preload.crossfade_seconds.is_none())
+            {
+                return false;
+            }
+            let request = PendingManualFade {
+                index,
+                entry,
+                seconds,
+                preparation,
+                claimed: claimed.clone(),
+                replacement: replacement.take(),
+            };
+            if let Some(preload) = state.preload.as_ref() {
+                request.start_fade(&self.inner.output, state.generation, preload);
+            }
+            state.manual_fade = Some(request);
+        }
+        self.prepare_next();
+
+        let service = self.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep_until(soft_deadline).await;
+            service.fallback_manual_fade(&claimed).await;
+        });
+        true
+    }
+
+    async fn fallback_manual_fade(&self, claimed: &Arc<AtomicBool>) {
+        let _command = self.inner.commands.lock().await;
+        let fallback = {
+            let mut state = self.inner.state.lock().unwrap();
+            if !state
+                .manual_fade
+                .as_ref()
+                .is_some_and(|request| Arc::ptr_eq(&request.claimed, claimed))
+                || claimed.swap(true, Ordering::AcqRel)
+            {
+                return;
+            }
+            state
+                .manual_fade
+                .take()
+                .filter(|_| matches!(state.status.as_str(), "playing" | "buffering"))
+        };
+        if let Some(request) = fallback {
+            self.start_manual_target(request);
+        }
+    }
+
+    fn start_manual_target(&self, request: PendingManualFade) {
+        let startup_deadline = request.preparation.deadline().into_std();
+        let candidate = {
+            let mut state = self.inner.state.lock().unwrap();
+            self.cancel_locked(&mut state);
+            let candidate = request.activate(&mut state);
+            state.revision += 1;
+            candidate
+        };
+        self.publish();
+        self.start_with_pause_and_resolved_source(
+            candidate,
+            0.,
+            false,
+            false,
+            None,
+            Some(startup_deadline),
+        );
+    }
+
     fn prepare_next(&self) {
-        let (owner, track, cancel) = {
+        let (owner, track, candidate, cancel, manual) = {
             let mut s = self.inner.state.lock().unwrap();
             if s.status != "playing"
                 || s.station.is_some()
@@ -5929,10 +6377,22 @@ impl PlaybackService {
             {
                 return;
             }
-            let Some(index) = queue_next(s.queue.len(), s.index, &s.repeat, 1, true) else {
+            let next = s
+                .manual_fade
+                .as_ref()
+                .map(|request| request.index)
+                .or_else(|| queue_next(s.queue.len(), s.index, &s.repeat, 1, true));
+            let Some(index) = next else {
                 return;
             };
-            let track = s.queue[index].clone();
+            let replacement = s
+                .manual_fade
+                .as_ref()
+                .and_then(|request| request.replacement.as_ref());
+            let (track, candidate) = replacement.map_or_else(
+                || (s.queue[index].clone(), None),
+                |selection| (selection.tracks[index].clone(), selection.candidate.clone()),
+            );
             if track.provider == "radio" {
                 return;
             }
@@ -5941,10 +6401,12 @@ impl PlaybackService {
             let owner = PreloadPreparationOwner {
                 generation: s.generation,
                 index,
-                entry: s.entries[index].clone(),
+                entry: preload_entry(&s, index)
+                    .expect("prepared queue occurrence has an entry")
+                    .clone(),
                 cancel: tx,
             };
-            (owner, track, rx)
+            (owner, track, candidate, rx, s.manual_fade.is_some())
         };
         let track = self.track_with_registered_chapter_asset(&track);
         let service = self.clone();
@@ -6019,7 +6481,7 @@ impl PlaybackService {
             // Use the full idle lead time to warm stable provider results.
             // This remains explicitly search/identity-only; the 45s deadline
             // does not authorize returning an old signed URL at handoff.
-            if track.local_path.is_none() {
+            if !manual && track.local_path.is_none() && candidate.is_none() {
                 let background_service = service.clone();
                 let background_track = track.clone();
                 let background_owner_cancel = cancel.clone();
@@ -6088,7 +6550,9 @@ impl PlaybackService {
                         });
                         return;
                     }
-                    state.duration <= 0. || state.duration - state.position <= window_seconds
+                    state.manual_fade.is_some()
+                        || state.duration <= 0.
+                        || state.duration - state.position <= window_seconds
                 };
                 if prepare_now {
                     break;
@@ -6109,27 +6573,38 @@ impl PlaybackService {
                 stop.send_replace(true);
             }
             trace.event("next_preparation_resolve_start", "other", json!({}));
-            let remaining_seconds = {
+            let preparation = {
                 let state = service
                     .inner
                     .state
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
-                if state.duration.is_finite() && state.duration > state.position {
+                let remaining = if state.duration.is_finite() && state.duration > state.position {
                     (state.duration - state.position).min(45.0).max(0.0)
                 } else {
                     20.0
-                }
+                };
+                state
+                    .manual_fade
+                    .as_ref()
+                    .filter(|request| request.entry == owner.entry)
+                    .map_or_else(
+                        || PreloadResolution::Scheduled {
+                            handoff: tokio::time::Instant::now()
+                                + Duration::from_secs_f64(remaining.max(0.05)),
+                        },
+                        |request| request.preparation,
+                    )
             };
-            let handoff =
-                tokio::time::Instant::now() + Duration::from_secs_f64(remaining_seconds.max(0.05));
+            let handoff = preparation.deadline();
             let mut resolved = crate::playback_sources::resolve_for_preload_until(
                 &service.inner.store,
                 &service.inner.acquisition,
                 &track,
+                candidate,
                 cancel.clone(),
                 operation_id,
-                handoff,
+                preparation,
             )
             .await;
             let resolved_ok = resolved.is_ok();
@@ -6187,7 +6662,17 @@ impl PlaybackService {
                 _ => None,
             };
             let mut s = service.inner.state.lock().unwrap();
+            let preparation_current = preload_preparation_is_current(&s, &owner);
             let Some(resolved) = finish_preload_resolution(&mut s, &owner, resolved) else {
+                let fallback = (preparation_current && !resolved_ok)
+                    .then(|| {
+                        s.manual_fade
+                            .as_ref()
+                            .filter(|request| request.entry == owner.entry)
+                            .map(|request| request.claimed.clone())
+                    })
+                    .flatten();
+                drop(s);
                 span.finish(if *cancel.borrow() {
                     "cancelled"
                 } else if resolved_ok {
@@ -6195,9 +6680,24 @@ impl PlaybackService {
                 } else {
                     "failed"
                 });
+                if let Some(claimed) = fallback {
+                    // An early failure should advance the existing hard-start
+                    // path without waiting out the remainder of the soft window.
+                    tauri::async_runtime::spawn(async move {
+                        service.fallback_manual_fade(&claimed).await;
+                    });
+                }
                 return;
             };
-            let queue_album_context = s.loudness_queue_contexts.get(&owner.entry).cloned();
+            let queue_album_context = s
+                .manual_fade
+                .as_ref()
+                .filter(|request| request.entry == owner.entry)
+                .and_then(|request| request.replacement.as_ref())
+                .map_or_else(
+                    || s.loudness_queue_contexts.get(&owner.entry).cloned(),
+                    |selection| selection.album_context.clone(),
+                );
             let (loudness_plan, loudness_status) = if service.native_enabled() {
                 let plan = service.resolved_native_loudness_plan(
                     &loudness_settings,
@@ -6255,12 +6755,7 @@ impl PlaybackService {
                     .playback_settings()
                     .ok()
                     .and_then(|settings| {
-                        let eligible = settings.crossfade_enabled
-                            && s.repeat != "one"
-                            && owner.index != s.index
-                            && s.duration_verified
-                            && s.duration.is_finite()
-                            && s.duration > 0.0
+                        let eligible = s.entries.get(s.index) != Some(&owner.entry)
                             && s.station.is_none()
                             && s.offset == 0.0
                             && s.end.is_none()
@@ -6274,7 +6769,21 @@ impl PlaybackService {
                             && resolved.station.is_none()
                             && offset == 0.0
                             && end.is_none();
-                        eligible.then_some(settings.crossfade_seconds)
+                        if !eligible {
+                            return None;
+                        }
+                        let natural = settings.crossfade_enabled
+                            && s.repeat != "one"
+                            && s.duration_verified
+                            && s.duration.is_finite()
+                            && s.duration > 0.0;
+                        if natural {
+                            Some(settings.crossfade_seconds)
+                        } else {
+                            // Reserve a mixer lane without starting a natural fade.
+                            (settings.soft_next_enabled || settings.soft_track_selection_enabled)
+                                .then_some(0)
+                        }
                     });
             s.preload = Some(Preloaded {
                 buffered_audio,
@@ -6305,7 +6814,11 @@ impl PlaybackService {
                     plan: loudness_plan,
                     crossfade_seconds,
                 });
-            if queued.is_err() {
+            if queued.is_ok() {
+                if let (Some(request), Some(preload)) = (&s.manual_fade, &s.preload) {
+                    request.start_fade(&service.inner.output, s.generation, preload);
+                }
+            } else {
                 service
                     .inner
                     .observed_analysis
@@ -6331,14 +6844,20 @@ impl PlaybackService {
     }
     fn adopt_preload(&self, generation: u64) -> bool {
         let mut s = self.inner.state.lock().unwrap();
-        if !s
-            .preload
-            .as_ref()
-            .is_some_and(|p| p.generation == generation && s.entries.get(p.index) == Some(&p.entry))
-        {
+        if !s.preload.as_ref().is_some_and(|p| {
+            p.generation == generation && preload_entry(&s, p.index) == Some(&p.entry)
+        }) {
             return false;
         }
         let p = s.preload.take().unwrap();
+        let manual = s
+            .manual_fade
+            .take()
+            .filter(|request| request.entry == p.entry);
+        let is_manual = manual.is_some();
+        let explicit_source = manual
+            .and_then(|request| request.activate(&mut s))
+            .is_some();
         adopt_preloaded_opus_capability(&mut s, &p);
         if let Some(trace) = p.preparation_trace.as_ref() {
             trace.event(
@@ -6364,8 +6883,12 @@ impl PlaybackService {
             .map(|r| r.end_time - r.start_time);
         s.duration_verified = range_duration.is_some();
         s.duration = range_duration.or(p.duration).unwrap_or(0.);
-        s.candidate = p.candidate;
-        s.explicit_source = false;
+        let mut candidate = p.candidate;
+        if let (Some(track), Some(candidate)) = (s.track(), candidate.as_mut()) {
+            attach_search_chapters(track, candidate, p.duration);
+        }
+        s.candidate = candidate;
+        s.explicit_source = explicit_source;
         s.bypass_failed_local = false;
         s.recovery_deadline = None;
         s.recovered_audio_since = None;
@@ -6376,7 +6899,9 @@ impl PlaybackService {
         s.session = uuid::Uuid::new_v4().to_string();
         s.recorded = false;
         reset_failed_resume_diagnostics(&mut s);
-        begin_operation(&mut s, None, "transition", Instant::now(), None, None, None);
+        if !is_manual {
+            begin_operation(&mut s, None, "transition", Instant::now(), None, None, None);
+        }
         s.output_ready = true;
         s.revision += 1;
         drop(s);
@@ -6480,6 +7005,13 @@ impl PlaybackService {
         self.persist_blocking();
     }
     fn advance(&self, direction: i32, ended: bool) {
+        if ended {
+            let request = self.inner.state.lock().unwrap().manual_fade.take();
+            if let Some(request) = request {
+                self.start_manual_target(request);
+                return;
+            }
+        }
         let (next, natural_queue_end) = {
             let s = self.inner.state.lock().unwrap();
             (
@@ -7193,14 +7725,17 @@ impl PlaybackService {
         if !should_wait {
             return Ok(self.snapshot_page(0, 50));
         }
-        match tokio::time::timeout(
-            Duration::from_secs(45),
-            wait_for_automation_start(self.subscribe(), snapshot),
-        )
-        .await
-        {
-            Ok(Ok(())) => Ok(self.snapshot_page(0, 50)),
-            Ok(Err(error)) => Err(error),
+        let await_receipt = async {
+            let started = wait_for_automation_start(self.subscribe(), snapshot).await?;
+            // A replacement may have started since the watcher observed first
+            // audio. Validate ownership and capture the page from the same
+            // locked state, outside the time spent waiting for audio.
+            let _command = self.inner.commands.lock().await;
+            let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.automation_start_receipt(self.native_enabled(), &started)
+        };
+        match tokio::time::timeout(Duration::from_secs(45), await_receipt).await {
+            Ok(result) => result,
             Err(_) => Err("Playback timed out".into()),
         }
     }
@@ -7505,6 +8040,9 @@ fn merge_persisted_queue(saved: &mut Value, queue: &Value) -> Result<(), String>
     if let Some(contexts) = queue.get("queueLoudnessContexts") {
         saved["queueLoudnessContexts"] = contexts.clone();
     }
+    if let Some(order) = queue.get("unshuffledEntryIds") {
+        saved["unshuffledEntryIds"] = order.clone();
+    }
     Ok(())
 }
 
@@ -7536,17 +8074,24 @@ fn engine_switch_checkpoint(saved: &Value) -> Result<(Value, Value), String> {
     }
     let mut restored = State::default();
     restore_state(&mut restored, saved)?;
-    let queue = json!({"tracks":restored.queue,"entryIds":restored.entries,"queueRevision":restored.queue_revision,"queueLoudnessContexts":restored.loudness_queue_contexts});
+    let queue = restored.queue_checkpoint_value();
     let session = json!({"index":restored.index,"currentEntryId":restored.entries.get(restored.index),"queueRevision":restored.queue_revision,"position":restored.position,"volume":restored.volume,"repeat":restored.repeat,"shuffle":restored.shuffle,"finished":false});
     Ok((queue, session))
 }
 
 fn restore_state(state: &mut State, saved: &Value) -> Result<(), String> {
-    let tracks = serde_json::from_value::<Vec<Track>>(saved["tracks"].clone())
-        .map_err(|_| "Saved playback queue is invalid")?;
-    if tracks.len() > 10000 {
+    let mut raw_tracks = saved["tracks"].clone();
+    let entries = raw_tracks
+        .as_array_mut()
+        .ok_or("Saved playback queue is invalid")?;
+    if entries.len() > 10000 {
         return Err("Saved playback queue is too large".into());
     }
+    for track in entries {
+        crate::metadata_normalization::repair_legacy_youtube_caption(track);
+    }
+    let tracks = serde_json::from_value::<Vec<Track>>(raw_tracks)
+        .map_err(|_| "Saved playback queue is invalid")?;
     let has_identity = saved.get("entryIds").is_some()
         || saved.get("queueRevision").is_some()
         || saved.get("currentEntryId").is_some();
@@ -7610,6 +8155,16 @@ fn restore_state(state: &mut State, saved: &Value) -> Result<(), String> {
     let volume = positive(saved.get("volume"), 0.8)?.min(1.);
     state.queue = tracks;
     state.entries = entries;
+    state.unshuffled_entries = if saved["shuffle"] == true {
+        serde_json::from_value::<Vec<String>>(saved["unshuffledEntryIds"].clone())
+            .ok()
+            .filter(|order| {
+                order.len() == state.entries.len()
+                    && order.iter().collect::<HashSet<_>>() == state.entries.iter().collect()
+            })
+    } else {
+        None
+    };
     state.loudness_queue_contexts = loudness_queue_contexts;
     mark_queue_changed(state);
     if let Some(revision) = queue_revision {
@@ -7620,6 +8175,14 @@ fn restore_state(state: &mut State, saved: &Value) -> Result<(), String> {
     state.published_queue_revision = None;
     state.index = index;
     state.position = position;
+    state.duration = state
+        .track()
+        .and_then(|track| match &track.playback_range {
+            Some(range) => Some(range.end_time - range.start_time),
+            None => track.duration_seconds,
+        })
+        .filter(|duration| duration.is_finite() && *duration > 0. && *duration >= position)
+        .unwrap_or(0.);
     state.volume = volume;
     state.repeat = saved["repeat"]
         .as_str()
@@ -7688,6 +8251,9 @@ fn sort_upcoming(
     for (index, (track, entry)) in (start..state.queue.len()).zip(upcoming) {
         state.queue[index] = track;
         state.entries[index] = entry;
+    }
+    if state.unshuffled_entries.is_some() {
+        state.unshuffled_entries = Some(state.entries.clone());
     }
     mark_queue_changed(state);
 }
@@ -8000,15 +8566,23 @@ fn can_retry_failed_stream_at_stage(state: &State, message: &str, output_failed:
             || decoder_terminated)
 }
 
-fn deadline_owned_by_active_operation(
+fn deadline_failure_for_active_operation(
     state: &State,
     generation: u64,
     seek_epoch: Option<u64>,
-) -> bool {
-    state.generation == generation
-        && matches!(state.status.as_str(), "resolving" | "buffering")
-        && seek_epoch.is_none_or(|epoch| state.seek_watchdog_epoch == epoch)
-        && !state.cancel.as_ref().is_some_and(|cancel| *cancel.borrow())
+) -> Option<&'static str> {
+    if state.generation != generation
+        || seek_epoch.is_some_and(|epoch| state.seek_watchdog_epoch != epoch)
+        || state.cancel.as_ref().is_some_and(|cancel| *cancel.borrow())
+    {
+        return None;
+    }
+    match (state.status.as_str(), seek_epoch) {
+        ("resolving" | "buffering", Some(_)) => Some("Playback seek timed out"),
+        ("resolving", None) => Some("Playback startup timed out"),
+        ("buffering", None) => Some(crate::playback_failure::STARTUP_BUFFERING_TIMEOUT),
+        _ => None,
+    }
 }
 
 fn claim_recovery_failure_generation(state: &mut State, generation: u64) -> bool {
@@ -8399,6 +8973,21 @@ fn finish_external_queued_owner(state: &mut State, action: &str) {
         state.queued_intent_epoch = state.queued_intent_epoch.wrapping_add(1);
     }
 }
+fn note_startup_source_ready(state: &mut State, ready_at: Instant) {
+    // Reopening a stream after initial audio must not rewrite the completed
+    // startup timeline. A new operation still has its own independent clock.
+    if state.first_audio_ms.is_none() {
+        state.source_ready_ms = Some(
+            ready_at.saturating_duration_since(state.request_started).as_millis() as u64,
+        );
+    }
+    if state.operation_first_audio_ms.is_none() {
+        state.operation_source_ready_ms = state.operation_received_at.map(|received_at| {
+            ready_at.saturating_duration_since(received_at).as_millis() as u64
+        });
+    }
+}
+
 fn begin_operation(
     state: &mut State,
     id: Option<&str>,
@@ -8409,6 +8998,7 @@ fn begin_operation(
     command_bytes: Option<usize>,
 ) {
     state.operation_id = Some(id.map(str::to_owned).unwrap_or_else(native_operation_id));
+    state.failure_skip_origin = None;
     state.operation_kind = Some(kind.to_owned());
     state.operation_received_at = Some(received_at);
     state.operation_client_started_at_ms = client_started_at_ms;
@@ -8477,7 +9067,9 @@ pub(crate) fn track_failure_category(reason: &str) -> &'static str {
             | "source identity changed during inspection; select it again"
     ) {
         "source_identity_mismatch"
-    } else if message == "this source has no supported audio stream" {
+    } else if message == "this source has no supported audio stream"
+        || reason == crate::playback_failure::SOULSEEK_DOWNLOAD_REQUIRED
+    {
         "unsupported_audio_stream"
     } else {
         "failed_with_reason"
@@ -8535,7 +9127,7 @@ pub(crate) fn safe_failure_text(raw: &str, max_chars: usize) -> String {
             if ["http://", "https://", "ftp://", "file://"]
                 .iter()
                 .any(|scheme| lower.contains(scheme))
-                || path.starts_with('/')
+                || (path.starts_with('/') && part != "/")
                 || path.starts_with("\\\\")
                 || (path.as_bytes().get(1) == Some(&b':') && path.as_bytes().get(2) == Some(&b'\\'))
             {
@@ -8676,12 +9268,33 @@ fn source_bounds_for_track(track: &Track, cropped_excerpt: bool) -> (f64, Option
 // Replacing the upcoming queue may retain the active decoder. Its selected
 // audition source must follow that retained playback onto the new occurrence.
 fn replace_queued_tracks(state: &mut State, tracks: Vec<Track>, preserve_current: bool) {
-    let preserve_preview = preserve_current
-        && state.preview_source_entry.is_some()
-        && state.preview_source_entry.as_ref() == state.entries.get(state.index)
+    let retained = preserve_current
         && state
             .track()
             .is_some_and(|current| tracks.first().is_some_and(|next| next.id == current.id));
+    let preserve_preview = retained
+        && state.preview_source_entry.is_some()
+        && state.preview_source_entry.as_ref() == state.entries.get(state.index);
+    if !retained {
+        // The new selection is unloaded. Decoder and operation fields must not
+        // describe the discarded occurrence or make Resume reuse its ID.
+        reset_failed_resume_diagnostics(state);
+        state.decoder_diagnostics = None;
+        state.native_decoder_diagnostic = None;
+        state.operation_id = None;
+        state.operation_kind = None;
+        state.operation_received_at = None;
+        state.operation_client_started_at_ms = None;
+        state.operation_click_to_ipc_ms = None;
+        state.operation_command_bytes = None;
+        state.operation_source_ready_ms = None;
+        state.operation_first_audio_ms = None;
+        state.seek_operation_id = None;
+        state.seek_operation_received_at = None;
+        state.seek_client_started_at_ms = None;
+        state.seek_click_to_ipc_ms = None;
+        state.seek_command_bytes = None;
+    }
     state.queue = tracks;
     state.entries = state
         .queue
@@ -8689,6 +9302,7 @@ fn replace_queued_tracks(state: &mut State, tracks: Vec<Track>, preserve_current
         .map(|_| uuid::Uuid::new_v4().to_string())
         .collect();
     state.index = 0;
+    state.unshuffled_entries = state.shuffle.then(|| state.entries.clone());
     state.preview_source_entry = preserve_preview.then(|| state.entries[0].clone());
 }
 
@@ -8702,6 +9316,7 @@ fn replace_play_queue(state: &mut State, tracks: Vec<Track>, index: usize) {
         .map(|_| uuid::Uuid::new_v4().to_string())
         .collect();
     state.index = index;
+    state.unshuffled_entries = state.shuffle.then(|| state.entries.clone());
     if state.shuffle {
         shuffle_upcoming(state);
     }
@@ -8719,8 +9334,113 @@ fn shuffle_upcoming(state: &mut State) {
     }
 }
 
+fn remember_shuffle_insertions(state: &mut State, at: usize, len: usize, play_next: bool) {
+    let Some(order) = &mut state.unshuffled_entries else {
+        return;
+    };
+    let end = at + len;
+    let index = if play_next {
+        let trailing: HashSet<&str> = state.entries[end..].iter().map(String::as_str).collect();
+        order
+            .iter()
+            .position(|id| trailing.contains(id.as_str()))
+            .unwrap_or(order.len())
+    } else {
+        order.len()
+    };
+    order.splice(index..index, state.entries[at..end].iter().cloned());
+}
+
+fn set_queue_shuffle(state: &mut State, enabled: bool) {
+    if enabled == state.shuffle {
+        return;
+    }
+    state.shuffle = enabled;
+    if enabled {
+        state.unshuffled_entries = Some(state.entries.clone());
+        shuffle_upcoming(state);
+    } else if let Some(order) = state.unshuffled_entries.take() {
+        let rank: HashMap<_, _> = order
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id.as_str(), i))
+            .collect();
+        let start = (state.index + 1).min(state.queue.len());
+        let mut upcoming = state
+            .queue
+            .drain(start..)
+            .zip(state.entries.drain(start..))
+            .collect::<Vec<_>>();
+        upcoming.sort_by_key(|(_, id)| rank.get(id.as_str()).copied().unwrap_or(usize::MAX));
+        let (tracks, entries): (Vec<_>, Vec<_>) = upcoming.into_iter().unzip();
+        state.queue.extend(tracks);
+        state.entries.extend(entries);
+    } else {
+        // Queues already shuffled by older versions have no saved original order.
+        return;
+    }
+    mark_queue_changed(state);
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn soft_next_track_selection_stages_a_new_queue_until_the_target_starts() {
+        let track = |id: &str| Track {
+            id: id.into(),
+            ..Track::default()
+        };
+        let (cancel, _) = watch::channel(false);
+        let claimed = Arc::new(AtomicBool::new(false));
+        let mut state = State {
+            status: "playing".into(),
+            shuffle: true,
+            queue: vec![track("outgoing")],
+            entries: vec!["outgoing-entry".into()],
+            preload_cancel: Some(cancel.clone()),
+            manual_fade: Some(PendingManualFade {
+                index: 1,
+                entry: "selected-entry".into(),
+                seconds: 5,
+                preparation: PreloadResolution::ManualSelection {
+                    startup_deadline: tokio::time::Instant::now() + Duration::from_secs(20),
+                    soft_deadline: tokio::time::Instant::now() + Duration::from_secs(4),
+                },
+                claimed: claimed.clone(),
+                replacement: Some(PlaybackSelection {
+                    tracks: vec![track("first"), track("selected"), track("following")],
+                    candidate: None,
+                    album_context: None,
+                }),
+            }),
+            ..State::default()
+        };
+        let owner = PreloadPreparationOwner {
+            generation: state.generation,
+            index: 1,
+            entry: "selected-entry".into(),
+            cancel,
+        };
+        assert_eq!(state.track().unwrap().id, "outgoing");
+        assert!(preload_preparation_is_current(&state, &owner));
+        assert_eq!(
+            state.snapshot(true, false)["pendingSelectionTrackId"],
+            "selected"
+        );
+
+        let selection = state.manual_fade.take().unwrap();
+        selection.activate(&mut state);
+        assert_eq!(state.track().unwrap().id, "selected");
+        assert!(state.snapshot(true, false)["pendingSelectionTrackId"].is_null());
+        assert_eq!(state.entries[state.index], "selected-entry");
+        assert_eq!(
+            state.unshuffled_entries.as_ref().unwrap()[1],
+            "selected-entry"
+        );
+        assert_eq!(state.queue[state.index + 1].id, "following");
+        assert!(claimed.load(Ordering::Acquire));
+    }
+
     #[test]
     fn local_decoder_termination_can_restart_but_keeps_recovery_limits_and_device_failures() {
         let mut state = State::default();
@@ -8790,6 +9510,50 @@ mod tests {
             30.25
         );
     }
+    #[test]
+    fn inspected_search_chapters_follow_the_resolved_video_position() {
+        let url = "https://www.youtube.com/watch?v=6CVsBOjeDzk";
+        let track = Track {
+            provider: "youtube".into(),
+            provider_id: "6CVsBOjeDzk".into(),
+            source_url: url.into(),
+            title: "Medley from ABBEY ROAD".into(),
+            provenance: json!({"searchPlaybackChapters": {
+                "videoId":"6CVsBOjeDzk",
+                "chapters":[
+                    {"id":"second","title":"Sun King","startTime":242,"endTime":389},
+                    {"id":"first","title":"You Never Give Me Your Money","startTime":0,"endTime":242,
+                     "suggestedTrack":{"title":"Unverified suggestion"}},
+                    {"id":"bad","title":"Invalid","startTime":0,"endTime":500}
+                ]
+            }}),
+            ..Track::default()
+        };
+        let mut candidate = Candidate {
+            provider: "youtube".into(),
+            id: "youtube:6CVsBOjeDzk".into(),
+            url: url.into(),
+            ..Candidate::default()
+        };
+        let mut different_video = candidate.clone();
+        different_video.url = "https://www.youtube.com/watch?v=hwi2ynHPB80".into();
+        attach_search_chapters(&track, &mut different_video, Some(389.));
+        assert!(different_video.chapters.is_none());
+        attach_search_chapters(&track, &mut candidate, Some(389.));
+        let chapters = candidate.chapters.as_ref().unwrap();
+        assert_eq!(chapters.len(), 2);
+        assert!(chapters[0].suggested_track.is_none());
+        let mut state = State {
+            queue: vec![track],
+            candidate: Some(candidate),
+            position: 174.,
+            ..State::default()
+        };
+        assert_eq!(state.chapter()["title"], "You Never Give Me Your Money");
+        state.position = 242.;
+        assert_eq!(state.chapter()["title"], "Sun King");
+    }
+
     #[test]
     fn placeholder_source_chapters_do_not_replace_catalog_track_metadata() {
         let mut state = State::default();
@@ -9785,6 +10549,77 @@ mod tests {
     }
 
     #[test]
+    fn replacing_unloaded_queue_discards_the_previous_tracks_diagnostics() {
+        let current = Track {
+            id: "old".into(),
+            ..Track::default()
+        };
+        let next = Track {
+            id: "new".into(),
+            ..Track::default()
+        };
+        let mut state = State::default();
+        replace_play_queue(&mut state, vec![current.clone()], 0);
+        begin_operation(
+            &mut state,
+            Some("native-old"),
+            "startup",
+            Instant::now(),
+            None,
+            None,
+            None,
+        );
+        state.first_audio_ms = Some(100);
+        state.source_ready_ms = Some(50);
+        state.operation_first_audio_ms = Some(100);
+        state.operation_source_ready_ms = Some(50);
+        state.seek_operation_id = Some("seek-old".into());
+        state.seek_operation_received_at = Some(Instant::now());
+        state.decoder_diagnostics = Some(DecoderDiagnostics {
+            startup_reserve: None,
+            failed_native_attempt: None,
+            decoder_kind: "ffmpeg".into(),
+            codec_hint: None,
+            content_type: None,
+            input_content_length: None,
+            content_range_total: None,
+            bytes_read: 0,
+            bytes_received: 100,
+            sample_rate: 44100,
+            channels: 2,
+            total_duration_seconds: Some(3722.),
+            reader_setup_ms: None,
+            decoder_setup_ms: None,
+            first_decoded_block_ms: Some(50),
+            reader_reused: false,
+            decoder_reused: false,
+        });
+
+        replace_queued_tracks(&mut state, vec![current, next.clone()], true);
+        let retained = state.snapshot(true, false);
+        assert_eq!(retained["diagnostics"]["operationId"], "native-old");
+        assert_eq!(
+            retained["diagnostics"]["decoder"]["totalDurationSeconds"],
+            3722.
+        );
+
+        replace_queued_tracks(&mut state, vec![next], false);
+        let replaced = state.snapshot(true, false);
+        assert_eq!(replaced["trackId"], "new");
+        for field in [
+            "operationId",
+            "seekOperationId",
+            "sourceReadyMs",
+            "firstAudioMs",
+            "decoder",
+        ] {
+            assert!(replaced["diagnostics"][field].is_null(), "{field}");
+        }
+        assert_eq!(replaced["diagnostics"]["operationTrace"], json!([]));
+        assert_eq!(replaced["diagnostics"]["seekTrace"], json!([]));
+    }
+
+    #[test]
     fn new_play_queue_honors_enabled_shuffle_and_preserves_selected_occurrence() {
         let tracks: Vec<_> = (0..64)
             .map(|i| Track {
@@ -9845,6 +10680,98 @@ mod tests {
         assert_eq!(state.queue[3].id, "track-3");
         assert_eq!(state.queue[0].id, "track-0");
         assert_ne!(state.queue[4].id, state.queue[5].id);
+    }
+
+    #[test]
+    fn shuffle_off_restores_remaining_occurrences_after_advancing_and_restarting() {
+        let tracks = (0..12)
+            .map(|index| Track {
+                id: "duplicate-recording".into(),
+                title: format!("occurrence-{index}"),
+                ..Track::default()
+            })
+            .collect::<Vec<_>>();
+        let mut state = State::default();
+        replace_play_queue(&mut state, tracks.clone(), 1);
+        let order = state.entries.clone();
+        set_queue_shuffle(&mut state, true);
+        state.index = 4;
+        state.position = 71.;
+        let played = state.entries[..=state.index].to_vec();
+        let (queue, mut session) = state.backup_checkpoint_values();
+        merge_persisted_queue(&mut session, &queue).unwrap();
+        let mut restored = State::default();
+        restore_state(&mut restored, &session).unwrap();
+        let revision = restored.queue_revision;
+        set_queue_shuffle(&mut restored, false);
+
+        let mut expected = played.clone();
+        expected.extend(order.iter().filter(|id| !played.contains(id)).cloned());
+        assert_eq!(restored.entries, expected);
+        for (track, id) in restored.queue.iter().zip(&restored.entries) {
+            let original = order.iter().position(|entry| entry == id).unwrap();
+            assert_eq!(track.title, tracks[original].title);
+        }
+        assert_eq!(restored.index, 4);
+        assert_eq!(restored.position, 71.);
+        assert!(!restored.shuffle);
+        assert_eq!(restored.queue_revision, revision + 1);
+        assert!(restored
+            .queue_checkpoint_value()
+            .get("unshuffledEntryIds")
+            .is_none());
+    }
+
+    #[test]
+    fn shuffle_off_preserves_new_play_next_and_appended_entries_and_does_not_restore_removals() {
+        let mut state = State::default();
+        replace_play_queue(&mut state, vec![Track::default(); 5], 0);
+        let order = state.entries.clone();
+        set_queue_shuffle(&mut state, true);
+        let removed = state.entries.iter().position(|id| id == &order[2]).unwrap();
+        remove_queue_occurrences(&mut state, &[removed], None).unwrap();
+        state.queue.insert(1, Track::default());
+        state.entries.insert(1, "play-next".into());
+        remember_shuffle_insertions(&mut state, 1, 1, true);
+        state.queue.push(Track::default());
+        state.entries.push("appended".into());
+        let at = state.entries.len() - 1;
+        remember_shuffle_insertions(&mut state, at, 1, false);
+        mark_queue_changed(&mut state);
+        set_queue_shuffle(&mut state, false);
+        assert_eq!(
+            state.entries,
+            [
+                order[0].as_str(),
+                "play-next",
+                order[1].as_str(),
+                order[3].as_str(),
+                order[4].as_str(),
+                "appended"
+            ]
+        );
+    }
+
+    #[test]
+    fn shuffle_off_retains_an_explicit_move_when_the_other_entries_return_to_original_order() {
+        let mut state = State::default();
+        replace_play_queue(&mut state, vec![Track::default(); 5], 0);
+        let order = state.entries.clone();
+        state.shuffle = true;
+        state.unshuffled_entries = Some(order.clone());
+        state.entries.swap(1, 3);
+        reorder_queue_state(&mut state, 4, 2, None).unwrap();
+        set_queue_shuffle(&mut state, false);
+        assert_eq!(
+            state.entries,
+            [
+                order[0].as_str(),
+                order[1].as_str(),
+                order[4].as_str(),
+                order[2].as_str(),
+                order[3].as_str()
+            ]
+        );
     }
 
     fn youtube_handoff_fixture() -> (Track, Candidate) {
@@ -11272,13 +12199,158 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn automation_start_follows_only_skips_owned_by_the_original_queue() {
+        let mut original = automation_start_fixture();
+        original["queueRevision"] = json!(7);
+        let (tx, rx) = watch::channel(original.clone());
+        let pending = tokio::spawn(wait_for_automation_start(rx, original.clone()));
+        let mut skipped = json!({
+            "generation":3,"entryId":"third","seekSerial":0,"queueRevision":7,"status":"resolving",
+            "failureSkipOrigin":"native-request",
+            "diagnostics":{"operationId":"native-auto-transition","recoveryCount":0}
+        });
+        tx.send_replace(skipped.clone());
+        tokio::task::yield_now().await;
+        assert!(!pending.is_finished());
+        skipped["status"] = json!("playing");
+        tx.send_replace(skipped.clone());
+        assert!(tokio::time::timeout(Duration::from_secs(1), pending)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_ok());
+
+        let mut exhausted = skipped.clone();
+        exhausted["status"] = json!("failed");
+        exhausted["playerMessage"] = json!("No playable source for the final track");
+        let (_tx, rx) = watch::channel(exhausted);
+        assert_eq!(
+            wait_for_automation_start(rx, original.clone())
+                .await
+                .unwrap_err(),
+            "No playable source for the final track"
+        );
+
+        for (field, replacement) in [
+            ("failureSkipOrigin", json!("another-request")),
+            ("queueRevision", json!(8)),
+            ("seekSerial", json!(1)),
+        ] {
+            let mut changed = skipped.clone();
+            changed[field] = replacement;
+            assert!(
+                !automation_start_still_owned(
+                    &original,
+                    &changed,
+                    changed["failureSkipOrigin"].as_str()
+                ),
+                "{field}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn automation_start_checks_command_and_seek_even_before_the_decoder_changes() {
+        let original = automation_start_fixture();
+        let mut playing = original.clone();
+        playing["status"] = json!("playing");
+        playing["entryId"] = json!("queue-edit-retaining-playback");
+        let (_tx, rx) = watch::channel(playing.clone());
+        assert!(wait_for_automation_start(rx, original.clone())
+            .await
+            .is_ok());
+
+        for (field, replacement) in [
+            ("/diagnostics/operationId", json!("native-transition")),
+            ("/seekSerial", json!(1)),
+        ] {
+            let mut replaced = playing.clone();
+            *replaced.pointer_mut(field).unwrap() = replacement;
+            let (_tx, rx) = watch::channel(replaced);
+            assert_eq!(
+                wait_for_automation_start(rx, original.clone())
+                    .await
+                    .unwrap_err(),
+                "Playback request was superseded"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn automation_start_receipt_rejects_replacement_after_observing_the_owned_skip() {
+        let mut original = automation_start_fixture();
+        original["queueRevision"] = json!(7);
+        let mut successor = State {
+            generation: 3,
+            queue_revision: 7,
+            operation_id: Some("native-auto-transition".into()),
+            failure_skip_origin: Some("native-request".into()),
+            status: "playing".into(),
+            queue: (0..51)
+                .map(|index| Track {
+                    id: format!("fixture:{index}"),
+                    ..Track::default()
+                })
+                .collect(),
+            entries: (0..51).map(|index| format!("original-{index}")).collect(),
+            index: 2,
+            ..State::default()
+        };
+        let mut first_audio = successor.snapshot(true, false);
+        first_audio["failureSkipOrigin"] = json!("native-request");
+        let (_tx, rx) = watch::channel(first_audio);
+        let started = wait_for_automation_start(rx, original).await.unwrap();
+
+        let receipt = successor.automation_start_receipt(true, &started).unwrap();
+        assert_eq!(receipt, successor.snapshot_page(true, 0, 50));
+        assert_eq!(receipt["trackId"], "fixture:2");
+        assert_eq!(receipt["entryId"], "original-2");
+        assert_eq!(receipt["queueLimit"], 50);
+        assert_eq!(receipt["queueHasMore"], true);
+        assert!(receipt.get("failureSkipOrigin").is_none());
+
+        // The other command can acquire the command lock before this request
+        // reads its receipt, even though this request already observed audio.
+        begin_operation(
+            &mut successor,
+            Some("native-other"),
+            "transition",
+            Instant::now(),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            successor
+                .automation_start_receipt(true, &started)
+                .unwrap_err(),
+            "Playback request was superseded"
+        );
+        successor.generation += 1;
+        replace_queued_tracks(
+            &mut successor,
+            vec![Track {
+                id: "fixture:replacement".into(),
+                ..Track::default()
+            }],
+            false,
+        );
+        assert_eq!(
+            successor
+                .automation_start_receipt(true, &started)
+                .unwrap_err(),
+            "Playback request was superseded"
+        );
+    }
+
     #[test]
     fn automation_start_rejects_new_commands_occurrences_and_seeks() {
         let original = automation_start_fixture();
         let mut recovery = original.clone();
         recovery["generation"] = json!(2);
         recovery["diagnostics"]["recoveryCount"] = json!(1);
-        assert!(automation_start_still_owned(&original, &recovery));
+        assert!(automation_start_still_owned(&original, &recovery, None));
         for pointer in [
             "/diagnostics/operationId",
             "/entryId",
@@ -11293,7 +12365,7 @@ mod tests {
                 _ => json!(0),
             };
             assert!(
-                !automation_start_still_owned(&original, &replaced),
+                !automation_start_still_owned(&original, &replaced, None),
                 "{pointer}"
             );
         }
@@ -11573,6 +12645,29 @@ mod tests {
         let complete = state.seek_operation_first_audio_ms.unwrap();
         assert!(decoder >= 10);
         assert!(complete >= decoder + 39);
+    }
+
+    #[test]
+    fn reopening_a_stream_preserves_completed_startup_timings() {
+        let started = Instant::now();
+        let mut state = State {
+            request_started: started,
+            ..State::default()
+        };
+        begin_operation(&mut state, None, "startup", started, None, None, None);
+        note_startup_source_ready(&mut state, started + Duration::from_millis(150));
+        state.first_audio_ms = Some(200);
+        state.operation_first_audio_ms = Some(200);
+
+        let reopened = started + Duration::from_secs(45);
+        note_startup_source_ready(&mut state, reopened);
+        assert_eq!(state.source_ready_ms, Some(150));
+        assert_eq!(state.operation_source_ready_ms, Some(150));
+
+        begin_operation(&mut state, None, "recovery", reopened, None, None, None);
+        note_startup_source_ready(&mut state, reopened + Duration::from_millis(75));
+        assert_eq!(state.source_ready_ms, Some(150));
+        assert_eq!(state.operation_source_ready_ms, Some(75));
     }
 
     #[test]
@@ -12333,7 +13428,7 @@ mod tests {
                 id: "spotify:track-1".into(),
                 provider: "spotify".into(),
                 provider_id: "track-1".into(),
-                title: "Title https://private.example/signed?sig=abc".into(),
+                title: "Title / Version https://private.example/signed?sig=abc".into(),
                 artist: "Artist".into(),
                 ..Track::default()
             },
@@ -12344,7 +13439,7 @@ mod tests {
         );
         let encoded = failure.to_string();
         assert_eq!(failure["providerId"], "track-1");
-        assert_eq!(failure["title"], "Title [source]");
+        assert_eq!(failure["title"], "Title / Version [source]");
         assert!(!encoded.contains("private.example"));
         assert!(!encoded.contains("abc"));
         assert!(!encoded.contains("secret-value"));
@@ -12478,16 +13573,27 @@ mod tests {
         state.status = "buffering".into();
         state.generation = 7;
         state.seek_watchdog_epoch = 3;
-        assert!(deadline_owned_by_active_operation(&state, 7, Some(3)));
-        assert!(deadline_owned_by_active_operation(&state, 7, None));
-        assert!(!deadline_owned_by_active_operation(&state, 6, Some(3)));
-        assert!(!deadline_owned_by_active_operation(&state, 7, Some(2)));
+        assert_eq!(
+            deadline_failure_for_active_operation(&state, 7, Some(3)),
+            Some("Playback seek timed out")
+        );
+        assert_eq!(
+            deadline_failure_for_active_operation(&state, 7, None),
+            Some(crate::playback_failure::STARTUP_BUFFERING_TIMEOUT)
+        );
+        assert_eq!(deadline_failure_for_active_operation(&state, 6, Some(3)), None);
+        assert_eq!(deadline_failure_for_active_operation(&state, 7, Some(2)), None);
+        state.status = "resolving".into();
+        assert_eq!(
+            deadline_failure_for_active_operation(&state, 7, None),
+            Some("Playback startup timed out")
+        );
         state.status = "paused".into();
-        assert!(!deadline_owned_by_active_operation(&state, 7, Some(3)));
+        assert_eq!(deadline_failure_for_active_operation(&state, 7, Some(3)), None);
         state.status = "buffering".into();
         let (cancel, _) = watch::channel(true);
         state.cancel = Some(cancel);
-        assert!(!deadline_owned_by_active_operation(&state, 7, Some(3)));
+        assert_eq!(deadline_failure_for_active_operation(&state, 7, Some(3)), None);
     }
 
     #[test]
@@ -13314,10 +14420,21 @@ mod tests {
     #[test]
     fn restore_is_paused_and_preserves_duplicate_entries() {
         let mut s = State::default();
-        restore_state(&mut s,&json!({"tracks":[Track{id:"a".into(),title:"A".into(),..Default::default()},Track{id:"a".into(),title:"A".into(),..Default::default()}],"index":1,"position":12.,"volume":0.5})).unwrap();
+        let track = Track {
+            id: "a".into(),
+            title: "A".into(),
+            duration_seconds: Some(127.626),
+            ..Default::default()
+        };
+        restore_state(
+            &mut s,
+            &json!({"tracks":[track.clone(),track],"index":1,"position":12.,"volume":0.5}),
+        )
+        .unwrap();
         assert_eq!(s.status, "paused");
         assert_eq!(s.index, 1);
         assert_eq!(s.position, 12.);
+        assert_eq!(s.snapshot(true, false)["duration"], 127.626);
         assert_ne!(s.entries[0], s.entries[1]);
     }
     #[test]
@@ -13477,6 +14594,47 @@ mod tests {
         assert_eq!(restored.track().unwrap().id, "legacy");
         assert_eq!(restored.entries.len(), 1);
     }
+
+    #[test]
+    fn youtube_caption_is_repaired_when_restoring_the_native_queue() {
+        let url = "https://www.youtube.com/watch?v=LSHM_bkSYQI";
+        let id = "youtube:LSHM_bkSYQI";
+        let legacy = Track {
+            id: id.into(),
+            provider: "youtube".into(),
+            provider_id: "LSHM_bkSYQI".into(),
+            source_url: url.into(),
+            artist: "No Viviré".into(),
+            title: "Gipsy Kings".into(),
+            provenance: json!({
+                "sourceKind": "audioSearch",
+                "artistSource": "inferred_from_title",
+                "weakFields": {"artist": true, "title": true},
+                "audioCandidate": {
+                    "provider": "youtube", "id": id, "url": url,
+                    "title": "No Viviré - Gipsy Kings"
+                }
+            }),
+            ..Track::default()
+        };
+        let mut manual = legacy.clone();
+        manual.provenance["manualFields"] = json!({"artist": true, "title": true});
+        let saved = json!({
+            "tracks": [legacy, manual],
+            "entryIds": ["first", "second"],
+            "currentEntryId": "first",
+            "queueRevision": 7
+        });
+        let mut restored = State::default();
+        restore_state(&mut restored, &saved).unwrap();
+        assert_eq!(restored.entries, ["first", "second"]);
+        assert_eq!(restored.queue_revision, 7);
+        assert_eq!(restored.queue[0].title, "No Viviré - Gipsy Kings");
+        assert!(restored.queue[0].artist.is_empty());
+        assert_eq!(restored.queue[1].artist, "No Viviré");
+        assert_eq!(restored.queue[1].title, "Gipsy Kings");
+    }
+
     #[test]
     fn candidate_artwork_is_shared_with_system_controls_without_reusing_an_old_cover() {
         let mut state = State::default();
@@ -13497,6 +14655,20 @@ mod tests {
         let next = state.snapshot(true, false);
         assert_eq!(next["track"]["artworkUrl"], "https://example.com/b.jpg");
         assert!(next["track"]["artworkFilePath"].is_null());
+
+        state.radio_now = Value::Null;
+        state.candidate = Some(Candidate {
+            id: "youtube:esG4gK-pieA".into(),
+            provider: "youtube".into(),
+            url: "https://www.youtube.com/watch?v=esG4gK-pieA".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            state.snapshot(true, false)["track"]["artworkUrl"],
+            "https://i.ytimg.com/vi/esG4gK-pieA/hqdefault.jpg"
+        );
+        state.candidate.as_mut().unwrap().url = "https://youtu.be/OilHAe6Os3o".into();
+        assert!(state.snapshot(true, false)["track"]["artworkUrl"].is_null());
     }
 
     #[test]
