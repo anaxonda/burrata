@@ -756,10 +756,10 @@
 </section>
 
 <style>
-  .backup-restore{display:grid;gap:16px;max-width:760px;color:var(--text)}
+  .backup-restore{display:grid;gap:16px;max-width:min(760px,100%);min-width:0;box-sizing:border-box;color:var(--text)}.backup-restore>*,.backup-card>*{min-width:0;max-width:100%;overflow-wrap:anywhere}
   h2,h3,p{margin:0}h2{font-size:1.25rem}h3{font-size:1rem}
   header{display:block;padding:0}header p,.backup-card>p{margin-top:5px;color:var(--muted);font-size:.88rem;line-height:1.5}
-  .backup-card{display:grid;gap:10px;padding:16px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+  .backup-card{display:grid;gap:10px;padding:16px;min-width:0;box-sizing:border-box;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
   button{justify-self:start}
   .option{display:flex;align-items:flex-start;gap:9px;color:var(--text);font-size:.88rem;line-height:1.4}
   .option input{margin-top:3px;accent-color:var(--accent)}.option span{display:grid;gap:2px}.option small{color:var(--muted);font-size:.8rem}.unavailable{opacity:.65}

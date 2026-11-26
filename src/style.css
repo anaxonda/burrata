@@ -369,7 +369,11 @@ h3 {
   overscroll-behavior-x: contain;
 }
 .library-view-tabs > button { flex: none; white-space: nowrap; }
-.app-shell.has-player-panel .library-view-tabs > button { padding-inline: 10px; }
+.app-shell.has-player-panel .library-view-tabs { gap: 4px; }
+.app-shell.has-player-panel .library-view-tabs > button { padding-inline: 8px; font-size: .82rem; }
+/* When the tabs overflow, fade the trailing edge so clipped tabs read as scrollable. */
+.library-view-tabs { mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); scroll-padding-inline-end: 28px; }
+.library-view-tabs > button:last-child { margin-inline-end: 24px; }
 
 .section-switcher > button[aria-pressed],
 .settings-nav > button {

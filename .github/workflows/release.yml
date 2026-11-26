@@ -352,6 +352,9 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           BUNDLES: ${{ matrix.bundles }}
+          # Built-in AcoustID application key (identifies Burrata, not a user);
+          # empty when the secret is unset, which leaves only user-supplied keys.
+          BURRATA_ACOUSTID_CLIENT_KEY: ${{ secrets.BURRATA_ACOUSTID_CLIENT_KEY }}
         run: |
           extra=()
           if [[ "$TARGET" = x86_64-unknown-linux-gnu ]]; then
