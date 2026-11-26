@@ -989,3 +989,32 @@ pub fn import_onetagger_discogs(
         ..ConnectionUpdate::default()
     })
 }
+
+/// AcoustID key for lookups: the user's own key from Connections when set,
+/// otherwise the application key embedded at build time (if any).
+pub fn effective_acoustid_key(user_key: Option<&str>) -> Option<String> {
+    user_key
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(str::to_owned)
+        .or_else(builtin_acoustid_key)
+}
+
+/// The application AcoustID key embedded at build time, if the build had one.
+pub fn builtin_acoustid_key() -> Option<String> {
+    option_env!("BURRATA_BUILTIN_ACOUSTID_KEY")
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod acoustid_key_tests {
+    #[test]
+    fn user_key_overrides_the_built_in_application_key() {
+        assert_eq!(super::effective_acoustid_key(Some(" userkey123 ")).as_deref(), Some("userkey123"));
+        // Blank user keys fall back to whatever the build embedded (possibly none).
+        assert_eq!(super::effective_acoustid_key(Some("  ")), super::builtin_acoustid_key());
+        assert_eq!(super::effective_acoustid_key(None), super::builtin_acoustid_key());
+    }
+}

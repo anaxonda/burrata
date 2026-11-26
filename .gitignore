@@ -67,3 +67,6 @@ deploy/slskd/data/
 !/src-tauri/fixtures/opus-r128-duplicate-identical.ogg
 !/src-tauri/fixtures/opus-r128-duplicate-conflicting.ogg
 !/src-tauri/fixtures/opus-r128-invalid-whitespace.ogg
+
+# Local build secrets/keys (AcoustID application key)
+/env

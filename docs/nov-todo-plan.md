@@ -105,3 +105,12 @@ Source: `nov-todo` plus items raised while working on it (2026-11-24). Status: [
 - [ ] Prove it: cold playback sample of legacy rows before vs after enrichment; include legacy rows in the matching corpus.
 - [x] Composers section (Works → Composers, composer/work pages, MusicBrainz/Spotify links), classical two-line rows + "Classical works only" filter, compact Bookmarks with sort/group, Works slow-load fix — implemented (frontend 1930 tests pass; storage.rs compile check pending in latency round).
 - [ ] Queue erased when a different track is played (user report): split queue into "Next up" (Play next / Add to queue items, preserved) and context (the list played from, replaced). Undo on context replacement of a long queue. Needs per-entry origin in the native playback queue (playback.rs) + queue UI; after the latency round.
+
+## MusicBrainz playback (agreed 2026-11-25)
+- [ ] MB recording → ISRC → Deezer public ISRC lookup (no account) for canonical distributor title/artist/album/duration; cache. (ISRC searched directly on YouTube found the right track for only 2/10 library ISRCs.)
+- [ ] YouTube search with Deezer metadata + YouTube Music album/position same-release check.
+- [ ] AcoustID fingerprint verification for uncertain candidates only (~1–2 s once; cached; client-side rate limiter well under the published limit; backoff; skip gracefully when unavailable). Built-in application key embedded at build (build.rs: BURRATA_ACOUSTID_CLIENT_KEY env or git-ignored /env file; `connections::effective_acoustid_key` — user key overrides). Free tier is non-commercial.
+- [ ] MusicBrainz-style normalisation rules from corpus failures (22/58 MB search failures).
+- [ ] "Play anyway" for metadata-only mismatches; remember the choice per recording.
+- [ ] Background pre-resolution of visible MusicBrainz search results.
+- [~] AcoustID key plumbing written (build.rs + connections.rs helper + test); /env git-ignored. Compile + embed check pending.

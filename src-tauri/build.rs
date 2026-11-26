@@ -381,7 +381,29 @@ const COMMANDS: &[&str] = &[
     "set_backup_schedule",
     "start_selected_asset_analysis",
 ];
+/// Built-in AcoustID application key (identifies the app, not a user; see
+/// https://acoustid.org/webservice). Taken from BURRATA_ACOUSTID_CLIENT_KEY
+/// (release CI) or the first line of the git-ignored `../env` file. Absent
+/// keys simply disable the built-in default.
+fn embed_acoustid_application_key() {
+    println!("cargo:rerun-if-env-changed=BURRATA_ACOUSTID_CLIENT_KEY");
+    println!("cargo:rerun-if-changed=../env");
+    let key = std::env::var("BURRATA_ACOUSTID_CLIENT_KEY")
+        .ok()
+        .or_else(|| {
+            std::fs::read_to_string("../env")
+                .ok()
+                .and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned))
+        })
+        .map(|value| value.trim().trim_start_matches("BURRATA_ACOUSTID_CLIENT_KEY=").trim().to_owned())
+        .filter(|value| (6..=64).contains(&value.len()) && value.chars().all(|c| c.is_ascii_alphanumeric()));
+    if let Some(key) = key {
+        println!("cargo:rustc-env=BURRATA_BUILTIN_ACOUSTID_KEY={key}");
+    }
+}
+
 fn main() {
+    embed_acoustid_application_key();
     println!(
         "cargo:rustc-env=BURRATA_TARGET={}",
         std::env::var("TARGET").expect("Cargo target")
