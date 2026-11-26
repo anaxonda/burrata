@@ -1,0 +1,1107 @@
+[
+ {
+  "entry": "library:spotify",
+  "provider": "spotify",
+  "genre": "afrobeat-world",
+  "known": "totem-lamomali",
+  "trackId": "spotify:1az86oPGTUWVNJ78ohyJif",
+  "label": "Lamomali, -M-, Yamê, Fatoumata Diawara, Toumani Diabaté, Balla Diabaté - Totem"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "folk",
+  "known": "500-miles-kingston-trio",
+  "trackId": "musicbrainz:1c4f83cf-9287-4c6c-afd7-27809e700069",
+  "label": "The Kingston Trio - 500 Miles (The Capitol Years)"
+ },
+ {
+  "entry": "playlist",
+  "provider": "traxsource",
+  "genre": null,
+  "trackId": "traxsource:15138083",
+  "label": "Lalo Leyy - Sheed Grooves"
+ },
+ {
+  "entry": "playlist",
+  "provider": "traxsource",
+  "genre": null,
+  "trackId": "traxsource:14949512",
+  "label": "Louie Vega, Msaki - Mercy Of Time"
+ },
+ {
+  "entry": "playlist",
+  "provider": "spotify",
+  "genre": null,
+  "trackId": "spotify:27m5lwPZdlPXS2FOMJXQPQ",
+  "label": "Hemel - Let the Drums Talk"
+ },
+ {
+  "entry": "playlist",
+  "provider": "youtube",
+  "genre": null,
+  "trackId": "youtube:wicmQJHHoZ4",
+  "label": " - Farley Jackmaster Funk On WBMX (1985)"
+ },
+ {
+  "entry": "spotify:album",
+  "provider": "spotify",
+  "genre": null,
+  "trackId": "spotify:03wOsqNRdFZAgwo708sjw2",
+  "label": "Lana Del Rey - Say Yes To Heaven"
+ },
+ {
+  "entry": "spotify:album",
+  "provider": "spotify",
+  "genre": null,
+  "trackId": "spotify:19HahPQLWlXiRdODdPxr8t",
+  "label": "Sui Generis - La Fuga del Paralítico (En Vivo)"
+ },
+ {
+  "entry": "spotify:album",
+  "provider": "spotify",
+  "genre": null,
+  "trackId": "spotify:2Z5pOJ4qCzfTQN0OqKyWWW",
+  "label": "Chavela Vargas - Paloma Negra - Remastered"
+ },
+ {
+  "entry": "spotify:album",
+  "provider": "spotify",
+  "genre": null,
+  "trackId": "spotify:4YmJuMAwu6MQbgtRrLa8Rh",
+  "label": "Quantic, Rationale - Unconditional (feat. Rationale)"
+ },
+ {
+  "entry": "spotify:album",
+  "provider": "spotify",
+  "genre": null,
+  "trackId": "spotify:2Umgo12Y6hL6hVdm5xGvDO",
+  "label": "Kylie Minogue - Lights Camera Action - Extended Mix"
+ },
+ {
+  "entry": "history",
+  "provider": "spotify",
+  "genre": null,
+  "trackId": "spotify:3a5UozLKx9KIg5XeinOiYr",
+  "label": "Celia Cruz, Tito Puente - Oye Cómo Va"
+ },
+ {
+  "entry": "history",
+  "provider": "spotify",
+  "genre": null,
+  "trackId": "spotify:47nD9EtDtUORYiLPDY4DeI",
+  "label": "Juan Luis Guerra 4.40 - La Travesia"
+ },
+ {
+  "entry": "history",
+  "provider": "spotify",
+  "genre": null,
+  "trackId": "spotify:2tTmW7RDtMQtBk7m2rYeSw",
+  "label": "Bizarrap, Quevedo - Quevedo: Bzrp Music Sessions, Vol. 52/66"
+ },
+ {
+  "entry": "history",
+  "provider": "spotify",
+  "genre": null,
+  "trackId": "spotify:6uU5OBhGUE1ngSKDj4wtoq",
+  "label": "Los Lobos - La Bamba"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "pop",
+  "known": null,
+  "trackId": "musicbrainz:3836db4d-c595-4a9b-a31a-69c5fb1de998",
+  "label": "Dua Lipa - Levitating"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "pop",
+  "known": null,
+  "trackId": "musicbrainz:778f0440-f66f-4c9d-8711-b1b61f571643",
+  "label": "Adele - Rolling in the Deep"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "pop",
+  "known": null,
+  "trackId": "musicbrainz:c9fd5dc6-b9fa-44a9-99f2-c9df0d68d99c",
+  "label": "Taylor Swift - Anti‐Hero"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "pop",
+  "known": null,
+  "trackId": "musicbrainz:2a5af82f-942b-4d9f-8413-df22bd83b3c3",
+  "label": "Kate Bush - Running Up That Hill"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "rock",
+  "known": null,
+  "trackId": "musicbrainz:6a9150d3-0744-46c0-b3cb-bb3148e09e53",
+  "label": "Queen - Bohemian Rhapsody"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "rock",
+  "known": null,
+  "trackId": "musicbrainz:2b96da48-7fcc-44c2-9eef-1fce5509c518",
+  "label": "Fleetwood Mac - Dreams"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "rock",
+  "known": null,
+  "trackId": "musicbrainz:98db8829-f7a1-457c-af63-9e1bb1a9c294",
+  "label": "The Strokes - Last Nite"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "hip-hop",
+  "known": null,
+  "trackId": "musicbrainz:162de9af-f2ce-458c-a05c-ac63b713a833",
+  "label": "Kendrick Lamar - Humble"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "hip-hop",
+  "known": null,
+  "trackId": "musicbrainz:6045e847-ce32-4f44-b4f2-33d09acbfab0",
+  "label": "OutKast - Hey Ya!"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "hip-hop",
+  "known": null,
+  "trackId": "musicbrainz:e75ebb2b-eb7b-4c11-b852-a7257ddae033",
+  "label": "Nas - N.Y. State of Mind"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "hip-hop",
+  "known": null,
+  "trackId": "musicbrainz:848fb45f-9412-4a3d-9d85-e37e14858d06",
+  "label": "A Tribe Called Quest - Can I Kick It?"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "electronic",
+  "known": null,
+  "trackId": "musicbrainz:f1eeb460-80f0-45f7-8421-27a8b433c91c",
+  "label": "Daft Punk - One More Time"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "electronic",
+  "known": null,
+  "trackId": "musicbrainz:92840808-91e2-493d-8dd6-f01ae42668da",
+  "label": "Bicep - Glue"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "electronic",
+  "known": null,
+  "trackId": "musicbrainz:1ff77044-8cb2-40d8-a95e-0369b923f7fd",
+  "label": "Moby - Porcelain"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "electronic",
+  "known": null,
+  "trackId": "musicbrainz:6e2ca4ec-eda1-4ce4-8d65-1d9366ba8079",
+  "label": "Aphex Twin - Windowlicker"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "electronic-extended",
+  "known": null,
+  "trackId": "musicbrainz:c38e77ff-f10a-478e-a5c4-1228557eadc1",
+  "label": "Purple Disco Machine & Sophie and the Giants - Hypnotized (extended mix)"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "electronic-extended",
+  "known": null,
+  "trackId": "musicbrainz:5840806b-f44a-41b8-a406-74942ad6e844",
+  "label": "Eric Prydz - Opus"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "electronic-extended",
+  "known": null,
+  "trackId": "musicbrainz:3779eee0-de08-49b2-ad43-48a2f1637fe4",
+  "label": "deadmau5 - Strobe"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "jazz",
+  "known": null,
+  "trackId": "musicbrainz:b6fb5031-0ef4-4f95-865b-a4d5cf281136",
+  "label": "Miles Davis - So What"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "jazz",
+  "known": null,
+  "trackId": "musicbrainz:44c6f7ce-1612-4ed6-9ee2-353eb2a04089",
+  "label": "The Dave Brubeck Quartet - Take Five"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "jazz",
+  "known": null,
+  "trackId": "musicbrainz:8a0b5342-2e32-4c86-bd2b-81afecb26ef7",
+  "label": "John Coltrane - Naima"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "jazz",
+  "known": null,
+  "trackId": "musicbrainz:96b8213c-48ab-435a-bd70-7f9d491fd107",
+  "label": "Nina Simone - Feeling Good"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "classical",
+  "known": "clair-de-lune-kunzel",
+  "trackId": "musicbrainz:3ccbf96f-4885-4e94-a2a3-70d423e4e0ec",
+  "label": "Erich Kunzel and the Cincinnati Pops Orchestra - Clair de lune"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "classical",
+  "known": null,
+  "trackId": "musicbrainz:a2adc822-254f-4b94-9ade-06e26457285d",
+  "label": "Glenn Gould - Goldberg Variations, BWV 988: Aria"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "classical",
+  "known": null,
+  "trackId": "musicbrainz:7264a6a3-771e-48ae-b8a1-9802a9ec9a5a",
+  "label": "Yo‐Yo Ma - Cello Suite no. 1 in G major, BWV 1007: I. Prélude"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "classical",
+  "known": null,
+  "trackId": "musicbrainz:fd87e4c9-adad-4eaf-8bfe-ea0640550116",
+  "label": "Max Richter - On the Nature of Daylight"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "latin",
+  "known": null,
+  "trackId": "musicbrainz:3872dd6c-b59b-4298-b343-619dc62bb8b7",
+  "label": "Bad Bunny - Tití me preguntó"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "latin",
+  "known": null,
+  "trackId": "musicbrainz:de0b9a2a-1d1c-468c-ad2f-0173d01174d8",
+  "label": "Buena Vista Social Club - Chan Chan"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "latin",
+  "known": null,
+  "trackId": "musicbrainz:83a3448f-d374-4ebb-b2f2-a88c6cf9f620",
+  "label": "Shakira - Hips Don't Lie"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "latin",
+  "known": null,
+  "trackId": "musicbrainz:f4a822f1-66ae-4781-ae7f-0d5274ba519e",
+  "label": "ROSALÍA - MALAMENTE (Cap.1: Augurio)"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "afrobeat-world",
+  "known": null,
+  "trackId": "musicbrainz:8c8fddca-6ba5-486b-8c32-c660eec69c8b",
+  "label": "Fela Kuti - Water No Get Enemy"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "afrobeat-world",
+  "known": null,
+  "trackId": "musicbrainz:6b0fdc8f-3b7d-4714-aad4-2540ba093345",
+  "label": "Burna Boy - Last Last"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "afrobeat-world",
+  "known": "totem-lamomali",
+  "trackId": "musicbrainz:c04e4eb5-e223-4c71-8e5b-4346ab91efac",
+  "label": "Lamomali & Yamê - Totem"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "afrobeat-world",
+  "known": null,
+  "trackId": "musicbrainz:d629a233-9fd2-4326-8a2c-409211ecf81d",
+  "label": "Tinariwen - Cler Achel"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "afrobeat-world",
+  "known": null,
+  "trackId": "musicbrainz:39d69296-cd86-4853-b038-1c478817d691",
+  "label": "Amadou & Mariam - Dimanche à Bamako (Live)"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "kpop-jpop",
+  "known": null,
+  "trackId": "musicbrainz:cf3b2fd9-e6cc-49bf-abf3-63a3af75a6dc",
+  "label": "IU - 밤편지"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "kpop-jpop",
+  "known": null,
+  "trackId": "musicbrainz:77dba490-3a4f-4dc7-bca2-7c1164cafd42",
+  "label": "YOASOBI - 夜に駆ける"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "kpop-jpop",
+  "known": null,
+  "trackId": "musicbrainz:b9bcdbe1-9b68-4747-bb11-eba10e10faf1",
+  "label": "BLACKPINK - 뚜두뚜두 (DDU-DU-DDU-DU)"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "kpop-jpop",
+  "known": null,
+  "trackId": "musicbrainz:5138e6be-39b2-46bf-a306-d3b5ee983a18",
+  "label": "宇多田ヒカル - First Love"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "metal",
+  "known": null,
+  "trackId": "musicbrainz:ee13b782-a9a1-4457-9516-3bf6a1f22aaa",
+  "label": "Metallica - Master of Puppets"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "metal",
+  "known": null,
+  "trackId": "musicbrainz:c1efbc2f-77b4-4552-860a-7f6b30c3c07d",
+  "label": "Iron Maiden - The Trooper"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "metal",
+  "known": null,
+  "trackId": "musicbrainz:bda5e235-d138-47d4-9921-e75ab4ef5e0e",
+  "label": "Gojira - Stranded"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "folk",
+  "known": "500-miles-kingston-trio",
+  "trackId": "musicbrainz:3e7feb3b-b05c-45f8-a6c0-f0151d1920dd",
+  "label": "The Kingston Trio - 500 Miles"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "folk",
+  "known": null,
+  "trackId": "musicbrainz:5e7c8780-66f8-4d53-9723-a27461bbea16",
+  "label": "Bob Dylan - Blowin’ in the Wind"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "folk",
+  "known": null,
+  "trackId": "musicbrainz:2e6ca952-3c65-4ced-a738-c97dcf76fedd",
+  "label": "Joan Baez - Diamonds & Rust"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "soundtrack",
+  "known": null,
+  "trackId": "musicbrainz:6f0f68b4-116a-47e0-8222-840343224a77",
+  "label": "Hans Zimmer - Time"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "soundtrack",
+  "known": null,
+  "trackId": "musicbrainz:95a7117a-b12c-41cc-b742-6844446c2f77",
+  "label": "Vangelis - Chariots of Fire"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "soundtrack",
+  "known": null,
+  "trackId": "musicbrainz:52f2df10-d2f6-4ba1-aaf4-6e18607220ee",
+  "label": "Ennio Morricone - The Ecstasy of Gold"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "remix",
+  "known": null,
+  "trackId": "musicbrainz:6b216096-264d-4e69-8e02-14d53b79676d",
+  "label": "Gotye - Somebody That I Used to Know (Tiësto remix)"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "remix",
+  "known": null,
+  "trackId": "musicbrainz:bfa174d7-04f4-434d-b855-73a25065b1f0",
+  "label": "Robin S. - Show Me Love (Stonebridge mix)"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "live",
+  "known": null,
+  "trackId": "musicbrainz:c57f22d7-a37f-4c6c-aef6-51bcc5a57920",
+  "label": "Nirvana - About a Girl"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "live",
+  "known": null,
+  "trackId": "musicbrainz:9983c3fb-3707-4e59-b60e-180822d113ad",
+  "label": "Johnny Cash - Folsom Prison Blues (live)"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "featured",
+  "known": null,
+  "trackId": "musicbrainz:f7e78377-bd7b-4774-94ff-86053e260a0f",
+  "label": "Mark Ronson feat. Bruno Mars - Uptown Funk"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "featured",
+  "known": null,
+  "trackId": "musicbrainz:744787e9-444c-4494-a544-7640dafc0e9d",
+  "label": "Daft Punk feat. Pharrell Williams - Get Lucky"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "radio-edit",
+  "known": null,
+  "trackId": "musicbrainz:05f9bd2f-c174-4fdc-86f7-3343a91f036e",
+  "label": "Avicii - Levels (radio edit)"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "radio-edit",
+  "known": null,
+  "trackId": "musicbrainz:992d94d1-60ff-41a1-9961-ca93701518be",
+  "label": "Darude - Sandstorm - Radio Edit"
+ },
+ {
+  "entry": "search:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": "remaster",
+  "known": null,
+  "trackId": "musicbrainz:722190f8-f718-482f-a8bc-a8d479426a30",
+  "label": "David Bowie - “Heroes”"
+ },
+ {
+  "entry": "search:youtube",
+  "provider": "youtube",
+  "genre": null,
+  "trackId": "youtube:lXc8EHmFXOM",
+  "label": "Bicep - Glue"
+ },
+ {
+  "entry": "search:youtube",
+  "provider": "youtube",
+  "genre": null,
+  "trackId": "youtube:CmThpha4Hoo",
+  "label": "Burna Boy - Last Last"
+ },
+ {
+  "entry": "search:youtube",
+  "provider": "youtube",
+  "genre": null,
+  "trackId": "youtube:skx0BECBuDA",
+  "label": "Alpha Wave Music Box - 夜に駆ける（YOASOBI）"
+ },
+ {
+  "entry": "search:youtube",
+  "provider": "youtube",
+  "genre": null,
+  "trackId": "youtube:ZsQ5WQsJK0w",
+  "label": "Ameritz Karaoke Latino - Chan Chan (Popularizado por Buena Vista Social Club) [Karaoke Version]"
+ },
+ {
+  "entry": "search:youtube",
+  "provider": "youtube",
+  "genre": null,
+  "trackId": "youtube:VWnMZucwVrw",
+  "label": "Studio Group - The Trooper (karaoke-version) As Made Famous By: Iron Maiden"
+ },
+ {
+  "entry": "search:youtube",
+  "provider": "youtube",
+  "genre": null,
+  "trackId": "youtube:k2LnrPmKiX0",
+  "label": "Lee sang gul - tiesto adagio for strings"
+ },
+ {
+  "entry": "search:monochrome",
+  "provider": "monochrome",
+  "genre": null,
+  "trackId": "monochrome:154140627137728512",
+  "label": "Pink Floyd - Wish You Were Here"
+ },
+ {
+  "entry": "search:monochrome",
+  "provider": "monochrome",
+  "genre": null,
+  "trackId": "monochrome:155142501534011392",
+  "label": "Daft Punk, Pharrell Williams, Nile Rodgers - Get Lucky (feat. Pharrell Williams and Nile Rodgers)"
+ },
+ {
+  "entry": "search:monochrome",
+  "provider": "monochrome",
+  "genre": null,
+  "trackId": "monochrome:152943667827445760",
+  "label": "Bad Bunny - Tití Me Preguntó"
+ },
+ {
+  "entry": "search:monochrome",
+  "provider": "monochrome",
+  "genre": null,
+  "trackId": "monochrome:154909282695909376",
+  "label": "Miles Davis, John Coltrane, Bill Evans - Blue in Green (feat. John Coltrane & Bill Evans)"
+ },
+ {
+  "entry": "search:monochrome",
+  "provider": "monochrome",
+  "genre": null,
+  "trackId": "monochrome:156113144693919744",
+  "label": "BTS - Dynamite"
+ },
+ {
+  "entry": "search:monochrome",
+  "provider": "monochrome",
+  "genre": null,
+  "trackId": "monochrome:154071170851803136",
+  "label": "The Beatles - Here Comes The Sun - Remastered 2009"
+ },
+ {
+  "entry": "search:soundcloud",
+  "provider": "soundcloud",
+  "genre": null,
+  "trackId": "soundcloud:46289525",
+  "label": "Neneh Cherry + The Thing - Dream Baby Dream (Four Tet remix)"
+ },
+ {
+  "entry": "search:soundcloud",
+  "provider": "soundcloud",
+  "genre": null,
+  "trackId": "soundcloud:1343788699",
+  "label": "Fred again.., Delilah Montagu - Delilah (pull me out of this)"
+ },
+ {
+  "entry": "search:soundcloud",
+  "provider": "soundcloud",
+  "genre": null,
+  "trackId": "soundcloud:2255566418",
+  "label": "VILLIN - KAYTRANADA - GLOWED UP feat. Anderson .Paak (VILLIN Remix)"
+ },
+ {
+  "entry": "search:soundcloud",
+  "provider": "soundcloud",
+  "genre": null,
+  "trackId": "soundcloud:592944057",
+  "label": "Peggy Gou - Peggy Gou - Starry Night"
+ },
+ {
+  "entry": "library:spotify",
+  "provider": "spotify",
+  "genre": null,
+  "trackId": "spotify:3Cc0JCkWuhyTnhwN7NwPoL",
+  "label": "Karamelo Santo - Jarillero",
+  "legacy": false
+ },
+ {
+  "entry": "library:spotify",
+  "provider": "spotify",
+  "genre": null,
+  "trackId": "spotify:1iTszHAn1xdXt06oBWWj7N",
+  "label": "Yerba Buena - El Burrito",
+  "legacy": false
+ },
+ {
+  "entry": "library:spotify",
+  "provider": "spotify",
+  "genre": null,
+  "trackId": "spotify:4ggiDYAkJ7Yk8d5xOr7Xjo",
+  "label": "Reik, Ozuna, Wisin - Me Niego (feat. Ozuna & Wisin)",
+  "legacy": false
+ },
+ {
+  "entry": "library:spotify",
+  "provider": "spotify",
+  "genre": null,
+  "trackId": "spotify:6YTBfxkdGce9pLEy9jG9Jo",
+  "label": "Sergio Mendes & Brasil '66 - Mais Que Nada",
+  "legacy": false
+ },
+ {
+  "entry": "library:spotify",
+  "provider": "spotify",
+  "genre": null,
+  "trackId": "spotify:2VRLDyUSV5krEJOjFwsWas",
+  "label": "Joe Dassin - Le petit pain au chocolat",
+  "legacy": false
+ },
+ {
+  "entry": "library:spotify",
+  "provider": "spotify",
+  "genre": null,
+  "trackId": "spotify:0QUUHlLuapMAwf9DiNZqTa",
+  "label": "AUGUXT - Can't Define",
+  "legacy": false
+ },
+ {
+  "entry": "library:youtube",
+  "provider": "youtube",
+  "genre": null,
+  "trackId": "youtube:qR1hH637ups",
+  "label": "The Cairn String Quartet - Get Lucky",
+  "legacy": false
+ },
+ {
+  "entry": "library:youtube",
+  "provider": "youtube",
+  "genre": null,
+  "trackId": "youtube:sWjDbU4KT2M",
+  "label": "David Henry - TENNESSEE ERNIE ~ CATFISH BOOGIE ~ 1953",
+  "legacy": false
+ },
+ {
+  "entry": "library:youtube",
+  "provider": "youtube",
+  "genre": null,
+  "trackId": "youtube:rRJfPweIcL0",
+  "label": " - Big Thief - Mary (Live on The Current)",
+  "legacy": false
+ },
+ {
+  "entry": "library:bandcamp",
+  "provider": "bandcamp",
+  "genre": null,
+  "trackId": "bandcamp:46ce4ac73066d6f75566444dbab85f2a9faacde630ae7314bb975449b479214f",
+  "label": "Andy Kittner - Mind Drift",
+  "legacy": false
+ },
+ {
+  "entry": "library:bandcamp",
+  "provider": "bandcamp",
+  "genre": null,
+  "trackId": "bandcamp:2ef74e38615f9f7981267556c60373f21a02d6b3708e2b1cd7369507e827f141",
+  "label": "Djrum - Chris Watson - Glastonbury Ocean Soundscape",
+  "legacy": false
+ },
+ {
+  "entry": "library:bandcamp",
+  "provider": "bandcamp",
+  "genre": null,
+  "trackId": "bandcamp:d8910f9239ca1b347fecb9908eb07c5144fe30e8b29c5c2d4081dffdd7d42ac1",
+  "label": "Rabea Massaad - OUTER",
+  "legacy": false
+ },
+ {
+  "entry": "library:bandcamp",
+  "provider": "bandcamp",
+  "genre": null,
+  "trackId": "bandcamp:385ca88e0391f333984169ae91c838a7793f0a47c0b5dd2ab49371be9b5454f1",
+  "label": "Floating Points, Pharoah Sanders & The London Symphony Orchestra - Movement 8",
+  "legacy": false
+ },
+ {
+  "entry": "library:traxsource",
+  "provider": "traxsource",
+  "genre": "afro-latin-brazilian",
+  "trackId": "traxsource:15100446",
+  "label": "Dj David Torres - Ritmo Y Sabor",
+  "legacy": false
+ },
+ {
+  "entry": "library:traxsource",
+  "provider": "traxsource",
+  "genre": "melodic-progressive-house",
+  "trackId": "traxsource:14989416",
+  "label": "John Drummer - Dark World",
+  "legacy": false
+ },
+ {
+  "entry": "library:traxsource",
+  "provider": "traxsource",
+  "genre": "afro-latin-brazilian",
+  "trackId": "traxsource:15008937",
+  "label": "Adala - Que Rompe",
+  "legacy": false
+ },
+ {
+  "entry": "library:traxsource",
+  "provider": "traxsource",
+  "genre": "afro-house",
+  "trackId": "traxsource:14778785",
+  "label": "Masaki Morii - Mars",
+  "legacy": false
+ },
+ {
+  "entry": "library:beatport",
+  "provider": "beatport",
+  "genre": null,
+  "trackId": "beatport:21628116",
+  "label": "Modjo, Sparrow & Barbossa, Koshi, Daymaan, Sparrow (CH) - Lady (Hear Me Tonight) - Remix",
+  "legacy": true
+ },
+ {
+  "entry": "library:beatport",
+  "provider": "beatport",
+  "genre": null,
+  "trackId": "beatport:30233843",
+  "label": "Provi - Bamboleo",
+  "legacy": true
+ },
+ {
+  "entry": "library:beatport",
+  "provider": "beatport",
+  "genre": null,
+  "trackId": "beatport:4258701",
+  "label": "Ninetoes - Finder",
+  "legacy": true
+ },
+ {
+  "entry": "library:beatport",
+  "provider": "beatport",
+  "genre": null,
+  "trackId": "beatport:30440762",
+  "label": "Bun Xapa - Bun Is Bun!",
+  "legacy": true
+ },
+ {
+  "entry": "library:lastfm",
+  "provider": "lastfm",
+  "genre": null,
+  "trackId": "lastfm:12b792580b2a0d2f5529c5116d5810e81226b7ab8a53099a25dc6eaefb8c9e4a",
+  "label": "Bob Dylan - Absolutely Sweet Marie",
+  "legacy": true
+ },
+ {
+  "entry": "library:lastfm",
+  "provider": "lastfm",
+  "genre": null,
+  "trackId": "lastfm:cb42dc989e2de2246b672d9bccfcecbd23cd65261d212a87a7b62ea126e7bc2b",
+  "label": "Beirut - Elephant Gun",
+  "legacy": true
+ },
+ {
+  "entry": "library:lastfm",
+  "provider": "lastfm",
+  "genre": null,
+  "trackId": "lastfm:85c24b6e739ae20d1f11ff4492f4d55f1b72d750b0ac474576feffb68332f9b0",
+  "label": "Bob Dylan - Lay Lady Lay",
+  "legacy": true
+ },
+ {
+  "entry": "library:lastfm",
+  "provider": "lastfm",
+  "genre": null,
+  "trackId": "lastfm:39f55296f3c294f6cece54d2e1d6ad6ce96e5c850e35baeebb6987531941d24f",
+  "label": "Mumford & Sons - White Blank Page",
+  "legacy": true
+ },
+ {
+  "entry": "library:lastfm",
+  "provider": "lastfm",
+  "genre": null,
+  "trackId": "lastfm:d3cbad997b62f1249e55883e6e3c4b7cc36bb4a698ce96a9a5d36ca69900cb98",
+  "label": "哲德思刻 - 和日本老爷子在文具店 chill mix | The Shoten 006 | michika | house afro tribal",
+  "legacy": true
+ },
+ {
+  "entry": "library:lastfm",
+  "provider": "lastfm",
+  "genre": null,
+  "trackId": "lastfm:6379434a2c210aeb1ee2abedb951d152a6ca825c7d8b1cd3b688926d0e5cee7c",
+  "label": "Osunlade - My Reflection",
+  "legacy": true
+ },
+ {
+  "entry": "library:import",
+  "provider": "import",
+  "genre": null,
+  "trackId": "import:ecc7165c697151c100f5a39a3472222c16bf4e6b5caaf0df87c3b6e57b9cb483",
+  "label": "Melé, Wonky Logic - The Light ((4:26))",
+  "legacy": true
+ },
+ {
+  "entry": "library:import",
+  "provider": "import",
+  "genre": null,
+  "trackId": "import:adfa0fa1cf27ecd42b241346dc4007f0985b66e3547e852e7f335f334300db5b",
+  "label": "Cut Capers - Home",
+  "legacy": true
+ },
+ {
+  "entry": "library:import",
+  "provider": "import",
+  "genre": null,
+  "trackId": "import:ed6341cf97c000ee4392234bae37fd7d5e1837d9709592ac7574c9fe8733b6a7",
+  "label": "Dj Tempo-Range - Six Feet Underground",
+  "legacy": true
+ },
+ {
+  "entry": "library:import",
+  "provider": "import",
+  "genre": null,
+  "trackId": "import:551962d11e57323898237d14b2f333fdeeb3793ab5749ec120a454f8521546fd",
+  "label": "Ben Howard - Oats in the Water",
+  "legacy": true
+ },
+ {
+  "entry": "library:import",
+  "provider": "import",
+  "genre": null,
+  "trackId": "import:39304b385db34421b98e6c02ebe3dfe44eb5f7f97183c8cff043e4965dd300c5",
+  "label": "Shadu - Playback",
+  "legacy": true
+ },
+ {
+  "entry": "library:import",
+  "provider": "import",
+  "genre": null,
+  "trackId": "import:edcc47dfe25d56694bf9d42be1f9f71afc6f6ea5b5262a0d76fbdef2d18d5902",
+  "label": "Zara Larsson - Midnight Sun",
+  "legacy": true
+ },
+ {
+  "entry": "library:catalog",
+  "provider": "catalog",
+  "genre": null,
+  "trackId": "catalog:musicbrainz:6407b0b1-f241-4fe7-9ea1-869fd3b7a6a1:1:6:1:864b8f27-8acc-4530-a2ce-2720f7445bd8",
+  "label": "Ziroq - Que pena",
+  "legacy": false
+ },
+ {
+  "entry": "library:catalog",
+  "provider": "catalog",
+  "genre": null,
+  "trackId": "catalog:musicbrainz:c57f36f3-dc7c-4635-ab41-8d2ab0650c4f:1:18:1:1ef2c756-2213-47c1-9593-3e70de4b7cd6",
+  "label": "Peter, Paul & Mary - If I Had a Hammer",
+  "legacy": false
+ },
+ {
+  "entry": "library:catalog",
+  "provider": "catalog",
+  "genre": null,
+  "trackId": "catalog:discogs:0fa32b54963d4a229a2badd5b9b0bf56659030a8040f968e1b82d062351cb89e",
+  "label": "Gillian Welch - Strange Isabella",
+  "legacy": false
+ },
+ {
+  "entry": "library:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": null,
+  "trackId": "musicbrainz:28ea14d7-b8f6-4613-8497-4c330e04b624",
+  "label": "Sophia Loren - S'agapo",
+  "legacy": false
+ },
+ {
+  "entry": "library:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": null,
+  "trackId": "musicbrainz:36d3a2fe-4648-4095-9b26-74bde93f37d5",
+  "label": "Mangadrive - Random Access Memories",
+  "legacy": false
+ },
+ {
+  "entry": "library:musicbrainz",
+  "provider": "musicbrainz",
+  "genre": null,
+  "trackId": "musicbrainz:2ded0a31-430c-417f-9720-a12aa6675a28",
+  "label": "Δέσποινα Βανδή - Gia",
+  "legacy": false
+ },
+ {
+  "entry": "library:monochrome",
+  "provider": "monochrome",
+  "genre": null,
+  "trackId": "monochrome:240724934819921920",
+  "label": "Fruit Bats - Rushin' River Valley",
+  "legacy": false
+ },
+ {
+  "entry": "library:monochrome",
+  "provider": "monochrome",
+  "genre": null,
+  "trackId": "monochrome:203208841746186240",
+  "label": "Gillian Welch - Barroom Girls",
+  "legacy": false
+ },
+ {
+  "entry": "library:monochrome",
+  "provider": "monochrome",
+  "genre": null,
+  "trackId": "monochrome:213761188147286016",
+  "label": "Stamatis Kraounakis - Poso S' Agapo",
+  "legacy": false
+ },
+ {
+  "entry": "library:soundcloud",
+  "provider": "soundcloud",
+  "genre": null,
+  "trackId": "soundcloud:2267198612",
+  "label": "V-ENTAQ - BURRATA",
+  "legacy": false
+ },
+ {
+  "entry": "library:soundcloud",
+  "provider": "soundcloud",
+  "genre": null,
+  "trackId": "soundcloud:1309196527",
+  "label": "Fred again.., Swedish House Mafia - Turn On The Lights again.. (feat. Future)",
+  "legacy": false
+ },
+ {
+  "entry": "library:subsonic",
+  "provider": "subsonic",
+  "genre": "metal",
+  "trackId": "subsonic:5e8cb0fdbd9a59fdc9d9f79449b53b0ca4909664e091406549804e814cd7a370.M2tvZ3BSbHp0cFF1YjFDY1U1cjJ1Sg",
+  "label": "RHESUS - Hubo un tiempo",
+  "legacy": false
+ },
+ {
+  "entry": "library:subsonic",
+  "provider": "subsonic",
+  "genre": null,
+  "trackId": "subsonic:5e8cb0fdbd9a59fdc9d9f79449b53b0ca4909664e091406549804e814cd7a370.eGRySjM3eng4cnpydnpTQ3FGeDB2dA",
+  "label": "CritiquesMaster - Joni Mitchell - Both Sides Now (HD)",
+  "legacy": false
+ },
+ {
+  "entry": "library:jellyfin",
+  "provider": "jellyfin",
+  "genre": "alternative-punk",
+  "trackId": "jellyfin:4ebaeef310d15badc230d8f2e4bbc38ea43ac4ebb3a5ec411ee4a6f85b39d63a.NTk0ZDA0OGQ5NTEwYjdhY2Y5MDYyYzUzMWJmYmZiZjY",
+  "label": "The Killers - On Top",
+  "legacy": false
+ },
+ {
+  "entry": "library:jellyfin",
+  "provider": "jellyfin",
+  "genre": "alternative-punk",
+  "trackId": "jellyfin:4ebaeef310d15badc230d8f2e4bbc38ea43ac4ebb3a5ec411ee4a6f85b39d63a.YWFiOTRiNjJjMGY2NzhmMWJjMTZmMWNlMGZiZWMxZDQ",
+  "label": "The Killers - Believe Me Natalie",
+  "legacy": false
+ },
+ {
+  "entry": "library:radio_song",
+  "provider": "radio_song",
+  "genre": null,
+  "trackId": "radio_song:fc351a85c41e0800323dbd900e7c57266832c38f1a1f578c47ba55668bf00af8",
+  "label": "MiicSoul - Leave the Town Dead.",
+  "legacy": false
+ },
+ {
+  "entry": "library:radio_song",
+  "provider": "radio_song",
+  "genre": null,
+  "trackId": "radio_song:a9f05abed4bbda4d66af5504ddaedf022569c2d479f45b96db35960a23066717",
+  "label": "Patti Smith - Nine",
+  "legacy": false
+ },
+ {
+  "entry": "library:radio_song",
+  "provider": "radio_song",
+  "genre": null,
+  "trackId": "radio_song:2b685922f48a84e63f8a8c084d6af62c9f81352cfd93bbb568c4683e8b43557e",
+  "label": "Peter Gabriel - Won't Stand Down (Bright-Side Mix)",
+  "legacy": false
+ },
+ {
+  "entry": "library:radio_song",
+  "provider": "radio_song",
+  "genre": null,
+  "trackId": "radio_song:ed8abbe31856794f2ec053c8ec91706670e2de4d6bbfb4e3bb1bf82af8119c30",
+  "label": "Cherry Chola & Chico Sonido - Flotando",
+  "legacy": false
+ },
+ {
+  "entry": "release:musicbrainz",
+  "provider": "catalog",
+  "genre": null,
+  "trackId": "catalog:musicbrainz:f6208ce8-0043-49f9-946b-ffba6a5dcc46:1:2:1:be02f232-99d0-44ad-a7b4-19507d6352bc",
+  "label": "Fela Ransome Kuti & the Africa 70 - Go Slow"
+ },
+ {
+  "entry": "release:musicbrainz",
+  "provider": "catalog",
+  "genre": null,
+  "trackId": "catalog:musicbrainz:af3a09c5-d484-4091-abb1-382a06aae029:1:A2:1:48e372e8-de66-4970-8cdc-4aed68e57f4b",
+  "label": "Miles Davis - Chance It"
+ }
+]

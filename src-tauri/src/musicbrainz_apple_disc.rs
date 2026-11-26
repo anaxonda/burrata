@@ -883,6 +883,59 @@ pub(crate) async fn prepare_playback_track(
     .await
 }
 
+/// Process-local memory of recent lookup outcomes, keyed by the request
+/// fingerprint. A saved track's positive proof is also persisted in the
+/// provider cache; this covers what that cache does not: unsaved rows (search
+/// results, release pages) and lookups that found no disc or ran out of time.
+/// Without it every replay of such a track waits up to four seconds again
+/// before an already verified source can be used. An answered lookup (disc
+/// found or not) is kept for 15 minutes; an unanswered one (deadline reached)
+/// only briefly, so one slow lookup does not hide a real disc for long.
+const RECENT_OUTCOME_TTL: Duration = Duration::from_secs(15 * 60);
+const UNANSWERED_OUTCOME_TTL: Duration = Duration::from_secs(90);
+const RECENT_OUTCOME_LIMIT: usize = 512;
+// Value: (expiry, outcome).
+static RECENT_OUTCOMES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, (Instant, Option<VerifiedAppleDisc>)>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn recent_outcome(fingerprint: &str) -> Option<Option<VerifiedAppleDisc>> {
+    // Unit tests drive the same request through scripted lookups; keep them
+    // independent of each other's outcomes.
+    if cfg!(test) {
+        return None;
+    }
+    lookup_recent_outcome(fingerprint)
+}
+
+fn lookup_recent_outcome(fingerprint: &str) -> Option<Option<VerifiedAppleDisc>> {
+    let outcomes = RECENT_OUTCOMES.lock().ok()?;
+    outcomes
+        .get(fingerprint)
+        .filter(|(expires, _)| Instant::now() < *expires)
+        .map(|(_, proof)| proof.clone())
+}
+
+fn remember_outcome(fingerprint: &str, proof: Option<VerifiedAppleDisc>, ttl: Duration) {
+    if cfg!(test) {
+        return;
+    }
+    store_recent_outcome(fingerprint, proof, ttl);
+}
+
+fn store_recent_outcome(fingerprint: &str, proof: Option<VerifiedAppleDisc>, ttl: Duration) {
+    if let Ok(mut outcomes) = RECENT_OUTCOMES.lock() {
+        if outcomes.len() >= RECENT_OUTCOME_LIMIT {
+            let now = Instant::now();
+            outcomes.retain(|_, (expires, _)| now < *expires);
+            if outcomes.len() >= RECENT_OUTCOME_LIMIT {
+                outcomes.clear();
+            }
+        }
+        outcomes.insert(fingerprint.to_owned(), (Instant::now() + ttl, proof));
+    }
+}
+
 async fn prepare_playback_with_lookup(
     store: &Store,
     track: &Track,
@@ -928,12 +981,24 @@ async fn prepare_playback_with_lookup(
             );
         }
     }
+    if let Some(remembered) = recent_outcome(&fingerprint) {
+        if *cancel.borrow() {
+            return Err("Cancelled".into());
+        }
+        return Ok(remembered.and_then(|proof| playback_projection(track, proof)));
+    }
     let proof = tokio::select! {
         biased;
         _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
-        _ = tokio::time::sleep_until(deadline) => return Ok(None),
+        _ = tokio::time::sleep_until(deadline) => {
+            // An unanswered lookup is remembered as "no disc" briefly so an
+            // immediate replay does not wait again; it is retried after that.
+            remember_outcome(&fingerprint, None, UNANSWERED_OUTCOME_TTL);
+            return Ok(None);
+        }
         result = lookup => result?,
     };
+    remember_outcome(&fingerprint, proof.clone(), RECENT_OUTCOME_TTL);
     let unchanged = store.get_track(&track.id)? == saved;
     if *cancel.borrow() {
         return Err("Cancelled".into());
@@ -964,6 +1029,20 @@ pub(crate) mod tests {
     use super::*;
     use serde_json::json;
     use std::cell::RefCell;
+
+    #[test]
+    fn recent_lookup_outcomes_are_remembered_per_request_fingerprint() {
+        let key = "recent-outcome-test-fingerprint";
+        assert!(lookup_recent_outcome(key).is_none());
+        store_recent_outcome(key, None, RECENT_OUTCOME_TTL);
+        // "No disc" (or an unanswered lookup) is remembered as such.
+        assert!(matches!(lookup_recent_outcome(key), Some(None)));
+        assert!(lookup_recent_outcome("another-request").is_none());
+        // An expired entry is no longer served.
+        let expired = "recent-outcome-test-expired";
+        store_recent_outcome(expired, None, Duration::ZERO);
+        assert!(lookup_recent_outcome(expired).is_none());
+    }
 
     const RECORDING_ID: &str = "5a6316c5-32f8-4792-b10a-e83cfee63bab";
     const MB_TITLE: &str = "J.S. Bach: Brandenburg Concerto No.3 in G, BWV 1048 - 1. (Allegro)";

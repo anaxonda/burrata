@@ -23,6 +23,7 @@ def commands():
         ["cargo", "test", "--locked", "--manifest-path", "scripts/heldout-matching/Cargo.toml"],
         ["cargo", "run", "--locked", "--manifest-path", "scripts/matching-audit/Cargo.toml", "--bin", "stage5-matrix", "--", "src-tauri/tests/fixtures/recording-match-stage5-matrix-v1.json"],
         ["cargo", "run", "--locked", "--manifest-path", "scripts/heldout-matching/Cargo.toml", "--", "docs/fixtures/recording-match-stage5-heldout-catalog-v4.json"],
+        ["cargo", "run", "--locked", "--manifest-path", "scripts/heldout-matching/Cargo.toml", "--bin", "corpus", "--", "docs/fixtures/matching-corpus/corpus-v1.json"],
     ]
 
 

@@ -3,6 +3,7 @@ name = "burrata-heldout-matching"
 version = "0.0.0"
 edition = "2021"
 publish = false
+default-run = "burrata-heldout-matching"
 
 [dependencies]
 chrono = { version = "0.4", default-features = false }

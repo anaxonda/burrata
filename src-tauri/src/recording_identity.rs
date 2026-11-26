@@ -269,6 +269,7 @@ pub fn parse_recording_text(value: &str) -> ParsedRecordingText {
             let annotation = tags
                 .or_else(|| crate::matching::split_balanced_trailing_parenthetical(remaining))
                 .or_else(|| crate::matching::split_balanced_trailing_square_group(remaining))
+                .or_else(|| trailing_dash_presentation(remaining))
                 .or_else(|| trailing_dash_version(remaining))
                 .or_else(|| trailing_feature_credit(remaining));
             let Some((base, label)) = annotation else {
@@ -276,7 +277,10 @@ pub fn parse_recording_text(value: &str) -> ParsedRecordingText {
             };
             let label_key = crate::matching::normalize(label);
             let parsed = parse_title(remaining);
-            let kind = if tags.is_some() || is_presentation_label(label) {
+            let kind = if tags.is_some()
+                || is_presentation_label(label)
+                || is_display_runtime_label(label)
+            {
                 AnnotationKind::Presentation
             } else if parsed.version.is_some()
                 || matches!(
@@ -334,6 +338,22 @@ pub fn parse_recording_text(value: &str) -> ParsedRecordingText {
     let key = crate::matching::normalize_title_ignoring_intraword_apostrophes(&result.base_title);
     result.normalized_title_key = (!key.is_empty()).then_some(key);
     result
+}
+
+/// A spaced-dash presentation suffix ("Song (feat. X) - Official Video").
+/// Only the fixed presentation vocabulary qualifies, so a dash title or an
+/// edition label is never peeled here. A single word ("Audio", "Lyrics",
+/// "HD") after a dash may be the song title of an "Artist - Title" caption,
+/// so only multi-word labels are peeled.
+fn trailing_dash_presentation(value: &str) -> Option<(&str, &str)> {
+    let (base, label) = value
+        .rsplit_once(" - ")
+        .or_else(|| value.rsplit_once(" – "))
+        .or_else(|| value.rsplit_once(" — "))?;
+    (!base.trim().is_empty()
+        && label.split_whitespace().nth(1).is_some()
+        && is_presentation_label(label))
+    .then_some((base, label))
 }
 
 fn trailing_promotion_tags(value: &str) -> Option<(&str, &str)> {
@@ -928,16 +948,57 @@ fn bracketed_feature_credit(label: &str) -> Option<&str> {
 }
 
 pub(crate) fn is_presentation_label(label: &str) -> bool {
+    let normalized = crate::matching::normalize(label);
+    if is_known_presentation_label(&normalized) {
+        return true;
+    }
+    // Uploads often decorate a known presentation label with a picture or
+    // sound quality marker: "Official HD Video", "Official Video 4K",
+    // "Audio HQ", or the marker alone ("HD"). Such markers describe the
+    // upload, never the recording. Only the fixed marker words are removed;
+    // anything else (remaster, live, remix, ...) stays recording evidence.
+    let words = normalized.split(' ').collect::<Vec<_>>();
+    let kept = words
+        .iter()
+        .copied()
+        .filter(|word| !is_upload_quality_marker(word))
+        .collect::<Vec<_>>();
+    if kept.len() == words.len() {
+        return false;
+    }
+    kept.is_empty() || is_known_presentation_label(&kept.join(" "))
+}
+
+/// A bracketed display clock ("(4:26)", or "((4:26))" from imports that
+/// wrapped an already parenthesized runtime) is catalog timing, never part of
+/// the title or an edition label.
+fn is_display_runtime_label(label: &str) -> bool {
+    let label = label.trim();
+    crate::matching::parse_runtime_only_version(label).is_some()
+        || crate::matching::parse_runtime_only_version(&format!("({label})")).is_some()
+}
+
+fn is_upload_quality_marker(word: &str) -> bool {
     matches!(
-        crate::matching::normalize(label).as_str(),
+        word,
+        "hd" | "hq" | "uhd" | "4k" | "8k" | "1080p" | "720p" | "2160p" | "60fps"
+    )
+}
+
+fn is_known_presentation_label(normalized: &str) -> bool {
+    matches!(
+        normalized,
         "audio"
             | "official audio"
             | "audio oficial"
             | "official video"
             | "official music video"
             | "official lyric video"
+            | "official lyrics video"
             | "lyric video"
+            | "lyrics video"
             | "lyrics"
+            | "official visualizer"
             | "visualizer"
             | "video oficial"
             | "vídeo oficial"
@@ -1364,6 +1425,54 @@ fn trailing_feature_credit(value: &str) -> Option<(&str, &str)> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn upload_quality_markers_keep_presentation_labels_presentational() {
+        for label in [
+            "Official HD Video",
+            "Official Video HD",
+            "Official Music Video 4K",
+            "Audio HQ",
+            "HD",
+            "Official Lyrics Video",
+        ] {
+            assert!(is_presentation_label(label), "{label}");
+            let parsed = parse_recording_text(&format!("Last Nite ({label})"));
+            assert_eq!(
+                parsed.normalized_title_key.as_deref(),
+                Some("last nite"),
+                "{label}"
+            );
+        }
+        for caption in [
+            "Home (feat. Lady B) - Official Video",
+            "'Home' (feat. Lady B) - Official Video",
+        ] {
+            let parsed = parse_recording_text(caption);
+            assert_eq!(
+                parsed.normalized_title_key.as_deref(),
+                Some("home"),
+                "{caption}"
+            );
+        }
+        // A one-word label after a dash may be the title itself ("LSD - Audio").
+        assert!(trailing_dash_presentation("LSD - Audio").is_none());
+        assert!(trailing_dash_presentation("Burn - Lyrics").is_none());
+        assert!(trailing_dash_presentation("Home - Official Video").is_some());
+        // An import that wrapped the runtime twice keeps only the title.
+        let parsed = parse_recording_text("The Light ((4:26))");
+        assert_eq!(parsed.normalized_title_key.as_deref(), Some("the light"));
+        assert_eq!(parsed.annotations[0].kind, AnnotationKind::Presentation);
+        // Quality words never hide recording evidence that remains.
+        for label in [
+            "4K Remaster",
+            "Live HD",
+            "HD Remix",
+            "Official HD",
+            "HD Version",
+        ] {
+            assert!(!is_presentation_label(label), "{label}");
+        }
+    }
     #[test]
     fn video_editions_are_semantic_versions_across_languages() {
         for label in [

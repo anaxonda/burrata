@@ -51,7 +51,14 @@ static CATALOGUE_COMPOSERS: &[(&str, CatalogueComposer)] = &[
             id: "handel",
             name: "George Frideric Handel",
             surnames: &["handel", "haendel", "hendel"],
-            given: &["george", "georg", "frideric", "friedrich", "frederic", "frederick"],
+            given: &[
+                "george",
+                "georg",
+                "frideric",
+                "friedrich",
+                "frederic",
+                "frederick",
+            ],
         },
     ),
     (
@@ -224,7 +231,9 @@ pub(crate) fn catalogue_numbers(title: &str) -> Vec<CatalogueNumber> {
                 None,
             )
         } else {
-            let Some(prefix) = captures.name("prefix").and_then(|m| canonical_prefix(m.as_str()))
+            let Some(prefix) = captures
+                .name("prefix")
+                .and_then(|m| canonical_prefix(m.as_str()))
             else {
                 continue;
             };
@@ -444,24 +453,83 @@ pub(crate) fn credit_name_matches(credit: &str, segment: &str) -> bool {
 /// a performer. Conductor-composers (Britten, Bernstein, Previn, Boulez…)
 /// are intentionally absent: they are usually credited as performers.
 static KNOWN_COMPOSERS: &[&str] = &[
-    "Johann Sebastian Bach", "Wolfgang Amadeus Mozart", "Ludwig van Beethoven",
-    "Frédéric Chopin", "Fryderyk Chopin", "Claude Debussy", "Igor Stravinsky", "Gustav Holst",
-    "Felix Mendelssohn", "Antonio Vivaldi", "Pyotr Ilyich Tchaikovsky", "Peter Tchaikovsky",
-    "Johannes Brahms", "Franz Schubert", "Robert Schumann", "Clara Schumann", "Joseph Haydn",
-    "George Frideric Handel", "Georg Friedrich Händel", "Franz Liszt", "Maurice Ravel",
-    "Sergei Rachmaninoff", "Sergei Rachmaninov", "Sergei Prokofiev", "Dmitri Shostakovich",
-    "Gustav Mahler", "Anton Bruckner", "Antonín Dvořák", "Edvard Grieg", "Jean Sibelius",
-    "Edward Elgar", "Giuseppe Verdi", "Giacomo Puccini", "Gioachino Rossini", "Richard Wagner",
-    "Richard Strauss", "Erik Satie", "Gabriel Fauré", "Camille Saint-Saëns", "Hector Berlioz",
-    "Georges Bizet", "Modest Mussorgsky", "Nikolai Rimsky-Korsakov", "Béla Bartók",
-    "Henry Purcell", "Claudio Monteverdi", "Georg Philipp Telemann", "Johann Pachelbel",
-    "Tomaso Albinoni", "Arcangelo Corelli", "Domenico Scarlatti", "Niccolò Paganini",
-    "Ralph Vaughan Williams", "Samuel Barber", "Aaron Copland", "Dieterich Buxtehude",
-    "Jean-Philippe Rameau", "François Couperin", "Christoph Willibald Gluck", "Carl Maria von Weber",
-    "Gaetano Donizetti", "Vincenzo Bellini", "César Franck", "Jules Massenet", "Leoš Janáček",
-    "Bedřich Smetana", "Alexander Borodin", "Alexander Scriabin", "Arnold Schoenberg",
-    "Alban Berg", "Anton Webern", "Olivier Messiaen", "Francis Poulenc", "Manuel de Falla",
-    "Isaac Albéniz", "Enrique Granados", "Heinrich Schütz",
+    "Johann Sebastian Bach",
+    "Wolfgang Amadeus Mozart",
+    "Ludwig van Beethoven",
+    "Frédéric Chopin",
+    "Fryderyk Chopin",
+    "Claude Debussy",
+    "Igor Stravinsky",
+    "Gustav Holst",
+    "Felix Mendelssohn",
+    "Antonio Vivaldi",
+    "Pyotr Ilyich Tchaikovsky",
+    "Peter Tchaikovsky",
+    "Johannes Brahms",
+    "Franz Schubert",
+    "Robert Schumann",
+    "Clara Schumann",
+    "Joseph Haydn",
+    "George Frideric Handel",
+    "Georg Friedrich Händel",
+    "Franz Liszt",
+    "Maurice Ravel",
+    "Sergei Rachmaninoff",
+    "Sergei Rachmaninov",
+    "Sergei Prokofiev",
+    "Dmitri Shostakovich",
+    "Gustav Mahler",
+    "Anton Bruckner",
+    "Antonín Dvořák",
+    "Edvard Grieg",
+    "Jean Sibelius",
+    "Edward Elgar",
+    "Giuseppe Verdi",
+    "Giacomo Puccini",
+    "Gioachino Rossini",
+    "Richard Wagner",
+    "Richard Strauss",
+    "Erik Satie",
+    "Gabriel Fauré",
+    "Camille Saint-Saëns",
+    "Hector Berlioz",
+    "Georges Bizet",
+    "Modest Mussorgsky",
+    "Nikolai Rimsky-Korsakov",
+    "Béla Bartók",
+    "Henry Purcell",
+    "Claudio Monteverdi",
+    "Georg Philipp Telemann",
+    "Johann Pachelbel",
+    "Tomaso Albinoni",
+    "Arcangelo Corelli",
+    "Domenico Scarlatti",
+    "Niccolò Paganini",
+    "Ralph Vaughan Williams",
+    "Samuel Barber",
+    "Aaron Copland",
+    "Dieterich Buxtehude",
+    "Jean-Philippe Rameau",
+    "François Couperin",
+    "Christoph Willibald Gluck",
+    "Carl Maria von Weber",
+    "Gaetano Donizetti",
+    "Vincenzo Bellini",
+    "César Franck",
+    "Jules Massenet",
+    "Leoš Janáček",
+    "Bedřich Smetana",
+    "Alexander Borodin",
+    "Alexander Scriabin",
+    "Arnold Schoenberg",
+    "Alban Berg",
+    "Anton Webern",
+    "Olivier Messiaen",
+    "Francis Poulenc",
+    "Manuel de Falla",
+    "Isaac Albéniz",
+    "Enrique Granados",
+    "Heinrich Schütz",
 ];
 
 pub(crate) fn is_known_composer(credit: &str) -> bool {
@@ -514,7 +582,10 @@ fn roman_ordinal(token: &str) -> Option<u8> {
 
 fn ordinal_value(token: &str) -> Option<u8> {
     if token.bytes().all(|b| b.is_ascii_digit()) {
-        return token.parse::<u8>().ok().filter(|value| (1..=99).contains(value));
+        return token
+            .parse::<u8>()
+            .ok()
+            .filter(|value| (1..=99).contains(value));
     }
     roman_ordinal(token).filter(|value| *value <= 20)
 }
@@ -606,9 +677,25 @@ fn canonical_tokens(text: &str) -> Vec<String> {
 }
 
 const VERSION_WORDS: [&str; 19] = [
-    "live", "remaster", "version", "mix", "edit", "arr", "mono", "stereo", "demo", "take",
-    "instrumental", "excerpt", "bonus", "transcr", "orchestrat", "recorded", "rehearsal",
-    "reprise", "synth",
+    "live",
+    "remaster",
+    "version",
+    "mix",
+    "edit",
+    "arr",
+    "mono",
+    "stereo",
+    "demo",
+    "take",
+    "instrumental",
+    "excerpt",
+    "bonus",
+    "transcr",
+    "orchestrat",
+    "recorded",
+    "rehearsal",
+    "reprise",
+    "synth",
 ];
 
 fn is_nickname(inner: &str) -> bool {
@@ -617,9 +704,11 @@ fn is_nickname(inner: &str) -> bool {
     !words.is_empty()
         && words.len() <= 5
         && inner.chars().all(|c| !c.is_ascii_digit())
-        && !words
-            .iter()
-            .any(|word| VERSION_WORDS.iter().any(|version| word.starts_with(version)))
+        && !words.iter().any(|word| {
+            VERSION_WORDS
+                .iter()
+                .any(|version| word.starts_with(version))
+        })
 }
 
 /// Strip a work nickname placed directly after the catalogue number:
@@ -714,7 +803,11 @@ fn keys_agree(requested: &[String], observed: &[String]) -> bool {
 fn version_words(tokens: &[String]) -> Vec<String> {
     tokens
         .iter()
-        .filter(|token| VERSION_WORDS.iter().any(|version| token.starts_with(version)))
+        .filter(|token| {
+            VERSION_WORDS
+                .iter()
+                .any(|version| token.starts_with(version))
+        })
         .cloned()
         .collect()
 }
@@ -740,7 +833,11 @@ struct PlainCaption {
 }
 
 impl PlainCaption {
-    fn parse(title: &str, credits: &ClassicalRequestCredits<'_>, request_side: bool) -> Option<Self> {
+    fn parse(
+        title: &str,
+        credits: &ClassicalRequestCredits<'_>,
+        request_side: bool,
+    ) -> Option<Self> {
         let title = title.trim();
         if title.len() > 1024 || title.chars().any(char::is_control) {
             return None;
@@ -937,7 +1034,12 @@ impl CatalogueCaption {
     /// `shared_prefixes_only`: one side adds a composer catalogue the other
     /// omits ("Op. 64" against "Op. 64, MWV O14"); compare only catalogue
     /// systems both sides use, and require at least one.
-    fn compatible(&self, other: &Self, observed_credits: &[String], shared_prefixes_only: bool) -> bool {
+    fn compatible(
+        &self,
+        other: &Self,
+        observed_credits: &[String],
+        shared_prefixes_only: bool,
+    ) -> bool {
         let arrangement = match (&self.arrangement, &other.arrangement) {
             (Some(requested), Some(observed)) => requested.tokens == observed.tokens,
             (None, None) => true,
@@ -1035,13 +1137,215 @@ pub(crate) fn classical_catalogue_titles_equivalent_with_credits(
 /// `requested_credits` (the request's artist credits, composer included) may
 /// appear as a caption prefix ("Holst: The Planets…"); `observed_credits`
 /// (uploader/artist rows) may name a requested arranger.
+/// Generic movement and form words: a bare request made only of these
+/// ("Aria", "Allegro molto", "Prelude") names no particular piece.
+const GENERIC_MOVEMENT_WORDS: &[&str] = &[
+    "allegro",
+    "allegretto",
+    "andante",
+    "andantino",
+    "adagio",
+    "adagietto",
+    "largo",
+    "larghetto",
+    "lento",
+    "presto",
+    "prestissimo",
+    "vivace",
+    "moderato",
+    "grave",
+    "maestoso",
+    "molto",
+    "ma",
+    "non",
+    "troppo",
+    "con",
+    "brio",
+    "assai",
+    "poco",
+    "piu",
+    "più",
+    "cantabile",
+    "sostenuto",
+    "scherzo",
+    "menuetto",
+    "minuet",
+    "menuet",
+    "trio",
+    "finale",
+    "rondo",
+    "aria",
+    "prelude",
+    "prélude",
+    "praeludium",
+    "fugue",
+    "fuga",
+    "allemande",
+    "courante",
+    "sarabande",
+    "gigue",
+    "gavotte",
+    "bourrée",
+    "bourree",
+    "air",
+    "intermezzo",
+    "variation",
+    "variations",
+    "theme",
+    "overture",
+    "introduction",
+    "coda",
+    "recitative",
+    "recitativo",
+    "chorus",
+    "chorale",
+    "i",
+    "ii",
+    "iii",
+    "iv",
+    "v",
+];
+
+static TRAILING_ARRANGEMENT_GROUP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^\s*(?:arr\.?|arranged(?:\s+by)?|arrangement(?:\s+by)?|transcr\.?|transcribed(?:\s+by)?|transcription(?:\s+by)?|orch\.?|orchestrated(?:\s+by)?)\s+(?<who>[^()\[\]]{1,120})$",
+    )
+    .expect("trailing arrangement group regex")
+});
+
+fn within_one_edit(a: &str, b: &str) -> bool {
+    let (a, b) = (a.chars().collect::<Vec<_>>(), b.chars().collect::<Vec<_>>());
+    if a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let (mut i, mut j, mut edits) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            i += 1;
+            j += 1;
+            continue;
+        }
+        edits += 1;
+        if edits > 1 {
+            return false;
+        }
+        match a.len().cmp(&b.len()) {
+            std::cmp::Ordering::Greater => i += 1,
+            std::cmp::Ordering::Less => j += 1,
+            std::cmp::Ordering::Equal => {
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    edits + (a.len() - i) + (b.len() - j) <= 1
+}
+
+/// A bare movement title ("Clair de lune") names the same piece as a label
+/// caption that spells out its parent work and movement number ("Suite
+/// bergamasque, L. 75: III. Clair de lune"), just as the parent-work rule
+/// treats "Clair de lune (From Suite Bergamasque)". The caption must carry
+/// exactly one composer-unique catalogue number (so the work is pinned), a
+/// movement number, and a movement title equal to the whole request; the
+/// request must be two or more words that are not only tempo/form words.
+/// An arrangement or transcription named only by the caption must be
+/// corroborated by the request's own release context (title, version or
+/// album naming the arranger, one spelling edit allowed); otherwise the
+/// caption stays a different arrangement.
+pub(crate) fn movement_subtitle_matches(
+    requested: &str,
+    observed: &str,
+    observed_credits: &[String],
+    requested_context: &[&str],
+) -> bool {
+    if requested.len() > 512
+        || observed.len() > 1024
+        || requested.contains(':')
+        || !catalogue_numbers(requested).is_empty()
+    {
+        return false;
+    }
+    let wanted = canonical_tokens(requested);
+    if wanted.len() < 2
+        || wanted.iter().all(|token| {
+            GENERIC_MOVEMENT_WORDS.contains(&token.as_str())
+                || token.bytes().all(|b| b.is_ascii_digit())
+        })
+    {
+        return false;
+    }
+    let mut caption = observed.trim();
+    let mut arranger: Option<Vec<String>> = None;
+    for _ in 0..4 {
+        let Some((base, label)) = crate::matching::split_balanced_trailing_parenthetical(caption)
+            .or_else(|| crate::matching::split_balanced_trailing_square_group(caption))
+        else {
+            break;
+        };
+        if crate::recording_identity::is_presentation_label(label) {
+            caption = base.trim_end();
+        } else if let Some(found) = TRAILING_ARRANGEMENT_GROUP.captures(label) {
+            if arranger.is_some() {
+                return false;
+            }
+            arranger = Some(
+                crate::recording_identity::title_search_fold(&found["who"])
+                    .split_whitespace()
+                    .filter(|word| word.chars().count() >= 3)
+                    .map(str::to_owned)
+                    .collect(),
+            );
+            caption = base.trim_end();
+        } else {
+            break;
+        }
+    }
+    let Some(parsed) = CatalogueCaption::parse(caption, observed_credits) else {
+        return false;
+    };
+    if parsed.catalogues.len() != 1
+        || !parsed.unique_catalogue
+        || parsed.ordinal.is_none()
+        || parsed.head.is_empty()
+        || parsed.arrangement.is_some()
+        || !parsed.head_versions.is_empty()
+        || parsed.tail != wanted
+    {
+        return false;
+    }
+    match arranger {
+        None => true,
+        Some(names) if names.is_empty() => false,
+        Some(names) => {
+            let context = requested_context
+                .iter()
+                .flat_map(|text| {
+                    crate::recording_identity::title_search_fold(text)
+                        .split_whitespace()
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+            names.iter().any(|name| {
+                name.chars().count() >= 5 && context.iter().any(|word| within_one_edit(word, name))
+            })
+        }
+    }
+}
+
 pub(crate) fn classical_titles_equivalent(
     requested: &str,
     observed: &str,
     requested_credits: &[String],
     observed_credits: &[String],
 ) -> bool {
-    classical_titles_equivalent_with_composers(requested, observed, requested_credits, &[], observed_credits)
+    classical_titles_equivalent_with_composers(
+        requested,
+        observed,
+        requested_credits,
+        &[],
+        observed_credits,
+    )
 }
 
 /// As [`classical_titles_equivalent`], with the request's source-declared
@@ -1067,7 +1371,9 @@ pub(crate) fn classical_titles_equivalent_with_composers(
     let (requested_base, requested_parent) = split_parent_work(requested);
     let (observed_base, observed_parent) = split_parent_work(observed);
     let parents_compatible = match (&requested_parent, &observed_parent) {
-        (Some(requested), Some(observed)) => canonical_tokens(requested) == canonical_tokens(observed),
+        (Some(requested), Some(observed)) => {
+            canonical_tokens(requested) == canonical_tokens(observed)
+        }
         _ => true,
     };
     if !parents_compatible {
@@ -1217,7 +1523,10 @@ fn classical_titles_equivalent_exact(
         return true;
     }
     let requested_credits = credits.credits;
-    match (catalogue_composer_identity(requested), catalogue_composer_identity(observed)) {
+    match (
+        catalogue_composer_identity(requested),
+        catalogue_composer_identity(observed),
+    ) {
         (Some(requested_composer), Some(observed_composer)) => {
             let shared_prefixes_only = requested_composer != observed_composer;
             if shared_prefixes_only {
@@ -1374,7 +1683,9 @@ impl NumberedMovement {
             None => None,
             Some(note) => {
                 let raw_note = note.as_str().chars().next()?;
-                let mode_text = captures.name("mode").map(|m| m.as_str().to_ascii_lowercase());
+                let mode_text = captures
+                    .name("mode")
+                    .map(|m| m.as_str().to_ascii_lowercase());
                 let german = matches!(mode_text.as_deref(), Some("dur" | "moll"));
                 let accidental_text = captures
                     .name("accidental")
@@ -1391,7 +1702,9 @@ impl NumberedMovement {
                     (true, 'b', "") => ('B', Accidental::Flat),
                     (_, 'h', _) => return None,
                     (_, note, "") => (note.to_ascii_uppercase(), Accidental::Natural),
-                    (_, note, "sharp" | "#" | "♯") => (note.to_ascii_uppercase(), Accidental::Sharp),
+                    (_, note, "sharp" | "#" | "♯") => {
+                        (note.to_ascii_uppercase(), Accidental::Sharp)
+                    }
                     (_, note, "flat" | "♭") => (note.to_ascii_uppercase(), Accidental::Flat),
                     (true, note, "is") => (note.to_ascii_uppercase(), Accidental::Sharp),
                     (true, note, "es" | "s") => (note.to_ascii_uppercase(), Accidental::Flat),
@@ -1453,9 +1766,10 @@ impl NumberedMovement {
 /// Composer prefixes may be omitted or spelled differently ("Bach" against
 /// "J.S. Bach") as long as both name the catalogue's composer.
 fn numbered_movement_titles_equivalent(requested: &str, observed: &str) -> bool {
-    let (Some(requested), Some(observed)) =
-        (NumberedMovement::parse(requested), NumberedMovement::parse(observed))
-    else {
+    let (Some(requested), Some(observed)) = (
+        NumberedMovement::parse(requested),
+        NumberedMovement::parse(observed),
+    ) else {
         return false;
     };
     if !requested.same_movement_ignoring_composer(&observed) {
@@ -1511,6 +1825,67 @@ pub(crate) fn bwv_composer_credit_matches(caption: &str, credit: &str) -> bool {
 mod catalogue_title_tests {
     use super::*;
 
+    #[test]
+    fn bare_movement_title_matches_parent_work_caption_only_with_pinned_work() {
+        let uploader = names(&["Erich Kunzel"]);
+        let caption =
+            "Erich Kunzel - Suite bergamasque, L. 75: III. Clair de lune (Official Audio)";
+        assert!(movement_subtitle_matches(
+            "Clair de lune",
+            caption,
+            &uploader,
+            &[]
+        ));
+        // A transcription named only by the caption needs the request's
+        // release context to name the arranger (one spelling edit allowed).
+        let transcribed = "Erich Kunzel - Suite bergamasque, L. 75: III. Clair de lune (Transcr. L. Stokowsky) (Official Audio)";
+        assert!(!movement_subtitle_matches(
+            "Clair de lune",
+            transcribed,
+            &uploader,
+            &["Clair de lune", "", "Greatest Hits"]
+        ));
+        assert!(movement_subtitle_matches(
+            "Clair de lune",
+            transcribed,
+            &uploader,
+            &["Clair de lune", "", "The Stokowski Sound"]
+        ));
+        // Another movement, a generic tempo-only request, an Op. number that
+        // pins no work, or a caption without a movement number never match.
+        assert!(!movement_subtitle_matches(
+            "Clair de lune",
+            "Suite bergamasque, L. 75: IV. Passepied",
+            &uploader,
+            &[]
+        ));
+        assert!(!movement_subtitle_matches(
+            "Allegro molto",
+            "Symphony No. 40 in G minor, K. 550: IV. Allegro molto",
+            &uploader,
+            &[]
+        ));
+        assert!(!movement_subtitle_matches(
+            "Clair de lune",
+            "Suite, Op. 46: III. Clair de lune",
+            &uploader,
+            &[]
+        ));
+        assert!(!movement_subtitle_matches(
+            "Clair de lune",
+            "Suite bergamasque, L. 75 - Clair de lune",
+            &uploader,
+            &[]
+        ));
+        // A pop title never reaches this path.
+        assert!(!movement_subtitle_matches(
+            "Clair de lune",
+            "Flight Facilities - Clair de Lune (Official Video)",
+            &uploader,
+            &[]
+        ));
+    }
+
     fn names(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
     }
@@ -1519,25 +1894,45 @@ mod catalogue_title_tests {
     fn catalogue_prefixes_imply_their_composers_and_op_implies_none() {
         for (title, composer) in [
             ("Cello Suite No. 1 in G Major, BWV 1007: I. Prélude", "bach"),
-            ("Symphonie Nr.41 in C-dur KV 551 (Jupiter) - 4. Molto Allegro", "mozart"),
+            (
+                "Symphonie Nr.41 in C-dur KV 551 (Jupiter) - 4. Molto Allegro",
+                "mozart",
+            ),
             ("Eine kleine Nachtmusik, K. 525: I. Allegro", "mozart"),
-            ("Concerto for Violin in F Minor, RV 297 'L'inverno': I. Allegro non molto", "vivaldi"),
+            (
+                "Concerto for Violin in F Minor, RV 297 'L'inverno': I. Allegro non molto",
+                "vivaldi",
+            ),
             ("Messiah, HWV 56: Hallelujah", "handel"),
-            ("Piano Sonata in B-flat Major, D. 960: I. Molto moderato", "schubert"),
+            (
+                "Piano Sonata in B-flat Major, D. 960: I. Molto moderato",
+                "schubert",
+            ),
             ("Piano Sonata in C Major, Hob. XVI:50: I. Allegro", "haydn"),
             ("Praeludium in G Minor, BuxWV 149", "buxtehude"),
-            ("Lieder ohne Worte VIII, Op. 102: V. Allegro vivace, MWV U194", "mendelssohn"),
+            (
+                "Lieder ohne Worte VIII, Op. 102: V. Allegro vivace, MWV U194",
+                "mendelssohn",
+            ),
         ] {
-            assert_eq!(implied_composer(title).map(|c| c.id), Some(composer), "{title}");
+            assert_eq!(
+                implied_composer(title).map(|c| c.id),
+                Some(composer),
+                "{title}"
+            );
         }
         assert!(implied_composer("Violin Concerto in D major, Op. 35: III. Finale").is_none());
         assert!(implied_composer("Symphony No. 9 in D 960 style").is_none());
         assert!(implied_composer("Mixed BWV 1007 and K. 525").is_none());
-        let numbers = catalogue_numbers("The Well-Tempered Clavier, Book 1: Prelude No. 1, BWV 846/1");
+        let numbers =
+            catalogue_numbers("The Well-Tempered Clavier, Book 1: Prelude No. 1, BWV 846/1");
         assert_eq!(numbers.len(), 1);
         assert_eq!(numbers[0].key(), "bwv 846");
         assert_eq!(numbers[0].sub.as_deref(), Some("1"));
-        assert_eq!(catalogue_numbers("Book 1, BWV 846-869: Fuga 21")[0].key(), "bwv 846-869");
+        assert_eq!(
+            catalogue_numbers("Book 1, BWV 846-869: Fuga 21")[0].key(),
+            "bwv 846-869"
+        );
     }
 
     #[test]
@@ -1546,20 +1941,48 @@ mod catalogue_title_tests {
             classical_titles_equivalent(requested, observed, &names(credits), &[])
         };
         // Parent-work annotation on one side only.
-        assert!(equivalent("Debussy: Clair de Lune", "Clair de Lune (From Suite Bergamasque)", &["Earl Wild"]));
-        assert!(equivalent("Debussy: Clair de Lune (from Suite bergamasque)", "Clair de Lune (From Suite Bergamasque)", &["Earl Wild"]));
-        assert!(!equivalent("Debussy: Clair de Lune", "Passepied (From Suite Bergamasque)", &["Earl Wild"]));
+        assert!(equivalent(
+            "Debussy: Clair de Lune",
+            "Clair de Lune (From Suite Bergamasque)",
+            &["Earl Wild"]
+        ));
+        assert!(equivalent(
+            "Debussy: Clair de Lune (from Suite bergamasque)",
+            "Clair de Lune (From Suite Bergamasque)",
+            &["Earl Wild"]
+        ));
+        assert!(!equivalent(
+            "Debussy: Clair de Lune",
+            "Passepied (From Suite Bergamasque)",
+            &["Earl Wild"]
+        ));
         assert!(!equivalent(
             "Mascagni: Intermezzo (From Cavalleria rusticana)",
             "Intermezzo (From Manon Lescaut)",
             &["Berliner Philharmoniker"]
         ));
-        assert!(!equivalent("Clair de Lune", "Clair de Lune (From Suite Bergamasque)", &["Earl Wild"]));
+        assert!(!equivalent(
+            "Clair de Lune",
+            "Clair de Lune (From Suite Bergamasque)",
+            &["Earl Wild"]
+        ));
         // A movement numeral without the catalogue number the upload adds.
         let mozart = ["Academy of St Martin in the Fields", "Sir Neville Marriner"];
-        assert!(equivalent("Mozart: Eine Kleine Nachtmusik (I)", "Mozart: Eine kleine Nachtmusik, K. 525: I. Allegro", &mozart));
-        assert!(equivalent("Mozart: Eine Kleine Nachtmusik (I)", "Eine kleine Nachtmusik, K. 525: I. Allegro", &mozart));
-        assert!(equivalent("Mozart: Eine kleine Nachtmusik: I. Allegro", "Eine kleine Nachtmusik, K. 525: I. Allegro", &mozart));
+        assert!(equivalent(
+            "Mozart: Eine Kleine Nachtmusik (I)",
+            "Mozart: Eine kleine Nachtmusik, K. 525: I. Allegro",
+            &mozart
+        ));
+        assert!(equivalent(
+            "Mozart: Eine Kleine Nachtmusik (I)",
+            "Eine kleine Nachtmusik, K. 525: I. Allegro",
+            &mozart
+        ));
+        assert!(equivalent(
+            "Mozart: Eine kleine Nachtmusik: I. Allegro",
+            "Eine kleine Nachtmusik, K. 525: I. Allegro",
+            &mozart
+        ));
         for wrong in [
             "Mozart: Eine kleine Nachtmusik, K. 525: II. Romance. Andante",
             "Mozart: Eine kleine Nachtmusik, K. 525: IV. Rondo. Allegro",
@@ -1567,38 +1990,80 @@ mod catalogue_title_tests {
             "Mozart: Divertimento in D, K. 136: I. Allegro",
             "Mozart: Eine kleine Nachtmusik, K. 525",
         ] {
-            assert!(!equivalent("Mozart: Eine Kleine Nachtmusik (I)", wrong, &mozart), "{wrong}");
+            assert!(
+                !equivalent("Mozart: Eine Kleine Nachtmusik (I)", wrong, &mozart),
+                "{wrong}"
+            );
         }
         // The catalogue fixes the composer: another composer's prefix is not it.
-        assert!(!equivalent("Haydn: Eine Kleine Nachtmusik (I)", "Eine kleine Nachtmusik, K. 525: I. Allegro", &mozart));
-        assert!(!equivalent("Eine Kleine Nachtmusik (I)", "Eine kleine Nachtmusik, K. 525: I. Allegro", &mozart));
+        assert!(!equivalent(
+            "Haydn: Eine Kleine Nachtmusik (I)",
+            "Eine kleine Nachtmusik, K. 525: I. Allegro",
+            &mozart
+        ));
+        assert!(!equivalent(
+            "Eine Kleine Nachtmusik (I)",
+            "Eine kleine Nachtmusik, K. 525: I. Allegro",
+            &mozart
+        ));
         // Oratorio number captions.
         let handel = ["John Butt", "Dunedin Consort"];
-        assert!(equivalent("Handel: Messiah: Hallelujah", "Messiah, Pt. 2: 45. Chorus \"Hallelujah\"", &handel));
-        assert!(equivalent("Handel: Messiah: Hallelujah", "Messiah, Part II: No. 44 Chorus \"Hallelujah\"", &handel));
+        assert!(equivalent(
+            "Handel: Messiah: Hallelujah",
+            "Messiah, Pt. 2: 45. Chorus \"Hallelujah\"",
+            &handel
+        ));
+        assert!(equivalent(
+            "Handel: Messiah: Hallelujah",
+            "Messiah, Part II: No. 44 Chorus \"Hallelujah\"",
+            &handel
+        ));
         for wrong in [
             "Messiah, Pt. 2: 41. Soli and Chorus \"How Beautiful Are the Feet\"",
             "Messiah, Pt. 1: 2. Recit \"Comfort Ye\"",
             "Judas Maccabaeus, Pt. 3: 58. Chorus \"Hallelujah\"",
         ] {
-            assert!(!equivalent("Handel: Messiah: Hallelujah", wrong, &handel), "{wrong}");
+            assert!(
+                !equivalent("Handel: Messiah: Hallelujah", wrong, &handel),
+                "{wrong}"
+            );
         }
     }
 
     #[test]
     fn composer_credits_accept_spellings_but_not_relatives() {
         let bach = implied_composer("BWV 1007").unwrap();
-        for credit in ["Johann Sebastian Bach", "J.S. Bach", "JS Bach", "Bach", "Bach, J.S.", "Bach, Johann Sebastian"] {
+        for credit in [
+            "Johann Sebastian Bach",
+            "J.S. Bach",
+            "JS Bach",
+            "Bach",
+            "Bach, J.S.",
+            "Bach, Johann Sebastian",
+        ] {
             assert!(composer_credit_matches(bach, credit), "{credit}");
         }
-        for credit in ["Carl Philipp Emanuel Bach", "C.P.E. Bach", "W.F. Bach", "Johann Christian Bach", "Yo-Yo Ma", "Bachman"] {
+        for credit in [
+            "Carl Philipp Emanuel Bach",
+            "C.P.E. Bach",
+            "W.F. Bach",
+            "Johann Christian Bach",
+            "Yo-Yo Ma",
+            "Bachman",
+        ] {
             assert!(!composer_credit_matches(bach, credit), "{credit}");
         }
         let handel = implied_composer("HWV 56").unwrap();
         assert!(composer_credit_matches(handel, "Georg Friedrich Händel"));
         assert!(composer_credit_matches(handel, "G.F. Handel"));
-        assert!(catalogue_composer_credit("Symphony No. 41, K. 551", "W. A. Mozart"));
-        assert!(!catalogue_composer_credit("Symphony No. 41, K. 551", "Leopold Mozart"));
+        assert!(catalogue_composer_credit(
+            "Symphony No. 41, K. 551",
+            "W. A. Mozart"
+        ));
+        assert!(!catalogue_composer_credit(
+            "Symphony No. 41, K. 551",
+            "Leopold Mozart"
+        ));
     }
 
     #[test]
@@ -1610,11 +2075,19 @@ mod catalogue_title_tests {
             Some((names(&["Yo-Yo Ma"]), names(&["Yo-Yo Ma"])))
         );
         assert_eq!(
-            split_catalogue_composer_credits(title, &requested, &names(&["J.S. Bach", "Mischa Maisky"])),
+            split_catalogue_composer_credits(
+                title,
+                &requested,
+                &names(&["J.S. Bach", "Mischa Maisky"])
+            ),
             Some((names(&["Yo-Yo Ma"]), names(&["Mischa Maisky"])))
         );
         assert_eq!(
-            split_catalogue_composer_credits(title, &names(&["Johann Sebastian Bach"]), &names(&["Yo-Yo Ma"])),
+            split_catalogue_composer_credits(
+                title,
+                &names(&["Johann Sebastian Bach"]),
+                &names(&["Yo-Yo Ma"])
+            ),
             None
         );
         assert_eq!(
@@ -1641,8 +2114,14 @@ mod catalogue_title_tests {
             "J.S. Bach - The Well-Tempered Clavier, Book 1: Prelude No. 1 in C Major, BWV 846",
             "Bach, JS: The Well-Tempered Clavier, Book 1: Prelude No. 1 in C major, BWV 846/1",
         ] {
-            assert!(classical_catalogue_titles_equivalent(requested, observed), "{observed}");
-            assert!(classical_catalogue_titles_equivalent(observed, requested), "{observed}");
+            assert!(
+                classical_catalogue_titles_equivalent(requested, observed),
+                "{observed}"
+            );
+            assert!(
+                classical_catalogue_titles_equivalent(observed, requested),
+                "{observed}"
+            );
         }
         let suite = "Cello Suite No. 1 in G Major, BWV 1007: I. Prélude";
         for observed in [
@@ -1650,7 +2129,10 @@ mod catalogue_title_tests {
             "Cello Suite No. 1 in G Major, BWV 1007 - [1] Prélude",
             "Cello Suite No. 1 in G Major, BWV 1007: Prélude",
         ] {
-            assert!(classical_catalogue_titles_equivalent(suite, observed), "{observed}");
+            assert!(
+                classical_catalogue_titles_equivalent(suite, observed),
+                "{observed}"
+            );
         }
         assert!(classical_catalogue_titles_equivalent(
             "Symphonie Nr.41 in C-dur KV 551 (Jupiter) - 4. Molto Allegro",
@@ -1684,7 +2166,10 @@ mod catalogue_title_tests {
             "Cello Suite No. 1 in G Major, BWV 1007: I. Prélude (arr. for guitar)",
             "Cello Suite No. 1 in G Major, BWV 1007",
         ] {
-            assert!(!classical_catalogue_titles_equivalent(suite, observed), "{observed}");
+            assert!(
+                !classical_catalogue_titles_equivalent(suite, observed),
+                "{observed}"
+            );
         }
         assert!(!classical_catalogue_titles_equivalent(
             "Symphonie Nr.41 in C-dur KV 551 (Jupiter) - 4. Molto Allegro",
@@ -1716,7 +2201,10 @@ mod catalogue_title_tests {
             "Johann Sebastian Bach: Brandenburg Concerto No. 5 in D major, BWV 1050: iii. Allegro",
             "Brandenburg Concerto No. 2 in F major, BWV 1047 - Allegro moderato",
         ] {
-            assert!(!classical_catalogue_titles_equivalent(brandenburg, wrong), "{wrong}");
+            assert!(
+                !classical_catalogue_titles_equivalent(brandenburg, wrong),
+                "{wrong}"
+            );
         }
 
         let ottensamer = names(&["Andreas Ottensamer"]);
@@ -1823,7 +2311,12 @@ mod catalogue_title_tests {
         ];
         for (requested, observed, requested_credits, observed_credits, expected) in table {
             assert_eq!(
-                classical_titles_equivalent(requested, observed, &names(requested_credits), &names(observed_credits)),
+                classical_titles_equivalent(
+                    requested,
+                    observed,
+                    &names(requested_credits),
+                    &names(observed_credits)
+                ),
                 *expected,
                 "{requested} | {observed}"
             );
@@ -1843,53 +2336,213 @@ mod catalogue_title_tests {
         };
         // Pop requests: stripping the artist's own name must not enable the
         // canonical-token equivalence ("in" dropped, numerals folded).
-        assert!(!equivalent("In My Life", "The Beatles - My Life", &["The Beatles"], &[]));
-        assert!(!equivalent("One", "Daft Punk - One More Time", &["Daft Punk"], &[]));
-        assert!(!equivalent("2 Become 1", "Spice Girls - Two Become One", &["Spice Girls"], &[]));
-        assert!(!equivalent("Love and Theft", "Bob Dylan - Love Theft", &["Bob Dylan"], &[]));
-        assert!(!equivalent("Symphony No 9", "Big Thief - Symphony 9", &["Big Thief"], &[]));
-        assert!(!equivalent("Track II", "Someone: Track 2", &["Someone"], &[]));
+        assert!(!equivalent(
+            "In My Life",
+            "The Beatles - My Life",
+            &["The Beatles"],
+            &[]
+        ));
+        assert!(!equivalent(
+            "One",
+            "Daft Punk - One More Time",
+            &["Daft Punk"],
+            &[]
+        ));
+        assert!(!equivalent(
+            "2 Become 1",
+            "Spice Girls - Two Become One",
+            &["Spice Girls"],
+            &[]
+        ));
+        assert!(!equivalent(
+            "Love and Theft",
+            "Bob Dylan - Love Theft",
+            &["Bob Dylan"],
+            &[]
+        ));
+        assert!(!equivalent(
+            "Symphony No 9",
+            "Big Thief - Symphony 9",
+            &["Big Thief"],
+            &[]
+        ));
+        assert!(!equivalent(
+            "Track II",
+            "Someone: Track 2",
+            &["Someone"],
+            &[]
+        ));
         // An observed known-composer prefix the request does not credit is
         // not evidence that the request is classical.
-        assert!(!equivalent("In My Life", "Bach: My Life", &["The Beatles"], &[]));
+        assert!(!equivalent(
+            "In My Life",
+            "Bach: My Life",
+            &["The Beatles"],
+            &[]
+        ));
         // Classical requests keep the rules: a credited known composer, a
         // declared composer, the request's own composer prefix, or numbered
         // movements on both sides.
-        assert!(equivalent("Clair de lune", "Debussy: Clair de lune", &["Claude Debussy", "Isao Tomita"], &[]));
-        assert!(equivalent("Spiegel im Spiegel", "Pärt: Spiegel im Spiegel", &["Tasmin Little", "Arvo Pärt"], &["Arvo Pärt"]));
-        assert!(!equivalent("Spiegel im Spiegel", "Pärt: Spiegel im Spiegel", &["Tasmin Little", "Arvo Pärt"], &[]));
-        assert!(equivalent("Debussy: Clair de lune", "Clair de lune", &["Earl Wild"], &[]));
-        assert!(equivalent("Sonata in A: I. Allegro", "Sonata in A - 1. Allegro", &["Someone"], &[]));
+        assert!(equivalent(
+            "Clair de lune",
+            "Debussy: Clair de lune",
+            &["Claude Debussy", "Isao Tomita"],
+            &[]
+        ));
+        assert!(equivalent(
+            "Spiegel im Spiegel",
+            "Pärt: Spiegel im Spiegel",
+            &["Tasmin Little", "Arvo Pärt"],
+            &["Arvo Pärt"]
+        ));
+        assert!(!equivalent(
+            "Spiegel im Spiegel",
+            "Pärt: Spiegel im Spiegel",
+            &["Tasmin Little", "Arvo Pärt"],
+            &[]
+        ));
+        assert!(equivalent(
+            "Debussy: Clair de lune",
+            "Clair de lune",
+            &["Earl Wild"],
+            &[]
+        ));
+        assert!(equivalent(
+            "Sonata in A: I. Allegro",
+            "Sonata in A - 1. Allegro",
+            &["Someone"],
+            &[]
+        ));
         // A classical request still rejects different works.
-        assert!(!equivalent("Clair de lune", "Debussy: Rêverie", &["Claude Debussy"], &[]));
+        assert!(!equivalent(
+            "Clair de lune",
+            "Debussy: Rêverie",
+            &["Claude Debussy"],
+            &[]
+        ));
     }
 
     #[test]
     fn cross_composer_credit_split_table() {
         // (title, observed caption, requested credits, observed names, declared composers, expected)
-        let table: &[(&str, &str, &[&str], &[&str], &[&str], Option<(&[&str], &[&str])>)] = &[
-            ("The Planets, Op. 32: IV. Jupiter", "", &["Gustav Holst", "The London Symphony Orchestra", "André Previn"], &["London Symphony Orchestra", "André Previn"], &[],
-                Some((&["The London Symphony Orchestra", "André Previn"], &["The London Symphony Orchestra", "André Previn"]))),
-            ("Clair de lune", "", &["Claude Debussy", "Isao Tomita"], &["Isao Tomita"], &[], Some((&["Isao Tomita"], &["Isao Tomita"]))),
-            ("Nocturne in E-Flat Major, Op. 9 No. 2", "Chopin: Nocturne…", &["Frédéric Chopin", "Arthur Rubinstein"], &["Chopin", "Arthur Rubinstein"], &[], Some((&["Arthur Rubinstein"], &["Arthur Rubinstein"]))),
+        let table: &[(
+            &str,
+            &str,
+            &[&str],
+            &[&str],
+            &[&str],
+            Option<(&[&str], &[&str])>,
+        )] = &[
+            (
+                "The Planets, Op. 32: IV. Jupiter",
+                "",
+                &[
+                    "Gustav Holst",
+                    "The London Symphony Orchestra",
+                    "André Previn",
+                ],
+                &["London Symphony Orchestra", "André Previn"],
+                &[],
+                Some((
+                    &["The London Symphony Orchestra", "André Previn"],
+                    &["The London Symphony Orchestra", "André Previn"],
+                )),
+            ),
+            (
+                "Clair de lune",
+                "",
+                &["Claude Debussy", "Isao Tomita"],
+                &["Isao Tomita"],
+                &[],
+                Some((&["Isao Tomita"], &["Isao Tomita"])),
+            ),
+            (
+                "Nocturne in E-Flat Major, Op. 9 No. 2",
+                "Chopin: Nocturne…",
+                &["Frédéric Chopin", "Arthur Rubinstein"],
+                &["Chopin", "Arthur Rubinstein"],
+                &[],
+                Some((&["Arthur Rubinstein"], &["Arthur Rubinstein"])),
+            ),
             // An obscure composer is recognised from the observed "Name:" prefix when credited first.
-            ("Spiegel im Spiegel", "Pärt: Spiegel im Spiegel", &["Arvo Pärt", "Tasmin Little"], &["Tasmin Little"], &[], Some((&["Tasmin Little"], &["Tasmin Little"]))),
+            (
+                "Spiegel im Spiegel",
+                "Pärt: Spiegel im Spiegel",
+                &["Arvo Pärt", "Tasmin Little"],
+                &["Tasmin Little"],
+                &[],
+                Some((&["Tasmin Little"], &["Tasmin Little"])),
+            ),
             // …or from a server's declared composer tags at any position.
-            ("Spiegel im Spiegel", "", &["Tasmin Little", "Arvo Pärt"], &["Tasmin Little"], &["Arvo Pärt"], Some((&["Tasmin Little"], &["Tasmin Little"]))),
+            (
+                "Spiegel im Spiegel",
+                "",
+                &["Tasmin Little", "Arvo Pärt"],
+                &["Tasmin Little"],
+                &["Arvo Pärt"],
+                Some((&["Tasmin Little"], &["Tasmin Little"])),
+            ),
             // A conductor-composer credited after the orchestra stays a performer.
-            ("Brandenburg Concerto No. 5 in D, BWV 1050: 1. Allegro", "", &["Johann Sebastian Bach", "English Chamber Orchestra", "Benjamin Britten"], &["English Chamber Orchestra"], &[],
-                Some((&["English Chamber Orchestra", "Benjamin Britten"], &["English Chamber Orchestra"]))),
+            (
+                "Brandenburg Concerto No. 5 in D, BWV 1050: 1. Allegro",
+                "",
+                &[
+                    "Johann Sebastian Bach",
+                    "English Chamber Orchestra",
+                    "Benjamin Britten",
+                ],
+                &["English Chamber Orchestra"],
+                &[],
+                Some((
+                    &["English Chamber Orchestra", "Benjamin Britten"],
+                    &["English Chamber Orchestra"],
+                )),
+            ),
             // A performer named in a dash prefix is not taken for a composer.
-            ("Prelude in C Major", "Lang Lang – Bach: Prelude", &["Lang Lang", "Berliner Philharmoniker"], &["Lang Lang"], &[], None),
+            (
+                "Prelude in C Major",
+                "Lang Lang – Bach: Prelude",
+                &["Lang Lang", "Berliner Philharmoniker"],
+                &["Lang Lang"],
+                &[],
+                None,
+            ),
             // Composer-only or performer-only requests keep the ordinary comparison.
-            ("Clair de lune", "", &["Claude Debussy"], &["Isao Tomita"], &[], None),
-            ("Clair de lune", "", &["Isao Tomita", "Someone"], &["Isao Tomita"], &[], None),
-            ("Clair de lune", "", &["Claude Debussy", "Isao Tomita"], &["Debussy"], &[], None),
+            (
+                "Clair de lune",
+                "",
+                &["Claude Debussy"],
+                &["Isao Tomita"],
+                &[],
+                None,
+            ),
+            (
+                "Clair de lune",
+                "",
+                &["Isao Tomita", "Someone"],
+                &["Isao Tomita"],
+                &[],
+                None,
+            ),
+            (
+                "Clair de lune",
+                "",
+                &["Claude Debussy", "Isao Tomita"],
+                &["Debussy"],
+                &[],
+                None,
+            ),
         ];
         for (title, observed_title, requested, observed, declared, expected) in table {
             let expected = expected.map(|(a, b)| (names(a), names(b)));
             assert_eq!(
-                split_classical_composer_credits(title, observed_title, &names(requested), &names(observed), &names(declared)),
+                split_classical_composer_credits(
+                    title,
+                    observed_title,
+                    &names(requested),
+                    &names(observed),
+                    &names(declared)
+                ),
                 expected,
                 "{title} {requested:?}"
             );
@@ -1952,17 +2605,17 @@ mod catalogue_title_tests {
         }
         assert_eq!(ordinal_value("XX"), Some(20));
         assert_eq!(ordinal_value("XXI"), None);
-        let german = NumberedMovement::parse(
-            "Symphonie Nr.41 in C-dur KV 551 (Jupiter) - 4. Molto Allegro",
-        )
-        .unwrap();
+        let german =
+            NumberedMovement::parse("Symphonie Nr.41 in C-dur KV 551 (Jupiter) - 4. Molto Allegro")
+                .unwrap();
         assert_eq!(german.work, "symphony");
         assert_eq!(german.number, Some(41));
         assert_eq!(german.catalogue_prefix, "k");
         assert_eq!(german.ordinal, 4);
         assert_eq!(german.key, Some(('C', Accidental::Natural, Mode::Major)));
-        let b_flat = NumberedMovement::parse("Klaviersonate Nr. 21 in B-dur, D. 960: I. Molto moderato")
-            .unwrap();
+        let b_flat =
+            NumberedMovement::parse("Klaviersonate Nr. 21 in B-dur, D. 960: I. Molto moderato")
+                .unwrap();
         assert_eq!(b_flat.key, Some(('B', Accidental::Flat, Mode::Major)));
         assert!(!classical_catalogue_titles_equivalent(
             "Klaviersonate Nr. 21 in B-dur, D. 960: I. Molto moderato",
@@ -1984,9 +2637,18 @@ mod bwv_movement_title_tests {
         assert!(bwv_movement_titles_equivalent(OBSERVED, REQUEST));
         let without_composer = OBSERVED.strip_prefix("J.S. Bach: ").unwrap();
         assert!(!bwv_movement_titles_equivalent(REQUEST, without_composer));
-        assert!(bwv_catalog_movement_titles_equivalent(REQUEST, without_composer));
-        assert!(bwv_composer_credit_matches(OBSERVED, "Johann Sebastian Bach"));
-        assert!(!bwv_composer_credit_matches(OBSERVED, "Carl Philipp Emanuel Bach"));
+        assert!(bwv_catalog_movement_titles_equivalent(
+            REQUEST,
+            without_composer
+        ));
+        assert!(bwv_composer_credit_matches(
+            OBSERVED,
+            "Johann Sebastian Bach"
+        ));
+        assert!(!bwv_composer_credit_matches(
+            OBSERVED,
+            "Carl Philipp Emanuel Bach"
+        ));
         assert!(bwv_movement_titles_equivalent(
             "Violin Concerto No. 1 in A Minor, BWV 1041 – 2. (Andante)",
             "Violin Concerto No.1 in A minor, BWV 1041: II. Andante",

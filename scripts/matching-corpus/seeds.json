@@ -1,0 +1,384 @@
+{
+  "comment": "Seed queries for the live matching corpus collector. Each musicbrainz seed is searched as 'Artist - Title' and the first result whose artist and title agree with the seed is played. Other sources take the first plausible search row.",
+  "musicbrainz": [
+    {
+      "genre": "pop",
+      "artist": "Dua Lipa",
+      "title": "Levitating"
+    },
+    {
+      "genre": "pop",
+      "artist": "Adele",
+      "title": "Rolling in the Deep"
+    },
+    {
+      "genre": "pop",
+      "artist": "Taylor Swift",
+      "title": "Anti-Hero"
+    },
+    {
+      "genre": "pop",
+      "artist": "Kate Bush",
+      "title": "Running Up That Hill"
+    },
+    {
+      "genre": "rock",
+      "artist": "Queen",
+      "title": "Bohemian Rhapsody"
+    },
+    {
+      "genre": "rock",
+      "artist": "Radiohead",
+      "title": "Karma Police"
+    },
+    {
+      "genre": "rock",
+      "artist": "Fleetwood Mac",
+      "title": "Dreams"
+    },
+    {
+      "genre": "rock",
+      "artist": "The Strokes",
+      "title": "Last Nite"
+    },
+    {
+      "genre": "hip-hop",
+      "artist": "Kendrick Lamar",
+      "title": "HUMBLE."
+    },
+    {
+      "genre": "hip-hop",
+      "artist": "OutKast",
+      "title": "Hey Ya!"
+    },
+    {
+      "genre": "hip-hop",
+      "artist": "Nas",
+      "title": "N.Y. State of Mind"
+    },
+    {
+      "genre": "hip-hop",
+      "artist": "A Tribe Called Quest",
+      "title": "Can I Kick It?"
+    },
+    {
+      "genre": "electronic",
+      "artist": "Daft Punk",
+      "title": "One More Time"
+    },
+    {
+      "genre": "electronic",
+      "artist": "Bicep",
+      "title": "Glue"
+    },
+    {
+      "genre": "electronic",
+      "artist": "Moby",
+      "title": "Porcelain"
+    },
+    {
+      "genre": "electronic",
+      "artist": "Aphex Twin",
+      "title": "Windowlicker"
+    },
+    {
+      "genre": "electronic-extended",
+      "artist": "Purple Disco Machine",
+      "title": "Hypnotized (extended mix)"
+    },
+    {
+      "genre": "electronic-extended",
+      "artist": "Eric Prydz",
+      "title": "Opus"
+    },
+    {
+      "genre": "electronic-extended",
+      "artist": "Deadmau5",
+      "title": "Strobe"
+    },
+    {
+      "genre": "jazz",
+      "artist": "Miles Davis",
+      "title": "So What"
+    },
+    {
+      "genre": "jazz",
+      "artist": "The Dave Brubeck Quartet",
+      "title": "Take Five"
+    },
+    {
+      "genre": "jazz",
+      "artist": "John Coltrane",
+      "title": "Naima"
+    },
+    {
+      "genre": "jazz",
+      "artist": "Nina Simone",
+      "title": "Feeling Good"
+    },
+    {
+      "genre": "classical",
+      "artist": "Erich Kunzel",
+      "title": "Clair de lune",
+      "known": "clair-de-lune-kunzel"
+    },
+    {
+      "genre": "classical",
+      "artist": "Glenn Gould",
+      "title": "Goldberg Variations, BWV 988: Aria"
+    },
+    {
+      "genre": "classical",
+      "artist": "Yo-Yo Ma",
+      "title": "Cello Suite No. 1 in G major, BWV 1007: I. Prélude"
+    },
+    {
+      "genre": "classical",
+      "artist": "Max Richter",
+      "title": "On the Nature of Daylight"
+    },
+    {
+      "genre": "latin",
+      "artist": "Bad Bunny",
+      "title": "Tití Me Preguntó"
+    },
+    {
+      "genre": "latin",
+      "artist": "Buena Vista Social Club",
+      "title": "Chan Chan"
+    },
+    {
+      "genre": "latin",
+      "artist": "Shakira",
+      "title": "Hips Don't Lie"
+    },
+    {
+      "genre": "latin",
+      "artist": "Rosalía",
+      "title": "Malamente"
+    },
+    {
+      "genre": "afrobeat-world",
+      "artist": "Fela Kuti",
+      "title": "Water No Get Enemy"
+    },
+    {
+      "genre": "afrobeat-world",
+      "artist": "Burna Boy",
+      "title": "Last Last"
+    },
+    {
+      "genre": "afrobeat-world",
+      "artist": "Lamomali",
+      "title": "Totem",
+      "known": "totem-lamomali"
+    },
+    {
+      "genre": "afrobeat-world",
+      "artist": "Tinariwen",
+      "title": "Cler Achel"
+    },
+    {
+      "genre": "afrobeat-world",
+      "artist": "Amadou & Mariam",
+      "title": "Dimanche à Bamako"
+    },
+    {
+      "genre": "kpop-jpop",
+      "artist": "IU",
+      "title": "밤편지"
+    },
+    {
+      "genre": "kpop-jpop",
+      "artist": "YOASOBI",
+      "title": "夜に駆ける"
+    },
+    {
+      "genre": "kpop-jpop",
+      "artist": "米津玄師",
+      "title": "Lemon"
+    },
+    {
+      "genre": "kpop-jpop",
+      "artist": "BLACKPINK",
+      "title": "뚜두뚜두 (DDU-DU DDU-DU)"
+    },
+    {
+      "genre": "kpop-jpop",
+      "artist": "宇多田ヒカル",
+      "title": "First Love"
+    },
+    {
+      "genre": "metal",
+      "artist": "Metallica",
+      "title": "Master of Puppets"
+    },
+    {
+      "genre": "metal",
+      "artist": "Iron Maiden",
+      "title": "The Trooper"
+    },
+    {
+      "genre": "metal",
+      "artist": "Gojira",
+      "title": "Stranded"
+    },
+    {
+      "genre": "folk",
+      "artist": "The Kingston Trio",
+      "title": "500 Miles",
+      "known": "500-miles-kingston-trio"
+    },
+    {
+      "genre": "folk",
+      "artist": "Bob Dylan",
+      "title": "Blowin' in the Wind"
+    },
+    {
+      "genre": "folk",
+      "artist": "Fleet Foxes",
+      "title": "White Winter Hymnal"
+    },
+    {
+      "genre": "folk",
+      "artist": "Joan Baez",
+      "title": "Diamonds & Rust"
+    },
+    {
+      "genre": "soundtrack",
+      "artist": "Hans Zimmer",
+      "title": "Time"
+    },
+    {
+      "genre": "soundtrack",
+      "artist": "Vangelis",
+      "title": "Chariots of Fire"
+    },
+    {
+      "genre": "soundtrack",
+      "artist": "Ennio Morricone",
+      "title": "The Ecstasy of Gold"
+    },
+    {
+      "genre": "remix",
+      "artist": "Gotye",
+      "title": "Somebody That I Used to Know (Tiësto remix)"
+    },
+    {
+      "genre": "remix",
+      "artist": "Lana Del Rey",
+      "title": "Summertime Sadness (Cedric Gervais remix)"
+    },
+    {
+      "genre": "remix",
+      "artist": "Robin S.",
+      "title": "Show Me Love (Stonebridge mix)"
+    },
+    {
+      "genre": "live",
+      "artist": "Nirvana",
+      "title": "About a Girl (live)"
+    },
+    {
+      "genre": "live",
+      "artist": "Johnny Cash",
+      "title": "Folsom Prison Blues (live)"
+    },
+    {
+      "genre": "featured",
+      "artist": "Mark Ronson feat. Bruno Mars",
+      "title": "Uptown Funk"
+    },
+    {
+      "genre": "featured",
+      "artist": "Daft Punk feat. Pharrell Williams",
+      "title": "Get Lucky"
+    },
+    {
+      "genre": "radio-edit",
+      "artist": "Avicii",
+      "title": "Levels (radio edit)"
+    },
+    {
+      "genre": "radio-edit",
+      "artist": "Darude",
+      "title": "Sandstorm (radio edit)"
+    },
+    {
+      "genre": "remaster",
+      "artist": "David Bowie",
+      "title": "\"Heroes\" (2017 remaster)"
+    }
+  ],
+  "search": {
+    "youtube": [
+      "Bicep Glue",
+      "Burna Boy Last Last",
+      "YOASOBI 夜に駆ける",
+      "Buena Vista Social Club Chan Chan",
+      "Iron Maiden The Trooper",
+      "Tiesto Adagio for Strings"
+    ],
+    "monochrome": [
+      "Pink Floyd Wish You Were Here",
+      "Daft Punk Get Lucky",
+      "Bad Bunny Tití Me Preguntó",
+      "Miles Davis Blue in Green",
+      "BTS Dynamite",
+      "The Beatles Here Comes the Sun"
+    ],
+    "soundcloud": [
+      "Four Tet Baby",
+      "Fred again Delilah",
+      "Kaytranada Glowed Up",
+      "Peggy Gou Starry Night"
+    ]
+  },
+  "library": {
+    "spotify": 6,
+    "youtube": 3,
+    "bandcamp": 4,
+    "traxsource": 4,
+    "beatport": 4,
+    "lastfm": 6,
+    "import": 6,
+    "catalog": 3,
+    "musicbrainz": 3,
+    "monochrome": 3,
+    "soundcloud": 2,
+    "subsonic": 2,
+    "jellyfin": 2,
+    "radio_song": 4
+  },
+  "playlists": 4,
+  "spotifyAlbums": 6,
+  "releaseTracks": [
+    {
+      "artist": "Fela Kuti",
+      "pick": 1
+    },
+    {
+      "artist": "Miles Davis",
+      "pick": 1
+    }
+  ],
+  "history": 4,
+  "explicit": [
+    {
+      "entry": "library:spotify",
+      "provider": "spotify",
+      "genre": "afrobeat-world",
+      "known": "totem-lamomali",
+      "trackId": "spotify:1az86oPGTUWVNJ78ohyJif",
+      "label": "Lamomali, -M-, Yamê, Fatoumata Diawara, Toumani Diabaté, Balla Diabaté - Totem"
+    },
+    {
+      "entry": "search:musicbrainz",
+      "provider": "musicbrainz",
+      "genre": "folk",
+      "known": "500-miles-kingston-trio",
+      "trackId": "musicbrainz:1c4f83cf-9287-4c6c-afd7-27809e700069",
+      "label": "The Kingston Trio - 500 Miles (The Capitol Years)"
+    }
+  ]
+}

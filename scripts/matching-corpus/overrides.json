@@ -1,0 +1,60 @@
+{
+  "comment": "Manual verdicts keyed by case id (<request label slug>--<candidate id>). They take precedence over the automatic judging rules in judge.mjs. Add a case here only with the evidence written in 'evidence'.",
+  "cases": {
+    "the-kingston-trio-500-miles--youtube-SVFDXzqx8cM": {
+      "polarity": "positive",
+      "groundTruth": "sameRecording",
+      "evidence": [
+        "topicAlbumCollegeConcertNamedByRequestRelease:Close-Up / College Concert",
+        "runtimeDelta0.17s",
+        "sameArtist",
+        "collegeConcertIsTheLive1961UclaRecording"
+      ],
+      "note": "The MusicBrainz recording (release 'Close-Up / College Concert', 194.8 s) is the College Concert recording, which was recorded live at UCLA; its catalog title omits the live annotation. The Topic upload '500 Miles (Live At UCLA, Los Angeles/1961)' from album 'College Concert' (195 s) is the same recording. Strict rejects it by policy (caption version the request lacks); Flexible accepts it only when other performances are allowed, which is how the app played it.",
+      "flexibleOptions": {
+        "version": 1,
+        "allowOtherReleases": true,
+        "allowOtherPerformances": true,
+        "allowOtherMixes": false,
+        "allowOtherArtists": false,
+        "allowDifferentLengths": false,
+        "maxShorterBySeconds": 30,
+        "maxLongerBySeconds": 30
+      },
+      "expected": {
+        "Search": {
+          "Balanced": "any",
+          "Flexible": "pass"
+        },
+        "Resolved": {
+          "Exact": "reject",
+          "Balanced": "reject",
+          "Flexible": "accept"
+        }
+      }
+    },
+    "erich-kunzel-and-the-cincinnati-pops-orchestra-c--youtube-ELgXv4InYgE": {
+      "polarity": "positive",
+      "groundTruth": "sameRecording",
+      "evidence": [
+        "uploaderIsRequestedConductor:Erich Kunzel",
+        "runtimeDelta0.03s",
+        "movement:Suite bergamasque L. 75 III Clair de lune",
+        "transcriptionStokowskiNamedByRequestAlbum:The Stokowski Sound"
+      ],
+      "note": "Label 'Official Audio' upload of Kunzel's Stokowski transcription. Search must admit it (the title is the parent-work caption of the requested movement); Resolved needs the extracted credits, so only Search is checked.",
+      "expected": {
+        "Search": {
+          "Balanced": "pass",
+          "Flexible": "pass"
+        },
+        "Resolved": {
+          "Exact": "any",
+          "Balanced": "any",
+          "Flexible": "any"
+        }
+      }
+    }
+  },
+  "extraCases": {}
+}

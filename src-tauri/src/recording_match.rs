@@ -1680,7 +1680,10 @@ fn captured_chart_composite_remixers(
     let composite_credits = |label: &str| {
         let label = label.trim().to_lowercase();
         let names = split_corroborated_credits(named_remix_credit(&label, '.')?, primary_credits)?;
-        let keys = names.iter().map(|name| norm_artist(name)).collect::<Vec<_>>();
+        let keys = names
+            .iter()
+            .map(|name| norm_artist(name))
+            .collect::<Vec<_>>();
         Some(keys)
     };
     let request_remixers = composite_credits(version)?;
@@ -2237,7 +2240,10 @@ pub(crate) fn semantic_version(title: &str, version: &str) -> String {
     ) {
         String::new()
     } else {
-        normalized
+        // Uploads routinely drop diacritics from remixer and edition names
+        // ("Tiesto Remix" for "Tiësto Remix"); the edition identity is the
+        // same, so compare version keys accent-folded.
+        crate::recording_identity::search_fold(&normalized)
     }
 }
 fn identity_bound_catalog_title<'a>(candidate: &Candidate, meta: &'a Value) -> Option<&'a str> {
@@ -2710,7 +2716,12 @@ pub(crate) fn search_plausibility_penalty(track: &Track, candidate: &Candidate) 
         _ => 2,
     };
     let channel = u8::from(!artist_channel_signal(candidate, meta));
-    let album = match track.album.as_deref().map(norm).filter(|album| !album.is_empty()) {
+    let album = match track
+        .album
+        .as_deref()
+        .map(norm)
+        .filter(|album| !album.is_empty())
+    {
         Some(requested) => {
             let observed = ["album", "topicAlbum", "youtubeGeneratedAlbum"]
                 .iter()
@@ -2810,6 +2821,42 @@ fn uploader_matches_request_artist(uploader: &str, requested_artist: &str) -> bo
     false
 }
 
+/// Accent-folded keys of a credit list, or None when a name repeats or folds
+/// to nothing (an ambiguous roster never corroborates anything).
+fn caption_roster_keys(names: &[String]) -> Option<std::collections::BTreeSet<String>> {
+    let mut keys = std::collections::BTreeSet::new();
+    for name in names {
+        let key = crate::recording_identity::artist_search_fold(name.trim());
+        if key.is_empty() || !keys.insert(key) {
+            return None;
+        }
+    }
+    Some(keys)
+}
+
+/// The complete performer roster named by a title-first caption's right-hand
+/// side (presentation labels removed) plus any feature credit on its left, when
+/// that roster equals the requested roster exactly. Returned joined with ", "
+/// so later credit expansion sees every caption-named performer.
+fn caption_roster_artist(
+    left: &str,
+    right: &str,
+    requested: Option<&std::collections::BTreeSet<String>>,
+) -> Option<String> {
+    let requested = requested?;
+    let right = strip_caption_presentation(right).trim();
+    let mut names = requested_credit_parts(right, &[]);
+    if let Some(featured) = parse_title(left).featured_credit {
+        names.extend(requested_credit_parts(&featured, &[]));
+    }
+    let names = names
+        .into_iter()
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<_>>();
+    (caption_roster_keys(&names).as_ref() == Some(requested)).then(|| names.join(", "))
+}
+
 /// Orient a title-first provider caption only when the right-hand credit is
 /// the exact requested act, the source uploader independently corroborates
 /// that act, and the left-hand text matches the requested title. This is a
@@ -2870,11 +2917,18 @@ fn request_corroborated_caption_orientation(
     .map(str::trim)
     .filter(|value| !value.is_empty())
     .collect::<Vec<_>>();
-    if uploader_values.is_empty()
-        || uploader_values
+    // Two independent corroborations can orient a title-first caption: the
+    // uploader is the requested act, or the right-hand side (plus any feature
+    // credit on the left) names exactly the complete requested roster of two
+    // or more performers. A full multi-name roster is not something a title
+    // can match by accident; anything short of set equality stays unoriented.
+    let uploader_corroborates = !uploader_values.is_empty()
+        && uploader_values
             .iter()
-            .any(|uploader| !uploader_matches_request_artist(uploader, requested_artist))
-    {
+            .all(|uploader| uploader_matches_request_artist(uploader, requested_artist));
+    let requested_roster = caption_roster_keys(&requested_credit_parts(requested_artist, &[]));
+    let roster_corroboration_possible = requested_roster.as_ref().is_some_and(|set| set.len() >= 2);
+    if !uploader_corroborates && !roster_corroboration_possible {
         return None;
     }
 
@@ -2911,11 +2965,16 @@ fn request_corroborated_caption_orientation(
         if left.is_empty() || right.is_empty() {
             continue;
         }
-        let right_artist_matches =
-            crate::recording_identity::artist_search_fold(right) == requested_artist_key;
+        let uploader_artist_matches = uploader_corroborates
+            && crate::recording_identity::artist_search_fold(right) == requested_artist_key;
+        let roster_artist = if uploader_artist_matches || !roster_corroboration_possible {
+            None
+        } else {
+            caption_roster_artist(left, right, requested_roster.as_ref())
+        };
         let left_title_matches = crate::recording_identity::title_search_fold(&title_key(left))
             == crate::recording_identity::title_search_fold(&requested_title_key);
-        if !right_artist_matches || !left_title_matches {
+        if !(uploader_artist_matches || roster_artist.is_some()) || !left_title_matches {
             continue;
         }
         // Refuse this alternate reading if the same boundary also supports
@@ -2930,7 +2989,7 @@ fn request_corroborated_caption_orientation(
         }
         matches.push(RequestCorroboratedCaptionOrientation {
             title: left.to_owned(),
-            artist: right.to_owned(),
+            artist: roster_artist.unwrap_or_else(|| right.to_owned()),
         });
     }
     matches.dedup_by(|a, b| {
@@ -3913,15 +3972,16 @@ fn build_comparison(
     };
     let comparison_artist = &track.artist;
     let classical_caption_match = track.provider == "musicbrainz"
-        && [Some(caption_title), meta["track"].as_str(), canonical_catalog]
-            .into_iter()
-            .flatten()
-            .all(|observed| {
-                crate::classical_movement_title::bwv_movement_titles_equivalent(
-                    &track.title,
-                    observed,
-                )
-            });
+        && [
+            Some(caption_title),
+            meta["track"].as_str(),
+            canonical_catalog,
+        ]
+        .into_iter()
+        .flatten()
+        .all(|observed| {
+            crate::classical_movement_title::bwv_movement_titles_equivalent(&track.title, observed)
+        });
     // A catalogue-numbered classical caption may differ only in composer
     // prefix, sub-number or movement-numeral format ("J.S. Bach: …, BWV
     // 846/1" against "…, BWV 846/1"). Different works, movements or version
@@ -3975,19 +4035,49 @@ fn build_comparison(
     // performance J.S. Bach: …") keeps the ordinary comparison.
     let classical_catalogue_match = !classical_caption_match
         && !spotify_numbered_movement_claim
-        && [Some(caption_title), Some(raw_candidate), meta["title"].as_str()]
-            .into_iter()
-            .flatten()
-            .all(|observed| {
-                crate::classical_movement_title::classical_titles_equivalent_with_composers(
-                    &track.title,
-                    observed,
-                    &classical_requested_credits,
-                    &classical_declared_composers,
-                    &classical_observed_credits,
-                )
-            });
-    let classical_caption_match = classical_caption_match || classical_catalogue_match;
+        && [
+            Some(caption_title),
+            Some(raw_candidate),
+            meta["title"].as_str(),
+        ]
+        .into_iter()
+        .flatten()
+        .all(|observed| {
+            crate::classical_movement_title::classical_titles_equivalent_with_composers(
+                &track.title,
+                observed,
+                &classical_requested_credits,
+                &classical_declared_composers,
+                &classical_observed_credits,
+            )
+        });
+    // A bare movement title against a label caption naming its parent work
+    // and movement number (see `movement_subtitle_matches`).
+    let classical_movement_subtitle_match = !classical_caption_match
+        && !classical_catalogue_match
+        && !spotify_numbered_movement_claim
+        && filename_observations.is_none()
+        && [
+            Some(caption_title),
+            Some(raw_candidate),
+            meta["title"].as_str(),
+        ]
+        .into_iter()
+        .flatten()
+        .all(|observed| {
+            crate::classical_movement_title::movement_subtitle_matches(
+                &track.title,
+                observed,
+                &classical_observed_credits,
+                &[
+                    track.title.as_str(),
+                    track.version.as_deref().unwrap_or_default(),
+                    track.album.as_deref().unwrap_or_default(),
+                ],
+            )
+        });
+    let classical_caption_match =
+        classical_caption_match || classical_catalogue_match || classical_movement_subtitle_match;
     let unresolved_annotation = !recording_scoped_title_alias
         && !classical_caption_match
         && prepared_unknown_annotation(
@@ -4260,7 +4350,9 @@ fn build_comparison(
             );
         }
         if observed.is_empty() && identifiers_agree {
-            if let Some(respelled) = caption_single_edit_spellings(caption, &comparison_credit_parts) {
+            if let Some(respelled) =
+                caption_single_edit_spellings(caption, &comparison_credit_parts)
+            {
                 observed = caption_artist_names(
                     caption,
                     comparison_artist,
@@ -4469,7 +4561,9 @@ fn build_comparison(
     // Flat artist arrays and generic captions stay open-world. The narrowly
     // validated full-caption case above is an explicit structure witness.
     let credits_complete = structured_credits_complete
-        || release_caption.as_ref().is_some_and(|release| release.fresh)
+        || release_caption
+            .as_ref()
+            .is_some_and(|release| release.fresh)
         || fresh_caption_credits_complete
         || bound_caption_credits_complete;
     let request_credits_complete = (request_identity.credits_complete
@@ -6542,6 +6636,118 @@ mod tests {
         assert_eq!(expanded_credits(&grouped_caption, &structured), structured);
     }
     #[test]
+    fn remixer_names_compare_accent_folded_in_version_labels() {
+        // Live corpus case: the catalog spells the remixer "Tiësto", the
+        // upload "Tiesto". Same edition; any other remixer still conflicts.
+        let request = Track {
+            provider: "musicbrainz".into(),
+            title: "Somebody That I Used to Know (Tiësto remix)".into(),
+            artist: "Gotye".into(),
+            duration_seconds: Some(196.0),
+            ..Track::default()
+        };
+        let upload = |caption: &str| Candidate {
+            provider: "youtube".into(),
+            id: "youtube:wmDmxW2DlRA".into(),
+            url: "https://www.youtube.com/watch?v=wmDmxW2DlRA".into(),
+            title: caption.into(),
+            duration_seconds: Some(196.0),
+            source_metadata: Some(json!({
+                "sourceMetadataOrigin":"ytDlpFullInfo",
+                "resolvedProviderId":"wmDmxW2DlRA",
+                "duration":196.0
+            })),
+            ..Candidate::default()
+        };
+        let folded = assess(
+            &request,
+            &upload("Gotye - Somebody That I Used to Know (Tiesto Remix)"),
+            MatchLevel::Balanced,
+            MatchStage::Resolved,
+        );
+        assert_eq!(folded.dimensions.version, Comparison::Agree, "{folded:?}");
+        assert_eq!(folded.action, MatchAction::Accept, "{folded:?}");
+        let other = assess(
+            &request,
+            &upload("Gotye - Somebody That I Used to Know (Tisto Remix)"),
+            MatchLevel::Balanced,
+            MatchStage::Resolved,
+        );
+        assert_eq!(other.dimensions.version, Comparison::Conflict, "{other:?}");
+        assert_ne!(other.action, MatchAction::Accept, "{other:?}");
+    }
+    #[test]
+    fn complete_roster_orients_title_first_multi_artist_caption() {
+        // Live corpus case: a six-artist Spotify request whose official clip is
+        // captioned title-first, with one requested performer moved into a
+        // feature credit on the title side. The uploader is a person, not the
+        // requested act, so only the exact complete roster can orient it.
+        let request = Track {
+            provider: "spotify".into(),
+            provider_id: "1az86oPGTUWVNJ78ohyJif".into(),
+            title: "Totem".into(),
+            artist: "Lamomali, -M-, Yamê, Fatoumata Diawara, Toumani Diabaté, Balla Diabaté".into(),
+            duration_seconds: Some(179.582),
+            ..Track::default()
+        };
+        let clip = |caption: &str, duration: f64| Candidate {
+            provider: "youtube".into(),
+            id: "youtube:dSlwtafVCek".into(),
+            url: "https://www.youtube.com/watch?v=dSlwtafVCek".into(),
+            title: caption.into(),
+            uploader: Some("-M- Matthieu Chedid".into()),
+            duration_seconds: Some(duration),
+            source_metadata: Some(json!({
+                "sourceMetadataOrigin":"ytDlpFullInfo",
+                "resolvedProviderId":"dSlwtafVCek",
+                "track":caption,
+                "catalogTitle":caption,
+                "duration":duration
+            })),
+            ..Candidate::default()
+        };
+        let full = "TOTEM Feat. Yamê - Lamomali, -M-, Fatoumata Diawara, Toumani Diabaté, Balla Diabaté [Clip officiel]";
+        let oriented = assess(
+            &request,
+            &clip(full, 188.0),
+            MatchLevel::Flexible,
+            MatchStage::Resolved,
+        );
+        assert_eq!(
+            oriented.dimensions.artists,
+            Comparison::Agree,
+            "{oriented:?}"
+        );
+        assert_eq!(oriented.action, MatchAction::Accept, "{oriented:?}");
+        // Strict keeps its runtime rule: an 8 s longer video is not verified.
+        let strict = assess(
+            &request,
+            &clip(full, 188.0),
+            MatchLevel::Balanced,
+            MatchStage::Resolved,
+        );
+        assert_ne!(strict.action, MatchAction::Accept, "{strict:?}");
+        // A roster missing one requested performer, or naming an extra one,
+        // does not corroborate the orientation.
+        for caption in [
+            "TOTEM - Lamomali, -M-, Fatoumata Diawara, Toumani Diabaté, Balla Diabaté",
+            "TOTEM Feat. Yamê - Lamomali, -M-, Fatoumata Diawara, Toumani Diabaté, Balla Diabaté, Oxmo Puccino",
+        ] {
+            let assessment =
+                assess(&request, &clip(caption, 180.0), MatchLevel::Flexible, MatchStage::Resolved);
+            assert_ne!(assessment.dimensions.artists, Comparison::Agree, "{caption}: {assessment:?}");
+            assert_ne!(assessment.action, MatchAction::Accept, "{caption}: {assessment:?}");
+        }
+        // A live caption by the same full roster stays a different version.
+        let live = assess(
+            &request,
+            &clip("TOTEM (Live 2025) Feat. Yamê - Lamomali, -M-, Fatoumata Diawara, Toumani Diabaté, Balla Diabaté", 187.0),
+            MatchLevel::Flexible,
+            MatchStage::Resolved,
+        );
+        assert_ne!(live.action, MatchAction::Accept, "{live:?}");
+    }
+    #[test]
     fn uploader_corroborated_caption_orientation_is_request_scoped_and_keeps_identity_guards() {
         macro_rules! assert_assessment_action {
             ($assessment:expr, $expected:expr) => {{
@@ -6661,9 +6867,17 @@ mod tests {
         resolved.source_metadata.as_mut().unwrap()["provider"] = json!("youtube");
         // A self-named "Oficial" channel is a display name, not proof: no
         // level accepts the accent-folded credit from it.
-        for level in [MatchLevel::Exact, MatchLevel::Balanced, MatchLevel::Flexible] {
+        for level in [
+            MatchLevel::Exact,
+            MatchLevel::Balanced,
+            MatchLevel::Flexible,
+        ] {
             let assessment = assess(&request, &resolved, level, MatchStage::Resolved);
-            assert_ne!(assessment.action, MatchAction::Accept, "{level:?} {assessment:?}");
+            assert_ne!(
+                assessment.action,
+                MatchAction::Accept,
+                "{level:?} {assessment:?}"
+            );
         }
         // The verified-channel badge is the artist's channel signal for
         // Strict and Flexible; Exact never takes channel evidence.
@@ -6671,7 +6885,11 @@ mod tests {
         verified.source_metadata.as_mut().unwrap()["channelIsVerified"] = json!(true);
         for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
             let assessment = assess(&request, &verified, level, MatchStage::Resolved);
-            assert_eq!(assessment.action, MatchAction::Accept, "{level:?} {assessment:?}");
+            assert_eq!(
+                assessment.action,
+                MatchAction::Accept,
+                "{level:?} {assessment:?}"
+            );
         }
         let assessment = assess(&request, &verified, MatchLevel::Exact, MatchStage::Resolved);
         assert_ne!(assessment.action, MatchAction::Accept, "{assessment:?}");
@@ -6701,8 +6919,7 @@ mod tests {
         empty_credits_resolved.source_metadata.as_mut().unwrap()["sourceMetadataOrigin"] =
             json!("ytDlpFullInfo");
         empty_credits_resolved.source_metadata.as_mut().unwrap()["provider"] = json!("youtube");
-        empty_credits_resolved.source_metadata.as_mut().unwrap()["channelIsVerified"] =
-            json!(true);
+        empty_credits_resolved.source_metadata.as_mut().unwrap()["channelIsVerified"] = json!(true);
         assert_assessment_action!(
             assess(
                 &request,
@@ -6713,7 +6930,13 @@ mod tests {
             MatchAction::Accept
         );
         assert_ne!(
-            assess(&request, &empty_credits_resolved, MatchLevel::Exact, MatchStage::Resolved).action,
+            assess(
+                &request,
+                &empty_credits_resolved,
+                MatchLevel::Exact,
+                MatchStage::Resolved
+            )
+            .action,
             MatchAction::Accept
         );
 
@@ -9551,7 +9774,8 @@ mod tests {
         assert_eq!(flexible.dimensions.version, Comparison::Unknown);
         let mut allowed = FlexibleMatchingOptions::default();
         allowed.allow_unknown_length = true;
-        let flexible = assess_with_options(&t, &c, MatchLevel::Flexible, MatchStage::Resolved, &allowed);
+        let flexible =
+            assess_with_options(&t, &c, MatchLevel::Flexible, MatchStage::Resolved, &allowed);
         assert_eq!(flexible.action, MatchAction::Enrich);
         assert_eq!(flexible.relationship, MatchRelationship::Probable);
     }
@@ -10090,7 +10314,9 @@ mod tests {
             &zero_tolerance,
         );
         assert_eq!(exceeded.action, MatchAction::Reject);
-        assert!(exceeded.reasons.contains(&MatchReason::DurationLimitExceeded));
+        assert!(exceeded
+            .reasons
+            .contains(&MatchReason::DurationLimitExceeded));
 
         candidate.duration_seconds = None;
         candidate
@@ -11041,7 +11267,13 @@ mod tests {
         );
         assert_eq!(
             unconstrained_unknown_runtime.action,
-            assess(&request(None), &candidate(Some(198.0)), MatchLevel::Balanced, MatchStage::Resolved).action
+            assess(
+                &request(None),
+                &candidate(Some(198.0)),
+                MatchLevel::Balanced,
+                MatchStage::Resolved
+            )
+            .action
         );
         let mut unknown_length_allowed = no_length_cap;
         unknown_length_allowed.allow_unknown_length = true;
@@ -11858,8 +12090,14 @@ mod video_edition_fallback_tests {
         };
         for options in [&shorter_limit, &lengths_off] {
             assert_eq!(
-                assess_with_options(&request, &candidate, MatchLevel::Flexible, MatchStage::Resolved, options)
-                    .action,
+                assess_with_options(
+                    &request,
+                    &candidate,
+                    MatchLevel::Flexible,
+                    MatchStage::Resolved,
+                    options
+                )
+                .action,
                 MatchAction::Accept
             );
         }
@@ -11871,8 +12109,14 @@ mod video_edition_fallback_tests {
             (&lengths_off, MatchAction::Reject),
         ] {
             assert_eq!(
-                assess_with_options(&request, &much_shorter, MatchLevel::Flexible, MatchStage::Resolved, options)
-                    .action,
+                assess_with_options(
+                    &request,
+                    &much_shorter,
+                    MatchLevel::Flexible,
+                    MatchStage::Resolved,
+                    options
+                )
+                .action,
                 expected,
                 "{options:?}"
             );

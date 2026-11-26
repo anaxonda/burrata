@@ -183,9 +183,12 @@ fn provider_search_timeouts_only(message: &str) -> bool {
         && parts.all(|part| {
             part == "Playback candidate search timed out"
                 || part == "Monochrome search timed out"
-                || part.strip_suffix(": search timed out").is_some_and(|provider| {
-                    !provider.is_empty() && provider.bytes().all(|byte| byte.is_ascii_lowercase())
-                })
+                || part
+                    .strip_suffix(": search timed out")
+                    .is_some_and(|provider| {
+                        !provider.is_empty()
+                            && provider.bytes().all(|byte| byte.is_ascii_lowercase())
+                    })
         })
 }
 
@@ -237,7 +240,8 @@ impl SerialResolutionFailures {
             // Rows that completed and were rejected are better evidence than
             // another provider's unfinished search.
             if error.kind > ResolutionFailureKind::NoResults
-                && !(self.had_results && error.kind == ResolutionFailureKind::ProviderSearchDeadline)
+                && !(self.had_results
+                    && error.kind == ResolutionFailureKind::ProviderSearchDeadline)
             {
                 return error.message;
             }
@@ -2056,7 +2060,9 @@ async fn resolve_media_server(
         return Err("Online fallback for this media server is no longer available".into());
     }
     if !crate::subsonic::verified_alternate(&alternate) {
-        return Err("The media server is unavailable and no verified alternate recording was found".into());
+        return Err(
+            "The media server is unavailable and no verified alternate recording was found".into(),
+        );
     }
     Ok(alternate)
 }
@@ -2068,7 +2074,10 @@ fn recently_observed_youtube_premiere(track: &Track, now: i64) -> bool {
         && track.provenance["youtubeUpcoming"] == true
         && track.provenance["youtubeUpcomingObservedAt"]
             .as_i64()
-            .is_some_and(|observed| now.checked_sub(observed).is_some_and(|age| (0..60).contains(&age)))
+            .is_some_and(|observed| {
+                now.checked_sub(observed)
+                    .is_some_and(|age| (0..60).contains(&age))
+            })
 }
 
 async fn resolve_inner(
@@ -2095,13 +2104,42 @@ async fn resolve_inner(
         if selected.is_some() {
             return Err("Play the saved server recording without an override".into());
         }
-        return Box::pin(resolve_after_local_preflight(store, track, bypass_local, |prepared| async move {
-            if !bypass_local && prepared.local_path.is_some() {
-                resolve_inner_prepared(store, acquisition, &prepared, None, cancel, settings, trace, failed, deadline, attempt_limit).await
-            } else {
-                resolve_media_server(store, acquisition, &prepared, cancel, settings, trace, failed, deadline, attempt_limit).await
-            }
-        })).await;
+        return Box::pin(resolve_after_local_preflight(
+            store,
+            track,
+            bypass_local,
+            |prepared| async move {
+                if !bypass_local && prepared.local_path.is_some() {
+                    resolve_inner_prepared(
+                        store,
+                        acquisition,
+                        &prepared,
+                        None,
+                        cancel,
+                        settings,
+                        trace,
+                        failed,
+                        deadline,
+                        attempt_limit,
+                    )
+                    .await
+                } else {
+                    resolve_media_server(
+                        store,
+                        acquisition,
+                        &prepared,
+                        cancel,
+                        settings,
+                        trace,
+                        failed,
+                        deadline,
+                        attempt_limit,
+                    )
+                    .await
+                }
+            },
+        ))
+        .await;
     }
     let explicit_source = source_resolution_is_pinned(track, selected.is_some(), &settings, false)
         || track.provenance.get("portablePlaybackSource").is_some();
@@ -3742,7 +3780,9 @@ async fn resolve_ordinary_streaming_sources(
     preferred.streaming_fallback_enabled = false;
     // Preserve the original provider order before deriving branch settings.
     // The fallback branch otherwise presents its first provider as preferred.
-    let fallback_trace = trace.clone().with_automatic_fallback_search(track, &fallbacks);
+    let fallback_trace = trace
+        .clone()
+        .with_automatic_fallback_search(track, &fallbacks);
     if attempt_limit == 1 {
         return Box::pin(resolve_serial(
             store,
@@ -4100,11 +4140,14 @@ fn direct_youtube_mapped_anchors(
     proof: Option<&Value>,
     attempt_limit: usize,
 ) -> Option<VerifiedYoutubeRecordingAnchors> {
-    if track
-        .version
-        .as_deref()
-        .is_some_and(|value| !value.trim().is_empty())
-    {
+    // A bare catalog clock such as Traxsource's "(6:01)" is timing, not a
+    // version label: the track is still flat for cached promotion. Any label
+    // (including "Original Mix") keeps the stricter flat-track-only rule.
+    if track.version.as_deref().is_some_and(|value| {
+        !crate::matching::strip_trailing_display_runtime(value)
+            .trim()
+            .is_empty()
+    }) {
         return None;
     }
     mapped_youtube_anchors(track, candidate, proof, attempt_limit)
@@ -4240,7 +4283,8 @@ fn explicit_youtube_metadata_matches(
         // caption can change without changing the selected source.
         Some(expected) => {
             (fresh_duration - expected).abs() <= 2.0
-                && (exact_selection || explicit_youtube_title_matches(track, candidate, fresh_title))
+                && (exact_selection
+                    || explicit_youtube_title_matches(track, candidate, fresh_title))
         }
         // Public playlist entries can omit duration. Require the same video
         // and caption, and use the finite VOD duration supplied by the player.
@@ -4266,7 +4310,11 @@ async fn try_direct_youtube_explicit(
         return Err("Cancelled".into());
     }
     if let Some(reason) = acquisition.direct_youtube_skip_reason(candidate, settings) {
-        trace.event("direct_youtube_skipped", "youtube", json!({"reason":reason}));
+        trace.event(
+            "direct_youtube_skipped",
+            "youtube",
+            json!({"reason":reason}),
+        );
         return Ok(None);
     }
     try_direct_youtube_explicit_with_opportunity(
@@ -4494,21 +4542,33 @@ async fn try_direct_youtube_mapped(
             crate::youtube_direct_experiment::resolve_explicit_aac(&id, budget, cancel).await
         },
         |audio, cancel, trace, deadline| async move {
-            let observed_before = candidate.source_metadata.as_ref()
+            let observed_before = candidate
+                .source_metadata
+                .as_ref()
                 .and_then(|metadata| metadata["duration"].as_f64())
                 .or(candidate.duration_seconds);
-            if let Some(runtime) = audio.duration_seconds.filter(|runtime| Some(*runtime) != observed_before) {
+            if let Some(runtime) = audio
+                .duration_seconds
+                .filter(|runtime| Some(*runtime) != observed_before)
+            {
                 let mut fresh = candidate.clone();
                 fresh.duration_seconds = Some(runtime);
                 if let Some(metadata) = fresh.source_metadata.as_mut() {
                     metadata["duration"] = json!(runtime);
                 }
-                if !policy_matching::cached_direct_allowed(store, track, &fresh, settings.matching_level, settings.flexible_matching) {
+                if !policy_matching::cached_direct_allowed(
+                    store,
+                    track,
+                    &fresh,
+                    settings.matching_level,
+                    settings.flexible_matching,
+                ) {
                     return Err("Remembered direct source runtime no longer matches".into());
                 }
             }
             acquisition
-                .validate_playback_audio_uncached_traced(candidate, audio, cancel, trace, deadline).await
+                .validate_playback_audio_uncached_traced(candidate, audio, cancel, trace, deadline)
+                .await
         },
     )
     .await
@@ -4809,7 +4869,9 @@ impl SpeculativeSplit {
         );
         let task = tokio::spawn(async move {
             acquisition
-                .extract_youtube_split_playback_audio(&candidate, &settings, cancel, trace, deadline)
+                .extract_youtube_split_playback_audio(
+                    &candidate, &settings, cancel, trace, deadline,
+                )
                 .await
         });
         Self {
@@ -5014,7 +5076,9 @@ async fn resolve_serial(
     // its existing opportunity independently of discovery eligibility.
     if !pinned
         && !bandcamp_eligible
-        && candidates.iter().all(|candidate| candidate.provider != "bandcamp")
+        && candidates
+            .iter()
+            .all(|candidate| candidate.provider != "bandcamp")
     {
         let prior_count = providers.len();
         providers.retain(|provider| provider != "bandcamp");
@@ -5255,8 +5319,7 @@ async fn resolve_serial(
                     path.accepted().then_some((candidate, path))
                 })
                 .collect::<Vec<_>>();
-            if let Some(competition) = alternative_version_history.observe(&ranked)
-            {
+            if let Some(competition) = alternative_version_history.observe(&ranked) {
                 trace.event(
                     "candidate_gate_ambiguous_versions",
                     &provider,
@@ -5343,8 +5406,7 @@ async fn resolve_serial(
                                 gate.accepted().then_some((candidate, gate))
                             })
                             .collect::<Vec<_>>();
-                        if let Some(competition) = alternative_version_history.observe(&ranked)
-                        {
+                        if let Some(competition) = alternative_version_history.observe(&ranked) {
                             trace.event(
                                 "candidate_gate_ambiguous_versions",
                                 &provider,
@@ -5858,8 +5920,7 @@ async fn resolve_serial(
             for candidate in &alias_rejections {
                 alias_pass.remember(candidate);
             }
-            if let Some(competition) = alternative_version_history.observe(&gate_filtered)
-            {
+            if let Some(competition) = alternative_version_history.observe(&gate_filtered) {
                 trace.event(
                     "candidate_gate_ambiguous_versions",
                     &provider,
@@ -8143,7 +8204,14 @@ async fn validate_or_recover_denied_source(
     if preempt_sabr_fallback {
         let anchors = explicit.clone().or_else(|| {
             fresh_denied_source_recovery_anchors(
-                track, candidate, &audio, proof, "HTTP 403", pinned, attempt_limit, trace,
+                track,
+                candidate,
+                &audio,
+                proof,
+                "HTTP 403",
+                pinned,
+                attempt_limit,
+                trace,
                 settings,
             )
             .map(|anchors| (anchors, ExplicitYoutubeTransportScope::Catalog))
@@ -8151,8 +8219,8 @@ async fn validate_or_recover_denied_source(
         if let Some((anchors, scope)) = anchors {
             preempted = true;
             let explicitly_selected_recovery = explicit.is_some();
-            let playlist_link = explicitly_selected_recovery
-                && scope == ExplicitYoutubeTransportScope::Playlist;
+            let playlist_link =
+                explicitly_selected_recovery && scope == ExplicitYoutubeTransportScope::Playlist;
             if let Some(recovered) = run_verified_source_transport_recovery(
                 acquisition,
                 candidate,
@@ -8286,9 +8354,8 @@ async fn run_verified_source_transport_recovery(
             crate::youtube_direct_experiment::resolve_explicit_aac(&id, budget, cancel).await
         },
         |audio, cancel, trace, deadline| {
-            acquisition.validate_playback_audio_uncached_traced(
-                candidate, audio, cancel, trace, deadline,
-            )
+            acquisition
+                .validate_playback_audio_uncached_traced(candidate, audio, cancel, trace, deadline)
         },
     )
     .await?;
@@ -9124,7 +9191,10 @@ fn overrides_import_url(track: &Track, settings: &Settings) -> bool {
         && (settings.preferred_streaming_source == "bandcamp"
             || (settings.streaming_fallback_enabled
                 && settings.bandcamp_fallback_enabled
-                && settings.streaming_fallback_sources.iter().any(|source| source == "bandcamp")))
+                && settings
+                    .streaming_fallback_sources
+                    .iter()
+                    .any(|source| source == "bandcamp")))
         && crate::bandcamp::playback_enabled()
         && crate::bandcamp::is_original_browser_track_link(track)
     {
@@ -9420,9 +9490,8 @@ async fn recover_inner(
         let service = acquisition
             .monochrome_playback_service()
             .ok_or("Monochrome resolver authorization is unavailable")?;
-        let assess = |fresh: &Candidate| {
-            monochrome_resolver_assessment(store, &settings, track, fresh)
-        };
+        let assess =
+            |fresh: &Candidate| monochrome_resolver_assessment(store, &settings, track, fresh);
         let fresh = service
             .resolve(
                 track,
@@ -10674,8 +10743,12 @@ mod tests {
             direct_youtube_explicit_id(&track, &candidate, 2),
             Some("kiy05zewUpg")
         );
-        assert!(explicit_youtube_metadata_matches(&track, &candidate, &audio, true));
-        assert!(!explicit_youtube_metadata_matches(&track, &candidate, &audio, false));
+        assert!(explicit_youtube_metadata_matches(
+            &track, &candidate, &audio, true
+        ));
+        assert!(!explicit_youtube_metadata_matches(
+            &track, &candidate, &audio, false
+        ));
 
         for altered in [
             acquisition::PreviewAudio {
@@ -10695,7 +10768,9 @@ mod tests {
                 ..audio.clone()
             },
         ] {
-            assert!(!explicit_youtube_metadata_matches(&track, &candidate, &altered, true));
+            assert!(!explicit_youtube_metadata_matches(
+                &track, &candidate, &altered, true
+            ));
         }
         for provenance in [
             json!({"remotePlaylist":true,"available":false,"remoteEntryId":"fixture"}),
@@ -10712,7 +10787,12 @@ mod tests {
             duration_seconds: Some(19_800.0),
             ..track
         };
-        assert!(!explicit_youtube_metadata_matches(&with_duration, &candidate, &audio, true));
+        assert!(!explicit_youtube_metadata_matches(
+            &with_duration,
+            &candidate,
+            &audio,
+            true
+        ));
     }
 
     #[test]
@@ -10870,6 +10950,30 @@ mod tests {
             direct_youtube_mapped_anchors(&versioned_track, &candidate, Some(&persisted), 2,)
                 .is_none()
         );
+        // A runtime-only catalog label carries no version identity, so the
+        // cached direct path stays available (warm Traxsource chart rows).
+        let runtime_labelled_track = Track {
+            version: Some("(6:01)".into()),
+            ..track.clone()
+        };
+        assert!(direct_youtube_mapped_anchors(
+            &runtime_labelled_track,
+            &candidate,
+            Some(&persisted),
+            2
+        )
+        .is_some());
+        let named_with_runtime = Track {
+            version: Some("Louie Vega Mix (10:16)".into()),
+            ..track.clone()
+        };
+        assert!(direct_youtube_mapped_anchors(
+            &named_with_runtime,
+            &candidate,
+            Some(&persisted),
+            2
+        )
+        .is_none());
         for error in [
             "HTTP 300",
             "HTTP 304",
@@ -12462,8 +12566,14 @@ mod tests {
         let mut remasters = AlternativeVersionHistory::default();
         assert!(remasters
             .observe(&[
-                (titled("youtube:r2009", "Song (Remastered 2009)"), alternative_gate),
-                (titled("youtube:r2019", "Song (2019 Remaster)"), alternative_gate),
+                (
+                    titled("youtube:r2009", "Song (Remastered 2009)"),
+                    alternative_gate
+                ),
+                (
+                    titled("youtube:r2019", "Song (2019 Remaster)"),
+                    alternative_gate
+                ),
             ])
             .is_none());
         // A live performance and a remix are; neither may be picked arbitrarily.
@@ -12471,8 +12581,14 @@ mod tests {
         let competition = editions
             .observe(&[
                 (titled("youtube:live", "Song (Live)"), alternative_gate),
-                (titled("youtube:remix", "Song (Alice Remix)"), alternative_gate),
-                (titled("youtube:remaster", "Song (Remastered 2009)"), alternative_gate),
+                (
+                    titled("youtube:remix", "Song (Alice Remix)"),
+                    alternative_gate,
+                ),
+                (
+                    titled("youtube:remaster", "Song (Remastered 2009)"),
+                    alternative_gate,
+                ),
             ])
             .expect("distinct performances and mixes are held");
         assert_eq!(competition.candidate_ids.len(), 2);
@@ -15093,13 +15209,20 @@ mod tests {
         manually_changed.provenance["manualFields"] = json!({"playbackMode":true});
         assert!(implicit_first_candidate(&manually_changed, false, &settings, &[]).is_none());
         let mut changed_url = track.clone();
-        changed_url.source_url = "https://maddiemorrismusic.bandcamp.com/track/different-song".into();
+        changed_url.source_url =
+            "https://maddiemorrismusic.bandcamp.com/track/different-song".into();
         assert!(implicit_first_candidate(&changed_url, false, &settings, &[]).is_none());
         assert!(implicit_first_candidate(track, true, &settings, &[]).is_none());
 
-        let lookup = Settings { override_playlist_track_urls: true, ..settings.clone() };
+        let lookup = Settings {
+            override_playlist_track_urls: true,
+            ..settings.clone()
+        };
         assert!(implicit_first_candidate(track, false, &lookup, &[]).is_none());
-        let no_bandcamp = Settings { streaming_fallback_sources: vec!["soundcloud".into()], ..settings };
+        let no_bandcamp = Settings {
+            streaming_fallback_sources: vec!["soundcloud".into()],
+            ..settings
+        };
         assert!(implicit_first_candidate(track, false, &no_bandcamp, &[]).is_none());
     }
 
@@ -17112,7 +17235,11 @@ mod tests {
             "UC-cnCe5zradDZlcI8YZboBg"
         );
         assert!(policy_matching::cached_direct_allowed(
-            &store, &track, &restored, level, Default::default()
+            &store,
+            &track,
+            &restored,
+            level,
+            Default::default()
         ));
         assert!(direct_youtube_mapped_anchors(&track, &restored, Some(proof_json), 2).is_some());
 
@@ -17147,7 +17274,11 @@ mod tests {
         // Length limits only widen Flexible, so zero limits keep a cached
         // source that matches inside the usual tolerance.
         assert!(policy_matching::cached_direct_allowed(
-            &store, &track, &other_level, crate::recording_match::MatchLevel::Flexible, strict_runtime,
+            &store,
+            &track,
+            &other_level,
+            crate::recording_match::MatchLevel::Flexible,
+            strict_runtime,
         ));
     }
 
@@ -18705,7 +18836,7 @@ mod native_only_recovery_tests {
 
     #[test]
     fn verified_chart_remix_accepts_reordered_credits_after_exact_catalog_refresh() {
-        use crate::recording_match::{MatchAction, MatchLevel, MatchStage, assess};
+        use crate::recording_match::{assess, MatchAction, MatchLevel, MatchStage};
 
         let id = "29216617";
         let url = "https://www.beatport.com/track/mundian-to-bach-ke/29216617";
