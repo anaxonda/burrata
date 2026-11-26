@@ -34,6 +34,10 @@ pub struct PlaybackDiagnosticEvent {
     pub webview_generation: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shared_lookup_id: Option<String>,
+    /// Which background job ran this resolution, when it was not foreground
+    /// playback: `searchResult`, `radioSource`, `queueNext` or `webviewNext`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preparation_kind: Option<String>,
     pub at_unix_ms: i64,
     pub elapsed_ms: u64,
     pub phase: String,
@@ -787,6 +791,7 @@ fn number_key(key: &str) -> bool {
     matches!(
         key,
         "streamExpirySecondsRemaining"
+            | "ageMs"
             | "helperExitCode"
             | "elapsedMs"
             | "observedElapsedMs"
@@ -1070,6 +1075,7 @@ fn enum_values(key: &str) -> Option<&'static [&'static str]> {
             "transport", "invalid_response", "cancelled",
         ]),
         "crosswalkOutcome" => Some(&["found", "cached", "not_found", "inconsistent", "skipped", "failed"]),
+        "preparationKind" => Some(&["searchResult", "radioSource", "queueNext", "webviewNext"]),
         "outcome" => Some(&[
             "success",
             "completed",
@@ -1296,6 +1302,10 @@ fn sanitize_event(value: Value) -> Option<PlaybackDiagnosticEvent> {
         native_seek_operation_id: token("nativeSeekOperationId"),
         webview_generation: value.get("webviewGeneration").and_then(Value::as_u64),
         shared_lookup_id: token("sharedLookupId"),
+        preparation_kind: token("nativeOperationId")
+            .as_deref()
+            .and_then(preparation_kind)
+            .map(str::to_owned),
         at_unix_ms: value.get("atUnixMs")?.as_i64()?,
         elapsed_ms: value.get("elapsedMs")?.as_u64()?.min(86_400_000),
         phase: phase.to_owned(),
@@ -1314,9 +1324,27 @@ fn safe_token(value: &str) -> bool {
                 && generation.len() <= 20
                 && generation.bytes().all(|byte| byte.is_ascii_digit())
         })
-        || value
-            .strip_prefix("preparation:")
-            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+        || value.strip_prefix("preparation:").is_some_and(|id| {
+            let id = ["search-result:", "radio-source:", "webview:"]
+                .iter()
+                .find_map(|kind| id.strip_prefix(kind))
+                .unwrap_or(id);
+            uuid::Uuid::parse_str(id).is_ok()
+        })
+}
+
+/// The background job behind a `preparation:` operation ID.
+pub(crate) fn preparation_kind(operation_id: &str) -> Option<&'static str> {
+    let id = operation_id.strip_prefix("preparation:")?;
+    Some(if id.starts_with("search-result:") {
+        "searchResult"
+    } else if id.starts_with("radio-source:") {
+        "radioSource"
+    } else if id.starts_with("webview:") {
+        "webviewNext"
+    } else {
+        "queueNext"
+    })
 }
 
 pub(crate) fn phase_is_allowed(value: &str) -> bool {
@@ -1325,6 +1353,7 @@ pub(crate) fn phase_is_allowed(value: &str) -> bool {
         "resolution_start"
             | "audio_fingerprint_verification"
             | "user_chosen_source"
+            | "search_result_prepared_source"
             | "youtube_music_album_position"
             | "isrc_crosswalk_lookup_end"
             | "spotify_track_role_context"
@@ -1667,6 +1696,25 @@ mod tests {
         assert_eq!(events.dropped_events, 1);
         record_into(&mut events, false, event(MAX_EVENTS + 1));
         assert_eq!(events.events.len(), MAX_EVENTS);
+    }
+
+    #[test]
+    fn search_result_preparation_is_kept_and_labelled() {
+        let mut payload = event(0);
+        payload["nativeOperationId"] =
+            json!(format!("preparation:search-result:{}", uuid::Uuid::new_v4()));
+        payload["details"] = json!({"preparationKind":"searchResult","ageMs":1200,"freeText":"x"});
+        let sanitized = sanitize_event(payload).unwrap();
+        assert!(sanitized.native_operation_id.as_deref().unwrap().starts_with("preparation:search-result:"));
+        assert_eq!(sanitized.preparation_kind.as_deref(), Some("searchResult"));
+        assert_eq!(sanitized.details["preparationKind"], "searchResult");
+        assert_eq!(sanitized.details["ageMs"], 1200);
+        assert!(sanitized.details.get("freeText").is_none());
+        let foreground = sanitize_event(event(1)).unwrap();
+        assert!(foreground.preparation_kind.is_none());
+        let mut forged = event(2);
+        forged["nativeOperationId"] = json!("preparation:search-result:not-a-uuid");
+        assert!(sanitize_event(forged).unwrap().native_operation_id.is_none());
     }
 
     #[test]

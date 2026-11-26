@@ -216,7 +216,7 @@ pub(crate) fn schedule(acquisition: Arc<AcquisitionManager>, tracks: Vec<Track>)
                         &saved,
                         None,
                         cancel.clone(),
-                        Some("preparation:radio-source".into()),
+                        Some(format!("preparation:radio-source:{}", uuid::Uuid::new_v4())),
                         None,
                         None,
                     ),

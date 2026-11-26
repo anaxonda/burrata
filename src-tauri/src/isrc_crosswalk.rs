@@ -227,6 +227,19 @@ where
 }
 
 async fn fetch(isrc: String, deadline: Instant) -> Result<Value, ()> {
+    fetch_path(&format!("/track/isrc:{isrc}"), &[], deadline).await
+}
+
+/// One paced, bounded GET of a public Deezer API path (no key). Shared with
+/// the playlist enrichment job so both respect the same request spacing.
+pub(crate) async fn fetch_path(
+    path: &str,
+    query: &[(&str, String)],
+    deadline: Instant,
+) -> Result<Value, ()> {
+    if !path.starts_with('/') || path.contains("..") || path.contains('?') {
+        return Err(());
+    }
     {
         let mut next = pacing().lock().await;
         let now = Instant::now();
@@ -249,8 +262,8 @@ async fn fetch(isrc: String, deadline: Instant) -> Result<Value, ()> {
         .user_agent("Burrata/0.1 (public recording metadata)")
         .build()
         .map_err(|_| ())?;
-    let url = reqwest::Url::parse(&format!("{ORIGIN}/track/isrc:{isrc}")).map_err(|_| ())?;
-    let mut response = client.get(url).send().await.map_err(|_| ())?;
+    let url = reqwest::Url::parse(&format!("{ORIGIN}{path}")).map_err(|_| ())?;
+    let mut response = client.get(url).query(query).send().await.map_err(|_| ())?;
     if response.status() != reqwest::StatusCode::OK
         || response
             .content_length()

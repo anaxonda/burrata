@@ -722,6 +722,8 @@ struct PlaybackSelection {
     tracks: Vec<Track>,
     candidate: Option<Candidate>,
     album_context: Option<crate::loudness::LoudnessResourceIdentity>,
+    /// Display name of the list being started, when the caller knows it.
+    context_name: Option<String>,
 }
 
 impl PlaybackSelection {
@@ -733,6 +735,7 @@ impl PlaybackSelection {
         candidate_only: bool,
     ) -> Option<Candidate> {
         replace_play_queue(state, self.tracks, index);
+        state.queue_context_name = self.context_name;
         if let Some(entry) = entry {
             let replaced = std::mem::replace(&mut state.entries[state.index], entry.clone());
             if let Some(original) = state
@@ -864,6 +867,34 @@ struct NativeCrossfadeTransition {
     progress: f64,
 }
 
+/// A context replacement that dropped at least this many upcoming
+/// occurrences offers Undo.
+const QUEUE_UNDO_MIN_DROPPED: usize = 5;
+const QUEUE_UNDO_TTL: Duration = Duration::from_secs(120);
+const MAX_QUEUE_CONTEXT_NAME_CHARS: usize = 120;
+
+/// Everything needed to put a replaced queue back exactly.
+#[derive(Clone)]
+struct QueueUndo {
+    token: String,
+    created_at: Instant,
+    dropped: usize,
+    queue: Vec<Track>,
+    entries: Vec<String>,
+    unshuffled_entries: Option<Vec<String>>,
+    loudness_queue_contexts: HashMap<String, crate::loudness::LoudnessResourceIdentity>,
+    user_queued_entries: HashSet<String>,
+    queue_context_name: Option<String>,
+    index: usize,
+    position: f64,
+}
+
+fn queue_context_name(value: Option<&Value>) -> Option<String> {
+    let name = value?.as_str()?.trim();
+    (!name.is_empty() && !name.chars().any(char::is_control))
+        .then(|| name.chars().take(MAX_QUEUE_CONTEXT_NAME_CHARS).collect())
+}
+
 struct State {
     revision: u64,
     generation: u64,
@@ -874,6 +905,13 @@ struct State {
     entries: Vec<String>,
     unshuffled_entries: Option<Vec<String>>,
     loudness_queue_contexts: HashMap<String, crate::loudness::LoudnessResourceIdentity>,
+    /// Occurrences the user added with Play next / Add to queue. Every other
+    /// occurrence came from the list that started playback (its context).
+    user_queued_entries: HashSet<String>,
+    /// Display name of the list that started playback, when known.
+    queue_context_name: Option<String>,
+    /// The queue a large context replacement discarded, for one Undo.
+    queue_undo: Option<QueueUndo>,
     queue_revision: u64,
     published_queue_revision: Option<u64>,
     persisted_queue_revision: Option<u64>,
@@ -982,6 +1020,9 @@ impl Default for State {
             entries: vec![],
             unshuffled_entries: None,
             loudness_queue_contexts: HashMap::new(),
+            user_queued_entries: HashSet::new(),
+            queue_context_name: None,
+            queue_undo: None,
             queue_revision: 0,
             published_queue_revision: None,
             persisted_queue_revision: None,
@@ -1181,8 +1222,25 @@ impl State {
             value["queue"] = json!(self.queue);
             value["queueEntryIds"] = json!(self.entries);
             value["queueLoudnessContexts"] = json!(self.loudness_queue_contexts);
+            value["queueUserQueuedEntryIds"] = json!(self.user_queued_entry_ids());
+            value["queueContextName"] = json!(self.queue_context_name);
         }
+        value["queueUndo"] = self
+            .queue_undo
+            .as_ref()
+            .filter(|undo| undo.created_at.elapsed() < QUEUE_UNDO_TTL)
+            .map_or(Value::Null, |undo| {
+                json!({"token":undo.token,"droppedCount":undo.dropped,"contextName":undo.queue_context_name})
+            });
         value
+    }
+
+    /// User-queued occurrence IDs in queue order.
+    fn user_queued_entry_ids(&self) -> Vec<&String> {
+        self.entries
+            .iter()
+            .filter(|id| self.user_queued_entries.contains(*id))
+            .collect()
     }
 
     fn queue_checkpoint_value(&self) -> Value {
@@ -1194,6 +1252,12 @@ impl State {
         });
         if let Some(order) = &self.unshuffled_entries {
             queue["unshuffledEntryIds"] = json!(order);
+        }
+        if !self.user_queued_entries.is_empty() {
+            queue["userQueuedEntryIds"] = json!(self.user_queued_entry_ids());
+        }
+        if let Some(name) = &self.queue_context_name {
+            queue["contextName"] = json!(name);
         }
         queue
     }
@@ -1374,6 +1438,9 @@ fn mark_queue_changed(state: &mut State) {
     state
         .loudness_queue_contexts
         .retain(|entry_id, _| entries.contains(entry_id.as_str()));
+    state
+        .user_queued_entries
+        .retain(|entry_id| entries.contains(entry_id.as_str()));
     state.recent_track_failures.clear();
     state.failed_occurrence_ids.clear();
 }
@@ -4101,6 +4168,7 @@ impl PlaybackService {
                     tracks,
                     candidate,
                     album_context,
+                    context_name: queue_context_name(command.get("contextName")),
                 });
                 if selection_fade
                     && !candidate_only
@@ -4171,6 +4239,11 @@ impl PlaybackService {
                 if !["append", "replace", "next"].contains(&mode) {
                     return Err("Unknown queue mode".into());
                 }
+                let user_queued = match command.get("origin").and_then(Value::as_str) {
+                    None | Some("context") => false,
+                    Some("userQueued") => mode != "replace",
+                    Some(_) => return Err("Unknown queue origin".into()),
+                };
                 if mode != "replace"
                     && self.inner.state.lock().unwrap().queue.len() + tracks.len() > 10000
                 {
@@ -4204,25 +4277,16 @@ impl PlaybackService {
                         }
                     }
                     let at = if mode == "replace" {
-                        0
-                    } else if mode == "next" && !s.queue.is_empty() {
-                        s.index + 1
-                    } else {
-                        s.queue.len()
-                    };
-                    if mode == "replace" {
                         s.loudness_queue_contexts.clear();
-                    }
-                    if mode == "replace" {
                         replace_queued_tracks(s, tracks, preserve);
+                        s.user_queued_entries.clear();
+                        s.queue_context_name =
+                            queue_context_name(command.get("contextName"));
+                        s.queue_undo = None;
+                        0
                     } else {
-                        for (offset, track) in tracks.into_iter().enumerate() {
-                            s.queue.insert(at + offset, track);
-                            s.entries
-                                .insert(at + offset, uuid::Uuid::new_v4().to_string());
-                        }
-                        remember_shuffle_insertions(s, at, track_count, mode == "next");
-                    }
+                        insert_queue_tracks(s, tracks, mode, user_queued)
+                    };
                     bind_loudness_context_to_queue_range(
                         s,
                         at,
@@ -4659,6 +4723,38 @@ impl PlaybackService {
                     s.revision += 1;
                 }
                 self.publish();
+            }
+            "restore_queue" => {
+                let token = command["token"]
+                    .as_str()
+                    .filter(|token| !token.is_empty() && token.len() <= 64)
+                    .ok_or("Queue undo token is missing")?;
+                self.clear_preload();
+                self.cancel();
+                let mut position = 0.;
+                let mut restored = Ok(());
+                self.change(|s| {
+                    match restore_queue_undo(s, token) {
+                        Ok(saved) => {
+                            position = saved;
+                            begin_operation(
+                                s,
+                                operation_id.as_deref(),
+                                "startup",
+                                operation_received_at,
+                                client_started_at_ms,
+                                click_to_ipc_ms,
+                                command_bytes,
+                            );
+                            s.queued_intent_epoch = s.queued_intent_epoch.wrapping_add(1);
+                            s.queued_operation_id = None;
+                            s.failed_occurrence_ids.clear();
+                        }
+                        Err(error) => restored = Err(error),
+                    }
+                });
+                restored?;
+                self.start(None, position, false);
             }
             "restore" => {
                 let empty = self.inner.state.lock().unwrap().queue.is_empty();
@@ -8132,6 +8228,11 @@ fn merge_persisted_queue(saved: &mut Value, queue: &Value) -> Result<(), String>
     if let Some(order) = queue.get("unshuffledEntryIds") {
         saved["unshuffledEntryIds"] = order.clone();
     }
+    for key in ["userQueuedEntryIds", "contextName"] {
+        if let Some(value) = queue.get(key) {
+            saved[key] = value.clone();
+        }
+    }
     Ok(())
 }
 
@@ -8255,6 +8356,20 @@ fn restore_state(state: &mut State, saved: &Value) -> Result<(), String> {
         None
     };
     state.loudness_queue_contexts = loudness_queue_contexts;
+    // Queues saved before origins existed have no flag: all context.
+    state.user_queued_entries = saved
+        .get("userQueuedEntryIds")
+        .and_then(Value::as_array)
+        .map(|ids| {
+            ids.iter()
+                .filter_map(Value::as_str)
+                .filter(|id| state.entries.iter().any(|entry| entry == id))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    state.queue_context_name = queue_context_name(saved.get("contextName"));
+    state.queue_undo = None;
     mark_queue_changed(state);
     if let Some(revision) = queue_revision {
         state.queue_revision = revision;
@@ -9533,23 +9648,166 @@ fn replace_queued_tracks(state: &mut State, tracks: Vec<Track>, preserve_current
 
 // A new play request must honor the existing shuffle preference, just as the
 // WebView engine does. Keep the selected occurrence and its preceding history.
+//
+// Starting a list replaces only its context. Occurrences the user queued that
+// have not played yet stay "Next up": they follow the selected track, before
+// the new context continues. A replacement that discards several upcoming
+// occurrences keeps the previous queue for one Undo.
 fn replace_play_queue(state: &mut State, tracks: Vec<Track>, index: usize) {
-    state.queue = tracks;
-    state.entries = state
-        .queue
+    let kept = upcoming_user_queued(state);
+    let undo = replaced_queue_undo(state, &tracks, &kept);
+    let context_entries = tracks
         .iter()
         .map(|_| uuid::Uuid::new_v4().to_string())
-        .collect();
+        .collect::<Vec<_>>();
+    let split = (index + 1).min(tracks.len());
+    let mut queue = tracks;
+    let mut entries = context_entries;
+    let kept_count = kept.len();
+    let (kept_tracks, kept_entries): (Vec<_>, Vec<_>) = kept.into_iter().unzip();
+    queue.splice(split..split, kept_tracks);
+    entries.splice(split..split, kept_entries.iter().cloned());
+    state.queue = queue;
+    state.entries = entries;
     state.index = index;
+    state.user_queued_entries = kept_entries.into_iter().collect();
+    state.queue_undo = undo;
     state.unshuffled_entries = state.shuffle.then(|| state.entries.clone());
     if state.shuffle {
-        shuffle_upcoming(state);
+        // "Next up" keeps its order; only the context is shuffled.
+        shuffle_upcoming_from(state, split + kept_count);
     }
     mark_queue_changed(state);
 }
 
+/// Unplayed user-queued occurrences after the current one, in queue order.
+fn upcoming_user_queued(state: &State) -> Vec<(Track, String)> {
+    if state.queue.is_empty() || state.station.is_some() {
+        return Vec::new();
+    }
+    let start = (state.index + 1).min(state.queue.len());
+    state.queue[start..]
+        .iter()
+        .zip(&state.entries[start..])
+        .filter(|(_, entry)| state.user_queued_entries.contains(*entry))
+        .map(|(track, entry)| (track.clone(), entry.clone()))
+        .collect()
+}
+
+/// The Undo record for a replacement that drops at least
+/// `QUEUE_UNDO_MIN_DROPPED` upcoming occurrences. An occurrence whose
+/// recording is still in the new queue is not counted as dropped.
+fn replaced_queue_undo(
+    state: &State,
+    tracks: &[Track],
+    kept: &[(Track, String)],
+) -> Option<QueueUndo> {
+    if state.queue.is_empty() || state.status == "ended" {
+        return None;
+    }
+    let start = (state.index + 1).min(state.queue.len());
+    let kept_entries: HashSet<&str> = kept.iter().map(|(_, entry)| entry.as_str()).collect();
+    let mut available: HashMap<&str, usize> = HashMap::new();
+    for track in tracks {
+        *available.entry(track.id.as_str()).or_default() += 1;
+    }
+    let mut dropped = 0;
+    for (track, entry) in state.queue[start..].iter().zip(&state.entries[start..]) {
+        if kept_entries.contains(entry.as_str()) {
+            continue;
+        }
+        match available.get_mut(track.id.as_str()) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => dropped += 1,
+        }
+    }
+    (dropped >= QUEUE_UNDO_MIN_DROPPED).then(|| QueueUndo {
+        token: uuid::Uuid::new_v4().to_string(),
+        created_at: Instant::now(),
+        dropped,
+        queue: state.queue.clone(),
+        entries: state.entries.clone(),
+        unshuffled_entries: state.unshuffled_entries.clone(),
+        loudness_queue_contexts: state.loudness_queue_contexts.clone(),
+        user_queued_entries: state.user_queued_entries.clone(),
+        queue_context_name: state.queue_context_name.clone(),
+        index: state.index,
+        position: state.position,
+    })
+}
+
+/// Put back the queue a replacement discarded: occurrences, order, origins,
+/// current occurrence and its position. Playback restarts there.
+fn restore_queue_undo(state: &mut State, token: &str) -> Result<f64, String> {
+    let undo = state
+        .queue_undo
+        .take()
+        .filter(|undo| undo.created_at.elapsed() < QUEUE_UNDO_TTL)
+        .ok_or("There is no queue change to undo")?;
+    if undo.token != token {
+        state.queue_undo = Some(undo);
+        return Err("This queue change can no longer be undone".into());
+    }
+    state.queue = undo.queue;
+    state.entries = undo.entries;
+    state.unshuffled_entries = undo.unshuffled_entries.filter(|_| state.shuffle);
+    state.loudness_queue_contexts = undo.loudness_queue_contexts;
+    state.user_queued_entries = undo.user_queued_entries;
+    state.queue_context_name = undo.queue_context_name;
+    state.index = undo.index.min(state.queue.len().saturating_sub(1));
+    state.position = undo.position;
+    state.preview_source_entry = None;
+    clear_playback_failures(state);
+    state.recovery = 0;
+    mark_queue_changed(state);
+    Ok(undo.position)
+}
+
+/// Insert queue additions; returns the first inserted position.
+fn insert_queue_tracks(state: &mut State, tracks: Vec<Track>, mode: &str, user_queued: bool) -> usize {
+    let at = if user_queued {
+        user_queued_insertion_index(state, mode)
+    } else if mode == "next" && !state.queue.is_empty() {
+        state.index + 1
+    } else {
+        state.queue.len()
+    };
+    let count = tracks.len();
+    for (offset, track) in tracks.into_iter().enumerate() {
+        let entry = uuid::Uuid::new_v4().to_string();
+        if user_queued {
+            state.user_queued_entries.insert(entry.clone());
+        }
+        state.queue.insert(at + offset, track);
+        state.entries.insert(at + offset, entry);
+    }
+    let mid_queue = at + count < state.queue.len();
+    remember_shuffle_insertions(state, at, count, mode == "next" || (user_queued && mid_queue));
+    at
+}
+
+/// Where a user-queued insertion goes: "next" at the top of "Next up",
+/// "append" after the last unplayed user-queued occurrence that directly
+/// follows the current one.
+fn user_queued_insertion_index(state: &State, mode: &str) -> usize {
+    if state.queue.is_empty() {
+        return 0;
+    }
+    let mut at = state.index + 1;
+    if mode == "append" {
+        while at < state.entries.len() && state.user_queued_entries.contains(&state.entries[at]) {
+            at += 1;
+        }
+    }
+    at.min(state.queue.len())
+}
+
 fn shuffle_upcoming(state: &mut State) {
     let start = state.index + 1;
+    shuffle_upcoming_from(state, start);
+}
+
+fn shuffle_upcoming_from(state: &mut State, start: usize) {
     for i in (start + 1..state.queue.len()).rev() {
         let bytes = *uuid::Uuid::new_v4().as_bytes();
         let random = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
@@ -9636,6 +9894,7 @@ mod tests {
                     tracks: vec![track("first"), track("selected"), track("following")],
                     candidate: None,
                     album_context: None,
+                    context_name: None,
                 }),
             }),
             ..State::default()
@@ -14805,6 +15064,129 @@ mod tests {
             invalid["currentEntryId"] = current;
             assert!(restore_state(&mut State::default(), &invalid).is_err());
         }
+    }
+
+    fn queued(id: &str) -> Track {
+        Track { id: id.into(), ..Track::default() }
+    }
+
+    fn queue_ids(state: &State) -> Vec<&str> {
+        state.queue.iter().map(|track| track.id.as_str()).collect()
+    }
+
+    #[test]
+    fn starting_a_list_keeps_unplayed_user_queued_tracks_next_up() {
+        let mut state = State::default();
+        replace_play_queue(&mut state, vec![queued("a1"), queued("a2"), queued("a3")], 0);
+        // "Play next" goes to the top of Next up; "Add to queue" after it.
+        insert_queue_tracks(&mut state, vec![queued("x")], "append", true);
+        insert_queue_tracks(&mut state, vec![queued("y")], "append", true);
+        insert_queue_tracks(&mut state, vec![queued("w")], "next", true);
+        // Context additions keep their old positions.
+        insert_queue_tracks(&mut state, vec![queued("c")], "append", false);
+        assert_eq!(queue_ids(&state), ["a1", "w", "x", "y", "a2", "a3", "c"]);
+        let kept_entry = state.entries[2].clone();
+        state.status = "playing".into();
+        // Start track 2 of another list: its context replaces A only.
+        let list = vec![queued("b1"), queued("b2"), queued("b3")];
+        PlaybackSelection {
+            tracks: list,
+            candidate: None,
+            album_context: None,
+            context_name: Some("Road trip".into()),
+        }
+        .activate(&mut state, 1, None, false);
+        assert_eq!(queue_ids(&state), ["b1", "b2", "w", "x", "y", "b3"]);
+        assert_eq!(state.index, 1);
+        assert_eq!(state.entries[3], kept_entry, "kept occurrences keep their identity");
+        assert_eq!(
+            state.user_queued_entry_ids().len(),
+            3,
+            "only the kept occurrences are user-queued"
+        );
+        assert_eq!(state.queue_context_name.as_deref(), Some("Road trip"));
+        let snapshot = state.snapshot(true, true);
+        assert_eq!(snapshot["queueUserQueuedEntryIds"].as_array().unwrap().len(), 3);
+        assert_eq!(snapshot["queueContextName"], "Road trip");
+        // Fewer than five upcoming context occurrences were dropped: no Undo.
+        assert!(snapshot["queueUndo"].is_null());
+        // Once a user-queued occurrence has played it is not carried forward.
+        state.index = 2;
+        replace_play_queue(&mut state, vec![queued("d1")], 0);
+        assert_eq!(queue_ids(&state), ["d1", "x", "y"]);
+    }
+
+    #[test]
+    fn large_replacement_offers_an_exact_undo() {
+        let mut state = State::default();
+        let long = (0..8).map(|i| queued(&format!("a{i}"))).collect::<Vec<_>>();
+        replace_play_queue(&mut state, long, 1);
+        insert_queue_tracks(&mut state, vec![queued("x")], "append", true);
+        state.queue_context_name = Some("Album A".into());
+        state.status = "playing".into();
+        state.position = 42.5;
+        let before_tracks = queue_ids(&state).into_iter().map(str::to_owned).collect::<Vec<_>>();
+        let before_entries = state.entries.clone();
+        let before_user = state.user_queued_entries.clone();
+        // a2..a7 (6 occurrences) are dropped; the queued x is kept.
+        PlaybackSelection {
+            tracks: vec![queued("b1"), queued("a3")],
+            candidate: None,
+            album_context: None,
+            context_name: Some("Search".into()),
+        }
+        .activate(&mut state, 0, None, false);
+        assert_eq!(queue_ids(&state), ["b1", "x", "a3"]);
+        let snapshot = state.snapshot(true, false);
+        // a3 is still in the new queue, so five are counted as dropped.
+        assert_eq!(snapshot["queueUndo"]["droppedCount"], 5);
+        assert_eq!(snapshot["queueUndo"]["contextName"], "Album A");
+        let token = snapshot["queueUndo"]["token"].as_str().unwrap().to_owned();
+        assert!(restore_queue_undo(&mut state, "wrong").is_err());
+        assert_eq!(restore_queue_undo(&mut state, &token).unwrap(), 42.5);
+        assert_eq!(queue_ids(&state), before_tracks.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(state.entries, before_entries);
+        assert_eq!(state.user_queued_entries, before_user);
+        assert_eq!(state.index, 1);
+        assert_eq!(state.position, 42.5);
+        assert_eq!(state.queue_context_name.as_deref(), Some("Album A"));
+        assert!(state.snapshot(true, false)["queueUndo"].is_null());
+        assert!(restore_queue_undo(&mut state, &token).is_err(), "undo is single-use");
+    }
+
+    #[test]
+    fn queue_origin_survives_checkpoint_restore_and_legacy_queues_are_context() {
+        let mut state = State::default();
+        replace_play_queue(&mut state, vec![queued("a1"), queued("a2")], 0);
+        insert_queue_tracks(&mut state, vec![queued("x")], "next", true);
+        state.queue_context_name = Some("Liked Songs".into());
+        let (queue, session) = state.backup_checkpoint_values();
+        assert_eq!(queue["userQueuedEntryIds"], json!([state.entries[1]]));
+        let mut saved = session.clone();
+        merge_persisted_queue(&mut saved, &queue).unwrap();
+        let mut restored = State::default();
+        restore_state(&mut restored, &saved).unwrap();
+        assert_eq!(queue_ids(&restored), ["a1", "x", "a2"]);
+        assert_eq!(restored.user_queued_entry_ids(), [&state.entries[1]]);
+        assert_eq!(restored.queue_context_name.as_deref(), Some("Liked Songs"));
+        // A stored queue without origins (older versions) is all context.
+        let mut legacy_queue = queue.clone();
+        legacy_queue.as_object_mut().unwrap().remove("userQueuedEntryIds");
+        legacy_queue.as_object_mut().unwrap().remove("contextName");
+        let mut legacy = session;
+        merge_persisted_queue(&mut legacy, &legacy_queue).unwrap();
+        let mut restored = State::default();
+        restore_state(&mut restored, &legacy).unwrap();
+        assert!(restored.user_queued_entries.is_empty());
+        assert!(restored.queue_context_name.is_none());
+        // Unknown IDs in a stored origin list are ignored.
+        let mut tampered = queue;
+        tampered["userQueuedEntryIds"] = json!(["missing", 7]);
+        let mut saved = state.backup_checkpoint_values().1;
+        merge_persisted_queue(&mut saved, &tampered).unwrap();
+        let mut restored = State::default();
+        restore_state(&mut restored, &saved).unwrap();
+        assert!(restored.user_queued_entries.is_empty());
     }
 
     #[test]

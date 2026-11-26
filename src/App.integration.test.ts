@@ -3137,6 +3137,40 @@ describe("saved recording navigation", () => {
     expect(nativePlaybackSnapshot?.trackId).toBe(savedTrack.id);
   });
 
+  it("marks Add to queue as user-queued and offers Undo after a large queue replacement", async () => {
+    radioStationState = [{ id: "night", name: "Night Drive", streamUrl: "https://radio.example/live", sourceUrl: "https://radio.example", provider: "custom", isCustom: true }];
+    nativePlaybackSnapshot = makeNativeSnapshot({ status: "playing", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], queueEntryIds: ["entry-0"], entryId: "entry-0", currentIndex: 0, paused: false });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    mocks.call.mockClear();
+    const station = document.querySelector<HTMLButtonElement>(".radio-section .playlist-card")!;
+    station.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 320, clientY: 190 }));
+    await settle();
+    const menu = document.querySelector<HTMLDialogElement>('dialog.playlist-menu[aria-label="Actions for radio station Night Drive"]')!;
+    [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button => menuActionText(button) === "Add to queue")!.click();
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("playback_command", {
+      command: expect.objectContaining({ action: "queue", mode: "append", origin: "userQueued" }),
+    });
+
+    // The backend reports that starting a new list dropped six upcoming tracks.
+    const replaced = { ...nativePlaybackSnapshot!, revision: nativePlaybackSnapshot!.revision + 1,
+      queueUndo: { token: "undo-token-1", droppedCount: 6, contextName: "Album A" } };
+    nativePlaybackSnapshot = replaced;
+    eventHandlers.get("native-playback-state")?.({ event: "native-playback-state", id: replaced.revision, payload: replaced });
+    await settle();
+    const notice = document.querySelector<HTMLElement>(".banner.notice")!;
+    expect(notice.textContent).toContain("Replaced 6 upcoming tracks from Album A.");
+    mocks.call.mockClear();
+    [...notice.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Undo")!.click();
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("playback_command", {
+      command: expect.objectContaining({ action: "restore_queue", token: "undo-token-1" }),
+    });
+    expect(document.querySelector(".banner.notice")?.textContent ?? "").not.toContain("Replaced 6");
+  });
+
   it("saves the radio play-on-click opt-in and keeps Open radio station as a details action", async () => {
     radioStationState = [{ id: "night", name: "Night Drive", streamUrl: "https://radio.example/live", sourceUrl: "https://radio.example", provider: "custom", isCustom: true }];
     const instance = mount(App, { target: document.body });
@@ -10807,7 +10841,7 @@ describe("native playback frontend", () => {
     mocks.call.mockClear();
     const completed=await automationAction("native-queue-request","queue",{trackIds:[secondTrack.id],mode:"append"});
     expect(completed.error).toBeNull();
-    expect(mocks.call).toHaveBeenCalledWith("playback_command",{command:{action:"queue",tracks:[secondTrack],mode:"append"}});
+    expect(mocks.call).toHaveBeenCalledWith("playback_command",{command:{action:"queue",tracks:[secondTrack],mode:"append",origin:"userQueued"}});
     document.querySelector<HTMLButtonElement>('[aria-label="Show playback queue and chapters"]')!.click();
     await settle();
     expect(document.querySelectorAll(".playback-queue-panel .queue-list article")).toHaveLength(1);

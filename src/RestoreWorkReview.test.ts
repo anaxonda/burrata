@@ -66,6 +66,7 @@ describe("RestoreWorkReview", () => {
         assetAutotag: false,
         backgroundSourcePreparation: false,
         backgroundStreamMediaAnalysis: true,
+        playlistEnrichment: false,
       },
     });
     expect(document.body.textContent).toContain("Your selected automatic work was resumed");
@@ -106,6 +107,7 @@ describe("RestoreWorkReview", () => {
         assetAutotag: false,
         backgroundSourcePreparation: true,
         backgroundStreamMediaAnalysis: true,
+        playlistEnrichment: false,
       },
     });
   });

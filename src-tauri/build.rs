@@ -202,6 +202,8 @@ const COMMANDS: &[&str] = &[
     "warm_track_previews",
     "warm_playback_candidate_search",
     "choose_play_anyway_source",
+    "get_playlist_enrichment_status",
+    "set_playlist_enrichment_enabled",
     "clear_user_chosen_playback_source",
     "prepare_search_result_sources",
     "prepare_upcoming_playback_source",

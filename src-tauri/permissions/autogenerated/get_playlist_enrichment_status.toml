@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-playlist-enrichment-status"
+description = "Enables the get_playlist_enrichment_status command without any pre-configured scope."
+commands.allow = ["get_playlist_enrichment_status"]
+
+[[permission]]
+identifier = "deny-get-playlist-enrichment-status"
+description = "Denies the get_playlist_enrichment_status command without any pre-configured scope."
+commands.deny = ["get_playlist_enrichment_status"]

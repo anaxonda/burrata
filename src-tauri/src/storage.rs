@@ -4387,6 +4387,186 @@ impl Store {
             .map_err(err)
     }
 
+    /// Saved playlists the user made in the sidebar: not deleted, not bound to
+    /// an online account playlist and not created by an import.
+    pub(crate) fn user_created_playlist_ids(&self) -> Result<Vec<String>> {
+        fn collect(value: &serde_json::Value, keys: &[&str], out: &mut std::collections::HashSet<String>, depth: usize) {
+            if depth > 12 {
+                return;
+            }
+            match value {
+                serde_json::Value::Object(map) => {
+                    for (key, child) in map {
+                        if keys.contains(&key.as_str()) {
+                            if let Some(id) = child.as_str() {
+                                out.insert(id.to_owned());
+                            }
+                        }
+                        collect(child, keys, out, depth + 1);
+                    }
+                }
+                serde_json::Value::Array(rows) => {
+                    for child in rows {
+                        collect(child, keys, out, depth + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let conn = self.lock_connection()?;
+        let mut excluded = std::collections::HashSet::new();
+        let remote: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key='remotePlaylists.v1'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        if let Some(raw) = remote {
+            let value: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+            collect(
+                &value,
+                &["sourceCollectionId", "collectionId", "localCollectionId"],
+                &mut excluded,
+                0,
+            );
+        }
+        let mut imports = conn
+            .prepare("SELECT payload FROM browser_imports")
+            .map_err(err)?;
+        let payloads = imports
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(err)?;
+        for raw in payloads {
+            let raw = raw.map_err(err)?;
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+                collect(&value, &["collectionId", "targetCollectionId"], &mut excluded, 0);
+            }
+        }
+        drop(imports);
+        let mut stmt = conn
+            .prepare("SELECT id FROM collections WHERE deleted_at IS NULL ORDER BY name,id")
+            .map_err(err)?;
+        let ids = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(err)?;
+        Ok(ids.into_iter().filter(|id| !excluded.contains(id)).collect())
+    }
+
+    /// Fill only empty fields of one saved listing from a verified exact
+    /// catalog match. Manual edits and existing values are never replaced.
+    /// Returns the names of the fields written.
+    pub(crate) fn apply_playlist_enrichment(
+        &self,
+        track_id: &str,
+        found: &crate::playlist_enrichment::EnrichmentFields,
+        provenance: &serde_json::Value,
+    ) -> Result<Vec<&'static str>> {
+        use serde_json::{json, Value};
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let row: Option<(String, String)> = tx
+            .query_row(
+                "SELECT l.metadata,r.manual_metadata FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id WHERE l.id=?1",
+                [track_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(err)?;
+        let Some((raw, manual_raw)) = row else {
+            return Ok(Vec::new());
+        };
+        let manual: Value = decode(manual_raw).unwrap_or(Value::Null);
+        let mut metadata: Value = decode(raw.clone())?;
+        if !metadata.is_object() {
+            return Ok(Vec::new());
+        }
+        let listing_manual = metadata["provenance"]["manualFields"].clone();
+        let manual_field = |field: &str| {
+            manual.get(field).is_some_and(|value| !value.is_null())
+                || manual["provenance"]["manualFields"][field] == true
+                || listing_manual[field] == true
+        };
+        let empty = |value: &Value| match value {
+            Value::Null => true,
+            Value::String(text) => text.trim().is_empty(),
+            Value::Array(rows) => rows.is_empty(),
+            _ => false,
+        };
+        let has_range = !metadata["playbackRange"].is_null()
+            || !manual["playbackRange"].is_null()
+            || metadata["provenance"]["chapters"].as_array().is_some_and(|rows| !rows.is_empty());
+        let mut filled = Vec::new();
+        if let Some(seconds) = found.duration_seconds.filter(|value| value.is_finite() && *value >= 1. && *value <= 21_600.) {
+            let existing = metadata["durationSeconds"].as_f64().is_some_and(|value| value.is_finite() && value > 0.);
+            if !existing && !has_range && !manual_field("durationSeconds") {
+                metadata["durationSeconds"] = json!(seconds);
+                filled.push("durationSeconds");
+            }
+        }
+        if let Some(isrc) = found.isrc.as_deref().and_then(crate::recording_identity::normalize_isrc) {
+            if empty(&metadata["isrc"]) && !manual_field("isrc") {
+                metadata["isrc"] = json!(isrc);
+                filled.push("isrc");
+            }
+        }
+        if let Some(album) = found.album.as_deref().map(str::trim).filter(|value| !value.is_empty() && value.len() <= 512) {
+            if empty(&metadata["album"]) && !manual_field("album") {
+                metadata["album"] = json!(album);
+                filled.push("album");
+            }
+        }
+        if !found.artist_credits.is_empty()
+            && empty(&metadata["provenance"]["artistCredits"])
+            && empty(&metadata["provenance"]["catalog"]["artists"])
+            && !manual_field("artist")
+            && !manual_field("artistCredits")
+        {
+            if !metadata["provenance"].is_object() {
+                metadata["provenance"] = json!({});
+            }
+            metadata["provenance"]["artistCredits"] = json!(found.artist_credits);
+            filled.push("artistCredits");
+        }
+        if filled.is_empty() {
+            return Ok(filled);
+        }
+        if !metadata["provenance"].is_object() {
+            metadata["provenance"] = json!({});
+        }
+        let mut record = provenance.clone();
+        record["fields"] = json!(filled);
+        metadata["provenance"]["playlistEnrichment"] = record;
+        let changed = tx
+            .execute(
+                "UPDATE catalog_listings SET metadata=?1,updated_at=?2 WHERE id=?3 AND metadata=?4",
+                params![encode(&metadata)?, chrono::Utc::now().to_rfc3339(), track_id, raw],
+            )
+            .map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(if changed == 1 { filled } else { Vec::new() })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_browser_import_payload(&self, payload: &serde_json::Value) -> Result<()> {
+        let conn = self.lock_connection()?;
+        let id = uuid::Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO chart_snapshots(id,provider,source_url,fetched_at,payload) VALUES(?1,'test','https://example.test/chart',?2,'{}')",
+            params![id, chrono::Utc::now().to_rfc3339()],
+        )
+        .map_err(err)?;
+        conn.execute(
+            "INSERT INTO browser_imports(snapshot_id,payload) VALUES(?1,?2)",
+            params![id, encode(payload)?],
+        )
+        .map_err(err)?;
+        Ok(())
+    }
+
     pub fn fill_missing_spotify_durations(&self, durations: &[(String, f64)]) -> Result<usize> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;

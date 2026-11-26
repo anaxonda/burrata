@@ -20,6 +20,90 @@ const PER_TRACK_BUDGET: Duration = Duration::from_secs(20);
 const CACHE: &str = "playback.search-result-preparation.v1";
 const READY_TTL_SECONDS: u64 = 6 * 3600;
 const FAILED_TTL_SECONDS: u64 = 3600;
+/// A prepared stream is reused by the click only while its signed stream
+/// URL is certainly still valid.
+const PREPARED_SOURCE_TTL: Duration = Duration::from_secs(20 * 60);
+const MAX_PREPARED_SOURCES: usize = 2 * MAX_PREPARED_RESULTS;
+/// Diagnostic operation-ID prefix of these background resolutions; the
+/// diagnostics report labels them `preparationKind: "searchResult"`.
+pub(crate) const OPERATION_PREFIX: &str = "preparation:search-result:";
+
+struct PreparedSource {
+    track_id: String,
+    key: String,
+    prepared_at: std::time::Instant,
+    source: crate::playback_sources::ResolvedSource,
+}
+
+fn prepared_sources() -> &'static Mutex<Vec<PreparedSource>> {
+    static PREPARED: OnceLock<Mutex<Vec<PreparedSource>>> = OnceLock::new();
+    PREPARED.get_or_init(Default::default)
+}
+
+/// Keep a verified source resolved in the background for the click.
+pub(crate) fn remember_prepared_source(
+    track: &Track,
+    settings: &crate::models::Settings,
+    source: crate::playback_sources::ResolvedSource,
+) {
+    let Some(key) = cache_key(track, settings) else {
+        return;
+    };
+    if source.origin != crate::playback_sources::ResolvedSourceOrigin::Existing
+        || source.station.is_some()
+    {
+        return;
+    }
+    let Ok(mut rows) = prepared_sources().lock() else {
+        return;
+    };
+    rows.retain(|row| {
+        row.track_id != track.id && row.prepared_at.elapsed() < PREPARED_SOURCE_TTL
+    });
+    while rows.len() >= MAX_PREPARED_SOURCES {
+        rows.remove(0);
+    }
+    rows.push(PreparedSource {
+        track_id: track.id.clone(),
+        key,
+        prepared_at: std::time::Instant::now(),
+        source,
+    });
+}
+
+/// The source prepared for exactly this request (same recording identity
+/// and matching level), consumed once. A later replay uses the ordinary
+/// verified locator and stream caches.
+pub(crate) fn take_prepared_source(
+    track: &Track,
+    settings: &crate::models::Settings,
+) -> Option<(crate::playback_sources::ResolvedSource, Duration)> {
+    if !eligible(track) || track.asset_id.is_some() {
+        return None;
+    }
+    let key = cache_key(track, settings)?;
+    let mut rows = prepared_sources().lock().ok()?;
+    rows.retain(|row| row.prepared_at.elapsed() < PREPARED_SOURCE_TTL);
+    let index = rows
+        .iter()
+        .position(|row| row.track_id == track.id && row.key == key)?;
+    let row = rows.remove(index);
+    Some((row.source, row.prepared_at.elapsed()))
+}
+
+fn has_prepared_source(track: &Track, settings: &crate::models::Settings) -> bool {
+    let Some(key) = cache_key(track, settings) else {
+        return false;
+    };
+    prepared_sources().lock().is_ok_and(|rows| {
+        rows.iter().any(|row| {
+            row.track_id == track.id
+                && row.key == key
+                && row.prepared_at.elapsed() < PREPARED_SOURCE_TTL
+        })
+    })
+}
+
 
 #[derive(Default)]
 struct State {
@@ -73,7 +157,8 @@ pub(crate) fn observe_playback_status(status: &str) {
     }
 }
 
-fn foreground_loading() -> bool {
+/// Foreground playback is resolving or buffering a source right now.
+pub(crate) fn foreground_loading() -> bool {
     state()
         .lock()
         .map_or(true, |state| state.foreground_loading)
@@ -161,12 +246,15 @@ async fn run(
         let Some(key) = cache_key(&track, &settings) else {
             continue;
         };
-        if store
+        // A recent failure is not retried. A recent success is reused only
+        // while its prepared stream is still held in memory; otherwise (for
+        // example after a restart) it is resolved again for the click.
+        let failed_recently = store
             .get_provider_cache(CACHE, &key)
             .ok()
             .flatten()
-            .is_some()
-        {
+            .is_some_and(|value| value["ready"] == false);
+        if failed_recently || has_prepared_source(&track, &settings) {
             continue;
         }
         let deadline = PlaybackDeadline::after(PER_TRACK_BUDGET);
@@ -179,7 +267,7 @@ async fn run(
                 &track,
                 None,
                 cancel.clone(),
-                Some("preparation:search-result".into()),
+                Some(format!("{OPERATION_PREFIX}{}", uuid::Uuid::new_v4())),
                 None,
                 None,
             ),
@@ -190,6 +278,9 @@ async fn run(
             return;
         }
         let ready = matches!(result, Ok(Ok(_)));
+        if let Ok(Ok(source)) = result {
+            remember_prepared_source(&track, &settings, source);
+        }
         let _ = store.set_provider_cache(
             CACHE,
             &key,
@@ -222,6 +313,33 @@ mod tests {
             artist: "Artist".into(),
             ..Track::default()
         }
+    }
+
+    #[test]
+    fn a_successful_preparation_is_redone_when_its_stream_is_no_longer_held() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::storage::Store::open(&directory.path().join("library.db")).unwrap();
+        let settings = store.settings().unwrap();
+        let track = recording(901);
+        assert!(!has_prepared_source(&track, &settings), "e.g. after a restart");
+        let source = crate::playback_sources::ResolvedSource {
+            origin: crate::playback_sources::ResolvedSourceOrigin::Existing,
+            source: crate::native_output::AudioSource {
+                input: "https://example.invalid/a.mp3".into(),
+                ffmpeg: "ffmpeg".into(),
+                headers: vec![],
+                decoder_hint: None,
+                cenc: None,
+            },
+            candidate: None,
+            quality: json!({}),
+            station: None,
+            duration: None,
+        };
+        remember_prepared_source(&track, &settings, source);
+        assert!(has_prepared_source(&track, &settings));
+        assert!(take_prepared_source(&track, &settings).is_some());
+        assert!(!has_prepared_source(&track, &settings));
     }
 
     #[test]

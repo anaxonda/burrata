@@ -531,6 +531,30 @@ fn assessment_with_trace_and_options(
     options: crate::recording_match::FlexibleMatchingOptions,
     trace: Option<&super::SourceTrace>,
 ) -> MatchAssessment {
+    let a = assessment_with_trace_and_options_inner(
+        store, track, aliases, isrc_aliases, known_isrc, candidate, level, stage, options, trace,
+    );
+    if stage == MatchStage::Search {
+        if let Some(trace) = trace {
+            trace.remember_search_near_miss(candidate, &a);
+        }
+    }
+    a
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assessment_with_trace_and_options_inner(
+    store: &Store,
+    track: &Track,
+    aliases: &[Track],
+    isrc_aliases: &[Track],
+    known_isrc: Option<&str>,
+    candidate: &Candidate,
+    level: MatchLevel,
+    stage: MatchStage,
+    options: crate::recording_match::FlexibleMatchingOptions,
+    trace: Option<&super::SourceTrace>,
+) -> MatchAssessment {
     if stage == MatchStage::Search {
         if let Some((projected, _)) = spotify_numbered_movement_caption(track, candidate, stage) {
             return assessment_with_options(

@@ -16,8 +16,9 @@ export function playbackOperationTrace(): PlaybackOperationTrace {
 }
 export type NativeCommand = NativeCommandPayload & Partial<PlaybackOperationTrace>;
 type NativeCommandPayload =
-  | { action: "play"; tracks: Track[]; index: number; candidate?: Candidate; candidateOnly?: boolean; position?: number; loudnessAlbumResource?: LoudnessResourceIdentity | null; trackSelection?: boolean }
-  | { action: "queue"; tracks: Track[]; mode: "append" | "replace" | "next"; preserveCurrent?: boolean; loudnessAlbumResource?: LoudnessResourceIdentity | null }
+  | { action: "play"; tracks: Track[]; index: number; candidate?: Candidate; candidateOnly?: boolean; position?: number; loudnessAlbumResource?: LoudnessResourceIdentity | null; trackSelection?: boolean; contextName?: string | null }
+  | { action: "queue"; tracks: Track[]; mode: "append" | "replace" | "next"; preserveCurrent?: boolean; loudnessAlbumResource?: LoudnessResourceIdentity | null; origin?: "userQueued" | "context"; contextName?: string | null }
+  | { action: "restore_queue"; token: string }
   | { action: "next" | "previous" }
   | { action: "select"; index: number; expectedQueueRevision?: number; expectedEntryId?: string; loudnessAlbumResource?: LoudnessResourceIdentity | null; trackSelection?: boolean }
   | { action: "remove"; index: number }
@@ -156,7 +157,11 @@ export class NativePlaybackBridge {
     snapshot = {...snapshot, queueEntryIds:entryIds, transition:owned ? nativePlaybackTransition(snapshot.transition, snapshot.entryId, entryIds) : null};
     if (!Array.isArray(snapshot.queue)) {
       this.stateRevision = snapshot.revision;
-      this.snapshot = {...snapshot,queue:this.snapshot!.queue};
+      // Queue-scoped fields arrive with the queue; keep them for this revision.
+      const previous = this.snapshot!;
+      this.snapshot = {...snapshot,queue:previous.queue,
+        queueUserQueuedEntryIds:snapshot.queueUserQueuedEntryIds ?? previous.queueUserQueuedEntryIds,
+        queueContextName:snapshot.queueContextName !== undefined ? snapshot.queueContextName : previous.queueContextName};
     } else {
       this.stateRevision = snapshot.revision;
       this.snapshot = snapshot as NativePlaybackSnapshot;

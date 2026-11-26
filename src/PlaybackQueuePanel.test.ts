@@ -24,6 +24,11 @@ afterEach(() => {
   else Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
 });
 
+function resetRender() {
+  const stop = cleanup as (() => void) | undefined;
+  stop?.(); cleanup = undefined; document.body.innerHTML = "";
+}
+
 function render(props: Record<string, unknown> = {}) {
   const target = document.createElement("div"); document.body.append(target);
   const instance = mount(PlaybackQueuePanel, { target, props: {
@@ -36,6 +41,35 @@ function render(props: Record<string, unknown> = {}) {
 }
 
 describe("PlaybackQueuePanel", () => {
+  it("groups unplayed user-queued tracks under Next up above the list context", async () => {
+    const rows = ["current", "queued-a", "queued-b", "context-a", "context-b"].map(id => ({...track, id, providerId:id, title:id}));
+    const target = render({tracks:rows, entryIds:["e0","e1","e2","e3","e4"], userQueuedEntryIds:["e1","e2"], contextName:"Road trip"});
+    await tick();
+    const headings = [...target.querySelectorAll(".queue-section-heading")].map(node => node.textContent);
+    expect(headings).toEqual(["Next up", "Next from: Road trip"]);
+    const order = [...target.querySelectorAll(".queue-list > h3, .queue-list > article")].map(node =>
+      node.tagName === "H3" ? `#${node.textContent}` : node.querySelector("strong")?.textContent);
+    expect(order).toEqual(["current", "#Next up", "queued-a", "queued-b", "#Next from: Road trip", "context-a", "context-b"]);
+    expect([...target.querySelectorAll("article")].map(node => node.getAttribute("data-queue-origin")))
+      .toEqual(["context", "userQueued", "userQueued", "context", "context"]);
+  });
+
+  it("shows no sections without user-queued tracks and an unnamed context fallback", async () => {
+    const rows = ["current", "queued", "context"].map(id => ({...track, id, providerId:id, title:id}));
+    const plain = render({tracks:rows, entryIds:["e0","e1","e2"]});
+    await tick();
+    expect(plain.querySelectorAll(".queue-section-heading")).toHaveLength(0);
+    resetRender();
+    const target = render({tracks:rows, entryIds:["e0","e1","e2"], userQueuedEntryIds:["e1"]});
+    await tick();
+    expect([...target.querySelectorAll(".queue-section-heading")].map(node => node.textContent)).toEqual(["Next up", "Next from your list"]);
+    // A played user-queued occurrence is history, not Next up.
+    resetRender();
+    const played = render({tracks:rows, entryIds:["e0","e1","e2"], userQueuedEntryIds:["e1"], currentIndex:1});
+    await tick();
+    expect(played.querySelectorAll(".queue-section-heading")).toHaveLength(0);
+  });
+
   it("shows hearts for saved favorites including duplicate queue occurrences", async () => {
     const other = {...track, id:"not-favorite", title:"Other track"};
     const target = render({tracks:[track, other, track], favoriteTrackIds:[track.id]}); await tick();
@@ -245,7 +279,7 @@ describe("PlaybackQueuePanel", () => {
     identify!.click();
     expect(onIdentifyCurrent).toHaveBeenCalledOnce();
 
-    cleanup?.(); cleanup = undefined; document.body.innerHTML = "";
+    resetRender();
     const busyTarget = render({ onIdentifyCurrent, identifyingCurrentAudio: true });
     const busyIdentify = busyTarget.querySelector<HTMLButtonElement>(".identify");
     expect(busyIdentify?.disabled).toBe(true);
@@ -366,7 +400,7 @@ describe("PlaybackQueuePanel", () => {
     expect(activeChapterButton.textContent).toContain("…");
     expect(activeChapterButton.getAttribute("aria-label")).toBe("Buffering chapter First Chapter");
 
-    cleanup?.(); cleanup = undefined; document.body.innerHTML = "";
+    resetRender();
     const wrongSource = render({
       tracks: [duplicate], currentIndex: 0, chaptersByTrack: { [duplicate.id]: [chapter] },
       chapterRangesByTrack: { [duplicate.id]: { [chapter.id]: { ...range, sourceUrl: "https://other.test/audio" } } },

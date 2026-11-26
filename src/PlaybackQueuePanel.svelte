@@ -21,6 +21,9 @@
 
   let {
     tracks,
+    entryIds = undefined,
+    userQueuedEntryIds = [],
+    contextName = null,
     favoriteTrackIds,
     onVisibleTrack,
     currentIndex,
@@ -71,6 +74,12 @@
     onAddToPlaylist,
   }: {
     tracks: Track[];
+    /** Occurrence IDs aligned with `tracks`. */
+    entryIds?: string[];
+    /** Occurrences added with Play next / Add to queue. */
+    userQueuedEntryIds?: string[];
+    /** The list that started playback, when known. */
+    contextName?: string | null;
     favoriteTrackIds?: string[];
     currentIndex: number;
     paused?: boolean;
@@ -223,6 +232,24 @@
   }
   onDestroy(() => visibilityObserver?.disconnect());
 
+  // "Next up" holds unplayed user-queued occurrences; the context follows
+  // under "Next from: <list>". Headings mark where each group starts.
+  const userQueuedRows = $derived.by(() => {
+    const ids = entryIds && entryIds.length === tracks.length ? entryIds : null;
+    const queued = new Set(userQueuedEntryIds ?? []);
+    return new Set(ids ? ids.flatMap((id, index) => queued.has(id) ? [index] : []) : []);
+  });
+  const queueSectionHeadings = $derived.by(() => {
+    const headings = new Map<number, { kind: "next-up" | "context"; label: string }>();
+    const upcoming = visibleQueueRows.filter(row => row.index > currentIndex);
+    const firstQueued = upcoming.find(row => userQueuedRows.has(row.index));
+    if (!firstQueued) return headings;
+    headings.set(firstQueued.index, { kind: "next-up", label: "Next up" });
+    const firstContext = upcoming.find(row => row.index > firstQueued.index && !userQueuedRows.has(row.index));
+    if (firstContext) headings.set(firstContext.index, { kind: "context", label: contextName ? `Next from: ${contextName}` : "Next from your list" });
+    return headings;
+  });
+
   let expanded: Record<string, boolean> = $state({});
   let sortField = $state<TrackSortField>("title");
   let sortDirection = $state<SortDirection>("asc");
@@ -331,11 +358,13 @@
           </div>
         {/if}
         {#each visibleQueueRows as {track,index} (track.id + ":" + index)}
+          {@const heading = queueSectionHeadings.get(index)}
           {@const trackChapters = chaptersByTrack[track.id] ?? []}
           {@const trackDetections = detectionsByTrack[track.id] ?? []}
           {@const duration=playableDuration(track)}
           {@const displayVersion = trackDisplayVersion(track)}
-          <article use:observeQueueTrack={track} class:queue-selected={selectedRows.includes(index)} ondragover={event=>{if(draggedRows.length&&!movingRows)event.preventDefault();}} ondrop={event=>{event.preventDefault();if(draggedRows.length){const rows=draggedRows;draggedRows=[];void moveSelection(rows,index-rows.filter(at=>at<index).length,undefined,!event.isTrusted,draggedRevision);}}} class:current={index === currentIndex} class:paused={index === currentIndex && paused} class:buffering={index === currentIndex && buffering} aria-current={index === currentIndex ? "true" : undefined} aria-busy={index === currentIndex && buffering ? "true" : undefined}>
+          {#if heading}<h3 class="queue-section-heading" class:next-up={heading.kind === "next-up"} data-queue-section={heading.kind}>{heading.label}</h3>{/if}
+          <article use:observeQueueTrack={track} class:user-queued={userQueuedRows.has(index) && index > currentIndex} data-queue-origin={userQueuedRows.has(index) ? "userQueued" : "context"} class:queue-selected={selectedRows.includes(index)} ondragover={event=>{if(draggedRows.length&&!movingRows)event.preventDefault();}} ondrop={event=>{event.preventDefault();if(draggedRows.length){const rows=draggedRows;draggedRows=[];void moveSelection(rows,index-rows.filter(at=>at<index).length,undefined,!event.isTrusted,draggedRevision);}}} class:current={index === currentIndex} class:paused={index === currentIndex && paused} class:buffering={index === currentIndex && buffering} aria-current={index === currentIndex ? "true" : undefined} aria-busy={index === currentIndex && buffering ? "true" : undefined}>
             <button onkeydown={event=>moveSelectionKey(event,index)} class="queue-drag-select" draggable={!movingRows} aria-label={`Select queue occurrence ${index+1}: ${track.title}`} aria-pressed={selectedRows.includes(index)} title="Drag to reorder; Ctrl or Shift click to select; arrow keys move selection" onclick={event=>selectQueueRow(index,event)} ondragstart={event=>{if(movingRows){event.preventDefault();return;}draggedRevision=queueRevision;draggedRows=selectedRows.includes(index)?[...selectedRows]:[index];selectedRows=draggedRows;event.dataTransfer?.setData("text/plain","burrata-queue-row");if(event.dataTransfer)event.dataTransfer.effectAllowed="move";}} ondragend={()=>draggedRows=[]}>⠿</button>
             <button onkeydown={event=>moveSelectionKey(event,index)} class="track-select" title={`${track.title}${track.artist ? ` · ${track.artist}` : ""}`} aria-label={index === currentIndex ? `${buffering ? "Buffering" : paused ? "Paused" : "Playing"} ${track.title}` : "Play " + track.title} onclick={event => { if(event.ctrlKey||event.metaKey||event.shiftKey)selectQueueRow(index,event);else onPlay(index); }}>
               <span class="track-index">{index === currentIndex ? buffering ? "…" : paused ? "Ⅱ" : "♫" : String(index + 1).padStart(2, "0")}</span>
@@ -463,6 +492,8 @@
   }
 
   .playback-queue-panel > :global(.download-filter) { align-self:flex-start; margin:8px 10px; }
+  .queue-section-heading { margin: 12px 12px 4px; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted, #9a9a9a); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .queue-section-heading.next-up { color: var(--accent, var(--text)); }
 
   .queue-sort-upcoming {
     display: flex;

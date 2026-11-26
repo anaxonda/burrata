@@ -49,6 +49,8 @@ Implementation support and live qualification are separate. The current implemen
 
 `list_track_files` returns local files linked to one track, and `set_preferred_track_file` selects the preferred file for playback. File selection requires Control permission. Local file paths are returned only by the explicit track-files tool.
 
+When `playback_state` reports `lastSourceFailure.playAnyway` (a YouTube candidate held back only by metadata differences), `choose_play_anyway_source` with that `trackId` and `playAnyway.candidateId` stores it as the user-chosen, unverified source for the recording; `clear_user_chosen_playback_source` forgets the choice. Both require Manage permission.
+
 Automation runs only through the local stdio bridge to a running Burrata app; there is no remote HTTP MCP endpoint or embedded AI service. Read access is on by default. Playback/playlist control is on by default and can be disabled in Burrata's **Settings → AI control · MCP**. Download and audio-analysis management is off by default and must be enabled there. The bridge can export a playlist file for Mixxx from local audio; it does not control a live Mixxx deck. Browser chart imports are performed in Burrata's UI. Remote Spotify and YouTube playlist tools use the configured provider transport described above; an external browser companion is only one available path.
 
 Run the real-client transport and authentication regression tests with:

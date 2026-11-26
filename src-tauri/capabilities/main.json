@@ -65,6 +65,8 @@
     "allow-warm-track-previews",
     "allow-warm-playback-candidate-search",
     "allow-choose-play-anyway-source",
+    "allow-get-playlist-enrichment-status",
+    "allow-set-playlist-enrichment-enabled",
     "allow-clear-user-chosen-playback-source",
     "allow-prepare-search-result-sources",
     "allow-prepare-upcoming-playback-source",

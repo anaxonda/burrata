@@ -10,6 +10,7 @@ extern "C" {}
 mod acoustid_verification;
 mod isrc_crosswalk;
 mod search_result_preparation;
+mod playlist_enrichment;
 pub mod acquisition;
 mod album_excerpt_audio;
 mod album_navigation;
@@ -1030,6 +1031,9 @@ async fn review_restored_automatic_work(
         }
         if resume.background_source_preparation {
             source_preparation::schedule_saved(acquisition);
+        }
+        if resume.playlist_enrichment {
+            playlist_enrichment::wake();
         }
         Ok(reviewed)
     })
@@ -8097,6 +8101,32 @@ fn clear_user_chosen_playback_source(state: State<'_, AppState>, track_id: Strin
     state.store.clear_user_chosen_playback_source(&track_id)
 }
 
+/// Progress of the background enrichment of tracks in user-created playlists.
+#[tauri::command]
+async fn get_playlist_enrichment_status(
+    state: State<'_, AppState>,
+) -> Result<playlist_enrichment::Status> {
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || playlist_enrichment::status(&store))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Turn the background playlist track enrichment on or off.
+#[tauri::command]
+async fn set_playlist_enrichment_enabled(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<playlist_enrichment::Status> {
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || {
+        playlist_enrichment::set_enabled(&store, enabled)?;
+        Ok(playlist_enrichment::status(&store))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// Pre-resolve the top visible MusicBrainz search results in the background
 /// (setting-gated, bounded, cancelled by a new call or a play request).
 #[tauri::command]
@@ -10591,6 +10621,8 @@ pub fn run() {
                     let _ = tokio::task::spawn_blocking(move || source_preparation::schedule_saved(acquisition)).await;
                 });
             }
+            // Throttled, pausable; waits well after startup before its first lookup.
+            playlist_enrichment::start(acquisition.clone());
             app.manage(AppState { discovery, autotag, store, _profile_lock: profile_lock, profile_dir: dir, factory_reset_freeze: Arc::default(), backup_manager, import_drops, directory_browser, automation, playback, _system_media: system_media, #[cfg(target_os = "linux")] _mpris: mpris, local_audio, subsonic, jellyfin, webview_audio_transport, webview_audio_transcoder, acquisition, diagnostics: startup_diagnostics, browser, managed_provider_session, playback_provider_session_status, remote_playlists, preview_warmup_cancel:std::sync::Mutex::new(None), playback_resolution, startup_readiness, webview_identification: webview_identification::WebViewIdentification::default(), connections, artists, analysis, analysis_selection_jobs: analysis_selection::AnalysisSelectionJobs::new(), stream_analysis_selection_jobs: analysis_stream_selection::SelectedStreamAnalysisJobs::new(), loudness_analysis_jobs: Arc::default(), waveform_analysis_jobs: Arc::default(), history, playlist_watcher: std::sync::Mutex::new(playlist_watcher), provider_reads: Arc::new(provider_read_requests::ProviderReadRequests::default()), sort_availability_backfill, backup_frontend_preference_session_id });
             startup_mark("setup.end");
             Ok(())
@@ -10680,6 +10712,8 @@ pub fn run() {
             warm_track_previews,
             warm_playback_candidate_search,
             choose_play_anyway_source,
+            get_playlist_enrichment_status,
+            set_playlist_enrichment_enabled,
             clear_user_chosen_playback_source,
             prepare_search_result_sources,
             prepare_upcoming_playback_source,

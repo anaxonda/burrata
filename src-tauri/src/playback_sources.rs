@@ -419,6 +419,10 @@ pub(crate) struct SourceTrace {
     /// Latest Resolved-stage rejection per extracted candidate. Used only for
     /// fingerprint verification and for the explicit "Play anyway" offer.
     resolved_rejections: std::sync::Arc<std::sync::Mutex<Vec<ResolvedRejection>>>,
+    /// Search-stage candidates held back only by metadata differences (title
+    /// and runtime agree, no conflict), in search order. Offered through
+    /// "Play anyway" only when the candidate was never extracted.
+    search_near_misses: std::sync::Arc<std::sync::Mutex<Vec<ResolvedRejection>>>,
     /// Public Deezer recording found through the request's ISRC.
     isrc_crosswalk: Option<Arc<crate::isrc_crosswalk::CrosswalkRecording>>,
     #[cfg(test)]
@@ -486,6 +490,7 @@ impl SourceTrace {
             classical_disc_track: None,
             verified_search_titles: Vec::new(),
             resolved_rejections: Default::default(),
+            search_near_misses: Default::default(),
             isrc_crosswalk: None,
             #[cfg(test)]
             test_sink: None,
@@ -519,14 +524,62 @@ impl SourceTrace {
             .cloned()
     }
 
+    /// Remember a search-stage candidate whose only blockers were metadata
+    /// differences. Hard conflicts are never remembered.
+    pub(crate) fn remember_search_near_miss(
+        &self,
+        candidate: &Candidate,
+        assessment: &crate::recording_match::MatchAssessment,
+    ) {
+        if !crate::acoustid_verification::metadata_only_blockers(assessment) {
+            return;
+        }
+        if let Ok(mut rows) = self.search_near_misses.lock() {
+            if rows.iter().any(|row| row.resolved.id == candidate.id)
+                || rows.len() >= MAX_RESOLVED_REJECTIONS
+            {
+                return;
+            }
+            rows.push(ResolvedRejection {
+                resolved: candidate.clone(),
+                assessment: assessment.clone(),
+            });
+        }
+    }
+
     /// The first extracted candidate whose only blockers were metadata
-    /// differences, in the order playback attempted them.
+    /// differences, in the order playback attempted them. Without one, the
+    /// first search-stage near-miss that playback never extracted: an
+    /// extracted candidate's Resolved verdict (or extraction failure) always
+    /// supersedes its search-stage verdict.
     pub(crate) fn play_anyway_candidate(&self) -> Option<ResolvedRejection> {
-        self.resolved_rejections
+        let resolved = self.resolved_rejections.lock().ok()?.clone();
+        if let Some(row) = resolved
+            .iter()
+            .find(|row| crate::acoustid_verification::metadata_only_blockers(&row.assessment))
+        {
+            return Some(row.clone());
+        }
+        let failed = self
+            .other_failed_sources
+            .lock()
+            .map(|rows| rows.clone())
+            .unwrap_or_default();
+        let identity_rejected = self
+            .identity_rejected_sources
+            .lock()
+            .map(|rows| rows.clone())
+            .unwrap_or_default();
+        self.search_near_misses
             .lock()
             .ok()?
             .iter()
-            .find(|row| crate::acoustid_verification::metadata_only_blockers(&row.assessment))
+            .find(|row| {
+                let id = &row.resolved.id;
+                !resolved.iter().any(|seen| &seen.resolved.id == id)
+                    && !failed.iter().any(|seen| &seen.id == id)
+                    && !identity_rejected.iter().any(|seen| &seen.id == id)
+            })
             .cloned()
     }
 
@@ -1068,6 +1121,7 @@ impl SourceTrace {
             "nativeSeekOperationId":self.native_seek_operation_id,
             "webviewGeneration":self.webview_generation,
             "sharedLookupId":self.shared_lookup_id.map(|id| id.to_string()),
+            "preparationKind":self.native_operation_id.as_deref().and_then(crate::playback_diagnostics::preparation_kind),
             "atUnixMs":chrono::Utc::now().timestamp_millis(),"elapsedMs":self.started.elapsed().as_millis(),
             "phase":phase,"provider":provider,"details":crate::playback_diagnostics::sanitize_details(details)})
     }
@@ -1242,6 +1296,7 @@ impl ResolvedSourceOrigin {
     }
 }
 
+#[derive(Clone)]
 pub struct ResolvedSource {
     pub origin: ResolvedSourceOrigin,
     pub source: AudioSource,
@@ -1671,6 +1726,7 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
     if let Some(provider_attempts) = provider_attempts {
         trace.provider_attempts = provider_attempts;
     }
+    let preload = preparation.is_some();
     if let Some(preparation) = preparation {
         trace = trace.with_preload_resolution(preparation);
     }
@@ -1681,6 +1737,14 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
         cancel.clone(),
         deadline,
     );
+    if let Some(source) = prepared_search_result_source(
+        store, track, selected.is_none(), failed, preload, bypass_local, &trace,
+    ) {
+        let result = Ok(source);
+        record_play_anyway_offer(track, &result, &trace);
+        completion.finish(&result);
+        return result;
+    }
     let result = tokio::select! {
         biased;
         _ = wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
@@ -1697,6 +1761,49 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
     record_play_anyway_offer(track, &result, &trace);
     completion.finish(&result);
     result
+}
+
+/// A foreground request for a MusicBrainz search result whose verified source
+/// was resolved in the background moments ago starts from that source, like
+/// a warm replay. Explicit selections, retries that exclude failed sources,
+/// local playback and background contexts always resolve normally.
+fn prepared_search_result_source(
+    store: &Store,
+    track: &Track,
+    automatic: bool,
+    failed: &[FailedPlaybackCandidate],
+    preload: bool,
+    bypass_local: bool,
+    trace: &SourceTrace,
+) -> Option<ResolvedSource> {
+    if !automatic
+        || !failed.is_empty()
+        || preload
+        || bypass_local
+        || track.local_path.is_some()
+        || trace
+            .native_operation_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("preparation:"))
+    {
+        return None;
+    }
+    if store.user_chosen_playback_source(&track.id).ok().flatten().is_some() {
+        return None;
+    }
+    let settings = store_settings_blocking(store).ok()?;
+    let (source, age) =
+        crate::search_result_preparation::take_prepared_source(track, &settings)?;
+    trace.event(
+        "search_result_prepared_source",
+        source
+            .candidate
+            .as_ref()
+            .map_or("other", |candidate| candidate.provider.as_str()),
+        json!({"preparationKind":"searchResult","ageMs":age.as_millis(),
+            "sourceFingerprint":source.candidate.as_ref().and_then(source_diagnostic_fingerprint)}),
+    );
+    Some(source)
 }
 
 /// A candidate that playback extracted but did not verify only because of
@@ -1763,22 +1870,48 @@ fn record_play_anyway_offer(track: &Track, result: &Result<ResolvedSource, Strin
         return;
     };
     let now = Instant::now();
-    offers.retain(|(id, at, _)| id != &track.id && now.duration_since(*at) < PLAY_ANYWAY_OFFER_TTL);
+    offers.retain(|(_, at, _)| now.duration_since(*at) < PLAY_ANYWAY_OFFER_TTL);
+    let clear = |offers: &mut Vec<(String, Instant, PlayAnywayOffer)>| {
+        offers.retain(|(id, _, _)| id != &track.id);
+    };
     let Err(error) = result else {
+        clear(&mut offers);
         return;
     };
-    if crate::playback_failure::classify(error).category
-        != crate::playback_failure::FailureCategory::RecordingIdentityMismatch
-    {
-        return;
+    use crate::playback_failure::FailureCategory;
+    let category = crate::playback_failure::classify(error).category;
+    match category {
+        // Identity rejections, and deadlines that ended a lookup after its
+        // candidates were assessed, may leave a metadata-only near-miss.
+        FailureCategory::RecordingIdentityMismatch | FailureCategory::Timeout => {}
+        // Cancellation says nothing new about this recording's sources.
+        FailureCategory::Cancelled => return,
+        _ => {
+            clear(&mut offers);
+            return;
+        }
     }
     let Some(offer) = trace
         .play_anyway_candidate()
         .as_ref()
         .and_then(play_anyway_offer_from)
     else {
+        // A retry that excluded the offered candidate, or that ended before
+        // reaching it, keeps the earlier offer: that candidate's verdict has
+        // not changed. A hard conflict for the same candidate withdraws it.
+        let withdrawn = trace.resolved_rejections.lock().is_ok_and(|rows| {
+            rows.iter().any(|row| {
+                offers.iter().any(|(id, _, offer)| {
+                    id == &track.id && offer.candidate_id == row.resolved.id
+                })
+            })
+        });
+        if withdrawn {
+            clear(&mut offers);
+        }
         return;
     };
+    clear(&mut offers);
     if offers.len() >= MAX_PLAY_ANYWAY_OFFERS {
         offers.remove(0);
     }
@@ -20387,14 +20520,78 @@ mod play_anyway_tests {
         assert!(user_chosen_candidate(&store, &other).is_none());
         store.clear_user_chosen_playback_source(&track.id).unwrap();
         assert!(user_chosen_candidate(&store, &track).is_none());
-        // A later successful resolution withdraws the offer.
+        // A retry that never reached the offered candidate keeps the offer;
+        // a hard conflict for that candidate or another failure withdraws it.
         let mut later = Track { id: "musicbrainz:later".into(), ..request() };
         later.title = "Later".into();
         record_play_anyway_offer(&later, &Err(SOURCE_IDENTITY_REJECTED.into()), &trace);
         assert!(play_anyway_offer(&later.id).is_some());
         let fresh = SourceTrace::new(None, None, None);
         record_play_anyway_offer(&later, &Err(SOURCE_IDENTITY_REJECTED.into()), &fresh);
+        assert!(play_anyway_offer(&later.id).is_some());
+        record_play_anyway_offer(&later, &Err("Cancelled".into()), &fresh);
+        assert!(play_anyway_offer(&later.id).is_some());
+        let conflicting = SourceTrace::new(None, None, None);
+        let mut conflict = agreeing();
+        conflict.artists = Comparison::Conflict;
+        conflicting.remember_resolved_rejection(
+            &resolved("ELgXv4InYgE"),
+            &uncertain(conflict, vec![MatchReason::ArtistConflict]),
+        );
+        record_play_anyway_offer(&later, &Err(SOURCE_IDENTITY_REJECTED.into()), &conflicting);
         assert!(play_anyway_offer(&later.id).is_none());
+        record_play_anyway_offer(&later, &Err(SOURCE_IDENTITY_REJECTED.into()), &trace);
+        record_play_anyway_offer(&later, &Err(SOURCE_NO_RESULTS.into()), &fresh);
+        assert!(play_anyway_offer(&later.id).is_none());
+    }
+
+    #[test]
+    fn search_stage_near_miss_is_offered_only_when_never_extracted() {
+        let track = Track { id: "musicbrainz:search-near-miss".into(), ..request() };
+        let trace = SourceTrace::new(None, None, None);
+        // Hard conflicts at the search gate are never remembered.
+        let mut conflict = agreeing();
+        conflict.artists = Comparison::Conflict;
+        trace.remember_search_near_miss(
+            &resolved("DDDDDDDDDDD"),
+            &uncertain(conflict, vec![MatchReason::ArtistConflict]),
+        );
+        let mut unknown_runtime = agreeing();
+        unknown_runtime.runtime = Comparison::Unknown;
+        trace.remember_search_near_miss(&resolved("EEEEEEEEEEE"), &uncertain(unknown_runtime, vec![]));
+        assert!(trace.play_anyway_candidate().is_none());
+        // Title and runtime agree, artists unknown: a metadata-only near-miss.
+        trace.remember_search_near_miss(
+            &resolved("FFFFFFFFFFF"),
+            &uncertain(agreeing(), vec![MatchReason::TitleAgrees, MatchReason::RuntimeAgrees]),
+        );
+        trace.remember_search_near_miss(
+            &resolved("GGGGGGGGGGG"),
+            &uncertain(agreeing(), vec![MatchReason::TitleAgrees, MatchReason::RuntimeAgrees]),
+        );
+        record_play_anyway_offer(&track, &Err(SOURCE_IDENTITY_REJECTED.into()), &trace);
+        assert_eq!(play_anyway_offer(&track.id).unwrap().candidate_id, "youtube:FFFFFFFFFFF");
+        // Once extracted, the Resolved verdict supersedes the search verdict.
+        let mut conflict = agreeing();
+        conflict.version = Comparison::Conflict;
+        trace.remember_resolved_rejection(
+            &resolved("FFFFFFFFFFF"),
+            &uncertain(conflict, vec![MatchReason::VersionConflict]),
+        );
+        assert_eq!(trace.play_anyway_candidate().unwrap().resolved.id, "youtube:GGGGGGGGGGG");
+        if let Ok(mut failed) = trace.other_failed_sources.lock() {
+            failed.push(FailedPlaybackCandidate { provider: "youtube".into(), id: "youtube:GGGGGGGGGGG".into() });
+        }
+        assert!(trace.play_anyway_candidate().is_none());
+        // A deadline after assessment may still offer the near-miss.
+        let timed_out = Track { id: "musicbrainz:search-near-miss-deadline".into(), ..request() };
+        let deadline_trace = SourceTrace::new(None, None, None);
+        deadline_trace.remember_search_near_miss(
+            &resolved("HHHHHHHHHHH"),
+            &uncertain(agreeing(), vec![MatchReason::TitleAgrees]),
+        );
+        record_play_anyway_offer(&timed_out, &Err(PLAYBACK_DEADLINE_MESSAGE.into()), &deadline_trace);
+        assert_eq!(play_anyway_offer(&timed_out.id).unwrap().candidate_id, "youtube:HHHHHHHHHHH");
     }
 
     #[test]
@@ -20471,5 +20668,98 @@ mod play_anyway_tests {
             candidate.source_metadata.as_ref().unwrap()["audioFingerprint"]["recordingId"],
             "3ccbf96f-4885-4e94-a2a3-70d423e4e0ec"
         );
+    }
+}
+
+#[cfg(test)]
+mod prepared_search_result_tests {
+    use super::*;
+
+    fn search_row(id: &str) -> Track {
+        Track {
+            id: format!("musicbrainz:{id}"),
+            provider: "musicbrainz".into(),
+            provider_id: id.into(),
+            title: "Teardrop (Massive Attack Cover)".into(),
+            artist: "Swarmcatcher".into(),
+            duration_seconds: Some(293.),
+            ..Track::default()
+        }
+    }
+
+    fn prepared(input: &str) -> ResolvedSource {
+        ResolvedSource {
+            origin: ResolvedSourceOrigin::Existing,
+            source: AudioSource {
+                input: input.into(),
+                ffmpeg: "ffmpeg".into(),
+                headers: vec![],
+                decoder_hint: None,
+                cenc: None,
+            },
+            candidate: Some(Candidate {
+                id: "bandcamp:2568103989".into(),
+                provider: "bandcamp".into(),
+                ..Candidate::default()
+            }),
+            quality: json!({}),
+            station: None,
+            duration: Some(293.),
+        }
+    }
+
+    #[test]
+    fn click_on_a_prepared_search_result_reuses_its_source_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("library.db")).unwrap();
+        let settings = store_settings_blocking(&store).unwrap();
+        let track = search_row("b3dee0fe-7ba2-43ad-b8a4-4d8e3703c681");
+        let events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let mut trace = SourceTrace::new(Some(format!("native-{}", uuid::Uuid::new_v4())), None, None);
+        let sink = events.clone();
+        trace.test_sink = Some(Arc::new(move |event| sink.lock().unwrap().push(event)));
+        crate::search_result_preparation::remember_prepared_source(
+            &track,
+            &settings,
+            prepared("https://example.invalid/prepared.mp3"),
+        );
+        // Background contexts, retries and explicit selections never consume it.
+        let background = SourceTrace::new(
+            Some(format!("{}{}", crate::search_result_preparation::OPERATION_PREFIX, uuid::Uuid::new_v4())),
+            None,
+            None,
+        );
+        assert!(prepared_search_result_source(&store, &track, true, &[], false, false, &background).is_none());
+        let failed = [FailedPlaybackCandidate { provider: "bandcamp".into(), id: "bandcamp:2568103989".into() }];
+        assert!(prepared_search_result_source(&store, &track, true, &failed, false, false, &trace).is_none());
+        assert!(prepared_search_result_source(&store, &track, false, &[], false, false, &trace).is_none());
+        assert!(prepared_search_result_source(&store, &track, true, &[], true, false, &trace).is_none());
+        // A changed recording identity (here its runtime) is a different request.
+        let edited = Track { duration_seconds: Some(330.), ..track.clone() };
+        assert!(prepared_search_result_source(&store, &edited, true, &[], false, false, &trace).is_none());
+        let source = prepared_search_result_source(&store, &track, true, &[], false, false, &trace).unwrap();
+        assert_eq!(source.source.input, "https://example.invalid/prepared.mp3");
+        let event = events
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|event| event["phase"] == "search_result_prepared_source")
+            .cloned()
+            .unwrap();
+        assert_eq!(event["details"]["preparationKind"], "searchResult");
+        assert_eq!(event["provider"], "bandcamp");
+        // Consumed once: a replay resolves through the ordinary caches.
+        assert!(prepared_search_result_source(&store, &track, true, &[], false, false, &trace).is_none());
+    }
+
+    #[test]
+    fn background_search_result_events_are_labelled() {
+        let id = format!("{}{}", crate::search_result_preparation::OPERATION_PREFIX, uuid::Uuid::new_v4());
+        let trace = SourceTrace::new(Some(id.clone()), None, None);
+        let payload = trace.payload("resolution_start", "youtube", json!({}));
+        assert_eq!(payload["preparationKind"], "searchResult");
+        assert_eq!(crate::playback_diagnostics::preparation_kind("preparation:radio-source:x"), Some("radioSource"));
+        assert_eq!(crate::playback_diagnostics::preparation_kind(&format!("preparation:{}", uuid::Uuid::new_v4())), Some("queueNext"));
+        assert_eq!(crate::playback_diagnostics::preparation_kind("native-1"), None);
     }
 }

@@ -17,6 +17,17 @@ pub enum AutomaticWorkKind {
     AssetAutotag,
     BackgroundSourcePreparation,
     BackgroundStreamMediaAnalysis,
+    /// Throttled public-catalog lookups that fill missing duration, ISRC,
+    /// album and credits for tracks in user-created playlists.
+    PlaylistEnrichment,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomaticWorkProgress {
+    pub done: usize,
+    pub remaining: usize,
+    pub skipped: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +38,8 @@ pub struct AutomaticWorkCategoryState {
     pub pending_count: usize,
     pub writes_audio_tags: bool,
     pub queries_providers: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<AutomaticWorkProgress>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +63,8 @@ pub struct ResumeAutomaticWork {
     pub background_source_preparation: bool,
     #[serde(default)]
     pub background_stream_media_analysis: bool,
+    #[serde(default)]
+    pub playlist_enrichment: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -67,6 +82,10 @@ struct PersistedPolicy {
     /// ordinary profiles without a restore marker remain unpaused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     background_stream_media_analysis_paused: Option<bool>,
+    /// Same legacy fallback as stream analysis: missing means paused only
+    /// for a restored profile awaiting review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    playlist_enrichment_paused: Option<bool>,
 }
 
 impl PersistedPolicy {
@@ -84,6 +103,7 @@ impl PersistedPolicy {
             asset_autotag_paused: true,
             background_source_preparation_paused: true,
             background_stream_media_analysis_paused: Some(true),
+            playlist_enrichment_paused: Some(true),
         })
     }
 
@@ -95,6 +115,7 @@ impl PersistedPolicy {
             asset_autotag_paused: true,
             background_source_preparation_paused: true,
             background_stream_media_analysis_paused: Some(true),
+            playlist_enrichment_paused: Some(true),
             ..Self::default()
         }
     }
@@ -108,6 +129,9 @@ impl PersistedPolicy {
             }
             AutomaticWorkKind::BackgroundStreamMediaAnalysis => self
                 .background_stream_media_analysis_paused
+                .unwrap_or(self.review_required || self.snapshot_id.is_some()),
+            AutomaticWorkKind::PlaylistEnrichment => self
+                .playlist_enrichment_paused
                 .unwrap_or(self.review_required || self.snapshot_id.is_some()),
         }
     }
@@ -163,6 +187,8 @@ pub fn pause_selected_for_settings_import(
     // review_required changes its legacy fallback semantics.
     let stream_was_paused = policy.paused(AutomaticWorkKind::BackgroundStreamMediaAnalysis);
     policy.background_stream_media_analysis_paused = Some(stream_was_paused);
+    let enrichment_was_paused = policy.paused(AutomaticWorkKind::PlaylistEnrichment);
+    policy.playlist_enrichment_paused = Some(enrichment_was_paused);
     policy.review_required = true;
     policy.reviewed_at = None;
     for category in categories {
@@ -176,6 +202,9 @@ pub fn pause_selected_for_settings_import(
             }
             AutomaticWorkKind::BackgroundStreamMediaAnalysis => {
                 policy.background_stream_media_analysis_paused = Some(true);
+            }
+            AutomaticWorkKind::PlaylistEnrichment => {
+                policy.playlist_enrichment_paused = Some(true);
             }
         }
     }
@@ -228,6 +257,7 @@ pub fn review(
     policy.asset_autotag_paused = !resume.asset_autotag;
     policy.background_source_preparation_paused = !resume.background_source_preparation;
     policy.background_stream_media_analysis_paused = Some(!resume.background_stream_media_analysis);
+    policy.playlist_enrichment_paused = Some(!resume.playlist_enrichment);
     save_policy(store, &policy)?;
     state_with_policy(store, policy, None)
 }
@@ -251,6 +281,8 @@ fn state_with_policy(
         policy.paused(AutomaticWorkKind::BackgroundSourcePreparation);
     let background_stream_media_analysis_paused =
         policy.paused(AutomaticWorkKind::BackgroundStreamMediaAnalysis);
+    let playlist_enrichment_paused = policy.paused(AutomaticWorkKind::PlaylistEnrichment);
+    let enrichment = crate::playlist_enrichment::progress(store);
     Ok(RestoreWorkPolicyState {
         review_required: policy.review_required,
         snapshot_id: policy.snapshot_id,
@@ -263,6 +295,7 @@ fn state_with_policy(
                 pending_count: counts.metadata_retag_analysis,
                 writes_audio_tags: true,
                 queries_providers: false,
+                progress: None,
             },
             AutomaticWorkCategoryState {
                 kind: AutomaticWorkKind::AssetAutotag,
@@ -270,6 +303,7 @@ fn state_with_policy(
                 pending_count: counts.asset_autotag,
                 writes_audio_tags: true,
                 queries_providers: true,
+                progress: None,
             },
             AutomaticWorkCategoryState {
                 kind: AutomaticWorkKind::BackgroundSourcePreparation,
@@ -277,6 +311,7 @@ fn state_with_policy(
                 pending_count: counts.background_source_preparation,
                 writes_audio_tags: false,
                 queries_providers: true,
+                progress: None,
             },
             AutomaticWorkCategoryState {
                 kind: AutomaticWorkKind::BackgroundStreamMediaAnalysis,
@@ -285,6 +320,15 @@ fn state_with_policy(
                 pending_count: 0,
                 writes_audio_tags: false,
                 queries_providers: true,
+                progress: None,
+            },
+            AutomaticWorkCategoryState {
+                kind: AutomaticWorkKind::PlaylistEnrichment,
+                paused: playlist_enrichment_paused,
+                pending_count: enrichment.remaining,
+                writes_audio_tags: false,
+                queries_providers: true,
+                progress: Some(enrichment),
             },
         ],
     })
@@ -384,6 +428,7 @@ mod tests {
         assert!(!ordinary.paused(AutomaticWorkKind::AssetAutotag));
         assert!(!ordinary.paused(AutomaticWorkKind::BackgroundSourcePreparation));
         assert!(!ordinary.paused(AutomaticWorkKind::BackgroundStreamMediaAnalysis));
+        assert!(!ordinary.paused(AutomaticWorkKind::PlaylistEnrichment));
         assert!(review(&store, ResumeAutomaticWork::default()).is_err());
 
         pause_all_after_restore(&store, "snapshot-123").unwrap();
@@ -410,10 +455,19 @@ mod tests {
                 asset_autotag: false,
                 background_source_preparation: true,
                 background_stream_media_analysis: true,
+                playlist_enrichment: false,
             },
         )
         .unwrap();
         assert!(!resumed.review_required);
+        assert!(is_paused(&store, AutomaticWorkKind::PlaylistEnrichment));
+        let enrichment = resumed
+            .categories
+            .iter()
+            .find(|category| category.kind == AutomaticWorkKind::PlaylistEnrichment)
+            .unwrap();
+        assert!(enrichment.paused);
+        assert!(enrichment.progress.is_some());
         assert!(!is_paused(&store, AutomaticWorkKind::MetadataRetagAnalysis));
         assert!(is_paused(&store, AutomaticWorkKind::AssetAutotag));
         assert!(!is_paused(

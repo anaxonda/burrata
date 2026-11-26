@@ -2,13 +2,14 @@
   import { onMount } from "svelte";
   import { call } from "./lib/api";
 
-  type WorkKind = "metadata_retag_analysis" | "asset_autotag" | "background_source_preparation" | "background_stream_media_analysis";
+  type WorkKind = "metadata_retag_analysis" | "asset_autotag" | "background_source_preparation" | "background_stream_media_analysis" | "playlist_enrichment";
   type Category = {
     kind: WorkKind;
     paused: boolean;
     pendingCount: number;
     writesAudioTags: boolean;
     queriesProviders: boolean;
+    progress?: { done: number; remaining: number; skipped: number };
   };
   type Policy = {
     reviewRequired: boolean;
@@ -22,6 +23,7 @@
     assetAutotag: boolean;
     backgroundSourcePreparation: boolean;
     backgroundStreamMediaAnalysis: boolean;
+    playlistEnrichment: boolean;
   };
 
   let policy = $state<Policy | null>(null);
@@ -30,6 +32,7 @@
     assetAutotag: false,
     backgroundSourcePreparation: false,
     backgroundStreamMediaAnalysis: false,
+    playlistEnrichment: false,
   });
   let loading = $state(true);
   let saving = $state(false);
@@ -57,6 +60,11 @@
       title: "Full streamed-track analysis on playback",
       explanation: "Fetches the exact playing source for one bounded BPM/key/waveform analysis; it does not save audio or change library metadata.",
       resumeKey: "backgroundStreamMediaAnalysis",
+    },
+    playlist_enrichment: {
+      title: "Playlist track enrichment",
+      explanation: "Looks up exact public catalog matches for tracks in your own playlists and fills missing duration, ISRC, album and credits; it never replaces your edits or writes audio tags.",
+      resumeKey: "playlistEnrichment",
     },
   };
 
@@ -111,7 +119,7 @@
       {#if policy.snapshotId}<p class="snapshot">Restored backup: {policy.snapshotId}</p>{/if}
       <fieldset disabled={loading || saving}>
         <legend>Choose work to resume</legend>
-        {#each policy.categories as category (category.kind)}
+        {#each policy.categories.filter(category => copy[category.kind]) as category (category.kind)}
           {@const item = copy[category.kind]}
           <label class="work-category">
             <input type="checkbox" bind:checked={resume[item.resumeKey]} />
@@ -119,7 +127,7 @@
               <strong>{item.title}</strong>
               <small>{item.explanation}</small>
             </span>
-            <span class="work-count">{category.kind === "background_stream_media_analysis" ? "On playback" : `${category.pendingCount} pending`}</span>
+            <span class="work-count">{category.kind === "background_stream_media_analysis" ? "On playback" : category.progress ? `${category.progress.done} done · ${category.progress.remaining} remaining · ${category.progress.skipped} skipped` : `${category.pendingCount} pending`}</span>
           </label>
         {/each}
       </fieldset>

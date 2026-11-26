@@ -5889,6 +5889,49 @@ impl AutomationService {
                     .map_err(ToolError::failed)?;
                 serde_json::to_value(files).map_err(|e| ToolError::failed(e.to_string()))?
             }
+            "choose_play_anyway_source" => {
+                let track_id = str_arg(&a, "trackId", 300)?;
+                let candidate_id = str_arg(&a, "candidateId", 120)?;
+                let offer = crate::playback_sources::choose_play_anyway_source(
+                    &self.store,
+                    &track_id,
+                    &candidate_id,
+                )
+                .map_err(ToolError::failed)?;
+                json!({"chosen":true,"trackId":track_id,"offer":offer})
+            }
+            "get_playlist_enrichment_status" => {
+                let store = self.store.clone();
+                json!(tokio::task::spawn_blocking(move || crate::playlist_enrichment::status(&store))
+                    .await
+                    .map_err(|e| ToolError::failed(e.to_string()))?)
+            }
+            "set_playlist_enrichment_enabled" => {
+                let enabled = a
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| ToolError::bad("enabled must be a boolean"))?;
+                let store = self.store.clone();
+                json!(tokio::task::spawn_blocking(move || {
+                    crate::playlist_enrichment::set_enabled(&store, enabled)
+                        .map(|()| crate::playlist_enrichment::status(&store))
+                })
+                .await
+                .map_err(|e| ToolError::failed(e.to_string()))?
+                .map_err(ToolError::failed)?)
+            }
+            "clear_user_chosen_playback_source" => {
+                let track_id = str_arg(&a, "trackId", 300)?;
+                let had = self
+                    .store
+                    .user_chosen_playback_source(&track_id)
+                    .map_err(ToolError::failed)?
+                    .is_some();
+                self.store
+                    .clear_user_chosen_playback_source(&track_id)
+                    .map_err(ToolError::failed)?;
+                json!({"cleared":had,"trackId":track_id})
+            }
             "set_preferred_track_file" => {
                 let track_id = str_arg(&a, "trackId", 300)?;
                 let asset_id = str_arg(&a, "assetId", 300)?;
@@ -8135,6 +8178,10 @@ fn tool_scope(name: &str) -> Option<&'static str> {
         "create_verification_playlist" | "preview_verification_playlist_intent" => "control",
         "apply_verification_playlist_intent" => "manage",
         "set_preferred_track_file" => "control",
+        "choose_play_anyway_source"
+        | "clear_user_chosen_playback_source"
+        | "set_playlist_enrichment_enabled" => "manage",
+        "get_playlist_enrichment_status" => "read",
         "play_chapter" => "control",
         "play_radio_station" => "control",
         "add_radio_station"
@@ -9139,7 +9186,7 @@ fn tool_definitions() -> Vec<Value> {
  ("inspect_youtube_playlist_page","Inspect fixed YouTube playlist response counts and flags without exposing content or identifiers", "read"),
  ("browse_remote_artist_tracks","Read one bounded Spotify artist track page without importing", "read"),
  ("browse_youtube_channel_videos","Read one bounded page of public uploads from a YouTube channel", "read"),
- ("list_remote_playlists","List available Spotify or YouTube playlists", "read"),("get_remote_playlist","Browse remote playlist tracks without importing into the library", "read"),("get_remote_track","Read one exact Spotify track by catalog ID without importing it", "read"),("prepare_bandcamp_playback_source","Verify and cache a public Bandcamp source for one saved track; bounded to 45 seconds, no saved tags or queue changes", "read"),("prepare_playback_catalog_identity","Prepare independent Spotify catalog duration for one saved track within four seconds; returns only enrichment status, duration, ISRC-known and elapsed time. Cache-only, no saved tags or queue changes", "read"),("prepare_spotify_recording_crosswalk","Verify an exact Spotify track against a linked MusicBrainz release, or verify complete artist-ID credits against an explicitly selected MusicBrainz recording; read-only, cached for playback identity, no tag changes", "read"),("get_remote_artist","Read a Spotify artist and one page of releases", "read"),("get_remote_album_tracks","Read a Spotify album and one page of tracks", "read"),("repair_spotify_durations_public","Fill missing Spotify durations from public metadata for up to 300 local tracks in 60 seconds; no account or playlist writeback", "control"),("cancel_public_spotify_duration_repair","Cancel the active public Spotify duration repair", "control"),("public_spotify_duration_repair_running","Check whether public Spotify duration repair is running", "read"),("import_remote_playlists","Import selected remote playlists into the library", "control"),("get_remote_playlist_import_job","Get status for a remote playlist import", "read"),("cancel_remote_playlist_import","Cancel an active remote playlist import", "control"),("refresh_remote_playlist","Refresh an imported remote playlist", "control"),("search_remote_playlist_writeback_candidates","Search provider candidates for one local playlist track; returns expiring review tokens without writing provider data", "read"),("get_playlist_sync_preview","Preview pending remote playlist changes with optional explicitly reviewed candidate tokens", "read"),("apply_playlist_sync_preview","Apply a reviewed remote playlist sync preview", "manage"),("list_track_files","List local files linked to a track", "read"),("set_preferred_track_file","Choose the preferred local file for a track", "control"),
+ ("list_remote_playlists","List available Spotify or YouTube playlists", "read"),("get_remote_playlist","Browse remote playlist tracks without importing into the library", "read"),("get_remote_track","Read one exact Spotify track by catalog ID without importing it", "read"),("prepare_bandcamp_playback_source","Verify and cache a public Bandcamp source for one saved track; bounded to 45 seconds, no saved tags or queue changes", "read"),("prepare_playback_catalog_identity","Prepare independent Spotify catalog duration for one saved track within four seconds; returns only enrichment status, duration, ISRC-known and elapsed time. Cache-only, no saved tags or queue changes", "read"),("prepare_spotify_recording_crosswalk","Verify an exact Spotify track against a linked MusicBrainz release, or verify complete artist-ID credits against an explicitly selected MusicBrainz recording; read-only, cached for playback identity, no tag changes", "read"),("get_remote_artist","Read a Spotify artist and one page of releases", "read"),("get_remote_album_tracks","Read a Spotify album and one page of tracks", "read"),("repair_spotify_durations_public","Fill missing Spotify durations from public metadata for up to 300 local tracks in 60 seconds; no account or playlist writeback", "control"),("cancel_public_spotify_duration_repair","Cancel the active public Spotify duration repair", "control"),("public_spotify_duration_repair_running","Check whether public Spotify duration repair is running", "read"),("import_remote_playlists","Import selected remote playlists into the library", "control"),("get_remote_playlist_import_job","Get status for a remote playlist import", "read"),("cancel_remote_playlist_import","Cancel an active remote playlist import", "control"),("refresh_remote_playlist","Refresh an imported remote playlist", "control"),("search_remote_playlist_writeback_candidates","Search provider candidates for one local playlist track; returns expiring review tokens without writing provider data", "read"),("get_playlist_sync_preview","Preview pending remote playlist changes with optional explicitly reviewed candidate tokens", "read"),("apply_playlist_sync_preview","Apply a reviewed remote playlist sync preview", "manage"),("list_track_files","List local files linked to a track", "read"),("set_preferred_track_file","Choose the preferred local file for a track", "control"),("choose_play_anyway_source","Play anyway: persist the user-chosen (unverified) source currently offered in playback_state lastSourceFailure.playAnyway for this recording. candidateId must equal playAnyway.candidateId; later plays of the track use that exact source", "manage"),("clear_user_chosen_playback_source","Forget a Play anyway choice for one recording so playback searches and verifies sources again", "manage"),("get_playlist_enrichment_status","Progress of the background enrichment of tracks in user-created playlists (duration, ISRC, album, credits from exact public catalog matches): enabled, paused, running, playlists, tracks, done, remaining, skipped", "read"),("set_playlist_enrichment_enabled","Turn the background playlist track enrichment on or off (Settings → Library → Advanced)", "manage"),
  ("get_radio_playlist_option","Read a station's opt-in local playlist capture setting", "read"),("list_radio_playlist_targets","List active local playlist targets for radio capture", "read"),("set_radio_playlist_option","Explicitly enable or disable capture of newly heard identified songs into a local playlist; never adds past history", "control"),
  ("list_radio_stations","List built-in and saved radio stations", "read"),("search_radio_stations","Search radio stations by name, country, or tag", "read"),("get_station_details","Get details and available current metadata for a station", "read"),("add_radio_station","Save a selected Radio Browser search result", "control"),("add_custom_radio_station","Save a station from a stream URL", "control"),("edit_radio_station_url","Edit a station stream URL while preserving its stable station ID", "control"),("remove_radio_station","Remove a saved station or hide a built-in station", "control"),("rename_radio_station","Rename a saved or built-in station", "control"),("play_radio_station","Play a saved or built-in radio station", "control"),
  ("identify_playing_track","Identify current audio on explicit request; returns a separate result without editing tags", "control"),
@@ -9193,6 +9240,10 @@ fn tool_definitions() -> Vec<Value> {
  "apply_playlist_sync_preview"=>(json!({"previewId":{"type":"string","minLength":1,"maxLength":256},"changes":{"type":"object","description":"Optional reviewed change set returned by get_playlist_sync_preview; edits are checked against the saved preview."}}),json!(["previewId"])),
  "list_track_files"=>(json!({"trackId":{"type":"string","minLength":1,"maxLength":300}}),json!(["trackId"])),
  "set_preferred_track_file"=>(json!({"trackId":{"type":"string","minLength":1,"maxLength":300},"assetId":{"type":"string","minLength":1,"maxLength":300}}),json!(["trackId","assetId"])),
+ "choose_play_anyway_source"=>(json!({"trackId":{"type":"string","minLength":1,"maxLength":300},"candidateId":{"type":"string","minLength":1,"maxLength":120,"pattern":"^youtube:[A-Za-z0-9_-]{11}$"}}),json!(["trackId","candidateId"])),
+ "clear_user_chosen_playback_source"=>(json!({"trackId":{"type":"string","minLength":1,"maxLength":300}}),json!(["trackId"])),
+ "get_playlist_enrichment_status"=>(json!({}),json!([])),
+ "set_playlist_enrichment_enabled"=>(json!({"enabled":{"type":"boolean"}}),json!(["enabled"])),
  "poll_music_search"=>(json!({"searchId":{"type":"string","maxLength":300}}),json!(["searchId"])),"inspect_source_chapters"=>(json!({"trackId":{"type":"string"},"candidate":{"type":"object"}}),json!(["trackId","candidate"])),"get_autotag_status"=>(json!({"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!([])),"retry_autotag"=>(json!({"assetId":{"type":"string"}}),json!(["assetId"])),"repair_download_source_tags"=>(json!({"assetId":{"type":"string","minLength":1,"maxLength":300}}),json!(["assetId"])),"review_autotag_candidate"=>(json!({"assetId":{"type":"string"},"providerId":{"type":"string"}}),json!(["assetId","providerId"])),"apply_autotag_review"=>(json!({"assetId":{"type":"string"},"fieldKeys":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"string","enum":["artist","title","recordingDate"]}}}),json!(["assetId","fieldKeys"])),"play_chapter"=>(json!({"trackId":{"type":"string"}}),json!(["trackId"])),
  "search_ui"=>(json!({"query":{"type":"string","minLength":1,"maxLength":500},"sourceId":{"type":"string","enum":SEARCH_UI_SOURCE_IDS},"kind":{"type":"string","enum":SEARCH_UI_KINDS}}),json!(["query","sourceId","kind"])),
  "inspect_search_ui"|"inspect_search_cards"=>(json!({"offset":{"type":"integer","minimum":0,"maximum":1000000},"limit":{"type":"integer","minimum":1,"maximum":200}}),json!([])),
@@ -12128,6 +12179,12 @@ mod tests {
         assert_eq!(tool_scope("apply_playlist_sync_preview"), Some("manage"));
         assert_eq!(tool_scope("list_track_files"), Some("read"));
         assert_eq!(tool_scope("set_preferred_track_file"), Some("control"));
+        assert_eq!(tool_scope("choose_play_anyway_source"), Some("manage"));
+        assert_eq!(tool_scope("clear_user_chosen_playback_source"), Some("manage"));
+        let tools = tool_definitions();
+        let choose = tools.iter().find(|tool| tool["name"] == "choose_play_anyway_source").unwrap();
+        assert_eq!(choose["scope"], "manage");
+        assert_eq!(choose["inputSchema"]["required"], json!(["trackId", "candidateId"]));
         for name in [
             "search_playback_history",
             "list_playback_history",
