@@ -311,7 +311,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { virtualChapterTrack, identifiedChapterTrack, chapterPlaybackRange, chapterForRange, chapterAbsolutePosition, chapterRelativePosition, isPlaceholderChapterTitle } from "./lib/chapters";
   import ReleaseSetup from "./ReleaseSetup.svelte";
   import SettingsNavigation from "./SettingsNavigation.svelte";
-  import type { SettingsCategory } from "./lib/settings-search";
+  import { settingForTarget, type SettingsCategory } from "./lib/settings-search";
+  import { AUTOMATION_LIBRARY_TABS, classicalLibraryState, classicalPageReceipt, resolveClassicalTarget, type ResolvedClassicalTarget } from "./lib/library-ui-automation";
   import PlaylistSettings from "./PlaylistSettings.svelte";
   import HistoryMirrorSettings from "./HistoryMirrorSettings.svelte";
   import RestoredPlaylistSyncSettings from "./RestoredPlaylistSyncSettings.svelte";
@@ -8246,7 +8247,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       });
 
       let activeUiNavigationRequest: string | null = null;
-      const navigationListenerReady = register<{requestId:string;target:{kind:"view";view:"library"|"favorites"|"history"|"downloads"|"settings"|"radio";settingsCategory?:SettingsCategory;settingsControl?:string;libraryTab?:LibraryBrowserState["tab"]}|{kind:"catalog_artist";catalogArtist:ArtistRef;catalogArtistSection?:"overview"|"releases"|"tracks"}|{kind:"catalog_release";catalogArtist:ArtistRef;catalogRelease:ArtistRef}|{kind:"spotify_artist";spotifyArtistId:string}|{kind:"spotify_profile";spotifyProfileId:string}|{kind:"spotify_playlist";spotifyPlaylistId:string}|{kind:"local_playlist";collectionId:string}|{kind:"history";historyDirection:"back"|"forward"}}>("automation-ui-navigation", request => {
+      const navigationListenerReady = register<{requestId:string;target:{kind:"view";view:"library"|"favorites"|"history"|"downloads"|"settings"|"radio";settingsCategory?:SettingsCategory;settingsControl?:string;settingsTarget?:string;libraryTab?:LibraryBrowserState["tab"];composerKey?:string;composerName?:string;workKey?:string}|{kind:"catalog_artist";catalogArtist:ArtistRef;catalogArtistSection?:"overview"|"releases"|"tracks"}|{kind:"catalog_release";catalogArtist:ArtistRef;catalogRelease:ArtistRef}|{kind:"spotify_artist";spotifyArtistId:string}|{kind:"spotify_profile";spotifyProfileId:string}|{kind:"spotify_playlist";spotifyPlaylistId:string}|{kind:"local_playlist";collectionId:string}|{kind:"history";historyDirection:"back"|"forward"}}>("automation-ui-navigation", request => {
         activeUiNavigationRequest = request.requestId;
         const target = request.target;
         const destination = target.kind === "catalog_artist" ? (target.catalogArtist?.id ?? "") : target.kind === "catalog_release" ? (target.catalogRelease?.id ?? "") : target.kind === "view" ? target.view : target.kind === "spotify_artist" ? target.spotifyArtistId : target.kind === "spotify_profile" ? target.spotifyProfileId : target.kind === "spotify_playlist" ? target.spotifyPlaylistId : target.kind === "local_playlist" ? target.collectionId : target.historyDirection;
@@ -8257,6 +8258,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         const before = navigationRequest;
         let expectedNavigation = before + 1;
         let loadedLocalPlaylistSnapshot:ReturnType<typeof localPlaylistSnapshot>|undefined;
+        let classicalTarget:ResolvedClassicalTarget|null=null;
         void (async () => {
           try {
             if (hasSettingsControl && (target.kind !== "view" || target.view !== "settings" || target.settingsCategory !== "playback" || target.settingsControl !== "playbackStartupTimeout")) throw new Error("invalid settings control");
@@ -8265,13 +8267,26 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
                 if (target.view !== "settings" || !["general","playback","library","downloads","connections","integrations","advanced"].includes(target.settingsCategory)) throw new Error("invalid settings category");
                 settingsCategory = target.settingsCategory;
               }
+              if (target.settingsTarget !== undefined) {
+                const setting = settingForTarget(target.settingsTarget, desktop());
+                if (target.view !== "settings" || !setting || setting.category !== target.settingsCategory) throw new Error("invalid settings target");
+              }
               if (target.view === "radio" && playingRadioStation) selectedRadioStationId = playingRadioStation.id;
+              const classicalRequest = target.composerKey !== undefined || target.composerName !== undefined || target.workKey !== undefined;
+              if (classicalRequest) {
+                if (target.view !== "library" || target.libraryTab !== "works") throw new Error("Invalid composer target");
+                const { loadClassicalLibrary } = await import("./lib/classical-library");
+                const snapshot = await loadClassicalLibrary(call);
+                if (disposed || activeUiNavigationRequest !== request.requestId) return;
+                classicalTarget = resolveClassicalTarget(snapshot.index, { composerKey: target.composerKey, composerName: target.composerName, workKey: target.workKey });
+                if (!classicalTarget) throw new Error("Composer or work is not in the library");
+              }
               if (target.libraryTab !== undefined) {
-                if (target.view !== "library" || !["tracks","artists","albums"].includes(target.libraryTab)) throw new Error("Invalid library tab");
-                const next = { ...initialLibraryBrowserState(), tab: target.libraryTab };
+                if (target.view !== "library" || !(AUTOMATION_LIBRARY_TABS as readonly string[]).includes(target.libraryTab)) throw new Error("Invalid library tab");
+                const next = classicalTarget ? classicalLibraryState(initialLibraryBrowserState(), classicalTarget) : { ...initialLibraryBrowserState(), tab: target.libraryTab };
                 if (view === "library") {
                   expectedNavigation = before;
-                  if (libraryBrowser.tab !== next.tab || libraryBrowser.entity) navigateLibraryBrowser(next);
+                  if (libraryBrowser.tab !== next.tab || libraryBrowser.entity || (libraryBrowser.composerKey ?? null) !== (next.composerKey ?? null) || (libraryBrowser.workKey ?? null) !== (next.workKey ?? null)) navigateLibraryBrowser(next);
                 } else {
                   rememberRoute();
                   libraryBrowser = next;
@@ -8357,6 +8372,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             if (navigationRequest !== expectedNavigation || view !== targetView) throw new Error("UI navigation was superseded");
             if (target.kind === "view" && target.settingsCategory !== undefined && settingsCategory !== target.settingsCategory) throw new Error("Settings category changed");
             if (target.kind === "view" && target.libraryTab !== undefined && (libraryBrowser.tab !== target.libraryTab || libraryBrowser.entity)) throw new Error("Library tab changed");
+            if (classicalTarget && ((libraryBrowser.composerKey ?? null) !== classicalTarget.composer.key || (libraryBrowser.workKey ?? null) !== (classicalTarget.work?.key ?? null))) throw new Error("Composer page changed");
             if (target.kind === "catalog_artist" && (activeArtistRef?.provider !== target.catalogArtist.provider || activeArtistRef?.id !== target.catalogArtist.id || artistSection !== (target.catalogArtistSection ?? "overview") || spotifyArtistId || spotifyAlbumId)) throw new Error("Catalog artist changed");
             if (target.kind === "catalog_release" && (searchRelease?.release.provider!==target.catalogRelease.provider||searchRelease.release.id!==target.catalogRelease.id||searchReleaseBusy||!searchReleaseTracks.length)) throw new Error("Catalog release changed");
             if (target.kind === "local_playlist" && (view!=="collections"||collectionId!==target.collectionId||activeBrowserImport||!loadedLocalPlaylistSnapshot)) throw new Error("Local playlist changed");
@@ -8367,6 +8383,18 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
               await tick();
               if (disposed || activeUiNavigationRequest !== request.requestId) return;
               if (navigationRequest !== expectedNavigation || view !== targetView) throw new Error("UI navigation was superseded");
+            }
+            if (target.kind === "view" && target.settingsTarget !== undefined) {
+              // Same behaviour as choosing the settings-search result.
+              await openSettingsCategory(target.settingsCategory!, target.settingsTarget);
+              await tick();
+              if (disposed || activeUiNavigationRequest !== request.requestId) return;
+              const element = document.getElementById(target.settingsTarget);
+              let collapsed = false;
+              for (let group = element?.closest("details") ?? null; group; group = group.parentElement?.closest("details") ?? null) collapsed ||= !group.open;
+              const rect = element?.getBoundingClientRect();
+              const visible = !!rect && rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight;
+              if (!element?.isConnected || !element.closest(".settings") || collapsed || !visible || view !== "settings" || settingsCategory !== target.settingsCategory) throw new Error("Settings target did not become visible");
             }
             if (hasSettingsControl) {
               const control = document.getElementById("playback-startup-timeout") as HTMLSelectElement | null;
@@ -8387,7 +8415,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             const albumSnapshot=target.kind==="catalog_release"?searchReleaseComponent?.captureLoadedAlbumSnapshot():undefined;
             if(target.kind==="catalog_release"&&(!albumSnapshot?.loaded||albumSnapshot.trackCount!==searchReleaseTracks.length))throw new Error("Loaded catalog release changed before completion");
             activeUiNavigationRequest = null;
-            void call("automation_ui_navigation_complete", {requestId:request.requestId,destination,status:"complete",...(albumSnapshot?{releaseRevision:albumSnapshot.revision,trackCount:albumSnapshot.trackCount}:{}),...(loadedLocalPlaylistSnapshot?{collectionRevision:loadedLocalPlaylistSnapshot.revision,trackCount:loadedLocalPlaylistSnapshot.trackCount}:{})}).catch(()=>{});
+            void call("automation_ui_navigation_complete", {requestId:request.requestId,destination,status:"complete",...(albumSnapshot?{releaseRevision:albumSnapshot.revision,trackCount:albumSnapshot.trackCount}:{}),...(loadedLocalPlaylistSnapshot?{collectionRevision:loadedLocalPlaylistSnapshot.revision,trackCount:loadedLocalPlaylistSnapshot.trackCount}:{}),...(classicalTarget?{classicalPage:classicalPageReceipt(classicalTarget)}:{})}).catch(()=>{});
           } catch {
             if (disposed || activeUiNavigationRequest !== request.requestId) return;
             activeUiNavigationRequest = null;

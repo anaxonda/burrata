@@ -49,7 +49,19 @@ Implementation support and live qualification are separate. The current implemen
 
 `list_track_files` returns local files linked to one track, and `set_preferred_track_file` selects the preferred file for playback. File selection requires Control permission. Local file paths are returned only by the explicit track-files tool.
 
-When `playback_state` reports `lastSourceFailure.playAnyway` (a YouTube candidate held back only by metadata differences), `choose_play_anyway_source` with that `trackId` and `playAnyway.candidateId` stores it as the user-chosen, unverified source for the recording; `clear_user_chosen_playback_source` forgets the choice. Both require Manage permission.
+`queue_tracks {trackIds, mode?, origin?}` queues saved tracks. They are
+user-queued by default (`origin: "userQueued"`), the semantics of the UI's
+"Play next" and "Add to queue": `mode: "next"` puts them first in Next up and
+`mode: "append"` (default) after the last Next up track, not at the end of the
+whole queue. Starting another list keeps unplayed user-queued tracks next up.
+`origin: "context"` instead treats them as part of the current context
+(`append` adds at the end of the whole queue, `next` right after the current
+track). `mode: "replace"` replaces the whole queue (origin is ignored); when
+enough tracks were dropped, `playback_state.queueUndo` offers a `token`, and
+`restore_queue {token}` (Control) puts back the discarded queue, its order,
+Next up tracks, current track and position. The token is single-use and expires.
+
+When `playback_state` reports `lastSourceFailure.playAnyway` (a YouTube candidate held back only by metadata differences), `choose_play_anyway_source` with that `trackId` and `playAnyway.candidateId` stores it as the user-chosen, unverified source for the recording; `clear_user_chosen_playback_source` forgets the choice. Both require Manage permission. An offer exists only when the best extracted (or, failing that, ranked) YouTube candidate has metadata-level blockers alone: the runtime agrees within the normal tolerance, the title agrees (or differs only by one unclassified caption annotation such as `[Lyric Video]`, `(KOR/ENG)` or the album name in brackets), and nothing conflicts. Unknown or partial artist credits do not withdraw it; another named artist, another version (live, remix, cover), another title, a runtime conflict, an ISRC or work conflict, a preview or a full album always do.
 
 Automation runs only through the local stdio bridge to a running Burrata app; there is no remote HTTP MCP endpoint or embedded AI service. Read access is on by default. Playback/playlist control is on by default and can be disabled in Burrata's **Settings → AI control · MCP**. Download and audio-analysis management is off by default and must be enabled there. The bridge can export a playlist file for Mixxx from local audio; it does not control a live Mixxx deck. Browser chart imports are performed in Burrata's UI. Remote Spotify and YouTube playlist tools use the configured provider transport described above; an external browser companion is only one available path.
 
@@ -206,8 +218,29 @@ preparation to be distinguished from actual foreground reuse.
 `navigate_ui` is a Control-permission tool for finite app routes (`library`, `favorites`, `history`, `downloads`, `settings`) or an exact Spotify artist/profile/playlist identifier, or Back/Forward history direction. Artist and playlist IDs must be 22 ASCII alphanumeric characters. It confirms route entry, with a 15-second bound and cancellation/stale/unmount guards; provider data may continue loading. It accepts no arbitrary URL, script or selector. See [the command contract and qualification limits](automation/navigate_ui.md).
 
 For a specific Library tab, use `navigate_ui` with `view: "library"` and
-`libraryTab: "tracks"`, `"artists"`, or `"albums"`. The receipt confirms that the
-requested tab opened. Its saved items may still be loading.
+`libraryTab: "tracks"`, `"artists"`, `"albums"`, `"composers"` (internal id
+`"works"`, which is also accepted and is what the receipt reports) or
+`"bookmarks"`. The receipt confirms that the requested tab opened. Its saved
+items may still be loading.
+
+To open a page inside Library → Composers the way the tab routes, give exactly
+one of `composerKey`, `composerName` (the composer's name or a credited
+spelling; case and accents are ignored and it must name exactly one composer) or
+`workKey`, optionally with `view: "library"` and `libraryTab: "composers"`.
+The receipt's `classicalPage` lists the opened `composer` (`key`, `name`), up to
+200 of its `works` (`key`, `title`, `catalogue`) and, for a work page, the
+`work`; use those keys for follow-up `composerKey`/`workKey` targets. An unknown
+or ambiguous composer or work fails the navigation.
+
+`settingsTarget` opens Settings at one settings-search result (the `target` ids
+in `src/lib/settings-search.ts`, enumerated in the tool schema, such as
+`"acoustid-connection"` or `"library-catalog-filter-setting"`). It selects the
+target's category, opens every collapsed Advanced/section disclosure around it,
+scrolls it into view and focuses it, exactly like choosing that search result.
+`view` may be given and must be `settings`; `settingsCategory`, when given, must
+be the target's own category. The receipt reports `settingsTarget` and
+`settingsCategory`, and the navigation fails if the setting did not become
+visible (for example a desktop-only setting in a browser build).
 
 `set_player_panel` is a Control-permission tool that sets the visible player
 panel to `queue`, `info`, `now-playing`, `now-playing-details`, `lyrics` or `closed`. It changes only the panel view; it does

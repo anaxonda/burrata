@@ -7,6 +7,9 @@
 - `spotifyProfileId`: a validated Spotify profile identifier.
 - `spotifyPlaylistId`: exactly 22 ASCII letters or digits.
 - `historyDirection`: `back` or `forward`; empty history returns an unavailable result.
+- `view: "library"` with `libraryTab`: `tracks`, `artists`, `albums`, `composers` (internal `works`) or `bookmarks`.
+- `composerKey`, `composerName` or `workKey`: a Library → Composers composer or work page; the receipt's `classicalPage` carries the composer and work keys.
+- `settingsTarget`: a settings-search target id; opens collapsed sections around it, scrolls to and focuses it.
 
 The frontend uses its existing route navigation function. A Spotify artist ID is assigned before opening the artist view. The frontend acknowledges only after the requested route has been entered and the navigation generation still matches; provider-backed artist data may continue loading afterward. It returns only a correlated completion status and the allowlisted destination. Requests serialize through one active slot, time out after 15 seconds, and emit a cancellation event when the native request is dropped. The frontend ignores cancelled or superseded requests. No URLs, arbitrary scripts, selectors, result rows, or remote write actions are accepted.
 

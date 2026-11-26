@@ -548,15 +548,17 @@ impl SourceTrace {
     }
 
     /// The first extracted candidate whose only blockers were metadata
-    /// differences, in the order playback attempted them. Without one, the
-    /// first search-stage near-miss that playback never extracted: an
-    /// extracted candidate's Resolved verdict (or extraction failure) always
-    /// supersedes its search-stage verdict.
+    /// differences and that can be offered (an exact YouTube video), in the
+    /// order playback attempted them. Without one, the first such search-stage
+    /// near-miss that playback never extracted: an extracted candidate's
+    /// Resolved verdict (or extraction failure) always supersedes its
+    /// search-stage verdict. Providers extract concurrently, so a SoundCloud
+    /// near-miss recorded first must not hide an offerable YouTube one.
     pub(crate) fn play_anyway_candidate(&self) -> Option<ResolvedRejection> {
         let resolved = self.resolved_rejections.lock().ok()?.clone();
         if let Some(row) = resolved
             .iter()
-            .find(|row| crate::acoustid_verification::metadata_only_blockers(&row.assessment))
+            .find(|row| play_anyway_offer_from(row).is_some())
         {
             return Some(row.clone());
         }
@@ -576,7 +578,8 @@ impl SourceTrace {
             .iter()
             .find(|row| {
                 let id = &row.resolved.id;
-                !resolved.iter().any(|seen| &seen.resolved.id == id)
+                play_anyway_offer_from(row).is_some()
+                    && !resolved.iter().any(|seen| &seen.resolved.id == id)
                     && !failed.iter().any(|seen| &seen.id == id)
                     && !identity_rejected.iter().any(|seen| &seen.id == id)
             })
@@ -1891,11 +1894,18 @@ fn record_play_anyway_offer(track: &Track, result: &Result<ResolvedSource, Strin
             return;
         }
     }
-    let Some(offer) = trace
-        .play_anyway_candidate()
-        .as_ref()
-        .and_then(play_anyway_offer_from)
-    else {
+    let candidate = trace.play_anyway_candidate();
+    let offer = candidate.as_ref().and_then(play_anyway_offer_from);
+    trace.event(
+        "play_anyway_offer",
+        candidate
+            .as_ref()
+            .map_or("other", |row| row.resolved.provider.as_str()),
+        json!({"playAnywayCandidate":candidate.is_some(),"playAnywayOffered":offer.is_some(),
+            "resolvedRejectionCount":trace.resolved_rejections.lock().map_or(0, |rows| rows.len()),
+            "searchNearMissCount":trace.search_near_misses.lock().map_or(0, |rows| rows.len())}),
+    );
+    let Some(offer) = offer else {
         // A retry that excluded the offered candidate, or that ended before
         // reaching it, keeps the earlier offer: that candidate's verdict has
         // not changed. A hard conflict for the same candidate withdraws it.
@@ -20393,6 +20403,10 @@ mod incomplete_catalog_tests {
 #[cfg(test)]
 #[path = "playback_split_extraction_tests.rs"]
 mod split_extraction_tests;
+
+#[cfg(test)]
+#[path = "play_anyway_regression_tests.rs"]
+mod play_anyway_regression_tests;
 
 #[cfg(test)]
 mod play_anyway_tests {

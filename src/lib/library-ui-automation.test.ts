@@ -1,0 +1,57 @@
+import { describe, expect, it } from "vitest";
+import { buildClassicalIndex, classicalEntries } from "./classical-library";
+import { initialLibraryBrowserState } from "./library";
+import { classicalLibraryState, classicalPageReceipt, resolveClassicalTarget } from "./library-ui-automation";
+import { settingForTarget, settingsSearchTargets } from "./settings-search";
+import type { Track } from "./types";
+
+function tagged(composer: string, work: string, part: number, album: string): Track {
+  const path = `/music/${album}/${part}.flac`;
+  return {
+    id: `local:${path}`, provider: "local", providerId: path, sourceUrl: "", localPath: path, title: `Part ${part}`,
+    artist: "Casals", album, favorite: false, provenance: {
+      source: "local file tags",
+      embeddedClassical: { version: 1, work, movement: `Part ${part}`, movementNumber: part, movementTotal: 2, composers: [composer] },
+    },
+  };
+}
+
+const index = buildClassicalIndex(classicalEntries([
+  tagged("Johann Sebastian Bach", "Cello Suite No. 1, BWV 1007", 1, "suites"),
+  tagged("Bach, Johann Sebastian", "Cello Suite No. 2, BWV 1008", 1, "suites-2"),
+  tagged("Ludwig van Beethoven", "Symphony No. 5, Op. 67", 1, "fifth"),
+]));
+
+describe("Composers tab automation targets", () => {
+  it("resolves a composer by key or by any credited spelling, case and accents ignored", () => {
+    expect(resolveClassicalTarget(index, { composerKey: "bach" })?.composer.name).toBe("Johann Sebastian Bach");
+    expect(resolveClassicalTarget(index, { composerName: "johann sebastian BACH" })?.composer.key).toBe("bach");
+    expect(resolveClassicalTarget(index, { composerName: "Ludwig van Beethóven" })?.composer.key).toBe("ludwig van beethoven");
+    expect(resolveClassicalTarget(index, { composerName: "Mozart" })).toBeNull();
+    expect(resolveClassicalTarget(index, { composerKey: "missing" })).toBeNull();
+  });
+
+  it("opens a work page under its composer, like the tab's own navigation", () => {
+    const resolved = resolveClassicalTarget(index, { workKey: "bach|c:bwv 1007" })!;
+    expect(resolved.composer.key).toBe("bach");
+    expect(resolved.work?.title).toContain("Cello Suite No. 1");
+    const state = classicalLibraryState({ ...initialLibraryBrowserState(), query: "old", scroll: 300 }, resolved);
+    expect(state).toMatchObject({ tab: "works", composerKey: "bach", workKey: "bach|c:bwv 1007", query: "", scroll: 0, entity: null });
+    const receipt = classicalPageReceipt(resolved);
+    expect(receipt.composer).toEqual({ key: "bach", name: "Johann Sebastian Bach" });
+    expect(receipt.works.map(work => work.catalogue)).toEqual(["BWV 1007", "BWV 1008"]);
+    expect(receipt.work?.key).toBe("bach|c:bwv 1007");
+    expect(resolveClassicalTarget(index, { workKey: "bach|c:bwv 9999" })).toBeNull();
+  });
+});
+
+describe("settings-search automation targets", () => {
+  it("names each target once, with its category, and respects desktop-only settings", () => {
+    const targets = settingsSearchTargets.map(entry => entry.target);
+    expect(new Set(targets).size).toBe(targets.length);
+    expect(settingForTarget("library-catalog-filter-setting", true)).toEqual({ target: "library-catalog-filter-setting", category: "library" });
+    expect(settingForTarget("backup-settings", false)).toBeNull();
+    expect(settingForTarget("backup-settings", true)?.category).toBe("library");
+    expect(settingForTarget("no-such-setting", true)).toBeNull();
+  });
+});

@@ -13932,6 +13932,7 @@ mod tests {
                 recording_scoped_credit_variant: None,
                 recording_scoped_isrc_membership: None,
                 recording_scoped_title_alias: None,
+                base_title_agrees_beside_unresolved_annotation: false,
             }),
         }
     }

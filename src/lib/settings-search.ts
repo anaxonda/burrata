@@ -100,3 +100,13 @@ export function findSettings(query: string, desktop: boolean): Setting[] {
   }
   return matches.sort((a, b) => b.relevance - a.relevance).map(({ setting }) => setting);
 }
+
+/** Every settings-search target id with its category (automation navigation targets). */
+export const settingsSearchTargets: readonly { target: string; category: SettingsCategory; desktopOnly: boolean }[] =
+  settings.map(({ target, category, desktopOnly }) => ({ target, category, desktopOnly: desktopOnly === true }));
+
+/** The settings-search entry for one target id, if it is available here. */
+export function settingForTarget(target: string, desktop: boolean): { target: string; category: SettingsCategory } | null {
+  const setting = settings.find(entry => entry.target === target);
+  return setting && (!setting.desktopOnly || desktop) ? { target: setting.target, category: setting.category } : null;
+}

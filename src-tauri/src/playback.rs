@@ -1301,6 +1301,11 @@ impl State {
             .map(|(entry_id, resource)| (entry_id.as_str(), resource))
             .collect();
         value["queueLoudnessContexts"] = json!(page_contexts);
+        // Next up: the page's user-queued occurrences (always present).
+        value["queueUserQueuedEntryIds"] = json!(self.entries[start..end]
+            .iter()
+            .filter(|entry| self.user_queued_entries.contains(*entry))
+            .collect::<Vec<_>>());
         value["queueTotal"] = json!(self.queue.len());
         value["queueOffset"] = json!(start);
         value["queueLimit"] = json!(limit);
@@ -7859,6 +7864,33 @@ impl PlaybackService {
         };
         self.execute_resolved(action, tracks, mode, position, volume)
             .await
+    }
+
+    /// Queue resolved tracks with an explicit origin: "userQueued" additions
+    /// go to Next up ("append" after its last track, "next" before its
+    /// first); "context" additions continue the current context.
+    pub async fn queue_tracks(
+        &self,
+        tracks: Vec<Track>,
+        mode: &str,
+        origin: &str,
+    ) -> Result<Value, String> {
+        if tracks.is_empty() || tracks.len() > 500 {
+            return Err("Queue one to 500 tracks".into());
+        }
+        if !matches!(origin, "userQueued" | "context") {
+            return Err("Unknown queue origin".into());
+        }
+        self.execute(json!({"action":"queue","tracks":tracks,"mode":mode,"origin":origin}))
+            .await?;
+        Ok(self.snapshot_page(0, 50))
+    }
+
+    /// Undo a queue replacement with the snapshot's `queueUndo.token`.
+    pub async fn restore_queue(&self, token: &str) -> Result<Value, String> {
+        self.execute(json!({"action":"restore_queue","token":token}))
+            .await?;
+        Ok(self.snapshot_page(0, 50))
     }
 
     /// Same as `execute_ids`, for callers that already resolved the track
@@ -15085,6 +15117,10 @@ mod tests {
         // Context additions keep their old positions.
         insert_queue_tracks(&mut state, vec![queued("c")], "append", false);
         assert_eq!(queue_ids(&state), ["a1", "w", "x", "y", "a2", "a3", "c"]);
+        // The paged snapshot automation reads names Next up on its page.
+        let page = state.snapshot_page(true, 0, 3);
+        assert_eq!(page["queueUserQueuedEntryIds"], json!([state.entries[1], state.entries[2]]));
+        assert_eq!(state.snapshot_page(true, 4, 3)["queueUserQueuedEntryIds"], json!([]));
         let kept_entry = state.entries[2].clone();
         state.status = "playing".into();
         // Start track 2 of another list: its context replaces A only.

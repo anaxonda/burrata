@@ -4115,6 +4115,7 @@ fn automation_ui_navigation_complete(
     release_revision: Option<String>,
     track_count: Option<usize>,
     collection_revision: Option<String>,
+    classical_page: Option<serde_json::Value>,
 ) {
     state.automation.complete_ui_navigation_request(
         &request_id,
@@ -4123,6 +4124,7 @@ fn automation_ui_navigation_complete(
         release_revision.as_deref(),
         track_count,
         collection_revision.as_deref(),
+        classical_page.as_ref(),
     );
 }
 

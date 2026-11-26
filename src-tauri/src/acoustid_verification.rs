@@ -38,8 +38,17 @@ const MAX_REPORTED_RECORDINGS: usize = 8;
 /// explicit "Play anyway".
 pub(crate) fn metadata_only_blockers(assessment: &MatchAssessment) -> bool {
     let dimensions = &assessment.dimensions;
+    // An unclassified caption annotation ("[Lyric Video]", "(KOR/ENG)", an
+    // album name in brackets) leaves the title comparison Unknown although
+    // the base title equals the request's: that is uncertain metadata too.
+    let title_agrees = dimensions.title == Comparison::Agree
+        || dimensions.title == Comparison::Unknown
+            && assessment
+                .evidence
+                .as_ref()
+                .is_some_and(|evidence| evidence.base_title_agrees_beside_unresolved_annotation);
     assessment.action != MatchAction::Accept
-        && dimensions.title == Comparison::Agree
+        && title_agrees
         && dimensions.runtime == Comparison::Agree
         && dimensions.artists != Comparison::Conflict
         && dimensions.guests != Comparison::Conflict

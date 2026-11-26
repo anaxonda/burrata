@@ -3155,6 +3155,12 @@ pub struct ComparedEvidence {
     pub recording_scoped_isrc_membership: Option<RecordingScopedIsrcMembershipEvidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording_scoped_title_alias: Option<RecordingScopedTitleAliasEvidence>,
+    /// The title comparison is Unknown only because the candidate title
+    /// carries one unclassified annotation (for example "[Lyric Video]" or
+    /// "(KOR/ENG)"); its base title equals the requested title. Metadata
+    /// uncertainty, never a title conflict.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub base_title_agrees_beside_unresolved_annotation: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -3672,6 +3678,12 @@ pub fn compare_prepared(input: &PreparedMatchInput) -> ComparedEvidence {
         recording_scoped_credit_variant: None,
         recording_scoped_isrc_membership: None,
         recording_scoped_title_alias: None,
+        base_title_agrees_beside_unresolved_annotation: facts.dimensions.title
+            == Comparison::Unknown
+            && facts.unresolved_annotation
+            && facts.unresolved_candidate_title_gloss
+            && !facts.empty_title
+            && !facts.parsing_incomplete,
     }
 }
 

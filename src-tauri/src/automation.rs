@@ -102,6 +102,92 @@ const UI_SETTINGS_CATEGORIES: &[&str] = &[
     "advanced",
 ];
 
+/// Settings-search result targets (`target` in src/lib/settings-search.ts)
+/// and their categories. A test keeps this list equal to the frontend's.
+const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
+    ("appearance-theme", "general"),
+    ("provider-counts-setting", "general"),
+    ("compact-playback-setting", "general"),
+    ("search-suggestions-setting", "general"),
+    ("preferred-streaming-source", "playback"),
+    ("recording-matching", "playback"),
+    ("crossfade-settings", "playback"),
+    ("soft-next-setting", "playback"),
+    ("soft-track-selection-setting", "playback"),
+    ("loudness-title", "playback"),
+    ("auto-preview-setting", "playback"),
+    ("radio-recognition-setting", "playback"),
+    ("radio-on-click-setting", "playback"),
+    ("radio-history-setting", "playback"),
+    ("playback-startup-timeout", "playback"),
+    ("playlist-source-preference-setting", "playback"),
+    ("radio-source-preparation-setting", "playback"),
+    ("loudness-idle-setting", "playback"),
+    ("open-song-source-settings", "playback"),
+    ("audio-analysis-settings", "playback"),
+    ("playlist-settings-title", "library"),
+    ("playlist-mirroring-setting", "library"),
+    ("playlist-export-settings", "library"),
+    ("library-catalog-filter-setting", "library"),
+    ("playlist-shortcuts-settings", "library"),
+    ("dj-xml-settings", "library"),
+    ("history-mirror-settings-title", "library"),
+    ("playlist-folders-title", "library"),
+    ("backup-settings", "library"),
+    ("music-directory-setting", "downloads"),
+    ("download-layout-setting", "downloads"),
+    ("preferred-download-source", "downloads"),
+    ("allow-lossy-setting", "downloads"),
+    ("embed-lyrics-setting", "downloads"),
+    ("autotag-title", "downloads"),
+    ("autotag-shazam-setting", "downloads"),
+    ("soulseek-policy-settings", "downloads"),
+    ("remote-account-title", "connections"),
+    ("subsonic-settings", "connections"),
+    ("jellyfin-settings", "connections"),
+    ("ai-connection", "connections"),
+    ("lyrics-translation-connection", "connections"),
+    ("soulseek-connection", "connections"),
+    ("discogs-connection", "connections"),
+    ("lastfm-connection", "connections"),
+    ("acoustid-connection", "connections"),
+    ("credential-session-setting", "connections"),
+    ("connections-advanced", "connections"),
+    ("browser-companion-title", "integrations"),
+    ("assistant-settings-title", "integrations"),
+    ("assistant-permissions-settings", "integrations"),
+    ("release-setup-title", "advanced"),
+    ("playback-diagnostics-settings", "advanced"),
+    ("tool-setup-title", "advanced"),
+];
+
+/// Library tabs automation can open, by internal id. "composers" is the
+/// visible name of the "works" tab.
+const UI_LIBRARY_TABS: &[&str] = &["tracks", "artists", "albums", "works", "bookmarks"];
+
+fn library_tab_id(value: &str) -> Option<&'static str> {
+    match value {
+        "composers" => Some("works"),
+        other => UI_LIBRARY_TABS.iter().copied().find(|tab| *tab == other),
+    }
+}
+
+/// A composer or work key of the classical library index, or a composer
+/// name: plain bounded text.
+fn library_classical_text(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty() && text.len() <= 300 && !text.chars().any(char::is_control))
+        .map(str::to_owned)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ComposerTarget {
+    Key(String),
+    Name(String),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PlayerPanel {
     NowPlaying,
@@ -129,7 +215,11 @@ impl PlayerPanel {
 enum UiNavigationTarget {
     View(String),
     LibraryTab(String),
+    LibraryComposer(ComposerTarget),
+    LibraryWork(String),
     SettingsCategory(String),
+    /// A settings-search target id and its category.
+    SettingsTarget(String, String),
     SettingsControl(String),
     SpotifyArtist(String),
     CatalogArtist(ArtistRef, String),
@@ -142,7 +232,13 @@ enum UiNavigationTarget {
 impl UiNavigationTarget {
     fn kind(&self) -> &'static str {
         match self {
-            Self::View(_) | Self::LibraryTab(_) | Self::SettingsCategory(_) | Self::SettingsControl(_) => "view",
+            Self::View(_)
+            | Self::LibraryTab(_)
+            | Self::LibraryComposer(_)
+            | Self::LibraryWork(_)
+            | Self::SettingsCategory(_)
+            | Self::SettingsTarget(_, _)
+            | Self::SettingsControl(_) => "view",
             Self::SpotifyArtist(_) => "spotify_artist",
             Self::CatalogArtist(_, _) => "catalog_artist",
             Self::CatalogRelease(_, _) => "catalog_release",
@@ -155,10 +251,12 @@ impl UiNavigationTarget {
     fn ack_key(&self) -> &str {
         match self {
             Self::View(view) => view,
-            Self::LibraryTab(_) => "library",
+            Self::LibraryTab(_) | Self::LibraryComposer(_) | Self::LibraryWork(_) => "library",
             Self::CatalogArtist(artist, _) => &artist.id,
             Self::CatalogRelease(_, release) => &release.id,
-            Self::SettingsCategory(_) | Self::SettingsControl(_) => "settings",
+            Self::SettingsCategory(_) | Self::SettingsTarget(_, _) | Self::SettingsControl(_) => {
+                "settings"
+            }
             Self::SpotifyArtist(id)
             | Self::SpotifyProfile(id)
             | Self::SpotifyPlaylist(id)
@@ -170,9 +268,21 @@ impl UiNavigationTarget {
         match self {
             Self::View(view) => json!({"kind":"view","view":view}),
             Self::LibraryTab(tab) => json!({"kind":"view","view":"library","libraryTab":tab}),
+            Self::LibraryComposer(ComposerTarget::Key(key)) => {
+                json!({"kind":"view","view":"library","libraryTab":"works","composerKey":key})
+            }
+            Self::LibraryComposer(ComposerTarget::Name(name)) => {
+                json!({"kind":"view","view":"library","libraryTab":"works","composerName":name})
+            }
+            Self::LibraryWork(key) => {
+                json!({"kind":"view","view":"library","libraryTab":"works","workKey":key})
+            }
             Self::SettingsCategory(category) => {
                 json!({"kind":"view","view":"settings","settingsCategory":category})
             }
+            Self::SettingsTarget(target, category) => json!({
+                "kind":"view","view":"settings","settingsCategory":category,"settingsTarget":target
+            }),
             Self::SettingsControl(control) => json!({
                 "kind":"view","view":"settings","settingsCategory":"playback","settingsControl":control
             }),
@@ -289,6 +399,58 @@ fn parse_ui_navigation_request(arguments: &Value) -> Result<UiNavigationTarget, 
             section.into(),
         ));
     }
+    if let Some(target) = object.get("settingsTarget") {
+        let (target, category) = target
+            .as_str()
+            .and_then(|target| {
+                UI_SETTINGS_SEARCH_TARGETS
+                    .iter()
+                    .find(|(id, _)| *id == target)
+            })
+            .ok_or_else(|| ToolError::bad("settingsTarget must be a settings-search target id"))?;
+        let consistent = object.iter().all(|(key, value)| match key.as_str() {
+            "settingsTarget" => true,
+            "view" => value.as_str() == Some("settings"),
+            "settingsCategory" => value.as_str() == Some(*category),
+            _ => false,
+        });
+        if !consistent {
+            return Err(ToolError::bad(
+                "settingsTarget accepts only view=settings and its own settingsCategory",
+            ));
+        }
+        return Ok(UiNavigationTarget::SettingsTarget(
+            (*target).to_owned(),
+            (*category).to_owned(),
+        ));
+    }
+    let classical = ["composerKey", "composerName", "workKey"]
+        .into_iter()
+        .filter(|key| object.contains_key(*key))
+        .collect::<Vec<_>>();
+    if !classical.is_empty() {
+        let consistent = classical.len() == 1
+            && object.iter().all(|(key, value)| match key.as_str() {
+                "composerKey" | "composerName" | "workKey" => true,
+                "view" => value.as_str() == Some("library"),
+                "libraryTab" => value.as_str().and_then(library_tab_id) == Some("works"),
+                _ => false,
+            });
+        if !consistent {
+            return Err(ToolError::bad(
+                "Use exactly one of composerKey, composerName or workKey, with only view=library and libraryTab=composers",
+            ));
+        }
+        let key = classical[0];
+        let value = library_classical_text(&object[key]).ok_or_else(|| {
+            ToolError::bad("Composer and work targets must be 1 to 300 characters of text")
+        })?;
+        return Ok(match key {
+            "composerKey" => UiNavigationTarget::LibraryComposer(ComposerTarget::Key(value)),
+            "composerName" => UiNavigationTarget::LibraryComposer(ComposerTarget::Name(value)),
+            _ => UiNavigationTarget::LibraryWork(value),
+        });
+    }
     if let Some(category) = object.get("settingsCategory") {
         if object.len() == 3
             && object.get("view").and_then(Value::as_str) == Some("settings")
@@ -319,7 +481,7 @@ fn parse_ui_navigation_request(arguments: &Value) -> Result<UiNavigationTarget, 
     }
     if let Some(tab) = object.get("libraryTab") {
         if object.len() == 2 && object.get("view").and_then(Value::as_str) == Some("library") {
-            if let Some(tab) = tab.as_str().filter(|tab| matches!(*tab, "tracks" | "artists" | "albums")) {
+            if let Some(tab) = tab.as_str().and_then(library_tab_id) {
                 return Ok(UiNavigationTarget::LibraryTab(tab.to_owned()));
             }
         }
@@ -389,6 +551,21 @@ fn sanitize_ui_navigation_completion(
         json!({"status":status,"targetKind":expected.kind(),"destination":expected.ack_key()});
     match expected {
         UiNavigationTarget::LibraryTab(tab) => result["libraryTab"] = json!(tab),
+        UiNavigationTarget::LibraryComposer(composer) => {
+            result["libraryTab"] = json!("works");
+            match composer {
+                ComposerTarget::Key(key) => result["composerKey"] = json!(key),
+                ComposerTarget::Name(name) => result["composerName"] = json!(name),
+            }
+        }
+        UiNavigationTarget::LibraryWork(key) => {
+            result["libraryTab"] = json!("works");
+            result["workKey"] = json!(key);
+        }
+        UiNavigationTarget::SettingsTarget(target, category) => {
+            result["settingsCategory"] = json!(category);
+            result["settingsTarget"] = json!(target);
+        }
         UiNavigationTarget::CatalogArtist(artist, section) => {
             result["catalogArtist"] = json!(artist);
             result["catalogArtistSection"] = json!(section);
@@ -418,6 +595,8 @@ fn sanitize_ui_navigation_completion(
         expected,
         UiNavigationTarget::SpotifyPlaylist(_)
             | UiNavigationTarget::LibraryTab(_)
+            | UiNavigationTarget::LibraryComposer(_)
+            | UiNavigationTarget::LibraryWork(_)
             | UiNavigationTarget::HistoryDirection(_)
             | UiNavigationTarget::CatalogArtist(_, _)
             | UiNavigationTarget::CatalogRelease(_, _)
@@ -425,6 +604,40 @@ fn sanitize_ui_navigation_completion(
         result["completionScope"] = json!("route_transition");
     }
     Ok(result)
+}
+
+const MAX_CLASSICAL_PAGE_WORKS: usize = 200;
+
+/// The composer (and work) page the UI opened: identities and titles only,
+/// so a caller can follow up with an exact composerKey or workKey.
+fn sanitize_classical_page(value: &Value) -> Option<Value> {
+    let text = |value: &Value| library_classical_text(value);
+    let object = value.as_object()?;
+    let composer = object.get("composer")?.as_object()?;
+    let mut page = json!({
+        "composer": {"key": text(composer.get("key")?)?, "name": text(composer.get("name")?)?},
+    });
+    let works = object.get("works")?.as_array()?;
+    page["works"] = Value::Array(
+        works
+            .iter()
+            .take(MAX_CLASSICAL_PAGE_WORKS)
+            .filter_map(|work| {
+                let work = work.as_object()?;
+                let mut row = json!({"key": text(work.get("key")?)?, "title": text(work.get("title")?)?});
+                if let Some(catalogue) = work.get("catalogue").and_then(library_classical_text) {
+                    row["catalogue"] = json!(catalogue);
+                }
+                Some(row)
+            })
+            .collect(),
+    );
+    page["worksTruncated"] = json!(works.len() > MAX_CLASSICAL_PAGE_WORKS);
+    if let Some(work) = object.get("work").filter(|work| !work.is_null()) {
+        let work = work.as_object()?;
+        page["work"] = json!({"key": text(work.get("key")?)?, "title": text(work.get("title")?)?});
+    }
+    Some(page)
 }
 
 const MAX_RELEASE_DOWNLOAD_OPERATIONS: usize = 128;
@@ -4342,6 +4555,7 @@ impl AutomationService {
         release_revision: Option<&str>,
         track_count: Option<usize>,
         collection_revision: Option<&str>,
+        classical_page: Option<&Value>,
     ) {
         let pending = self
             .ui_navigation_pending
@@ -4385,6 +4599,17 @@ impl AutomationService {
                             })?;
                         result["collectionRevision"] = json!(revision);
                         result["trackCount"] = json!(count);
+                    }
+                    if matches!(
+                        pending.target,
+                        UiNavigationTarget::LibraryComposer(_) | UiNavigationTarget::LibraryWork(_)
+                    ) && status == "complete"
+                    {
+                        result["classicalPage"] = classical_page
+                            .and_then(sanitize_classical_page)
+                            .ok_or_else(|| {
+                                "Composer page completion omitted the opened composer".to_string()
+                            })?;
                     }
                     Ok(result)
                 });
@@ -5175,6 +5400,39 @@ impl AutomationService {
                 return Ok(self.queued_playback_status(&id));
             }
         }
+    }
+    async fn queue_tracks(
+        &self,
+        track_ids: Vec<String>,
+        mode: Option<String>,
+        origin: &'static str,
+    ) -> Result<Value, ToolError> {
+        let Some(playback) = self.playback.get().filter(|p| p.native_enabled()) else {
+            return self.playback("queue", track_ids, mode, None, None).await;
+        };
+        if track_ids.is_empty() {
+            return Err(ToolError::bad("trackIds must name at least one track"));
+        }
+        let tracks = self.playback_tracks(&track_ids).await?;
+        let mut value = playback
+            .queue_tracks(tracks, mode.as_deref().unwrap_or("append"), origin)
+            .await
+            .map_err(ToolError::failed)?;
+        strip_native_playback_fields(&mut value);
+        Ok(value)
+    }
+    async fn restore_queue(&self, token: String) -> Result<Value, ToolError> {
+        let playback = self
+            .playback
+            .get()
+            .filter(|p| p.native_enabled())
+            .ok_or_else(|| ToolError::failed("Native playback is unavailable"))?;
+        let mut value = playback
+            .restore_queue(&token)
+            .await
+            .map_err(ToolError::failed)?;
+        strip_native_playback_fields(&mut value);
+        Ok(value)
     }
     async fn playback(
         &self,
@@ -7018,15 +7276,14 @@ impl AutomationService {
             "pause_playback" => self.playback("pause", vec![], None, None, None).await?,
             "resume_playback" => self.playback("resume", vec![], None, None, None).await?,
             "queue_tracks" => {
-                self.playback(
-                    "queue",
+                self.queue_tracks(
                     string_array(&a, "trackIds", 500)?,
                     queue_mode(&a)?,
-                    None,
-                    None,
+                    queue_origin(&a)?,
                 )
                 .await?
             }
+            "restore_queue" => self.restore_queue(queue_undo_token(&a)?).await?,
             "seek_playback" => {
                 let n = a
                     .get("position")
@@ -8171,6 +8428,7 @@ fn tool_scope(name: &str) -> Option<&'static str> {
         | "pause_playback"
         | "resume_playback"
         | "queue_tracks"
+        | "restore_queue"
         | "seek_playback"
         | "set_volume"
         | "create_playlist"
@@ -8225,6 +8483,27 @@ fn queue_mode(arguments: &Value) -> Result<Option<String>, ToolError> {
                 .ok_or_else(|| ToolError::bad("mode must be append, replace, or next"))
         })
         .transpose()
+}
+/// Tracks an automation client queues are the user's own additions ("Next
+/// up") unless the caller says they continue the current context.
+fn queue_origin(arguments: &Value) -> Result<&'static str, ToolError> {
+    match arguments.get("origin") {
+        None => Ok("userQueued"),
+        Some(value) => match value.as_str() {
+            Some("userQueued") => Ok("userQueued"),
+            Some("context") => Ok("context"),
+            _ => Err(ToolError::bad("origin must be userQueued or context")),
+        },
+    }
+}
+fn queue_undo_token(arguments: &Value) -> Result<String, ToolError> {
+    arguments
+        .get("token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|token| !token.is_empty() && token.len() <= 64 && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .map(str::to_owned)
+        .ok_or_else(|| ToolError::bad("token must be the queueUndo.token from playback_state"))
 }
 // These read-only tools reuse service-owned, account/track-bound review tokens.
 #[derive(serde::Deserialize)]
@@ -9167,7 +9446,7 @@ fn tool_definitions() -> Vec<Value> {
  ("play_search_result","Play one exact currently loaded search occurrence by its expiring UI token", "control"),
  ("interact_queue_ui","Dispatch finite synthetic queue DOM events in a marked isolated paused native profile; not a trusted OS gesture", "control"),
  ("set_player_panel","Open full-screen Now Playing, artist/credits or lyrics, the playback queue, track information panel, or close the player panel", "control"),
- ("navigate_ui","Navigate to a finite view, one settings category, the Playback startup timeout control, exact Spotify artist/profile/playlist, a saved local playlist, a validated MusicBrainz/Discogs catalog artist and section or exact catalog release, or Back/Forward. settingsCategory is allowed only with view=settings; settingsControl is allowed only for playbackStartupTimeout under Playback settings", "control"),
+ ("navigate_ui","Navigate to a finite view, a Library tab (tracks, artists, albums, composers, bookmarks), a Library composer page (composerKey or composerName) or work page (workKey), one settings category, a settings-search target (settingsTarget: opens collapsed sections and focuses it), the Playback startup timeout control, exact Spotify artist/profile/playlist, a saved local playlist, a validated MusicBrainz/Discogs catalog artist and section or exact catalog release, or Back/Forward. settingsCategory is allowed only with view=settings; settingsControl is allowed only for playbackStartupTimeout under Playback settings. Composer and work pages return classicalPage with the composer key and its work keys", "control"),
  ("download_loaded_catalog_release_album","Download the currently loaded exact catalog release through the app’s album download action. Requires a caller UUID and the loaded release revision returned by navigate_ui; retrying the same UUID is idempotent. Optional sourceProviderId overrides the primary source for this operation without changing saved settings; configured fallbacks still apply. This queues local downloads only.","manage"),
  ("get_catalog_release_download_status","Poll catalog release selection/enqueue progress by caller UUID. processedCount (legacy completedCount) counts processed tracks, not successful downloads; inspect queued job IDs with download_jobs for acquisition outcomes. Polling never starts a second batch.","read"),
  ("download_loaded_local_playlist","Download the currently loaded saved local playlist through the app’s existing playlist batch action. Requires a caller UUID and collection revision returned by navigate_ui; retrying the same UUID is idempotent. Uses saved source and fallback preferences; queues local downloads only.","manage"),
@@ -9192,7 +9471,7 @@ fn tool_definitions() -> Vec<Value> {
  ("identify_playing_track","Identify current audio on explicit request; returns a separate result without editing tags", "control"),
  ("cancel_playing_track_identification","Cancel one native or WebView audio identification request by its captureId UUID", "control"),
  ("play_tracks_queued","Accept an exact playback queue without waiting for sound; caller UUID permits receipt recovery", "control"),("get_playback_operation","Get queued playback operation status by caller UUID", "control"),("cancel_playback_operation","Cancel only the named playback operation; supports pre-cancel", "control"),
- ("playback_state","Get player state", "control"),("play_tracks","Play specific track IDs and wait for playback to start. Use play_tracks_queued for an immediate queue acceptance receipt and operation ID.", "control"),("pause_playback","Pause playback", "control"),("resume_playback","Resume playback", "control"),("queue_tracks","Queue specific track IDs", "control"),("seek_playback","Seek in seconds", "control"),("set_volume","Set volume from 0 to 1", "control"),("create_playlist","Create a playlist", "control"),("add_tracks_to_playlist","Append track IDs to a playlist", "control"),
+ ("playback_state","Get player state", "control"),("play_tracks","Play specific track IDs and wait for playback to start. Use play_tracks_queued for an immediate queue acceptance receipt and operation ID.", "control"),("pause_playback","Pause playback", "control"),("resume_playback","Resume playback", "control"),("queue_tracks","Queue specific track IDs. They are user-queued (Next up) by default: mode append adds them after the last Next up track, next puts them first in Next up, replace replaces the whole queue (offering queueUndo when enough tracks are dropped). origin context instead continues the current context: append adds at the end of the whole queue", "control"),("restore_queue","Undo a queue replacement: restore the discarded queue, its order, Next up tracks, current track and position from playback_state queueUndo.token (single use, expires)", "control"),("seek_playback","Seek in seconds", "control"),("set_volume","Set volume from 0 to 1", "control"),("create_playlist","Create a playlist", "control"),("add_tracks_to_playlist","Append track IDs to a playlist", "control"),
  ("search_audio_sources","Search audio sources for a track or query", "read"),("inspect_audio_source","Inspect formats and chapters for an explicit source candidate", "read"),("assess_download_source","Assess an explicit source against a saved track using shared recording match policy; read-only", "read"),("browse_soulseek_directory","List exact audio files in a Soulseek peer directory; source-reported metadata", "read"),("get_playback_diagnostics_status","Read bounded playback diagnostic logging status", "read"),("get_playback_diagnostics_report","Read sanitized playback diagnostics. Supply operationId or a limit for a bounded page of recent events. Empty arguments export the full report.", "read"),("get_acquisition_preferences","Read only the live BPM toggle and download folder layout", "read"),("set_live_bpm_enabled","Set whether live BPM analysis is enabled", "manage"),("get_youtube_support_status","Read the installed yt-dlp version and YouTube support state", "read"),("check_youtube_support_update","Check for a newer yt-dlp on the recommended, stable or nightly channel", "read"),("update_youtube_support","Install a newer yt-dlp like the Troubleshooting update button; refuses while downloads are active", "manage"),("list_library_entities","Read one page of saved library artists or albums", "read"),("create_track_bookmark","Add a named seek-bar bookmark to a saved track at a position", "manage"),("set_download_layout","Set the download folder layout", "manage"),("set_playback_diagnostics_enabled","Enable or disable opt-in playback diagnostic logging", "manage"),("clear_playback_diagnostics","Clear captured playback diagnostic events", "manage"),("start_slskd_search","Start a Soulseek search", "read"),("get_slskd_search","Poll a Soulseek search", "read"),("cancel_slskd_search","Cancel a Soulseek search", "read"),("download_candidate","Download one explicitly selected candidate", "manage"),("download_jobs","List download jobs", "read"),("retry_download","Retry a failed download", "manage"),("cancel_download","Cancel a download", "manage"),("analyze_library","Queue library analysis", "manage"),("analysis_status","Get analysis status", "read"),("export_mixxx_playlist","Export playlist for Mixxx", "manage")].into_iter().filter(|(name,_,_)| *name != "capture_webview_stereo_diagnostic" || webview_stereo_diagnostic_environment_enabled()).map(|(name,description,_scope)|{
  let scope=tool_scope(name).unwrap_or("read");
  let (properties,required)=match name{
@@ -9278,7 +9557,7 @@ fn tool_definitions() -> Vec<Value> {
  "resize_app_window"=>(json!({"width":{"type":"integer","minimum":320,"maximum":7680},"height":{"type":"integer","minimum":240,"maximum":4320},"restoreMaximized":{"type":"boolean","description":"Whether to maximize the window after resizing; omitted preserves its prior maximized state."}}),json!(["width","height"])),
  "play_tracks_queued"=>(json!({"trackIds":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"string"}},"operationId":{"type":"string","format":"uuid","minLength":36,"maxLength":36}}),json!(["trackIds","operationId"])),
  "get_playback_operation"|"cancel_playback_operation"=>(json!({"operationId":{"type":"string","format":"uuid","minLength":36,"maxLength":36}}),json!(["operationId"])),
- "play_tracks"=>(json!({"trackIds":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"string"}}}),json!(["trackIds"])),"queue_tracks"=>(json!({"trackIds":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"string"}},"mode":{"type":"string","enum":["append","replace","next"]}}),json!(["trackIds"])),"seek_playback"=>(json!({"position":{"type":"number","minimum":0}}),json!(["position"])),"set_volume"=>(json!({"volume":{"type":"number","minimum":0,"maximum":1}}),json!(["volume"])),
+ "play_tracks"=>(json!({"trackIds":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"string"}}}),json!(["trackIds"])),"queue_tracks"=>(json!({"trackIds":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"string"}},"mode":{"type":"string","enum":["append","replace","next"]},"origin":{"type":"string","enum":["userQueued","context"],"description":"userQueued (default): the user's own Next up additions. context: part of the current context queue"}}),json!(["trackIds"])),"restore_queue"=>(json!({"token":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9-]+$","description":"playback_state queueUndo.token"}}),json!(["token"])),"seek_playback"=>(json!({"position":{"type":"number","minimum":0}}),json!(["position"])),"set_volume"=>(json!({"volume":{"type":"number","minimum":0,"maximum":1}}),json!(["volume"])),
  "create_playlist"=>(json!({"name":{"type":"string"},"idempotencyKey":{"type":"string"}}),json!(["name"])),"add_tracks_to_playlist"=>(json!({"playlistId":{"type":"string"},"trackIds":{"type":"array","items":{"type":"string"}},"idempotencyKey":{"type":"string"}}),json!(["playlistId","trackIds"])),
  "search_audio_sources"=>(json!({"trackId":{"type":"string"},"query":{"type":"string"},"providers":{"type":"array","items":{"type":"string","enum":["youtube","soundcloud","monochrome"]}}}),json!(["providers"])),"inspect_audio_source"=>(json!({"trackId":{"type":"string"},"candidate":{"type":"object"}}),json!(["trackId","candidate"])),"assess_download_source"=>(json!({"trackId":{"type":"string","minLength":1,"maxLength":300},"candidate":{"type":"object","description":"Explicit provider candidate; track identity is loaded from the saved library entry"}}),json!(["trackId","candidate"])),"browse_soulseek_directory"=>(json!({"username":{"type":"string","minLength":1,"maxLength":128},"directory":{"type":"string","minLength":1,"maxLength":2048}}),json!(["username","directory"])),"set_playback_diagnostics_enabled"=>(json!({"enabled":{"type":"boolean"}}),json!(["enabled"])),"start_slskd_search"=>(json!({"query":{"type":"string"}}),json!(["query"])),"get_slskd_search"|"cancel_slskd_search"=>(json!({"searchId":{"type":"string"}}),json!(["searchId"])),"download_candidate"=>(json!({"trackId":{"type":"string"},"candidate":{"type":"object"},"formatId":{"type":"string"},"outputProfile":{"type":"string","enum":["source","mp3"]},"chapterIds":{"type":"array","items":{"type":"string"}},"playlistContext":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":300},"name":{"type":"string","minLength":1,"maxLength":160}},"required":["id","name"],"additionalProperties":false},"disposition":{"type":"object","properties":{"mode":{"type":"string","enum":["keep","replace"]},"targetAssetId":{"type":"string"},"expectedHash":{"type":"string"}},"required":["mode"],"additionalProperties":false},"idempotencyKey":{"type":"string"}}),json!(["trackId","candidate"])),
  "retry_download"|"cancel_download"=>(json!({"jobId":{"type":"string"}}),json!(["jobId"])),"download_jobs"|"analysis_status"=>(json!({"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!([])),"export_mixxx_playlist"=>(json!({"playlistId":{"type":"string"}}),json!(["playlistId"])),"analyze_library"=>(json!({"assetIds":{"type":"array","items":{"type":"string"}},"force":{"type":"boolean"}}),json!([])),_ => (json!({}),json!([]))};
@@ -9291,8 +9570,16 @@ fn tool_definitions() -> Vec<Value> {
  if name=="navigate_ui" { input_schema["properties"]["collectionId"]=json!({"type":"string","minLength":1,"maxLength":300,"description":"Exact saved local playlist ID"}); input_schema["oneOf"]=json!([{"required":["view"]},{"required":["collectionId"]},{"required":["catalogArtist","catalogRelease"],"not":{"required":["catalogArtistSection"]}},{"required":["spotifyArtistId"]},{"required":["spotifyProfileId"]},{"required":["spotifyPlaylistId"]},{"required":["historyDirection"]},{"required":["catalogArtist"],"not":{"required":["catalogRelease"]}}]); input_schema["if"]=json!({"required":["settingsCategory"]}); input_schema["then"]=json!({"required":["view"],"properties":{"view":{"const":"settings"}}}); input_schema["allOf"]=json!([{"if":{"required":["settingsControl"]},"then":{"required":["view","settingsCategory"],"properties":{"view":{"const":"settings"},"settingsCategory":{"const":"playback"}}}},{"if":{"required":["catalogArtistSection"]},"then":{"required":["catalogArtist"]}}]); }
  if name=="navigate_ui" { input_schema["properties"]["catalogRelease"]=catalog_identity_schema(); }
  if name=="navigate_ui" {
-    input_schema["properties"]["libraryTab"]=json!({"type":"string","enum":["tracks","artists","albums"],"description":"Open a Library tab; requires view=library"});
+    input_schema["properties"]["libraryTab"]=json!({"type":"string","enum":["tracks","artists","albums","composers","works","bookmarks"],"description":"Open a Library tab; requires view=library. composers and works name the same Composers tab"});
     input_schema["allOf"].as_array_mut().unwrap().push(json!({"if":{"required":["libraryTab"]},"then":{"required":["view"],"properties":{"view":{"const":"library"}}}}));
+    input_schema["properties"]["composerKey"]=json!({"type":"string","minLength":1,"maxLength":300,"description":"Open this composer's page in Library → Composers (a key from an earlier navigate_ui classicalPage)"});
+    input_schema["properties"]["composerName"]=json!({"type":"string","minLength":1,"maxLength":300,"description":"Open the Library → Composers page of the composer with this name or credited spelling (case and accents ignored)"});
+    input_schema["properties"]["workKey"]=json!({"type":"string","minLength":1,"maxLength":300,"description":"Open this work's page in Library → Composers (a key from classicalPage.works)"});
+    input_schema["properties"]["settingsTarget"]=json!({"type":"string","enum":UI_SETTINGS_SEARCH_TARGETS.iter().map(|(target, _)| *target).collect::<Vec<_>>(),"description":"Open Settings at this settings-search result: selects its category, opens any collapsed section containing it, scrolls to and focuses it. Optional view must be settings"});
+    input_schema["oneOf"].as_array_mut().unwrap().push(json!({"required":["settingsTarget"],"not":{"required":["view"]}}));
+    for key in ["composerKey","composerName","workKey"] { input_schema["oneOf"].as_array_mut().unwrap().push(json!({"required":[key],"not":{"required":["view"]}})); }
+    input_schema["allOf"].as_array_mut().unwrap().push(json!({"if":{"required":["settingsTarget"]},"then":{"not":{"anyOf":[{"required":["settingsControl"]},{"required":["libraryTab"]}]},"properties":{"view":{"const":"settings"}}}}));
+    input_schema["allOf"].as_array_mut().unwrap().push(json!({"if":{"anyOf":[{"required":["composerKey"]},{"required":["composerName"]},{"required":["workKey"]}]},"then":{"properties":{"view":{"const":"library"},"libraryTab":{"enum":["composers","works"]}}}}));
  }
  if name=="download_loaded_catalog_release_album" { input_schema["properties"]["catalogArtist"]=catalog_identity_schema();input_schema["properties"]["catalogRelease"]=catalog_identity_schema(); }
  json!({"name":name,"description":description,"scope":scope,"inputSchema":input_schema})
@@ -10879,6 +11166,95 @@ mod tests {
         assert!(parse_ui_navigation_request(&json!({"view":"downloads","libraryTab":"artists"})).is_err());
         assert!(parse_ui_navigation_request(&json!({"view":"library","libraryTab":"playlists"})).is_err());
         assert!(parse_ui_navigation_request(&json!({"view":"library","libraryTab":"artists","collectionId":"another"})).is_err());
+        // Composers is the visible name of the internal "works" tab.
+        for (requested, internal) in [("composers", "works"), ("works", "works"), ("bookmarks", "bookmarks")] {
+            let target = parse_ui_navigation_request(&json!({"view":"library","libraryTab":requested})).unwrap();
+            assert_eq!(target.payload()["libraryTab"], internal);
+            assert_eq!(sanitize_ui_navigation_completion(&target, "library", "complete").unwrap()["libraryTab"], internal);
+        }
+    }
+
+    #[test]
+    fn navigation_opens_composer_and_work_pages_like_the_composers_tab() {
+        let key = parse_ui_navigation_request(&json!({"view":"library","libraryTab":"composers","composerKey":"mb:24f1766e-9635-4d58-a4d4-9413f9f98a4c"})).unwrap();
+        assert_eq!(key.payload(), json!({"kind":"view","view":"library","libraryTab":"works","composerKey":"mb:24f1766e-9635-4d58-a4d4-9413f9f98a4c"}));
+        let name = parse_ui_navigation_request(&json!({"composerName":"Johann Sebastian Bach"})).unwrap();
+        assert_eq!(name.payload()["composerName"], "Johann Sebastian Bach");
+        assert_eq!(name.ack_key(), "library");
+        let work = parse_ui_navigation_request(&json!({"view":"library","workKey":"title:bach|bwv 1007"})).unwrap();
+        assert_eq!(work.payload(), json!({"kind":"view","view":"library","libraryTab":"works","workKey":"title:bach|bwv 1007"}));
+        for invalid in [
+            json!({"composerKey":"a","workKey":"b"}),
+            json!({"view":"settings","composerKey":"a"}),
+            json!({"view":"library","libraryTab":"artists","composerKey":"a"}),
+            json!({"composerKey":""}),
+            json!({"composerName":"line\nbreak"}),
+            json!({"composerKey":"x".repeat(301)}),
+            json!({"workKey":"w","collectionId":"c"}),
+        ] {
+            assert!(parse_ui_navigation_request(&invalid).is_err(), "{invalid}");
+        }
+        // A complete composer page reports identities a caller can follow.
+        let page = sanitize_classical_page(&json!({"composer":{"key":"k","name":"Bach"},
+            "works":[{"key":"w1","title":"Cello Suite No. 1","catalogue":"BWV 1007"},{"key":"","title":"dropped"}],"work":null})).unwrap();
+        assert_eq!(page, json!({"composer":{"key":"k","name":"Bach"},"works":[{"key":"w1","title":"Cello Suite No. 1","catalogue":"BWV 1007"}],"worksTruncated":false}));
+        assert!(sanitize_classical_page(&json!({"works":[]})).is_none());
+    }
+
+    #[test]
+    fn settings_targets_match_settings_search_and_carry_their_category() {
+        let source = include_str!("../../src/lib/settings-search.ts");
+        let frontend = source
+            .lines()
+            .filter(|line| line.trim_start().starts_with("{ category: "))
+            .map(|line| {
+                let field = |name: &str| {
+                    let start = line.find(&format!("{name}: \"")).unwrap() + name.len() + 3;
+                    line[start..].split('"').next().unwrap().to_owned()
+                };
+                (field("target"), field("category"))
+            })
+            .collect::<Vec<_>>();
+        let backend = UI_SETTINGS_SEARCH_TARGETS
+            .iter()
+            .map(|(target, category)| ((*target).to_owned(), (*category).to_owned()))
+            .collect::<Vec<_>>();
+        assert_eq!(backend, frontend);
+        let target = parse_ui_navigation_request(&json!({"view":"settings","settingsTarget":"library-catalog-filter-setting"})).unwrap();
+        assert_eq!(target.payload(), json!({"kind":"view","view":"settings","settingsCategory":"library","settingsTarget":"library-catalog-filter-setting"}));
+        let receipt = sanitize_ui_navigation_completion(&target, "settings", "complete").unwrap();
+        assert_eq!(receipt["settingsTarget"], "library-catalog-filter-setting");
+        assert_eq!(receipt["settingsCategory"], "library");
+        assert!(parse_ui_navigation_request(&json!({"settingsTarget":"acoustid-connection"})).is_ok());
+        assert!(parse_ui_navigation_request(&json!({"view":"settings","settingsCategory":"connections","settingsTarget":"acoustid-connection"})).is_ok());
+        for invalid in [
+            json!({"view":"settings","settingsCategory":"playback","settingsTarget":"acoustid-connection"}),
+            json!({"view":"library","settingsTarget":"acoustid-connection"}),
+            json!({"view":"settings","settingsTarget":"no-such-setting"}),
+            json!({"view":"settings","settingsTarget":"acoustid-connection","settingsControl":"playbackStartupTimeout"}),
+        ] {
+            assert!(parse_ui_navigation_request(&invalid).is_err(), "{invalid}");
+        }
+        let tool = tool_definitions().into_iter().find(|tool| tool["name"] == "navigate_ui").unwrap();
+        assert_eq!(tool["inputSchema"]["properties"]["settingsTarget"]["enum"].as_array().unwrap().len(), UI_SETTINGS_SEARCH_TARGETS.len());
+    }
+
+    #[test]
+    fn queue_tracks_are_user_queued_unless_context_and_undo_is_a_control_tool() {
+        assert_eq!(queue_origin(&json!({})).unwrap(), "userQueued");
+        assert_eq!(queue_origin(&json!({"origin":"userQueued"})).unwrap(), "userQueued");
+        assert_eq!(queue_origin(&json!({"origin":"context"})).unwrap(), "context");
+        assert_eq!(queue_origin(&json!({"origin":"radio"})).unwrap_err().code, "INVALID_ARGUMENT");
+        assert_eq!(queue_undo_token(&json!({"token":"3f1c2a6e-1b2c-4d5e-8f90-a1b2c3d4e5f6"})).unwrap(), "3f1c2a6e-1b2c-4d5e-8f90-a1b2c3d4e5f6");
+        for invalid in [json!({}), json!({"token":""}), json!({"token":"a/b"}), json!({"token":"x".repeat(65)})] {
+            assert!(queue_undo_token(&invalid).is_err(), "{invalid}");
+        }
+        assert_eq!(tool_scope("restore_queue"), Some("control"));
+        let tools = tool_definitions();
+        let restore = tools.iter().find(|tool| tool["name"] == "restore_queue").unwrap();
+        assert_eq!(restore["inputSchema"]["required"], json!(["token"]));
+        let queue = tools.iter().find(|tool| tool["name"] == "queue_tracks").unwrap();
+        assert_eq!(queue["inputSchema"]["properties"]["origin"]["enum"], json!(["userQueued", "context"]));
     }
 
     #[test]
@@ -10905,21 +11281,25 @@ mod tests {
                 "catalogArtistSection",
                 "catalogRelease",
                 "collectionId",
+                "composerKey",
+                "composerName",
                 "historyDirection",
                 "libraryTab",
                 "settingsCategory",
                 "settingsControl",
+                "settingsTarget",
                 "spotifyArtistId",
                 "spotifyPlaylistId",
                 "spotifyProfileId",
-                "view"
+                "view",
+                "workKey"
             ]
             .into_iter()
             .collect()
         );
         assert_eq!(
             tool["inputSchema"]["oneOf"],
-            json!([{"required":["view"]},{"required":["collectionId"]},{"required":["catalogArtist","catalogRelease"],"not":{"required":["catalogArtistSection"]}},{"required":["spotifyArtistId"]},{"required":["spotifyProfileId"]},{"required":["spotifyPlaylistId"]},{"required":["historyDirection"]},{"required":["catalogArtist"],"not":{"required":["catalogRelease"]}}])
+            json!([{"required":["view"]},{"required":["collectionId"]},{"required":["catalogArtist","catalogRelease"],"not":{"required":["catalogArtistSection"]}},{"required":["spotifyArtistId"]},{"required":["spotifyProfileId"]},{"required":["spotifyPlaylistId"]},{"required":["historyDirection"]},{"required":["catalogArtist"],"not":{"required":["catalogRelease"]}},{"required":["settingsTarget"],"not":{"required":["view"]}},{"required":["composerKey"],"not":{"required":["view"]}},{"required":["composerName"],"not":{"required":["view"]}},{"required":["workKey"],"not":{"required":["view"]}}])
         );
         assert_eq!(
             tool["inputSchema"]["properties"]["spotifyProfileId"]["maxLength"],

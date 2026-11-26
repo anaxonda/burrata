@@ -784,6 +784,8 @@ fn bool_key(key: &str) -> bool {
             | "lookupAllowed"
             | "queryAdded"
             | "albumPositionVerified"
+            | "playAnywayCandidate"
+            | "playAnywayOffered"
     )
 }
 
@@ -792,6 +794,8 @@ fn number_key(key: &str) -> bool {
         key,
         "streamExpirySecondsRemaining"
             | "ageMs"
+            | "resolvedRejectionCount"
+            | "searchNearMissCount"
             | "helperExitCode"
             | "elapsedMs"
             | "observedElapsedMs"
@@ -1354,6 +1358,7 @@ pub(crate) fn phase_is_allowed(value: &str) -> bool {
             | "audio_fingerprint_verification"
             | "user_chosen_source"
             | "search_result_prepared_source"
+            | "play_anyway_offer"
             | "youtube_music_album_position"
             | "isrc_crosswalk_lookup_end"
             | "spotify_track_role_context"
