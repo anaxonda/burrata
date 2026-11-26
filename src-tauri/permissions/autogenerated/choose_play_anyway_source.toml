@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-choose-play-anyway-source"
+description = "Enables the choose_play_anyway_source command without any pre-configured scope."
+commands.allow = ["choose_play_anyway_source"]
+
+[[permission]]
+identifier = "deny-choose-play-anyway-source"
+description = "Denies the choose_play_anyway_source command without any pre-configured scope."
+commands.deny = ["choose_play_anyway_source"]

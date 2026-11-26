@@ -741,6 +741,11 @@ fn base_title(raw: &str) -> String {
             break;
         }
     }
+    // A spaced ampersand is the conjunction "and" in a title rendering
+    // ("Diamonds & Rust" / "Diamonds and Rust"). Normalization would otherwise
+    // drop the symbol and leave the two spellings with different keys.
+    let conjunction = t.contains(" & ").then(|| t.replace(" & ", " and "));
+    let t = conjunction.as_deref().unwrap_or(t);
     let mut normalized = crate::matching::normalize_title_ignoring_intraword_apostrophes(t);
     for suffix in [
         " (original vocal)",
@@ -3770,9 +3775,12 @@ fn fresh_same_release_evidence(track: &Track, candidate: &Candidate) -> bool {
     if !source_bound {
         return false;
     }
+    // `youtubeMusicAlbumPosition` is set only after the video was found at
+    // the requested position of the requested YouTube Music album page.
     let albums = ["topicAlbum", "youtubeGeneratedAlbum"]
         .iter()
         .filter_map(|field| meta[*field].as_str())
+        .chain(meta["youtubeMusicAlbumPosition"]["album"].as_str())
         .collect::<Vec<_>>();
     if albums.is_empty() || albums.iter().any(|album| norm(album) != requested_album) {
         return false;

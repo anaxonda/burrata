@@ -34,6 +34,8 @@ pub mod bookmarks;
 
 /// A dedicated retained cache for stable source locators, never stream URLs.
 pub(crate) const PLAYBACK_LOCATOR_CACHE_NAMESPACE: &str = "playback.matching-locators.v2";
+pub(crate) const ACOUSTID_VERIFICATION_NAMESPACE: &str = "playback.acoustid-verification.v1";
+pub(crate) const USER_CHOSEN_SOURCE_NAMESPACE: &str = "playback.user-chosen-source.v1";
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TrackPrefixEntry {
@@ -2166,6 +2168,61 @@ impl Store {
             return Err("A bounded playback locator key is required".into());
         }
         self.write_retained_provider_cache(PLAYBACK_LOCATOR_CACHE_NAMESPACE, key, payload)
+    }
+
+    /// AcoustID verdicts are bound to one exact source and requested
+    /// recording, so they never expire by age.
+    pub(crate) fn set_retained_acoustid_verification(
+        &self,
+        key: &str,
+        payload: &serde_json::Value,
+    ) -> Result<()> {
+        if key.trim().is_empty() || key.len() > 512 {
+            return Err("A bounded fingerprint verification key is required".into());
+        }
+        self.write_retained_provider_cache(ACOUSTID_VERIFICATION_NAMESPACE, key, payload)
+    }
+
+    pub(crate) fn retained_acoustid_verification(
+        &self,
+        key: &str,
+    ) -> Result<Option<serde_json::Value>> {
+        self.get_provider_cache(ACOUSTID_VERIFICATION_NAMESPACE, key)
+    }
+
+    /// A source the user explicitly chose for one requested recording with
+    /// "Play anyway". It is a user override, never a verification result.
+    pub(crate) fn set_user_chosen_playback_source(
+        &self,
+        track_id: &str,
+        payload: &serde_json::Value,
+    ) -> Result<()> {
+        if track_id.trim().is_empty() || track_id.len() > 512 {
+            return Err("A bounded track identity is required".into());
+        }
+        self.write_retained_provider_cache(USER_CHOSEN_SOURCE_NAMESPACE, track_id, payload)
+    }
+
+    pub(crate) fn user_chosen_playback_source(
+        &self,
+        track_id: &str,
+    ) -> Result<Option<serde_json::Value>> {
+        if track_id.trim().is_empty() || track_id.len() > 512 {
+            return Ok(None);
+        }
+        Ok(self
+            .get_provider_cache(USER_CHOSEN_SOURCE_NAMESPACE, track_id)?
+            .filter(|value| !value.is_null()))
+    }
+
+    pub(crate) fn clear_user_chosen_playback_source(&self, track_id: &str) -> Result<()> {
+        self.lock_connection()?
+            .execute(
+                "DELETE FROM provider_cache WHERE namespace=?1 AND key=?2",
+                params![USER_CHOSEN_SOURCE_NAMESPACE, track_id],
+            )
+            .map_err(err)?;
+        Ok(())
     }
 
     pub(crate) fn retained_catalog_duration(

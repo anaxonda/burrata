@@ -9242,6 +9242,7 @@ fn source_failure_snapshot(track: &Track, reason: &str) -> Value {
         "version": track.version.as_deref().map(|value| safe_failure_text(value, 120)),
         "durationSeconds": track.duration_seconds,
         "reason": safe_failure_text(reason, 250),
+        "playAnyway": crate::playback_sources::play_anyway_offer(&track.id),
     })
 }
 

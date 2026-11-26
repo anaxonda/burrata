@@ -70,6 +70,7 @@ fn gate() -> &'static Mutex<PreparationGate> {
 }
 pub(crate) fn yield_to_playback() {
     crate::recording_verification::foreground();
+    crate::search_result_preparation::yield_to_playback();
     crate::compilation_excerpt::yield_to_playback();
     if let Ok(mut state) = gate().lock() {
         state.foreground(Instant::now());
@@ -78,6 +79,7 @@ pub(crate) fn yield_to_playback() {
 
 pub(crate) fn observe_playback_status(status: &str) {
     crate::recording_verification::observe_playback(status);
+    crate::search_result_preparation::observe_playback_status(status);
     let now = Instant::now();
     if let Ok(mut state) = gate().lock() {
         state.observe_playback(status, now);

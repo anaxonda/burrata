@@ -221,7 +221,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   let selectionAnchorId=$state<string|null>(null);
 
   import { OPEN_CREDIT_ARTIST, shortArtistCredit, youtubeFeaturedArtist } from "./lib/track-display";
-  import { failureNeedsYtDlpUpdate, plainSkipMessage } from "./lib/playback-notices";
+  import { failureNeedsYtDlpUpdate, plainSkipMessage, playAnywayDescription, playAnywayOffer } from "./lib/playback-notices";
   import { type SeekBookmarkMarker, type SeekBookmarkRequest, type TrackBookmark } from "./lib/track-bookmarks";
   import SeekBookmarkMenu from "./SeekBookmarkMenu.svelte";
   import { findPlayingCover } from "./lib/playing-cover";
@@ -382,7 +382,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     Dependency,
     LocalAsset,
     ChartMembership,
-    BrowserStatus, BrowserImportResult, CollectionImportPreview, CandidatePreviewStatus, NativePlaybackSnapshot, NativePlaybackFailure, PlaybackTrackFailure, LiveBpmEstimate, LiveKeyEstimate, LivePlaybackEstimates,
+    BrowserStatus, BrowserImportResult, CollectionImportPreview, CandidatePreviewStatus, NativePlaybackSnapshot, NativePlaybackFailure, PlayAnywayOffer, PlaybackTrackFailure, LiveBpmEstimate, LiveKeyEstimate, LivePlaybackEstimates,
   } from "./lib/types";
   import { projectPlaylistMembershipsForDisplay, type TrackLibrarySummary } from "./lib/track-library-summary";
   type View =
@@ -2258,6 +2258,34 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     return plainSkipMessage(title, artist || null, reason);
   }
   let skipNoticeNeedsYtDlp = $state(false);
+  let skipNoticePlayAnyway = $state<{trackId:string;offer:PlayAnywayOffer}|null>(null);
+  let playAnywayBusy = $state(false);
+  const playerErrorPlayAnyway = $derived.by(() => {
+    const failure = nativeSnapshot?.diagnostics?.lastSourceFailure;
+    const offer = playAnywayOffer(failure);
+    return offer && failure?.trackId ? { trackId: failure.trackId, offer } : null;
+  });
+  // Explicit user override: remember the offered, unverified source for this
+  // recording, then play it. The backend rejects offers it did not make.
+  async function playAnyway(trackId: string, offer: PlayAnywayOffer, fromSkip: boolean) {
+    if (playAnywayBusy) return;
+    playAnywayBusy = true;
+    try {
+      await call("choose_play_anyway_source", { trackId, candidateId: offer.candidateId });
+      if (fromSkip) {
+        skipNoticePlayAnyway = null;
+        const index = queueTracks.findIndex(track => track.id === trackId);
+        if (index >= 0) playQueueIndex(index);
+        else setNotice("Saved your source choice. It plays the next time you play this recording.", "transient");
+      } else if (playingTrack?.id === trackId) {
+        await nativeCommand({action:"resume"});
+      }
+    } catch (failure) {
+      error = failure instanceof Error ? failure.message : String(failure);
+    } finally {
+      playAnywayBusy = false;
+    }
+  }
   function openYtDlpTroubleshooting() {
     showFullNowPlaying = false;
     settingsCategory = "advanced";
@@ -2276,8 +2304,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       const isNew=skippedMessage!==lastSkippedTrackFailureKey;
       lastSkippedTrackFailureKey=skippedMessage;
       skipNoticeNeedsYtDlp=failureNeedsYtDlpUpdate(skippedFailure.reason);
+      {const offer=playAnywayOffer(skippedFailure);skipNoticePlayAnyway=offer&&skippedFailure.trackId?{trackId:skippedFailure.trackId,offer}:null;}
       if(!failure && isNew)setNotice(skippedMessage, "persistent", "playbackSkip");
-    }else {lastSkippedTrackFailureKey="";skipNoticeNeedsYtDlp=false;clearPlaybackSkipNotice();}
+    }else {lastSkippedTrackFailureKey="";skipNoticeNeedsYtDlp=false;skipNoticePlayAnyway=null;clearPlaybackSkipNotice();}
     nativeEngineEnabled=snapshot.engine==="native";nativePlaybackStatus=snapshot.status;nativePlaybackGeneration=snapshot.generation;nativeNaturalQueueEnd=snapshot.naturalQueueEnd===true;
     if (snapshot.engine !== "native") return;
     const snapshotTrack = snapshot.track ? {...autoplayMetadataLookup.peek(autoplayTrackWithLibraryMetadata(snapshot.track, tracks)),favorite:isFavorite(snapshot.track)} : null;
@@ -8720,6 +8749,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             <span>{awaitingPremiere ? playerErrorMessage : playingTrack ? `Could not play ${playingTrack.title}.` : "Playback unavailable."}</span>
             <div class="player-error-actions">
               {#if failureNeedsYtDlpUpdate(nativeSnapshot?.diagnostics?.lastSourceFailure?.reason)}<button class="player-error-update" type="button" onclick={openYtDlpTroubleshooting}>Update yt-dlp</button>{/if}
+              {#if playerErrorPlayAnyway}{@const choice = playerErrorPlayAnyway}<button class="player-error-play-anyway" type="button" disabled={playAnywayBusy} title={playAnywayDescription(choice.offer)} onclick={() => void playAnyway(choice.trackId, choice.offer, false)}>Play anyway</button>{/if}
               {#if !awaitingPremiere}<button class="player-error-retry" type="button" aria-label="Retry playback" onclick={() => { if (playingTrack) void nativeCommand({action:"resume"}); }}>Retry</button>{/if}
               <button class="notification-close" type="button" aria-label="Dismiss playback error" title="Dismiss playback error" onclick={dismissPlayerError}>×</button>
             </div>
@@ -8735,6 +8765,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         <div class="banner notice" role="status" onmouseenter={() => noticeHeld = true} onmouseleave={() => noticeHeld = false} onfocusin={() => noticeHeld = true} onfocusout={() => noticeHeld = false}>
           <span>{notice}</span>
           {#if noticeState.owner === "playbackSkip" && skipNoticeNeedsYtDlp}<button type="button" onclick={openYtDlpTroubleshooting}>Update yt-dlp</button>{/if}
+          {#if noticeState.owner === "playbackSkip" && skipNoticePlayAnyway}{@const choice = skipNoticePlayAnyway}<button type="button" disabled={playAnywayBusy} title={playAnywayDescription(choice.offer)} onclick={() => void playAnyway(choice.trackId, choice.offer, true)}>Play anyway</button>{/if}
           <button class="notification-close" aria-label="Dismiss notice" onclick={() => { noticeHeld = false; setNotice(""); }}>×</button>
         </div>
       {/if}

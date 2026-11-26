@@ -1263,8 +1263,78 @@ pub(super) fn verify_with_discogs_credit_variant_and_options_traced(
         );
     }
     if a.action != MatchAction::Accept {
+        if let Some(trace) = trace {
+            trace.remember_resolved_rejection(&resolved, &a);
+        }
         return None;
     }
+    Some(finish_accepted_verification(
+        track,
+        candidate,
+        resolved,
+        &a,
+        level,
+        store,
+        extractor,
+        &expected_id,
+    ))
+}
+
+/// Accept a candidate whose Resolved verdict was held back only by uncertain
+/// identity metadata, after AcoustID matched its extracted audio to the
+/// requested recording. The persisted assessment records the audio proof.
+pub(super) fn accept_with_audio_fingerprint(
+    track: &Track,
+    candidate: &mut Candidate,
+    rejection: super::ResolvedRejection,
+    level: MatchLevel,
+    store: &Store,
+    recording_id: &str,
+    score: f64,
+) -> Option<VerifiedRecordingProof> {
+    let super::ResolvedRejection {
+        mut resolved,
+        mut assessment,
+    } = rejection;
+    if resolved.id != candidate.id
+        || !crate::acoustid_verification::metadata_only_blockers(&assessment)
+    {
+        return None;
+    }
+    let expected_id = resolved.id.split_once(':')?.1.to_owned();
+    assessment.action = MatchAction::Accept;
+    assessment.proof_strength = crate::recording_match::ProofStrength::AudioFingerprint;
+    if assessment.relationship == crate::recording_match::MatchRelationship::Unresolved {
+        assessment.relationship = crate::recording_match::MatchRelationship::Probable;
+    }
+    let metadata = resolved.source_metadata.get_or_insert_with(|| json!({}));
+    if !metadata.is_object() {
+        *metadata = json!({});
+    }
+    metadata["audioFingerprint"] =
+        json!({"provider":"acoustid","recordingId":recording_id,"score":score});
+    Some(finish_accepted_verification(
+        track,
+        candidate,
+        resolved,
+        &assessment,
+        level,
+        store,
+        true,
+        &expected_id,
+    ))
+}
+
+fn finish_accepted_verification(
+    track: &Track,
+    candidate: &mut Candidate,
+    mut resolved: Candidate,
+    a: &MatchAssessment,
+    level: MatchLevel,
+    store: &Store,
+    extractor: bool,
+    expected_id: &str,
+) -> VerifiedRecordingProof {
     let metadata = resolved.source_metadata.get_or_insert_with(|| json!({}));
     if !metadata.is_object() {
         *metadata = json!({});
@@ -1298,13 +1368,13 @@ pub(super) fn verify_with_discogs_credit_variant_and_options_traced(
         let _ = store.save_matching_evidence(&record);
     }
     *candidate = resolved;
-    Some(VerifiedRecordingProof {
+    VerifiedRecordingProof {
         kind: if extractor {
             RecordingProofKind::VerifiedExtractor
         } else {
             RecordingProofKind::Recording
         },
-    })
+    }
 }
 
 fn resolved_assessment_diagnostic_details(assessment: &MatchAssessment) -> Value {

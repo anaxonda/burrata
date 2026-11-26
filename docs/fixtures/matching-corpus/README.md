@@ -21,9 +21,12 @@ CARGO_TARGET_DIR=src-tauri/target cargo run --locked \
 # CORPUS_VERBOSE=1 also prints passing cells. scripts/check_playback_matching.py runs it too.
 
 # Re-collect against the running app. The run plays at volume 0 and is read-only.
+node scripts/matching-corpus/collect.mjs --help         # options; contacts nothing
 node scripts/matching-corpus/collect.mjs                # builds a plan, then plays it
 node scripts/matching-corpus/collect.mjs --plan-only    # only sample tracks
 node scripts/matching-corpus/collect.mjs --plan P.json --out R.json   # replay a fixed plan (resumable)
+# Without --out the raw run goes to $TMPDIR/burrata-matching-corpus/raw-<date>.json.
+# Pass --out docs/fixtures/matching-corpus/raw-<date>.json to refresh the fixtures.
 
 # Judge a raw run into fixtures, and print the live table.
 node scripts/matching-corpus/judge.mjs docs/fixtures/matching-corpus/raw-<date>.json --stats

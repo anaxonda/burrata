@@ -6,6 +6,7 @@ use crate::models::Track;
 use serde::{Deserialize, Serialize};
 
 pub(crate) const MAX_SEARCH_QUERIES: usize = 2;
+const LONG_CREDIT_SET: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,7 +47,7 @@ fn push_query(
     if artist.is_empty() || title.is_empty() || queries.len() >= MAX_SEARCH_QUERIES {
         return;
     }
-    let text = format!("{artist} {title}");
+    let text = neutralize_search_operators(&format!("{artist} {title}"));
     // Keep identity-bearing symbols in either field even when the other field
     // already contains words. A symbol-only artist must not become title-only.
     let key = query_identity(artist, title);
@@ -62,6 +63,24 @@ fn push_query(
         title: title.to_owned(),
         reason,
     });
+}
+
+/// Provider search engines treat a word that starts with `-` as an exclusion
+/// operator, so a stage name such as "-M-" removes every upload that credits
+/// it. Retrieval text drops only those leading operator hyphens; a spaced
+/// separator dash and identity comparison are unchanged.
+pub(crate) fn neutralize_search_operators(text: &str) -> String {
+    text.split(' ')
+        .map(|word| {
+            let stripped = word.trim_start_matches(['-', '\u{2212}']);
+            if stripped.len() != word.len() && stripped.chars().any(char::is_alphanumeric) {
+                stripped
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn query_identity(artist: &str, title: &str) -> (String, String) {
@@ -176,6 +195,21 @@ impl SearchPlan {
         };
         if let Some(artist) = canonical_artist.as_deref() {
             push_query(&mut queries, artist, &rendered_title, canonical_reason);
+        }
+        // A long collaboration credit rarely appears verbatim in an upload
+        // caption. Spend the alternate on the lead performer before any
+        // spelling alias of the same long credit.
+        if crate::recording_identity::declared_credit_names(track)
+            .is_some_and(|names| names.len() >= LONG_CREDIT_SET)
+        {
+            if let Some(lead) = lead.as_deref() {
+                push_query(
+                    &mut queries,
+                    lead,
+                    &search_title_without_soundtrack(track),
+                    SearchQueryReason::PrimaryPerformer,
+                );
+            }
         }
 
         // One alternate can carry both verified spellings. Otherwise an
@@ -497,6 +531,43 @@ mod tests {
             .queries
             .iter()
             .any(|query| query.text.contains("Ignored Extra")));
+    }
+
+    #[test]
+    fn leading_hyphen_stage_names_are_not_sent_as_search_exclusions() {
+        // Spotify "Totem": every relevant upload credits "-M-", so the raw
+        // query excluded all of them and the search returned no rows.
+        let names = ["Lamomali", "-M-", "Yamê", "Fatoumata Diawara", "Toumani Diabaté", "Balla Diabaté"];
+        let track = Track {
+            title: "Totem".into(),
+            artist: names.join(", "),
+            provenance: json!({"catalog":{"provider":"spotify","artistCount":6,
+                "artists":names.iter().map(|name| json!({"name":name,"provider":"spotify"})).collect::<Vec<_>>()}}),
+            ..Track::default()
+        };
+        let plan = SearchPlan::for_track(&track, &["Lamomali, M, Yamê".to_owned()]);
+        assert_eq!(plan.queries.len(), MAX_SEARCH_QUERIES);
+        assert_eq!(plan.queries[1].reason, SearchQueryReason::PrimaryPerformer);
+        for query in &plan.queries {
+            assert!(
+                !query.text.split(' ').any(|word| word.starts_with('-') && word.len() > 1),
+                "{}",
+                query.text
+            );
+        }
+        assert_eq!(
+            plan.queries[0].text,
+            "Lamomali, M-, Yamê, Fatoumata Diawara, Toumani Diabaté, Balla Diabaté Totem"
+        );
+        // The structured identity fields keep the exact stage name.
+        assert!(plan.queries[0].artist.contains("-M-"));
+        assert!(plan
+            .queries
+            .iter()
+            .any(|query| query.text == "Lamomali Totem"));
+        assert_eq!(neutralize_search_operators("Artist - Title"), "Artist - Title");
+        assert_eq!(neutralize_search_operators("A -- B"), "A -- B");
+        assert_eq!(neutralize_search_operators("x -Y z"), "x Y z");
     }
 
     #[test]

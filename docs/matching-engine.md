@@ -485,3 +485,14 @@ After the ladder:
     - `verify` is duplicated (playback_match.rs:900-1061 vs 1092-1303).
     - The Spotify movement projection runs at Search without roster proof (534-547 vs 374-416).
     - The held-out gate is 8 synthetic MusicBrainz-shaped cases against `recording_match` alone (scripts/heldout-matching/src/main.rs:1-25, 90-195).
+
+---
+
+## 9. Evidence added after the matching corpus (playback reliability)
+
+- **Search query operators** (`search_plan::neutralize_search_operators`): a word starting with `-` is sent without the hyphen ("-M-" → "M-"), because YouTube treats it as an exclusion. Credits with ≥4 declared performers spend the second query on lead performer + title. Identity fields are unchanged.
+- **ISRC crosswalk** (`isrc_crosswalk.rs`): `api.deezer.com/track/isrc:<ISRC>`, cached 30 days (7 days for not-found). MusicBrainz requests wait ≤1.5 s; other requests use the cache and refresh it in the background. Used only when the Deezer runtime agrees (≤ max(3 s, 2 %)), as one extra last YouTube query, and as album/position input for the album check below. Never identity proof.
+- **YouTube Music album position** (`playback_sources::confirm_youtube_music_album_position`): when a candidate came from a YouTube Music album row (`albumBrowseId`, `catalogAlbum`) equal to the requested album and a position is known (request track number on disc 1, or the crosswalk), the existing bounded `youtube_music::album_tracks` page must list the same video exactly once at that slot with runtime ±2 s. Only then the fresh metadata gets `youtubeMusicAlbumPosition`, which `fresh_same_release_evidence` reads like `topicAlbum`.
+- **AcoustID fingerprint** (`acoustid_verification.rs`): only when the Resolved verdict has metadata-only blockers (`metadata_only_blockers`: title and runtime agree, no conflict reason). ≤3 s, ≥4 s playback reserve kept, global limiter ≤2 req/s with doubling backoff on 429/5xx, one fingerprint at a time, verdicts cached permanently per (source id, MBID or request fingerprint). Confirms on the requested MBID, or a recording whose title, artist and runtime agree; upgrades to `ProofStrength::AudioFingerprint` + Accept. Warm replays consult the cache only.
+- **Play anyway**: the first extracted candidate with metadata-only blockers is offered in `lastSourceFailure.playAnyway` after a `recording_identity_mismatch`. Choosing it stores `playback.user-chosen-source.v1/<track id>` (`userChosen:true, verified:false`); later resolutions play that exact video as an explicit source. YouTube only.
+- **Title rules**: a spaced `&` equals "and" in title keys; K-pop/J-pop/C-pop/Latin lyrics and MV labels (가사, 歌詞, 歌词, letra, paroles, MV, M/V) are presentation labels.

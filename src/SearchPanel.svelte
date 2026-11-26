@@ -25,6 +25,7 @@
   import { addSearchHistoryEntry, readSearchHistory, removeSearchHistoryEntry, writeSearchHistory, type SearchHistoryEntry } from "./lib/search-history";
   import { parseSpotifyLink, type SpotifyLink } from "./lib/spotify-link";
   import { classicalTrackDisplay, isUpcomingYouTubeUpload } from "./lib/track-display";
+  import { searchResultsToPrepare } from "./lib/search-result-preparation";
   import type { AutomationSearchErrorCode, AutomationSearchKind, AutomationSearchReport, AutomationSearchRequest, AutomationSearchSourceId } from "./lib/search-ui-automation";
 
   export type SearchKind = "all" | "tracks" | "artists" | "albums" | "videos" | "playlists" | "profiles" | "channels";
@@ -86,6 +87,17 @@
     searchPreset?: { sourceId: string; kind: SearchKind; requestId: number };
   } = $props();
   const providerReads = new ProviderReadCancellation(call);
+  let preparedResultKey = "";
+  // Background pre-resolution of the top visible MusicBrainz recordings. The
+  // backend runs it only when background preparation is enabled, one at a
+  // time, and a new call (including an empty one) cancels the previous batch.
+  function prepareVisibleResults(rows: SearchRow[]) {
+    const tracks = searchResultsToPrepare(rows);
+    const key = tracks.map(track => track.id).join("|");
+    if (key === preparedResultKey) return;
+    preparedResultKey = key;
+    void call("prepare_search_result_sources", { tracks }).catch(() => {});
+  }
 
   let navigationReady = $state(false);
   let albumSourceMenu = $state<{ title: string; url: string; anchor: { x: number; y: number } } | null>(null);
@@ -769,6 +781,7 @@
       collectingSearch = false; collectionProgress = "";
       void cancelSoulseek(); collectionSoulseekSource = null;
       generation++;
+      prepareVisibleResults([]);
       seenSearchRows = new Set();
       submitted = term;
       rowsBySource = {}; statuses = {}; errors = {}; cursors = {}; incompleteSources = {}; warnings = {}; overflowRows = {}; expanded = {}; collapsedSources = {}; chaptersByRow = {};
@@ -862,6 +875,7 @@
           if (request !== generation || (collection && collectionRun !== collectionRequest)) return;
         }
         if (sourceId === "soulseek") soulseekSessions = { ...soulseekSessions, [sourceId]: "" };
+        if (sourceId === "musicbrainz" && !appendSource && !collection) prepareVisibleResults(rowsBySource[sourceId] ?? []);
         statuses = { ...statuses, [sourceId]: collection && (overflowRows[sourceId]?.length ?? 0) > 0
           ? "Collection limit reached; load more to continue"
           : page.complete === false ? (page.progress || (page.nextCursor ? "More results available" : "Incomplete results; no continuation is available"))

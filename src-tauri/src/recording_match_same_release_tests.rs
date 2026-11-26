@@ -373,3 +373,25 @@ fn version_kinds_are_order_independent_and_multi_tag() {
     assert!(!conflicts(&["live", "remastered 2011"]));
     assert!(conflicts(&["cover by a", "cover by b"]));
 }
+
+#[test]
+fn youtube_music_album_position_is_album_evidence_only_when_it_agrees() {
+    let track = spotify_request("4umPZJv5KmI1MZf1NvUrTO", ADAGIO, 252.);
+    let mut upload = topic_upload("pDl1Gk1qK1E", ADAGIO_UPLOAD, &["Johann Sebastian Bach"], 252.);
+    let metadata = upload.source_metadata.as_mut().unwrap();
+    metadata.as_object_mut().unwrap().remove("topicAlbum");
+    metadata.as_object_mut().unwrap().remove("youtubeGeneratedAlbum");
+    metadata.as_object_mut().unwrap().remove("topicReleaseDate");
+    metadata.as_object_mut().unwrap().remove("youtubeGeneratedReleaseDate");
+    assert!(!fresh_same_release_evidence(&track, &upload));
+    let set = |upload: &mut Candidate, key: &str, value: Value| {
+        upload.source_metadata.as_mut().unwrap()[key] = value;
+    };
+    set(&mut upload, "youtubeMusicAlbumPosition", json!({"album":"Bach 1001","position":1,"browseId":"MPREb_x"}));
+    assert!(fresh_same_release_evidence(&track, &upload));
+    set(&mut upload, "youtubeMusicAlbumPosition", json!({"album":"Another Album","position":1}));
+    assert!(!fresh_same_release_evidence(&track, &upload));
+    set(&mut upload, "youtubeMusicAlbumPosition", json!({"album":"Bach 1001","position":1}));
+    set(&mut upload, "topicAlbum", json!("Another Album"));
+    assert!(!fresh_same_release_evidence(&track, &upload));
+}

@@ -2681,10 +2681,25 @@ async fn search_provider_candidates(
             queries.insert(0, query);
         }
     }
+    let mut query_budget = if canonical_only { 1 } else { 2 };
+    if provider == "youtube" && !canonical_only {
+        // The ISRC crosswalk's canonical rendering is one extra, last query.
+        // It runs only when the request's own queries found nothing to inspect.
+        if let Some(query) = trace
+            .as_ref()
+            .and_then(|trace| trace.isrc_crosswalk_query(track))
+        {
+            queries.truncate(2);
+            if !queries.contains(&query) {
+                queries.push(query);
+                query_budget = queries.len();
+            }
+        }
+    }
     let deadline = Instant::now() + per_provider_timeout;
     let mut candidates = Vec::new();
     let mut errors = Vec::new();
-    for query in queries.iter().take(if canonical_only { 1 } else { 2 }) {
+    for query in queries.iter().take(query_budget) {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             errors.push(format!("{provider}: search timed out"));
@@ -8176,6 +8191,20 @@ impl AcquisitionManager {
         self.inner.store.clone()
     }
 
+    /// The AcoustID key for playback fingerprint verification: the user's
+    /// Connections key when that connection is enabled, otherwise the
+    /// application key embedded at build time. `None` disables the check.
+    pub(crate) fn acoustid_lookup_key(&self) -> Option<String> {
+        let user_key = self
+            .inner
+            .connections
+            .settings()
+            .ok()
+            .filter(|settings| settings.acoustid_enabled)
+            .and_then(|_| self.inner.connections.credential("acoustid").ok().flatten());
+        crate::connections::effective_acoustid_key(user_key.as_deref())
+    }
+
     /// Search one download provider using only an exact alias variant already
     /// validated and retained by the shared recording identity context.
     /// Preparation is a separate per-track operation so album batches do not
@@ -9428,13 +9457,21 @@ impl AcquisitionManager {
             .as_ref()
             .map(|trace| trace.verified_search_titles().to_vec())
             .unwrap_or_default();
+        let crosswalk_query = provider_ids
+            .iter()
+            .any(|provider| provider == "youtube")
+            .then(|| trace.as_ref()?.isrc_crosswalk_query(&search_track))
+            .flatten();
         let fallback_search_timeout = trace.as_ref().and_then(|trace| {
             provider_ids
                 .iter()
                 .find_map(|provider| trace.provider_search_timeout(provider))
         });
         let search_key = |key: String| {
-            let key = if edition_query.is_some() || !alternate_titles.is_empty() {
+            let key = if crosswalk_query.is_some() {
+                serde_json::json!([key, edition_query, alternate_titles, crosswalk_query])
+                    .to_string()
+            } else if edition_query.is_some() || !alternate_titles.is_empty() {
                 serde_json::json!([key, edition_query, alternate_titles]).to_string()
             } else {
                 key

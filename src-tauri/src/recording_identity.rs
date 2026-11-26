@@ -1008,6 +1008,30 @@ fn is_known_presentation_label(normalized: &str) -> bool {
             | "공식 뮤직비디오"
             | "官方mv"
             | "官方 mv"
+            // Lyrics and music-video presentations in the conventions of
+            // K-pop, J-pop, C-pop and Latin uploads. Like "lyrics" and
+            // "official video" above, they describe the upload, not the
+            // recording; live, remix or cover wording stays evidence.
+            | "가사"
+            | "가사 lyrics"
+            | "lyrics 가사"
+            | "한글 가사"
+            | "뮤직비디오"
+            | "mv"
+            | "m v"
+            | "official mv"
+            | "official m v"
+            | "歌詞"
+            | "歌词"
+            | "歌詞付き"
+            | "lyrics 歌詞"
+            | "歌詞 lyrics"
+            | "letra"
+            | "letra lyrics"
+            | "lyrics letra"
+            | "paroles"
+            | "lyrics paroles"
+            | "paroles lyrics"
     )
 }
 

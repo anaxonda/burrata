@@ -5,9 +5,10 @@
 // tracks from many genres and UI entry points, plays each one cold and then
 // warm, and records the outcome, the chosen candidate, a trimmed diagnostics
 // verdict and, for every track, the top search candidates with their shared
-// matching assessment. Output: docs/fixtures/matching-corpus/raw-<date>.json.
+// matching assessment. Output: a scratch file (see --help) unless --out names
+// a path; it never writes into docs/fixtures unless --out says so.
 //
-// usage: node scripts/matching-corpus/collect.mjs [--limit N] [--only seedTag,...] [--out path]
+// usage: node scripts/matching-corpus/collect.mjs --help
 //
 // Read-only with respect to user data: it never downloads, saves, imports,
 // edits metadata, creates playlists or changes settings. It only plays audio
@@ -15,25 +16,75 @@
 import { createRequire } from 'node:module';
 import { randomUUID, createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
+const today = new Date().toISOString().slice(0, 10);
+const DEFAULT_SECTIONS = 'explicit,history,musicbrainz,search,library,playlists,spotifyAlbums,releaseTracks';
+const SCRATCH_DIR = path.join(os.tmpdir(), 'burrata-matching-corpus');
+const USAGE = `Live matching corpus collector (drives the running app at volume 0).
+
+usage: node scripts/matching-corpus/collect.mjs [options]
+
+options:
+  --out PATH         raw output file (default: ${path.join(SCRATCH_DIR, `raw-${today}.json`)}).
+                     The plan is written next to it as <name>.plan.json.
+                     Fixtures in docs/fixtures/matching-corpus are only written
+                     when PATH points there explicitly.
+  --plan PATH        replay a fixed plan instead of sampling (resumable)
+  --plan-only        only sample tracks and write the plan; play nothing
+  --limit N          stop after N tracks
+  --only TAGS        comma-separated seed tags to sample
+  --sections LIST    comma-separated sections (default: ${DEFAULT_SECTIONS})
+  -h, --help         print this help and exit without contacting the app
+`;
+const VALUE_FLAGS = new Set(['--out', '--plan', '--limit', '--only', '--sections']);
+const BOOLEAN_FLAGS = new Set(['--plan-only', '--help', '-h']);
+const argv = process.argv.slice(2);
+function parseArguments(values) {
+  const parsed = new Map();
+  for (let index = 0; index < values.length; index += 1) {
+    const flag = values[index];
+    if (BOOLEAN_FLAGS.has(flag)) {
+      parsed.set(flag === '-h' ? '--help' : flag, true);
+    } else if (VALUE_FLAGS.has(flag)) {
+      const value = values[index + 1];
+      if (value === undefined || value.startsWith('--')) return { error: `${flag} needs a value` };
+      parsed.set(flag, value);
+      index += 1;
+    } else {
+      return { error: `unknown argument: ${flag}` };
+    }
+  }
+  return { parsed };
+}
+const { parsed: options, error: argumentError } = parseArguments(argv);
+if (argumentError) {
+  process.stderr.write(`${argumentError}\n\n${USAGE}`);
+  process.exit(2);
+}
+if (options.get('--help')) {
+  process.stdout.write(USAGE);
+  process.exit(0);
+}
+const arg = (name, fallback) => (options.has(name) ? options.get(name) : fallback);
+const LIMIT = Number(arg('--limit', '100000'));
+if (!Number.isFinite(LIMIT) || LIMIT < 1) {
+  process.stderr.write(`--limit must be a positive number\n\n${USAGE}`);
+  process.exit(2);
+}
+const ONLY = arg('--only', null)?.split(',');
+const OUT = path.resolve(arg('--out', path.join(SCRATCH_DIR, `raw-${today}.json`)));
+fs.mkdirSync(path.dirname(OUT), { recursive: true });
+const PLAN_ONLY = Boolean(options.get('--plan-only'));
+const PLAN_IN = arg('--plan', null);
+const SECTIONS = arg('--sections', DEFAULT_SECTIONS).split(',');
+
 const require = createRequire(path.join(ROOT, 'package.json'));
 const { Client } = await import(require.resolve('@modelcontextprotocol/client'));
 const { StdioClientTransport } = await import(require.resolve('@modelcontextprotocol/client/stdio'));
-
-const argv = process.argv.slice(2);
-const arg = (name, fallback) => {
-  const i = argv.indexOf(name);
-  return i >= 0 ? argv[i + 1] : fallback;
-};
-const LIMIT = Number(arg('--limit', '100000'));
-const ONLY = arg('--only', null)?.split(',');
-const today = new Date().toISOString().slice(0, 10);
-const OUT = arg('--out', path.join(ROOT, `docs/fixtures/matching-corpus/raw-${today}.json`));
-const PLAN_ONLY = argv.includes('--plan-only');
-const PLAN_IN = arg('--plan', null);
-const SECTIONS = arg('--sections', 'explicit,history,musicbrainz,search,library,playlists,spotifyAlbums,releaseTracks').split(',');
+process.stderr.write(`collector output: ${OUT}\n`);
 const want = (section) => SECTIONS.includes(section);
 const seeds = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts/matching-corpus/seeds.json'), 'utf8'));
 

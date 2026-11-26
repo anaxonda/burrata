@@ -1598,3 +1598,57 @@ fn set_captured_i_will_title(candidate: &mut Candidate, title: &str) {
         }
     }
 }
+
+fn musicbrainz_style_request(title: &str, artist: &str, duration: f64) -> Track {
+    Track {
+        title: title.into(),
+        artist: artist.into(),
+        duration_seconds: Some(duration),
+        ..Track::default()
+    }
+}
+
+fn upload(title: &str, uploader: &str, duration: f64) -> Candidate {
+    Candidate {
+        id: "youtube:AAAAAAAAAAA".into(),
+        provider: "youtube".into(),
+        title: title.into(),
+        uploader: Some(uploader.into()),
+        duration_seconds: Some(duration),
+        source_metadata: Some(
+            json!({"catalogTitle":title,"track":title,"duration":duration,"extractor":true,"resolvedProviderId":"AAAAAAAAAAA","sourceMetadataOrigin":"ytDlpCandidateMetadata"}),
+        ),
+        ..Candidate::default()
+    }
+}
+
+#[test]
+fn musicbrainz_ampersand_title_equals_written_conjunction_but_not_other_words() {
+    let track = musicbrainz_style_request("Diamonds & Rust", "Joan Baez", 287.);
+    for title in ["Joan Baez - Diamonds and Rust", "Joan Baez - Diamonds And Rust"] {
+        let a = assess(&track, &upload(title, "Joan Baez", 287.), MatchLevel::Balanced, MatchStage::Search);
+        assert_eq!(a.dimensions.title, Comparison::Agree, "{title}");
+    }
+    for title in ["Joan Baez - Diamonds or Rust", "Joan Baez - Diamonds Rust", "Joan Baez - Diamonds and Rust (Karaoke)"] {
+        let a = assess(&track, &upload(title, "Joan Baez", 287.), MatchLevel::Balanced, MatchStage::Resolved);
+        assert_ne!(a.action, MatchAction::Accept, "{title}");
+    }
+    assert_eq!(title_key("Rock & Roll"), title_key("Rock and Roll"));
+    assert_ne!(title_key("&"), title_key("and"));
+}
+
+#[test]
+fn asian_and_latin_lyrics_and_mv_labels_are_presentation_only() {
+    for label in ["가사/Lyrics", "가사", "歌詞", "歌词", "Letra/Lyrics", "M/V", "MV", "Official MV", "Paroles"] {
+        assert!(crate::recording_identity::is_presentation_label(label), "{label}");
+    }
+    for label in ["Live", "Remix", "Cover", "가사 커버", "Karaoke", "Instrumental", "Letra Live"] {
+        assert!(!crate::recording_identity::is_presentation_label(label), "{label}");
+    }
+    let track = musicbrainz_style_request("밤편지", "IU", 253.);
+    let a = assess(&track, &upload("IU - 밤편지 [가사/Lyrics]", "IU", 253.), MatchLevel::Balanced, MatchStage::Search);
+    assert_eq!(a.dimensions.title, Comparison::Agree);
+    assert!(!a.reasons.contains(&MatchReason::UnresolvedAnnotation));
+    let live = assess(&track, &upload("IU - 밤편지 (Live)", "IU", 253.), MatchLevel::Balanced, MatchStage::Resolved);
+    assert_ne!(live.action, MatchAction::Accept);
+}

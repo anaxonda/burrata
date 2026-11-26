@@ -180,6 +180,16 @@ export interface LivePlaybackEstimates {
   bpm?: LiveBpmEstimate | null;
   key?: LiveKeyEstimate | null;
 }
+/** Best extracted candidate held back only by metadata differences. */
+export interface PlayAnywayOffer {
+  provider: string;
+  candidateId: string;
+  url: string;
+  title: string;
+  uploader?: string | null;
+  durationSeconds?: number | null;
+  reasons?: string[];
+}
 export interface NativePlaybackFailure {
   trackId: string | null;
   provider?: string | null;
@@ -187,6 +197,7 @@ export interface NativePlaybackFailure {
   title: string;
   artist: string;
   reason: string;
+  playAnyway?: PlayAnywayOffer | null;
 }
 /** Ephemeral bounded failure history; entryId identifies duplicate queue occurrences. */
 export interface PlaybackTrackFailure extends NativePlaybackFailure {

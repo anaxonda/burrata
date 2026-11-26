@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { failureNeedsYtDlpUpdate, plainSkipMessage, YOUTUBE_SUPPORT_OUTDATED } from "./playback-notices";
+import { failureNeedsYtDlpUpdate, plainSkipMessage, playAnywayDescription, playAnywayOffer, YOUTUBE_SUPPORT_OUTDATED } from "./playback-notices";
 
 describe("playback notices", () => {
   it("recognizes only the exact yt-dlp outdated reason", () => {
@@ -12,5 +12,17 @@ describe("playback notices", () => {
     expect(plainSkipMessage("Song", "A", "No playable audio match")).toBe("Couldn't play Song by A: No playable audio match.");
     expect(plainSkipMessage("Song", "A, B, C & D", "Gone.")).toBe("Couldn't play Song by A, B +2 more: Gone.");
     expect(plainSkipMessage("Song", null, "Gone")).toBe("Couldn't play Song: Gone.");
+  });
+  it("accepts only an exact offered YouTube source for the failed track", () => {
+    const offer = { provider: "youtube", candidateId: "youtube:ELgXv4InYgE", url: "https://www.youtube.com/watch?v=ELgXv4InYgE",
+      title: "Clair de lune (Official Audio)", uploader: "Erich Kunzel", durationSeconds: 332, reasons: ["titleAgrees"] };
+    const failure = { trackId: "musicbrainz:x", title: "Clair de lune", artist: "Erich Kunzel", reason: "No match", playAnyway: offer };
+    expect(playAnywayOffer(failure)).toEqual(offer);
+    expect(playAnywayDescription(offer)).toBe("Play this unverified source and remember it for this recording: Clair de lune (Official Audio) by Erich Kunzel (5:32)");
+    expect(playAnywayOffer({ ...failure, playAnyway: null })).toBeNull();
+    expect(playAnywayOffer({ ...failure, trackId: null })).toBeNull();
+    expect(playAnywayOffer({ ...failure, playAnyway: { ...offer, url: "https://evil.example/watch?v=ELgXv4InYgE" } })).toBeNull();
+    expect(playAnywayOffer({ ...failure, playAnyway: { ...offer, provider: "soundcloud" } })).toBeNull();
+    expect(playAnywayOffer({ ...failure, playAnyway: { ...offer, candidateId: "youtube:bad" } })).toBeNull();
   });
 });

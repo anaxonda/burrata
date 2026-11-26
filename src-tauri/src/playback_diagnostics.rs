@@ -776,6 +776,10 @@ fn bool_key(key: &str) -> bool {
             | "managedProviderInstalled"
             | "available"
             | "customHelper"
+            | "cached"
+            | "lookupAllowed"
+            | "queryAdded"
+            | "albumPositionVerified"
     )
 }
 
@@ -860,6 +864,7 @@ fn number_key(key: &str) -> bool {
             | "queuedFrameCount"
             | "targetFrameCount"
             | "frameBytes"
+            | "scorePermille"
     )
 }
 
@@ -1058,6 +1063,13 @@ fn enum_values(key: &str) -> Option<&'static [&'static str]> {
             "probe",
         ]),
         "role" => Some(&["head", "tail"]),
+        "fingerprintOutcome" => Some(&["confirmed", "different_recording", "no_match", "skipped"]),
+        "fingerprintSkip" => Some(&[
+            "ineligible", "no_key", "no_recording_identity", "unsupported_source",
+            "no_fingerprint_tool", "budget", "excerpt", "fingerprint", "rate_limited",
+            "transport", "invalid_response", "cancelled",
+        ]),
+        "crosswalkOutcome" => Some(&["found", "cached", "not_found", "inconsistent", "skipped", "failed"]),
         "outcome" => Some(&[
             "success",
             "completed",
@@ -1311,6 +1323,10 @@ pub(crate) fn phase_is_allowed(value: &str) -> bool {
     matches!(
         value,
         "resolution_start"
+            | "audio_fingerprint_verification"
+            | "user_chosen_source"
+            | "youtube_music_album_position"
+            | "isrc_crosswalk_lookup_end"
             | "spotify_track_role_context"
             | "other"
             | "verified_source_transport_recovery_skipped"

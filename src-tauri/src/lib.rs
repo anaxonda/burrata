@@ -7,6 +7,9 @@
 #[link(name = "resource", kind = "static", modifiers = "-bundle")]
 extern "C" {}
 
+mod acoustid_verification;
+mod isrc_crosswalk;
+mod search_result_preparation;
 pub mod acquisition;
 mod album_excerpt_audio;
 mod album_navigation;
@@ -8075,6 +8078,35 @@ async fn warm_playback_candidate_search(
     Ok(())
 }
 
+/// Persist the user's explicit "Play anyway" choice of the source offered
+/// for a failed recording. The choice is user-chosen, not verified.
+#[tauri::command]
+fn choose_play_anyway_source(
+    state: State<'_, AppState>,
+    track_id: String,
+    candidate_id: String,
+) -> Result<serde_json::Value> {
+    let offer =
+        playback_sources::choose_play_anyway_source(&state.store, &track_id, &candidate_id)?;
+    serde_json::to_value(offer).map_err(|error| error.to_string())
+}
+
+/// Forget a "Play anyway" choice so the recording is searched again.
+#[tauri::command]
+fn clear_user_chosen_playback_source(state: State<'_, AppState>, track_id: String) -> Result<()> {
+    state.store.clear_user_chosen_playback_source(&track_id)
+}
+
+/// Pre-resolve the top visible MusicBrainz search results in the background
+/// (setting-gated, bounded, cancelled by a new call or a play request).
+#[tauri::command]
+fn prepare_search_result_sources(state: State<'_, AppState>, tracks: Vec<Track>) -> Result<usize> {
+    if tracks.len() > 200 {
+        return Err("Too many search results to prepare".into());
+    }
+    Ok(search_result_preparation::schedule(state.acquisition.clone(), tracks))
+}
+
 // Resolve and validate the next WebView track while the current track is
 // playing. AcquisitionManager retains the playable stream in its bounded,
 // expiry-aware cache; playback resolution still obtains a fresh URL at handoff
@@ -10647,6 +10679,9 @@ pub fn run() {
             resolve_candidate_audio,
             warm_track_previews,
             warm_playback_candidate_search,
+            choose_play_anyway_source,
+            clear_user_chosen_playback_source,
+            prepare_search_result_sources,
             prepare_upcoming_playback_source,
             inspect_candidate,
             assess_download_candidate,
