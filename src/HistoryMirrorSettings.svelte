@@ -73,9 +73,13 @@
   .history-mirror-settings{display:grid;gap:8px;padding:10px 0;border-top:1px solid var(--line)}
   .history-mirror-heading{display:flex;align-items:center;gap:8px}
   .history-mirror-settings h3,.history-mirror-settings p{margin:0}
-  .history-mirror-settings h3{font-size:13px}
+  .history-mirror-settings h3{font-size:13px;font-weight:600}
   .history-mirror-settings p,.history-mirror-settings small{color:var(--muted);font-size:12px;line-height:1.45}
   .history-mirror-scope{display:flex;flex-wrap:wrap;gap:4px 16px}
   .history-mirror-settings label{display:flex;flex-direction:row;align-items:center;gap:8px;margin:0;font-size:12px;color:var(--text)}
+  /* Radios keep their native size (the settings-wide label > input rule would
+     stretch them) so each option stays on one line. */
+  .history-mirror-scope label{white-space:nowrap}
+  .history-mirror-scope input[type="radio"]{flex:none;width:auto;max-width:none;margin:0;accent-color:var(--accent)}
   .history-mirror-settings input[type="number"]{max-width:110px;padding:6px 8px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--text);font:inherit}
 </style>

@@ -24,7 +24,7 @@
   import { captureSearchUiControlSnapshot, extendSearchUiControlSnapshot, searchUiControlExpired } from "./lib/search-ui-control-revision";
   import { addSearchHistoryEntry, readSearchHistory, removeSearchHistoryEntry, writeSearchHistory, type SearchHistoryEntry } from "./lib/search-history";
   import { parseSpotifyLink, type SpotifyLink } from "./lib/spotify-link";
-  import { classicalTrackDisplay, isUpcomingYouTubeUpload } from "./lib/track-display";
+  import { classicalTrackDisplay, displayAlbum, isUpcomingYouTubeUpload } from "./lib/track-display";
   import { searchResultsToPrepare } from "./lib/search-result-preparation";
   import type { AutomationSearchErrorCode, AutomationSearchKind, AutomationSearchReport, AutomationSearchRequest, AutomationSearchSourceId } from "./lib/search-ui-automation";
 
@@ -1367,7 +1367,7 @@
     const genres = Array.isArray(genreValues) ? genreValues.filter(Boolean).join(", ") : genreValues;
     const releaseDate = track.releaseDate ? `Released ${track.releaseDate}` : null;
     const uploadDate = metadata.uploadDate ? `Uploaded ${metadata.uploadDate}` : null;
-    return [track.album, track.label, track.genre ?? (typeof genres === "string" ? genres : null), releaseDate, metadata.description, metadata.creator ?? metadata.channel, uploadDate, track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null].filter(Boolean);
+    return [displayAlbum(track.album), track.label, track.genre ?? (typeof genres === "string" ? genres : null), releaseDate, metadata.description, metadata.creator ?? metadata.channel, uploadDate, track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null].filter(Boolean);
   }
   function mergedEnrichment(original: Track, updated: Track): Track {
     const merged = { ...original, ...updated } as Track;

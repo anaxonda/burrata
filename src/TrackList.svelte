@@ -15,7 +15,7 @@
   import { trackSource } from "./lib/source-link";
   import { sameTrackIdentity } from "./lib/track-identity";
   import { playableDuration } from "./lib/track-sort";
-  import { classicalRowDisplay, classicalTrackDisplay, isUpcomingYouTubeUpload, OPEN_CREDIT_ARTIST, shortArtistCredit, trackDisplayVersion, youtubeFeaturedArtist } from "./lib/track-display";
+  import { classicalRowDisplay, classicalTrackDisplay, displayAlbum, isUpcomingYouTubeUpload, OPEN_CREDIT_ARTIST, shortArtistCredit, trackDisplayVersion, youtubeFeaturedArtist } from "./lib/track-display";
   import type { ClassicalTrackListRow, WorkProgramme } from "./lib/classical-works";
   import { trackProviderCount } from "./lib/provider-counts";
   import { rowWindow } from "./lib/table";
@@ -387,6 +387,7 @@
     {@const upcomingYoutube = showUpcomingAvailability && isUpcomingYouTubeUpload(track)}
     {@const featuredArtist = youtubeFeaturedArtist(track)}
     {@const artistName = track.artist || featuredArtist}
+    {@const albumName = displayAlbum(track.album)}
     {@const providerCount = showProviderCounts ? trackProviderCount(track) : null}
     {@const rowMeta = meta?.(track, index)}
     {@const occurrencePosition = playlistPosition(track)}
@@ -426,14 +427,14 @@
             <span class="classical-movement">{classicalRow.movement}</span>
             {#if performerCredits.length}<span aria-hidden="true">{" · "}</span>{@render creditLinks(performerCredits)}
             {:else if classicalRow.performers.length}{@const performers = classicalRow.performers.join(", ")}<span aria-hidden="true">{" · "}</span>{#if onArtist}<button class="artist-link" aria-label={`Find recordings by ${track.artist}`} title={track.artist} onclick={() => onArtist?.(track)}>{performers}</button>{:else}<span title={track.artist}>{performers}</span>{/if}{/if}
-            {#if track.album}<span class="album">{" · "}{#if onAlbum}<button class="album-link" aria-label={`Open album ${track.album}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}{track.album}{/if}</button>{:else}{track.album}{/if}</span>{/if}
+            {#if albumName}<span class="album">{" · "}{#if onAlbum}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}{albumName}{/if}</button>{:else}{albumName}{/if}</span>{/if}
             {#if track.localAvailability === "available" || track.localAvailability === "missing"}<span class="local-asset-status" class:local-asset-missing={track.localAvailability === "missing"}>{track.localAvailability === "available" ? "Downloaded" : "Missing file"}</span>{/if}
             {#if rowMeta}<span>{" · "}{rowMeta}</span>{/if}
           </div>
         {:else}
         {@render titleButton(classical?.movement || (classicalHeading === "movement" ? classicalRowDisplay(track)?.movement : "") || track.title)}
         <div class="track-subtitle">
-          {#if providerCount}<span class="source-count" title={providerCount.full}>{providerCount.label}</span>{#if artistName || track.album || rowMeta}{" · "}{/if}{/if}
+          {#if providerCount}<span class="source-count" title={providerCount.full}>{providerCount.label}</span>{#if artistName || albumName || rowMeta}{" · "}{/if}{/if}
           {#if classical?.movement && classical.workTitle}<span>{classical.workTitle} · </span>{/if}
           {#if classical?.credits.length}
             {#each classical.credits as credit, creditIndex (`${credit.artist.id}:${credit.role}`)}
@@ -441,10 +442,10 @@
               {#if openCreditArtist}<button class="artist-link" aria-label={`${credit.name}, ${credit.role.toLowerCase()}`} title={credit.role} onclick={() => openCreditArtist(credit.artist)}>{credit.name}</button>{:else}<span title={credit.role}>{credit.name}</span>{/if}
             {/each}
           {:else if artistName}{@const shownArtist = shortArtistCredit(artistName)}{#if onArtist}<button class="artist-link" aria-label={`Find recordings by ${artistName}`} title={featuredArtist ? "Featured artist from the video title" : shownArtist.truncated ? shownArtist.full : undefined} onclick={() => onArtist?.(track)}>{shownArtist.text}</button>{:else}<span title={featuredArtist ? "Featured artist from the video title" : shownArtist.truncated ? shownArtist.full : undefined}>{shownArtist.text}</span>{/if}{/if}
-          {#if track.album}<span class="album">{artistName || classical?.credits.length ? " · " : ""}{#if onAlbum}<button class="album-link" aria-label={`Open album ${track.album}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}{track.album}{/if}</button>{:else}{track.album}{/if}</span>{/if}
+          {#if albumName}<span class="album">{artistName || classical?.credits.length ? " · " : ""}{#if onAlbum}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}{albumName}{/if}</button>{:else}{albumName}{/if}</span>{/if}
           {#if track.localAvailability === "available" || track.localAvailability === "missing"}<span class="local-asset-status" class:local-asset-missing={track.localAvailability === "missing"}>{track.localAvailability === "available" ? "Downloaded" : "Missing file"}</span>{/if}
-          {#if rowMeta}<span>{artistName || track.album ? " · " : ""}{rowMeta}</span>{/if}
-          {#if upcomingYoutube}<span>{artistName || track.album || rowMeta ? " · " : ""}Upcoming on YouTube</span>{/if}
+          {#if rowMeta}<span>{artistName || albumName ? " · " : ""}{rowMeta}</span>{/if}
+          {#if upcomingYoutube}<span>{artistName || albumName || rowMeta ? " · " : ""}Upcoming on YouTube</span>{/if}
         </div>
         {/if}
         {#if presentation !== "playlist" && timestamp?.(track, index)}<time class="track-time" title={timestamp(track, index)?.full}>{timestamp(track, index)?.label}</time>{/if}

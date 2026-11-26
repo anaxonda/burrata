@@ -10963,7 +10963,7 @@ describe("native playback frontend", () => {
     await settle();
     [...document.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent?.trim()==="Start song radio")!.click();
     await settle();
-    expect(mocks.call).toHaveBeenCalledWith("playback_command",{command:{action:"queue",tracks:[savedTrack,secondTrack],mode:"replace",preserveCurrent:true}});
+    expect(mocks.call).toHaveBeenCalledWith("playback_command",{command:{action:"queue",tracks:[savedTrack,secondTrack],mode:"replace",preserveCurrent:true,contextName:`${savedTrack.title} radio`}});
     expect(mocks.call.mock.calls.some(([command,args])=>command==="playback_command"&&(args as {command:{action?:string}}).command.action==="play")).toBe(false);
   });
 

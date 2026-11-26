@@ -111,7 +111,7 @@
   });
 </script>
 
-<section class="playlist-files settings-card" aria-labelledby={mode === "settings" ? "playlist-folders-title" : "playlist-files-title"}>
+<section class="playlist-files settings-card" class:settings-mode={mode === "settings"} aria-labelledby={mode === "settings" ? "playlist-folders-title" : "playlist-files-title"}>
   {#if mode === "settings"}
     <h2 id="playlist-folders-title">Playlist folders</h2>
     <p>Burrata scans these folders and subfolders for M3U and M3U8 playlists. It also checks <code>~/Music</code> and your music directory.</p>
@@ -180,5 +180,9 @@
   .warning, .scan-warnings { color: var(--warning, #dc9b43); }
   .status { color: var(--muted); }
   code { font-size: 0.95em; }
+  /* In Settings, match the shared SettingRow text sizes instead of body text. */
+  .settings-mode > p { margin: 4px 0 8px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+  .settings-mode > label { font-size: 13px; color: var(--text); }
+  .settings-mode small { font-size: 12px; line-height: 1.4; }
   @media (max-width: 620px) { .playlist-heading, article { align-items: flex-start; flex-direction: column; } }
 </style>

@@ -361,7 +361,15 @@ h3 {
 
 .library-view-tabs {
   padding: 4px clamp(12px, 2vw, 26px) 10px;
+  /* One row: scroll sideways when a docked panel narrows the column. */
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  overscroll-behavior-x: contain;
 }
+.library-view-tabs > button { flex: none; white-space: nowrap; }
+.app-shell.has-player-panel .library-view-tabs > button { padding-inline: 10px; }
 
 .section-switcher > button[aria-pressed],
 .settings-nav > button {

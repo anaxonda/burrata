@@ -1,4 +1,5 @@
 import type { Track } from "./types";
+import { displayAlbum } from "./track-display";
 import {
   catalogueSortKey, classicalText, classicalWorkPlacement, composerIdentity, foldClassicalText as fold, labelFromKey,
   placementComposer, type WorkPlacement,
@@ -193,7 +194,7 @@ function buildRecordings(entries: ClassicalEntry[], singlePiece: boolean): Class
   const groups = new Map<string, { entries: ClassicalEntry[]; performers: string[]; album: string }>();
   for (const entry of entries) {
     const performers = entry.placement.performers.length ? entry.placement.performers : [entry.track.artist].filter(Boolean);
-    const album = classicalText(entry.track.album);
+    const album = displayAlbum(classicalText(entry.track.album)) ?? "";
     const key = JSON.stringify([fold(album), [...new Set(performers.map(fold))].sort()]);
     const group = groups.get(key) ?? { entries: [], performers, album };
     group.entries.push(entry);

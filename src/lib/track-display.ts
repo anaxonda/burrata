@@ -155,3 +155,28 @@ export function shortArtistCredit(artist: string | null | undefined): ShortArtis
   const hidden = names.length - 2;
   return { text: `${names[0]}, ${names[1]} +${hidden} more`, full, truncated: true, hidden };
 }
+
+/**
+ * Album name for display, or null when the value is missing or a tagger or
+ * server placeholder such as "[Unknown Album]", "Unknown Album" or "<unknown>".
+ */
+export function displayAlbum(album: string | null | undefined): string | null {
+  const text = typeof album === "string" ? album.trim() : "";
+  if (!text) return null;
+  const folded = text.replace(/^[[(<{]\s*|\s*[\])>}]$/g, "").trim().toLowerCase();
+  if (!folded || /^(?:unknown(?: album)?|no album|untitled album|album unknown|n\/?a|none|-+)$/.test(folded)) return null;
+  return text;
+}
+
+/**
+ * Queue context name for tracks that did not come from a named list (for
+ * example an assistant request): their shared album, else their shared artist.
+ */
+export function sharedTrackContextName(tracks: readonly Track[]): string | null {
+  if (!tracks.length) return null;
+  const shared = (value: (track: Track) => string | null) => {
+    const first = value(tracks[0]!);
+    return first && tracks.every(track => value(track)?.toLocaleLowerCase() === first.toLocaleLowerCase()) ? first.slice(0, 120) : null;
+  };
+  return shared(track => displayAlbum(track.album)) ?? shared(track => track.artist.trim() || null);
+}

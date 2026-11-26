@@ -141,7 +141,7 @@
           <header>
             <strong>{group.track?.title || "Untitled recording"}</strong>
             {#if artist.text}<span title={artist.truncated ? artist.full : undefined}>{artist.text}</span>{/if}
-            <small>{group.bookmarks.length}</small>
+            <small aria-label={`${group.bookmarks.length} ${group.bookmarks.length === 1 ? "bookmark" : "bookmarks"} on this track`}>{group.bookmarks.length} {group.bookmarks.length === 1 ? "bookmark" : "bookmarks"}</small>
           </header>
           <ul>{#each group.bookmarks as bookmark (bookmark.id)}{@render bookmarkRow(bookmark, false)}{/each}</ul>
         </li>
@@ -163,7 +163,7 @@
   .bookmark-group header{display:flex;align-items:baseline;gap:.5rem;min-width:0;padding:.3rem .4rem .15rem;font-size:13px}
   .bookmark-group header strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .bookmark-group header span{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}
-  .bookmark-group header small{margin-inline-start:auto;color:var(--muted);font-size:11px}
+  .bookmark-group header small{flex:none;margin-inline-start:auto;color:var(--muted);font-size:11px;white-space:nowrap}
   .bookmark-item{display:flex;flex-wrap:wrap;align-items:center;gap:0 .25rem;min-width:0;border-bottom:1px solid var(--line)}
   .bookmark-item:hover{background:color-mix(in srgb,var(--raised) 72%,transparent)}
   .bookmark-row{display:flex;align-items:baseline;gap:.6rem;flex:1 1 0;min-width:0;min-height:32px;padding:.3rem .4rem;border:0;border-radius:0;background:transparent;color:inherit;text-align:left;white-space:nowrap;font-size:13px}

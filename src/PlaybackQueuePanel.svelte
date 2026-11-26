@@ -17,13 +17,17 @@
   import { approximateDetectionTime } from "./lib/playing-track-detection";
   import { detectedObservationTrack } from "./lib/detected-track";
   import { isTrackDownloaded, playableDuration, type SortDirection, type TrackSortField } from "./lib/track-sort";
-  import { trackDisplayVersion } from "./lib/track-display";
+  import { displayAlbum, trackDisplayVersion } from "./lib/track-display";
 
   let {
     tracks,
     entryIds = undefined,
     userQueuedEntryIds = [],
     contextName = null,
+    undoNotice = null,
+    onUndoReplacement,
+    onDismissUndoNotice,
+    onHoldUndoNotice,
     favoriteTrackIds,
     onVisibleTrack,
     currentIndex,
@@ -80,6 +84,11 @@
     userQueuedEntryIds?: string[];
     /** The list that started playback, when known. */
     contextName?: string | null;
+    /** Queue-replacement notice shown inside the panel instead of as a floating toast. */
+    undoNotice?: { message: string; canUndo: boolean } | null;
+    onUndoReplacement?: () => void;
+    onDismissUndoNotice?: () => void;
+    onHoldUndoNotice?: (held: boolean) => void;
     favoriteTrackIds?: string[];
     currentIndex: number;
     paused?: boolean;
@@ -324,6 +333,13 @@
     <button class="close" aria-label="Close playback queue" onclick={onClose}>✕</button>
   </header>
 
+  {#if undoNotice}
+    <div class="queue-undo-notice" role="status" onmouseenter={() => onHoldUndoNotice?.(true)} onmouseleave={() => onHoldUndoNotice?.(false)} onfocusin={() => onHoldUndoNotice?.(true)} onfocusout={() => onHoldUndoNotice?.(false)}>
+      <span>{undoNotice.message}</span>
+      {#if undoNotice.canUndo}<button type="button" onclick={() => onUndoReplacement?.()}>Undo</button>{/if}
+      <button type="button" class="queue-undo-dismiss" aria-label="Dismiss notice" onclick={() => onDismissUndoNotice?.()}>×</button>
+    </div>
+  {/if}
   <TrackDownloadFilter bind:value={downloadAvailability} />
   <div class="queue-content">
     {#if tracks.length}
@@ -335,9 +351,9 @@
           <button type="button" onclick={() => removeQueueRows(selectedRows)} title="Keeps the currently playing track" disabled={movingRows || !selectedRows.some(index=>index!==currentIndex)}>Remove selected</button>
         </div>
         {#if onSortUpcoming && upcomingTracks.length > 1}
-          <div class="queue-sort-upcoming">
-            <label>Sort upcoming
-              <select aria-label="Sort upcoming by" bind:value={sortField}>
+          <div class="queue-sort-upcoming" role="group" aria-label="Sort upcoming tracks">
+            <span class="queue-sort-label" aria-hidden="true">Sort upcoming</span>
+              <select aria-label="Sort upcoming by" title="Sort upcoming by" bind:value={sortField}>
                 <option value="title" disabled={!sortAvailability.title}>{trackSortOptionLabel(sortAvailability, "title", "Title")}</option>
                 <option value="artist" disabled={!sortAvailability.artist}>{trackSortOptionLabel(sortAvailability, "artist", "Artist")}</option>
                 <option value="album" disabled={!sortAvailability.album}>{trackSortOptionLabel(sortAvailability, "album", "Album")}</option>
@@ -349,10 +365,9 @@
                 <option value="plays" disabled={!sortAvailability.plays}>{trackSortOptionLabel(sortAvailability, "plays", "Plays")}</option>
                 <option value="views" disabled={!sortAvailability.views}>{trackSortOptionLabel(sortAvailability, "views", "Views")}</option>
               </select>
-            </label>
-            <select aria-label="Sort direction" bind:value={sortDirection}>
-              <option value="asc">Ascending</option>
-              <option value="desc">Descending</option>
+            <select class="queue-sort-direction" aria-label="Sort direction" title="Sort direction" bind:value={sortDirection}>
+              <option value="asc">↑ Asc</option>
+              <option value="desc">↓ Desc</option>
             </select>
             <button type="button" onclick={() => onSortUpcoming?.(sortField, sortDirection)}>Sort</button>
           </div>
@@ -368,7 +383,7 @@
             <button onkeydown={event=>moveSelectionKey(event,index)} class="queue-drag-select" draggable={!movingRows} aria-label={`Select queue occurrence ${index+1}: ${track.title}`} aria-pressed={selectedRows.includes(index)} title="Drag to reorder; Ctrl or Shift click to select; arrow keys move selection" onclick={event=>selectQueueRow(index,event)} ondragstart={event=>{if(movingRows){event.preventDefault();return;}draggedRevision=queueRevision;draggedRows=selectedRows.includes(index)?[...selectedRows]:[index];selectedRows=draggedRows;event.dataTransfer?.setData("text/plain","burrata-queue-row");if(event.dataTransfer)event.dataTransfer.effectAllowed="move";}} ondragend={()=>draggedRows=[]}>⠿</button>
             <button onkeydown={event=>moveSelectionKey(event,index)} class="track-select" title={`${track.title}${track.artist ? ` · ${track.artist}` : ""}`} aria-label={index === currentIndex ? `${buffering ? "Buffering" : paused ? "Paused" : "Playing"} ${track.title}` : "Play " + track.title} onclick={event => { if(event.ctrlKey||event.metaKey||event.shiftKey)selectQueueRow(index,event);else onPlay(index); }}>
               <span class="track-index">{index === currentIndex ? buffering ? "…" : paused ? "Ⅱ" : "♫" : String(index + 1).padStart(2, "0")}</span>
-              <span class="track-copy"><strong>{track.title}{displayVersion ? " (" + displayVersion + ")" : ""}</strong><small>{track.artist || "Unknown artist"}{track.album ? " · " + track.album : ""}</small></span>
+              <span class="track-copy"><strong>{track.title}{displayVersion ? " (" + displayVersion + ")" : ""}</strong><small>{track.artist || "Unknown artist"}{displayAlbum(track.album) ? " · " + displayAlbum(track.album) : ""}</small></span>
               {#if favoriteIds ? favoriteIds.has(track.id) : track.favorite}<span class="queue-favorite" role="img" aria-label="Favorited" title="In Liked Songs"><HeartIcon filled /></span>{/if}
               {#if duration!==null}<span class="track-duration">{time(duration)}</span>{/if}
             </button>
@@ -495,43 +510,41 @@
   .queue-section-heading { margin: 12px 12px 4px; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted, #9a9a9a); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .queue-section-heading.next-up { color: var(--accent, var(--text)); }
 
+  /* One compact row: label, field, direction, apply. */
   .queue-sort-upcoming {
     display: flex;
-    flex-wrap: wrap;
-    align-items: end;
+    flex-wrap: nowrap;
+    align-items: center;
     gap: 6px;
     min-width: 0;
-    padding: 8px 10px;
+    padding: 4px 10px;
     border-bottom: 1px solid var(--line);
   }
-  .queue-sort-upcoming label {
-    display: grid;
-    gap: 4px;
-    flex: 1 1 130px;
-    min-width: 0;
-    margin: 0;
-    color: var(--muted);
-    font-size: 11px;
-  }
-  .queue-sort-upcoming label select { width:100%; }
-  .queue-sort-upcoming > select { flex:0 1 108px; width:108px; }
+  .queue-sort-label { flex: none; color: var(--muted); font-size: 11px; white-space: nowrap; }
   .queue-sort-upcoming select,
   .queue-sort-upcoming button {
     box-sizing: border-box;
     min-width: 0;
-    max-width: 100%;
-    min-height: 34px;
-    height: auto;
+    min-height: 28px;
+    height: 28px;
     line-height: normal;
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: 7px;
     background: var(--surface-raised, var(--surface));
     color: var(--text);
-    padding: 0 8px;
+    padding: 0 6px;
     font: inherit;
+    font-size: 12px;
   }
-  .queue-sort-upcoming > select { font-size:12px; }
-  .queue-sort-upcoming button { flex:none; cursor:pointer; font-size:12px; }
+  .queue-sort-upcoming select { flex: 1 1 0; width: auto; }
+  .queue-sort-upcoming .queue-sort-direction { flex: 0 1 84px; }
+  .queue-sort-upcoming button { flex: none; cursor: pointer; }
+  /* The queue-replacement Undo notice sits in the panel's flow, above the
+     list, so it never covers queue rows. */
+  .queue-undo-notice { display: flex; flex: none; align-items: center; gap: 8px; margin: 6px 10px; padding: 6px 6px 6px 12px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); border-radius: 9px; background: color-mix(in srgb, var(--accent) 9%, var(--surface)); color: var(--accent); font-size: 12px; }
+  .queue-undo-notice > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .queue-undo-notice button { flex: none; min-height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--text); font-size: 12px; cursor: pointer; }
+  .queue-undo-notice .queue-undo-dismiss { width: 28px; padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 16px; }
   .queue-header { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 14px; padding: 15px 17px 12px; border-bottom: 1px solid var(--line); }
   .eyebrow { margin: 0 0 4px; color: var(--muted); font-size: 9px; font-weight: 650; letter-spacing: .13em; }
   .queue-header h2,.chapter-list h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; letter-spacing: -.02em; }

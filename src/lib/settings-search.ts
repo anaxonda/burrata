@@ -50,6 +50,7 @@ const settings: Setting[] = [
   { category: "library", label: "Playlist shortcuts", target: "playlist-shortcuts-settings", keywords: "advanced keyboard keys slots" },
   { category: "library", label: "DJ XML options", target: "dj-xml-settings", keywords: "advanced itunes rekordbox music folder exports" },
   { category: "library", label: "Listening history copy", target: "history-mirror-settings-title", keywords: "advanced listening history mirror playlist export copies", desktopOnly: true },
+  { category: "library", label: "Enrich playlist tracks", target: "playlist-enrichment-setting", keywords: "advanced playlist enrichment missing details metadata catalog matches fill", desktopOnly: true },
   { category: "library", label: "Playlist folders", target: "playlist-folders-title", keywords: "advanced local files m3u path directory" },
   { category: "library", label: "Backup & restore", target: "backup-settings", keywords: "automatic schedule archive import export reset factory settings recovery", desktopOnly: true },
   { category: "downloads", label: "Music folder", target: "music-directory-setting", keywords: "download destination path location directory save" },

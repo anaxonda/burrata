@@ -22,6 +22,7 @@ it("lists bookmarks grouped by track, filters through the backend and plays from
   expect(call).toHaveBeenCalledWith("list_all_track_bookmarks", { query: "peak", limit: 500, offset: 0 });
   expect(document.querySelectorAll(".bookmark-group")).toHaveLength(1);
   expect(document.querySelector(".bookmark-group header span")?.textContent).toBe("A, B +2 more");
+  expect(document.querySelector(".bookmark-group header small")?.textContent).toBe("2 bookmarks");
   const rows = [...document.querySelectorAll<HTMLButtonElement>(".bookmark-row")];
   expect(rows.map(row => row.querySelector(".bookmark-time")?.textContent)).toEqual(["0:05", "2:05"]);
   expect(rows[1]!.textContent).toContain("Best part");

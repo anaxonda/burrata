@@ -3,7 +3,7 @@
   import { getContext } from "svelte";
   import { SOURCE_OPENER, type SourceOpener } from "./lib/source-opening";
   import { liveBpmLabel } from "./lib/live-bpm";
-  import { classicalTrackDisplay, trackDisplayVersion } from "./lib/track-display";
+  import { classicalTrackDisplay, displayAlbum, trackDisplayVersion } from "./lib/track-display";
   import { metadataCount } from "./lib/provider-counts";
   import { call } from "./lib/api";
   import PlaybackQuality from "./PlaybackQuality.svelte";
@@ -402,7 +402,7 @@ import { trackSource } from "./lib/source-link";
         {#if !activeChapter && classical?.movement && classical.workTitle}<p class="track-version">{classical.workTitle}</p>{/if}
         {#if !activeChapter && displayVersion}<p class="track-version">{displayVersion}</p>{/if}
       {#if track.artist}<button class="artist-link" onclick={onArtist}>{track.artist}</button>{:else}<p class="unknown-artist">Artist unknown</p>{/if}
-        {#if track.album}{#if onAlbum}<button class="album album-link" onclick={onAlbum}>{track.album}</button>{:else}<p class="album">{track.album}</p>{/if}{/if}
+        {#if displayAlbum(track.album)}{#if onAlbum}<button class="album album-link" onclick={onAlbum}>{displayAlbum(track.album)}</button>{:else}<p class="album">{displayAlbum(track.album)}</p>{/if}{/if}
       {#if activeChapter}<p class="chapter"><span>From</span><strong>{track.playbackRange?.parentTitle || track.title}</strong></p>{/if}
       </div>
     </div>

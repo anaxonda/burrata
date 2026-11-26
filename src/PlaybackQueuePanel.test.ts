@@ -571,3 +571,22 @@ it("displays the chapter playable duration instead of the full parent duration",
    expect(onRemoveMany).toHaveBeenCalledExactlyOnceWith([3]);
    expect(clear.textContent).toBe("Clear queue");
  });
+
+describe("queue replacement notice", () => {
+  it("shows the Undo notice inside the panel, above the list, and forwards its actions", () => {
+    const onUndoReplacement = vi.fn(), onDismissUndoNotice = vi.fn();
+    const target = render({ undoNotice: { message: "Replaced 7 upcoming tracks from Album A.", canUndo: true }, onUndoReplacement, onDismissUndoNotice });
+    const notice = target.querySelector<HTMLElement>(".queue-undo-notice")!;
+    expect(notice.textContent).toContain("Replaced 7 upcoming tracks from Album A.");
+    // In the panel's flow before the queued rows, so it cannot cover them.
+    expect(notice.compareDocumentPosition(target.querySelector(".queue-list")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    [...notice.querySelectorAll("button")].find(button => button.textContent === "Undo")!.click();
+    expect(onUndoReplacement).toHaveBeenCalledOnce();
+    notice.querySelector<HTMLButtonElement>('[aria-label="Dismiss notice"]')!.click();
+    expect(onDismissUndoNotice).toHaveBeenCalledOnce();
+  });
+  it("omits Undo once the replacement can no longer be undone", () => {
+    const target = render({ undoNotice: { message: "Replaced 3 upcoming tracks.", canUndo: false } });
+    expect([...target.querySelectorAll(".queue-undo-notice button")].map(button => button.textContent)).toEqual(["×"]);
+  });
+});

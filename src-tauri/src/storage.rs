@@ -869,7 +869,12 @@ impl Store {
                 let effective = hydrate(&tx, decoded)?;
                 let projection = sort_metadata_projection(&effective);
                 let fields = crate::track_sort_sql::available_fields(&projection);
-                let search_text = Some(listing_search_text(&projection));
+                let credits_source = serde_json::json!({
+                    "remixers": effective.remixers,
+                    "provenance": effective.provenance,
+                });
+                let search_text =
+                    Some(listing_search_text_with_credits(&projection, &credits_source));
                 let duplicate = listing_duplicate_key(&projection);
                 (
                     fields,
@@ -902,6 +907,47 @@ impl Store {
             )
             .map_err(err)?;
             updated += 1;
+        }
+        // Search text written before the credits field existed: append it from
+        // the effective metadata (fields already current stay as stored).
+        let remaining = limit - updated as i64;
+        if remaining > 0 {
+            let pending = {
+                let mut stmt = tx
+                    .prepare(&format!(
+                        "SELECT l.id,l.search_text,{effective_metadata}
+                         FROM catalog_listings l INDEXED BY {SEARCH_CREDITS_PENDING_INDEX}
+                         JOIN recordings r ON r.id=l.recording_id
+                         WHERE {SEARCH_CREDITS_PENDING_PREDICATE} LIMIT ?1"
+                    ))
+                    .map_err(err)?;
+                let rows = stmt
+                    .query_map([remaining], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    })
+                    .map_err(err)?
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .map_err(err)?;
+                rows
+            };
+            for (id, text, effective) in pending {
+                let metadata = serde_json::from_str::<serde_json::Value>(&effective)
+                    .unwrap_or(serde_json::Value::Null);
+                let upgraded = format!(
+                    "{text}{}{LISTING_SEARCH_SEPARATOR}{LISTING_SEARCH_CREDITS_MARKER}",
+                    listing_search_credits(&metadata)
+                );
+                tx.execute(
+                    "UPDATE catalog_listings SET search_text=?1 WHERE id=?2",
+                    params![upgraded, id],
+                )
+                .map_err(err)?;
+                updated += 1;
+            }
         }
         tx.commit().map_err(err)?;
         Ok(updated)
@@ -1309,7 +1355,8 @@ impl Store {
         let backfill_index = backfill_stale_index_name(crate::track_sort_sql::AVAILABILITY_MASK_REVISION);
         let backfill_predicate = backfill_stale_predicate("", crate::track_sort_sql::AVAILABILITY_MASK_REVISION);
         conn.execute_batch(&format!(
-            "CREATE INDEX IF NOT EXISTS {backfill_index} ON catalog_listings(id) WHERE {backfill_predicate};"
+            "CREATE INDEX IF NOT EXISTS {backfill_index} ON catalog_listings(id) WHERE {backfill_predicate};
+             CREATE INDEX IF NOT EXISTS {SEARCH_CREDITS_PENDING_INDEX} ON catalog_listings(id) WHERE {SEARCH_CREDITS_PENDING_PREDICATE};"
         ))
         .map_err(err)?;
         let bpm_sort_index_expression = bpm_projection_sort_expression("sort_metadata_projection");
@@ -4646,8 +4693,16 @@ impl Store {
         tx.commit().map_err(err)?;
         Ok(changed)
     }
-    /// Search the saved library in SQLite, returning only the requested stable page.
-    /// Matching covers the library fields used by discovery and MCP library search.
+    /// Search the saved library (the Search view's "My library" source and MCP
+    /// `search_library`), returning one page and the total.
+    ///
+    /// Every query word must start a word in the title, artist, album, version
+    /// or remixer/artist-credit names; mid-word hits ("bach" in "Azabache") are
+    /// not results. Rows where every word is a whole word rank first, newest
+    /// saved first within a rank. Candidates come from the persisted
+    /// `search_text` column (read through the library covering index), so
+    /// listing metadata is parsed only for the returned page and for listings
+    /// the backfill has not reached yet.
     pub fn search_library_tracks(
         &self,
         terms: &[String],
@@ -4657,99 +4712,102 @@ impl Store {
         let conn = self.lock_connection()?;
         let membership = if server_library::has_visible_catalog(&conn)? {
             format!("(l.in_library=1 OR {})", server_library::VISIBLE_TRACK)
-        } else { "l.in_library=1".into() };
-        let mut filters = Vec::new();
-        let mut values = Vec::<rusqlite::types::Value>::new();
-        let haystack = "lower(COALESCE(json_extract(l.metadata,'$.artist'),'' ) || ' ' || COALESCE(json_extract(l.metadata,'$.title'),'' ) || ' ' || COALESCE(json_extract(l.metadata,'$.album'),'' ) || ' ' || COALESCE(json_extract(l.metadata,'$.version'),'' ) || ' ' || COALESCE(json_extract(l.metadata,'$.remixers'),'' ) || ' ' || COALESCE(json_quote(json_extract(l.metadata,'$.provenance.remixers')),'null') || ' ' || COALESCE(json_quote(json_extract(l.metadata,'$.provenance.artistCredits')),'null'))";
-        for term in terms {
-            filters.push(format!("instr({haystack},?)>0"));
-            values.push(term.to_lowercase().into());
-        }
-        let where_clause = if filters.is_empty() {
-            String::new()
         } else {
-            format!(" AND {}", filters.join(" AND "))
+            "l.in_library=1".into()
         };
-        // Match the existing discovery haystack fields explicitly. SQLite lower() is
-        // ASCII-only, so Unicode terms use Rust matching over the unhydrated metadata
-        // rows while retaining the same row order and hydration savings.
-        let has_unicode = terms.iter().any(|term| !term.is_ascii());
-        let (count, raw_rows) = if has_unicode {
-            let mut stmt = conn.prepare(&format!("SELECT l.metadata FROM catalog_listings l WHERE l.id=l.recording_id AND {membership} ORDER BY l.rowid DESC")).map_err(err)?;
-            let rows = stmt
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(err)?
-                .collect::<std::result::Result<Vec<_>, _>>()
+        let terms = terms
+            .iter()
+            .map(|term| {
+                crate::track_sort_text::lowercase(term.trim())
+                    .replace([LISTING_SEARCH_SEPARATOR, LISTING_SEARCH_CREDITS_MARKER], "")
+            })
+            .filter(|term| !term.is_empty())
+            .collect::<Vec<_>>();
+        let revision = crate::track_sort_sql::AVAILABILITY_MASK_REVISION;
+        // Stored text is used when it is current and carries the credits field;
+        // other listings (not yet backfilled, or with several local files) are
+        // pre-filtered on their folded effective metadata and folded in Rust.
+        let current = format!(
+            "(l.sort_projection_revision={revision} AND instr(l.search_text,char(30))>0)"
+        );
+        let effective = "(SELECT CASE WHEN sr.manual_metadata='{}' THEN sl.metadata ELSE json_patch(sl.metadata,COALESCE(sr.manual_metadata,'{}')) END FROM catalog_listings sl JOIN recordings sr ON sr.id=sl.recording_id WHERE sl.rowid=l.rowid)";
+        let stored_filter = terms
+            .iter()
+            .map(|_| "instr(l.search_text,?)>0")
+            .collect::<Vec<_>>();
+        let fallback_filter = terms
+            .iter()
+            .map(|_| format!("instr(unicode_lower({effective}),?)>0"))
+            .collect::<Vec<_>>();
+        let (stored_filter, fallback_filter) = if terms.is_empty() {
+            ("1".to_owned(), "1".to_owned())
+        } else {
+            (stored_filter.join(" AND "), fallback_filter.join(" AND "))
+        };
+        let sql = format!(
+            "SELECT l.rowid,CASE WHEN {current} THEN l.search_text END,CASE WHEN {current} THEN NULL ELSE {effective} END
+             FROM catalog_listings l
+             WHERE l.id=l.recording_id AND {membership}
+               AND CASE WHEN {current} THEN ({stored_filter}) ELSE ({fallback_filter}) END"
+        );
+        let values = terms.iter().chain(terms.iter()).cloned().collect::<Vec<_>>();
+        let mut ranked = Vec::new();
+        {
+            let mut stmt = conn.prepare(&sql).map_err(err)?;
+            let mut rows = stmt
+                .query(rusqlite::params_from_iter(values.iter()))
                 .map_err(err)?;
-            let mut matches = Vec::new();
-            for raw in rows {
-                let track: Track = decode(raw.clone())?;
-                let haystack = format!(
-                    "{} {} {} {} {} {} {}",
-                    track.artist,
-                    track.title,
-                    track.album.as_deref().unwrap_or(""),
-                    track.version.as_deref().unwrap_or(""),
-                    track
-                        .remixers
-                        .as_ref()
-                        .map(|names| names.join(" "))
-                        .unwrap_or_default(),
-                    track.provenance["remixers"].to_string(),
-                    track.provenance["artistCredits"].to_string()
-                )
-                .to_lowercase();
-                if terms
-                    .iter()
-                    .all(|term| haystack.contains(&term.to_lowercase()))
-                {
-                    matches.push(raw);
+            while let Some(row) = rows.next().map_err(err)? {
+                let rowid: i64 = row.get(0).map_err(err)?;
+                let stored: Option<String> = row.get(1).map_err(err)?;
+                let text = match stored {
+                    Some(text) => text,
+                    None => {
+                        let raw: Option<String> = row.get(2).map_err(err)?;
+                        let metadata = raw
+                            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                            .unwrap_or(serde_json::Value::Null);
+                        listing_search_text(&metadata)
+                    }
+                };
+                if let Some(rank) = library_search_rank(&text, &terms) {
+                    ranked.push((rank, rowid));
                 }
             }
-            let count = matches.len();
-            (
-                count,
-                matches
-                    .into_iter()
-                    .skip(offset)
-                    .take(limit)
-                    .collect::<Vec<_>>(),
-            )
-        } else {
-            // Keep each query word required while allowing it to match any searchable
-            // metadata field, as the prior Rust haystack did.
-            let where_sql = where_clause;
-            let count_sql = format!(
-                "SELECT COUNT(*) FROM catalog_listings l WHERE l.id=l.recording_id AND {membership}{where_sql}"
-            );
-            let count: i64 = conn
-                .query_row(
-                    &count_sql,
-                    rusqlite::params_from_iter(values.iter()),
-                    |row| row.get(0),
-                )
+        }
+        ranked.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+        let total = ranked.len();
+        let page = ranked
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|(_, rowid)| rowid)
+            .collect::<Vec<_>>();
+        if page.is_empty() {
+            return Ok((Vec::new(), total));
+        }
+        let placeholders = vec!["?"; page.len()].join(",");
+        let mut by_rowid = {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT rowid,metadata FROM catalog_listings WHERE rowid IN ({placeholders})"
+                ))
                 .map_err(err)?;
-            let sql = format!(
-                "SELECT l.metadata FROM catalog_listings l WHERE l.id=l.recording_id AND {membership}{where_sql} ORDER BY l.rowid DESC LIMIT ? OFFSET ?"
-            );
-            let mut page_values = values;
-            page_values.push((limit as i64).into());
-            page_values.push((offset as i64).into());
-            let mut stmt = conn.prepare(&sql).map_err(err)?;
             let rows = stmt
-                .query_map(rusqlite::params_from_iter(page_values.iter()), |row| {
-                    row.get::<_, String>(0)
+                .query_map(rusqlite::params_from_iter(page.iter()), |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
                 })
                 .map_err(err)?
-                .collect::<std::result::Result<Vec<_>, _>>()
+                .collect::<std::result::Result<std::collections::HashMap<_, _>, _>>()
                 .map_err(err)?;
-            (count as usize, rows)
+            rows
         };
-        let tracks = raw_rows
-            .into_iter()
-            .map(|raw| hydrate(&conn, decode(raw)?))
+        let tracks = page
+            .iter()
+            .filter_map(|rowid| by_rowid.remove(rowid))
+            .map(decode::<Track>)
             .collect::<Result<Vec<_>>>()?;
-        Ok((tracks, count))
+        Ok((hydrate_page_tracks(&conn, tracks)?, total))
     }
     pub fn set_favorite(&self, track: &Track, value: bool) -> Result<()> {
         let mut conn = self.lock_connection()?;
@@ -8138,17 +8196,119 @@ fn listing_subquery_aliases(expression: &str) -> String {
     out
 }
 
+/// Marks search text that carries the credits field (remixers and artist
+/// credits). Text written before that field existed lacks it and is upgraded by
+/// the sort/search backfill.
+const LISTING_SEARCH_CREDITS_MARKER: char = '\u{1e}';
+/// Search-text fields in order; the credits field follows them.
+const LISTING_SEARCH_FIELDS: [&str; 5] = ["title", "artist", "album", "version", "genre"];
+
 /// Fold the fields matched by the library filter into one lowercase string.
-/// Fields are separated so a query cannot match across two of them.
+/// Fields are separated so a query cannot match across two of them. The last
+/// field holds remixer and artist-credit names so library search finds them
+/// without parsing listing metadata.
 fn listing_search_text(metadata: &serde_json::Value) -> String {
+    listing_search_text_with_credits(metadata, metadata)
+}
+
+fn listing_search_text_with_credits(
+    fields: &serde_json::Value,
+    credits_source: &serde_json::Value,
+) -> String {
     let mut text = String::new();
-    for field in ["title", "artist", "album", "version", "genre"] {
-        if let Some(value) = metadata.get(field).and_then(serde_json::Value::as_str) {
+    for field in LISTING_SEARCH_FIELDS {
+        if let Some(value) = fields.get(field).and_then(serde_json::Value::as_str) {
             text.push_str(&crate::track_sort_text::lowercase(value));
         }
         text.push(LISTING_SEARCH_SEPARATOR);
     }
+    text.push_str(&listing_search_credits(credits_source));
+    text.push(LISTING_SEARCH_SEPARATOR);
+    text.push(LISTING_SEARCH_CREDITS_MARKER);
     text
+}
+
+/// Lowercase remixer and artist-credit names (top-level `remixers`,
+/// `provenance.remixers`, `provenance.artistCredits`), one space apart.
+fn listing_search_credits(metadata: &serde_json::Value) -> String {
+    fn names(value: Option<&serde_json::Value>, out: &mut Vec<String>) {
+        let Some(items) = value.and_then(serde_json::Value::as_array) else { return };
+        for item in items.iter().take(64) {
+            let name = item
+                .as_str()
+                .or_else(|| item.get("name").and_then(serde_json::Value::as_str))
+                .or_else(|| item.pointer("/artist/name").and_then(serde_json::Value::as_str));
+            if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
+                let folded = crate::track_sort_text::lowercase(name)
+                    .replace([LISTING_SEARCH_SEPARATOR, LISTING_SEARCH_CREDITS_MARKER], " ");
+                if !out.contains(&folded) {
+                    out.push(folded);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    names(metadata.get("remixers"), &mut out);
+    names(metadata.pointer("/provenance/remixers"), &mut out);
+    names(metadata.pointer("/provenance/artistCredits"), &mut out);
+    out.join(" ")
+}
+
+/// Partial index over listings whose stored search text predates the credits
+/// field. Must stay textually identical between the index and its query.
+const SEARCH_CREDITS_PENDING_INDEX: &str = "catalog_listings_search_credits_pending";
+const SEARCH_CREDITS_PENDING_PREDICATE: &str =
+    "search_text IS NOT NULL AND instr(search_text,char(30))=0";
+
+/// Whether a query term occurs at a word start (1) or as a whole word (2) in
+/// `field`; 0 when it occurs only inside a word ("bach" in "azabache").
+fn library_search_term_quality(field: &str, term: &str) -> u8 {
+    fn word_char(c: char) -> bool {
+        // Scripts written without spaces have no word boundaries to require.
+        c.is_alphanumeric()
+            && !matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xac00..=0xd7af | 0xf900..=0xfaff)
+    }
+    let needs_start = term.chars().next().is_some_and(word_char);
+    let needs_end = term.chars().next_back().is_some_and(word_char);
+    let mut best = 0;
+    for (start, _) in field.match_indices(term) {
+        let before = field[..start].chars().next_back();
+        if needs_start && before.is_some_and(word_char) {
+            continue;
+        }
+        let after = field[start + term.len()..].chars().next();
+        if !needs_end || !after.is_some_and(word_char) {
+            return 2;
+        }
+        best = 1;
+    }
+    best
+}
+
+/// Rank one listing's search text for library search: 2 when every term is a
+/// whole word, 1 when every term at least starts a word, None otherwise. Genre
+/// is not a library-search field.
+fn library_search_rank(search_text: &str, terms: &[String]) -> Option<u8> {
+    let fields = search_text
+        .trim_end_matches(LISTING_SEARCH_CREDITS_MARKER)
+        .split(LISTING_SEARCH_SEPARATOR)
+        .enumerate()
+        .filter(|(index, _)| *index != 4)
+        .map(|(_, field)| field)
+        .collect::<Vec<_>>();
+    let mut rank = 2;
+    for term in terms {
+        let quality = fields
+            .iter()
+            .map(|field| library_search_term_quality(field, term))
+            .max()
+            .unwrap_or(0);
+        if quality == 0 {
+            return None;
+        }
+        rank = rank.min(quality);
+    }
+    Some(rank)
 }
 
 /// Group key for "Hide duplicates": folded artist + base title + semantic
@@ -9090,6 +9250,113 @@ mod tests {
     /// Opt-in profile of library page requests against a copy of a real library:
     /// BURRATA_PROFILE_LIBRARY=/path/copy.sqlite BURRATA_AVAILABILITY_PROFILE=1
     /// cargo test --lib profile_real_library_page -- --ignored --nocapture
+    /// Opt-in timing of the Search view's library source against a copy of a real
+    /// library: BURRATA_PROFILE_LIBRARY=/path/copy.sqlite cargo test --lib
+    /// profile_real_library_search -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn profile_real_library_search() {
+        let Some(path) = std::env::var_os("BURRATA_PROFILE_LIBRARY") else { return };
+        let store = Store::open(std::path::Path::new(&path)).unwrap();
+        while store.backfill_sort_availability_batch(500).unwrap() != 0 {}
+        for query in ["bach", "bach cello", "b", "beatles", "máté"] {
+            let terms = query.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+            for round in ["cold", "warm"] {
+                let started = std::time::Instant::now();
+                let (rows, total) = store.search_library_tracks(&terms, 30, 0).unwrap();
+                eprintln!(
+                    "SEARCH {round} query={query:?} total={total} first={:?} ms={}",
+                    rows.iter().take(3).map(|t| format!("{} - {}", t.artist, t.title)).collect::<Vec<_>>(),
+                    started.elapsed().as_millis()
+                );
+            }
+        }
+    }
+
+    fn seed_library_search_store(rows: usize) -> (tempfile::TempDir, Store) {
+        let (dir, store) = db();
+        let words = ["Azabache", "Bombachitas", "Sunrise", "Midnight", "Electric", "Garden", "Ocean", "Velvet"];
+        for index in 0..rows {
+            let word = words[index % words.len()];
+            store
+                .save_track(&Track {
+                    id: format!("fixture:seed-{index}"),
+                    provider: "fixture".into(),
+                    provider_id: format!("seed-{index}"),
+                    artist: format!("Artist {}", index % 997),
+                    title: format!("{word} Song {index}"),
+                    album: Some(format!("Album {}", index % 311)),
+                    remixers: (index % 50 == 0).then(|| vec![format!("Remixer {index}")]),
+                    provenance: serde_json::json!({
+                        "artistCredits": [{"name": format!("Artist {}", index % 997), "id": format!("credit-{index}")}],
+                        "padding": "x".repeat(1200),
+                    }),
+                    ..Track::default()
+                })
+                .unwrap();
+        }
+        for (id, artist, title) in [
+            ("bach-cello", "Johann Sebastian Bach", "Cello Suite No. 1 in G major, BWV 1007"),
+            ("bach-air", "Bach Collegium Japan", "Orchestral Suite No. 3: Air"),
+            ("bachianas", "Heitor Villa-Lobos", "Bachianas Brasileiras No. 5"),
+        ] {
+            store
+                .save_track(&Track {
+                    id: format!("fixture:{id}"),
+                    provider: "fixture".into(),
+                    provider_id: id.into(),
+                    artist: artist.into(),
+                    title: title.into(),
+                    ..Track::default()
+                })
+                .unwrap();
+        }
+        while store.backfill_sort_availability_batch(500).unwrap() != 0 {}
+        (dir, store)
+    }
+
+    #[test]
+    fn library_search_matches_word_starts_and_ranks_whole_words_first() {
+        let (_dir, store) = seed_library_search_store(40);
+        let (rows, total) = store.search_library_tracks(&["bach".into()], 30, 0).unwrap();
+        let ids = rows.iter().map(|t| t.id.as_str()).collect::<Vec<_>>();
+        // Mid-word hits (Azabache, Bombachitas) are not library search results.
+        assert_eq!(total, 3, "{ids:?}");
+        assert_eq!(ids.len(), 3);
+        // Whole-word "Bach" ranks above the "Bachianas" prefix match.
+        assert_eq!(ids[2], "fixture:bachianas");
+        assert!(ids[..2].contains(&"fixture:bach-cello") && ids[..2].contains(&"fixture:bach-air"));
+        let (rows, total) = store.search_library_tracks(&["bach".into(), "bwv".into()], 30, 0).unwrap();
+        assert_eq!((total, rows[0].id.as_str()), (1, "fixture:bach-cello"));
+        // Paging is stable over the ranked list.
+        let (first, total) = store.search_library_tracks(&["bach".into()], 2, 0).unwrap();
+        let (second, _) = store.search_library_tracks(&["bach".into()], 2, 2).unwrap();
+        assert_eq!(total, 3);
+        assert_eq!(first.len() + second.len(), 3);
+        assert_eq!(second[0].id, "fixture:bachianas");
+        // Remixers and artist credits outside search_text still match.
+        let (rows, total) = store.search_library_tracks(&["remixer".into(), "0".into()], 30, 0).unwrap();
+        assert_eq!((total, rows[0].id.as_str()), (1, "fixture:seed-0"));
+    }
+
+    /// Seeded timing of library search; prints the elapsed time per query:
+    /// cargo test --lib bench_library_search_seeded -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn bench_library_search_seeded() {
+        let (_dir, store) = seed_library_search_store(20_000);
+        for query in ["bach", "song 1999", "b", "zzz"] {
+            let terms = query.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+            let _ = store.search_library_tracks(&terms, 30, 0).unwrap();
+            let started = std::time::Instant::now();
+            let mut total = 0;
+            for _ in 0..5 {
+                total = store.search_library_tracks(&terms, 30, 0).unwrap().1;
+            }
+            eprintln!("BENCH query={query:?} total={total} avg_ms={:.1}", started.elapsed().as_secs_f64() * 1000.0 / 5.0);
+        }
+    }
+
     #[test]
     #[ignore]
     fn profile_real_library_page() {

@@ -132,6 +132,7 @@ const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("playlist-shortcuts-settings", "library"),
     ("dj-xml-settings", "library"),
     ("history-mirror-settings-title", "library"),
+    ("playlist-enrichment-setting", "library"),
     ("playlist-folders-title", "library"),
     ("backup-settings", "library"),
     ("music-directory-setting", "downloads"),

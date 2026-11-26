@@ -130,6 +130,13 @@
       load: async () => (await call<{ imageUrl?: string | null }>("get_artist_artwork", { artist: { provider: "musicbrainz", id } }))?.imageUrl ?? null,
     };
   }
+  /** Up to two initials of the surname-first-friendly display name ("J S Bach" → "JB"). */
+  function initials(name: string) {
+    const words = name.trim().split(/\s+/).filter(word => /\p{L}/u.test(word));
+    if (!words.length) return "?";
+    const first = words[0]!, last = words[words.length - 1]!;
+    return (words.length > 1 ? `${[...first][0]}${[...last][0]}` : [...first][0]!).toLocaleUpperCase();
+  }
   function performersLabel(recording: ClassicalRecording) { return recording.performers.join(" · ") || "Unknown performers"; }
   function completeness(recording: ClassicalRecording, entry: LibraryWork) {
     if (recording.complete) return "Complete";
@@ -189,7 +196,7 @@
         {/snippet}
       </ArtistBanner>
       <div class="controls">
-        <input type="search" aria-label="Filter recordings" placeholder="Performer, album, year or source…" bind:value={recordingFilter} />
+        <input type="search" aria-label="Filter recordings" placeholder="Filter recordings…" title="Performer, album, year or source" bind:value={recordingFilter} />
         <small>{count(work.recordings.length, "recording")}{work.hasComplete ? "" : " · no complete recording saved"}</small>
       </div>
       {#if playbackError}<p role="alert">{playbackError}</p>{/if}
@@ -234,7 +241,7 @@
         {/snippet}
       </ArtistBanner>
       <div class="controls">
-        <input type="search" aria-label="Filter works" placeholder="Work, catalogue number, form or key…" value={browserState.query} oninput={event => change({ query: event.currentTarget.value })} />
+        <input type="search" aria-label="Filter works" placeholder="Filter works…" title="Work, catalogue number, form or key" value={browserState.query} oninput={event => change({ query: event.currentTarget.value })} />
         <select aria-label="Sort works" value={pageSort} onchange={event => change({ classicalSort: event.currentTarget.value })}>
           <option value="catalogue">Catalogue number</option>
           <option value="title">Title</option>
@@ -265,7 +272,7 @@
     {/if}
   {:else}
     <div class="controls">
-      <input type="search" aria-label="Filter composers" placeholder="Composer, work or catalogue number…" value={browserState.query} oninput={event => change({ query: event.currentTarget.value })} />
+      <input type="search" aria-label="Filter composers" placeholder="Filter composers…" title="Composer, work or catalogue number" value={browserState.query} oninput={event => change({ query: event.currentTarget.value })} />
       <select aria-label="Sort composers" value={listSort} onchange={event => change({ classicalSort: event.currentTarget.value })}>
         <option value="name">Name</option>
         <option value="works">Works</option>
@@ -280,8 +287,9 @@
       <small>{visibleComposers.length} {visibleComposers.length === 1 ? "composer" : "composers"}</small>
       <div class="entity-grid" class:entity-list={layout === "list"}>
         {#each visibleComposers as entry (entry.key)}
+          {@const artwork = composerArtwork(entry)}
           <button class="entity-card composer-card" onclick={() => openComposer(entry.key)}>
-            <div class="card-art"><ArtworkImage artworkLookup={composerArtwork(entry)} /></div>
+            <div class="card-art">{#if artwork}<ArtworkImage artworkLookup={artwork} />{:else}<span class="monogram" aria-hidden="true">{initials(entry.name)}</span>{/if}</div>
             <strong>{entry.name || "Unknown composer"}</strong>
             <small>{count(entry.works.length, "work")} · {count(entry.recordingCount, "recording")}</small>
           </button>
@@ -299,8 +307,11 @@
   .library-composers{display:flex;flex-direction:column;gap:1rem;min-width:0}
   .library-composers p{margin:0}
   .library-composers h3{margin:0;font-size:1rem}
+  /* One row like the Artists/Albums controls: the filter shrinks before the
+     selects and the sort-direction button wrap. */
   .controls{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
-  .controls input{min-width:160px}
+  .controls input{flex:1 1 9rem;min-width:8rem;max-width:18rem}
+  .controls select,.controls button{flex:none;white-space:nowrap}
   .layout-toggle{display:flex;gap:.25rem}
   /* Entity cards mirror LibraryBrowser's Artists/Albums grid and list. */
   .entity-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:1rem}
@@ -309,8 +320,11 @@
   .entity-card small{color:var(--muted)}
   .card-art{width:100%;aspect-ratio:1;overflow:hidden;border-radius:6px;flex:none}
   .entity-list{display:flex;flex-direction:column;gap:.4rem}
+  /* Same row metrics as the Artists list in LibraryBrowser.svelte. */
   .entity-list .entity-card{width:100%;min-height:4.25rem;flex-direction:row;align-items:center;gap:.75rem;padding:.45rem .65rem}
   .entity-list .card-art{width:3.25rem;height:3.25rem;aspect-ratio:1}
+  .monogram{display:grid;place-items:center;width:100%;height:100%;background:color-mix(in srgb,var(--accent) 16%,var(--raised));color:var(--accent);font-weight:700;font-size:2rem;letter-spacing:.02em}
+  .entity-list .monogram{font-size:.85rem}
   .entity-list .entity-card>strong{flex:1 1 9rem}
   .entity-list .entity-card>small{flex:0 1 auto}
   .composer-counts,.work-details{color:var(--muted)}

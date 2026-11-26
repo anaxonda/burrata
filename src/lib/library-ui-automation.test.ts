@@ -52,6 +52,8 @@ describe("settings-search automation targets", () => {
     expect(settingForTarget("library-catalog-filter-setting", true)).toEqual({ target: "library-catalog-filter-setting", category: "library" });
     expect(settingForTarget("backup-settings", false)).toBeNull();
     expect(settingForTarget("backup-settings", true)?.category).toBe("library");
+    expect(settingForTarget("playlist-enrichment-setting", true)).toEqual({ target: "playlist-enrichment-setting", category: "library" });
+    expect(settingForTarget("playlist-enrichment-setting", false)).toBeNull();
     expect(settingForTarget("no-such-setting", true)).toBeNull();
   });
 });
