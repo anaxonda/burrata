@@ -971,9 +971,14 @@
   let searchControlRevision = crypto.randomUUID();
   let searchControlSnapshot: ReturnType<typeof captureSearchUiControlSnapshot> | undefined;
   const searchControlRows = new Map<string, { sourceId: string; groupIndex: number }>();
+  function automationSearchScope() {
+    if (searchMode === "library") return "library";
+    if (mergedMode) return "merged";
+    return configuredSourceMode(sourceChoice) ? "all" : sourceChoice;
+  }
   function syncSearchControlRevision() {
     const snapshot = captureSearchUiControlSnapshot({
-      text, submitted, mode: searchMode, source: sourceChoice, kind, sort: collectedSort,
+      text, submitted, mode: searchMode, source: automationSearchScope(), kind, sort: collectedSort,
       direction: collectedDirection, minimumDuration, maximumDuration, downloadAvailability, generation,
       collectionRequest, continueSearch,
       visibleSources: displayedSources.filter(source => !collapsedSources[source.id]).map(source => source.id),
@@ -1030,7 +1035,7 @@
     if (searchUiControlExpired(expiresAtMs, observedAtMs)) return { status: "expired" };
     return {
       status: "ready", revision: searchControlRevision, observedAtMs, query: boundedAutomationText(submitted, 500),
-      mode: searchMode, sourceId: searchMode === "library" ? "library" : sourceChoice,
+      mode: searchMode, sourceId: automationSearchScope(),
       queryInputPending: text.trim() !== submitted.trim(),
       kind, continueSearch, total: playableOccurrences.length, offset: start,
       hasMore: displayedSources.some(source => Boolean(cursors[source.id] || overflowRows[source.id]?.length)),

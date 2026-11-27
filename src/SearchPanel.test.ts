@@ -126,6 +126,32 @@ describe("SearchPanel", () => {
     expect(onPlay).toHaveBeenLastCalledWith(tracks[1], tracks, 1);
   });
 
+  it.each([true, false])("reports the public inspection scope for a custom provider selection (merged=%s)", async (merged) => {
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify({
+      mode: "online", sourceId: "custom", sourceIds: ["musicbrainz", "youtube-music"], merged,
+    }));
+    const target = document.createElement("div");
+    document.body.append(target);
+    const instance = mount(SearchPanel, { target, props: {
+      query: "buck owens",
+      availableSources: [
+        { id: "musicbrainz", name: "MusicBrainz", enabled: true, kinds: ["track"] },
+        { id: "youtube-music", name: "YouTube Music", enabled: true, kinds: ["track"] },
+      ],
+      searchSource: async ({sourceIds}: {sourceIds: string[]}) => {
+        const sourceId = sourceIds[0];
+        const track = { id: sourceId + ":fixture", provider: sourceId, providerId: "fixture", artist: "Buck Owens", title: sourceId, favorite: false, provenance: {} };
+        return { complete: true, results: [{ id: track.id, kind: "track", sourceId, title: track.title, track }] };
+      },
+    } as never });
+    destroy = () => unmount(instance);
+    await settle();
+    expect(instance.inspectAutomationSearchUi()).toMatchObject({
+      status: "ready", sourceId: merged ? "merged" : "all",
+      rows: expect.arrayContaining([{ sourceId: "musicbrainz" }, { sourceId: "youtube-music" }].map(row => expect.objectContaining(row))),
+    });
+  });
+
   it("places an exact artist match ahead of earlier source results", async () => {
     storage.set("burrata.discovery.search-scope.v2", JSON.stringify({
       mode: "online", sourceId: "merged", sourceIds: ["bandcamp", "youtube-music"],
