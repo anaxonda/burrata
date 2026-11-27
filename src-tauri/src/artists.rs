@@ -1984,15 +1984,55 @@ impl ArtistService {
         let artist_id = track.provenance["artistRef"]["id"].as_str();
         if track.provenance["artistRef"]["provider"] == "musicbrainz" {
             if let Some(artist_id) = artist_id.filter(|id| valid_mbid(id)) {
-                let query = format!("recording:\"{}\" AND arid:{}", lucene_escape(&track.title), artist_id);
-                if let Ok(page) = self.discovery_recording_search(&query, 100, 0).await {
-                    if let Some(proof) = corroborate_lastfm_recording(&refreshed, artist_id, &page) {
-                        refreshed.provenance["playbackLastfmMusicBrainzProof"] = proof;
-                    }
+                if let Some(proof) = self.lastfm_recording_evidence(&refreshed, artist_id).await {
+                    refreshed.provenance["playbackLastfmMusicBrainzProof"] = proof;
                 }
             }
         }
         Ok(Some(refreshed))
+    }
+
+    async fn lastfm_recording_evidence(&self, track: &Track, artist_id: &str) -> Option<Value> {
+        let candidate = &track.provenance["playbackLastfmCandidates"];
+        let (mut proof, details) = if let Some(recording_id) = candidate["recordingMbid"]
+            .as_str()
+            .filter(|id| valid_mbid(id))
+        {
+            // A valid Last.fm MBID nominates one record. Verify it directly,
+            // so a preceding search cannot consume the MusicBrainz budget.
+            let details = self.lastfm_recording_details(recording_id).await.ok()?;
+            let proof = corroborate_lastfm_recordings(track, artist_id, std::slice::from_ref(&details))?;
+            (proof, Some(details))
+        } else {
+            let query = format!("recording:\"{}\" AND arid:{}", lucene_escape(&track.title), artist_id);
+            let page = self.discovery_recording_search(&query, 100, 0).await.ok()?;
+            let proof = corroborate_lastfm_recording(track, artist_id, &page)?;
+            let recording_id = proof["recordingMbid"].as_str()?;
+            let details = tokio::time::timeout(
+                Duration::from_millis(700),
+                self.lastfm_recording_details(recording_id),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok);
+            (proof, details)
+        };
+        if let Some(isrc) = details.as_ref().and_then(|details| lastfm_verified_recording_isrc(track, &proof, details)) {
+            proof["isrc"] = json!(isrc);
+            proof["isrcAuthority"] = json!("musicbrainz-exact-recording");
+        }
+        Some(proof)
+    }
+
+    async fn lastfm_recording_details(&self, recording_id: &str) -> Result<Value, String> {
+        self.musicbrainz_json(
+            &format!("recording/{recording_id}"),
+            &[("inc", "artist-credits+isrcs+releases".into())],
+            "artists.lastfm-recording.musicbrainz.v2",
+            recording_id,
+            LIST_TTL,
+        )
+        .await
     }
 
     pub(crate) async fn lastfm_top_track_artwork(
@@ -5551,6 +5591,10 @@ fn corroborate_lastfm_recording(track: &Track, artist_id: &str, page: &Value) ->
     let rows = page["recordings"].as_array()?;
     let count = page["count"].as_u64()?;
     if count as usize != rows.len() || rows.len() > 100 { return None; }
+    corroborate_lastfm_recordings(track, artist_id, rows)
+}
+
+fn corroborate_lastfm_recordings(track: &Track, artist_id: &str, rows: &[Value]) -> Option<Value> {
     let hints = &track.provenance["playbackLastfmCandidates"];
     let album = hints["album"].as_str().filter(|s| !s.is_empty());
     let mbid = hints["recordingMbid"].as_str().filter(|id| valid_mbid(id));
@@ -5575,7 +5619,24 @@ fn corroborate_lastfm_recording(track: &Track, artist_id: &str, page: &Value) ->
     Some(json!({"provider":"musicbrainz", "verified":true,
         "recordingMbid":row["id"], "artistMbid":artist_id,
         "album":album, "durationSeconds":row["length"].as_f64()? / 1000.0,
-        "artistCredit":row["artist-credit"], "searchCount":count}))
+        "artistCredit":row["artist-credit"], "searchCount":rows.len()}))
+}
+
+// A recording search hit is not an ISRC authority. Bind the code to a
+// separately read exact recording and reject malformed or ambiguous sets.
+fn lastfm_verified_recording_isrc(track: &Track, proof: &Value, details: &Value) -> Option<String> {
+    if details["id"].as_str()? != proof["recordingMbid"].as_str()?
+        || details["title"].as_str().is_none_or(|title| matching::normalize(title) != matching::normalize(&track.title))
+        || details["artist-credit"].as_array()?.first()?["artist"]["id"].as_str()? != proof["artistMbid"].as_str()?
+        || details["video"] == true
+        || details["disambiguation"].as_str().is_some_and(|s| !s.trim().is_empty())
+    { return None; }
+    let duration = details["length"].as_f64()? / 1000.0;
+    if !duration.is_finite() || (duration - proof["durationSeconds"].as_f64()?).abs() > 2.0 { return None; }
+    let rows = details["isrcs"].as_array()?;
+    let codes = rows.iter().map(|row| crate::recording_identity::normalize_isrc(row.as_str()?))
+        .collect::<Option<std::collections::BTreeSet<_>>>()?;
+    (codes.len() == 1).then(|| codes.into_iter().next()).flatten()
 }
 
 fn verified_lastfm_track_artwork(track: &Track, info: &Value) -> Option<String> {
@@ -7592,6 +7653,16 @@ mod tests {
         let proof = corroborate_lastfm_recording(&track, artist, &page).unwrap();
         assert_eq!(proof["recordingMbid"], recording);
         assert_eq!(proof["artistCredit"][1]["name"], "Dan Auerbach");
+        let mut details = json!({"id":recording,"title":"Tres Hermanos","length":201000,
+            "artist-credit":[{"artist":{"id":artist}}], "isrcs":["US-C4R-22-18190"]});
+        assert_eq!(lastfm_verified_recording_isrc(&track, &proof, &details).as_deref(), Some("USC4R2218190"));
+        details["isrcs"] = json!(["USC4R2218190", "USABC1234567"]);
+        assert!(lastfm_verified_recording_isrc(&track, &proof, &details).is_none());
+        details["isrcs"] = json!(["invalid"]);
+        assert!(lastfm_verified_recording_isrc(&track, &proof, &details).is_none());
+        details["isrcs"] = json!(["USC4R2218190"]);
+        details["id"] = json!("different");
+        assert!(lastfm_verified_recording_isrc(&track, &proof, &details).is_none());
         page["count"] = json!(2);
         assert!(corroborate_lastfm_recording(&track, artist, &page).is_none());
         page = json!({"count":2,"recordings":[row.clone(),row.clone()]});

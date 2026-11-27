@@ -2897,7 +2897,13 @@ async fn resolve_inner(
                     let started = Instant::now();
                     // MusicBrainz requests wait briefly for the crosswalk; other
                     // requests use a cached answer and refresh it off the path.
-                    let foreground = effective_track.provider == "musicbrainz"
+                    let lastfm_proof = &effective_track.provenance["playbackLastfmMusicBrainzProof"];
+                    let verified_lastfm_isrc = effective_track.provider == "lastfm"
+                        && lastfm_proof["verified"] == true
+                        && lastfm_proof["isrcAuthority"] == "musicbrainz-exact-recording"
+                        && lastfm_proof["isrc"].as_str() == Some(isrc.as_str())
+                        && effective_track.provenance["manualFields"]["isrc"] != true;
+                    let foreground = (effective_track.provider == "musicbrainz" || verified_lastfm_isrc)
                         && deadline.remaining() > Duration::from_secs(10);
                     let lookup = if let Some(recording) = exact_deezer.filter(|recording| recording.isrc == isrc) {
                         Ok(crate::isrc_crosswalk::Lookup::Found { recording, cached: false })
@@ -3284,6 +3290,18 @@ fn refreshed_request_track(original: &Track, fresh: &Track) -> Option<Track> {
             {
                 result.provenance["recordingId"] = json!(recording);
                 result.provenance["playbackLastfmMusicBrainzProof"] = proof.clone();
+                if manual["isrc"] != true && proof["isrcAuthority"] == "musicbrainz-exact-recording" {
+                    if let Some(code) = proof["isrc"].as_str().and_then(crate::recording_identity::normalize_isrc) {
+                        let existing_codes = original.provenance["catalog"]["isrcs"].as_array().into_iter().flatten()
+                            .filter_map(Value::as_str).filter_map(crate::recording_identity::normalize_isrc)
+                            .chain(old.isrc.clone()).collect::<std::collections::BTreeSet<_>>();
+                        if original.isrc.as_deref().is_none_or(|value|
+                            crate::recording_identity::normalize_isrc(value).as_deref() == Some(code.as_str()))
+                            && (existing_codes.is_empty() || (existing_codes.len() == 1 && existing_codes.contains(&code))) {
+                            result.isrc = Some(code);
+                        }
+                    }
+                }
                 if result.album.is_none() && manual["album"] != true {
                     result.album = proof["album"].as_str().filter(|album| !album.is_empty()).map(str::to_owned);
                 }
@@ -16657,6 +16675,26 @@ mod tests {
         assessment.proof_strength = ProofStrength::RecordingIdentifier;
         settings.matching_level = crate::recording_match::MatchLevel::Balanced;
         assert!(!youtube_music_policy_assessment_allowed(&assessment, &settings));
+    }
+
+    #[test]
+    fn lastfm_isrc_overlay_preserves_manual_and_conflicting_values() {
+        let artist = "01234567-89ab-cdef-0123-456789abcdef";
+        let recording = "11234567-89ab-cdef-0123-456789abcdef";
+        let original = Track { provider:"lastfm".into(), provider_id:"row".into(),
+            title:"Song".into(), artist:"Artist".into(),
+            provenance:json!({"artistRef":{"provider":"musicbrainz","id":artist}}), ..Track::default() };
+        let mut fresh = original.clone();
+        fresh.provenance["playbackLastfmMusicBrainzProof"] = json!({"provider":"musicbrainz","verified":true,
+            "artistMbid":artist,"recordingMbid":recording,"isrc":"USC4R2218190",
+            "isrcAuthority":"musicbrainz-exact-recording"});
+        assert_eq!(refreshed_request_track(&original, &fresh).unwrap().isrc.as_deref(), Some("USC4R2218190"));
+        let mut manual = original.clone();
+        manual.provenance["manualFields"] = json!({"isrc":true});
+        assert!(refreshed_request_track(&manual, &fresh).unwrap().isrc.is_none());
+        let mut conflict = original.clone();
+        conflict.isrc = Some("USABC1234567".into());
+        assert_eq!(refreshed_request_track(&conflict, &fresh).unwrap().isrc.as_deref(), Some("USABC1234567"));
     }
 
     #[test]
