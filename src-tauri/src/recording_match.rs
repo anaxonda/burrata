@@ -5415,6 +5415,16 @@ fn assess_prepared_inner(
         && runtime != Comparison::Agree
         && !flexible_runtime_close
         && !configured_length_alternative;
+    // A named performance or mix can share its title with a materially
+    // different recording. Flexible's broad ordinary runtime tolerance must
+    // not silently grant the separate different-lengths permission here.
+    // An independently bound recording retains its existing identity policy.
+    let requested_categories = crate::recording_identity::version_categories(&requested_semantic);
+    let explicit_edition_length_conflict = level == MatchLevel::Flexible
+        && (requested_categories.performance || requested_categories.mix)
+        && !exact_recording_bound
+        && runtime == Comparison::Conflict
+        && !(options.allow_different_lengths && configured_length_alternative);
     let timing_near = target_runtime
         .zip(candidate_runtime)
         .is_some_and(|(a, b)| (a - b).abs() <= 2.0_f64.max((a * 0.03).min(8.0)));
@@ -5696,6 +5706,7 @@ fn assess_prepared_inner(
         || facts.restricted
         || preview_too_short
         || configured_length_conflict
+        || explicit_edition_length_conflict
         || title == Comparison::Conflict
         || work == Comparison::Conflict
         || (artists == Comparison::Conflict && !alternative)
@@ -10251,6 +10262,41 @@ mod tests {
         assert!(!known
             .reasons
             .contains(&MatchReason::DurationLimitUnavailable));
+    }
+
+    #[test]
+    fn flexible_named_mix_requires_length_opt_in_for_material_runtime_difference() {
+        let mut request = track();
+        request.version = Some("Tiësto Remix".into());
+        request.duration_seconds = Some(196.0);
+        request.isrc = None;
+        let mut candidate = cand();
+        candidate.title = "Song (Tiësto Remix)".into();
+        candidate.duration_seconds = Some(224.0);
+        candidate.source_metadata = Some(json!({
+            "catalogTitle":"Song (Tiësto Remix)", "artists":["Main Artist"],
+            "artistCount":1, "duration":224.0, "verified":true
+        }));
+        let off = FlexibleMatchingOptions::default();
+        let on = FlexibleMatchingOptions {
+            allow_different_lengths: true,
+            max_longer_by_seconds: 30,
+            ..off
+        };
+        for stage in [MatchStage::Search, MatchStage::Resolved] {
+            assert_eq!(assess_with_options(&request, &candidate, MatchLevel::Flexible, stage, &off).action, MatchAction::Reject);
+            assert_ne!(assess_with_options(&request, &candidate, MatchLevel::Flexible, stage, &on).action, MatchAction::Reject);
+            let bounded = FlexibleMatchingOptions { max_longer_by_seconds: 27, ..on };
+            assert_eq!(assess_with_options(&request, &candidate, MatchLevel::Flexible, stage, &bounded).action, MatchAction::Reject);
+        }
+        request.version = Some("Live".into());
+        candidate.title = "Song (Live)".into();
+        candidate.source_metadata.as_mut().unwrap()["catalogTitle"] = json!("Song (Live)");
+        assert_eq!(assess_with_options(&request, &candidate, MatchLevel::Flexible, MatchStage::Resolved, &off).action, MatchAction::Reject);
+        request.version = None;
+        candidate.title = "Song".into();
+        candidate.source_metadata.as_mut().unwrap()["catalogTitle"] = json!("Song");
+        assert_ne!(assess_with_options(&request, &candidate, MatchLevel::Flexible, MatchStage::Resolved, &off).action, MatchAction::Reject);
     }
 
     #[test]
