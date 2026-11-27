@@ -151,12 +151,16 @@ pub(super) fn accepts_with_aliases(
     settings: &Settings,
     aliases: &crate::artist_credit_aliases::VerifiedPlaybackArtistAliases,
 ) -> bool {
+    let exact_youtube_music = crate::playback_sources::exact_youtube_music_selection(request);
     if matches!(
         request.provider.as_str(),
-        "local" | "radio" | "youtube" | "soundcloud" | "import"
-    ) || request.provenance.get("portablePlaybackSource").is_some()
+        "local" | "radio" | "soundcloud" | "import"
+    ) || (!exact_youtube_music && (
+        request.provider == "youtube"
+            || crate::playback_sources::source_resolution_is_pinned(request, false, settings, false)
+    ))
+        || request.provenance.get("portablePlaybackSource").is_some()
         || request.playback_range.is_some()
-        || crate::playback_sources::source_resolution_is_pinned(request, false, settings, false)
         || asset.track.playback_range.is_some()
         || asset.track.provenance["automaticExcerpt"].is_object()
         || asset.track.provenance["chapter"].is_object()
@@ -172,6 +176,15 @@ pub(super) fn accepts_with_aliases(
     let Some(candidate) = candidate(asset) else {
         return false;
     };
+    if exact_youtube_music {
+        return candidate.provider == "youtube"
+            && candidate.id == request.id
+            && crate::acquisition::validate_source_url(&candidate.url, "youtube").is_ok()
+            && crate::acquisition::youtube_video_id(&candidate.url).as_deref()
+                == Some(request.provider_id.as_str())
+            && request.duration_seconds.zip(asset.duration_seconds)
+                .is_some_and(|(expected, actual)| (expected - actual).abs() <= 2.0);
+    }
     let exact_accept = |assessment: crate::recording_match::MatchAssessment| {
         assessment.action == MatchAction::Accept
             && assessment.relationship == MatchRelationship::Exact
@@ -235,8 +248,10 @@ pub(super) fn find(
     }
     if matches!(
         request.provider.as_str(),
-        "local" | "radio" | "youtube" | "soundcloud" | "import"
-    ) {
+        "local" | "radio" | "soundcloud" | "import"
+    ) || (request.provider == "youtube"
+        && !crate::playback_sources::exact_youtube_music_selection(request))
+    {
         return Ok(None);
     }
     let Some(duration) = request

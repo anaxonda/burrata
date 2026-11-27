@@ -1322,6 +1322,9 @@ pub(super) fn accept_with_audio_fingerprint(
     } = rejection;
     if resolved.id != candidate.id
         || !crate::acoustid_verification::metadata_only_blockers(&assessment)
+        || crate::acoustid_verification::ExpectedRecording::from_track(track)
+            .and_then(|expected| expected.recording_id)
+            .is_some_and(|expected| !expected.eq_ignore_ascii_case(recording_id))
     {
         return None;
     }
@@ -1660,12 +1663,91 @@ pub(super) fn cached_direct_allowed(
         MatchStage::Resolved,
         options,
     );
-    a.action == MatchAction::Accept && a.relationship != MatchRelationship::Alternative
+    (a.action == MatchAction::Accept && a.relationship != MatchRelationship::Alternative)
+        || (m["assessment"]["proofStrength"] == "audioFingerprint"
+            && cached_exact_fingerprint_allows_direct(store, track, candidate, &a))
+}
+
+/// An independently confirmed MusicBrainz ID can carry a verified locator
+/// past the same incomplete credits that required a fingerprint on first
+/// play. The caller still checks the fresh video, channel, title and runtime
+/// against the persisted source anchors before opening the stream.
+fn cached_exact_fingerprint_allows_direct(
+    store: &Store,
+    track: &Track,
+    candidate: &Candidate,
+    assessment: &MatchAssessment,
+) -> bool {
+    if candidate.provider != "youtube"
+        || !crate::acoustid_verification::metadata_only_blockers(assessment)
+    {
+        return false;
+    }
+    let Some(expected) = crate::acoustid_verification::ExpectedRecording::from_track(track)
+        .and_then(|identity| identity.recording_id)
+    else {
+        return false;
+    };
+    matches!(
+        crate::acoustid_verification::cached_verdict(store, track, candidate),
+        Some(crate::acoustid_verification::Verdict::Confirmed { recording_id, .. })
+            if recording_id == expected
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_fingerprint_fast_path_requires_exact_recording_without_conflicting_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("library.db")).unwrap();
+        let recording_id = "00000000-0000-4000-8000-000000000001";
+        let other_id = "00000000-0000-4000-8000-000000000002";
+        let track = Track {
+            provider: "musicbrainz".into(),
+            provider_id: recording_id.into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            ..Track::default()
+        };
+        let candidate = Candidate {
+            id: "youtube:abcdefghijk".into(),
+            provider: "youtube".into(),
+            ..Candidate::default()
+        };
+        let mut assessment = MatchAssessment {
+            relationship: MatchRelationship::Unresolved,
+            action: MatchAction::Inspect,
+            alternative_kind: None,
+            reasons: vec![],
+            dimensions: recording_match::MatchDimensions {
+                title: Comparison::Agree,
+                artists: Comparison::Unknown,
+                guests: Comparison::Unknown,
+                version: Comparison::Unknown,
+                runtime: Comparison::Agree,
+                isrc: Comparison::Unknown,
+                work: Comparison::Unknown,
+            },
+            proof_strength: ProofStrength::MetadataOnly,
+            evidence: None,
+        };
+        let save = |observed_id| {
+            store.set_retained_acoustid_verification(
+                &format!("{}|mbid:{recording_id}", candidate.id),
+                &json!({"verdict":{"verdict":"confirmed","recordingId":observed_id,"score":0.97}}),
+            ).unwrap();
+        };
+        assert!(!cached_exact_fingerprint_allows_direct(&store, &track, &candidate, &assessment));
+        save(other_id);
+        assert!(!cached_exact_fingerprint_allows_direct(&store, &track, &candidate, &assessment));
+        save(recording_id);
+        assert!(cached_exact_fingerprint_allows_direct(&store, &track, &candidate, &assessment));
+        assessment.dimensions.version = Comparison::Conflict;
+        assert!(!cached_exact_fingerprint_allows_direct(&store, &track, &candidate, &assessment));
+    }
 
     #[tokio::test]
     async fn verified_musicbrainz_disc_uses_fresh_extracted_movement_and_roster() {

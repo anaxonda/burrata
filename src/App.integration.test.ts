@@ -6677,6 +6677,7 @@ describe("saved recording navigation", () => {
       [1, { provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000" }, "releases"],
       [2, { provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000" }, "tracks"],
       [3, { provider: "discogs", id: "12345" }, "overview"],
+      [4, { provider: "youtube-music", id: "UCkbbMCA40i18i7UdjayMPAg" }, "releases"],
     ] as const) {
       handler({ event: "automation-ui-navigation", id: index, payload: {
         requestId: `catalog-section-${index}`, target: { kind: "catalog_artist", catalogArtist: artist, catalogArtistSection: section },
@@ -6824,6 +6825,7 @@ describe("saved recording navigation", () => {
       [2, { provider: "discogs", id: "18446744073709551616" }, "overview"],
       [3, { provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000" }, "local"],
       [4, { provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000", script: "ignored" }, "overview"],
+      [5, { provider: "youtube-music", id: "not-a-channel" }, "releases"],
     ] as const) {
       handler({ event: "automation-ui-navigation", id: index, payload: { requestId: `invalid-catalog-${index}`,
         target: { kind: "catalog_artist", catalogArtist: artist, catalogArtistSection: section } } });

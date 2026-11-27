@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Track } from "./types";
-import { albumLookupArtist, directCatalogAlbumTarget, freshSpotifyAlbumContext } from "./album-navigation";
+import { albumLookupArtist, directCatalogAlbumTarget, freshSpotifyAlbumContext, youtubeMusicArtist } from "./album-navigation";
 const track: Track = {id:"youtube:u_TSn1iO-hg",provider:"youtube",providerId:"u_TSn1iO-hg",sourceUrl:"https://music.youtube.com/watch?v=u_TSn1iO-hg",title:"Song",artist:"Main Act, Guest",album:"Album",favorite:false,provenance:{artistCredits:[{name:"Main Act"},{name:"Guest"}]}};
 
 it("restores only a validated album locator from the exact unchanged Spotify recording",()=>{
@@ -46,4 +46,19 @@ it("opens the edition already assigned to a verified MusicBrainz recording resul
     provenance };
   expect(directCatalogAlbumTarget(imported)?.release.release).toEqual({ provider, id: releaseId });
   expect(directCatalogAlbumTarget({ ...imported, provenance: { ...provenance, manualFields: { album: true } } })).toBeNull();
+});
+
+
+it("opens an exact YouTube Music album and credited artist for a typed track", () => {
+  const artist = { provider: "youtube-music", id: "UCkbbMCA40i18i7UdjayMPAg" };
+  const id = "MPREb_example";
+  const selected: Track = {
+    ...track,
+    sourceUrl: `https://www.youtube.com/watch?v=${track.providerId}`,
+    provenance: { catalogProvider: "youtube-music", releaseId: id, artistCredits: [{ artist, name: "Main Act" }] },
+  };
+  expect(directCatalogAlbumTarget(selected)?.release.release).toEqual({ provider: "youtube-music", id });
+  expect(youtubeMusicArtist(selected)).toEqual(artist);
+  expect(directCatalogAlbumTarget({ ...selected, sourceUrl: track.sourceUrl })).toBeNull();
+  expect(youtubeMusicArtist({ ...selected, id: "youtube:wrong-video" })).toBeNull();
 });

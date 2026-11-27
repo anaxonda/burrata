@@ -2,7 +2,7 @@
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ArtistProfile, ArtistReleasePage, ArtistReleaseRef, ArtistSearchResult } from "./lib/artist-types";
+import type { ArtistProfile, ArtistRef, ArtistReleasePage, ArtistReleaseRef, ArtistSearchResult } from "./lib/artist-types";
 import type { Track } from "./lib/types";
 
 vi.mock("svelte", async () => {
@@ -336,10 +336,15 @@ describe("ArtistPage", () => {
     expect(target.querySelector<HTMLButtonElement>("button")?.textContent).not.toContain("Load more artists");
   });
   it("deduplicates repeated release identities across pages while keeping master and release URLs distinct", async () => {
-    const first = release("same", "Release", "https://musicbrainz.org/release/same", "Album");
+    const masterUrl = "https://www.discogs.com/master/123";
+    const first: ArtistReleaseRef = {
+      ...release("123", "Release", "https://www.discogs.com/release/123", "Album"),
+      release: { provider: "discogs", id: "123" }, identityLinks: [masterUrl],
+    };
+    const master = { ...first, identityLinks: [], sourceUrl: masterUrl };
     const target = render({ initialArtistRef: { provider: "musicbrainz", id: "artist-1" }, initialSection: "releases",
       getArtistProfile: async () => profile(artist("artist-1"), emptyReleasePage("artist-1", [first], "next")),
-      getArtistReleases: async () => emptyReleasePage("artist-1", [first, { ...first, sourceUrl: "https://musicbrainz.org/release/master/same" }]),
+      getArtistReleases: async () => emptyReleasePage("artist-1", [first, master]),
     });
     await settle();
     [...target.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("Load more releases"))?.click();
@@ -661,7 +666,8 @@ describe("ArtistPage", () => {
     const ref = artist("editions", "Edition Artist");
     const first = release("first", "Shared Album", "https://musicbrainz.org/release/first", "Album");
     first.year = 2002;
-    const second = { ...release("second", "Shared Album", "https://musicbrainz.org/release/second", "Album"), year: 2010 };
+    first.releaseGroupId = "188892cf-19ce-46c6-9f3d-f3b31bf61c32";
+    const second = { ...release("second", "Shared Album", "https://musicbrainz.org/release/second", "Album"), year: 2010, releaseGroupId: first.releaseGroupId };
     const results: Record<string, (tracks: import("./lib/types").Track[]) => void> = {};
     const trackFor = (id: string, title: string) => ({ id, provider: "musicbrainz", providerId: id, sourceUrl: "", artist: "Edition Artist", title, favorite: false, provenance: {} });
     const target = render({ initialArtistRef: ref.artist, initialSection: "releases",
@@ -688,6 +694,7 @@ describe("ArtistPage", () => {
     const ref = artist("chronology", "Chronology Artist");
     const albumA = release("a", "Early Record", "https://musicbrainz.org/release/a", "Album"); albumA.year = 2012;
     const albumAReissue = release("a-reissue", "Early Record", "https://musicbrainz.org/release/a-reissue", "Album"); albumAReissue.year = 2024;
+    albumA.releaseGroupId = albumAReissue.releaseGroupId = "9de49424-740a-4ae2-a237-0340f2536016";
     const albumB = release("b", "Later Record", "https://musicbrainz.org/release/b", "Album"); albumB.year = 2016;
     const target = render({ initialArtistRef: ref.artist, initialSection: "releases", getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [albumB, albumAReissue, albumA])) });
     await settle();
@@ -772,15 +779,56 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".catalog-count")?.textContent).toContain("3 albums loaded");
   });
 
-  it("groups a legacy cross-provider edition with its only matching MusicBrainz group", async () => {
+  it("requires identity evidence to group cross-provider releases even when there is one same-title candidate", async () => {
     const ref = artist("single-title-group", "Single Group Artist");
     const group = release("unique-group", "Unique Album", "https://musicbrainz.org/release-group/unique-group", "Album");
     const otherProvider: ArtistReleaseRef = { ...release("discogs-unique", "Unique Album", "https://discogs.com/release/456", "Album"), release: { provider: "discogs", id: "456" } };
     const target = render({ initialArtistRef: ref.artist, initialSection: "releases",
       getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [group, otherProvider])) });
     await settle();
+    expect(target.querySelectorAll(".release-card")).toHaveLength(2);
+    expect(target.querySelector('[aria-label="Edition of Unique Album"]')).toBeNull();
+  });
+
+  it("shows the primary discography while linked pages load and uses the chosen source’s exact artist and edition", async () => {
+    const primary = artist("linked-discography", "Linked Artist");
+    const youtubeArtist = { provider: "youtube-music", id: "UCabcdefghijklmnopqrstuv" } as const;
+    const youtubeUrl = "https://music.youtube.com/browse/MPREb_linked_album";
+    const mbAlbum = release("linked-album", "Linked Album", "https://musicbrainz.org/release/linked-album", "Album");
+    mbAlbum.identityLinks = [youtubeUrl];
+    const youtubeAlbum: ArtistReleaseRef = {
+      ...mbAlbum, identityLinks: [], release: { provider: "youtube-music", id: "MPREb_linked_album" }, sourceUrl: youtubeUrl,
+    };
+    let resolveYoutube!: (page: ArtistReleasePage) => void;
+    const getArtistReleases = vi.fn((_artist: ArtistRef) => new Promise<ArtistReleasePage>(resolve => { resolveYoutube = resolve; }));
+    const getReleaseTracks = vi.fn(async () => []);
+    const target = render({
+      initialArtistRef: primary.artist, initialSection: "releases", getArtistReleases, getReleaseTracks,
+      getArtistProfile: async () => ({
+        ...profile(primary, emptyReleasePage(primary.artist.id, [mbAlbum])),
+        links: [
+          { label: "YouTube Music", url: `https://music.youtube.com/channel/${youtubeArtist.id}` },
+          { label: "YouTube", url: "https://www.youtube.com/channel/UCzyxwvutsrqponmlkjihgfe" },
+        ],
+      }),
+    });
+    await settle();
+    expect(target.querySelector(".release-list")?.textContent).toContain("Linked Album");
+    expect(target.textContent).toContain("Loading YouTube Music releases");
+    expect(getArtistReleases).toHaveBeenCalledExactlyOnceWith(youtubeArtist, null);
+    expect(getReleaseTracks).not.toHaveBeenCalled();
+
+    resolveYoutube({ artist: youtubeArtist, items: [youtubeAlbum], nextCursor: null, sourceCoverage: [], warnings: [] });
+    await settle();
     expect(target.querySelectorAll(".release-card")).toHaveLength(1);
-    expect(target.querySelector<HTMLSelectElement>('[aria-label="Edition of Unique Album"]')?.options.length).toBe(2);
+    const edition = target.querySelector<HTMLSelectElement>('[aria-label="Edition of Linked Album"]')!;
+    expect([...edition.options].map(option => option.value)).toEqual(expect.arrayContaining([mbAlbum.sourceUrl, youtubeUrl]));
+    edition.value = youtubeUrl;
+    edition.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    target.querySelector<HTMLButtonElement>(".album-title")!.click();
+    await settle();
+    expect(getReleaseTracks).toHaveBeenCalledExactlyOnceWith(youtubeAlbum, youtubeArtist);
   });
 
   it("loads MusicBrainz editions only on request and uses the selected exact edition for tracks", async () => {
@@ -862,7 +910,8 @@ describe("ArtistPage", () => {
   it("ignores duplicate and stale save requests when the selected edition changes", async () => {
     const ref = artist("save-stale", "Save Artist");
     const first = release("save-first", "Shared Save", "https://musicbrainz.org/release/save-first", "Album"); first.year = 2002;
-    const second = { ...release("save-second", "Shared Save", "https://musicbrainz.org/release/save-second", "Album"), year: 2010 };
+    first.releaseGroupId = "c59d409f-3b75-450a-b41b-c2913d9619e4";
+    const second = { ...release("save-second", "Shared Save", "https://musicbrainz.org/release/save-second", "Album"), year: 2010, releaseGroupId: first.releaseGroupId };
     let finishLoad!: (tracks: Track[]) => void;
     const getReleaseTracks = vi.fn(() => new Promise<Track[]>(resolve => { finishLoad = resolve; }));
     const onSaveAlbumToLibrary = vi.fn(async () => {});

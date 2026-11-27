@@ -754,6 +754,28 @@ impl RecordingIdentity {
     }
 }
 
+/// Return the single ISRC available for catalog lookup. Search rows can copy
+/// the first code from a catalog recording with multiple ISRCs, so reconcile
+/// it with the entire catalog list before choosing a recording automatically.
+pub(crate) fn catalog_lookup_isrc(track: &Track) -> Option<String> {
+    let identity = RecordingIdentity::from_track(track);
+    if identity.identifier_conflict {
+        return None;
+    }
+    if track.provenance["manualFields"]["isrc"] == true {
+        return identity.isrc;
+    }
+    let mut codes = track.provenance["catalog"]["isrcs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(normalize_isrc)
+        .chain(identity.isrc)
+        .collect::<BTreeSet<_>>();
+    (codes.len() == 1).then(|| codes.pop_first()).flatten()
+}
+
 /// Promote compatible nested evidence without changing user-entered tags.
 pub fn hydrate_identifiers(track: &mut Track) {
     if track.provenance["manualFields"]["isrc"] == true {

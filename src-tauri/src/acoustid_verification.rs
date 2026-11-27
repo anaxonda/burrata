@@ -104,7 +104,13 @@ impl ExpectedRecording {
         } else if catalog["provider"] == "musicbrainz" && catalog["verified"] == true {
             catalog["recordingId"].as_str()
         } else {
-            None
+            crate::artist_credit_aliases::verified_occurrence_ids(track)
+                .filter(|(release_id, _, _)| {
+                    let url = format!("https://musicbrainz.org/release/{release_id}");
+                    track.source_url == url
+                        && track.provenance["sourceUrl"].as_str() == Some(url.as_str())
+                })
+                .map(|(_, recording_id, _)| recording_id)
         }
         .map(str::trim)
         .filter(|id| valid_mbid(id))
@@ -222,7 +228,7 @@ pub(crate) fn decide(expected: &ExpectedRecording, response: &Value) -> Option<V
                 continue;
             }
             let named = expected.recording_id.as_deref() == Some(id.as_str());
-            if named || expected.agrees_with(recording) {
+            if named || (expected.recording_id.is_none() && expected.agrees_with(recording)) {
                 if best.as_ref().is_none_or(|(_, previous)| score > *previous) {
                     best = Some((id, score));
                 }
@@ -450,11 +456,33 @@ pub(crate) fn cached_verdict(
 ) -> Option<Verdict> {
     let expected = ExpectedRecording::from_track(track)?;
     let source = supported_source(candidate)?;
+    lookup_cached_verdict(store, &source, &expected)
+}
+
+fn lookup_cached_verdict(store: &Store, source: &str, expected: &ExpectedRecording) -> Option<Verdict> {
+    read_cached_verdict(store, &cache_key(source, expected), expected).or_else(|| {
+        // Release rows used to have metadata-only keys. An older positive
+        // still applies if it actually names this exact recording.
+        expected.recording_id.as_ref()?;
+        let mut metadata = expected.clone();
+        metadata.recording_id = None;
+        let verdict = read_cached_verdict(store, &cache_key(source, &metadata), expected)?;
+        matches!(verdict, Verdict::Confirmed { .. }).then_some(verdict)
+    })
+}
+
+fn read_cached_verdict(store: &Store, key: &str, expected: &ExpectedRecording) -> Option<Verdict> {
     let value = store
-        .retained_acoustid_verification(&cache_key(&source, &expected))
+        .retained_acoustid_verification(key)
         .ok()
         .flatten()?;
-    serde_json::from_value(value["verdict"].clone()).ok()
+    let verdict = serde_json::from_value(value["verdict"].clone()).ok()?;
+    if let Verdict::Confirmed { recording_id, .. } = &verdict {
+        if expected.recording_id.as_ref().is_some_and(|id| id != recording_id) {
+            return None;
+        }
+    }
+    Some(verdict)
 }
 
 /// Inputs for one fingerprint: the excerpt is produced by the caller.
@@ -491,13 +519,7 @@ where
         return Outcome::Skipped(SkipReason::UnsupportedSource);
     };
     let key = cache_key(&source, &expected);
-    if let Some(verdict) = request
-        .store
-        .retained_acoustid_verification(&key)
-        .ok()
-        .flatten()
-        .and_then(|value| serde_json::from_value::<Verdict>(value["verdict"].clone()).ok())
-    {
+    if let Some(verdict) = lookup_cached_verdict(request.store, &source, &expected) {
         return Outcome::Verdict {
             verdict,
             cached: true,
@@ -887,11 +909,52 @@ mod tests {
         let low = json!({"status":"ok","results":[result(0.5, REQUESTED, "Clair de lune")]});
         assert_eq!(decide(&expected, &low), Some(Verdict::NoMatch));
         assert_eq!(decide(&expected, &json!({"status":"error"})), None);
-        // Title, artist and runtime agreement confirms a duplicate MBID.
+        // Shared metadata cannot confirm another recording of the same song.
         let duplicate = json!({"status":"ok","results":[result(0.95, OTHER, "Clair de Lune")]});
-        assert!(matches!(
+        assert_eq!(
             decide(&expected, &duplicate),
-            Some(Verdict::Confirmed { .. })
+            Some(Verdict::Different { recording_ids: vec![OTHER.into()] })
+        );
+        let both = json!({"status":"ok","results":[
+            result(0.99, OTHER, "Clair de Lune"),
+            result(0.95, REQUESTED, "Clair de Lune"),
+        ]});
+        assert!(matches!(decide(&expected, &both), Some(Verdict::Confirmed { recording_id, .. })
+            if recording_id == REQUESTED));
+    }
+
+    #[tokio::test]
+    async fn musicbrainz_release_row_ignores_legacy_confirmation_of_a_different_recording() {
+        let (_directory, store) = store();
+        let limiter = tokio::sync::Mutex::new(Limiter::default());
+        let release = "d0b8d1b1-05c3-4422-ae75-a5aae859d8dd";
+        let release_url = format!("https://musicbrainz.org/release/{release}");
+        let provider_id = format!("musicbrainz:{release}:1:2:1:{REQUESTED}");
+        let track = Track {
+            id: format!("catalog:{provider_id}"),
+            provider: "catalog".into(),
+            provider_id,
+            source_url: release_url.clone(),
+            provenance: json!({
+                "sourceKind":"catalog", "catalogProvider":"musicbrainz", "sourceUrl":release_url,
+                "releaseId":release, "recordingId":REQUESTED, "trackGuid":OTHER, "mediumPosition":1,
+                "trackPosition":"2", "occurrence":1,
+            }),
+            ..kunzel()
+        };
+        let expected = ExpectedRecording::from_track(&track).unwrap();
+        assert_eq!(expected.recording_id.as_deref(), Some(REQUESTED));
+        let key = cache_key(&candidate().id, &expected);
+        let stale = Verdict::Confirmed { recording_id: OTHER.into(), score: 0.99 };
+        store.set_retained_acoustid_verification(&key, &json!({"verdict":stale})).unwrap();
+        assert!(cached_verdict(&store, &track, &candidate()).is_none());
+        let transport = MockTransport::new(vec![(200, json!({"status":"ok","results":[
+            result(0.95, REQUESTED, "Clair de lune"),
+        ]}))]);
+        assert!(matches!(
+            run(&store, &track, &uncertain(), Some("test-key"), &transport, &limiter).await,
+            Outcome::Verdict { verdict: Verdict::Confirmed { recording_id, .. }, cached: false }
+                if recording_id == REQUESTED
         ));
     }
 

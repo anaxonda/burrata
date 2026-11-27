@@ -18,6 +18,7 @@ pub(crate) enum SearchQueryReason {
     ParentWorkContext,
     SoundtrackContextFallback,
     ReleaseContextFallback,
+    EditionReleaseContext,
     CatalogLabelContext,
 }
 
@@ -194,6 +195,14 @@ impl SearchPlan {
             SearchQueryReason::CanonicalIdentity
         };
         if let Some(artist) = canonical_artist.as_deref() {
+            if let Some(title) = edition_release_query_title(track, &rendered_title) {
+                push_query(
+                    &mut queries,
+                    artist,
+                    &title,
+                    SearchQueryReason::EditionReleaseContext,
+                );
+            }
             push_query(&mut queries, artist, &rendered_title, canonical_reason);
         }
         // A long collaboration credit rarely appears verbatim in an upload
@@ -329,6 +338,51 @@ impl SearchPlan {
         }
         Self { queries }
     }
+}
+
+/// A named mix or live release can locate its specific cut when the recording
+/// has no usable ISRC. Keep the plain query as a fallback and leave verification
+/// against the original track unchanged.
+fn edition_release_query_title(track: &Track, rendered_title: &str) -> Option<String> {
+    let album = track.album.as_deref()?.trim();
+    let album_key = crate::matching::normalize(album);
+    if album_key.is_empty()
+        || album.len() > 140
+        || rendered_title.is_empty()
+        || rendered_title.len() + album.len() > 300
+        || album.chars().any(char::is_control)
+        || track.playback_range.is_some()
+        || track.provenance["catalog"]["verified"] != true
+        || crate::matching::normalize(rendered_title).contains(album_key.as_str())
+    {
+        return None;
+    }
+    let named_release = format!(" {album_key} ");
+    let contextual_release = [
+        " dj mix ",
+        " nonstop mix ",
+        " non stop mix ",
+        " continuous mix ",
+        " live at ",
+        " live from ",
+        " in concert ",
+    ]
+    .iter()
+    .any(|phrase| named_release.contains(*phrase));
+    let title = crate::recording_identity::parse_recording_text(&track.title);
+    let named_version = title
+        .semantic_versions()
+        .chain(track.version.as_deref())
+        .any(|label| {
+            let version = crate::recording_identity::version_categories(label);
+            version.mix || version.performance
+        });
+    if !(contextual_release || named_version)
+        || crate::recording_identity::catalog_lookup_isrc(track).is_some()
+    {
+        return None;
+    }
+    Some(format!("{rendered_title} {album}"))
 }
 
 fn classical_catalog_query_title(track: &Track) -> Option<String> {
@@ -531,6 +585,27 @@ mod tests {
             .queries
             .iter()
             .any(|query| query.text.contains("Ignored Extra")));
+    }
+
+    #[test]
+    fn edition_context_uses_verified_mix_release_when_isrc_is_missing() {
+        let mut track = Track {
+            title: "Song".into(),
+            artist: "Artist".into(),
+            album: Some("Summer Nonstop Mix".into()),
+            provenance: json!({"catalog":{"verified":true}}),
+            ..Track::default()
+        };
+        let plan = SearchPlan::for_track(&track, &[]);
+        assert_eq!(plan.queries[0].reason, SearchQueryReason::EditionReleaseContext);
+        assert_eq!(plan.queries[0].text, "Artist Song Summer Nonstop Mix");
+        assert_eq!(plan.queries[1].text, "Artist Song");
+
+        track.isrc = Some("USABC1234567".into());
+        assert_eq!(SearchPlan::for_track(&track, &[]).queries[0].text, "Artist Song");
+        track.isrc = None;
+        track.album = Some("Ordinary Album".into());
+        assert_eq!(SearchPlan::for_track(&track, &[]).queries[0].text, "Artist Song");
     }
 
     #[test]

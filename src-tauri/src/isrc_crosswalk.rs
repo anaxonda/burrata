@@ -127,25 +127,7 @@ impl CrosswalkRecording {
     }
 }
 
-/// The single ISRC playback may cross-reference: an unambiguous request code.
-pub(crate) fn request_isrc(track: &Track) -> Option<String> {
-    let identity = crate::recording_identity::RecordingIdentity::from_track(track);
-    if identity.identifier_conflict {
-        return None;
-    }
-    identity.isrc.or_else(|| {
-        // MusicBrainz recordings list their ISRCs on the catalog row.
-        let codes = track.provenance["catalog"]["isrcs"].as_array()?;
-        let mut unique = codes
-            .iter()
-            .filter_map(Value::as_str)
-            .filter_map(normalize_isrc)
-            .collect::<Vec<_>>();
-        unique.sort();
-        unique.dedup();
-        (unique.len() == 1).then(|| unique.remove(0))
-    })
-}
+pub(crate) use crate::recording_identity::catalog_lookup_isrc as request_isrc;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Lookup {
@@ -322,6 +304,17 @@ mod tests {
             "artist":{"id":1,"name":"BLACKPINK"},
             "album":{"id":2,"title":"SQUARE UP"},
             "contributors":[{"id":1,"name":"BLACKPINK","role":"Main"}]})
+    }
+
+    #[test]
+    fn a_search_rows_first_isrc_does_not_hide_other_catalog_codes() {
+        let mut track = blackpink();
+        track.provenance["catalog"]["isrcs"] = json!([ISRC, "USAAA0000001"]);
+        assert_eq!(request_isrc(&track), None);
+        track.provenance["catalog"]["isrcs"] = json!([ISRC, "KR-A40-21-00085"]);
+        assert_eq!(request_isrc(&track).as_deref(), Some(ISRC));
+        track.provenance["catalog"]["isrcs"] = json!(["USAAA0000001"]);
+        assert_eq!(request_isrc(&track), None);
     }
 
     #[tokio::test]

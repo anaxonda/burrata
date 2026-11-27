@@ -54,9 +54,50 @@ export function albumLookupArtist(track: Track): string {
   return track.artist.trim();
 }
 
+export function exactYouTubeMusicTrack(track: Track): boolean {
+  return track.provider === "youtube" && record(track.provenance).catalogProvider === "youtube-music"
+    && /^[\w-]{11}$/.test(track.providerId) && track.id === `youtube:${track.providerId}`
+    && track.sourceUrl === `https://www.youtube.com/watch?v=${track.providerId}`;
+}
+
+function youtubeMusicCredits(value: unknown) {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap(item => {
+    const credit = record(item), artist = record(credit.artist);
+    if (artist.provider !== "youtube-music" || typeof artist.id !== "string" || !/^UC[\w-]{22}$/.test(artist.id)
+      || typeof credit.name !== "string" || !credit.name.trim()) return [];
+    return [{
+      name: credit.name, artist: { provider: "youtube-music" as const, id: artist.id },
+      role: typeof credit.role === "string" ? credit.role : "Artist",
+      sourceUrl: `https://music.youtube.com/channel/${artist.id}`,
+    }];
+  });
+}
+
+export function youtubeMusicArtist(track: Track): ArtistRef | null {
+  if (!exactYouTubeMusicTrack(track)) return null;
+  const credits = youtubeMusicCredits(record(track.provenance).artistCredits);
+  const matching = credits.filter(credit => credit.name === track.artist);
+  return (credits.length === 1 ? credits[0]?.artist : matching.length === 1 ? matching[0]?.artist : null) ?? null;
+}
+
 /** Preserve exact catalog release identities instead of starting a new search. */
 export function directCatalogAlbumTarget(track: Track): { release: ArtistReleaseRef; artist: ArtistRef } | null {
   const provenance = record(track.provenance);
+  if (exactYouTubeMusicTrack(track)) {
+    const releaseId = provenance.releaseId;
+    if (typeof releaseId !== "string" || !/^(?:MPREb_|OLAK5uy_)[\w-]{1,96}$/.test(releaseId)) return null;
+    const albumCredits = youtubeMusicCredits(provenance.albumArtistCredits);
+    const credits = albumCredits.length ? albumCredits : youtubeMusicCredits(provenance.artistCredits);
+    const artist = credits[0]?.artist;
+    if (!artist) return null;
+    const sourceUrl = `https://music.youtube.com/browse/${releaseId}`;
+    return { artist, release: {
+      release: { provider: "youtube-music", id: releaseId }, sourceUrl,
+      title: track.album?.trim() || track.title, tracks: [], credits,
+      releaseDate: track.releaseDate, artworkUrls: track.artworkUrl ? [track.artworkUrl] : [],
+    } };
+  }
   const recordingRow = track.provider === "musicbrainz";
   if (track.provider !== "catalog" && !recordingRow) return null;
   const provider = recordingRow ? "musicbrainz" : provenance.catalogProvider;

@@ -1,5 +1,9 @@
 //! Per-source unified discovery API. The UI can call `search_source` once per
 //! selected source and render each bounded response as it arrives.
+mod public_catalog;
+
+pub(crate) use public_catalog::enrich_deezer_search_track;
+
 use crate::{
     acquisition::{AcquisitionManager, SlskdSearchPoll},
     artists::{mb_credit_name, parse_musicbrainz_credits, ArtistCredentials, ArtistService},
@@ -306,6 +310,9 @@ pub fn source_registry(connections: &ConnectionManager) -> Result<Vec<SourceCapa
     Ok(vec![
         cap("library", &["track"], true, None),
         cap("musicbrainz", &["artist", "album", "track"], true, None),
+        cap("youtube-music", &["artist", "album", "track"], true, None),
+        cap("deezer", &["track"], true, None),
+        cap("itunes", &["track"], true, None),
         cap(
             "discogs",
             &["artist", "album"],
@@ -373,11 +380,14 @@ fn cap(id: &str, kinds: &[&str], enabled: bool, detail: Option<&str>) -> SourceC
         name: match id {
             "library" => "Library",
             "musicbrainz" => "MusicBrainz",
+            "deezer" => "Deezer",
+            "itunes" => "iTunes Search",
             "discogs" => "Discogs",
             "beatport" => "Beatport",
             "traxsource" => "Traxsource",
             "spotify" => "Spotify",
             "youtube" => "YouTube",
+            "youtube-music" => "YouTube Music",
             "soundcloud" => "SoundCloud",
             "bandcamp" => "Bandcamp",
             "soulseek" => "Soulseek",
@@ -953,6 +963,27 @@ impl DiscoveryService {
             warnings: prior_warnings,
         };
         match source_id {
+            "deezer" | "itunes" if kind_ok(&request, "track") => {
+                let (tracks, next_cursor) = if source_id == "deezer" {
+                    public_catalog::search_deezer(
+                        q,
+                        request.isrc.as_deref(),
+                        request.cursor.as_deref(),
+                        limit,
+                    )
+                    .await?
+                } else if request.isrc.is_none() && request.cursor.is_none() {
+                    (public_catalog::search_itunes(q).await?, None)
+                } else {
+                    (Vec::new(), None)
+                };
+                out.results = tracks
+                    .into_iter()
+                    .map(|track| track_result(source_id, track))
+                    .collect();
+                out.next_cursor = next_cursor;
+            }
+            "deezer" | "itunes" => {}
             "spotify" => {
                 let service = remote.ok_or_else(|| {
                     "Connect Spotify in Browser Connections before searching it".to_owned()
@@ -979,6 +1010,86 @@ impl DiscoveryService {
                         )
                         .await?;
                     append_remote_catalog_results(&mut out, "spotify", &page);
+                }
+            }
+            "youtube-music" => {
+                use crate::youtube_music::catalog;
+                let pages = youtube_music_search_pages(request.cursor.as_deref())?;
+                let size = limit.min(25) as u32;
+                let (artists, albums, tracks) = tokio::join!(
+                    async {
+                        if pages[0] > 0 && request.isrc.is_none() && kind_ok(&request, "artist") {
+                            catalog::search_artists(&self.store, q, pages[0], size).await
+                        } else {
+                            Ok((Vec::new(), false))
+                        }
+                    },
+                    async {
+                        if pages[1] > 0 && request.isrc.is_none() && kind_ok(&request, "album") {
+                            catalog::search_albums(&self.store, q, pages[1], size).await
+                        } else {
+                            Ok((Vec::new(), false))
+                        }
+                    },
+                    async {
+                        if pages[2] > 0 && request.isrc.is_none() && kind_ok(&request, "track") {
+                            catalog::search_tracks(&self.store, q, pages[2], size).await
+                        } else {
+                            Ok((Vec::new(), false))
+                        }
+                    },
+                );
+                let mut next = [0; 3];
+                match artists {
+                    Ok((items, more)) => {
+                        next[0] = advance_youtube_music_search_page(pages[0], more);
+                        out.results.extend(items.into_iter().map(|artist| DiscoveryResult {
+                            id: format!("{source_id}:artist:{}", artist.artist.id),
+                            kind: "artist".into(),
+                            source_id: source_id.into(),
+                            title: artist.name.clone(),
+                            subtitle: artist.disambiguation.clone(),
+                            url: Some(artist.source_url.clone()),
+                            artwork_url: artist.image_url.clone(),
+                            track: None,
+                            data: serde_json::to_value(artist).unwrap_or(Value::Null),
+                        }));
+                    }
+                    Err(error) => out.warnings.push(error),
+                }
+                match albums {
+                    Ok((items, more)) => {
+                        next[1] = advance_youtube_music_search_page(pages[1], more);
+                        out.results.extend(items.into_iter().map(|album| DiscoveryResult {
+                            id: format!("{source_id}:album:{}", album.release.id),
+                            kind: "album".into(),
+                            source_id: source_id.into(),
+                            title: album.title.clone(),
+                            subtitle: album.credits.first().map(|credit| credit.name.clone()),
+                            url: Some(album.source_url.clone()),
+                            artwork_url: album.artwork_urls.first().cloned(),
+                            track: None,
+                            data: serde_json::to_value(album).unwrap_or(Value::Null),
+                        }));
+                    }
+                    Err(error) => out.warnings.push(error),
+                }
+                match tracks {
+                    Ok((items, more)) => {
+                        next[2] = advance_youtube_music_search_page(pages[2], more);
+                        for track in items {
+                            let cached = self.store.cache_track(&track)?;
+                            let track = Track { provenance: track.provenance, ..cached };
+                            out.results.push(track_result(source_id, track));
+                        }
+                    }
+                    Err(error) => out.warnings.push(error),
+                }
+                if next != [0; 3] {
+                    out.next_cursor = Some(format!("ytm1:{},{},{}", next[0], next[1], next[2]));
+                }
+                if !out.warnings.is_empty() {
+                    out.complete = false;
                 }
             }
             "monochrome" => {
@@ -1962,6 +2073,24 @@ fn filter_monochrome_track_results(
     }
 }
 
+fn youtube_music_search_pages(cursor: Option<&str>) -> Result<[u32; 3], String> {
+    let Some(cursor) = cursor else {
+        return Ok([1; 3]);
+    };
+    let invalid = || "Invalid YouTube Music search cursor".to_owned();
+    let values = cursor.strip_prefix("ytm1:").ok_or_else(invalid)?;
+    let pages = values
+        .split(',')
+        .map(|value| value.parse::<u32>().ok().filter(|page| *page <= 200))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(invalid)?;
+    pages.try_into().map_err(|_| invalid())
+}
+
+fn advance_youtube_music_search_page(page: u32, more: bool) -> u32 {
+    if more && page < 200 { page + 1 } else { 0 }
+}
+
 /// Convenient entry points for Tauri command registration.
 pub async fn search_source(
     service: &DiscoveryService,
@@ -2754,6 +2883,9 @@ mod tests {
             vec![
                 "library",
                 "musicbrainz",
+                "youtube-music",
+                "deezer",
+                "itunes",
                 "discogs",
                 "youtube",
                 "soundcloud",
@@ -2762,6 +2894,11 @@ mod tests {
                 "soulseek"
             ]
         );
+        for id in ["deezer", "itunes"] {
+            let catalog = registry.iter().find(|source| source.id == id).unwrap();
+            assert!(catalog.enabled);
+            assert_eq!(catalog.kinds, vec!["track"]);
+        }
         assert!(
             !registry
                 .iter()

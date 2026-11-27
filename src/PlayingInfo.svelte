@@ -225,7 +225,7 @@ import { trackSource } from "./lib/source-link";
     return typeof provenance.catalogProvider === "string" ? provenance.catalogProvider : "";
   });
   function providerLabel(provider: string): string {
-    return ({ musicbrainz: "MusicBrainz", discogs: "Discogs", spotify: "Spotify", youtube: "YouTube", soundcloud: "SoundCloud", bandcamp: "Bandcamp", beatport: "Beatport", traxsource: "Traxsource", lastfm: "Last.fm", monochrome: "Monochrome", soulseek: "Soulseek", slskd: "Soulseek" } as Record<string, string>)[provider] || provider;
+    return ({ musicbrainz: "MusicBrainz", discogs: "Discogs", deezer: "Deezer", itunes: "iTunes Search", spotify: "Spotify", youtube: "YouTube", soundcloud: "SoundCloud", bandcamp: "Bandcamp", beatport: "Beatport", traxsource: "Traxsource", lastfm: "Last.fm", monochrome: "Monochrome", soulseek: "Soulseek", slskd: "Soulseek" } as Record<string, string>)[provider] || provider;
   }
   let resizing = $state(false);
   function resizePanel(event: PointerEvent) {

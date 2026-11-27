@@ -240,6 +240,8 @@
     "allow-export-mixxx-playlist",
     "allow-get-song-radio",
     "allow-search-source",
+    "allow-catalog-search-identity-links",
+    "allow-catalog-search-release-links",
     "allow-poll-search-source",
     "allow-inspect-youtube-source",
     "allow-enrich-search-result",

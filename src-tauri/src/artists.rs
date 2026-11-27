@@ -11,6 +11,7 @@ use crate::spotify_mb_crosswalk::{
 use crate::{
     matching,
     models::{Candidate, Chapter, Track},
+    youtube_music::catalog as youtube_music_catalog,
     Store,
 };
 use reqwest::{header, Client, Url};
@@ -411,6 +412,29 @@ impl ArtistService {
         self.get_json(namespace, cache_key, url, ttl, None).await
     }
 
+    pub(crate) async fn musicbrainz_release_for_playback(
+        &self,
+        release_id: &str,
+    ) -> Result<Value, String> {
+        if !valid_crosswalk_mbid(release_id) {
+            return Err("Invalid MusicBrainz release identity".into());
+        }
+        if let Some(release) = self
+            .store
+            .get_provider_cache("artists.release-tracks.musicbrainz", release_id)?
+        {
+            return Ok(release);
+        }
+        self.musicbrainz_json(
+            &format!("release/{release_id}"),
+            &[("inc", "recordings+artist-credits".into())],
+            "playback.musicbrainz-release-tracks.v1",
+            release_id,
+            LIST_TTL,
+        )
+        .await
+    }
+
     async fn discogs_json(
         &self,
         path: &str,
@@ -704,6 +728,19 @@ impl ArtistService {
         }
         if !(1..=200).contains(&page) || !(1..=PAGE_SIZE).contains(&page_size) {
             return Err("Artist search page or page size is out of range".into());
+        }
+        if provider == youtube_music_catalog::PROVIDER {
+            let (results, has_more) =
+                youtube_music_catalog::search_artists(&self.store, query, page, page_size).await?;
+            return Ok(ArtistSearchPage {
+                query: query.into(),
+                page,
+                page_size,
+                total: None,
+                has_more,
+                results,
+                warnings: Vec::new(),
+            });
         }
         if provider == "monochrome" && page > 1 {
             return Ok(ArtistSearchPage {
@@ -1039,6 +1076,15 @@ impl ArtistService {
         if !(1..=200).contains(&page) {
             return Err("Album search page is out of range".into());
         }
+        if provider == youtube_music_catalog::PROVIDER {
+            let (items, has_more) =
+                youtube_music_catalog::search_albums(&self.store, query, page, PAGE_SIZE).await?;
+            return Ok(AlbumSearchPage {
+                items,
+                next_page: (has_more && page < 200).then_some(page + 1),
+                warnings: Vec::new(),
+            });
+        }
         if provider == "monochrome" && page > 1 {
             return Ok(AlbumSearchPage {
                 items: Vec::new(),
@@ -1260,6 +1306,11 @@ impl ArtistService {
         credentials: &ArtistCredentials,
     ) -> Result<Option<String>, String> {
         validate_artist_ref(artist)?;
+        if artist.provider == youtube_music_catalog::PROVIDER {
+            return Ok(youtube_music_catalog::artist_profile(&self.store, artist)
+                .await?
+                .image_url);
+        }
         if artist.provider == "musicbrainz" {
             if let Some(image) = self.cached_musicbrainz_artist_image(&artist.id) {
                 return Ok(Some(image));
@@ -1386,6 +1437,9 @@ impl ArtistService {
         credentials: &ArtistCredentials,
     ) -> Result<ArtistProfile, String> {
         validate_artist_ref(artist)?;
+        if artist.provider == youtube_music_catalog::PROVIDER {
+            return youtube_music_catalog::artist_profile(&self.store, artist).await;
+        }
         let mut warnings = credentials.warnings.clone();
         let mut genres;
         let mut tags;
@@ -1977,6 +2031,9 @@ impl ArtistService {
         album_index: bool,
     ) -> Result<ArtistReleasePage, String> {
         validate_artist_ref(artist)?;
+        if artist.provider == youtube_music_catalog::PROVIDER {
+            return youtube_music_catalog::discography(&self.store, artist, cursor).await;
+        }
         if artist.provider == "monochrome" {
             let data = self
                 .monochrome_json(
@@ -2313,6 +2370,9 @@ impl ArtistService {
         artist: Option<&ArtistRef>,
         credentials: &ArtistCredentials,
     ) -> Result<Vec<Track>, String> {
+        if release.release.provider == youtube_music_catalog::PROVIDER {
+            return youtube_music_catalog::release_tracks(&self.store, release).await;
+        }
         if let Some(artist) = artist {
             validate_artist_ref(artist)?;
         } else if release.release.provider != "discogs" {
@@ -2725,6 +2785,29 @@ impl ArtistService {
         title: Option<&str>,
     ) -> Result<ArtistTrackPage, String> {
         validate_artist_ref(artist)?;
+        if artist.provider == youtube_music_catalog::PROVIDER {
+            let offset = parse_cursor(cursor)? as usize;
+            let profile = youtube_music_catalog::artist_profile(&self.store, artist).await?;
+            let title = title.map(str::to_lowercase);
+            let items = profile
+                .top_tracks
+                .into_iter()
+                .filter(|track| {
+                    title
+                        .as_ref()
+                        .is_none_or(|title| track.title.to_lowercase().contains(title))
+                })
+                .skip(offset)
+                .collect();
+            return Ok(ArtistTrackPage {
+                artist: artist.clone(),
+                items,
+                next_cursor: None,
+                source: youtube_music_catalog::PROVIDER.into(),
+                warnings: Vec::new(),
+                catalog_search_available: false,
+            });
+        }
         let offset = parse_cursor(cursor)?;
         let mbid = musicbrainz_id_for(artist, &self.store)?.filter(|id| uuid_like(id));
         let Some(mbid) = mbid else {
@@ -3218,6 +3301,104 @@ impl ArtistService {
         };
         self.store
             .link_library_entities(kind, "spotify", id, "musicbrainz", &target)
+    }
+
+    /// Fetch the explicit catalog URLs for an exact MusicBrainz artist. This
+    /// lightweight request is separate from Search and artist page loading.
+    pub(crate) async fn catalog_artist_identity_links(&self, artist: &ArtistRef) -> Vec<String> {
+        if artist.provider != "musicbrainz" || !valid_crosswalk_mbid(&artist.id) {
+            return vec![];
+        }
+        let data = if let Ok(Some(data)) = self.store.get_provider_cache("artists.profile.musicbrainz", &artist.id) {
+            data
+        } else {
+            let Ok(data) = self
+                .musicbrainz_json(
+                    &format!("artist/{}", artist.id),
+                    &[("inc", "url-rels".into())],
+                    "artists.catalog-identity.musicbrainz.v1",
+                    &artist.id,
+                    PROFILE_TTL,
+                )
+                .await
+            else {
+                return vec![];
+            };
+            data
+        };
+        if data["id"].as_str() != Some(artist.id.as_str()) {
+            return vec![];
+        }
+        data["relations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|relation| relation["url"]["resource"].as_str())
+            .filter_map(catalog_artist_identity_url)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// Find explicit streaming editions under this exact release or release group.
+    /// Exact edition URLs are kept so callers can still open every track list.
+    pub(crate) async fn catalog_release_identity_links(
+        &self,
+        release: &ArtistRef,
+        source_url: &str,
+    ) -> Vec<String> {
+        if release.provider != "musicbrainz" || !valid_crosswalk_mbid(&release.id) {
+            return vec![];
+        }
+        let id = &release.id;
+        let Some(entity) = trusted_musicbrainz_release_entity(source_url, id) else {
+            return vec![];
+        };
+        if entity == "release" {
+            if let Ok(Some(data)) = self.store.get_provider_cache("artists.release-tracks.musicbrainz", id) {
+                if data["id"].as_str() == Some(id.as_str()) {
+                    return catalog_release_relation_urls(&data);
+                }
+            }
+        }
+        let (path, query) = if entity == "release-group" {
+            (
+                "release".to_owned(),
+                vec![("release-group", id.clone()), ("inc", "media+url-rels".into()), ("limit", "25".into())],
+            )
+        } else {
+            (format!("release/{id}"), vec![("inc", "url-rels".into())])
+        };
+        let Ok(data) = self
+            .musicbrainz_json(
+                &path,
+                &query,
+                "releases.catalog-identity.musicbrainz.v1",
+                &format!("{entity}:{id}"),
+                PROFILE_TTL,
+            )
+            .await
+        else {
+            return vec![];
+        };
+        if entity == "release" {
+            return if data["id"].as_str() == Some(id.as_str()) {
+                catalog_release_relation_urls(&data)
+            } else {
+                vec![]
+            };
+        }
+        // The browse endpoint scopes these editions to the exact release group.
+        // Keep the links to concrete editions so callers can choose their track lists.
+        data["releases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| row["id"].as_str().is_some_and(valid_crosswalk_mbid))
+            .flat_map(catalog_release_relation_urls)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
     }
 
     fn record_library_url_links(&self, kind: &str, provider: &str, id: &str, data: &Value) {
@@ -5546,6 +5727,9 @@ fn parse_release_cursor(cursor: Option<&str>) -> Result<(Option<u32>, Option<u32
 }
 fn validate_artist_ref(artist: &ArtistRef) -> Result<(), String> {
     match artist.provider.as_str() {
+        youtube_music_catalog::PROVIDER if youtube_music_catalog::valid_artist_id(&artist.id) => {
+            Ok(())
+        }
         "musicbrainz" if uuid_like(&artist.id) => Ok(()),
         "monochrome" if valid_monochrome_id(&artist.id) => Ok(()),
         "discogs"
@@ -5673,7 +5857,9 @@ fn secure_url(raw: &str) -> Option<String> {
 }
 fn link_provider(url: &str) -> Option<String> {
     let host = Url::parse(url).ok()?.host_str()?.to_owned();
-    if host.ends_with("discogs.com") {
+    if host == "music.youtube.com" {
+        Some(youtube_music_catalog::PROVIDER.into())
+    } else if host.ends_with("discogs.com") {
         Some("discogs".into())
     } else if host.ends_with("musicbrainz.org") {
         Some("musicbrainz".into())
@@ -5683,6 +5869,64 @@ fn link_provider(url: &str) -> Option<String> {
         Some(host)
     }
 }
+fn catalog_release_relation_urls(data: &Value) -> Vec<String> {
+    data["relations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["url"]["resource"].as_str())
+        .filter_map(|resource| {
+            let mut url = Url::parse(resource).ok()?;
+            if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
+                return None;
+            }
+            let parts = url.path().trim_end_matches('/').split('/').collect::<Vec<_>>();
+            match (url.host_str()?, parts.as_slice()) {
+                ("open.spotify.com", ["", "album", id]) if valid_spotify_id(id) => {}
+                ("music.youtube.com", ["", "browse", id]) if crate::youtube_music::valid_playback_album_id(id) => {}
+                ("listen.tidal.com" | "tidal.com", ["", "album", id] | ["", "browse", "album", id])
+                    if id.parse::<u64>().is_ok_and(|id| id > 0) => {}
+                ("www.discogs.com" | "discogs.com", ["", "release", id])
+                    if id.split('-').next()?.parse::<u64>().is_ok_and(|id| id > 0) => {}
+                ("www.deezer.com" | "deezer.com", ["", "album", id] | ["", _, "album", id])
+                    if id.parse::<u64>().is_ok_and(|id| id > 0) => {}
+                _ => return None,
+            }
+            url.set_query(None);
+            url.set_fragment(None);
+            Some(url.to_string())
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// Accept only addresses that identify an artist in the target catalog.
+fn catalog_artist_identity_url(resource: &str) -> Option<String> {
+    let mut url = Url::parse(resource).ok()?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
+        || url.port().is_some()
+    {
+        return None;
+    }
+    let parts = url.path().trim_end_matches('/').split('/').collect::<Vec<_>>();
+    match (url.host_str()?, parts.as_slice()) {
+        ("open.spotify.com", ["", "artist", id]) if valid_spotify_id(id) => {}
+        ("music.youtube.com", ["", "channel", id])
+            if crate::youtube_music::catalog::valid_artist_id(id) => {}
+        ("listen.tidal.com" | "tidal.com", ["", "artist", id] | ["", "browse", "artist", id])
+            if id.parse::<u64>().is_ok_and(|id| id > 0) => {}
+        ("www.discogs.com" | "discogs.com", ["", "artist", id])
+            if id.split('-').next()?.parse::<u64>().is_ok_and(|id| id > 0) => {}
+        ("www.deezer.com" | "deezer.com", ["", "artist", id] | ["", _, "artist", id])
+            if id.parse::<u64>().is_ok_and(|id| id > 0) => {}
+        _ => return None,
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url.to_string())
+}
+
 fn discogs_artist_id(url: &str) -> Option<String> {
     let parsed = Url::parse(url).ok()?;
     let host = parsed.host_str()?;

@@ -113,6 +113,8 @@ const COMMANDS: &[&str] = &[
     "list_search_sources",
     "register_chapter_track",
     "search_source",
+    "catalog_search_identity_links",
+    "catalog_search_release_links",
     "poll_search_source",
     "inspect_youtube_source",
     "enrich_search_result",
