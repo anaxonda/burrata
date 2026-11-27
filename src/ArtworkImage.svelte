@@ -86,7 +86,7 @@
   }
 </script>
 
-<span class="image-frame" aria-hidden="true">
+<span class="image-frame" class:contain-frame={fit === "contain"} aria-hidden="true">
   {#if artworkLookup && !urls.some(Boolean)}
     {@const lookup = artworkLookup}
     {#key lookup.key}<span class="artwork-sentinel" use:observeArtwork={{ ...lookup, apply: url => loadedArtwork = { key: lookup.key, url } }}></span>{/key}
@@ -99,6 +99,7 @@
 <style>
   .artwork-sentinel{position:absolute;inset:0;pointer-events:none}
   .image-frame{position:relative;display:grid;place-items:center;width:100%;height:100%;overflow:hidden;border-radius:inherit;background:var(--raised)}
+  .contain-frame{grid-template:minmax(0,1fr)/minmax(0,1fr);min-width:0;min-height:0}
   img:not(.artwork-ambient){width:100%;height:100%;object-fit:cover}
   img.contain-image:not(.artwork-ambient){object-fit:contain}
   img.small-source{object-fit:contain;border-radius:12%}.placeholder{color:var(--muted)}
