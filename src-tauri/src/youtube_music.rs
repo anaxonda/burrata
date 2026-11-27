@@ -729,11 +729,19 @@ pub(crate) async fn exact_release_tracks(
     cancel: watch::Receiver<bool>,
     deadline: crate::playback_sources::PlaybackDeadline,
 ) -> Result<Option<(Vec<YouTubeMusicItem>, String)>, String> {
-    exact_release_tracks_with_query(album, artist, titles, position, duration, cancel, deadline, &format!("{artist} {album}")).await
+    exact_release_tracks_with_query(album, artist, titles, position, duration, cancel, deadline, None)
+        .await
 }
 
-// Kept separate so an ignored, read-only trial can compare discovery queries
-// through the same album and song-link verification pipeline.
+fn album_starts_with_artist(album: &str, artist: &str) -> bool {
+    let album = crate::matching::normalize(album);
+    let artist = crate::matching::normalize(artist);
+    !artist.is_empty()
+        && (album == artist
+            || album.strip_prefix(&artist).is_some_and(|rest| rest.starts_with(' ')))
+}
+
+// Explicit trial queries retain the mixed-first path so they are comparable.
 async fn exact_release_tracks_with_query(
     album: &str,
     artist: &str,
@@ -742,17 +750,32 @@ async fn exact_release_tracks_with_query(
     duration: f64,
     cancel: watch::Receiver<bool>,
     deadline: crate::playback_sources::PlaybackDeadline,
-    query: &str,
+    query: Option<&str>,
 ) -> Result<Option<(Vec<YouTubeMusicItem>, String)>, String> {
-    let body = playback_search_json(
-        PLAYBACK_SEARCH_ENDPOINT,
-        query,
-        None,
-        cancel.clone(),
-        deadline,
-    )
-    .await?;
-    let mut albums = matching_release_endpoints(&body, album, artist);
+    let filtered_first = query.is_none() && album_starts_with_artist(album, artist);
+    let mixed_query = format!("{artist} {album}");
+    let query = query.unwrap_or(&mixed_query);
+    let mut albums = if filtered_first {
+        let filtered = playback_search_json(
+            PLAYBACK_SEARCH_ENDPOINT,
+            album,
+            Some(catalog::SEARCH_ALBUM_PARAMS),
+            cancel.clone(),
+            deadline,
+        )
+        .await?;
+        matching_release_endpoints(&filtered, album, artist)
+    } else {
+        Default::default()
+    };
+    let mixed = if albums.is_empty() {
+        let body = playback_search_json(PLAYBACK_SEARCH_ENDPOINT, query, None, cancel.clone(), deadline)
+            .await?;
+        albums = matching_release_endpoints(&body, album, artist);
+        Some(body)
+    } else {
+        None
+    };
     let (browse_id, artist_id, mut tracks) = match albums.len() {
         1 => {
             let (browse_id, artist_id) = albums.pop_first().expect("one release");
@@ -761,8 +784,7 @@ async fn exact_release_tracks_with_query(
         }
         0 => {
             let artist_key = crate::matching::normalize_single_artist_name(artist);
-            let songs = parse_search_response(&body, 40)
-                .into_iter()
+            let songs = mixed.iter().flat_map(|body| parse_search_response(body, 40))
                 .filter_map(|song| {
                     if !titles.iter().any(|title| {
                         crate::recording_match::same_retrieval_title(title, &song.title)
@@ -812,7 +834,7 @@ async fn exact_release_tracks_with_query(
                     return Ok(None);
                 }
                 one
-            } else {
+            } else if !filtered_first {
                 // A filtered album search can surface a typed album hidden by
                 // the mixed search. It only nominates a unique linked release;
                 // the caller still verifies the complete release and audio.
@@ -825,6 +847,8 @@ async fn exact_release_tracks_with_query(
                 let (browse_id, artist_id) = found.pop_first().expect("one release");
                 let tracks = read_album_tracks(&browse_id, 1).await?;
                 (browse_id, artist_id, tracks)
+            } else {
+                return Ok(None);
             }
         }
         _ => return Ok(None),
@@ -1265,7 +1289,7 @@ mod tests {
             let result = exact_release_tracks_with_query(
                 album, artist, [title, title], 6, 201.0, cancel,
                 crate::playback_sources::PlaybackDeadline::after(std::time::Duration::from_secs(8)),
-                &query,
+                Some(&query),
             ).await;
             match result {
                 Ok(Some((tracks, _))) => eprintln!("query={query:?} elapsed_ms={} tracks={} position6={:?}", started.elapsed().as_millis(), tracks.len(), tracks.get(5).map(|track| &track.id)),
@@ -1508,6 +1532,16 @@ mod tests {
         missing["musicShelfRenderer"]["contents"][1] = json!({"unavailable":true});
         assert!(complete_album_shelf(&missing).is_none());
         assert!(complete_album_shelf(&json!([body.clone(), body])).is_none());
+    }
+
+    #[test]
+    fn prefixed_album_query_requires_full_normalized_artist_boundary() {
+        assert!(album_starts_with_artist("BLACKPINK 2021 'THE SHOW' LIVE", "Blackpink"));
+        assert!(album_starts_with_artist("Led Zeppelin", "Led Zeppelin"));
+        assert!(album_starts_with_artist("Artist: Album", "artist"));
+        assert!(!album_starts_with_artist("Artists Album", "Artist"));
+        assert!(!album_starts_with_artist("The Artist Album", "Artist"));
+        assert!(!album_starts_with_artist("Album", ""));
     }
 
     #[test]
