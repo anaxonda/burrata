@@ -2396,13 +2396,18 @@ async fn catalog_artist_crosswalk(
     artist: artists::ArtistRef,
     name: String,
 ) -> Result<Vec<artists::ArtistRef>> {
+    let cached = if artist.provider == "spotify" {
+        artist_alias_discovery::cached_spotify_musicbrainz_artist(&state.store, &artist.id)
+    } else { None };
     let mut refs = if artist.provider == "musicbrainz" {
         vec![artist.clone()]
+    } else if let Some(id) = cached {
+        vec![artists::ArtistRef { provider: "musicbrainz".into(), id }]
     } else {
         catalog_artist_crosswalk::lookup(&state.artists, &artist, &name).await
     };
     if let Some(mb) = refs.iter().find(|item| item.provider == "musicbrainz") {
-        let mut links = state.artists.catalog_artist_identity_links(mb).await;
+        let mut links = state.artists.catalog_artist_identity_links(mb).await.unwrap_or_default();
         let expanded = catalog_artist_crosswalk::expand_youtube_links(&links).await;
         links.extend(expanded);
         for linked in catalog_artist_crosswalk::linked_artist_refs(&links) {
@@ -2420,14 +2425,16 @@ async fn catalog_search_identity_links(
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
     let mut result = std::collections::BTreeMap::new();
     for artist in artists.into_iter().take(4) {
-        let mut links = state.artists.catalog_artist_identity_links(&artist).await;
+        let links = match state.artists.catalog_artist_identity_links(&artist).await {
+            Ok(links) => Ok(links),
+            Err(_) => state.artists.catalog_artist_identity_links(&artist).await,
+        };
+        let Ok(mut links) = links else { continue };
         let expanded = catalog_artist_crosswalk::expand_youtube_links(&links).await;
         links.extend(expanded);
         links.sort();
         links.dedup();
-        if !links.is_empty() {
-            result.insert(format!("artist:musicbrainz:{}", artist.id), links);
-        }
+        result.insert(format!("artist:musicbrainz:{}", artist.id), links);
     }
     Ok(result)
 }
@@ -2446,8 +2453,11 @@ async fn catalog_search_release_links(
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
     let mut result = std::collections::BTreeMap::new();
     for request in releases.into_iter().take(4) {
-        let links = state.artists.catalog_release_identity_links(&request.release, &request.source_url).await;
-        if !links.is_empty() {
+        let links = match state.artists.catalog_release_identity_links(&request.release, &request.source_url).await {
+            Ok(links) => Ok(links),
+            Err(_) => state.artists.catalog_release_identity_links(&request.release, &request.source_url).await,
+        };
+        if let Ok(links) = links {
             result.insert(format!("{}:{}", request.release.provider, request.release.id), links);
         }
     }

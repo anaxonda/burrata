@@ -2471,6 +2471,82 @@ async fn resolve_media_server(
     Ok(alternate)
 }
 
+// A catalog shelf can point at an unrelated same-title video. An explicit
+// user selection remains pinned; automatic album rows must not hide fresh
+// evidence that their video is another performance or mix.
+fn youtube_music_automatic_version_conflict(
+    track: &Track, selected: bool, fresh_title: Option<&str>,
+) -> bool {
+    if selected || !exact_youtube_music_selection(track)
+        || track.provenance["albumBrowseId"].as_str().is_none()
+        || !catalog_source_replaceable(track)
+    { return false; }
+    let Some(fresh_title) = fresh_title else { return false; };
+    let keys = |text: &str| {
+        let parsed = crate::recording_identity::parse_recording_text(text);
+        parsed.semantic_versions().filter_map(|label| {
+            let c = crate::recording_identity::version_categories(label);
+            (c.performance || c.mix || c.cover).then(|| crate::recording_identity::canonical_version_key(label))
+        }).collect::<std::collections::BTreeSet<_>>()
+    };
+    let mut expected = keys(&track.title);
+    if let Some(version) = track.version.as_deref() {
+        expected.extend(keys(&format!("Track ({version})")));
+    }
+    let has_performance = expected.iter().any(|key|
+        crate::recording_identity::version_categories(key).performance
+    );
+    if !has_performance && track.album.as_deref().is_some_and(|album|
+        crate::matching::normalize(album).split_whitespace().last() == Some("live")) {
+        expected.insert("live".into());
+    }
+    let observed = keys(fresh_title);
+    observed.iter().any(|actual| {
+        let category = crate::recording_identity::version_categories(actual);
+        let same_category: Vec<_> = expected.iter().filter(|known| {
+            let c = crate::recording_identity::version_categories(known);
+            (category.performance && c.performance) || (category.mix && c.mix) || (category.cover && c.cover)
+        }).collect();
+        if same_category.is_empty() { return true; }
+        // A generic live label lacks venue/date information, so it cannot
+        // contradict a more specific live observation by itself.
+        if category.performance && (actual == "live" || same_category.iter().any(|key| key.as_str() == "live")) { return false; }
+        !same_category.iter().any(|key| *key == actual)
+    })
+}
+
+fn youtube_music_flexible_fallback_enabled(settings: &Settings) -> bool {
+    let options = settings.flexible_matching;
+    settings.matching_level == crate::recording_match::MatchLevel::Flexible
+        && (options.allow_other_performances || options.allow_other_mixes
+            || options.allow_other_releases || options.allow_other_artists)
+}
+
+fn youtube_music_verified_policy_alternative(source: &ResolvedSource, settings: &Settings) -> bool {
+    use crate::recording_match::MatchAssessment;
+    let Some(metadata) = source.candidate.as_ref().and_then(|candidate| candidate.source_metadata.as_ref()) else { return false; };
+    let Ok(assessment) = serde_json::from_value::<MatchAssessment>(metadata["matching"]["assessment"].clone()) else { return false; };
+    youtube_music_policy_assessment_allowed(&assessment, settings)
+}
+
+fn youtube_music_policy_assessment_allowed(assessment: &crate::recording_match::MatchAssessment, settings: &Settings) -> bool {
+    use crate::recording_match::{AlternativeKind, Comparison, MatchAction, MatchRelationship, ProofStrength};
+    let options = settings.flexible_matching;
+    let enabled = match assessment.alternative_kind {
+        Some(AlternativeKind::Performance) => options.allow_other_performances,
+        Some(AlternativeKind::Remix) => options.allow_other_mixes,
+        Some(AlternativeKind::Release) => options.allow_other_releases,
+        Some(AlternativeKind::OtherArtist) => options.allow_other_artists,
+        None => false,
+    };
+    youtube_music_flexible_fallback_enabled(settings) && enabled
+        && assessment.relationship == MatchRelationship::Alternative
+        && assessment.action == MatchAction::Accept
+        && assessment.proof_strength != ProofStrength::MetadataOnly
+        && assessment.dimensions.title == Comparison::Agree
+        && assessment.dimensions.work != Comparison::Conflict
+}
+
 fn youtube_music_fallback_error(error: &str) -> bool {
     use crate::playback_failure::{classify, FailureCategory};
     matches!(
@@ -2478,7 +2554,7 @@ fn youtube_music_fallback_error(error: &str) -> bool {
         FailureCategory::SourceAccess | FailureCategory::SourceUnavailable
             | FailureCategory::SourcePrivate | FailureCategory::SourceDeleted
             | FailureCategory::UnsupportedAudio | FailureCategory::Timeout
-    )
+    ) || error == SOURCE_IDENTITY_REJECTED
 }
 
 fn recently_observed_youtube_premiere(track: &Track, now: i64) -> bool {
@@ -2897,12 +2973,25 @@ async fn resolve_inner(
                 let mut exact_settings = settings.clone();
                 exact_settings.matching_level = crate::recording_match::MatchLevel::Exact;
                 trace.event("youtube_music_verified_fallback_start", "youtube", json!({}));
+                let flexible_enabled = youtube_music_flexible_fallback_enabled(&settings);
+                let exact_fallback_deadline = if flexible_enabled && deadline.remaining() > Duration::from_secs(8) {
+                    PlaybackDeadline::at(deadline.cap(deadline.remaining() - Duration::from_secs(4)))
+                } else { deadline };
                 let alternate = Box::pin(resolve_inner_prepared(store, acquisition, &request, None,
-                    cancel.clone(), exact_settings, &effective_trace, &exclusions, deadline, attempt_limit)).await;
+                    cancel.clone(), exact_settings, &effective_trace, &exclusions, exact_fallback_deadline, attempt_limit)).await;
                 let accepted = alternate.as_ref().is_ok_and(crate::subsonic::verified_alternate);
                 trace.event("youtube_music_verified_fallback_end", "youtube", json!({"accepted":accepted}));
                 if accepted {
                     result = alternate;
+                } else if flexible_enabled && !*cancel.borrow() && deadline.remaining() > Duration::from_secs(2) {
+                    // Re-enter ordinary discovery with the original identity and
+                    // user policy; the failed video is no longer a pinned link.
+                    trace.event("youtube_music_policy_alternative_start", "youtube", json!({}));
+                    let alternate = Box::pin(resolve_inner_prepared(store, acquisition, &request, None,
+                        cancel.clone(), settings.clone(), &effective_trace, failed, deadline, attempt_limit)).await;
+                    let accepted = alternate.as_ref().is_ok_and(|source| youtube_music_verified_policy_alternative(source, &settings));
+                    trace.event("youtube_music_policy_alternative_end", "youtube", json!({"accepted":accepted}));
+                    if accepted { result = alternate; }
                 }
             }
             let refresh_failure_kind = result
@@ -6927,6 +7016,9 @@ async fn resolve_serial(
                 )
                 .await?
                 {
+                    if youtube_music_automatic_version_conflict(track, selected_candidate_present, audio.resolved_title.as_deref()) {
+                        return Err(SOURCE_IDENTITY_REJECTED.into());
+                    }
                     let quality = preview_audio_quality(&audio);
                     let duration = audio.duration_seconds;
                     candidate.source_metadata = None;
@@ -7047,6 +7139,9 @@ async fn resolve_serial(
                         .await?
                 };
                     let mut audio = audio;
+                    if youtube_music_automatic_version_conflict(track, selected_candidate_present, audio.resolved_title.as_deref()) {
+                        return Err(SOURCE_IDENTITY_REJECTED.into());
+                    }
                     if !pinned && requires_identity_check {
                         confirm_youtube_music_album_position(acquisition.alias_store(), track, &candidate, &mut audio, trace, deadline, false).await;
                     }
@@ -7388,6 +7483,9 @@ async fn resolve_serial(
                         .await
                     {
                         Ok(audio) => {
+                            if youtube_music_automatic_version_conflict(track, selected_candidate_present, audio.resolved_title.as_deref()) {
+                                return Err(SOURCE_IDENTITY_REJECTED.into());
+                            }
                             if pinned
                                 && matches!(candidate.provider.as_str(), "youtube" | "soundcloud")
                                 && !fresh_candidate_audio_identity_matches(
@@ -16510,6 +16608,55 @@ mod tests {
             parent_duration_seconds: None,
         });
         assert!(!should_prepare_catalog_duration(&range, false, &settings));
+    }
+
+    #[test]
+    fn automatic_youtube_music_album_rejects_fresh_conflicting_performance() {
+        let mut track = Track {
+            id: "youtube:-NBS1lI3U4E".into(), provider: "youtube".into(),
+            provider_id: "-NBS1lI3U4E".into(),
+            source_url: "https://www.youtube.com/watch?v=-NBS1lI3U4E".into(),
+            title: "Tres Hermanos (feat. Dan Auerbach)".into(),
+            album: Some("El Bueno Y El Malo".into()),
+            provenance: json!({"catalogProvider":"youtube-music", "albumBrowseId":"MPREb_test"}),
+            ..Track::default()
+        };
+        assert!(youtube_music_automatic_version_conflict(&track, false, Some("Tres Hermanos (En Vivo en Los Angeles)")));
+        assert!(!youtube_music_automatic_version_conflict(&track, false, Some("Tres Hermanos (feat. Dan Auerbach)")));
+        assert!(!youtube_music_automatic_version_conflict(&track, true, Some("Tres Hermanos (En Vivo en Los Angeles)")));
+        track.provenance["userSelectedSource"] = json!(true);
+        assert!(!youtube_music_automatic_version_conflict(&track, false, Some("Tres Hermanos (En Vivo en Los Angeles)")));
+        track.provenance["userSelectedSource"] = json!(false);
+        track.album = Some("2021 THE SHOW LIVE".into());
+        assert!(!youtube_music_automatic_version_conflict(&track, false, Some("Tres Hermanos (Live)")));
+        track.album = Some("Live at Wembley".into());
+        track.title = "Tres Hermanos (Live at Wembley)".into();
+        assert!(youtube_music_automatic_version_conflict(&track, false, Some("Hermanos Gutiérrez - Tres Hermanos (Live at Tokyo)")));
+        assert!(!youtube_music_automatic_version_conflict(&track, false, Some("Hermanos Gutiérrez - Tres Hermanos (Live)")));
+        assert!(youtube_music_fallback_error(SOURCE_IDENTITY_REJECTED));
+    }
+
+    #[test]
+    fn youtube_music_policy_alternatives_require_opt_in_and_recording_proof() {
+        use crate::recording_match::{AlternativeKind, Comparison, MatchAction, MatchAssessment, MatchDimensions, MatchRelationship, ProofStrength};
+        let mut assessment = MatchAssessment {
+            relationship: MatchRelationship::Alternative, action: MatchAction::Accept,
+            alternative_kind: Some(AlternativeKind::Performance), reasons: vec![],
+            proof_strength: ProofStrength::RecordingIdentifier, evidence: None,
+            dimensions: MatchDimensions { title: Comparison::Agree, artists: Comparison::Agree,
+                guests: Comparison::Unknown, version: Comparison::Conflict, runtime: Comparison::Agree,
+                isrc: Comparison::Unknown, work: Comparison::Unknown },
+        };
+        let mut settings = Settings::default();
+        settings.matching_level = crate::recording_match::MatchLevel::Flexible;
+        assert!(!youtube_music_policy_assessment_allowed(&assessment, &settings));
+        settings.flexible_matching.allow_other_performances = true;
+        assert!(youtube_music_policy_assessment_allowed(&assessment, &settings));
+        assessment.proof_strength = ProofStrength::MetadataOnly;
+        assert!(!youtube_music_policy_assessment_allowed(&assessment, &settings));
+        assessment.proof_strength = ProofStrength::RecordingIdentifier;
+        settings.matching_level = crate::recording_match::MatchLevel::Balanced;
+        assert!(!youtube_music_policy_assessment_allowed(&assessment, &settings));
     }
 
     #[test]

@@ -3343,9 +3343,9 @@ impl ArtistService {
 
     /// Fetch the explicit catalog URLs for an exact MusicBrainz artist. This
     /// lightweight request is separate from Search and artist page loading.
-    pub(crate) async fn catalog_artist_identity_links(&self, artist: &ArtistRef) -> Vec<String> {
+    pub(crate) async fn catalog_artist_identity_links(&self, artist: &ArtistRef) -> Result<Vec<String>, String> {
         if artist.provider != "musicbrainz" || !valid_crosswalk_mbid(&artist.id) {
-            return vec![];
+            return Ok(vec![]);
         }
         let data = if let Ok(Some(data)) = self
             .store
@@ -3365,19 +3365,18 @@ impl ArtistService {
         } else {
             return self.catalog_artist_identity_links_musicbrainz(artist).await;
         };
-        if data["id"].as_str() != Some(artist.id.as_str()) { return vec![]; }
+        if data["id"].as_str() != Some(artist.id.as_str()) { return Ok(vec![]); }
         if data["relations"].as_array().is_none_or(|relations| relations.is_empty()) {
             return self.catalog_artist_identity_links_musicbrainz(artist).await;
         }
-        data["relations"].as_array().into_iter().flatten()
+        Ok(data["relations"].as_array().into_iter().flatten()
             .filter_map(|relation| relation["url"]["resource"].as_str())
             .filter_map(catalog_artist_identity_url)
-            .collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+            .collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>())
     }
 
-    async fn catalog_artist_identity_links_musicbrainz(&self, artist: &ArtistRef) -> Vec<String> {
-        let data = {
-            let Ok(data) = self
+    async fn catalog_artist_identity_links_musicbrainz(&self, artist: &ArtistRef) -> Result<Vec<String>, String> {
+        let data = self
                 .musicbrainz_json(
                     &format!("artist/{}", artist.id),
                     &[("inc", "url-rels".into())],
@@ -3385,16 +3384,11 @@ impl ArtistService {
                     &artist.id,
                     PROFILE_TTL,
                 )
-                .await
-            else {
-                return vec![];
-            };
-            data
-        };
+                .await?;
         if data["id"].as_str() != Some(artist.id.as_str()) {
-            return vec![];
+            return Ok(vec![]);
         }
-        data["relations"]
+        Ok(data["relations"]
             .as_array()
             .into_iter()
             .flatten()
@@ -3402,7 +3396,7 @@ impl ArtistService {
             .filter_map(catalog_artist_identity_url)
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
-            .collect()
+            .collect())
     }
 
     /// Find explicit streaming editions under this exact release or release group.
@@ -3411,13 +3405,13 @@ impl ArtistService {
         &self,
         release: &ArtistRef,
         source_url: &str,
-    ) -> Vec<String> {
+    ) -> Result<Vec<String>, String> {
         if release.provider != "musicbrainz" || !valid_crosswalk_mbid(&release.id) {
-            return vec![];
+            return Ok(vec![]);
         }
         let id = &release.id;
         let Some(entity) = trusted_musicbrainz_release_entity(source_url, id) else {
-            return vec![];
+            return Ok(vec![]);
         };
         if entity == "release" {
             if let Ok(Some(data)) = self
@@ -3425,7 +3419,7 @@ impl ArtistService {
                 .get_provider_cache("artists.release-tracks.musicbrainz", id)
             {
                 if data["id"].as_str() == Some(id.as_str()) {
-                    return catalog_release_relation_urls(&data);
+                    return Ok(catalog_release_relation_urls(&data));
                 }
             }
         }
@@ -3441,7 +3435,7 @@ impl ArtistService {
         } else {
             (format!("release/{id}"), vec![("inc", "url-rels".into())])
         };
-        let Ok(data) = self
+        let data = self
             .musicbrainz_json(
                 &path,
                 &query,
@@ -3449,20 +3443,17 @@ impl ArtistService {
                 &format!("{entity}:{id}"),
                 PROFILE_TTL,
             )
-            .await
-        else {
-            return vec![];
-        };
+            .await?;
         if entity == "release" {
             return if data["id"].as_str() == Some(id.as_str()) {
-                catalog_release_relation_urls(&data)
+                Ok(catalog_release_relation_urls(&data))
             } else {
-                vec![]
+                Err("Release identity mismatch".into())
             };
         }
         // The browse endpoint scopes these editions to the exact release group.
         // Keep the links to concrete editions so callers can choose their track lists.
-        data["releases"]
+        Ok(data["releases"]
             .as_array()
             .into_iter()
             .flatten()
@@ -3470,7 +3461,7 @@ impl ArtistService {
             .flat_map(catalog_release_relation_urls)
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
-            .collect()
+            .collect())
     }
 
     fn record_library_url_links(&self, kind: &str, provider: &str, id: &str, data: &Value) {

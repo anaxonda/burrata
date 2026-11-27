@@ -40,15 +40,16 @@ pub(crate) async fn lookup(service: &ArtistService, artist: &ArtistRef, name: &s
     };
     let checks = stream::iter(page.results.into_iter().map(|row| async move {
         let candidate = row.artist;
-        let links = service.catalog_artist_identity_links(&candidate).await;
+        let links = service.catalog_artist_identity_links(&candidate).await?;
         let direct = links.iter().any(|link| matches_artist_link(artist, link));
         let expanded = if !direct && artist.provider == "youtube-music" {
             expand_youtube_links(&links).await
         } else { vec![] };
-        (direct || expanded.iter().any(|link| matches_artist_link(artist, link))).then_some(candidate)
+        Ok::<_, String>((direct || expanded.iter().any(|link| matches_artist_link(artist, link))).then_some(candidate))
     })).buffer_unordered(4).collect::<Vec<_>>();
     // Do not accept a partial result: another candidate might prove ambiguity.
     let Ok(matches) = tokio::time::timeout(Duration::from_secs(12), checks).await else { return vec![] };
+    let Ok(matches) = matches.into_iter().collect::<Result<Vec<_>, _>>() else { return vec![] };
     let mut matches: Vec<_> = matches.into_iter().flatten().collect();
     matches.sort_by(|a, b| a.id.cmp(&b.id));
     matches.dedup_by(|a, b| a.id == b.id && a.provider == b.provider);
