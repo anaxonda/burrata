@@ -3741,7 +3741,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if(row.kind==="artist"&&row.sourceId==="spotify") {
       const id=row.id?.replace(/^spotify:(?:artist:)?/,"") || row.url?.match(/\/artist\/([a-zA-Z0-9]+)/)?.[1];
       if(!id || !/^[A-Za-z0-9]{10,64}$/.test(id)){error="This Spotify result has no usable artist ID.";return;}
-      const artworkUrl = row.artworkUrl ?? (row.data as { artworkUrl?: string } | null)?.artworkUrl;
+      const data = row.data as { id?: string; artworkUrl?: string } | null;
+      const artworkUrl = row.artworkUrl ?? (data?.id === id ? data.artworkUrl : null);
       return discoverArtistRef({ provider: "spotify", id }, "overview", [], row.title, false, artworkUrl);
     }
     if(row.kind==="artist") { await discoverArtist({id:`${row.sourceId}:artist-search`,provider:row.sourceId,providerId:"artist-search",sourceUrl:row.url??"",artist:row.title,title:"",favorite:false,provenance:{}});return; }

@@ -1544,7 +1544,8 @@
             const ref = rowArtist(item);
             return ref && (ref.provider !== artist.provider || ref.id !== artist.id) ? [ref] : [];
           });
-        const artworkUrl = row.artworkUrl ?? (row.data as { artworkUrl?: string } | null)?.artworkUrl;
+        const data = row.data as { id?: string; artworkUrl?: string } | null;
+        const artworkUrl = row.artworkUrl ?? (data?.id === artist.id ? data.artworkUrl : null);
         if (artist.provider === "spotify" && artworkUrl) onArtist(artist, row.title, linked, artworkUrl);
         else if (mergedMode) onArtist(artist, row.title, linked);
         else onArtist(artist);
