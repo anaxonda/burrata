@@ -59,6 +59,98 @@ async function chooseSources(target: ParentNode, ids: string[]) {
 }
 
 describe("SearchPanel", () => {
+  it("places an exact artist match ahead of earlier source results", async () => {
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify({
+      mode: "online", sourceId: "merged", sourceIds: ["bandcamp", "youtube-music"],
+    }));
+    const target = render({
+      initialSources: undefined, query: "the strokes",
+      availableSources: [
+        { id: "bandcamp", name: "Bandcamp", kinds: ["artist"] },
+        { id: "youtube-music", name: "YouTube Music", kinds: ["artist"] },
+      ],
+      searchSource: async ({ sourceIds }: { sourceIds: string[] }) => ({
+        complete: true, results: sourceIds[0] === "bandcamp"
+          ? [{ id: "tribute", kind: "artist", sourceId: "bandcamp", title: "The Strokes Tribute Band" }]
+          : [{ id: "strokes", kind: "artist", sourceId: "youtube-music", title: "The Strokes" }],
+      }),
+    });
+    await settle();
+    const rows = target.querySelectorAll('[aria-label="Merged catalogs results"] article');
+    expect(rows[0]?.textContent).toContain("The Strokes");
+    expect(rows[0]?.textContent).not.toContain("Tribute");
+  });
+
+  it("shows merged partial results and passes verified artist alternatives to the artist page", async () => {
+    const mb = "00000000-0000-4000-8000-000000000021";
+    const yt = "UCaaaaaaaaaaaaaaaaaaaaaa";
+    const youtubeUrl = `https://music.youtube.com/channel/${yt}`;
+    const pendingMusicBrainz = deferred();
+    const onArtist = vi.fn();
+    apiCall.mockResolvedValue({});
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify({
+      mode: "online", sourceId: "merged", sourceIds: ["musicbrainz", "youtube-music"],
+    }));
+    const target = render({
+      initialSources: undefined, query: "The Artist", onArtist,
+      availableSources: [
+        { id: "musicbrainz", name: "MusicBrainz", kinds: ["artist"] },
+        { id: "youtube-music", name: "YouTube Music", kinds: ["artist"] },
+      ],
+      searchSource: ({ sourceIds }: { sourceIds: string[] }) => sourceIds[0] === "musicbrainz" ? pendingMusicBrainz.promise : Promise.resolve({
+        complete: true, results: [{ id: yt, kind: "artist", sourceId: "youtube-music", title: "The Artist", url: youtubeUrl, data: { artist: { provider: "youtube-music", id: yt } } }],
+      }),
+    });
+    await settle();
+    const results = target.querySelector('[aria-label="Merged catalogs results"]')!;
+    expect(results.querySelectorAll("article")).toHaveLength(1);
+    expect(results.textContent).toContain("Source status · searching");
+    pendingMusicBrainz.resolve({ complete: true, results: [
+      { id: mb, kind: "artist", sourceId: "musicbrainz", title: "The Artist", url: `https://musicbrainz.org/artist/${mb}`, identityLinks: [youtubeUrl], data: { artist: { provider: "musicbrainz", id: mb } } },
+    ] });
+    await settle();
+    expect(results.querySelectorAll("article")).toHaveLength(1);
+    expect(results.querySelector(".catalog-coverage summary")?.textContent).toBe("Source status");
+    expect(results.querySelector(".catalog-alternatives")?.textContent).toContain("MusicBrainz");
+    results.querySelector<HTMLButtonElement>(".open-result")!.click();
+    expect(onArtist).toHaveBeenCalledWith({ provider: "youtube-music", id: yt }, "The Artist", [{ provider: "musicbrainz", id: mb }]);
+  });
+
+  it("displays MusicBrainz metadata but plays the exact ready catalog variant", async () => {
+    const mb = "00000000-0000-4000-8000-000000000021";
+    const video = "0123456789a";
+    const musicBrainzUrl = `https://musicbrainz.org/recording/${mb}`;
+    const youtubeUrl = `https://www.youtube.com/watch?v=${video}`;
+    const recording = { id: `musicbrainz:${mb}`, title: "Catalog title", provider: "musicbrainz", sourceUrl: musicBrainzUrl,
+      providerId: mb, artist: "Artist", durationSeconds: 180, favorite: false, provenance: {} };
+    const direct = { ...recording, title: "Direct video title", id: `youtube:${video}`, provider: "youtube", providerId: video, sourceUrl: youtubeUrl };
+    const onPlay = vi.fn();
+    apiCall.mockResolvedValue({});
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify({
+      mode: "online", sourceId: "merged", sourceIds: ["musicbrainz", "youtube-music"],
+    }));
+    const target = render({
+      initialSources: undefined, query: "Artist title", onPlay,
+      availableSources: [
+        { id: "musicbrainz", name: "MusicBrainz", kinds: ["track"] },
+        { id: "youtube-music", name: "YouTube Music", kinds: ["track"] },
+      ],
+      searchSource: async ({ sourceIds }: { sourceIds: string[] }) => ({
+        complete: true, results: sourceIds[0] === "musicbrainz"
+          ? [{ id: mb, kind: "track", sourceId: "musicbrainz", title: recording.title, url: musicBrainzUrl, track: recording, identityLinks: [youtubeUrl] }]
+          : [{ id: video, kind: "track", sourceId: "youtube-music", title: direct.title, url: youtubeUrl, track: direct }],
+      }),
+    });
+    await settle();
+    expect(target.querySelectorAll(".compact-track")).toHaveLength(1);
+    const track = target.querySelector(".compact-track")!;
+    expect(track.textContent).toContain(recording.title);
+    expect(track.textContent).toContain("Play from YouTube Music");
+    track.querySelector<HTMLButtonElement>('[aria-label="Play Catalog title"]')!.click();
+    expect(onPlay).toHaveBeenLastCalledWith(expect.objectContaining({ id: direct.id }));
+    expect(target.querySelector(".catalog-alternatives")).toBeNull();
+  });
+
   it("loads exact MusicBrainz credits only on request and opens the credited conductor", async () => {
     const recordingId = "00000000-0000-4000-8000-000000000021";
     const conductorId = "00000000-0000-4000-8000-000000000022";
@@ -114,7 +206,7 @@ describe("SearchPanel", () => {
     expect([...picker.querySelectorAll("button")].map(button=>button.textContent?.trim())).toEqual(["Clear","Select all"]);
     expect(picker.querySelector('[data-source-id="spotify"]')).toBeNull();
     sourceAction(picker,"Select all").click(); await settle();
-    expect([...picker.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].every(input=>input.checked)).toBe(true);
+    expect([...picker.querySelectorAll<HTMLInputElement>('input[data-source-id]')].every(input=>input.checked)).toBe(true);
     expect(sourceChoice(target)).toBe("all");
     expect(searchSource).toHaveBeenCalledTimes(calls + 3);
     sourceAction(picker,"Clear").click(); await settle();
@@ -2009,6 +2101,23 @@ describe("SearchPanel", () => {
     expect(target.querySelector('[aria-label="MusicBrainz results"]')).not.toBeNull();
     expect(target.querySelector('[aria-label="Discogs results"]')).not.toBeNull();
   });
+
+  it.each([["deezer", "Deezer"], ["itunes", "iTunes Search"]])(
+    "selects %s as a separate track catalog and remembers that choice",
+    async (sourceId, name) => {
+      const searchSource = vi.fn(async () => ({ complete: true, results: [] }));
+      const target = render({ query: "Song", initialSources: ["youtube"], searchSource });
+      await settle();
+      await chooseSources(target, [sourceId]);
+
+      expect(sourceChoice(target)).toBe(sourceId);
+      expect(sourceToggle(target).textContent).toContain(name);
+      expect(searchSource).toHaveBeenLastCalledWith(expect.objectContaining({ sourceIds: [sourceId] }));
+      expect(JSON.parse(storage.get("burrata.discovery.search-scope.v2")!)).toEqual({
+        mode: "online", sourceId,
+      });
+    },
+  );
 
   it("searches library, all online sources, and one chosen source immediately on scope changes", async () => {
     const searchSource = vi.fn(async ({ sourceIds }: { sourceIds: string[] }) => ({

@@ -11,6 +11,7 @@
   import { trackSortAvailabilityForSources, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
   import { safeArtworkUrl, safeArtworkUrls } from "./lib/artwork-url";
   import { musicBrainzCover } from "./lib/catalog-artwork";
+  import { groupCatalogItems, searchCatalogIdentity } from "./lib/catalog-identity";
   import { isLinkedAudioSearchCandidate } from "./lib/preview-source";
   import ArtworkImage from "./ArtworkImage.svelte";
   import TrackList from "./TrackList.svelte";
@@ -29,7 +30,7 @@
   import type { AutomationSearchErrorCode, AutomationSearchKind, AutomationSearchReport, AutomationSearchRequest, AutomationSearchSourceId } from "./lib/search-ui-automation";
 
   export type SearchKind = "all" | "tracks" | "artists" | "albums" | "videos" | "playlists" | "profiles" | "channels";
-  export type SearchRow = { id: string; kind: string; sourceId: string; title: string; subtitle?: string | null; url?: string | null; artworkUrl?: string | null; track?: Track | null; data?: unknown };
+  export type SearchRow = { id: string; kind: string; sourceId: string; title: string; subtitle?: string | null; url?: string | null; artworkUrl?: string | null; track?: Track | null; data?: unknown; identityLinks?: string[] };
   export type SearchPage = { sourceId?: string; results?: SearchRow[]; nextCursor?: string | null; complete?: boolean; progress?: string | null; warnings?: string[] };
   export type Source = { id: string; name: string; kinds?: string[]; enabled?: boolean; detail?: string };
   export type SearchPlaybackChapters = { videoId: string; chapters: Pick<Chapter, "id" | "title" | "startTime" | "endTime">[] };
@@ -41,9 +42,10 @@
 
   const DEFAULT_SOURCES: Source[] = [
     { id: "library", name: "My library" }, { id: "musicbrainz", name: "MusicBrainz" }, { id: "discogs", name: "Discogs" }, { id: "monochrome", name: "Monochrome", kinds: ["track", "artist", "album"] },
-    { id: "youtube", name: "YouTube" }, { id: "soundcloud", name: "SoundCloud" }, { id: "soulseek", name: "Soulseek" }, { id: "bandcamp", name: "Bandcamp", kinds: ["track", "artist", "album"] },
+    { id: "deezer", name: "Deezer", kinds: ["track"] }, { id: "itunes", name: "iTunes Search", kinds: ["track"] },
+    { id: "youtube", name: "YouTube" }, { id: "youtube-music", name: "YouTube Music", kinds: ["track", "artist", "album"] }, { id: "soundcloud", name: "SoundCloud" }, { id: "soulseek", name: "Soulseek" }, { id: "bandcamp", name: "Bandcamp", kinds: ["track", "artist", "album"] },
   ];
-  const ONLINE_SOURCE_IDS = ["spotify", "musicbrainz", "discogs", "youtube", "soundcloud", "soulseek", "monochrome", "bandcamp"];
+  const ONLINE_SOURCE_IDS = ["spotify", "musicbrainz", "discogs", "deezer", "itunes", "youtube", "youtube-music", "soundcloud", "soulseek", "monochrome", "bandcamp"];
   const PREF_KEY = "burrata.discovery.search-scope.v2";
   const OLD_PREF_KEY = "burrata.discovery.sources.v1";
   const CONTINUE_PREF_KEY = "burrata.discovery.continue-search.v1";
@@ -64,7 +66,7 @@
     searchSource?: (request: { query: string; sourceIds: string[]; kinds: string[]; cursor?: string | null; limit: number; exactVideoUrl?: boolean }) => Promise<SearchPage>;
     enrichSource?: (url: string) => Promise<Candidate>;
     enrichTrack?: (track: Track) => Promise<Track>;
-    onArtist?: (artist: ArtistRef) => void; searchArtists?: (query: string) => Promise<ArtistSearchResult[]>; searchSuggestionsEnabled?: boolean; onArtistTrack?: (track: Track) => void; onAlbum?: (album: ArtistReleaseRef) => void; onTrackAlbum?: (track: Track, fromLibrary?: boolean) => void | Promise<void>;
+    onArtist?: (artist: ArtistRef, name?: string, linkedArtistRefs?: readonly ArtistRef[]) => void; searchArtists?: (query: string) => Promise<ArtistSearchResult[]>; searchSuggestionsEnabled?: boolean; onArtistTrack?: (track: Track) => void; onAlbum?: (album: ArtistReleaseRef) => void; onTrackAlbum?: (track: Track, fromLibrary?: boolean) => void | Promise<void>;
     loadArtistProfile?: (artist: ArtistRef) => Promise<{ imageUrl?: string | null }>;
     onRemoteResult?: (row: SearchRow) => void;
     onOpenBandcampPlaylist?: (url: string) => void;
@@ -212,9 +214,9 @@
           const saved = JSON.parse((startupReadStorage ?? localStorage).getItem(PREF_KEY) ?? "null") as { mode?: unknown; sourceId?: unknown; sourceIds?: unknown } | null;
           if (saved && (saved.mode === "online" || saved.mode === "library")) {
             if (saved.mode === "library" && available.has("library") && sourceEnabled("library")) { searchMode = "library"; restored = true; }
-            else if (saved.mode === "online" && saved.sourceId === "custom") {
+            else if (saved.mode === "online" && configuredSourceMode(saved.sourceId)) {
               customSourceIds = validOnline(saved.sourceIds);
-              sourceChoice = "custom"; searchMode = "online"; restored = true;
+              sourceChoice = saved.sourceId; searchMode = "online"; restored = true;
             } else if (saved.mode === "online" && (saved.sourceId === "all" || (typeof saved.sourceId === "string" && validOnline([saved.sourceId]).length))) {
               searchMode = "online"; sourceChoice = saved.sourceId as string; restored = true;
             }
@@ -229,7 +231,7 @@
         }
       }
       if (searchMode === "library" && (!available.has("library") || !sourceEnabled("library"))) searchMode = "online";
-      if (sourceChoice !== "all" && sourceChoice !== "custom" && !validOnline([sourceChoice]).length) sourceChoice = "all";
+      if (sourceChoice !== "all" && !configuredSourceMode(sourceChoice) && !validOnline([sourceChoice]).length) sourceChoice = "all";
     }
     if (initialQuery !== lastQueryProp) { lastQueryProp = initialQuery; text = initialQuery; }
   });
@@ -238,7 +240,7 @@
   });
   $effect(() => {
     if (!initialized) return;
-    try { localStorage.setItem(PREF_KEY, JSON.stringify({ mode: searchMode, sourceId: sourceChoice, ...(sourceChoice === "custom" ? { sourceIds: customSourceIds } : {}) })); } catch { /* storage can be unavailable in private contexts */ }
+    try { localStorage.setItem(PREF_KEY, JSON.stringify({ mode: searchMode, sourceId: sourceChoice, ...(configuredSourceMode(sourceChoice) ? { sourceIds: customSourceIds } : {}) })); } catch { /* storage can be unavailable in private contexts */ }
   });
   $effect(() => {
     if (!continuePreferenceLoaded) return;
@@ -326,7 +328,7 @@
       if (sourceEnabled("library")) searchMode = "library";
     } else {
       const configured = validConfiguredSources(entry.customSourceIds);
-      if (entry.sourceChoice === "custom" && configured.length) { searchMode = "online"; sourceChoice = "custom"; customSourceIds = configured; }
+      if (configuredSourceMode(entry.sourceChoice)) { searchMode = "online"; sourceChoice = entry.sourceChoice; customSourceIds = configured; }
       else if (entry.sourceChoice === "all") { searchMode = "online"; sourceChoice = "all"; }
       else if (sourceEnabled(entry.sourceChoice) && ONLINE_SOURCE_IDS.includes(entry.sourceChoice)) { searchMode = "online"; sourceChoice = entry.sourceChoice; }
     }
@@ -458,6 +460,10 @@
       const invalid=new Set(ids.filter(id=>!scopes[id]||!saved.accountScopes[id]||scopes[id]!==saved.accountScopes[id]));
       const retained=<T,>(values:Record<string,T>)=>Object.fromEntries(Object.entries(values).filter(([id])=>!invalid.has(id)));
       rowsBySource=retained(saved.rowsBySource);overflowRows=retained(saved.overflowRows);cursors=retained(saved.cursors);
+      supplementalArtistLinks = {};
+      supplementalReleaseLinks = {};
+      catalogLinkRequests = new Set();
+      requestCatalogIdentityLinks(request);
       const restoredSeenRows=saved.seenSearchRows??Object.values(saved.rowsBySource).flat().map(identity);
       seenSearchRows=new Set(restoredSeenRows.filter(key=>!invalid.has(key.split(":",1)[0]!)));
       consumedPageCursors=Object.fromEntries(Object.entries(retained(saved.consumed)).map(([id,values])=>[id,new Set(values)]));
@@ -481,6 +487,7 @@
   }
 
   function sourceEnabled(id: string) { const source = sources.find(item => item.id === id); return Boolean(source) && (id !== "spotify" || source?.enabled === true) && source?.enabled !== false && sourceCapabilities[id] !== false && sourceCapabilities[id] !== "disconnected"; }
+  function configuredSourceMode(value: unknown): value is "custom" | "merged" { return value === "custom" || value === "merged"; }
   function validConfiguredSources(ids: unknown) { return Array.isArray(ids) ? [...new Set(ids.filter((id): id is string => typeof id === "string" && ONLINE_SOURCE_IDS.includes(id) && sourceEnabled(id)))] : []; }
   function kindsForKind(value: SearchKind): string[] {
     if (value === "all") return ["track", "artist", "album", "video", "set", "playlist", "profile", "channel"];
@@ -497,27 +504,27 @@
   }
   const trackControlsApplicable = $derived(!["artists", "albums", "playlists", "profiles", "channels"].includes(kind));
   const enabledOnlineSources = $derived(sources.filter(source => ONLINE_SOURCE_IDS.includes(source.id) && sourceEnabled(source.id)));
-  const selectedSource = $derived(searchMode === "library" || sourceChoice === "all" || sourceChoice === "custom" ? null : enabledOnlineSources.find(source => source.id === sourceChoice) ?? null);
+  const selectedSource = $derived(searchMode === "library" || sourceChoice === "all" || configuredSourceMode(sourceChoice) ? null : enabledOnlineSources.find(source => source.id === sourceChoice) ?? null);
   const youtubeCollectionSearchUnavailable = $derived(selectedSource?.id === "youtube"
     && (!sourceSupportsKind("youtube", "playlists") || !sourceSupportsKind("youtube", "channels")));
   const visibleKinds = $derived(searchMode === "library" ? kinds.filter(item => item.id === "all" || item.id === "tracks") : selectedSource ? kinds.filter(item => item.id === kind || sourceSupportsKind(selectedSource.id, item.id)) : kinds);
-  const selectedSourceUnsupportedKinds = $derived(searchMode === "online" && sourceChoice !== "all" && sourceChoice !== "custom" && selectedSource
+  const selectedSourceUnsupportedKinds = $derived(searchMode === "online" && sourceChoice !== "all" && !configuredSourceMode(sourceChoice) && selectedSource
     ? visibleKinds.filter(item => item.id === kind && !sourceSupportsKind(selectedSource.id, item.id))
     : []);
-  const selectedSourceUnsupported = $derived(searchMode === "online" && sourceChoice !== "all" && sourceChoice !== "custom" && selectedSource && !sourceSupports(selectedSource.id) ? selectedSource : null);
+  const selectedSourceUnsupported = $derived(searchMode === "online" && sourceChoice !== "all" && !configuredSourceMode(sourceChoice) && selectedSource && !sourceSupports(selectedSource.id) ? selectedSource : null);
   // This changes only provider section order. Each provider keeps its own relevance order;
   // loadedOccurrences also follows this same displayed order for continuation playback.
   const displayedSources = $derived.by(() => {
     const available = searchMode === "library"
       ? sources.filter(source => source.id === "library" && sourceEnabled(source.id))
-      : (sourceChoice === "all" ? enabledOnlineSources : enabledOnlineSources.filter(source => sourceChoice === "custom" ? customSourceIds.includes(source.id) : source.id === sourceChoice)).filter(source => sourceSupports(source.id));
+      : (sourceChoice === "all" ? enabledOnlineSources : enabledOnlineSources.filter(source => configuredSourceMode(sourceChoice) ? customSourceIds.includes(source.id) : source.id === sourceChoice)).filter(source => sourceSupports(source.id));
     return [...available].sort((left, right) => Number(left.id === "musicbrainz") - Number(right.id === "musicbrainz"));
   });
   function activeSourceIds() {
     if (searchMode === "library") return sourceEnabled("library") ? ["library"] : [];
-    return (sourceChoice === "all" ? enabledOnlineSources.map(source => source.id) : sourceChoice === "custom" ? customSourceIds : [sourceChoice]).filter(id => sourceEnabled(id));
+    return (sourceChoice === "all" ? enabledOnlineSources.map(source => source.id) : configuredSourceMode(sourceChoice) ? customSourceIds : [sourceChoice]).filter(id => sourceEnabled(id));
   }
-  const automationSourceIds = new Set<AutomationSearchSourceId>(["all", "library", ...ONLINE_SOURCE_IDS as AutomationSearchSourceId[]]);
+  const automationSourceIds = new Set<AutomationSearchSourceId>(["all", "merged", "library", ...ONLINE_SOURCE_IDS as AutomationSearchSourceId[]]);
   const automationKinds = new Set<AutomationSearchKind>(["all", "tracks", "artists", "albums", "videos", "playlists", "profiles", "channels"]);
   function finishAutomationSearch(report: AutomationSearchReport) {
     if (activeAutomationSearchId !== report.requestId) return;
@@ -555,14 +562,19 @@
     }
     text = query; submitted = query; kind = kindValue;
     if (sourceId === "library") searchMode = "library";
-    else { searchMode = "online"; sourceChoice = sourceId; }
+    else {
+      searchMode = "online";
+      if (sourceId === "merged" && sourceChoice !== "merged") customSourceIds = defaultMergedSourceIds();
+      sourceChoice = sourceId;
+    }
     await tick();
     if (activeAutomationSearchId !== request.requestId) return;
-    const sourceIds = sourceId === "all"
+    const multiSource = sourceId === "all" || sourceId === "merged";
+    const sourceIds = multiSource
       ? activeSourceIds().filter(id => sourceSupports(id))
       : activeSourceIds().filter(id => id === sourceId && sourceSupports(id));
     if (!sourceIds.length) {
-      const hasAny = sourceId === "all" ? activeSourceIds().length > 0 : sourceEnabled(sourceId);
+      const hasAny = multiSource ? activeSourceIds().length > 0 : sourceEnabled(sourceId);
       finishAutomationSearch(automationReport(safeRequest, "failed", {}, hasAny ? "source_unavailable" : "no_sources"));
       return;
     }
@@ -617,7 +629,7 @@
   const selectedSourceNames = $derived(enabledOnlineSources
     .filter(source => selectedSourceIds.includes(source.id))
     .map(source => source.name));
-  const sourceSummary = $derived(!selectedSourceNames.length ? "No sources" : sourceChoice === "all" ? "All sources"
+  const sourceSummary = $derived(sourceChoice === "merged" ? "Merged catalogs" : !selectedSourceNames.length ? "No sources" : sourceChoice === "all" ? "All sources"
     : selectedSourceNames.length > 1 ? `${selectedSourceNames[0]} + ${selectedSourceNames.length - 1}`
     : selectedSourceNames[0]);
   function portalSourcePicker(node: HTMLDivElement) {
@@ -666,14 +678,27 @@
       sourcePicker.querySelector<HTMLInputElement>("input");
     firstSource?.focus();
   }
-  function selectSources(requestedIds: string[]) {
+  function defaultMergedSourceIds() {
+    return enabledOnlineSources.filter(source => !["spotify", "soulseek"].includes(source.id)).map(source => source.id);
+  }
+  function toggleMergedSources() {
+    if (sourceChoice === "merged") {
+      sourceChoice = "custom";
+      selectSources(customSourceIds, false);
+    } else {
+      customSourceIds = sourceChoice === "all" || !selectedSourceIds.length ? defaultMergedSourceIds() : [...selectedSourceIds];
+      sourceChoice = "merged";
+    }
+    void restartSearch();
+  }
+  function selectSources(requestedIds: string[], restart = true) {
     const ids = enabledOnlineSources.map(source => source.id).filter(id => requestedIds.includes(id));
-    const choice = ids.length === enabledOnlineSources.length && ids.length > 1 ? "all" : ids.length === 1 ? ids[0]! : "custom";
-    if (sourceChoice === choice && (choice !== "custom" ||
+    const choice = sourceChoice === "merged" ? "merged" : ids.length === enabledOnlineSources.length && ids.length > 1 ? "all" : ids.length === 1 ? ids[0]! : "custom";
+    if (sourceChoice === choice && (!configuredSourceMode(choice) ||
       (ids.length === customSourceIds.length && ids.every(id => customSourceIds.includes(id))))) return;
     sourceChoice = choice;
-    customSourceIds = choice === "custom" ? ids : [];
-    void restartSearch();
+    customSourceIds = configuredSourceMode(choice) ? ids : [];
+    if (restart) void restartSearch();
   }
   async function restartSearch() {
     providerReads.cancelAll();
@@ -733,8 +758,15 @@
       if (!row.track || upcomingOnlineResult(row.sourceId, row.track)) continue;
       const key = identity(row);
       if (seenSearchRows.has(key)) continue;
+      const group = mergedMode && autoQueueSearchResults ? mergedGroupByRow.get(key) : undefined;
+      const queuedGroup = group?.items.some(item => seenSearchRows.has(identity(item)));
       seenSearchRows.add(key);
-      if (autoQueueSearchResults) fresh.push(trackWithSearchChapters(row.track, row));
+      if (autoQueueSearchResults && !queuedGroup) {
+        const chosen = group ? preferredPlaybackRow(group.items) : row;
+        if (chosen.track && !upcomingOnlineResult(chosen.sourceId, chosen.track)) {
+          fresh.push(trackWithSearchChapters(chosen.track, chosen));
+        }
+      }
     }
     if (fresh.length) onQueueTracks(fresh, "append");
   }
@@ -783,6 +815,9 @@
       generation++;
       prepareVisibleResults([]);
       seenSearchRows = new Set();
+      supplementalArtistLinks = {};
+      supplementalReleaseLinks = {};
+      catalogLinkRequests = new Set();
       submitted = term;
       rowsBySource = {}; statuses = {}; errors = {}; cursors = {}; incompleteSources = {}; warnings = {}; overflowRows = {}; expanded = {}; collapsedSources = {}; chaptersByRow = {};
       loadingSourceRequests = {}; consumedPageCursors = {};
@@ -859,6 +894,7 @@
           if (collectionBudget) collectionBudget.used += actionRows.length;
           if (actionOverflow.length) overflowRows = { ...overflowRows, [sourceId]: [...actionOverflow, ...(overflowRows[sourceId] ?? [])] };
           mergeRows(sourceId, actionRows, append);
+          requestCatalogIdentityLinks(request);
           queueNewSearchRows(actionRows, request);
           queueVisibleEnrichment(sourceId, request);
           scheduleInitialMusicBrainzArtwork(sourceId, lazyArtworkScope);
@@ -933,8 +969,6 @@
   function upcomingOnlineResult(sourceId: string, track: Track): boolean {
     return searchMode === "online" && sourceId === "youtube" && isUpcomingYouTubeUpload(track);
   }
-  const playableOccurrences = $derived(loadedOccurrences.filter(item =>
-    !collapsedSources[item.sourceId] && !upcomingOnlineResult(item.sourceId, item.track)));
   // Handles bind to a provider row's position within its group. Another provider
   // can finish loading without invalidating an already inspected occurrence.
   let searchControlRevision = crypto.randomUUID();
@@ -946,7 +980,7 @@
       direction: collectedDirection, minimumDuration, maximumDuration, downloadAvailability, generation,
       collectionRequest, continueSearch,
       visibleSources: displayedSources.filter(source => !collapsedSources[source.id]).map(source => source.id),
-      occurrences: playableOccurrences.map(item => ({ sourceId: item.sourceId, rowId: item.row.id, rowKind: item.row.kind, track: item.track })),
+      occurrences: playableOccurrences.map(item => ({ sourceId: mergedMode ? "merged" : item.sourceId, rowId: identity(item.row), rowKind: item.row.kind, track: item.track })),
     });
     if (searchControlSnapshot) {
       const extended = extendSearchUiControlSnapshot(searchControlSnapshot, snapshot);
@@ -982,8 +1016,9 @@
     const end = Math.min(playableOccurrences.length, start + count);
     const rows = playableOccurrences.slice(start, end).map((item, index) => {
       const token = crypto.randomUUID();
-      const groupIndex = start + index - snapshot.groups.get(item.sourceId)!.start;
-      searchControlRows.set(token, { sourceId: item.sourceId, groupIndex });
+      const groupId = mergedMode ? "merged" : item.sourceId;
+      const groupIndex = start + index - snapshot.groups.get(groupId)!.start;
+      searchControlRows.set(token, { sourceId: groupId, groupIndex });
       return {
         occurrenceToken: token,
         sourceId: item.sourceId,
@@ -1030,12 +1065,12 @@
     const group = snapshot.groups.get(target.sourceId);
     if (!group || target.groupIndex >= group.occurrences.length) return { status: "stale", revision };
     const item = playableOccurrences[group.start + target.groupIndex];
-    if (!item || item.sourceId !== target.sourceId) return { status: "stale", revision };
+    if (!item || (mergedMode ? "merged" : item.sourceId) !== target.sourceId) return { status: "stale", revision };
     const dispatchedAtMs = Date.now();
     if (searchUiControlExpired(expiresAtMs, dispatchedAtMs)) return { status: "expired" };
     // Reuse the exact UI handler so the existing continuation/snapshot rules
     // and duplicate occurrence identity are preserved.
-    void playSearchResult(item.track, item.sourceId, item.row);
+    void playSearchResult(item.track, item.sourceId, item.row, true);
     return { status: "dispatched", revision, sourceId: item.sourceId, dispatchedAtMs };
   }
   const collectedTracks = $derived(loadedOccurrences.map(item => item.track));
@@ -1051,11 +1086,106 @@
     const tracksForSource = loadedOccurrences.filter(item => item.sourceId === source.id).map(item => item.row);
     return [source.id, [...rows.filter(row => !row.track), ...tracksForSource]];
   })));
-  const navigableSearchCards = $derived(displayedSources.flatMap(source =>
-    collapsedSources[source.id] ? [] : (displayedRowsBySource[source.id] ?? []).filter(row =>
-      !row.track && row.sourceId === source.id &&
-      ((row.kind === "playlist" && (source.id === "spotify" || source.id === "youtube")) ||
-        (row.kind === "channel" && source.id === "youtube")))));
+  const mergedMode = $derived(searchMode === "online" && sourceChoice === "merged");
+  const mergedSource = { id: "merged", name: "Merged catalogs" };
+  const resultSections = $derived(mergedMode ? [mergedSource] : displayedSources);
+  let supplementalArtistLinks = $state<Record<string, string[]>>({});
+  let supplementalReleaseLinks = $state<Record<string, string[]>>({});
+  let catalogLinkRequests = new Set<string>();
+  const comparableCatalogName = (value: string) => value.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+  function requestCatalogIdentityLinks(request: number) {
+    if (!mergedMode || !desktop()) return;
+    const musicBrainz = rowsBySource.musicbrainz ?? [];
+    const others = new Set(Object.entries(rowsBySource)
+      .filter(([id]) => id !== "musicbrainz" && id !== "soulseek")
+      .flatMap(([, rows]) => rows.filter(row => row.kind === "artist" || row.kind === "album")
+        .map(row => `${row.kind}:${comparableCatalogName(row.title)}`)));
+    const matchingCandidates = (resultKind: "artist" | "album") => musicBrainz.filter(row =>
+      row.kind === resultKind && others.has(`${row.kind}:${comparableCatalogName(row.title)}`));
+    const artists = matchingCandidates("artist").flatMap(row => {
+      const ref = rowArtist(row);
+      return ref?.provider === "musicbrainz" ? [{ ...ref, name: row.title }] : [];
+    }).filter(ref => !catalogLinkRequests.has(`artist:${ref.id}`)).slice(0, Math.max(0, 4 - [...catalogLinkRequests].filter(key => key.startsWith("artist:")).length));
+    const releases = matchingCandidates("album").flatMap(row => {
+      const album = rowAlbum(row);
+      return album?.release.provider === "musicbrainz" ? [{ ...album.release, sourceUrl: album.sourceUrl }] : [];
+    }).filter(ref => !catalogLinkRequests.has(`album:${ref.id}`)).slice(0, Math.max(0, 4 - [...catalogLinkRequests].filter(key => key.startsWith("album:")).length));
+    for (const ref of artists) catalogLinkRequests.add(`artist:${ref.id}`);
+    for (const ref of releases) catalogLinkRequests.add(`album:${ref.id}`);
+    if (artists.length) void call<Record<string, string[]>>("catalog_search_identity_links", { artists }).then(result => {
+      if (request === generation && !navigationDestroyed && mergedMode) supplementalArtistLinks = { ...supplementalArtistLinks, ...result };
+    }).catch(() => {});
+    if (releases.length) void call<Record<string, string[]>>("catalog_search_release_links", { releases }).then(result => {
+      if (request === generation && !navigationDestroyed && mergedMode) supplementalReleaseLinks = { ...supplementalReleaseLinks, ...result };
+    }).catch(() => {});
+  }
+  function catalogIdentity(row: SearchRow) {
+    const ref = row.kind === "artist" ? rowArtist(row) : null;
+    const albumRef = row.kind === "album" ? rowAlbum(row)?.release : null;
+    const extra = ref ? supplementalArtistLinks[`artist:${ref.provider}:${ref.id}`]
+      : albumRef ? supplementalReleaseLinks[`${albumRef.provider}:${albumRef.id}`] : undefined;
+    const result = searchCatalogIdentity(row);
+    if (extra) result.links = [...(result.links ?? []), ...extra];
+    return result;
+  }
+  function preferredPlaybackRow(rows: SearchRow[]) {
+    return rows.find(row => row.track?.localAvailability === "available" && !upcomingOnlineResult(row.sourceId, row.track))
+      ?? rows.find(row => row.sourceId === "youtube-music" && row.track)
+      ?? rows.find(row => row.sourceId === "monochrome" && row.track)
+      ?? rows.find(row => row.track && !upcomingOnlineResult(row.sourceId, row.track))
+      ?? rows[0]!;
+  }
+  function representative(rows: SearchRow[]) {
+    return rows.find(row => row.track && row.sourceId === "musicbrainz")
+      ?? rows.find(row => row.kind === "artist" && rowArtist(row) !== null)
+      ?? preferredPlaybackRow(rows);
+  }
+  const mergedGroups = $derived.by(() => {
+    if (!mergedMode) return [];
+    const durationBySource = new Map(displayedSources.map(source => [
+      source.id, new Set((displayedRowsBySource[source.id] ?? []).map(identity)),
+    ]));
+    return groupCatalogItems(Object.entries(rowsBySource).flatMap(([id, rows]) => {
+      const allowed = durationBySource.get(id);
+      return allowed ? rows.filter(row => allowed.has(identity(row))) : [];
+    }), catalogIdentity);
+  });
+  const mergedRows = $derived.by(() => {
+    const rows = mergedGroups.map(group => representative(group.items));
+    const query = comparableCatalogName(submitted);
+    if (query) {
+      rows.sort((left, right) => Number(comparableCatalogName(right.title) === query) - Number(comparableCatalogName(left.title) === query));
+    }
+    if (collectedSort === "sourceOrder" && collectedDirection === "asc") return rows;
+    const sortable = new Map<Track, SearchRow>(rows.flatMap(row => row.track ? [[{ ...row.track }, row]] : []));
+    const sorted = sortTracks([...sortable.keys()], collectedSort, collectedDirection).map(track => sortable.get(track)!);
+    let trackIndex = 0;
+    return rows.map(row => row.track ? sorted[trackIndex++] : row);
+  });
+  const mergedGroupByRow = $derived.by(() => new Map(mergedGroups.flatMap(group =>
+    group.items.map(row => [identity(row), group] as const))));
+  function resolvePlaybackRow(row: SearchRow): SearchRow {
+    const group = mergedGroupByRow.get(identity(row));
+    return group ? preferredPlaybackRow(group.items) : row;
+  }
+  const playableOccurrences = $derived(mergedMode
+    ? mergedRows.map(resolvePlaybackRow).flatMap(row => row.track && !upcomingOnlineResult(row.sourceId, row.track)
+      ? [{ sourceId: row.sourceId, row, track: row.track }] : [])
+    : loadedOccurrences.filter(item => !collapsedSources[item.sourceId] && !upcomingOnlineResult(item.sourceId, item.track)));
+  function queueSearchTrack(track: Track, row: SearchRow): Track {
+    const playback = resolvePlaybackRow(row);
+    return trackWithSearchChapters(playback.track ?? track, playback);
+  }
+  function playbackDisplayTrack(current: Track | null, currentId: string, display: Track, variants: SearchRow[]): Track | null {
+    return variants.some(item => item.track?.id === (current?.id || currentId)) ? display : current;
+  }
+  function resultKey(row: SearchRow) { return mergedGroupByRow.get(identity(row))?.key ?? identity(row); }
+  function sourceName(sourceId: string) { return sources.find(source => source.id === sourceId)?.name ?? sourceId; }
+
+  const navigableSearchCards = $derived((mergedMode ? mergedRows : displayedSources.flatMap(source =>
+    collapsedSources[source.id] ? [] : displayedRowsBySource[source.id] ?? [])).filter(row =>
+      !row.track && ((row.kind === "playlist" && ["spotify", "youtube"].includes(row.sourceId)) ||
+        (row.kind === "channel" && row.sourceId === "youtube"))));
   const SEARCH_CARD_TOKEN_TTL_MS = 30_000;
   let searchCardSnapshot: { signature: string; revision: string } | undefined;
   const searchCardTokens = new Map<string, { index: number; expiresAtMs: number }>();
@@ -1104,7 +1234,7 @@
     openNonTrackResult(row);
     return { status: "dispatched", revision, sourceId: row.sourceId, kind: row.kind, dispatchedAtMs };
   }
-  const loadedSearchTrackRows = $derived(Object.values(displayedRowsBySource).flat().filter(row => row.track));
+  const loadedSearchTrackRows = $derived((mergedMode ? mergedRows : Object.values(displayedRowsBySource).flat()).filter(row => row.track));
   const selectedLoadedSearchRows = $derived(loadedSearchTrackRows.filter(row => selectedTrackRows.includes(row)));
   const selectedSearchTracks = $derived(selectedLoadedSearchRows
     .flatMap(row => row.track ? [row.track] : []));
@@ -1141,11 +1271,17 @@
     const hint = searchPlaybackChapters(track, row, candidate);
     if (hint) onInspectedChapters(hint);
   }
-  async function playSearchResult(track: Track, sourceId?: string, row?: SearchRow) {
+  async function playSearchResult(track: Track, sourceId?: string, row?: SearchRow, explicitSource = false) {
+    if (row && !explicitSource && mergedMode) {
+      row = resolvePlaybackRow(row);
+      sourceId = row.sourceId;
+      track = row.track ?? track;
+    }
     if (sourceId && upcomingOnlineResult(sourceId, track)) return;
     const playing = selectMonochromeSearchSource(row ? trackWithSearchChapters(track, row) : track, sourceId);
     if (!continueSearch) { onPlay?.(playing); return; }
     let index = sourceId && row ? playableOccurrences.findIndex(item => item.sourceId === sourceId && item.row === row) : -1;
+    if (index < 0 && row && mergedMode) index = playableOccurrences.findIndex(item => resultKey(item.row) === resultKey(row));
     if (index < 0) index = playableOccurrences.findIndex(item => item.track === track);
     let queue = playableOccurrences.map(item => trackWithSearchChapters(item.track, item.row));
     if (index < 0) { queue = [playing, ...queue]; index = 0; }
@@ -1207,8 +1343,9 @@
   function cancelCollection() { stopCollection(collectionRequest, "Collection cancelled; loaded results kept."); }
   function rowArtist(row: SearchRow): ArtistRef | null {
     const data = row.data as Record<string, unknown> | null;
+    if (row.sourceId === "spotify" && /^[A-Za-z0-9]{22}$/.test(row.id)) return { provider: "spotify", id: row.id };
     const ref = (data?.artist ?? data?.ref ?? data) as ArtistRef | undefined;
-    return ref && (ref.provider === "musicbrainz" || ref.provider === "discogs" || ref.provider === "monochrome") && typeof ref.id === "string" ? ref : null;
+    return ref && ["musicbrainz", "discogs", "monochrome", "youtube-music", "spotify"].includes(ref.provider) && typeof ref.id === "string" ? ref : null;
   }
   function scheduleMusicBrainzArtwork(row: SearchRow, scope: number) {
     if (!loadArtistProfile || scope !== lazyArtworkScope || row.sourceId !== "musicbrainz" || row.kind !== "artist" || row.artworkUrl) return;
@@ -1349,7 +1486,19 @@
     if (row.kind === "channel") return "Open channel";
     return null;
   }
-  function openNonTrackResult(row: SearchRow) {
+  function openNonTrackResult(row: SearchRow, openSharedArtist = true) {
+    if (openSharedArtist && mergedMode && row.kind === "artist") {
+      const artist = rowArtist(row);
+      if (artist) {
+        const linked = (mergedGroupByRow.get(identity(row))?.items ?? [])
+          .flatMap(item => {
+            const ref = rowArtist(item);
+            return ref && (ref.provider !== artist.provider || ref.id !== artist.id) ? [ref] : [];
+          });
+        onArtist(artist, row.title, linked);
+        return;
+      }
+    }
     if (row.sourceId === "spotify" || ["playlist", "profile", "channel"].includes(row.kind)) {
       onRemoteResult(row);
     } else if (row.kind === "artist") {
@@ -1444,7 +1593,7 @@
       expanded = { ...expanded, [identity(row)]: true };
       if (!recordingCredits[recordingId]) loadRecordingCredits(recordingId);
     } : undefined;
-    onContext?.(track, event, { trackForQueue: () => trackWithSearchChapters(track, row), checkChapters, showRecordingCredits });
+    onContext?.(track, event, { trackForQueue: () => queueSearchTrack(track, row), checkChapters, showRecordingCredits });
   }
   function loadRecordingCredits(recordingId: string) {
     recordingCredits = {
@@ -1529,7 +1678,7 @@
         </ul>
       {:else if searchHistoryOpen && !text.trim() && searchHistory.length}<div id="search-history-menu" class="search-history-menu" role="listbox" aria-label="Recent searches">
         <div class="search-history-heading"><strong>Recent searches</strong><button type="button" class="clear-search-history" onclick={clearSearchHistory}>Clear history</button></div>
-        {#each searchHistory as entry, index (entry.query.toLocaleLowerCase())}<div class="search-history-row" role="option" aria-selected={searchHistoryIndex === index}><button id={`search-history-item-${index}`} class="history-query" type="button" tabindex="-1" onclick={() => restoreSearchHistory(entry)}>{entry.query}<small>{entry.mode === "library" ? "My library" : entry.sourceChoice === "custom" ? "Selected sources" : entry.sourceChoice === "all" ? "All online sources" : sources.find(source => source.id === entry.sourceChoice)?.name ?? "Online"} · {kinds.find(option => option.id === entry.kind)?.label ?? "All"}</small></button><button class="remove-search-history" type="button" aria-label={`Remove ${entry.query} from search history`} title="Remove recent search" onclick={() => removeHistoryEntry(entry)}>×</button></div>{/each}
+        {#each searchHistory as entry, index (entry.query.toLocaleLowerCase())}<div class="search-history-row" role="option" aria-selected={searchHistoryIndex === index}><button id={`search-history-item-${index}`} class="history-query" type="button" tabindex="-1" onclick={() => restoreSearchHistory(entry)}>{entry.query}<small>{entry.mode === "library" ? "My library" : entry.sourceChoice === "merged" ? "Merged catalogs" : entry.sourceChoice === "custom" ? "Selected sources" : entry.sourceChoice === "all" ? "All online sources" : sources.find(source => source.id === entry.sourceChoice)?.name ?? "Online"} · {kinds.find(option => option.id === entry.kind)?.label ?? "All"}</small></button><button class="remove-search-history" type="button" aria-label={`Remove ${entry.query} from search history`} title="Remove recent search" onclick={() => removeHistoryEntry(entry)}>×</button></div>{/each}
       </div>{/if}
     </div>
     <button class="primary" type="submit" disabled={!spotifyLink && !bandcampPlaylistLink && (!text.trim() || !activeSourceIds().length)}>{spotifyLink ? `Open Spotify ${spotifyLink.kind}` : bandcampPlaylistLink ? "Open Bandcamp playlist" : "Search"}</button>
@@ -1564,6 +1713,10 @@
             <button type="button" onclick={() => selectSources([])}>Clear</button>
             <button type="button" onclick={() => selectSources(enabledOnlineSources.map(source => source.id))}>Select all</button>
           </div>
+          <label class="source-picker-row dropdown-option merged-source-option">
+            <input type="checkbox" checked={sourceChoice === "merged"} onchange={toggleMergedSources} />
+            <span>All catalogs (merged)<small>Combine verified matches across the selected sources</small></span>
+          </label>
           <div class="source-picker-options">
             {#each enabledOnlineSources as source (source.id)}
               {@const supported = sourceSupports(source.id)}
@@ -1586,7 +1739,7 @@
   </div>
   <div class="filters section-switcher" role="group" aria-label="Result type">
     {#each visibleKinds as item}
-      {@const unsupported = selectedSource && searchMode === "online" && sourceChoice !== "all" && sourceChoice !== "custom" && !sourceSupportsKind(selectedSource.id, item.id)}
+      {@const unsupported = selectedSource && searchMode === "online" && sourceChoice !== "all" && !configuredSourceMode(sourceChoice) && !sourceSupportsKind(selectedSource.id, item.id)}
       <button class:active={kind === item.id} aria-pressed={kind === item.id} disabled={Boolean(unsupported)} aria-describedby={unsupported ? "unsupported-result-kinds" : undefined} title={unsupported ? `${item.label} search is not supported by ${selectedSource?.name}` : undefined} onclick={() => { if (kind !== item.id) cancelSearchTrackSelection(); kind = item.id; if (submitted) void runSearch(); }}>{item.label}</button>
     {/each}
   </div>
@@ -1618,7 +1771,7 @@
       <button type="button" class="queue-search-results" title="Append loaded tracks in the displayed order" onclick={() => onQueueTracks(playableOccurrences.map(({ track, row }) => trackWithSearchChapters(track, row)), "append")}>Queue results</button>
     {/if}
     {#if onPlaylistTracks && loadedSearchTrackRows.length}<div class="search-playlist-selection" role="group" aria-label="Search track selection">
-      {#if searchSelectionMode}<span>{selectedSearchTracks.length ? `${selectedSearchTracks.length} tracks selected` : `${loadedSearchTrackRows.length} tracks loaded`}</span><button type="button" onclick={() => selectedTrackRows = loadedSearchTrackRows}>Select loaded</button>{#if selectedSearchTracks.length}<button type="button" onclick={() => selectedTrackRows = []}>Clear selection</button>{#if onQueueTracks}<button type="button" class="add-search-queue" onclick={() => onQueueTracks(selectedLoadedSearchRows.flatMap(row => row.track ? [trackWithSearchChapters(row.track, row)] : []), "append")}>Add to queue</button>{/if}<button type="button" class="add-search-selected" onclick={() => void onPlaylistTracks?.(selectedSearchTracks)}>Add selected to playlist</button>{/if}<button type="button" class="cancel-search-selection" onclick={cancelSearchTrackSelection}>Cancel</button>
+      {#if searchSelectionMode}<span>{selectedSearchTracks.length ? `${selectedSearchTracks.length} tracks selected` : `${loadedSearchTrackRows.length} tracks loaded`}</span><button type="button" onclick={() => selectedTrackRows = loadedSearchTrackRows}>Select loaded</button>{#if selectedSearchTracks.length}<button type="button" onclick={() => selectedTrackRows = []}>Clear selection</button>{#if onQueueTracks}<button type="button" class="add-search-queue" onclick={() => onQueueTracks(selectedLoadedSearchRows.flatMap(row => row.track ? [queueSearchTrack(row.track, row)] : []), "append")}>Add to queue</button>{/if}<button type="button" class="add-search-selected" onclick={() => void onPlaylistTracks?.(selectedSearchTracks)}>Add selected to playlist</button>{/if}<button type="button" class="cancel-search-selection" onclick={cancelSearchTrackSelection}>Cancel</button>
       {:else}<span>{loadedSearchTrackRows.length} tracks loaded</span><button type="button" class="start-search-selection" aria-label="Select search tracks" onclick={() => searchSelectionMode = true}>Select</button>{/if}
     </div>{/if}
   </div>{/if}
@@ -1627,24 +1780,46 @@
   {#if selectedSourceUnsupported && !(youtubeCollectionSearchUnavailable && (kind === "playlists" || kind === "channels"))}<p class="scope-hint" role="status">{selectedSourceUnsupported.name} does not support {kinds.find(item => item.id === kind)?.label.toLocaleLowerCase()}. Choose another source or change the result type.</p>{/if}
 
   <div class="source-results" aria-live="polite">
-    {#each displayedSources as source (source.id)}
-      {@const rows = displayedRowsBySource[source.id] ?? []}
+    {#each resultSections as source (source.id)}
+      {@const rows = mergedMode ? mergedRows : displayedRowsBySource[source.id] ?? []}
       {@const groupId = `search-results-${source.id.replace(/[^a-zA-Z0-9_-]/g, "-")}`}
       {@const sourceStatus = statuses[source.id] ?? "Ready"}
       {@const searchingSoulseek = source.id === "soulseek" && (sourceStatus === "Searching…" || sourceStatus === "Searching Soulseek…")}
       <section class="source-group" aria-label={`${source.name} results`}>
+        {#if mergedMode}
+          <header><h3>Merged catalogs</h3>{#if rows.length}<span>{rows.length} loaded</span>{/if}</header>
+          {#if submitted && displayedSources.length}
+            <details class="catalog-coverage">
+              <summary>Source status{Object.values(statuses).some(status => status.includes("Searching") || status === "Loading more…") ? " · searching" : ""}{displayedSources.some(provider => Boolean(errors[provider.id])) ? " · some sources unavailable" : ""}</summary>
+              <ul>
+                {#each displayedSources as provider (provider.id)}
+                  <li>
+                    <span>{provider.name} · {statuses[provider.id] ?? "Ready"}</span>
+                    {#if errors[provider.id]}<span class="notice error">{errors[provider.id]}</span><button onclick={() => void runSearch(provider.id)}>Retry {provider.name}</button>{/if}
+                    {#each warnings[provider.id] ?? [] as warning}<span class="notice">{warning}</span>{/each}
+                    {#if cursors[provider.id] || overflowRows[provider.id]?.length}<button disabled={statuses[provider.id] === "Loading more…" || statuses[provider.id]?.includes("Searching")} onclick={() => void runSearch(provider.id)}>More from {provider.name}</button>{/if}
+                  </li>
+                {/each}
+              </ul>
+            </details>
+          {/if}
+        {:else}
         <header><h3><button type="button" class="source-toggle" aria-expanded={!collapsedSources[source.id]} aria-controls={groupId} aria-label={`${collapsedSources[source.id] ? "Expand" : "Collapse"} ${source.name} results`} onclick={() => collapsedSources = { ...collapsedSources, [source.id]: !collapsedSources[source.id] }}>{collapsedSources[source.id] ? "▸" : "▾"} {source.name}</button></h3>
           <span class="source-status" role={source.id === "soulseek" ? "status" : undefined}>
             {#if searchingSoulseek}<span class="source-search-spinner" aria-hidden="true"></span>Searching Soulseek…{:else}{sourceStatus}{/if}
           </span>
         </header>
+        {/if}
         <div id={groupId} hidden={Boolean(collapsedSources[source.id])}>
         {#if errors[source.id]}<p class="notice error">{errors[source.id]} <button onclick={() => void runSearch(source.id)}>Retry</button></p>{/if}
         {#each warnings[source.id] ?? [] as warning}<p class="notice">{warning}</p>{/each}
         {#if rows.length}
-          <VirtualResults items={rows} itemKey={identity} estimateHeight={(row) => row.track ? searchTrackHeight + 1 : 76} scrollKey={`${searchMode}:${sourceChoice}:${kind}:${submitted}:${collectedSort}:${collectedDirection}:${minimumDuration}:${maximumDuration}:${downloadAvailability}`} regionKey={source.id} scrollRootSelector=".search-content">
+          <VirtualResults items={rows} itemKey={resultKey} estimateHeight={(row) => row.track ? searchTrackHeight + 1 : 76} scrollKey={`${searchMode}:${sourceChoice}:${kind}:${submitted}:${collectedSort}:${collectedDirection}:${minimumDuration}:${maximumDuration}:${downloadAvailability}`} regionKey={source.id} scrollRootSelector=".search-content">
           {#snippet children(row, _index)}
             {@const track = row.track}
+            {@const providerName = sourceName(row.sourceId)}
+            {@const playbackRow = track ? resolvePlaybackRow(row) : row}
+            {@const alternatives = mergedGroupByRow.get(identity(row))?.items ?? []}
             {@const lazyImage = row.sourceId === "musicbrainz" && row.kind === "artist" ? lazyArtistArtwork[rowArtist(row)?.id ?? ""] : null}
             {@const albumArtwork = row.kind === "album" && row.data && typeof row.data === "object"
               ? (row.data as { artworkUrls?: unknown }).artworkUrls : null}
@@ -1656,10 +1831,10 @@
                 {#if !track}<div class="result-title">{#if artwork.length}<span class="search-result-art" class:portrait={["artist", "profile", "channel"].includes(row.kind)} aria-hidden="true"><ArtworkImage urls={artwork} /></span>{/if}<span class="kind-badge">{row.kind === "video" || row.kind === "set" ? "Video / set" : row.kind}</span>{#if nonTrackAction(row)}<button class="open-result" aria-label={`${nonTrackAction(row)}: ${row.title}`} title={row.title} aria-keyshortcuts={row.kind === "album" && row.url ? "Shift+F10" : undefined} onkeydown={(event) => {
                   if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) openAlbumSourceMenu(row, event);
                 }} onclick={() => openNonTrackResult(row)}><strong>{row.title}</strong><span>{nonTrackAction(row)} →</span></button>{:else}<strong class="result-row-title" title={row.title}>{row.title}</strong>{/if}</div>{/if}
-                {#if !track && row.subtitle}<p class="subtitle">{row.subtitle}</p>{/if}
+                {#if !track && (row.subtitle || mergedMode)}<p class="subtitle">{[row.subtitle, mergedMode ? providerName : null].filter(Boolean).join(" · ")}</p>{/if}
                 {#if track}
                   {#if onPlaylistTracks && searchSelectionMode}<label class="search-track-select"><input type="checkbox" aria-label={`Select ${track.title} for playlist`} checked={selectedTrackRows.includes(row)} onchange={() => toggleSelectedSearchTrack(row)} />Select</label>{/if}
-                  <div class="compact-track"><TrackList {showProviderCounts} showUpcomingAvailability={searchMode === "online" && source.id === "youtube"} tracks={[track]} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${source.name} track result`} onPlay={() => playSearchResult(track, source.id, row)} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext ? (item) => onNext(trackWithSearchChapters(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(trackWithSearchChapters(item, row)) : undefined} onArtist={onArtistTrack} onAlbum={onTrackAlbum ? (item) => onTrackAlbum(item, searchMode === "library" && source.id === "library") : undefined} onContext={onContext ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={() => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => [source.name, track.localAvailability === "available" ? "In library" : track.provider === "slskd" ? "Download to play" : null, track.releaseDate, track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null].filter(Boolean).join(" · ")} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} /></div>
+                  <div class="compact-track"><TrackList {showProviderCounts} showUpcomingAvailability={searchMode === "online" && row.sourceId === "youtube"} tracks={[track]} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${providerName} track result`} onPlay={() => playSearchResult(track, row.sourceId, row)} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext ? (item) => onNext(queueSearchTrack(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(queueSearchTrack(item, row)) : undefined} onArtist={onArtistTrack} onAlbum={onTrackAlbum ? (item) => onTrackAlbum(item, searchMode === "library" && row.sourceId === "library") : undefined} onContext={onContext ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={() => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => [providerName, playbackRow.track?.localAvailability === "available" ? "In library" : playbackRow.sourceId !== row.sourceId ? `Play from ${sourceName(playbackRow.sourceId)}` : track.provider === "slskd" ? "Download to play" : null, track.releaseDate, track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null].filter(Boolean).join(" · ")} playingTrack={playbackDisplayTrack(playingTrack, playingTrackId, track, alternatives)} bufferingTrack={playbackDisplayTrack(bufferingTrack, bufferingTrackId, track, alternatives)} {playingTrackId} {bufferingTrackId} {paused} /></div>
                   {@const cachedChapterState = chapterState(row)}
                   {@const pendingRecordingCredits = row.sourceId === "musicbrainz" ? recordingCredits[track.providerId] : undefined}
                   {#if canLookUpChapters(row) && cachedChapterState && typeof cachedChapterState === "object"}
@@ -1716,10 +1891,30 @@
                   {/if}
                   {#if row.url && row.kind !== "artist"}<a href={row.url} target="_blank" rel="noreferrer">Open source ↗</a>{/if}
                 {/if}
+                {#if !track && alternatives.length > 1}
+                  <details class="catalog-alternatives">
+                    <summary>{row.kind === "album" ? "Sources and editions" : "Sources"} · {alternatives.length}</summary>
+                    <ul>
+                      {#each alternatives as alternative (identity(alternative))}
+                        {@const label = sourceName(alternative.sourceId)}
+                        {@const alternativeTrack = alternative.track}
+                        <li><span>{label} · {alternative.title}{alternative.subtitle ? ` · ${alternative.subtitle}` : ""}</span>
+                          {#if alternativeTrack && !upcomingOnlineResult(alternative.sourceId, alternativeTrack)}
+                            <button onclick={() => void playSearchResult(alternativeTrack, alternative.sourceId, alternative, true)}>Play from {label}</button>
+                          {:else if nonTrackAction(alternative)}
+                            <button onclick={() => openNonTrackResult(alternative, false)}>Open in {label}</button>
+                          {:else if alternative.url}<a href={alternative.url} target="_blank" rel="noreferrer">Open {label} ↗</a>
+                          {/if}
+                        </li>
+                      {/each}
+                    </ul>
+                  </details>
+                {/if}
               </div>
             </article>
           {/snippet}
           </VirtualResults>
+        {:else if mergedMode && submitted && displayedSources.length && displayedSources.every(provider => statuses[provider.id] === "Complete")}<p class="search-empty">No results from the selected sources.</p>
         {:else if statuses[source.id] === "Complete"}<p class="search-empty">No results from {source.name}.</p>
         {:else if statuses[source.id] === "Not available for this result type"}<p class="search-empty">{source.name} does not support this result type. Choose another source or result type.</p>{/if}
         </div>
@@ -1786,6 +1981,13 @@
     font-size:.82rem;
     line-height:1.35;
   }
+  .merged-source-option{border-bottom:1px solid var(--line);padding-bottom:.55rem}
+  .catalog-coverage,.catalog-alternatives{margin:.25rem .15rem;font-size:.75rem;color:var(--muted)}
+  .catalog-coverage summary,.catalog-alternatives summary{cursor:pointer;width:fit-content;padding:.25rem .15rem}
+  .catalog-coverage ul,.catalog-alternatives ul{list-style:none;margin:.25rem 0;padding:0 .35rem}
+  .catalog-coverage li,.catalog-alternatives li{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;padding:.25rem 0;overflow-wrap:anywhere}
+  .catalog-coverage li>span:first-child,.catalog-alternatives li>span:first-child{flex:1 1 12rem;min-width:0}
+  .catalog-coverage button,.catalog-alternatives button{font-size:inherit;padding:.25rem .5rem}
   .source-picker-row:focus-within{border-color:var(--accent)}
   .source-picker-row input{margin:2px 0 0;flex:none;accent-color:var(--accent)}
   .source-picker-row span{min-width:0;overflow-wrap:anywhere}
@@ -1812,6 +2014,10 @@
   @container search-pane (max-width:640px){.search-form{align-items:flex-start;flex-wrap:wrap}.search-form input{flex:1 1 100%}.scope-controls{grid-template-columns:minmax(0,1fr) minmax(0,2fr)}.search-mode{grid-column:1/-1;justify-self:start}.library-helper{grid-column:1/-1}.source-group>header{align-items:flex-start;flex-wrap:wrap}.result-title{align-items:flex-start}.chapter-row span{flex-basis:100%}}
   @media(min-width:641px){.search-panel{gap:.45rem;padding:.75rem}.scope-controls{display:flex;justify-content:flex-start;gap:.45rem;min-width:0;flex-wrap:wrap}.library-helper{margin:0}.filters{gap:.3rem}.filters button{padding:.32rem .55rem;font-size:.78rem}.track-toolbar{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;min-width:0}.track-toolbar .collection-controls{align-items:center;gap:.4rem}.track-toolbar .collection-controls label{display:flex;flex-direction:row;align-items:center;gap:.35rem;font-size:.76rem;white-space:nowrap}.track-toolbar .collection-controls select{box-sizing:border-box;height:34px;min-height:34px;padding:0 .55rem;font-size:.78rem;line-height:normal;overflow:visible}.track-toolbar .collection-controls button{min-height:32px;padding:.25rem .55rem;font-size:.76rem}.loaded-track-filters{flex:none;min-width:0}.loaded-track-filters[open]{flex:1 1 100%}.loaded-track-filters>summary{list-style:none;cursor:pointer;white-space:nowrap;border:1px solid var(--border,#454a50);border-radius:7px;padding:.35rem .55rem;font-size:.78rem;color:var(--muted,#a3a8ae)}.loaded-track-filters>summary::-webkit-details-marker{display:none}.loaded-track-filters>summary::after{content:" ▾"}.loaded-track-filters[open]>summary::after{content:" ▴"}.active-filter-indicator{color:var(--accent,#9dbfff)}.loaded-filter-fields{display:flex;align-items:end;gap:.6rem;flex-wrap:wrap;max-width:100%;margin-top:.45rem;padding:.65rem;border:1px solid var(--border,#454a50);border-radius:8px;background:var(--panel,#17191c)}.loaded-filter-fields>label:not(.continue-setting){display:flex;flex-direction:column;gap:.2rem;font-size:.72rem;color:var(--muted,#a3a8ae)}.loaded-filter-fields input:not([type="checkbox"]){box-sizing:border-box;width:132px;min-width:0;height:32px;padding:.25rem .45rem;font-size:.76rem}.loaded-filter-fields .continue-setting{max-width:250px;line-height:1.3}.track-toolbar .collect-more{flex:none;margin:0;min-height:32px;padding:.3rem .6rem;font-size:.78rem}.collection-status{flex-wrap:wrap}}
   @media(min-width:641px){.primary-controls-toolbar{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;min-width:0}.primary-controls-toolbar .scope-controls{flex:0 1 auto}.primary-controls-toolbar .filters{flex:1 1 auto;align-items:center}.track-toolbar .search-playlist-selection{flex:0 1 auto;min-width:0;max-width:100%;margin:0;padding:0;gap:.3rem;flex-wrap:wrap;border:0;font-size:.76rem}.track-toolbar .search-playlist-selection span{margin-right:.2rem}.track-toolbar .search-playlist-selection button{min-height:30px;padding:.25rem .45rem;font-size:.76rem}}
+  .track-toolbar{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;min-width:0}
+  .loaded-track-filters{min-width:0}
+  .loaded-track-filters>summary{width:fit-content;cursor:pointer;border:0;padding:.35rem .15rem;background:transparent;color:var(--muted);font-size:.78rem}
+  .search-playlist-selection{min-width:0;max-width:100%;flex-wrap:wrap;margin:0;padding:0;border:0}
   .soulseek-unverified,.soulseek-folder-status{margin:.35rem 0;color:var(--muted,#a3a8ae);font-size:.78rem;line-height:1.4}
   .soulseek-browse { margin-block:.2rem; }
   .folder-file-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:6px 14px; margin-block:.5rem; padding-block:.5rem; border-block:1px solid var(--line); }

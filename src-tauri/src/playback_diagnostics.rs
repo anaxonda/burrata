@@ -1079,6 +1079,11 @@ fn enum_values(key: &str) -> Option<&'static [&'static str]> {
             "transport", "invalid_response", "cancelled",
         ]),
         "crosswalkOutcome" => Some(&["found", "cached", "not_found", "inconsistent", "skipped", "failed"]),
+        "releaseLookupOutcome" => Some(&[
+            "found", "ineligible", "missing_release", "artist_conflict",
+            "edition_conflict", "album_not_found", "album_request_failed",
+            "missing_track", "track_conflict", "timeout",
+        ]),
         "preparationKind" => Some(&["searchResult", "radioSource", "queueNext", "webviewNext"]),
         "outcome" => Some(&[
             "success",
@@ -1356,11 +1361,14 @@ pub(crate) fn phase_is_allowed(value: &str) -> bool {
         value,
         "resolution_start"
             | "audio_fingerprint_verification"
+            | "musicbrainz_release_lookup"
             | "user_chosen_source"
             | "search_result_prepared_source"
             | "play_anyway_offer"
             | "youtube_music_album_position"
             | "isrc_crosswalk_lookup_end"
+            | "isrc_release_lookup"
+            | "isrc_release_verification"
             | "spotify_track_role_context"
             | "other"
             | "verified_source_transport_recovery_skipped"
@@ -2004,6 +2012,32 @@ mod tests {
         )
         .get("extractorReason")
         .is_none());
+    }
+
+    #[test]
+    fn isrc_release_events_retain_bounded_lookup_and_verification_results() {
+        let mut lookup = event(1);
+        lookup["phase"] = json!("isrc_release_lookup");
+        lookup["provider"] = json!("youtube");
+        lookup["details"] =
+            json!({"releaseLookupOutcome":"album_not_found","durationMs":540,"title":"private"});
+        let safe = sanitize_event(lookup.clone()).expect("release lookup is exported");
+        assert_eq!(safe.phase, "isrc_release_lookup");
+        assert_eq!(safe.details["releaseLookupOutcome"], "album_not_found");
+        assert_eq!(safe.details["durationMs"], 540);
+        assert!(safe.details.get("title").is_none());
+
+        lookup["details"]["releaseLookupOutcome"] = json!("unexpected provider text");
+        let safe = sanitize_event(lookup).unwrap();
+        assert!(safe.details.get("releaseLookupOutcome").is_none());
+
+        let mut verification = event(2);
+        verification["phase"] = json!("isrc_release_verification");
+        verification["provider"] = json!("youtube");
+        verification["details"] = json!({"ok":false});
+        let safe = sanitize_event(verification).expect("release verification is exported");
+        assert_eq!(safe.phase, "isrc_release_verification");
+        assert_eq!(safe.details["ok"], false);
     }
 
     #[test]

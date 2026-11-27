@@ -13,6 +13,8 @@ export function trackSource(track: Track): { url: string; label: string } | null
       const label = host === "beatport.com" || host.endsWith(".beatport.com") ? "Beatport"
         : host === "traxsource.com" || host.endsWith(".traxsource.com") ? "Traxsource"
         : host === "spotify.com" || host.endsWith(".spotify.com") ? "Spotify"
+        : host === "deezer.com" || host === "www.deezer.com" ? "Deezer"
+        : host === "itunes.apple.com" || host === "music.apple.com" ? (track.provider === "itunes" ? "iTunes Search" : "Apple Music")
         : host === "youtube.com" || host.endsWith(".youtube.com") || host === "youtu.be" ? "YouTube"
         : host === "soundcloud.com" || host.endsWith(".soundcloud.com") ? "SoundCloud"
         : host === "bandcamp.com" || host.endsWith(".bandcamp.com") ? "Bandcamp"

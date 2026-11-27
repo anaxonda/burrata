@@ -1,7 +1,7 @@
 import type { Track } from "./types";
 import type { TrackSortField, SortDirection } from "./track-sort";
 
-export type ArtistProvider = "musicbrainz" | "discogs" | "monochrome";
+export type ArtistProvider = "musicbrainz" | "discogs" | "monochrome" | "spotify" | "youtube-music";
 
 export interface ArtistRef {
   provider: ArtistProvider;
@@ -48,6 +48,8 @@ export interface ArtistCredit {
 
 export interface ArtistReleaseRef {
   release: ArtistRef | { provider: "bandcamp"; id: string };
+  identityLinks?: string[];
+  releaseGroupId?: string | null;
   title: string;
   year?: number | null;
   releaseDate?: string | null;
@@ -210,6 +212,8 @@ export interface ArtistPageProps {
   activeTrack: Track | null;
   artistName?: string | null;
   initialArtistRef?: ArtistRef | null;
+  /** Artist identities verified by the catalog result that opened this page. */
+  linkedArtistRefs?: readonly ArtistRef[];
   initialSection?: "overview" | "releases" | "tracks" | "collaborations" | "local";
   initialScroll?: number;
   onSectionChange?: (section: "overview" | "releases" | "tracks" | "collaborations" | "local") => void;
@@ -220,6 +224,7 @@ export interface ArtistPageProps {
   searchArtists: (query: string, page: number) => Promise<ArtistSearchPage>;
   getArtistProfile: (artist: ArtistRef) => Promise<ArtistProfile>;
   getArtistReleases: (artist: ArtistRef, cursor?: string | null) => Promise<ArtistReleasePage>;
+  enrichReleaseIdentity?: (releases: readonly ArtistReleaseRef[]) => Promise<Record<string, string[]>>;
   getReleaseEditions?: (releaseGroup: ArtistReleaseRef, artist: ArtistRef, cursor?: string | null) => Promise<ArtistReleasePage>;
   getReleaseTracks?: (release: ArtistReleaseRef, artist: ArtistRef) => Promise<Track[]>;
   getArtistTracks: (artist: ArtistRef, cursor?: string | null, query?: string) => Promise<ArtistTrackPage>;

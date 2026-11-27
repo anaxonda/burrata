@@ -7053,7 +7053,7 @@ fn playback_music_catalog_candidate(
     playback_music_catalog_candidate_for_search(track, item, &[])
 }
 
-fn playback_music_catalog_candidate_for_search(
+pub(crate) fn playback_music_catalog_candidate_for_search(
     track: &Track,
     item: crate::youtube_music::YouTubeMusicItem,
     alternate_titles: &[String],

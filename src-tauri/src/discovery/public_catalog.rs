@@ -1,0 +1,358 @@
+use crate::{
+    isrc_crosswalk,
+    matching::normalize,
+    models::Track,
+    recording_identity::{normalize_isrc, RecordingIdentity},
+};
+use reqwest::{redirect::Policy, Url};
+use serde_json::{json, Value};
+use std::time::Duration;
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+const DEEZER_MAX_INDEX: usize = 10_000;
+const ITUNES_LIMIT: usize = 50;
+
+/// Deezer's search page omits identifiers and release position. Read the exact
+/// catalog item only when its recording is selected for resolution.
+pub(crate) async fn enrich_deezer_search_track(
+    track: &Track,
+    deadline: tokio::time::Instant,
+) -> Option<(Track, isrc_crosswalk::CrosswalkRecording)> {
+    let id = track.provider_id.parse::<u64>().ok().filter(|id| *id > 0)?;
+    if track.provider != "deezer"
+        || track.id != format!("deezer:{id}")
+        || track.source_url != format!("https://www.deezer.com/track/{id}")
+        || [
+            "isrc",
+            "artist",
+            "title",
+            "version",
+            "album",
+            "durationSeconds",
+        ]
+        .iter()
+        .any(|field| track.provenance["manualFields"][*field] == true)
+    {
+        return None;
+    }
+    let body = isrc_crosswalk::fetch_path(&format!("/track/{id}"), &[], deadline)
+        .await
+        .ok()?;
+    bind_deezer_detail(track, id, &body)
+}
+
+fn bind_deezer_detail(
+    track: &Track,
+    id: u64,
+    body: &Value,
+) -> Option<(Track, isrc_crosswalk::CrosswalkRecording)> {
+    let isrc = normalize_isrc(body["isrc"].as_str()?)?;
+    let detail = isrc_crosswalk::parse(&isrc, body)?;
+    let identity = RecordingIdentity::from_track(track);
+    let version = text_field(&body["title_version"]);
+    if detail.deezer_id != id
+        || normalize(&detail.title) != normalize(&track.title)
+        || normalize(&detail.artist) != normalize(&track.artist)
+        || !detail.consistent_with(track)
+        || identity.identifier_conflict
+        || identity
+            .isrc
+            .as_deref()
+            .is_some_and(|known| known != isrc.as_str())
+        || track
+            .version
+            .as_deref()
+            .zip(version.as_deref())
+            .is_some_and(|(requested, observed)| normalize(requested) != normalize(observed))
+    {
+        return None;
+    }
+    let mut enriched = track.clone();
+    enriched.isrc = Some(isrc);
+    enriched
+        .duration_seconds
+        .get_or_insert(f64::from(detail.duration_seconds));
+    if enriched.album.is_none() {
+        enriched.album = detail.album.clone();
+    }
+    if enriched.album.as_deref().map(normalize) == detail.album.as_deref().map(normalize) {
+        enriched.track_number = enriched.track_number.or(detail.track_position);
+        enriched.disc_number = enriched.disc_number.or(detail.disk_number);
+    }
+    enriched.version = enriched.version.or(version);
+    enriched.release_date = enriched
+        .release_date
+        .or_else(|| release_date(&body["release_date"]));
+    Some((enriched, detail))
+}
+
+pub(super) async fn search_deezer(
+    query: &str,
+    isrc: Option<&str>,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<(Vec<Track>, Option<String>), String> {
+    let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+    if let Some(isrc) = isrc {
+        let isrc = normalize_isrc(isrc).ok_or("Invalid ISRC")?;
+        if cursor.is_some() {
+            return Err("Invalid Deezer search cursor".into());
+        }
+        let body = isrc_crosswalk::fetch_path(&format!("/track/isrc:{isrc}"), &[], deadline)
+            .await
+            .map_err(|_| "Could not look up this recording in Deezer")?;
+        let track =
+            deezer_track(&body).filter(|track| track.isrc.as_deref() == Some(isrc.as_str()));
+        return Ok((track.into_iter().collect(), None));
+    }
+
+    let index = match cursor {
+        Some(cursor) => cursor
+            .strip_prefix("dz1:")
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|index| (1..DEEZER_MAX_INDEX).contains(index))
+            .ok_or("Invalid Deezer search cursor")?,
+        None => 0,
+    };
+    let limit = limit.min(DEEZER_MAX_INDEX - index);
+    let body = isrc_crosswalk::fetch_path(
+        "/search",
+        &[
+            ("q", query.to_owned()),
+            ("index", index.to_string()),
+            ("limit", limit.to_string()),
+        ],
+        deadline,
+    )
+    .await
+    .map_err(|_| "Could not search Deezer")?;
+    let rows = body["data"]
+        .as_array()
+        .ok_or("Deezer search returned an invalid page")?;
+    let count = rows.len().min(limit);
+    let next_index = index + count;
+    // Continue on the fixed API origin without forwarding a returned URL.
+    let next = (count > 0
+        && next_index < DEEZER_MAX_INDEX
+        && body["next"].as_str().is_some_and(|next| !next.is_empty()))
+    .then(|| format!("dz1:{next_index}"));
+    Ok((
+        rows.iter().take(count).filter_map(deezer_track).collect(),
+        next,
+    ))
+}
+
+pub(super) async fn search_itunes(query: &str) -> Result<Vec<Track>, String> {
+    let limit = ITUNES_LIMIT.to_string();
+    let body = reqwest::Client::builder()
+        .timeout(REQUEST_TIMEOUT)
+        .redirect(Policy::none())
+        .build()
+        .map_err(|_| "Could not initialize iTunes Search")?
+        .get("https://itunes.apple.com/search")
+        .query(&[
+            ("term", query),
+            ("media", "music"),
+            ("entity", "song"),
+            ("country", "US"),
+            ("limit", limit.as_str()),
+        ])
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|_| "Could not search iTunes")?
+        .json::<Value>()
+        .await
+        .map_err(|_| "iTunes Search returned an invalid page")?;
+    let rows = body["results"]
+        .as_array()
+        .ok_or("iTunes Search returned an invalid page")?;
+    Ok(rows
+        .iter()
+        .take(ITUNES_LIMIT)
+        .filter_map(itunes_track)
+        .collect())
+}
+
+fn deezer_track(row: &Value) -> Option<Track> {
+    let id = positive_number(&row["id"])?;
+    let title = text_field(&row["title"])?;
+    let artist = text_field(&row["artist"]["name"])?;
+    let album_id = positive_number(&row["album"]["id"]);
+    let artwork_url = ["cover_medium", "cover_big", "cover"]
+        .iter()
+        .find_map(|key| artwork(&row["album"][*key], "dzcdn.net"));
+    let isrc = row["isrc"].as_str().and_then(normalize_isrc);
+    Some(Track {
+        id: format!("deezer:{id}"),
+        provider: "deezer".into(),
+        provider_id: id.to_string(),
+        source_url: format!("https://www.deezer.com/track/{id}"),
+        artist,
+        title,
+        version: text_field(&row["title_version"]),
+        album: text_field(&row["album"]["title"]),
+        track_number: position(&row["track_position"]),
+        disc_number: position(&row["disk_number"]),
+        release_date: release_date(&row["release_date"]),
+        duration_seconds: duration(&row["duration"], 1),
+        artwork_url,
+        isrc,
+        provenance: provenance("deezer", id, album_id),
+        ..Track::default()
+    })
+}
+
+fn itunes_track(row: &Value) -> Option<Track> {
+    if row["kind"].as_str() != Some("song") {
+        return None;
+    }
+    let id = positive_number(&row["trackId"])?;
+    let title = text_field(&row["trackName"])?;
+    let artist = text_field(&row["artistName"])?;
+    let album_id = positive_number(&row["collectionId"]);
+    let artwork_url = ["artworkUrl100", "artworkUrl60"].iter().find_map(|key| {
+        artwork(&row[*key], "mzstatic.com").or_else(|| artwork(&row[*key], "itunes.apple.com"))
+    });
+    Some(Track {
+        id: format!("itunes:{id}"),
+        provider: "itunes".into(),
+        provider_id: id.to_string(),
+        source_url: format!("https://music.apple.com/us/song/{id}"),
+        artist,
+        title,
+        album: text_field(&row["collectionName"]),
+        track_number: position(&row["trackNumber"]),
+        track_total: position(&row["trackCount"]),
+        disc_number: position(&row["discNumber"]),
+        disc_total: position(&row["discCount"]),
+        duration_seconds: duration(&row["trackTimeMillis"], 1_000),
+        release_date: release_date(&row["releaseDate"]),
+        genre: text_field(&row["primaryGenreName"]),
+        artwork_url,
+        provenance: provenance("itunes", id, album_id),
+        ..Track::default()
+    })
+}
+
+fn provenance(provider: &str, id: u64, album_id: Option<u64>) -> Value {
+    let mut catalog =
+        json!({ "provider": provider, "providerId": id.to_string(), "verified": true });
+    if let Some(id) = album_id {
+        catalog["albumId"] = Value::String(id.to_string());
+    }
+    json!({ "catalog": catalog })
+}
+
+fn text_field(value: &Value) -> Option<String> {
+    let value = value.as_str()?.trim();
+    (!value.is_empty() && value.len() <= 512 && !value.chars().any(char::is_control))
+        .then(|| value.to_owned())
+}
+
+fn positive_number(value: &Value) -> Option<u64> {
+    value.as_u64().filter(|value| *value > 0)
+}
+
+fn position(value: &Value) -> Option<u32> {
+    u32::try_from(positive_number(value)?).ok()
+}
+
+fn duration(value: &Value, units_per_second: u64) -> Option<f64> {
+    positive_number(value)
+        .filter(|value| *value <= 86_400 * units_per_second)
+        .map(|value| value as f64 / units_per_second as f64)
+}
+
+fn release_date(value: &Value) -> Option<String> {
+    let value = value.as_str()?.split('T').next()?;
+    chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()?;
+    Some(value.to_owned())
+}
+
+fn artwork(value: &Value, domain: &str) -> Option<String> {
+    let url = Url::parse(value.as_str()?).ok()?;
+    let host = url.host_str()?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || (host != domain
+            && !host
+                .strip_suffix(domain)
+                .is_some_and(|prefix| prefix.ends_with('.')))
+    {
+        return None;
+    }
+    Some(url.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_catalog_rows_carry_recording_metadata_without_promoting_previews_to_audio() {
+        let deezer = deezer_track(&json!({
+            "id": 12, "title": "Song (Live)", "title_version": "Live",
+            "artist": {"name": "Artist"}, "duration": 201,
+            "album": {"id": 42, "title": "Concert", "cover_medium": "https://cdn-images.dzcdn.net/album.jpg"},
+            "isrc": "US-ABC-12-34567", "preview": "https://example.com/preview.mp3",
+            "track_position": 4, "disk_number": 1,
+        }))
+        .unwrap();
+        assert_eq!(deezer.id, "deezer:12");
+        assert_eq!(deezer.isrc.as_deref(), Some("USABC1234567"));
+        assert_eq!(deezer.track_number, Some(4));
+        assert_eq!(deezer.version.as_deref(), Some("Live"));
+        assert!(deezer.artwork_url.is_some());
+        assert!(deezer.preview_url.is_none());
+        assert!(deezer.provenance.get("audioCandidate").is_none());
+
+        let itunes = itunes_track(&json!({
+            "kind": "song", "trackId": 34, "trackName": "Song", "artistName": "Artist",
+            "collectionId": 52, "collectionName": "Album", "trackTimeMillis": 201500,
+            "discNumber": 2, "trackNumber": 5, "releaseDate": "2025-04-25T12:00:00Z",
+            "artworkUrl100": "https://outside-mzstatic.com/album.jpg",
+            "previewUrl": "https://example.com/preview.m4a",
+        }))
+        .unwrap();
+        assert_eq!(itunes.id, "itunes:34");
+        assert_eq!(itunes.duration_seconds, Some(201.5));
+        assert_eq!(itunes.disc_number, Some(2));
+        assert_eq!(itunes.track_number, Some(5));
+        assert_eq!(itunes.release_date.as_deref(), Some("2025-04-25"));
+        assert!(itunes.artwork_url.is_none());
+        assert!(itunes.preview_url.is_none());
+        assert!(itunes.isrc.is_none());
+        assert!(itunes.provenance.get("audioCandidate").is_none());
+        assert!(itunes_track(&json!({"kind":"music-video","trackId":123})).is_none());
+    }
+
+    #[test]
+    fn deezer_details_enrich_only_the_same_catalog_recording_and_release() {
+        let track = deezer_track(&json!({
+            "id": 12, "title": "Song", "artist": {"name": "Artist"}, "duration": 201,
+            "album": {"id": 42, "title": "Album"},
+        }))
+        .unwrap();
+        let mut detail = json!({
+            "id": 12, "title":"Song", "artist":{"name":"Artist"}, "duration":201,
+            "isrc":"USABC1234567", "album":{"title":"Album"}, "track_position":4, "disk_number":1,
+        });
+        let (enriched, _) = bind_deezer_detail(&track, 12, &detail).unwrap();
+        assert_eq!(enriched.isrc.as_deref(), Some("USABC1234567"));
+        assert_eq!(enriched.track_number, Some(4));
+
+        detail["album"]["title"] = json!("Single");
+        let (enriched, _) = bind_deezer_detail(&track, 12, &detail).unwrap();
+        assert_eq!(enriched.album.as_deref(), Some("Album"));
+        assert_eq!(enriched.track_number, None);
+
+        detail["id"] = json!(13);
+        assert!(bind_deezer_detail(&track, 12, &detail).is_none());
+        detail["id"] = json!(12);
+        detail["duration"] = json!(179);
+        assert!(bind_deezer_detail(&track, 12, &detail).is_none());
+    }
+}

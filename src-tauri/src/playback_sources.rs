@@ -2560,7 +2560,8 @@ async fn resolve_inner(
         && selected
             .as_ref()
             .is_none_or(|candidate| candidate.provider == "slskd");
-    let result = resolve_after_local_preflight(store, track, (explicit_source && !soulseek_file) || bypass_local, |prepared_track| {
+    let use_saved_local = selected.is_none() && exact_youtube_music_selection(track);
+    let result = resolve_after_local_preflight(store, track, (explicit_source && !soulseek_file && !use_saved_local) || bypass_local, |prepared_track| {
         Box::pin(async move {
             if selected.is_none() && recently_observed_youtube_premiere(&prepared_track, chrono::Utc::now().timestamp()) {
                 return Err(crate::playback_failure::YOUTUBE_PREMIERE_PENDING.into());
@@ -2762,13 +2763,30 @@ async fn resolve_inner(
                 && effective_track.local_path.is_none()
                 && !source_resolution_is_pinned(&effective_track, selected.is_some(), &settings, true)
             {
+                let mut exact_deezer = None;
+                if effective_track.provider == "deezer" && deadline.remaining() > Duration::from_secs(10) {
+                    let until = deadline.cap(crate::isrc_crosswalk::FOREGROUND_BUDGET);
+                    if let Some((enriched, recording)) = tokio::select! {
+                        biased;
+                        _ = wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
+                        result = tokio::time::timeout_at(
+                            until,
+                            crate::discovery::enrich_deezer_search_track(&effective_track, until),
+                        ) => result.ok().flatten(),
+                    } {
+                        effective_track = enriched;
+                        exact_deezer = Some(recording);
+                    }
+                }
                 if let Some(isrc) = crate::isrc_crosswalk::request_isrc(&effective_track) {
                     let started = Instant::now();
                     // MusicBrainz requests wait briefly for the crosswalk; other
                     // requests use a cached answer and refresh it off the path.
                     let foreground = effective_track.provider == "musicbrainz"
                         && deadline.remaining() > Duration::from_secs(10);
-                    let lookup = if let Some(cached) = crate::isrc_crosswalk::cached(store, &isrc) {
+                    let lookup = if let Some(recording) = exact_deezer.filter(|recording| recording.isrc == isrc) {
+                        Ok(crate::isrc_crosswalk::Lookup::Found { recording, cached: false })
+                    } else if let Some(cached) = crate::isrc_crosswalk::cached(store, &isrc) {
                         Ok(cached)
                     } else if foreground {
                         let until = deadline.cap(crate::isrc_crosswalk::FOREGROUND_BUDGET);
@@ -3201,7 +3219,18 @@ where
     Fut: std::future::Future<Output = Result<T, String>> + Send,
 {
     let prepared_track = run_store_on_blocking_worker(|| {
-        reconcile_stale_local_asset(store, incoming, explicit_source)
+        let mut prepared = reconcile_stale_local_asset(store, incoming, explicit_source)?;
+        if !explicit_source && prepared.local_path.is_none() && exact_youtube_music_selection(&prepared) {
+            if let Ok(matches) = store.match_artist_playback_sources(&[], std::slice::from_ref(&prepared)) {
+                if let Some(asset) = matches.into_iter().next().flatten() {
+                    prepared.local_path = Some(asset.path);
+                    prepared.asset_id = Some(asset.id);
+                    prepared.local_availability = "available".into();
+                    return reconcile_stale_local_asset(store, &prepared, false);
+                }
+            }
+        }
+        Ok(prepared)
     })?;
     let source_url = prepared_track
         .playback_range
@@ -4365,6 +4394,15 @@ fn ordered_fallback_settings(settings: &Settings, fallbacks: &[String]) -> Setti
     fallback
 }
 
+pub(crate) fn exact_youtube_music_selection(track: &Track) -> bool {
+    let id = &track.provider_id;
+    track.provider == "youtube"
+        && track.provenance["catalogProvider"] == "youtube-music"
+        && valid_youtube_video_id(id)
+        && track.id == format!("youtube:{id}")
+        && track.source_url == format!("https://www.youtube.com/watch?v={id}")
+}
+
 pub(crate) fn source_resolution_is_pinned(
     track: &Track,
     selected: bool,
@@ -4374,6 +4412,7 @@ pub(crate) fn source_resolution_is_pinned(
     let playback_mode = track.provenance["playbackMode"].as_str();
     selected
         || (local_path_pins && track.local_path.is_some())
+        || exact_youtube_music_selection(track)
         || matches!(
             track.provider.as_str(),
             "radio" | "local" | "upload" | "slsk" | "slskd"
@@ -4984,14 +5023,21 @@ async fn try_direct_youtube_mapped(
     cancel: watch::Receiver<bool>,
     trace: &SourceTrace,
     deadline: PlaybackDeadline,
+    mapping_deadline: PlaybackDeadline,
 ) -> Result<Option<acquisition::PreviewAudio>, String> {
-    try_direct_youtube_mapped_with(
+    try_direct_youtube_mapped_with_opportunity(
         acquisition,
         candidate,
         anchors,
         cancel,
         trace,
         deadline,
+        |deadline| {
+            let retry_reserve = mapping_deadline.instant().checked_sub(Duration::from_millis(1500))?;
+            let until = direct_youtube_opportunity_deadline(deadline)?.instant().min(retry_reserve);
+            (until > tokio::time::Instant::now()).then_some(PlaybackDeadline::at(until))
+        },
+        false,
         |id, budget, cancel| async move {
             crate::youtube_direct_experiment::resolve_explicit_aac(&id, budget, cancel).await
         },
@@ -5028,6 +5074,7 @@ async fn try_direct_youtube_mapped(
     .await
 }
 
+#[cfg(test)]
 async fn try_direct_youtube_mapped_with<R, RF, V, VF>(
     acquisition: &AcquisitionManager,
     candidate: &Candidate,
@@ -5940,6 +5987,13 @@ async fn resolve_serial(
                             settings.matching_level,
                         );
                         trace.event("mapping_resolve_start", &provider, json!({}));
+                        // A dead remembered source must leave time to verify a
+                        // different candidate in the same provider.
+                        let mapping_deadline = if attempt_limit > 1 {
+                            PlaybackDeadline::at(deadline.cap(Duration::from_millis(3500)))
+                        } else {
+                            deadline
+                        };
                         attempted_mapping_id = Some(candidate.id.clone());
                         provider_attempt_count = 1;
                         total_candidate_attempts += 1;
@@ -5978,6 +6032,7 @@ async fn resolve_serial(
                                     cancel.clone(),
                                     trace,
                                     deadline,
+                                    mapping_deadline,
                                 )
                                 .await?
                                 {
@@ -6022,7 +6077,7 @@ async fn resolve_serial(
                                 }
                             }
                         }
-                        match try_verified_candidate(
+                        let mapped_source = tokio::time::timeout_at(mapping_deadline.instant(), try_verified_candidate(
                             store,
                             acquisition,
                             track,
@@ -6032,11 +6087,11 @@ async fn resolve_serial(
                             cancel.clone(),
                             fingerprint,
                             trace,
-                            deadline,
+                            mapping_deadline,
                             attempt_limit,
-                        )
-                        .await
-                        {
+                            None,
+                        )).await.unwrap_or_else(|_| Err(PLAYBACK_DEADLINE_MESSAGE.to_owned()));
+                        match mapped_source {
                             Ok(source) => {
                                 trace.event("mapping_resolve_end", &provider, json!({"ok":true}));
                                 return Ok(source);
@@ -6092,6 +6147,74 @@ async fn resolve_serial(
                             &provider,
                             &mapping.provider_id,
                         );
+                    }
+                }
+            }
+        }
+        if provider == "youtube"
+            && candidates.is_empty()
+            && !pinned
+            && !alias_pass.retry
+            && attempt_limit > 1
+            && total_candidate_attempts == 0
+            && trace.extraction_attempts_used() == 0
+            && trace.can_spend_extraction_for("youtube")
+            && deadline.remaining() >= Duration::from_secs(12)
+        {
+            if let Some((recording, fingerprint)) = trace.isrc_crosswalk.as_deref()
+                .zip(mapping_fingerprint.as_deref())
+            {
+                let start = Instant::now();
+                let lookup_deadline = PlaybackDeadline::at(deadline.cap(Duration::from_millis(2500)));
+                let release = tokio::select! {
+                    biased;
+                    _ = wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
+                    result = tokio::time::timeout_at(
+                        lookup_deadline.instant(),
+                        ExactYoutubeRelease::find(track, recording, cancel.clone(), lookup_deadline),
+                    ) => result.unwrap_or(Err("timeout")),
+                };
+                trace.event(
+                    "isrc_release_lookup",
+                    "youtube",
+                    json!({"releaseLookupOutcome":release.as_ref().map_or_else(|reason| *reason, |_| "found"),"durationMs":start.elapsed().as_millis()}),
+                );
+                if let Ok(release) = release {
+                    let candidate = release.candidate(track);
+                    if !candidate_failed(&candidate, failed) {
+                        let attempt_deadline = PlaybackDeadline::at(deadline.cap(Duration::from_secs(4)));
+                        total_candidate_attempts += 1;
+                        provider_attempt_count += 1;
+                        alias_pass.attempted(&provider);
+                        let result = tokio::time::timeout_at(
+                            attempt_deadline.instant(),
+                            try_verified_candidate(
+                                store,
+                                acquisition,
+                                track,
+                                &verified_artist_aliases,
+                                candidate.clone(),
+                                &settings,
+                                cancel.clone(),
+                                fingerprint,
+                                trace,
+                                attempt_deadline,
+                                1,
+                                Some(&release),
+                            ),
+                        ).await;
+                        trace.event(
+                            "isrc_release_verification",
+                            "youtube",
+                            json!({"ok":result.as_ref().is_ok_and(Result::is_ok)}),
+                        );
+                        match result {
+                            Ok(Ok(source)) => return Ok(source),
+                            _ if *cancel.borrow() => return Err("Cancelled".into()),
+                            Ok(Err(error)) if error == "Cancelled" => return Err(error),
+                            Ok(Err(error)) => failures.record(error),
+                            Err(_) => {}
+                        }
                     }
                 }
             }
@@ -6485,6 +6608,51 @@ async fn resolve_serial(
             }
         }
 
+        if provider == "youtube"
+            && candidates.is_empty()
+            && !pinned
+            && !alias_pass.retry
+            && attempt_limit > 1
+            && total_candidate_attempts == 0
+            && trace.extraction_attempts_used() == 0
+            && deadline.remaining() >= Duration::from_secs(9)
+        {
+            if let Some((fingerprint, album)) = mapping_fingerprint.as_deref().zip(track.album.as_deref()) {
+                if let Some((release_id, recording_id)) = musicbrainz_release_request(track, album) {
+                    let started = Instant::now();
+                    let lookup_deadline = PlaybackDeadline::at(deadline.cap(Duration::from_millis(2750)));
+                    let release = tokio::select! {
+                        biased;
+                        _ = wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
+                        result = tokio::time::timeout_at(lookup_deadline.instant(), ExactYoutubeRelease::find_musicbrainz(
+                            acquisition.alias_store(), track, album, release_id, recording_id, cancel.clone(), lookup_deadline,
+                        )) => result.ok().flatten(),
+                    };
+                    trace.event("musicbrainz_release_lookup", "youtube",
+                        json!({"ok":release.is_some(),"durationMs":started.elapsed().as_millis()}));
+                    if let Some(release) = release {
+                        let candidate = release.candidate(track);
+                        if !candidate_failed(&candidate, failed) {
+                            let attempt_deadline = PlaybackDeadline::at(deadline.cap(Duration::from_secs(4)));
+                            total_candidate_attempts += 1;
+                            provider_attempt_count += 1;
+                            alias_pass.attempted(&provider);
+                            match tokio::time::timeout_at(attempt_deadline.instant(), try_verified_candidate(
+                                store, acquisition, track, &verified_artist_aliases, candidate, &settings,
+                                cancel.clone(), fingerprint, trace, attempt_deadline, 1, Some(&release),
+                            )).await {
+                                Ok(Ok(source)) => return Ok(source),
+                                _ if *cancel.borrow() => return Err("Cancelled".into()),
+                                Ok(Err(error)) if error == "Cancelled" => return Err(error),
+                                Ok(Err(error)) => failures.record(error),
+                                Err(_) => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         #[cfg(feature = "playback-early-candidate-experiment")]
         if let Some(early) = early_candidate_attempt.take() {
             let selected_first = candidates.first().is_some_and(|candidate| {
@@ -6723,7 +6891,7 @@ async fn resolve_serial(
                 };
                     let mut audio = audio;
                     if !pinned && requires_identity_check {
-                        confirm_youtube_music_album_position(track, &candidate, &mut audio, trace, deadline).await;
+                        confirm_youtube_music_album_position(acquisition.alias_store(), track, &candidate, &mut audio, trace, deadline, false).await;
                     }
                     if pinned && matches!(candidate.provider.as_str(), "youtube" | "soundcloud")
                         && !fresh_candidate_audio_identity_matches(track, &candidate, &audio) {
@@ -6747,6 +6915,18 @@ async fn resolve_serial(
                         settings.flexible_matching,
                         Some(trace),
                     );
+                    if proof.is_none()
+                        && !pinned
+                        && requires_identity_check
+                        && confirm_youtube_music_album_position(
+                            acquisition.alias_store(), track, &candidate, &mut audio, trace, deadline, true,
+                        ).await
+                    {
+                        proof = verify_with_playback_alias_context_traced(
+                            track, &verified_artist_aliases, &mut candidate, &audio,
+                            true, settings.matching_level, store, settings.flexible_matching, Some(trace),
+                        );
+                    }
                     if proof.is_none()
                         && !pinned
                         && track.provider == "catalog"
@@ -9499,46 +9679,86 @@ async fn try_verified_candidate(
     trace: &SourceTrace,
     deadline: PlaybackDeadline,
     attempt_limit: usize,
+    exact_release: Option<&ExactYoutubeRelease>,
 ) -> Result<ResolvedSource, String> {
-    let audio = acquisition
-        .extract_playback_audio_traced_preparing_alternate(
-            &candidate,
-            settings,
-            cancel.clone(),
-            trace.clone(),
-            deadline,
-            None,
-        )
-        .await?;
+    let mut audio = if exact_release.is_some() {
+        acquisition
+            .extract_playback_audio_fresh_or_prepared_traced(
+                &candidate,
+                settings,
+                cancel.clone(),
+                false,
+                trace.clone(),
+                deadline,
+                None,
+            )
+            .await?
+    } else {
+        acquisition
+            .extract_playback_audio_traced_preparing_alternate(
+                &candidate,
+                settings,
+                cancel.clone(),
+                trace.clone(),
+                deadline,
+                None,
+            )
+            .await?
+    };
     if audio.resolved_title.as_deref().is_none_or(str::is_empty)
         || candidate.id.split_once(':').map(|(_, id)| id) != audio.resolved_provider_id.as_deref()
     {
         return Err("Resolved source identity could not be verified".into());
     }
+    let projected;
+    let assessment_track = if let Some(release) = exact_release {
+        if !release.verifies_audio(&candidate, &audio) {
+            return Err(SOURCE_IDENTITY_REJECTED.into());
+        }
+        projected = release.assessment_track(track);
+        if let Some(metadata) = audio.source_metadata.as_mut().filter(|value| value.is_object()) {
+            metadata["youtubeMusicAlbumPosition"] =
+                json!({"album":release.album,"position":release.position});
+        }
+        &projected
+    } else {
+        track
+    };
+    let (level, options) = if exact_release.is_some() {
+        // An exact-release attempt may not use the user's alternative
+        // settings to stamp a different recording with an exact locator.
+        (
+            crate::recording_match::MatchLevel::Balanced,
+            crate::recording_match::FlexibleMatchingOptions::default(),
+        )
+    } else {
+        (settings.matching_level, settings.flexible_matching)
+    };
     let mut context = context.clone();
-    include_candidate_aliases(&mut context, track, &candidate, Some(&audio));
+    include_candidate_aliases(&mut context, assessment_track, &candidate, Some(&audio));
     let proof = verify_with_playback_alias_context_traced(
-        track,
+        assessment_track,
         &context,
         &mut candidate,
         &audio,
         true,
-        settings.matching_level,
+        level,
         store,
-        settings.flexible_matching,
+        options,
         Some(trace),
     );
     // A source accepted earlier through its audio fingerprint is re-confirmed
     // from the permanent verdict cache only; a warm replay sends no lookup.
     let proof = match proof {
         Some(proof) => Some(proof),
-        None => {
+        None if exact_release.is_none() => {
             audio_fingerprint_rescue(
                 acquisition, store, track, &mut candidate, &audio, settings, trace,
                 deadline, cancel.clone(), false,
             )
             .await
         }
+        None => None,
     };
     let identity_ok = proof.is_some();
     trace.event("mapping_identity_check", &candidate.provider, json!({"ok":identity_ok,
@@ -9603,6 +9823,252 @@ async fn try_verified_candidate(
     })
 }
 
+/// A fresh YouTube Music shelf read, scoped to the distributor release found
+/// for this request's ISRC. None of its retrieval fields are copied onto the
+/// requested Track, and the resulting video still requires fresh verification.
+struct ExactYoutubeRelease {
+    artist: String,
+    album: String,
+    isrc: Option<String>,
+    title: String,
+    position: u32,
+    tracks: Vec<crate::youtube_music::YouTubeMusicItem>,
+}
+
+impl ExactYoutubeRelease {
+    async fn find(
+        track: &Track,
+        recording: &crate::isrc_crosswalk::CrosswalkRecording,
+        cancel: watch::Receiver<bool>,
+        deadline: PlaybackDeadline,
+    ) -> Result<Self, &'static str> {
+        if track.playback_range.is_some()
+            || track.provenance["chapters"].as_array().is_some_and(|chapters| !chapters.is_empty())
+            || !recording.consistent_with(track)
+            || crate::isrc_crosswalk::request_isrc(track).as_deref() != Some(recording.isrc.as_str())
+            || ["title", "artist", "version", "album", "durationSeconds", "isrc", "releaseDate"]
+                .iter()
+                .any(|key| track.provenance["manualFields"][*key] == true)
+            || recording.disk_number.is_some_and(|disc| disc != 1)
+        {
+            return Err("ineligible");
+        }
+        let album = recording.album.as_deref().ok_or("missing_release")?;
+        let position = recording.track_position.filter(|position| (1..=50).contains(position))
+            .ok_or("missing_release")?;
+        let key = crate::matching::normalize_single_artist_name;
+        let expected_artist = key(&recording.artist);
+        if expected_artist.is_empty()
+            || !crate::recording_identity::declared_credit_names(track)
+                .is_some_and(|names| names.iter().any(|name| key(name) == expected_artist))
+                && key(&track.artist) != expected_artist
+        {
+            return Err("artist_conflict");
+        }
+        let edition_title = format!("{} {album}", recording.title);
+        if !release_supports_requested_version(track, &edition_title) {
+            return Err("edition_conflict");
+        }
+        let (tracks, artist_id) = crate::youtube_music::exact_release_tracks(
+            album,
+            &recording.artist,
+            [&recording.title, &track.title],
+            position,
+            f64::from(recording.duration_seconds),
+            cancel,
+            deadline,
+        ).await.map_err(|_| "album_request_failed")?.ok_or("album_not_found")?;
+        let item = tracks.get((position - 1) as usize).ok_or("missing_track")?;
+        if !valid_youtube_video_id(&item.id)
+            || !album_position_matches(&tracks, &item.id, position, Some(f64::from(recording.duration_seconds)))
+            || !std::iter::once(recording.title.as_str()).chain(std::iter::once(track.title.as_str()))
+                .any(|title| crate::recording_match::same_retrieval_title(title, &item.title))
+            || item.isrc.as_deref().is_some_and(|code| {
+                !crate::recording_identity::same_isrc(code, &recording.isrc)
+            })
+            || (!item.artist_credits.is_empty() && !item.artist_credits.iter().any(|credit| {
+                credit.provider_id.as_deref() == Some(artist_id.as_str())
+            }))
+        {
+            return Err("track_conflict");
+        }
+        Ok(Self {
+            artist: recording.artist.clone(),
+            album: album.to_owned(),
+            isrc: Some(recording.isrc.clone()),
+            title: recording.title.clone(),
+            position,
+            tracks,
+        })
+    }
+
+    async fn find_musicbrainz(
+        store: Arc<Store>,
+        track: &Track,
+        album: &str,
+        release_id: &str,
+        recording_id: &str,
+        cancel: watch::Receiver<bool>,
+        deadline: PlaybackDeadline,
+    ) -> Option<Self> {
+        let release = crate::artists::ArtistService::new(store).ok()?
+            .musicbrainz_release_for_playback(release_id).await.ok()?;
+        let rows = musicbrainz_release_rows(&release, release_id, album)?;
+        let (index, row) = unique_musicbrainz_occurrence(rows, recording_id)?;
+        let title = row["title"].as_str()?;
+        let position = u32::try_from(index + 1).ok()?;
+        let runtime = row["length"].as_u64()? as f64 / 1000.0;
+        if !track.duration_seconds.is_some_and(|duration| (duration - runtime).abs() <= 2.0)
+            || !release_supports_requested_version(track, &format!("{title} {album}"))
+        {
+            return None;
+        }
+        let (tracks, artist_id) = crate::youtube_music::exact_release_tracks(
+            album, &track.artist, [title, &track.title], position, runtime, cancel, deadline,
+        ).await.ok()??;
+        let item = tracks.get(index)?;
+        matching_musicbrainz_album_position(
+            &release, release_id, recording_id, track, album, &tracks, &item.id, Some(runtime),
+        )?;
+        if !item.artist_credits.is_empty() && !item.artist_credits.iter().any(|credit| {
+            credit.provider_id.as_deref() == Some(artist_id.as_str())
+        }) {
+            return None;
+        }
+        Some(Self {
+            artist: track.artist.clone(), album: album.to_owned(), isrc: None,
+            title: title.to_owned(), position, tracks,
+        })
+    }
+
+    fn item(&self) -> &crate::youtube_music::YouTubeMusicItem {
+        &self.tracks[(self.position - 1) as usize]
+    }
+
+    fn candidate(&self, track: &Track) -> Candidate {
+        let item = self.item();
+        if let Some(candidate) = acquisition::playback_music_catalog_candidate_for_search(
+            &self.assessment_track(track), item.clone(), &[],
+        ) {
+            return candidate;
+        }
+        Candidate {
+            provider: "youtube".into(),
+            id: format!("youtube:{}", item.id),
+            url: format!("https://www.youtube.com/watch?v={}", item.id),
+            title: item.title.clone(),
+            duration_seconds: item.duration_seconds,
+            artwork_url: item.artwork_url.clone(),
+            confidence: "review".into(),
+            permission: "unknown".into(),
+            ..Candidate::default()
+        }
+    }
+
+    fn verifies_audio(&self, candidate: &Candidate, audio: &acquisition::PreviewAudio) -> bool {
+        let Some(meta) = audio.source_metadata.as_ref() else { return false; };
+        let item = self.item();
+        let title_key = crate::matching::normalize;
+        let performer_key = crate::matching::normalize_single_artist_name;
+        let artist = performer_key(&self.artist);
+        let album = title_key(&self.album);
+        let catalog_album = (meta["artistCreditSource"] == "youtubeMusicCatalogVerifiedAlbum")
+            .then(|| meta["album"].as_str())
+            .flatten();
+        let observed_albums = [
+            meta["topicAlbum"].as_str(),
+            meta["youtubeGeneratedAlbum"].as_str(),
+            catalog_album,
+        ];
+        let observed_artist = meta["artists"].as_array().into_iter().flatten().filter_map(Value::as_str)
+            .chain(meta["artist"].as_str())
+            .any(|name| performer_key(name) == artist);
+        let edition = format!("{} {}", self.title, self.album);
+        let consistent_versions = ["version", "mix", "performanceVersion"]
+            .iter()
+            .filter_map(|field| meta[*field].as_str())
+            .all(|version| release_version_compatible(version, &edition));
+        candidate.provider == "youtube"
+            && candidate.id.strip_prefix("youtube:") == Some(item.id.as_str())
+            && audio.resolved_provider_id.as_deref() == Some(item.id.as_str())
+            && audio.resolved_title.as_deref().is_some_and(|title| title_key(title) == title_key(&item.title))
+            && album_position_matches(&self.tracks, &item.id, self.position, audio.duration_seconds)
+            && meta["sourceMetadataOrigin"] == "ytDlpFullInfo"
+            && meta["provider"] == "youtube"
+            && meta["resolvedProviderId"].as_str() == Some(item.id.as_str())
+            && meta["identityMetadataUncertain"] != true
+            && meta["isPreview"] != true
+            && meta["isFullAlbum"] != true
+            && meta["isRestricted"] != true
+            && meta["catalogMetadataConflict"] != true
+            && self.isrc.as_deref().is_none_or(|expected| {
+                meta["isrc"].as_str().is_none_or(|code| {
+                    crate::recording_identity::same_isrc(code, expected)
+                })
+            })
+            && consistent_versions
+            && audio.chapters.as_ref().is_none_or(Vec::is_empty)
+            && observed_albums.iter().flatten().next().is_some()
+            && observed_albums.iter().flatten().all(|value| title_key(value) == album)
+            && observed_artist
+    }
+
+    fn assessment_track(&self, track: &Track) -> Track {
+        if self.isrc.is_none() {
+            return track.clone();
+        }
+        // Only this operation's verification sees the independently bound
+        // release title. Recording ID, ISRC, artist credits and runtime stay
+        // unchanged; the saved source stays keyed on the original request.
+        let same_album = track.album.as_deref().is_some_and(|album| {
+            crate::matching::normalize(album) == crate::matching::normalize(&self.album)
+        });
+        Track {
+            title: self.item().title.clone(),
+            album: Some(self.album.clone()),
+            // The exact shelf position supplies the named release context,
+            // even if the provider caption does not repeat a live suffix.
+            version: None,
+            release_date: same_album.then(|| track.release_date.clone()).flatten(),
+            ..track.clone()
+        }
+    }
+}
+
+fn release_supports_requested_version(track: &Track, edition_title: &str) -> bool {
+    let title = crate::recording_identity::parse_recording_text(&track.title);
+    !title.parsing_incomplete
+        && title.semantic_versions().chain(track.version.as_deref())
+            .all(|label| release_version_compatible(label, edition_title))
+}
+
+fn release_version_compatible(label: &str, edition_title: &str) -> bool {
+    let normalized = crate::matching::normalize(label);
+    if matches!(normalized.as_str(), "" | "original" | "original mix") {
+        return true;
+    }
+    let edition_title = crate::matching::normalize(edition_title);
+    let has_word = |title: &str, word: &str| title.split_whitespace().any(|part| part == word);
+    let required = ["live", "acoustic", "demo"].into_iter()
+        .filter(|kind| has_word(&normalized, kind))
+        .collect::<Vec<_>>();
+    let category = crate::recording_identity::version_categories(label);
+    if required.is_empty()
+        || category.mix || category.release || category.cover
+        || !required.into_iter().all(|kind| has_word(&edition_title, kind))
+    {
+        return false;
+    }
+    let years = |title: &str| {
+        title.split_whitespace().filter_map(|word| word.parse::<u16>().ok())
+            .filter(|year| (1900..=2100).contains(year)).collect::<Vec<_>>()
+    };
+    let requested_years = years(&normalized);
+    let release_years = years(&edition_title);
+    requested_years.is_empty() || release_years.is_empty()
+        || requested_years.iter().any(|year| release_years.contains(year))
+}
+
 /// The requested release and track position a YouTube Music album page can
 /// confirm: the request's own album and track number, or the ISRC
 /// crosswalk's catalog album and position.
@@ -9654,35 +10120,133 @@ pub(crate) fn album_position_matches(
         }
 }
 
+fn musicbrainz_release_request<'a>(track: &'a Track, album: &str) -> Option<(&'a str, &'a str)> {
+    if crate::isrc_crosswalk::request_isrc(track).is_some()
+        || track.playback_range.is_some()
+        || track.provenance["chapters"].as_array().is_some_and(|chapters| !chapters.is_empty())
+        || track.album.as_deref().is_none_or(|name| {
+            crate::matching::normalize(name) != crate::matching::normalize(album)
+        })
+        || track.disc_number.is_some_and(|disc| disc != 1)
+        || ["title", "artist", "version", "album", "durationSeconds", "releaseDate", "trackNumber", "discNumber"]
+            .iter().any(|field| track.provenance["manualFields"][*field] == true)
+    {
+        return None;
+    }
+    if track.provider == "musicbrainz" {
+        let recording = &track.provider_id;
+        let release = track.provenance["releaseId"].as_str()?;
+        if track.id == format!("musicbrainz:{recording}")
+            && track.source_url == format!("https://musicbrainz.org/recording/{recording}")
+            && crate::spotify_mb_crosswalk::valid_mbid(recording)
+            && crate::spotify_mb_crosswalk::valid_mbid(release)
+        {
+            return Some((release, recording));
+        }
+        return None;
+    }
+    let (release, recording, _) = crate::artist_credit_aliases::verified_occurrence_ids(track)?;
+    (track.source_url == format!("https://musicbrainz.org/release/{release}"))
+        .then_some((release, recording))
+}
+
+fn matching_musicbrainz_album_position(
+    release: &Value,
+    release_id: &str,
+    recording_id: &str,
+    track: &Track,
+    album: &str,
+    items: &[crate::youtube_music::YouTubeMusicItem],
+    video_id: &str,
+    duration: Option<f64>,
+) -> Option<u32> {
+    let rows = musicbrainz_release_rows(release, release_id, album)?;
+    if rows.len() != items.len() {
+        return None;
+    }
+    let (index, row) = unique_musicbrainz_occurrence(rows, recording_id)?;
+    let position = u32::try_from(index + 1).ok()?;
+    if track.track_number.is_some_and(|expected| expected != position)
+        || !crate::recording_match::same_retrieval_title(&track.title, row["title"].as_str()?)
+        || !album_position_matches(items, video_id, position, duration)
+    {
+        return None;
+    }
+    let start = index.saturating_sub(1);
+    let end = (index + 1).min(rows.len() - 1);
+    let compares_at = |offset: usize| {
+        let row = &rows[offset];
+        let item = &items[offset];
+        row["position"].as_u64() == Some((offset + 1) as u64)
+            && row["title"].as_str().is_some_and(|title| {
+                // Keep mix and edition markers on adjacent tracks meaningful
+                // even when titles share a base.
+                crate::matching::normalize(title) == crate::matching::normalize(&item.title)
+            })
+            && row["length"].as_u64().zip(item.duration_seconds).is_some_and(|(ms, observed)| {
+                ((ms as f64 / 1000.0) - observed).abs() <= 2.0
+            })
+    };
+    (start..=end).all(compares_at).then_some(position)
+}
+
+fn musicbrainz_release_rows<'a>(release: &'a Value, release_id: &str, album: &str) -> Option<&'a [Value]> {
+    let media = release["media"].as_array()?;
+    if release["id"].as_str() != Some(release_id)
+        || crate::matching::normalize(release["title"].as_str()?) != crate::matching::normalize(album)
+        || media.len() != 1
+        || media[0]["position"].as_u64() != Some(1)
+    {
+        return None;
+    }
+    let rows = media[0]["tracks"].as_array()?;
+    (2..=50).contains(&rows.len()).then_some(rows.as_slice())
+}
+
+fn unique_musicbrainz_occurrence<'a>(rows: &'a [Value], recording_id: &str) -> Option<(usize, &'a Value)> {
+    let mut occurrences = rows.iter().enumerate()
+        .filter(|(_, row)| row["recording"]["id"].as_str() == Some(recording_id));
+    let (index, row) = occurrences.next()?;
+    occurrences.next().is_none().then_some((index, row))
+}
+
 async fn confirm_youtube_music_album_position(
+    store: Arc<Store>,
     track: &Track,
     candidate: &Candidate,
     audio: &mut acquisition::PreviewAudio,
     trace: &SourceTrace,
     deadline: PlaybackDeadline,
-) {
+    recover_musicbrainz_position: bool,
+) -> bool {
     let Some(search) = candidate.source_metadata.as_ref() else {
-        return;
+        return false;
     };
     let (Some(browse_id), Some(catalog_album)) =
         (search["albumBrowseId"].as_str(), search["catalogAlbum"].as_str())
     else {
-        return;
+        return false;
     };
     let Some(video_id) = candidate.id.strip_prefix("youtube:") else {
-        return;
+        return false;
     };
     if candidate.provider != "youtube"
         || audio.resolved_provider_id.as_deref() != Some(video_id)
         || search["catalogMetadataConflict"] == true
     {
-        return;
+        return false;
     }
-    let Some((album, position)) = requested_album_position(track, trace, catalog_album) else {
-        return;
-    };
+    let requested = requested_album_position(track, trace, catalog_album);
+    let musicbrainz = (recover_musicbrainz_position && requested.is_none())
+        .then(|| musicbrainz_release_request(track, catalog_album)).flatten();
+    if recover_musicbrainz_position && musicbrainz.is_none() {
+        return false;
+    }
+    if musicbrainz.is_none() && requested.is_none() {
+        return false;
+    }
     if deadline.remaining() < Duration::from_secs(8) {
-        return;
+        return false;
     }
     static ALBUMS: std::sync::OnceLock<
         std::sync::Mutex<Vec<(String, Vec<crate::youtube_music::YouTubeMusicItem>)>>,
@@ -9694,38 +10258,53 @@ async fn confirm_youtube_music_album_position(
             .map(|(_, items)| items.clone())
     });
     let started = Instant::now();
-    let items = match cached {
-        Some(items) => Some(items),
-        None => tokio::time::timeout(
-            Duration::from_millis(2500),
-            crate::youtube_music::album_tracks(browse_id),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .inspect(|items| {
+    let fetch_album = async {
+        if cached.is_some() {
+            return cached;
+        }
+        crate::youtube_music::album_tracks(browse_id).await.ok().inspect(|items| {
             if let Ok(mut rows) = cache.lock() {
                 if rows.len() >= 32 {
                     rows.remove(0);
                 }
                 rows.push((browse_id.to_owned(), items.clone()));
             }
-        }),
+        })
     };
-    let verified = items.as_deref().is_some_and(|items| {
-        album_position_matches(items, video_id, position, audio.duration_seconds)
+    let fetch_musicbrainz = async {
+        let (release, _) = musicbrainz?;
+        crate::artists::ArtistService::new(store).ok()?
+            .musicbrainz_release_for_playback(release).await.ok()
+    };
+    let Ok((items, release)) = tokio::time::timeout_at(
+        deadline.cap(Duration::from_millis(2500)),
+        async { tokio::join!(fetch_album, fetch_musicbrainz) },
+    ).await else { return false };
+    let verified = items.as_deref().and_then(|items| {
+        if let Some((release_id, recording_id)) = musicbrainz {
+            matching_musicbrainz_album_position(
+                release.as_ref()?, release_id, recording_id, track, catalog_album,
+                items, video_id, audio.duration_seconds,
+            ).map(|position| (catalog_album.to_owned(), position))
+        } else {
+            let (album, position) = requested?;
+            album_position_matches(items, video_id, position, audio.duration_seconds)
+                .then_some((album, position))
+        }
     });
     trace.event(
         "youtube_music_album_position",
         "youtube",
-        json!({"albumPositionVerified":verified,"available":items.is_some(),"durationMs":started.elapsed().as_millis()}),
+        json!({"albumPositionVerified":verified.is_some(),"available":items.is_some(),"durationMs":started.elapsed().as_millis()}),
     );
-    if verified {
+    if let Some((album, position)) = verified {
         if let Some(metadata) = audio.source_metadata.as_mut().filter(|value| value.is_object()) {
             metadata["youtubeMusicAlbumPosition"] =
                 json!({"album":album,"position":position,"browseId":browse_id});
+            return true;
         }
     }
+    false
 }
 
 /// Fingerprint verification for a candidate whose Resolved verdict was held
@@ -18156,6 +18735,7 @@ mod tests {
                 &trace,
                 PlaybackDeadline::after(Duration::from_secs(5)),
                 2,
+                None,
             ))
             .await;
         assert_eq!(
@@ -20647,6 +21227,69 @@ mod play_anyway_tests {
     }
 
     #[test]
+    fn isrc_release_lookup_does_not_replace_an_explicit_different_edition() {
+        let mut track = request();
+        track.version = Some("Live, 2021-01-31: The Show".into());
+        assert!(release_supports_requested_version(&track, "The Show 2021 Live"));
+        assert!(!release_supports_requested_version(&track, "The Show 2019 Live"));
+        assert!(!release_supports_requested_version(&track, "The Show 2021 Acoustic"));
+        track.version = Some("Japanese Version".into());
+        assert!(!release_supports_requested_version(&track, "The Show 2021 Live"));
+    }
+
+    #[test]
+    fn selected_youtube_music_recording_uses_its_exact_video() {
+        let mut track = Track {
+            id: "youtube:ELgXv4InYgE".into(),
+            provider: "youtube".into(),
+            provider_id: "ELgXv4InYgE".into(),
+            source_url: "https://www.youtube.com/watch?v=ELgXv4InYgE".into(),
+            duration_seconds: Some(332.0),
+            provenance: json!({"catalogProvider":"youtube-music","releaseId":"MPREb_Official"}),
+            ..Track::default()
+        };
+        let settings = Settings {
+            preferred_streaming_source: "soundcloud".into(),
+            ..Settings::default()
+        };
+        assert!(source_resolution_is_pinned(&track, false, &settings, false));
+        let candidate = linked_candidate_for_resolution(&track, &[], &settings, true).unwrap();
+        assert_eq!(direct_youtube_explicit_id(&track, &candidate, 2), Some("ELgXv4InYgE"));
+        track.source_url = "https://www.youtube.com/watch?v=AAAAAAAAAAA".into();
+        assert!(!source_resolution_is_pinned(&track, false, &settings, false));
+    }
+
+    #[test]
+    fn musicbrainz_no_isrc_album_evidence_requires_matching_neighbor_runtimes() {
+        let track = Track { title: "Requested".into(), ..Track::default() };
+        let mut release = json!({
+            "id":"release", "title":"Named release", "media":[{"position":1,"tracks":[
+                {"position":1,"title":"Requested","length":177000,"recording":{"id":"requested"}},
+                {"position":2,"title":"Neighbor","length":223000,"recording":{"id":"another"}},
+            ]}]
+        });
+        let row = |id: &str, title: &str, duration| crate::youtube_music::YouTubeMusicItem {
+            id: id.into(), title: title.into(), duration_seconds: Some(duration),
+            url: format!("https://www.youtube.com/watch?v={id}"), artist: None, album: None,
+            artwork_url: None, isrc: None, views: None, view_count_text: None,
+            artist_credits: vec![], album_browse_id: None,
+        };
+        let mut items = vec![row("AAAAAAAAAAA", "Requested", 177.0), row("BBBBBBBBBBB", "Neighbor", 223.0)];
+        let matches = |release: &Value, items: &[crate::youtube_music::YouTubeMusicItem]| {
+            matching_musicbrainz_album_position(
+                release, "release", "requested", &track, "Named release",
+                items, "AAAAAAAAAAA", Some(177.0),
+            )
+        };
+        assert_eq!(matches(&release, &items), Some(1));
+        items[1].duration_seconds = Some(254.0);
+        assert!(matches(&release, &items).is_none());
+        items[1].duration_seconds = Some(223.0);
+        release["media"][0]["tracks"][0]["recording"]["id"] = json!("different");
+        assert!(matches(&release, &items).is_none());
+    }
+
+    #[test]
     fn fingerprint_acceptance_upgrades_only_the_same_uncertain_candidate() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(&directory.path().join("library.db")).unwrap();
@@ -20664,6 +21307,11 @@ mod play_anyway_tests {
         let mut conflicted = rejection.clone();
         conflicted.assessment.dimensions.artists = Comparison::Conflict;
         let mut candidate = resolved("ELgXv4InYgE");
+        assert!(policy_matching::accept_with_audio_fingerprint(
+            &track, &mut candidate, rejection.clone(), crate::recording_match::MatchLevel::Balanced,
+            &store, "0f0f0f0f-1111-2222-3333-444444444444", 0.99,
+        )
+        .is_none());
         assert!(policy_matching::accept_with_audio_fingerprint(
             &track, &mut candidate, conflicted, crate::recording_match::MatchLevel::Balanced,
             &store, "3ccbf96f-4885-4e94-a2a3-70d423e4e0ec", 0.97,

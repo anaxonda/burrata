@@ -2331,6 +2331,13 @@ async fn verify_spotify_album_membership(
         })
         .await
 }
+async fn artist_catalog_credentials(state: &AppState, provider: &str) -> Result<artists::ArtistCredentials> {
+    if provider == youtube_music::catalog::PROVIDER {
+        return Ok(artists::ArtistCredentials::default());
+    }
+    artist_credentials(state.connections.clone()).await
+}
+
 #[tauri::command]
 async fn get_artist_artwork(
     state: State<'_, AppState>,
@@ -2347,7 +2354,7 @@ async fn get_artist_artwork(
         .artists
         .get_artist_artwork(
             &artist,
-            &artist_credentials(state.connections.clone()).await?,
+            &artist_catalog_credentials(&state, &artist.provider).await?,
         )
         .await?;
     Ok(serde_json::json!({"imageUrl":image}))
@@ -2382,6 +2389,43 @@ async fn cached_spotify_artist_ref(
     .map_err(|error| error.to_string())
 }
 #[tauri::command]
+async fn catalog_search_identity_links(
+    state: State<'_, AppState>,
+    artists: Vec<artists::ArtistRef>,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+    let mut result = std::collections::BTreeMap::new();
+    for artist in artists.into_iter().take(4) {
+        let links = state.artists.catalog_artist_identity_links(&artist).await;
+        if !links.is_empty() {
+            result.insert(format!("artist:musicbrainz:{}", artist.id), links);
+        }
+    }
+    Ok(result)
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogReleaseLinkRequest {
+    #[serde(flatten)]
+    release: artists::ArtistRef,
+    source_url: String,
+}
+
+#[tauri::command]
+async fn catalog_search_release_links(
+    state: State<'_, AppState>,
+    releases: Vec<CatalogReleaseLinkRequest>,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+    let mut result = std::collections::BTreeMap::new();
+    for request in releases.into_iter().take(4) {
+        let links = state.artists.catalog_release_identity_links(&request.release, &request.source_url).await;
+        if !links.is_empty() {
+            result.insert(format!("{}:{}", request.release.provider, request.release.id), links);
+        }
+    }
+    Ok(result)
+}
+
+#[tauri::command]
 async fn get_artist_profile(
     state: State<'_, AppState>,
     artist: artists::ArtistRef,
@@ -2390,7 +2434,7 @@ async fn get_artist_profile(
         .artists
         .get_artist_profile(
             &artist,
-            &artist_credentials(state.connections.clone()).await?,
+            &artist_catalog_credentials(&state, &artist.provider).await?,
         )
         .await
 }
@@ -2405,7 +2449,7 @@ async fn get_artist_releases(
         .get_artist_releases(
             &artist,
             cursor.as_deref(),
-            &artist_credentials(state.connections.clone()).await?,
+            &artist_catalog_credentials(&state, &artist.provider).await?,
         )
         .await
 }
@@ -2420,7 +2464,7 @@ async fn get_artist_discography(
         .get_artist_discography(
             &artist,
             cursor.as_deref(),
-            &artist_credentials(state.connections.clone()).await?,
+            &artist_catalog_credentials(&state, &artist.provider).await?,
         )
         .await
 }
@@ -2437,7 +2481,7 @@ async fn get_release_editions(
             &release,
             &artist,
             cursor.as_deref(),
-            &artist_credentials(state.connections.clone()).await?,
+            &artist_catalog_credentials(&state, &release.release.provider).await?,
         )
         .await
 }
@@ -2456,7 +2500,7 @@ async fn get_release_tracks(
             .get_release_tracks_with_artist_hint(
                 &release,
                 artist.as_ref(),
-                &artist_credentials(state.connections.clone()).await?,
+                &artist_catalog_credentials(&state, &release.release.provider).await?,
             )
             .await?
     };
@@ -2744,7 +2788,7 @@ async fn get_artist_tracks(
         .get_artist_tracks(
             &artist,
             cursor.as_deref(),
-            &artist_credentials(state.connections.clone()).await?,
+            &artist_catalog_credentials(&state, &artist.provider).await?,
         )
         .await
 }
@@ -2759,7 +2803,7 @@ async fn get_artist_collaborations(
         .get_artist_collaborations(
             &artist,
             cursor.as_deref(),
-            &artist_credentials(state.connections.clone()).await?,
+            &artist_catalog_credentials(&state, &artist.provider).await?,
         )
         .await
 }
@@ -10650,7 +10694,7 @@ pub fn run() {
             get_radio_metadata,
             get_sidebar_layout,
             save_sidebar_layout,
-            list_search_sources, register_chapter_track, search_source, poll_search_source, inspect_youtube_source, enrich_search_result, get_autotag_jobs, get_autotag_settings, save_autotag_settings, retry_autotag, repair_download_source_tags, review_autotag_candidate, apply_autotag_review, apply_recognition_review,
+            list_search_sources, register_chapter_track, search_source, catalog_search_identity_links, catalog_search_release_links, poll_search_source, inspect_youtube_source, enrich_search_result, get_autotag_jobs, get_autotag_settings, save_autotag_settings, retry_autotag, repair_download_source_tags, review_autotag_candidate, apply_autotag_review, apply_recognition_review,
             get_browser_status, get_automation_status, set_automation_permissions, automation_playback_state, automation_playback_complete, automation_queued_playback_accept, automation_queued_playback_update, automation_queued_playback_status, automation_identify_complete, set_automation_frontend_ready, automation_layout_complete, automation_search_ui_complete, automation_search_controls_complete, automation_player_panel_complete, automation_ui_navigation_complete,
             request_browser_import,
             import_collection_url,

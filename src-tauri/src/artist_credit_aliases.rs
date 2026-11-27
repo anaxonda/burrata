@@ -2152,7 +2152,7 @@ pub(crate) fn verified_musicbrainz_recording_isrc_membership(
         .then_some(occurrence.recording_id)
 }
 
-fn verified_occurrence_ids(track: &Track) -> Option<(&str, &str, &str)> {
+pub(crate) fn verified_occurrence_ids(track: &Track) -> Option<(&str, &str, &str)> {
     if track.provider != "catalog"
         || track.provenance["sourceKind"].as_str() != Some("catalog")
         || track.provenance["catalogProvider"].as_str() != Some("musicbrainz")
