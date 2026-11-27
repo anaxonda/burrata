@@ -218,7 +218,7 @@ The live Moby test exposed missing main-window permission for the two optional c
 - [ ] Make the artist name clickable in Library track rows, opening the appropriate artist page while preserving the track row playback and selection controls.
 
 - [ ] Add an optional true full-screen mode to the existing full-screen player view. Reveal a [] control on mouse movement or hover to enter it. Hide the playback bar during inactivity and reveal it when the pointer moves over its area. Escape exits true full-screen mode. Preserve access to the existing playback controls and return to the preceding full-screen player view on exit.
-- [~] Investigate cropped foreground artwork in expanded Now Playing. The contain layout passed portrait and landscape fixtures at 640 and 1440 px. Use “Elegantly Wasted” by Hermanos Gutiérrez featuring Leon Bridges as the example. Compare the original provider image and the selected high-resolution variant with what Now Playing renders to identify where the crop occurs. Fit the full foreground image within the available space while allowing the ambient background to fill it. Verify wide and square artwork in single and side-by-side modes.
+- [x] Fix cropped foreground artwork in expanded Now Playing. The renderer now fits the entire foreground image while the ambient background fills the view. The official “Elegantly Wasted” thumbnails and a 600 × 600 fixture retained all four edges at 640 and 1440 px in single and side-by-side modes.
 
 ## Codex takeover (2026-11-26)
 
