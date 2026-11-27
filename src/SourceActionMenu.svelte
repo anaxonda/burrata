@@ -3,7 +3,7 @@
   import MenuIcon from "./MenuIcon.svelte";
   import type { MenuAnchorRect } from "./lib/menu-geometry";
 
-  let { title, url, sourceLabel }: { title: string; url: string; sourceLabel: string } = $props();
+  let { title, url, sourceLabel, onShowMergedArtist }: { title: string; url: string; sourceLabel: string; onShowMergedArtist?: () => void | Promise<void> } = $props();
   let anchor = $state<MenuAnchorRect | null>(null);
 </script>
 
@@ -14,6 +14,7 @@
   }}>⋯</button>
 {#if anchor}
   <ActionMenu label={`Actions for ${title}`} anchorRect={anchor} onClose={() => anchor = null}>
+    {#if onShowMergedArtist}<button type="button" onclick={() => { anchor = null; void onShowMergedArtist?.(); }}>Show merged artist</button>{/if}
     <div class="source-row">
       <a class="source-link" href={url} target="_blank" rel="noreferrer" onclick={() => anchor = null}>
         <MenuIcon name="external" /><span>{sourceLabel}</span>

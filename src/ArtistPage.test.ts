@@ -178,7 +178,7 @@ describe("ArtistPage", () => {
     });
     await settle();
     expect(onBrowseArtistProvider).not.toHaveBeenCalled();
-    const browse = target.querySelector<HTMLButtonElement>(`[aria-label="Find ${name} on Spotify"]`)!;
+    const browse = [...target.querySelectorAll<HTMLButtonElement>(".artist-provider-menu button")].find(button => button.textContent === "Find on Spotify")!;
     expect(browse.textContent).toBe("Find on Spotify");
     browse.click();
     expect(onBrowseArtistProvider).toHaveBeenCalledOnce();

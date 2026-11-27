@@ -642,30 +642,51 @@ fn classical_musicbrainz_query(query: &str) -> Option<String> {
     }
     let normalized = crate::matching::normalize(query);
     let words = normalized.split_whitespace().take(32).collect::<Vec<_>>();
-    let (start, end, required_recording) = words.iter().enumerate().find_map(|(index, title)| {
-        if !matches!(
-            *title,
-            "symphony" | "concerto" | "sonata" | "suite" | "quartet" | "partita"
-        ) {
-            return None;
-        }
-        let number = index
-            + if matches!(words.get(index + 1), Some(&"no" | &"number")) {
-                2
-            } else {
-                1
-            };
-        if let Some(number_word) = words.get(number).filter(|word| {
-            word.len() <= 3 && word.bytes().all(|byte| byte.is_ascii_digit())
-        }) {
-            return Some((index, number, format!("({title} AND {number_word})")));
-        }
-        let instrument_index = index.checked_sub(1)?;
-        let instrument = words[instrument_index];
-        (*title == "concerto"
-            && matches!(instrument, "violin" | "viola" | "cello" | "piano" | "flute" | "oboe" | "clarinet" | "bassoon" | "harp" | "trumpet" | "horn"))
-            .then(|| (instrument_index, index, format!("\"{instrument} concerto\"")))
-    })?;
+    let (start, end, required_recording) =
+        words.iter().enumerate().find_map(|(index, title)| {
+            if !matches!(
+                *title,
+                "symphony" | "concerto" | "sonata" | "suite" | "quartet" | "partita"
+            ) {
+                return None;
+            }
+            let number = index
+                + if matches!(words.get(index + 1), Some(&"no" | &"number")) {
+                    2
+                } else {
+                    1
+                };
+            if let Some(number_word) = words
+                .get(number)
+                .filter(|word| word.len() <= 3 && word.bytes().all(|byte| byte.is_ascii_digit()))
+            {
+                return Some((index, number, format!("({title} AND {number_word})")));
+            }
+            let instrument_index = index.checked_sub(1)?;
+            let instrument = words[instrument_index];
+            (*title == "concerto"
+                && matches!(
+                    instrument,
+                    "violin"
+                        | "viola"
+                        | "cello"
+                        | "piano"
+                        | "flute"
+                        | "oboe"
+                        | "clarinet"
+                        | "bassoon"
+                        | "harp"
+                        | "trumpet"
+                        | "horn"
+                ))
+            .then(|| {
+                (
+                    instrument_index,
+                    index,
+                    format!("\"{instrument} concerto\""),
+                )
+            })
+        })?;
     let mut query = format!("+recording:{required_recording}");
     for word in words[..start].iter().chain(&words[end + 1..]).take(18) {
         if word.len() >= 2 && word.chars().all(char::is_alphanumeric) {
@@ -1043,34 +1064,36 @@ impl DiscoveryService {
                 match artists {
                     Ok((items, more)) => {
                         next[0] = advance_youtube_music_search_page(pages[0], more);
-                        out.results.extend(items.into_iter().map(|artist| DiscoveryResult {
-                            id: format!("{source_id}:artist:{}", artist.artist.id),
-                            kind: "artist".into(),
-                            source_id: source_id.into(),
-                            title: artist.name.clone(),
-                            subtitle: artist.disambiguation.clone(),
-                            url: Some(artist.source_url.clone()),
-                            artwork_url: artist.image_url.clone(),
-                            track: None,
-                            data: serde_json::to_value(artist).unwrap_or(Value::Null),
-                        }));
+                        out.results
+                            .extend(items.into_iter().map(|artist| DiscoveryResult {
+                                id: format!("{source_id}:artist:{}", artist.artist.id),
+                                kind: "artist".into(),
+                                source_id: source_id.into(),
+                                title: artist.name.clone(),
+                                subtitle: artist.disambiguation.clone(),
+                                url: Some(artist.source_url.clone()),
+                                artwork_url: artist.image_url.clone(),
+                                track: None,
+                                data: serde_json::to_value(artist).unwrap_or(Value::Null),
+                            }));
                     }
                     Err(error) => out.warnings.push(error),
                 }
                 match albums {
                     Ok((items, more)) => {
                         next[1] = advance_youtube_music_search_page(pages[1], more);
-                        out.results.extend(items.into_iter().map(|album| DiscoveryResult {
-                            id: format!("{source_id}:album:{}", album.release.id),
-                            kind: "album".into(),
-                            source_id: source_id.into(),
-                            title: album.title.clone(),
-                            subtitle: album.credits.first().map(|credit| credit.name.clone()),
-                            url: Some(album.source_url.clone()),
-                            artwork_url: album.artwork_urls.first().cloned(),
-                            track: None,
-                            data: serde_json::to_value(album).unwrap_or(Value::Null),
-                        }));
+                        out.results
+                            .extend(items.into_iter().map(|album| DiscoveryResult {
+                                id: format!("{source_id}:album:{}", album.release.id),
+                                kind: "album".into(),
+                                source_id: source_id.into(),
+                                title: album.title.clone(),
+                                subtitle: album.credits.first().map(|credit| credit.name.clone()),
+                                url: Some(album.source_url.clone()),
+                                artwork_url: album.artwork_urls.first().cloned(),
+                                track: None,
+                                data: serde_json::to_value(album).unwrap_or(Value::Null),
+                            }));
                     }
                     Err(error) => out.warnings.push(error),
                 }
@@ -1079,7 +1102,10 @@ impl DiscoveryService {
                         next[2] = advance_youtube_music_search_page(pages[2], more);
                         for track in items {
                             let cached = self.store.cache_track(&track)?;
-                            let track = Track { provenance: track.provenance, ..cached };
+                            let track = Track {
+                                provenance: track.provenance,
+                                ..cached
+                            };
                             out.results.push(track_result(source_id, track));
                         }
                     }
@@ -2088,7 +2114,11 @@ fn youtube_music_search_pages(cursor: Option<&str>) -> Result<[u32; 3], String> 
 }
 
 fn advance_youtube_music_search_page(page: u32, more: bool) -> u32 {
-    if more && page < 200 { page + 1 } else { 0 }
+    if more && page < 200 {
+        page + 1
+    } else {
+        0
+    }
 }
 
 /// Convenient entry points for Tauri command registration.
@@ -2283,7 +2313,10 @@ mod tests {
                 .iter()
                 .map(|row| row.id.as_str())
                 .collect::<Vec<_>>(),
-            ["monochrome:12345678901234567", "monochrome:12345678901234569"]
+            [
+                "monochrome:12345678901234567",
+                "monochrome:12345678901234569"
+            ]
         );
         assert!(store
             .get_track("monochrome:12345678901234568")
@@ -3044,12 +3077,16 @@ mod tests {
 
     #[test]
     fn classical_musicbrainz_query_handles_an_unnumbered_instrumental_concerto() {
-        let query = super::classical_musicbrainz_query("Tchaikovsky Violin Concerto Hilary Hahn").unwrap();
+        let query =
+            super::classical_musicbrainz_query("Tchaikovsky Violin Concerto Hilary Hahn").unwrap();
         assert!(query.starts_with("+recording:\"violin concerto\""));
         for name in ["tchaikovsky", "hilary", "hahn"] {
             assert!(query.contains(&format!("artistname:\"{name}\"^4")));
         }
-        assert_eq!(super::classical_musicbrainz_query("festival concerto recording"), None);
+        assert_eq!(
+            super::classical_musicbrainz_query("festival concerto recording"),
+            None
+        );
     }
 
     #[test]

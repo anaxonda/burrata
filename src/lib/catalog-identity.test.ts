@@ -52,4 +52,40 @@ describe("catalog identities", () => {
     expect(groupCatalogItems(rows, searchCatalogIdentity).map(group => group.items.map(row => row.id)))
       .toEqual([["one", "two"], ["three"], ["four"]]);
   });
+  it("does not equate Monochrome and Tidal IDs without a verified link", () => {
+    const tidal = "https://tidal.com/artist/123";
+    const mono = "https://tracks.monochrome.st/artists/123";
+    const rows = [
+      { id: "a", sourceId: "monochrome", kind: "artist", url: mono },
+      { id: "b", sourceId: "tidal", kind: "artist", url: tidal },
+    ];
+    expect(groupCatalogItems(rows, searchCatalogIdentity)).toHaveLength(2);
+    expect(groupCatalogItems([{ ...rows[0], identityLinks: [tidal] }, rows[1]], searchCatalogIdentity)).toHaveLength(1);
+  });
+
+  it("allows verified multiple IDs from one provider without merging namesakes", () => {
+    const first = "https://open.spotify.com/artist/1111111111111111111111";
+    const second = "https://open.spotify.com/artist/2222222222222222222222";
+    const rows = [
+      { id: "one", sourceId: "spotify", kind: "artist", url: first },
+      { id: "two", sourceId: "spotify", kind: "artist", url: second },
+      { id: "three", sourceId: "spotify", kind: "artist", url: "https://open.spotify.com/artist/3333333333333333333333" },
+      { id: "mb", sourceId: "musicbrainz", kind: "artist", identityLinks: [first, second] },
+    ];
+    expect(groupCatalogItems(rows, searchCatalogIdentity).map(group => group.items.map(row => row.id)))
+      .toEqual([["one", "two", "mb"], ["three"]]);
+  });
+
+  it("uses storefront and profile URLs only for their typed entity", () => {
+    const rows = [
+      { id: "mb", sourceId: "musicbrainz", kind: "artist", identityLinks: ["https://example.bandcamp.com/", "https://soundcloud.com/example"] },
+      { id: "bc", sourceId: "bandcamp", kind: "artist", url: "https://example.bandcamp.com/music" },
+      { id: "sc", sourceId: "soundcloud", kind: "artist", url: "https://soundcloud.com/example" },
+      { id: "track", sourceId: "soundcloud", kind: "track", url: "https://soundcloud.com/example/song" },
+      { id: "other", sourceId: "soundcloud", kind: "artist", url: "https://soundcloud.com/example/song" },
+    ];
+    expect(groupCatalogItems(rows, searchCatalogIdentity).map(group => group.items.map(row => row.id)))
+      .toEqual([["mb", "bc", "sc"], ["track"], ["other"]]);
+  });
+
 });

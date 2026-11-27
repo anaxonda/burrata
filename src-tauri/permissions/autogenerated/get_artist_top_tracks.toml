@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-artist-top-tracks"
+description = "Enables the get_artist_top_tracks command without any pre-configured scope."
+commands.allow = ["get_artist_top_tracks"]
+
+[[permission]]
+identifier = "deny-get-artist-top-tracks"
+description = "Denies the get_artist_top_tracks command without any pre-configured scope."
+commands.deny = ["get_artist_top_tracks"]

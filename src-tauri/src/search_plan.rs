@@ -597,22 +597,63 @@ mod tests {
             ..Track::default()
         };
         let plan = SearchPlan::for_track(&track, &[]);
-        assert_eq!(plan.queries[0].reason, SearchQueryReason::EditionReleaseContext);
+        assert_eq!(
+            plan.queries[0].reason,
+            SearchQueryReason::EditionReleaseContext
+        );
         assert_eq!(plan.queries[0].text, "Artist Song Summer Nonstop Mix");
         assert_eq!(plan.queries[1].text, "Artist Song");
 
         track.isrc = Some("USABC1234567".into());
-        assert_eq!(SearchPlan::for_track(&track, &[]).queries[0].text, "Artist Song");
+        assert_eq!(
+            SearchPlan::for_track(&track, &[]).queries[0].text,
+            "Artist Song"
+        );
         track.isrc = None;
         track.album = Some("Ordinary Album".into());
-        assert_eq!(SearchPlan::for_track(&track, &[]).queries[0].text, "Artist Song");
+        assert_eq!(
+            SearchPlan::for_track(&track, &[]).queries[0].text,
+            "Artist Song"
+        );
+    }
+
+    #[test]
+    fn tubifarry_discovery_trial_preserves_original_live_edition() {
+        // A retrieval-only comparison: neither query proves that a returned
+        // album or video is the requested concert recording.
+        let track = Track {
+            artist: "BLACKPINK".into(),
+            title: "DDU-DU DDU-DU (Live)".into(),
+            album: Some("2021 'THE SHOW' LIVE".into()),
+            provenance: json!({"catalog":{"verified":true}}),
+            ..Track::default()
+        };
+        let original = track.clone();
+        let plan = SearchPlan::for_track(&track, &[]);
+        assert_eq!(plan.queries.len(), MAX_SEARCH_QUERIES);
+        assert_eq!(
+            plan.queries[0].reason,
+            SearchQueryReason::EditionReleaseContext
+        );
+        assert!(plan.queries[0].text.contains("2021 'THE SHOW' LIVE"));
+        assert!(plan.queries[1].text.contains("(Live)"));
+        // Candidate-discovery variants are not allowed to rewrite edition facts.
+        assert_eq!(track.title, original.title);
+        assert_eq!(track.album, original.album);
     }
 
     #[test]
     fn leading_hyphen_stage_names_are_not_sent_as_search_exclusions() {
         // Spotify "Totem": every relevant upload credits "-M-", so the raw
         // query excluded all of them and the search returned no rows.
-        let names = ["Lamomali", "-M-", "Yamê", "Fatoumata Diawara", "Toumani Diabaté", "Balla Diabaté"];
+        let names = [
+            "Lamomali",
+            "-M-",
+            "Yamê",
+            "Fatoumata Diawara",
+            "Toumani Diabaté",
+            "Balla Diabaté",
+        ];
         let track = Track {
             title: "Totem".into(),
             artist: names.join(", "),
@@ -625,7 +666,10 @@ mod tests {
         assert_eq!(plan.queries[1].reason, SearchQueryReason::PrimaryPerformer);
         for query in &plan.queries {
             assert!(
-                !query.text.split(' ').any(|word| word.starts_with('-') && word.len() > 1),
+                !query
+                    .text
+                    .split(' ')
+                    .any(|word| word.starts_with('-') && word.len() > 1),
                 "{}",
                 query.text
             );
@@ -640,7 +684,10 @@ mod tests {
             .queries
             .iter()
             .any(|query| query.text == "Lamomali Totem"));
-        assert_eq!(neutralize_search_operators("Artist - Title"), "Artist - Title");
+        assert_eq!(
+            neutralize_search_operators("Artist - Title"),
+            "Artist - Title"
+        );
         assert_eq!(neutralize_search_operators("A -- B"), "A -- B");
         assert_eq!(neutralize_search_operators("x -Y z"), "x Y z");
     }

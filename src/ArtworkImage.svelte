@@ -1,7 +1,7 @@
 <script lang="ts">
   import { observeArtwork, type ArtworkLookup } from "./lib/visible-artwork";
   import type { ArtworkUpgradeCandidate } from "./lib/fullscreen-artwork";
-  let { urls = [], upgradeCandidates = [], ambient = false, artworkLookup }: { artworkLookup?: ArtworkLookup; urls?: (string | null | undefined)[]; upgradeCandidates?: ArtworkUpgradeCandidate[]; ambient?: boolean } = $props();
+  let { urls = [], upgradeCandidates = [], ambient = false, fit = "cover", artworkLookup }: { artworkLookup?: ArtworkLookup; urls?: (string | null | undefined)[]; upgradeCandidates?: ArtworkUpgradeCandidate[]; ambient?: boolean; fit?: "cover" | "contain" } = $props();
   let loadedArtwork = $state<{ key: string; url: string } | null>(null);
   const sources = $derived([...new Set([...urls, loadedArtwork?.key === artworkLookup?.key ? loadedArtwork?.url : null].filter((url): url is string => Boolean(url)))]);
   const signature = $derived(`${sources.join("\n")}\n--upgrade--\n${upgradeCandidates.map(candidate => candidate.url).join("\n")}`);
@@ -91,7 +91,7 @@
     {@const lookup = artworkLookup}
     {#key lookup.key}<span class="artwork-sentinel" use:observeArtwork={{ ...lookup, apply: url => loadedArtwork = { key: lookup.key, url } }}></span>{/key}
   {/if}
-  {#if source}<img src={source} alt="" loading="lazy" class:small-source={smallSourceSize !== null} style={smallSourceSize ? `width:${smallSourceSize}px;height:${smallSourceSize}px` : undefined} onload={onImageLoad} onerror={onImageError} />
+  {#if source}<img src={source} alt="" loading="lazy" class:small-source={smallSourceSize !== null} class:contain-image={fit === "contain"} style={smallSourceSize ? `width:${smallSourceSize}px;height:${smallSourceSize}px` : undefined} onload={onImageLoad} onerror={onImageError} />
     {#if ambient}<img class="artwork-ambient" src={source} alt="" loading="lazy" decoding="async" />{/if}
   {:else}<span class="placeholder">♫</span>{/if}
 </span>
@@ -100,5 +100,6 @@
   .artwork-sentinel{position:absolute;inset:0;pointer-events:none}
   .image-frame{position:relative;display:grid;place-items:center;width:100%;height:100%;overflow:hidden;border-radius:inherit;background:var(--raised)}
   img:not(.artwork-ambient){width:100%;height:100%;object-fit:cover}
+  img.contain-image:not(.artwork-ambient){object-fit:contain}
   img.small-source{object-fit:contain;border-radius:12%}.placeholder{color:var(--muted)}
 </style>

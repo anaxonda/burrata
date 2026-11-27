@@ -7,6 +7,7 @@ use crate::{
     artists::{
         mark_library_album_snapshot, ArtistCredit, ArtistExternalLink, ArtistProfile, ArtistRef,
         ArtistReleasePage, ArtistReleaseRef, ArtistSearchResult, ArtistSourceCoverage,
+        ArtistTrackPage,
     },
     models::Track,
     youtube_recording_metadata::channel_id,
@@ -30,6 +31,8 @@ const SEARCH_CACHE: &str = "youtube-music.catalog-search.v1";
 const PROFILE_CACHE: &str = "youtube-music.artist-profile.v1";
 const DISCOGRAPHY_CACHE: &str = "youtube-music.discography-seed.v1";
 const DISCOGRAPHY_PAGE_CACHE: &str = "youtube-music.discography-page.v1";
+const TOP_TRACK_SEED_CACHE: &str = "youtube-music.top-track-seed.v1";
+const TOP_TRACK_PAGE_CACHE: &str = "youtube-music.top-track-page.v1";
 const RELEASE_CACHE: &str = "youtube-music.release-tracks.v1";
 const SEARCH_TTL: u64 = 3600;
 const BROWSE_TTL: u64 = 6 * 3600;
@@ -563,6 +566,167 @@ fn top_songs(body: &Value, artist: &ArtistSearchResult) -> Vec<Track> {
         .collect()
 }
 
+#[derive(Serialize, Deserialize)]
+struct TopTrackSeed {
+    artist: ArtistSearchResult,
+    browse_id: Option<String>,
+    params: Option<String>,
+    continuation: Option<YouTubeMusicContinuation>,
+    seen: BTreeSet<String>,
+    pages: usize,
+}
+
+fn song_shelf(body: &Value) -> Option<&Value> {
+    renderers(&body["contents"], &["musicShelfRenderer"])
+        .into_iter()
+        .find(|shelf| {
+            matches!(
+                text(&shelf["title"]).as_deref(),
+                Some("Songs" | "Top songs")
+            )
+        })
+}
+
+fn top_track_endpoint(shelf: &Value) -> Option<(String, Option<String>)> {
+    let endpoints = [
+        &shelf["bottomEndpoint"],
+        &shelf["title"]["runs"][0]["navigationEndpoint"],
+        &shelf["bottomText"]["runs"][0]["navigationEndpoint"],
+    ];
+    endpoints.into_iter().find_map(|endpoint| {
+        let browse = &endpoint["browseEndpoint"];
+        let id = browse["browseId"].as_str()?;
+        // Accept only provider identifiers from the artist's own Songs shelf.
+        if id.is_empty()
+            || id.len() > 256
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return None;
+        }
+        let params = match browse.get("params") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(value)) if value.len() <= 4096 => Some(value.clone()),
+            _ => return None,
+        };
+        Some((id.to_owned(), params))
+    })
+}
+
+fn top_track_cursor(store: &Store, previous: &str, seed: &TopTrackSeed) -> Option<String> {
+    if seed.pages >= MAX_TRACK_PAGES
+        || seed.seen.len() >= MAX_TRACKS
+        || (seed.browse_id.is_none() && seed.continuation.is_none())
+    {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    hash.update(previous);
+    hash.update(serde_json::to_vec(seed).ok()?);
+    let cursor = format!("ytmt1:{:x}", hash.finalize());
+    save(store, TOP_TRACK_SEED_CACHE, &cursor, seed, BROWSE_TTL);
+    Some(cursor)
+}
+
+pub(crate) async fn artist_top_tracks(
+    store: &Store,
+    artist: &ArtistRef,
+    cursor: Option<&str>,
+) -> Result<ArtistTrackPage, String> {
+    if artist.provider != PROVIDER || !valid_artist_id(&artist.id) {
+        return Err("Invalid YouTube Music artist identity".into());
+    }
+    if let Some(cursor) = cursor {
+        if !cursor.starts_with("ytmt1:")
+            || cursor.len() != 70
+            || !cursor[6..].bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err("Invalid YouTube Music top tracks cursor".into());
+        }
+    }
+    let key = format!("{}:{}", artist.id, cursor.unwrap_or("first"));
+    if let Some(page) = load(store, TOP_TRACK_PAGE_CACHE, &key) {
+        return Ok(page);
+    }
+    let (mut seed, items) = if let Some(cursor) = cursor {
+        let mut seed: TopTrackSeed = load(store, TOP_TRACK_SEED_CACHE, cursor)
+            .filter(|seed: &TopTrackSeed| seed.artist.artist == *artist)
+            .ok_or("YouTube Music top tracks page expired. Reload the artist to start again.")?;
+        let mut payload = json!({});
+        if let Some(id) = seed.browse_id.take() {
+            payload["browseId"] = json!(id);
+        }
+        if let Some(params) = seed.params.take() {
+            payload["params"] = json!(params);
+        }
+        let body = request(Endpoint::Browse, payload, seed.continuation.as_ref()).await?;
+        let containers = renderers(
+            &body,
+            &[
+                "musicShelfRenderer",
+                "musicShelfContinuation",
+                "appendContinuationItemsAction",
+            ],
+        );
+        let mut items = Vec::new();
+        for container in containers {
+            for row in renderers(container, &["musicResponsiveListItemRenderer"]) {
+                if seed.seen.len() >= MAX_TRACKS {
+                    break;
+                }
+                if let Some(item) = track(row, Some(&seed.artist), None, None) {
+                    if seed.seen.insert(item.provider_id.clone()) {
+                        items.push(item);
+                    }
+                }
+            }
+        }
+        seed.continuation = next_token(&body, seed.continuation.as_ref());
+        seed.pages += 1;
+        (seed, items)
+    } else {
+        let body = request(Endpoint::Browse, json!({"browseId": &artist.id}), None).await?;
+        let (profile, _) = parse_artist_page(&body, artist)?;
+        let shelf = song_shelf(&body);
+        let endpoint = shelf.and_then(top_track_endpoint);
+        let continuation = shelf.and_then(|shelf| next_token(shelf, None));
+        let mut seen = BTreeSet::new();
+        let items: Vec<_> = profile
+            .top_tracks
+            .into_iter()
+            .filter(|track| seen.insert(track.provider_id.clone()))
+            .take(MAX_TRACKS)
+            .collect();
+        (
+            TopTrackSeed {
+                artist: profile.artist,
+                browse_id: endpoint.as_ref().map(|e| e.0.clone()),
+                params: endpoint.and_then(|e| e.1),
+                continuation,
+                seen,
+                pages: 1,
+            },
+            items,
+        )
+    };
+    // A shelf continuation takes precedence over a More endpoint when supplied.
+    if seed.continuation.is_some() {
+        seed.browse_id = None;
+        seed.params = None;
+    }
+    let page = ArtistTrackPage {
+        artist: artist.clone(),
+        items,
+        next_cursor: top_track_cursor(store, cursor.unwrap_or(""), &seed),
+        source: "YouTube Music".into(),
+        warnings: Vec::new(),
+        catalog_search_available: false,
+    };
+    save(store, TOP_TRACK_PAGE_CACHE, &key, &page, BROWSE_TTL);
+    Ok(page)
+}
+
 pub(crate) async fn artist_profile(
     store: &Store,
     artist: &ArtistRef,
@@ -1079,6 +1243,24 @@ mod tests {
             seed.shelves[0].params.as_deref(),
             Some("provider-shelf-params")
         );
+    }
+
+    #[test]
+    fn top_songs_more_uses_the_shelf_endpoint_and_rejects_invalid_ids() {
+        let body = json!({"contents": [
+            {"musicShelfRenderer": {"title": "Other", "bottomEndpoint": {"browseEndpoint": {"browseId": "wrong"}}}},
+            {"musicShelfRenderer": {"title": "Songs", "bottomEndpoint": {"browseEndpoint": {"browseId": "VLOLAK5uy_test-1", "params": "opaque"}}}}
+        ]});
+        let shelf = song_shelf(&body).unwrap();
+        assert_eq!(
+            top_track_endpoint(shelf),
+            Some(("VLOLAK5uy_test-1".into(), Some("opaque".into())))
+        );
+        assert!(top_track_endpoint(
+            &json!({"bottomEndpoint": {"browseEndpoint": {"browseId": "https://example.com"}}})
+        )
+        .is_none());
+        assert!(top_track_endpoint(&json!({"bottomEndpoint": {"browseEndpoint": {"browseId": "valid", "params": "x".repeat(4097)}}})).is_none());
     }
 
     #[test]

@@ -214,6 +214,7 @@ export interface ArtistPageProps {
   initialArtistRef?: ArtistRef | null;
   /** Artist identities verified by the catalog result that opened this page. */
   linkedArtistRefs?: readonly ArtistRef[];
+  artistProviderOnly?: boolean;
   initialSection?: "overview" | "releases" | "tracks" | "collaborations" | "local";
   initialScroll?: number;
   onSectionChange?: (section: "overview" | "releases" | "tracks" | "collaborations" | "local") => void;
@@ -223,6 +224,9 @@ export interface ArtistPageProps {
   onLoadLocalAssetsPage?: (request: ArtistLocalAssetsPageRequest) => Promise<ArtistLocalAssetsPage>;
   searchArtists: (query: string, page: number) => Promise<ArtistSearchPage>;
   getArtistProfile: (artist: ArtistRef) => Promise<ArtistProfile>;
+  getArtistTopTracks?: (artist: ArtistRef, cursor?: string | null) => Promise<{ items: Track[]; nextCursor?: string | null }>;
+  onOpenArtistProvider?: (artist: ArtistRef, name: string) => void | Promise<void>;
+  onShowMergedArtist?: () => void | Promise<void>;
   getArtistReleases: (artist: ArtistRef, cursor?: string | null) => Promise<ArtistReleasePage>;
   enrichReleaseIdentity?: (releases: readonly ArtistReleaseRef[]) => Promise<Record<string, string[]>>;
   getReleaseEditions?: (releaseGroup: ArtistReleaseRef, artist: ArtistRef, cursor?: string | null) => Promise<ArtistReleasePage>;

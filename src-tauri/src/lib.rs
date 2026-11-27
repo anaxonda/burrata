@@ -38,6 +38,7 @@ pub mod backup_state;
 pub mod bandcamp;
 mod bandcamp_fallback;
 pub mod browser_bridge;
+mod catalog_artist_crosswalk;
 mod classical_movement_title;
 mod collection_imports;
 pub mod collection_sources;
@@ -57,6 +58,7 @@ pub mod imports;
 pub mod install_integration;
 mod jellyfin_client;
 mod legacy_discogs_credit;
+mod lidarr_metadata;
 #[cfg(target_os = "linux")]
 pub mod linux_webview_output;
 pub(crate) mod live_analysis_gate;
@@ -2389,13 +2391,40 @@ async fn cached_spotify_artist_ref(
     .map_err(|error| error.to_string())
 }
 #[tauri::command]
+async fn catalog_artist_crosswalk(
+    state: State<'_, AppState>,
+    artist: artists::ArtistRef,
+    name: String,
+) -> Result<Vec<artists::ArtistRef>> {
+    let mut refs = if artist.provider == "musicbrainz" {
+        vec![artist.clone()]
+    } else {
+        catalog_artist_crosswalk::lookup(&state.artists, &artist, &name).await
+    };
+    if let Some(mb) = refs.iter().find(|item| item.provider == "musicbrainz") {
+        let mut links = state.artists.catalog_artist_identity_links(mb).await;
+        let expanded = catalog_artist_crosswalk::expand_youtube_links(&links).await;
+        links.extend(expanded);
+        for linked in catalog_artist_crosswalk::linked_artist_refs(&links) {
+            if linked != artist && !refs.contains(&linked) { refs.push(linked); }
+        }
+    }
+    if artist.provider == "musicbrainz" { refs.retain(|item| item != &artist); }
+    Ok(refs)
+}
+
+#[tauri::command]
 async fn catalog_search_identity_links(
     state: State<'_, AppState>,
     artists: Vec<artists::ArtistRef>,
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
     let mut result = std::collections::BTreeMap::new();
     for artist in artists.into_iter().take(4) {
-        let links = state.artists.catalog_artist_identity_links(&artist).await;
+        let mut links = state.artists.catalog_artist_identity_links(&artist).await;
+        let expanded = catalog_artist_crosswalk::expand_youtube_links(&links).await;
+        links.extend(expanded);
+        links.sort();
+        links.dedup();
         if !links.is_empty() {
             result.insert(format!("artist:musicbrainz:{}", artist.id), links);
         }
@@ -2768,6 +2797,24 @@ async fn save_library_tracks(
         saved_count: saved_track_ids.len(),
         saved_track_ids,
     })
+}
+
+#[tauri::command]
+fn set_now_playing_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -> Result<bool> {
+    let previous = window.is_fullscreen().map_err(|error| error.to_string())?;
+    if previous != fullscreen {
+        window.set_fullscreen(fullscreen).map_err(|error| error.to_string())?;
+    }
+    Ok(previous)
+}
+
+#[tauri::command]
+async fn get_artist_top_tracks(
+    state: State<'_, AppState>,
+    artist: artists::ArtistRef,
+    cursor: Option<String>,
+) -> Result<artists::ArtistTrackPage> {
+    youtube_music::catalog::artist_top_tracks(&state.store, &artist, cursor.as_deref()).await
 }
 
 #[tauri::command]
@@ -10694,7 +10741,7 @@ pub fn run() {
             get_radio_metadata,
             get_sidebar_layout,
             save_sidebar_layout,
-            list_search_sources, register_chapter_track, search_source, catalog_search_identity_links, catalog_search_release_links, poll_search_source, inspect_youtube_source, enrich_search_result, get_autotag_jobs, get_autotag_settings, save_autotag_settings, retry_autotag, repair_download_source_tags, review_autotag_candidate, apply_autotag_review, apply_recognition_review,
+            list_search_sources, register_chapter_track, search_source, catalog_artist_crosswalk, catalog_search_identity_links, catalog_search_release_links, poll_search_source, inspect_youtube_source, enrich_search_result, get_autotag_jobs, get_autotag_settings, save_autotag_settings, retry_autotag, repair_download_source_tags, review_autotag_candidate, apply_autotag_review, apply_recognition_review,
             get_browser_status, get_automation_status, set_automation_permissions, automation_playback_state, automation_playback_complete, automation_queued_playback_accept, automation_queued_playback_update, automation_queued_playback_status, automation_identify_complete, set_automation_frontend_ready, automation_layout_complete, automation_search_ui_complete, automation_search_controls_complete, automation_player_panel_complete, automation_ui_navigation_complete,
             request_browser_import,
             import_collection_url,
@@ -10815,7 +10862,7 @@ pub fn run() {
             ,get_connections, save_connections, test_connections, get_managed_slskd_download_settings, save_managed_slskd_download_settings, get_slskd_shares, rescan_slskd_shares, add_managed_slskd_share, remove_managed_slskd_share, translate_current_track_lyrics, lookup_media_context,
             start_slskd_search, get_slskd_search, cancel_slskd_search,
             search_artists, search_albums, resolve_track_album, get_cached_track_album, remember_track_album_choice, verify_spotify_album_membership, get_artist_artwork, get_lastfm_top_track_artwork, cached_spotify_artist_ref, get_artist_profile, get_artist_releases, get_artist_discography, get_release_editions, get_release_tracks, save_library_tracks,
-            get_artist_tracks, get_artist_collaborations, get_musicbrainz_recording_credits, resolve_recording_metadata,
+            get_artist_tracks, get_artist_top_tracks, set_now_playing_fullscreen, get_artist_collaborations, get_musicbrainz_recording_credits, resolve_recording_metadata,
             list_directory_browser_roots, list_directory_browser_children, choose_directory_browser_root, add_directory_browser_root, remove_directory_browser_root, browse_directory_browser, start_directory_browser_sort_availability, get_directory_browser_sort_availability, cancel_directory_browser_sort_availability, start_directory_browser_scan, get_directory_browser_scan, cancel_directory_browser_scan,
             import_onetagger_discogs, list_local_playlists, import_local_playlist,
             analyze_local_assets, get_analysis_status, start_selected_asset_analysis, get_selected_asset_analysis, cancel_selected_asset_analysis, apply_selected_asset_analysis, start_selected_stream_analysis, start_stream_media_analysis, get_cached_stream_media_analysis, get_selected_stream_analysis, cancel_selected_stream_analysis, apply_selected_stream_analysis, scan_local_playlists, sync_playlists, playlist_watcher_running,

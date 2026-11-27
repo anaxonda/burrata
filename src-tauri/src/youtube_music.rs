@@ -404,8 +404,13 @@ async fn search_playback_candidates_at(
         return Err("YouTube Music playback search limit must be between 1 and 30".into());
     }
     let body = playback_search_json(
-        endpoint, query, Some("EgWKAQIIAWoKEAkQChADEAQQBQ%3D%3D"), cancel, deadline,
-    ).await?;
+        endpoint,
+        query,
+        Some("EgWKAQIIAWoKEAkQChADEAQQBQ%3D%3D"),
+        cancel,
+        deadline,
+    )
+    .await?;
     Ok(parse_search_response(&body, limit))
 }
 
@@ -539,9 +544,13 @@ pub(crate) async fn numbered_movement_album_tracks(
     deadline: crate::playback_sources::PlaybackDeadline,
 ) -> Result<Vec<YouTubeMusicItem>, String> {
     let lead = album_search_lead(title, fingerprint).unwrap_or(&fingerprint.artist);
-    let query_title = title.split_once(" (").map_or(title, |(main, _)| main).replace(';', " ");
+    let query_title = title
+        .split_once(" (")
+        .map_or(title, |(main, _)| main)
+        .replace(';', " ");
     let query = format!("{lead} {query_title}");
-    let body = playback_search_json(PLAYBACK_SEARCH_ENDPOINT, &query, None, cancel, deadline).await?;
+    let body =
+        playback_search_json(PLAYBACK_SEARCH_ENDPOINT, &query, None, cancel, deadline).await?;
     let Some((browse_id, artists)) = exact_numbered_movement_album(&body, title, fingerprint)
     else {
         return Ok(Vec::new());
@@ -550,17 +559,24 @@ pub(crate) async fn numbered_movement_album_tracks(
     let roster_matches = |credits: &[YouTubeMusicArtist]| {
         credits.len() == fingerprint.artists.len()
             && credits.iter().all(|credit| {
-                credit.provider_id.as_deref().is_some_and(crate::youtube_recording_metadata::channel_id)
+                credit
+                    .provider_id
+                    .as_deref()
+                    .is_some_and(crate::youtube_recording_metadata::channel_id)
             })
             && fingerprint.artists.iter().all(|expected| {
-                credits.iter().any(|credit| key(&credit.name) == key(&expected.name))
+                credits
+                    .iter()
+                    .any(|credit| key(&credit.name) == key(&expected.name))
             })
     };
     let mut results = Vec::new();
     for mut item in album_tracks(&browse_id).await? {
         if !item.duration_seconds.is_some_and(|duration| {
             crate::spotify_catalog_identity::numbered_movement_caption_matches(
-                fingerprint, &item.title, duration,
+                fingerprint,
+                &item.title,
+                duration,
             )
         }) {
             continue;
@@ -572,7 +588,13 @@ pub(crate) async fn numbered_movement_album_tracks(
                 continue;
             }
             item.artist_credits = artists.clone();
-            item.artist = Some(artists.iter().map(|row| row.name.as_str()).collect::<Vec<_>>().join(", "));
+            item.artist = Some(
+                artists
+                    .iter()
+                    .map(|row| row.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
         }
         if !roster_matches(&item.artist_credits) {
             continue;
@@ -589,11 +611,15 @@ fn album_search_lead<'a>(
     fingerprint: &'a crate::spotify_catalog_identity::SpotifyArtistCreditFingerprint,
 ) -> Option<&'a str> {
     let prefix = title.split_once(": ").map(|(prefix, _)| prefix);
-    fingerprint.artists.iter().find(|artist| {
-        prefix.is_none_or(|prefix| {
-            !crate::spotify_catalog_identity::name_matches_caption_prefix(prefix, &artist.name)
+    fingerprint
+        .artists
+        .iter()
+        .find(|artist| {
+            prefix.is_none_or(|prefix| {
+                !crate::spotify_catalog_identity::name_matches_caption_prefix(prefix, &artist.name)
+            })
         })
-    }).map(|artist| artist.name.as_str())
+        .map(|artist| artist.name.as_str())
 }
 
 fn exact_numbered_movement_album(
@@ -604,7 +630,10 @@ fn exact_numbered_movement_album(
     let mut rows = Vec::new();
     collect_search_rows(body, &mut rows);
     let key = crate::matching::normalize_single_artist_name;
-    let expected = fingerprint.artists.iter().map(|row| key(&row.name))
+    let expected = fingerprint
+        .artists
+        .iter()
+        .map(|row| key(&row.name))
         .collect::<std::collections::HashSet<_>>();
     let lead = album_search_lead(title, fingerprint).map(key)?;
     let mut exact = std::collections::BTreeMap::new();
@@ -613,24 +642,38 @@ fn exact_numbered_movement_album(
         if run_page_type(row) != Some("MUSIC_PAGE_TYPE_ALBUM") {
             continue;
         }
-        let Some(columns) = row["flexColumns"].as_array() else { continue };
+        let Some(columns) = row["flexColumns"].as_array() else {
+            continue;
+        };
         if columns.first().and_then(renderer_text).as_deref() != Some(title) {
             continue;
         }
-        let Some(browse_id) = row.pointer("/navigationEndpoint/browseEndpoint/browseId")
-            .and_then(Value::as_str).filter(|id| valid_playback_album_id(id)) else { continue };
+        let Some(browse_id) = row
+            .pointer("/navigationEndpoint/browseEndpoint/browseId")
+            .and_then(Value::as_str)
+            .filter(|id| valid_playback_album_id(id))
+        else {
+            continue;
+        };
         let mut ids = std::collections::HashSet::new();
         let mut names = std::collections::HashSet::new();
-        let artists = columns.iter().skip(1).flat_map(flex_runs)
+        let artists = columns
+            .iter()
+            .skip(1)
+            .flat_map(flex_runs)
             .filter(|run| run_page_type(run) == Some("MUSIC_PAGE_TYPE_ARTIST"))
             .map(|run| {
                 let name = run_label(run)?;
-                let id = run.pointer("/navigationEndpoint/browseEndpoint/browseId")
-                    .and_then(Value::as_str).filter(|id| crate::youtube_recording_metadata::channel_id(id))?;
+                let id = run
+                    .pointer("/navigationEndpoint/browseEndpoint/browseId")
+                    .and_then(Value::as_str)
+                    .filter(|id| crate::youtube_recording_metadata::channel_id(id))?;
                 (ids.insert(id) && names.insert(key(&name))).then(|| YouTubeMusicArtist {
-                    name, provider_id: Some(id.to_owned()),
+                    name,
+                    provider_id: Some(id.to_owned()),
                 })
-            }).collect::<Option<Vec<_>>>();
+            })
+            .collect::<Option<Vec<_>>>();
         let Some(artists) = artists else { continue };
         let editions = if names == expected {
             &mut exact
@@ -639,13 +682,22 @@ fn exact_numbered_movement_album(
         } else {
             continue;
         };
-        if editions.get(browse_id).is_some_and(|existing| existing != &artists) {
+        if editions
+            .get(browse_id)
+            .is_some_and(|existing| existing != &artists)
+        {
             return None;
         }
         editions.insert(browse_id.to_owned(), artists);
     }
-    let editions = if exact.is_empty() { lead_matches } else { exact };
-    (editions.len() == 1).then(|| editions.into_iter().next()).flatten()
+    let editions = if exact.is_empty() {
+        lead_matches
+    } else {
+        exact
+    };
+    (editions.len() == 1)
+        .then(|| editions.into_iter().next())
+        .flatten()
 }
 
 fn collect_search_rows<'a>(value: &'a Value, rows: &mut Vec<&'a Value>) {
@@ -659,7 +711,9 @@ fn collect_search_rows<'a>(value: &'a Value, rows: &mut Vec<&'a Value>) {
                 }
             }
         }
-        Value::Array(items) => items.iter().for_each(|item| collect_search_rows(item, rows)),
+        Value::Array(items) => items
+            .iter()
+            .for_each(|item| collect_search_rows(item, rows)),
         _ => {}
     }
 }
@@ -675,8 +729,29 @@ pub(crate) async fn exact_release_tracks(
     cancel: watch::Receiver<bool>,
     deadline: crate::playback_sources::PlaybackDeadline,
 ) -> Result<Option<(Vec<YouTubeMusicItem>, String)>, String> {
-    let query = format!("{artist} {album}");
-    let body = playback_search_json(PLAYBACK_SEARCH_ENDPOINT, &query, None, cancel.clone(), deadline).await?;
+    exact_release_tracks_with_query(album, artist, titles, position, duration, cancel, deadline, &format!("{artist} {album}")).await
+}
+
+// Kept separate so an ignored, read-only trial can compare discovery queries
+// through the same album and song-link verification pipeline.
+async fn exact_release_tracks_with_query(
+    album: &str,
+    artist: &str,
+    titles: [&str; 2],
+    position: u32,
+    duration: f64,
+    cancel: watch::Receiver<bool>,
+    deadline: crate::playback_sources::PlaybackDeadline,
+    query: &str,
+) -> Result<Option<(Vec<YouTubeMusicItem>, String)>, String> {
+    let body = playback_search_json(
+        PLAYBACK_SEARCH_ENDPOINT,
+        query,
+        None,
+        cancel.clone(),
+        deadline,
+    )
+    .await?;
     let mut albums = matching_release_endpoints(&body, album, artist);
     let (browse_id, artist_id, mut tracks) = match albums.len() {
         1 => {
@@ -686,29 +761,55 @@ pub(crate) async fn exact_release_tracks(
         }
         0 => {
             let artist_key = crate::matching::normalize_single_artist_name(artist);
-            let songs = parse_search_response(&body, 40).into_iter().filter_map(|song| {
-                if !titles.iter().any(|title| crate::recording_match::same_retrieval_title(title, &song.title))
-                    || song.duration_seconds.is_some_and(|observed| (observed - duration).abs() > 2.0)
-                {
-                    return None;
-                }
-                let mut artist_ids = song.artist_credits.iter()
-                    .filter(|credit| crate::matching::normalize_single_artist_name(&credit.name) == artist_key)
-                    .filter_map(|credit| credit.provider_id.as_deref());
-                let id = artist_ids.next()?;
-                if artist_ids.any(|other| other != id) {
-                    return None;
-                }
-                Some((song.id, id.to_owned()))
-            }).take(3).collect::<Vec<_>>();
+            let songs = parse_search_response(&body, 40)
+                .into_iter()
+                .filter_map(|song| {
+                    if !titles.iter().any(|title| {
+                        crate::recording_match::same_retrieval_title(title, &song.title)
+                    }) || song
+                        .duration_seconds
+                        .is_some_and(|observed| (observed - duration).abs() > 2.0)
+                    {
+                        return None;
+                    }
+                    let mut artist_ids = song
+                        .artist_credits
+                        .iter()
+                        .filter(|credit| {
+                            crate::matching::normalize_single_artist_name(&credit.name)
+                                == artist_key
+                        })
+                        .filter_map(|credit| credit.provider_id.as_deref());
+                    let id = artist_ids.next()?;
+                    if artist_ids.any(|other| other != id) {
+                        return None;
+                    }
+                    Some((song.id, id.to_owned()))
+                })
+                .take(3)
+                .collect::<Vec<_>>();
             if songs.len() > 2 {
                 return Ok(None);
             }
             let attempts = songs.into_iter().map(|(song, artist_id)| {
-                song_linked_release(album, titles, position, duration, song, artist_id, cancel.clone(), deadline)
+                song_linked_release(
+                    album,
+                    titles,
+                    position,
+                    duration,
+                    song,
+                    artist_id,
+                    cancel.clone(),
+                    deadline,
+                )
             });
-            let mut matches = futures_util::future::join_all(attempts).await.into_iter().flatten();
-            let Some(one) = matches.next() else { return Ok(None) };
+            let mut matches = futures_util::future::join_all(attempts)
+                .await
+                .into_iter()
+                .flatten();
+            let Some(one) = matches.next() else {
+                return Ok(None);
+            };
             if matches.any(|other| other.0 != one.0 || other.1 != one.1) {
                 return Ok(None);
             }
@@ -733,9 +834,23 @@ async fn song_linked_release(
     cancel: watch::Receiver<bool>,
     deadline: crate::playback_sources::PlaybackDeadline,
 ) -> Option<(String, String, Vec<YouTubeMusicItem>)> {
-    let queue = playback_metadata_json(PLAYBACK_NEXT_ENDPOINT, json!({"videoId":song}), cancel.clone(), deadline).await.ok()?;
+    let queue = playback_metadata_json(
+        PLAYBACK_NEXT_ENDPOINT,
+        json!({"videoId":song}),
+        cancel.clone(),
+        deadline,
+    )
+    .await
+    .ok()?;
     let album_id = current_song_album(&queue, &song, &artist_id)?;
-    let body = playback_metadata_json(PLAYBACK_BROWSE_ENDPOINT, json!({"browseId":album_id}), cancel, deadline).await.ok()?;
+    let body = playback_metadata_json(
+        PLAYBACK_BROWSE_ENDPOINT,
+        json!({"browseId":album_id}),
+        cancel,
+        deadline,
+    )
+    .await
+    .ok()?;
     let tracks = linked_release_shelf(&body, album, titles, &song, position, duration)?;
     Some((album_id.to_owned(), artist_id, tracks))
 }
@@ -749,12 +864,17 @@ fn current_song_album<'a>(body: &'a Value, song: &str, artist_id: &str) -> Optio
     if row["videoId"].as_str() != Some(song) {
         return None;
     }
-    let endpoints = row.pointer("/menu/menuRenderer/items")?.as_array()?.iter()
+    let endpoints = row
+        .pointer("/menu/menuRenderer/items")?
+        .as_array()?
+        .iter()
         .filter_map(|item| item.get("menuNavigationItemRenderer"));
     let mut album = None;
     let mut artist_matches = false;
     for item in endpoints {
-        let id = item.pointer("/navigationEndpoint/browseEndpoint/browseId").and_then(Value::as_str);
+        let id = item
+            .pointer("/navigationEndpoint/browseEndpoint/browseId")
+            .and_then(Value::as_str);
         match (run_page_type(item), id) {
             (Some("MUSIC_PAGE_TYPE_ALBUM"), Some(id)) if valid_playback_album_id(id) => {
                 if album.is_some_and(|existing| existing != id) {
@@ -779,18 +899,21 @@ fn linked_release_shelf(
     position: u32,
     duration: f64,
 ) -> Option<Vec<YouTubeMusicItem>> {
-    let header = body.pointer(concat!(
-        "/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content",
-        "/sectionListRenderer/contents/0/musicResponsiveHeaderRenderer/title"
-    ))
-    .or_else(|| body.pointer("/header/musicResponsiveHeaderRenderer/title"))
-    .or_else(|| body.pointer("/header/musicDetailHeaderRenderer/title"))?;
+    let header = body
+        .pointer(concat!(
+            "/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content",
+            "/sectionListRenderer/contents/0/musicResponsiveHeaderRenderer/title"
+        ))
+        .or_else(|| body.pointer("/header/musicResponsiveHeaderRenderer/title"))
+        .or_else(|| body.pointer("/header/musicDetailHeaderRenderer/title"))?;
     if crate::matching::normalize(&text(header)?) != crate::matching::normalize(album) {
         return None;
     }
     let tracks = complete_album_shelf_with_minimum(body, 1)?;
     let item = tracks.get(position.checked_sub(1)? as usize)?;
-    if !titles.iter().any(|title| crate::recording_match::same_retrieval_title(title, &item.title))
+    if !titles
+        .iter()
+        .any(|title| crate::recording_match::same_retrieval_title(title, &item.title))
         || !crate::playback_sources::album_position_matches(&tracks, song, position, Some(duration))
     {
         return None;
@@ -798,7 +921,11 @@ fn linked_release_shelf(
     Some(tracks)
 }
 
-fn matching_release_endpoints(body: &Value, album: &str, artist: &str) -> std::collections::BTreeSet<(String, String)> {
+fn matching_release_endpoints(
+    body: &Value,
+    album: &str,
+    artist: &str,
+) -> std::collections::BTreeSet<(String, String)> {
     let album = crate::matching::normalize(album);
     let artist = crate::matching::normalize_single_artist_name(artist);
     if album.is_empty() || artist.is_empty() {
@@ -806,30 +933,42 @@ fn matching_release_endpoints(body: &Value, album: &str, artist: &str) -> std::c
     }
     let mut rows = Vec::new();
     collect_search_rows(body, &mut rows);
-    rows.into_iter().filter_map(|row| {
-        if run_page_type(row) != Some("MUSIC_PAGE_TYPE_ALBUM") {
-            return None;
-        }
-        let columns = row["flexColumns"].as_array()?;
-        if crate::matching::normalize(&renderer_text(columns.first()?)?) != album {
-            return None;
-        }
-        let browse_id = row.pointer("/navigationEndpoint/browseEndpoint/browseId")?
-            .as_str().filter(|id| valid_playback_album_id(id))?;
-        let artist_ids: std::collections::BTreeSet<_> = columns.iter().skip(1).flat_map(flex_runs)
-            .filter(|run| run_page_type(run) == Some("MUSIC_PAGE_TYPE_ARTIST"))
-            .filter_map(|run| {
-                if crate::matching::normalize_single_artist_name(&run_label(run)?) != artist {
-                    return None;
-                }
-                run.pointer("/navigationEndpoint/browseEndpoint/browseId")?
-                    .as_str().filter(|id| crate::youtube_recording_metadata::channel_id(id))
-            }).collect();
-        if artist_ids.len() != 1 {
-            return None;
-        }
-        Some((browse_id.to_owned(), artist_ids.into_iter().next()?.to_owned()))
-    }).collect()
+    rows.into_iter()
+        .filter_map(|row| {
+            if run_page_type(row) != Some("MUSIC_PAGE_TYPE_ALBUM") {
+                return None;
+            }
+            let columns = row["flexColumns"].as_array()?;
+            if crate::matching::normalize(&renderer_text(columns.first()?)?) != album {
+                return None;
+            }
+            let browse_id = row
+                .pointer("/navigationEndpoint/browseEndpoint/browseId")?
+                .as_str()
+                .filter(|id| valid_playback_album_id(id))?;
+            let artist_ids: std::collections::BTreeSet<_> = columns
+                .iter()
+                .skip(1)
+                .flat_map(flex_runs)
+                .filter(|run| run_page_type(run) == Some("MUSIC_PAGE_TYPE_ARTIST"))
+                .filter_map(|run| {
+                    if crate::matching::normalize_single_artist_name(&run_label(run)?) != artist {
+                        return None;
+                    }
+                    run.pointer("/navigationEndpoint/browseEndpoint/browseId")?
+                        .as_str()
+                        .filter(|id| crate::youtube_recording_metadata::channel_id(id))
+                })
+                .collect();
+            if artist_ids.len() != 1 {
+                return None;
+            }
+            Some((
+                browse_id.to_owned(),
+                artist_ids.into_iter().next()?.to_owned(),
+            ))
+        })
+        .collect()
 }
 
 async fn wait_for_cancel(mut cancel: watch::Receiver<bool>) {
@@ -1100,6 +1239,29 @@ pub async fn inspect_url_with_runtime(
 
 #[cfg(test)]
 mod tests {
+    /// Explicit opt-in network experiment; never used by normal playback.
+    /// The returned album is a candidate, not independently verified audio.
+    #[tokio::test]
+    #[ignore = "read-only live YouTube Music discovery trial"]
+    async fn tubifarry_album_query_trial_live() {
+        let artist = "Hermanos Gutiérrez";
+        let album = "El Bueno Y El Malo";
+        let title = "Tres Hermanos";
+        for query in [format!("{artist} {album}"), format!("{artist} {album} {title}")] {
+            let (_sender, cancel) = tokio::sync::watch::channel(false);
+            let started = std::time::Instant::now();
+            let result = exact_release_tracks_with_query(
+                album, artist, [title, title], 6, 201.0, cancel,
+                crate::playback_sources::PlaybackDeadline::after(std::time::Duration::from_secs(8)),
+                &query,
+            ).await;
+            match result {
+                Ok(Some((tracks, _))) => eprintln!("query={query:?} elapsed_ms={} tracks={} position6={:?}", started.elapsed().as_millis(), tracks.len(), tracks.get(5).map(|track| &track.id)),
+                Ok(None) => eprintln!("query={query:?} elapsed_ms={} no_unique_release", started.elapsed().as_millis()),
+                Err(error) => eprintln!("query={query:?} elapsed_ms={} error={error:?}", started.elapsed().as_millis()),
+            }
+        }
+    }
     use super::*;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -1111,28 +1273,33 @@ mod tests {
     #[test]
     fn numbered_movement_album_search_requires_one_exact_linked_edition() {
         let track = crate::spotify_catalog_identity::test_fixtures::two_performer_track();
-        let fingerprint = crate::spotify_catalog_identity::spotify_artist_credit_fingerprint(&track).unwrap();
-        let link = |id: &str, page_type: &str| json!({
-            "browseEndpoint": {"browseId":id,
-                "browseEndpointContextSupportedConfigs": {
-                    "browseEndpointContextMusicConfig": {"pageType":page_type}
+        let fingerprint =
+            crate::spotify_catalog_identity::spotify_artist_credit_fingerprint(&track).unwrap();
+        let link = |id: &str, page_type: &str| {
+            json!({
+                "browseEndpoint": {"browseId":id,
+                    "browseEndpointContextSupportedConfigs": {
+                        "browseEndpointContextMusicConfig": {"pageType":page_type}
+                    }
                 }
-            }
-        });
+            })
+        };
         let title = "Original album";
-        let row = |id: &str, arranger: &str| json!({
-            "musicResponsiveListItemRenderer": {
-                "navigationEndpoint":link(id, "MUSIC_PAGE_TYPE_ALBUM"),
-                "flexColumns":[
-                    {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":title}]}}},
-                    {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[
-                        {"text":"Album"},
-                        {"text":"Choir Alpha","navigationEndpoint":link("UC1111111111111111111111", "MUSIC_PAGE_TYPE_ARTIST")},
-                        {"text":arranger,"navigationEndpoint":link("UC2222222222222222222222", "MUSIC_PAGE_TYPE_ARTIST")}
-                    ]}}}
-                ]
-            }
-        });
+        let row = |id: &str, arranger: &str| {
+            json!({
+                "musicResponsiveListItemRenderer": {
+                    "navigationEndpoint":link(id, "MUSIC_PAGE_TYPE_ALBUM"),
+                    "flexColumns":[
+                        {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":title}]}}},
+                        {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[
+                            {"text":"Album"},
+                            {"text":"Choir Alpha","navigationEndpoint":link("UC1111111111111111111111", "MUSIC_PAGE_TYPE_ARTIST")},
+                            {"text":arranger,"navigationEndpoint":link("UC2222222222222222222222", "MUSIC_PAGE_TYPE_ARTIST")}
+                        ]}}}
+                    ]
+                }
+            })
+        };
         let good = row("MPREb_Original", "Choir Beta");
         let wrong = row("MPREb_OtherPerformance", "Choir Gamma");
         let body = json!({"contents":[good.clone(), wrong]});
@@ -1146,50 +1313,62 @@ mod tests {
 
     #[test]
     fn exact_release_search_requires_an_unambiguous_linked_artist_and_title() {
-        let row = |browse_id: &str, artist: &str| json!({
-            "musicResponsiveListItemRenderer": {
-                "navigationEndpoint": {"browseEndpoint":{
-                    "browseId": browse_id,
-                    "browseEndpointContextSupportedConfigs":{
-                        "browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ALBUM"}
-                    }
-                }},
-                "flexColumns":[
-                    {"musicResponsiveListItemFlexColumnRenderer":{
-                        "text":{"runs":[{"text":"Concert Live 2021"}]}
+        let row = |browse_id: &str, artist: &str| {
+            json!({
+                "musicResponsiveListItemRenderer": {
+                    "navigationEndpoint": {"browseEndpoint":{
+                        "browseId": browse_id,
+                        "browseEndpointContextSupportedConfigs":{
+                            "browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ALBUM"}
+                        }
                     }},
-                    {"musicResponsiveListItemFlexColumnRenderer":{
-                        "text":{"runs":[{"text":artist,"navigationEndpoint":{"browseEndpoint":{
-                            "browseId":"UC1111111111111111111111",
-                            "browseEndpointContextSupportedConfigs":{
-                                "browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ARTIST"}
-                            }
-                        }}}]}
-                    }}
-                ]
-            }
-        });
+                    "flexColumns":[
+                        {"musicResponsiveListItemFlexColumnRenderer":{
+                            "text":{"runs":[{"text":"Concert Live 2021"}]}
+                        }},
+                        {"musicResponsiveListItemFlexColumnRenderer":{
+                            "text":{"runs":[{"text":artist,"navigationEndpoint":{"browseEndpoint":{
+                                "browseId":"UC1111111111111111111111",
+                                "browseEndpointContextSupportedConfigs":{
+                                    "browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ARTIST"}
+                                }
+                            }}}]}
+                        }}
+                    ]
+                }
+            })
+        };
         let release = row("MPREb_Original", "Correct Artist");
         let results = json!([release, row("MPREb_Unrelated", "Different Artist")]);
         assert_eq!(
             matching_release_endpoints(&results, "Concert Live 2021", "Correct Artist"),
-            std::collections::BTreeSet::from([("MPREb_Original".into(), "UC1111111111111111111111".into())])
+            std::collections::BTreeSet::from([(
+                "MPREb_Original".into(),
+                "UC1111111111111111111111".into()
+            )])
         );
         let ambiguous = json!([release, row("MPREb_Reissued", "Correct Artist")]);
-        assert_eq!(matching_release_endpoints(&ambiguous, "Concert Live 2021", "Correct Artist").len(), 2);
-        assert!(matching_release_endpoints(&results, "Concert Live 2019", "Correct Artist").is_empty());
+        assert_eq!(
+            matching_release_endpoints(&ambiguous, "Concert Live 2021", "Correct Artist").len(),
+            2
+        );
+        assert!(
+            matching_release_endpoints(&results, "Concert Live 2019", "Correct Artist").is_empty()
+        );
     }
 
     #[test]
     fn linked_song_album_requires_current_video_typed_artist_and_exact_release_slot() {
         let artist = "UC1111111111111111111111";
         let song = "BBBBBBBBBBB";
-        let endpoint = |id: &str, kind: &str| json!({"menuNavigationItemRenderer":{
-            "navigationEndpoint": {"browseEndpoint":{
-                "browseId":id,
-                "browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":kind}}
-            }}
-        }});
+        let endpoint = |id: &str, kind: &str| {
+            json!({"menuNavigationItemRenderer":{
+                "navigationEndpoint": {"browseEndpoint":{
+                    "browseId":id,
+                    "browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":kind}}
+                }}
+            }})
+        };
         let row = json!({"playlistPanelVideoRenderer":{
             "videoId":song,
             "menu":{"menuRenderer":{"items":[
@@ -1206,18 +1385,27 @@ mod tests {
         assert!(current_song_album(&queue, "AAAAAAAAAAA", artist).is_none());
         assert!(current_song_album(&queue, song, "UC2222222222222222222222").is_none());
 
-        let song_row = |id: &str, title: &str| json!({"musicResponsiveListItemRenderer":{
-            "playlistItemData":{"videoId":id},
-            "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":title}]}}}],
-            "fixedColumns":[{"musicResponsiveListItemFixedColumnRenderer":{"text":{"runs":[{"text":"4:02"}]}}}]
-        }});
+        let song_row = |id: &str, title: &str| {
+            json!({"musicResponsiveListItemRenderer":{
+                "playlistItemData":{"videoId":id},
+                "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":title}]}}}],
+                "fixedColumns":[{"musicResponsiveListItemFixedColumnRenderer":{"text":{"runs":[{"text":"4:02"}]}}}]
+            }})
+        };
         let release = json!({
             "header":{"musicDetailHeaderRenderer":{"title":{"runs":[{"text":"Concert Live 2021"}]}}},
             "contents":{"musicShelfRenderer":{"contents":[song_row("AAAAAAAAAAA", "First"), song_row(song, "Second (Live)")]}},
         });
-        let find = |title: &str, id: &str, ordinal, duration| linked_release_shelf(
-            &release, title, ["Second", "Second (Live)"], id, ordinal, duration,
-        );
+        let find = |title: &str, id: &str, ordinal, duration| {
+            linked_release_shelf(
+                &release,
+                title,
+                ["Second", "Second (Live)"],
+                id,
+                ordinal,
+                duration,
+            )
+        };
         assert!(find("Concert Live 2021", song, 2, 242.0).is_some());
         assert!(find("Concert Live 2021", song, 1, 242.0).is_none());
         assert!(find("Concert Live 2021", "ZZZZZZZZZZZ", 2, 242.0).is_none());
@@ -1713,7 +1901,10 @@ pub(crate) async fn album_tracks(browse_id: &str) -> Result<Vec<YouTubeMusicItem
     read_album_tracks(browse_id, 2).await
 }
 
-async fn read_album_tracks(browse_id: &str, minimum_tracks: usize) -> Result<Vec<YouTubeMusicItem>, String> {
+async fn read_album_tracks(
+    browse_id: &str,
+    minimum_tracks: usize,
+) -> Result<Vec<YouTubeMusicItem>, String> {
     if !valid_playback_album_id(browse_id) {
         return Err("Invalid YouTube Music album identity".into());
     }
@@ -1745,8 +1936,12 @@ async fn read_album_tracks(browse_id: &str, minimum_tracks: usize) -> Result<Vec
 }
 
 pub(crate) fn valid_playback_album_id(id: &str) -> bool {
-    id.starts_with("MPREb_") && id.len() > "MPREb_".len() && id.len() <= 128
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    id.starts_with("MPREb_")
+        && id.len() > "MPREb_".len()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
 #[cfg(test)]
@@ -1754,7 +1949,10 @@ fn complete_album_shelf(body: &Value) -> Option<Vec<YouTubeMusicItem>> {
     complete_album_shelf_with_minimum(body, 2)
 }
 
-fn complete_album_shelf_with_minimum(body: &Value, minimum_tracks: usize) -> Option<Vec<YouTubeMusicItem>> {
+fn complete_album_shelf_with_minimum(
+    body: &Value,
+    minimum_tracks: usize,
+) -> Option<Vec<YouTubeMusicItem>> {
     fn collect<'a>(value: &'a Value, shelves: &mut Vec<&'a Value>) {
         match value {
             Value::Object(map) => {

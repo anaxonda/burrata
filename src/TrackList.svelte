@@ -45,11 +45,13 @@
 
   type ClassicalCredit = NonNullable<ReturnType<typeof classicalTrackDisplay>>["credits"][number];
   let {
-    tracks, orderedRows, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onPlaylist, onArtist, onAlbum, onInfo, showLibraryStatus = false, showProviderCounts = false, showUpcomingAvailability = false,
+    tracks, orderedRows, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onPlaylist, onArtist, onAlbum, onInfo, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showUpcomingAvailability = false,
     onContext, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder,
   }: {
     tracks: Track[];
     showLibraryStatus?: boolean;
+    /** Parent-batched membership; supplying a set suppresses per-list reads. */
+    libraryMembership?: ReadonlySet<string>;
     showProviderCounts?: boolean;
     showUpcomingAvailability?: boolean;
     orderedRows?: Array<ClassicalTrackListRow | { kind: "status"; key: string; title: string; detail: string }>;
@@ -114,7 +116,7 @@
   $effect(() => {
     const source = selectionTracks ?? tracks;
     const revision = libraryStatusRevision;
-    const enabled = showLibraryStatus;
+    const enabled = showLibraryStatus && libraryMembership === undefined;
     let current = true;
     savedLibraryIds = new Set();
     if (enabled && source.length) {
@@ -420,7 +422,7 @@
         {#if classicalRow}
           <div class="classical-heading">
             {@render titleButton(classicalRow.work)}
-            {#if composerCredit}{@render creditLinks([composerCredit])}{:else if classicalRow.composer}<span class="track-composer" title="Composer">{classicalRow.composer}</span>{/if}
+            {#if composerCredit}{@render creditLinks([composerCredit])}{:else if classicalRow.composer}{#if onArtist && artistName?.trim().toLowerCase() === classicalRow.composer.trim().toLowerCase()}<button class="artist-link track-composer" aria-label={`Find recordings by ${classicalRow.composer}`} title="Composer" onclick={() => onArtist?.(track)}>{classicalRow.composer}</button>{:else}<span class="track-composer" title="Composer">{classicalRow.composer}</span>{/if}{/if}
           </div>
           <div class="track-subtitle">
             {#if providerCount}<span class="source-count" title={providerCount.full}>{providerCount.label}</span>{" · "}{/if}
@@ -450,7 +452,7 @@
         {/if}
         {#if presentation !== "playlist" && timestamp?.(track, index)}<time class="track-time" title={timestamp(track, index)?.full}>{timestamp(track, index)?.label}</time>{/if}
       </div>
-      {#if showLibraryStatus && savedLibraryIds.has(track.id)}<span class="library-saved-status" role="img" aria-label="In library" title={`${track.title} is in your library`}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8 3 3 7-7" /></svg></span>{/if}
+      {#if showLibraryStatus && (libraryMembership ?? savedLibraryIds).has(track.id)}<span class="library-saved-status" role="img" aria-label="In library" title={`${track.title} is in your library`}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8 3 3 7-7" /></svg></span>{/if}
       {#if presentation === "playlist" && timestamp?.(track, index)}<time class="track-time playlist-time" title={timestamp(track, index)?.full}>{timestamp(track, index)?.label}</time>{/if}
       {#if duration !== null}<span class="duration">{Math.floor(duration / 60)}:{String(Math.floor(duration % 60)).padStart(2, "0")}</span>{/if}
       <div class="row-actions">

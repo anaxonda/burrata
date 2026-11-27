@@ -61,6 +61,21 @@ describe("SpotifyArtist pagination", () => {
     expect(banner.querySelector("dialog a")?.textContent).toContain("Open in Spotify");
   });
 
+  it("offers a return to the merged artist from the source menu", async () => {
+    const onShowMergedArtist = vi.fn();
+    const call = vi.fn(async (command: string) => {
+      if (command === "browse_remote_artist") return { artist: { id: "artist-id", name: "Fixture Artist", url: "https://open.spotify.com/artist/artist-id", genres: [] }, albums: [] };
+      if (command === "browse_remote_artist_tracks") return { tracks: [] };
+      throw new Error(`Unexpected command ${command}`);
+    });
+    const target = render(call, undefined, "artist-id", { onShowMergedArtist });
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="More actions for Fixture Artist"]')!.click();
+    await settle();
+    [...target.querySelectorAll<HTMLButtonElement>("dialog button")].find(button => button.textContent?.trim() === "Show merged artist")!.click();
+    expect(onShowMergedArtist).toHaveBeenCalledOnce();
+  });
+
   it("queues every page of a release in album order without opening it or playing it", async () => {
     const id = "queue-release-artist";
     const release = album("queue-release-album", "Queue Record");

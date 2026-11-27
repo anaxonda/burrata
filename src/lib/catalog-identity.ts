@@ -59,7 +59,7 @@ function urlKey(value: unknown, kind: string): string | undefined {
     }
     if (host === "tidal.com" || host === "listen.tidal.com" || host === "tracks.monochrome.st" || host === "monochrome.tf" || host === "monochrome.samidy.com") {
       const match = path.match(/^\/(?:browse\/)?(artist|artists|album|albums|release|releases|track|tracks|playlist|playlists)\/([\w-]+)$/);
-      if (match && kind === match[1].replace(/^releases?$/, "album").replace(/s$/, "")) return `tidal:${kind}:${match[2]}`;
+      if (match && kind === match[1].replace(/^releases?$/, "album").replace(/s$/, "")) return `${host === "tidal.com" || host === "listen.tidal.com" ? "tidal" : "monochrome"}:${kind}:${match[2]}`;
     }
     if (host === "discogs.com" && id && /^\d+(?:-|$)/.test(id)) {
       if (kind === "artist" && type === "artist") return `discogs:artist:${id.split("-")[0]}`;
@@ -68,13 +68,13 @@ function urlKey(value: unknown, kind: string): string | undefined {
     // Exact URLs serve same-type duplicates from other providers, regardless of tracking parameters.
     if (host === "soundcloud.com" && !["search", "discover", "stream"].includes(type)) {
       const parts = path.slice(1).split("/");
-      if (kind === "profile" && parts.length === 1 && type) return `${host}${path}`;
+      if (["profile", "artist"].includes(kind) && parts.length === 1 && type) return `${host}${path}`;
       if (kind === "playlist" && parts.length === 3 && id === "sets") return `${host}${path}`;
       if (["track", "set"].includes(kind) && parts.length === 2 && id && id !== "sets") return `${host}${path}`;
     }
     if (host.endsWith(".bandcamp.com") && host !== "daily.bandcamp.com") {
       if (kind === "artist" && (!path || path === "/music")) return host;
-      if (kind === "album" && type === "album" && id || kind === "track" && type === "track" && id) return `${host}${path}`;
+      if ((kind === "album" && type === "album" || kind === "track" && type === "track") && id && path.slice(1).split("/").length === 2) return `${host}${path}`;
     }
   } catch { /* ignore malformed metadata */ }
 }
@@ -93,7 +93,6 @@ function sameRecording(left: RecordingEvidence, right: RecordingEvidence): boole
 
 function compatible(left: CatalogIdentity, right: CatalogIdentity): boolean {
   if (left.kind !== right.kind) return false;
-  if (left.entity && right.entity && left.entity.provider === right.entity.provider && left.entity.id !== right.entity.id) return false;
   if (left.recording && right.recording && !sameRecording(left.recording, right.recording)) return false;
   const a = left.track;
   const b = right.track;

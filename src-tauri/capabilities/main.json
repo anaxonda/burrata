@@ -179,6 +179,8 @@
     "allow-save-library-album",
     "allow-remove-library-entity-save",
 
+    "allow-get-artist-top-tracks",
+    "allow-set-now-playing-fullscreen",
     "allow-get-artist-tracks",
     "allow-get-artist-collaborations",
     "allow-get-musicbrainz-recording-credits",
@@ -240,6 +242,7 @@
     "allow-export-mixxx-playlist",
     "allow-get-song-radio",
     "allow-search-source",
+    "allow-catalog-artist-crosswalk",
     "allow-catalog-search-identity-links",
     "allow-catalog-search-release-links",
     "allow-poll-search-source",

@@ -35,10 +35,6 @@ export function linkedCatalogArtist({ url }: ArtistExternalLink): ArtistRef | nu
     case "https://tracks.monochrome.st":
       match = path.match(/^\/artists\/([A-Za-z0-9_-]{1,80})$/);
       return match ? { provider: "monochrome", id: match[1] } : null;
-    case "https://listen.tidal.com":
-    case "https://tidal.com":
-      match = path.match(/^\/(?:browse\/)?artist\/(\d+)$/);
-      return match ? { provider: "monochrome", id: match[1] } : null;
     case "https://open.spotify.com":
       match = path.match(/^\/(?:intl-[a-z]+\/)?artist\/([A-Za-z0-9]{22})$/i);
       return match ? { provider: "spotify", id: match[1] } : null;

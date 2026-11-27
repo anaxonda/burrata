@@ -7,12 +7,14 @@
   import MenuIcon from "./MenuIcon.svelte";
   import { trackSource } from "./lib/source-link";
   import type { Track } from "./lib/types";
-  let { track, onClose, onNext, onQueue, onPlaylist, onFavorite, onDownload, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, onSelect, onRemove, onRadio, onMoreInfo, onOpenMpv, onGoToAlbum, onArtist, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, anchor = null, playerHeight = 90 }: {
+  let { track, onClose, onNext, onQueue, onPlaylist, onFavorite, onDownload, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, catalogAlternatives = [], onSelect, onRemove, onRadio, onMoreInfo, onOpenMpv, onGoToAlbum, onArtist, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, anchor = null, playerHeight = 90 }: {
     track: Track; onClose: () => void; onNext?: () => void; onQueue?: () => void;
+    catalogAlternatives?: readonly { label: string; title: string; subtitle?: string | null; play: () => void }[];
     albumActionLabel?: "Go to album" | "Find album";
     onPlaylist?: () => void; onFavorite?: () => void; onDownload?: () => void; onUpgrade?: () => void;
     onDetails?: () => void; onCheckChapters?: () => void; onShowRecordingCredits?: () => void; onSelect?: () => void; onArtist?: () => void; onOpenSource?: () => void; onRemove?: () => void; onRadio?: () => void; onMoreInfo?: () => void; onOpenMpv?: () => void; onGoToAlbum?: () => void; onGoToAlbumUnavailable?: boolean; radioBusy?: boolean; anchor?: { x: number; y: number } | null; playerHeight?: number;
   } = $props();
+  let showCatalogAlternatives = $state(false);
   let hasSource = $derived(Boolean(trackSource(track)) || Boolean(onOpenSource));
   const favoriteMembership = getContext<FavoriteMembership | undefined>(FAVORITE_MEMBERSHIP);
   const favorite = $derived(favoriteMembership?.(track) ?? track.favorite);
@@ -29,6 +31,18 @@
   {#if onGoToAlbum}<button class:menu-section={!onArtist} onclick={() => action(onGoToAlbum!)}><MenuIcon name="album"/><span>{albumActionLabel}</span></button>{/if}
   {#if !onGoToAlbum && onGoToAlbumUnavailable}<button class:menu-section={!onArtist} disabled aria-label="Go to album. Album link unavailable for this track." title="Album link unavailable for this track."><MenuIcon name="album"/><span>Go to album</span></button>{/if}
   {#if onOpenSource}<button class="source-action" class:menu-section={!onArtist && !onGoToAlbum && !onGoToAlbumUnavailable} onclick={() => action(onOpenSource!)}><MenuIcon name="external"/><span>Open source</span></button>{:else if hasSource}<div class="source-row" class:menu-section={!onArtist && !onGoToAlbum && !onGoToAlbumUnavailable}><SourceLink {track} trailingArrow={false} onOpened={onClose}>{#snippet leadingIcon()}<MenuIcon name="external"/>{/snippet}</SourceLink></div>{/if}
+  {#if catalogAlternatives.length}
+    <button type="button" aria-expanded={showCatalogAlternatives} onclick={() => showCatalogAlternatives = !showCatalogAlternatives}>
+      <MenuIcon name="external"/><span>Sources and editions</span>
+    </button>
+    {#if showCatalogAlternatives}
+      {#each catalogAlternatives as alternative}
+        <button type="button" class="catalog-alternative" title={[alternative.title, alternative.subtitle].filter(Boolean).join(" · ")} onclick={() => { onClose(); alternative.play(); }}>
+          <MenuIcon name="play"/><span>Play from {alternative.label}<small>{alternative.title}{alternative.subtitle ? ` · ${alternative.subtitle}` : ""}</small></span>
+        </button>
+      {/each}
+    {/if}
+  {/if}
   {#if onDownload}<button onclick={() => action(onDownload!)}><MenuIcon name="download"/><span>Download options…</span></button>{/if}
   {#if onDetails}<button onclick={() => action(onDetails!)}><MenuIcon name="info"/><span>Track information</span></button>{/if}
   {#if onShowRecordingCredits}<button onclick={() => action(onShowRecordingCredits!)}><MenuIcon name="info"/><span>Recording credits</span></button>{/if}
@@ -39,5 +53,6 @@
   {#if onRemove}<button class="menu-section destructive" onclick={() => action(onRemove!)}><MenuIcon name="remove"/><span>Remove from playlist</span></button>{/if}
 </ActionMenu>
 <style>
+  .catalog-alternative{padding-inline-start:18px}.catalog-alternative small{display:block;color:var(--muted);font-size:.75rem}
   .downloaded{display:flex;align-items:center;gap:5px;width:max-content;margin-top:7px;padding:3px 7px;border:1px solid color-mix(in srgb,var(--accent) 55%,var(--line));border-radius:999px;color:var(--accent);font-size:10px;font-weight:650}.downloaded span{display:grid;place-items:center;width:14px;height:14px;border-radius:50%;background:color-mix(in srgb,var(--accent) 20%,transparent)}
 </style>
