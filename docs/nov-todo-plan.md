@@ -36,6 +36,7 @@ Source: `nov-todo` plus items raised while working on it (2026-11-24). Status: [
 - [~] Skip notices in plain language with "Try another source" / "Details".
 - [ ] Library toolbar grouping as filters grow.
 - [ ] Fix the Library tracks toolbar at narrow window widths: wrap or reflow the filter, Hide duplicates, Sources, sort, direction, Filters, and count controls so they remain readable and usable without overlapping or clipping. Verify with the sidebar collapsed and expanded.
+- [ ] On hold. Investigate the overlap in the upper Library header and tab strip reported in the November 27 desktop screenshot, around the back/forward and new-tab controls, Library title, and Tracks/Artists/Albums tabs. Reproduce at the reported roughly 960 px window width with the sidebar expanded. Verify clearance and focus indicators across nearby pane widths before closing the item.
 
 ## Added to nov-todo later
 - [~] Toast messages: never auto-dismissed (`expiry` was unused). Written: transient notices dismiss after 6–12 s (held on hover/focus), stack floats above the player instead of pushing content.
