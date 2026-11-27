@@ -824,7 +824,10 @@ mod matching_level_settings_tests {
             let decoded: Settings = serde_json::from_value(value).unwrap();
             assert_eq!(decoded.matching_level, expected, "{stored}");
             // Strict persists as "balanced"; Exact is never written back.
-            assert_ne!(serde_json::to_value(&restored).unwrap()["matchingLevel"], json!("exact"));
+            assert_ne!(
+                serde_json::to_value(&restored).unwrap()["matchingLevel"],
+                json!("exact")
+            );
         }
         let mut invalid = serde_json::to_value(Settings::default()).unwrap();
         invalid["matchingLevel"] = json!("loose");

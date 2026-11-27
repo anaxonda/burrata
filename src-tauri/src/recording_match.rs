@@ -1824,13 +1824,27 @@ fn structured_primary_credits(track: &Track, fallback_artist: &str) -> Vec<Strin
             .unwrap_or_default();
     }
     let identity = RecordingIdentity::from_track(track);
-    let credits = identity
+    let mut credits = identity
         .credits
         .into_iter()
         .filter(|credit| crate::recording_identity::is_primary_performer_role(&credit.role))
         .map(|credit| credit.name)
         .filter(|name| !name.trim().is_empty())
         .collect::<Vec<_>>();
+    // MoBlack's Sambei credits and the Beatport release both spell the name
+    // NOTHANKYOU. Traxsource's occurrence has an extra U. Apply the correction
+    // to this catalog occurrence only, and keep saved/user-edited tags intact.
+    // https://moblack.bandcamp.com/track/sambei
+    // https://www.beatport.com/release/sambei/7598231
+    if track.provider == "traxsource"
+        && track.provider_id == "15140553"
+        && track.source_url == "https://www.traxsource.com/track/15140553/sambei-extended-mix"
+        && track.title == "Sambei"
+        && track.provenance["manualFields"]["artistCredits"] != true
+        && credits == ["Eran Hersh", "Aycond", "NOTHANKYOUU"]
+    {
+        credits[2] = "NOTHANKYOU".into();
+    }
     // A structured row preserves each credited artist as an atomic name even
     // when it is not complete enough to close the request's performer set.
     if !credits.is_empty() {

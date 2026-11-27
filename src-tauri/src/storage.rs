@@ -16,6 +16,8 @@ use std::{
 };
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
+#[path = "storage_bookmarks.rs"]
+pub mod bookmarks;
 #[path = "storage_library.rs"]
 pub mod library;
 #[path = "storage_local_albums.rs"]
@@ -29,8 +31,6 @@ mod local_matches;
 mod playlist_artwork;
 #[path = "storage_server_library.rs"]
 mod server_library;
-#[path = "storage_bookmarks.rs"]
-pub mod bookmarks;
 
 /// A dedicated retained cache for stable source locators, never stream URLs.
 pub(crate) const PLAYBACK_LOCATOR_CACHE_NAMESPACE: &str = "playback.matching-locators.v2";
@@ -330,7 +330,11 @@ impl Drop for MeasuredConnectionGuard<'_> {
             let hold_ns = self.acquired_at.elapsed().as_nanos().min(u64::MAX as u128) as u64;
             metrics.record_hold(&self.operation, hold_ns);
             if hold_ns >= 500_000_000 {
-                eprintln!("[db] long_lock_hold op={} hold_ms={}", self.operation, hold_ns / 1_000_000);
+                eprintln!(
+                    "[db] long_lock_hold op={} hold_ms={}",
+                    self.operation,
+                    hold_ns / 1_000_000
+                );
             }
         }
     }
@@ -848,7 +852,8 @@ impl Store {
         };
         let mut updated = 0;
         for (id, raw, asset_count, compact, effective_metadata) in rows {
-            let (fields, cached_projection, search_text, (dup_key, dup_pref)) = if asset_count == 0 {
+            let (fields, cached_projection, search_text, (dup_key, dup_pref)) = if asset_count == 0
+            {
                 let projected: Vec<serde_json::Value> =
                     serde_json::from_str(&compact).map_err(err)?;
                 let mut fields = [false; 10];
@@ -857,12 +862,16 @@ impl Store {
                     &paths,
                     &mut fields,
                 );
-                let effective_metadata =
-                    effective_metadata.ok_or("Missing effective metadata for asset-free listing")?;
+                let effective_metadata = effective_metadata
+                    .ok_or("Missing effective metadata for asset-free listing")?;
                 // Always store values so the row is not selected again as stale.
                 let parsed = serde_json::from_str::<serde_json::Value>(&effective_metadata).ok();
-                let search_text = Some(parsed.as_ref().map(listing_search_text).unwrap_or_default());
-                let duplicate = parsed.as_ref().map(listing_duplicate_key).unwrap_or_default();
+                let search_text =
+                    Some(parsed.as_ref().map(listing_search_text).unwrap_or_default());
+                let duplicate = parsed
+                    .as_ref()
+                    .map(listing_duplicate_key)
+                    .unwrap_or_default();
                 (fields, Some(effective_metadata), search_text, duplicate)
             } else if asset_count == 1 {
                 let decoded: Track = decode(raw)?;
@@ -873,8 +882,10 @@ impl Store {
                     "remixers": effective.remixers,
                     "provenance": effective.provenance,
                 });
-                let search_text =
-                    Some(listing_search_text_with_credits(&projection, &credits_source));
+                let search_text = Some(listing_search_text_with_credits(
+                    &projection,
+                    &credits_source,
+                ));
                 let duplicate = listing_duplicate_key(&projection);
                 (
                     fields,
@@ -1352,8 +1363,10 @@ impl Store {
         // backfill request scanned the whole listings table under the store lock
         // (rows with several local files stay stale by design, so even an idle
         // pass found "work" only by scanning everything).
-        let backfill_index = backfill_stale_index_name(crate::track_sort_sql::AVAILABILITY_MASK_REVISION);
-        let backfill_predicate = backfill_stale_predicate("", crate::track_sort_sql::AVAILABILITY_MASK_REVISION);
+        let backfill_index =
+            backfill_stale_index_name(crate::track_sort_sql::AVAILABILITY_MASK_REVISION);
+        let backfill_predicate =
+            backfill_stale_predicate("", crate::track_sort_sql::AVAILABILITY_MASK_REVISION);
         conn.execute_batch(&format!(
             "CREATE INDEX IF NOT EXISTS {backfill_index} ON catalog_listings(id) WHERE {backfill_predicate};
              CREATE INDEX IF NOT EXISTS {SEARCH_CREDITS_PENDING_INDEX} ON catalog_listings(id) WHERE {SEARCH_CREDITS_PENDING_PREDICATE};"
@@ -2938,7 +2951,13 @@ impl Store {
                     (SELECT COUNT(*) FROM local_assets),
                     (SELECT COUNT(*) FROM collections WHERE deleted_at IS NULL)",
             [],
-            |row| Ok((row.get::<_, i64>(0)? as usize, row.get::<_, i64>(1)? as usize, row.get::<_, i64>(2)? as usize)),
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)? as usize,
+                    row.get::<_, i64>(1)? as usize,
+                    row.get::<_, i64>(2)? as usize,
+                ))
+            },
         )
         .map_err(err)
     }
@@ -2946,11 +2965,17 @@ impl Store {
     pub fn list_tracks(&self, view: &str, collection_id: Option<&str>) -> Result<Vec<Track>> {
         let started = Instant::now();
         let result = self.list_tracks_unmeasured(view, collection_id);
-        if self.connection_metrics_enabled && started.elapsed() >= std::time::Duration::from_millis(500) {
+        if self.connection_metrics_enabled
+            && started.elapsed() >= std::time::Duration::from_millis(500)
+        {
             let caller = std::backtrace::Backtrace::force_capture().to_string();
             let frames: Vec<&str> = caller
                 .lines()
-                .filter(|line| line.contains("burrata") && !line.contains("list_tracks") && !line.contains("backtrace"))
+                .filter(|line| {
+                    line.contains("burrata")
+                        && !line.contains("list_tracks")
+                        && !line.contains("backtrace")
+                })
                 .take(6)
                 .collect();
             eprintln!(
@@ -2964,7 +2989,11 @@ impl Store {
         result
     }
 
-    fn list_tracks_unmeasured(&self, view: &str, collection_id: Option<&str>) -> Result<Vec<Track>> {
+    fn list_tracks_unmeasured(
+        &self,
+        view: &str,
+        collection_id: Option<&str>,
+    ) -> Result<Vec<Track>> {
         let conn = self.lock_connection()?;
         if view == "collection" {
             let active: bool = conn
@@ -2988,9 +3017,12 @@ impl Store {
         } else {
             false
         };
-        let source_search = format!("SELECT l.metadata FROM catalog_listings l WHERE NOT EXISTS(
+        let source_search = format!(
+            "SELECT l.metadata FROM catalog_listings l WHERE NOT EXISTS(
             SELECT 1 FROM library_server_members m WHERE m.listing_id=l.id AND m.cache_created=1)
-            OR l.in_library=1 OR {} ORDER BY l.rowid DESC", server_library::VISIBLE_TRACK);
+            OR l.in_library=1 OR {} ORDER BY l.rowid DESC",
+            server_library::VISIBLE_TRACK
+        );
         let sql = match view {
             "favorites" => {
                 "SELECT l.metadata FROM catalog_listings l JOIN recordings r ON l.recording_id=r.id WHERE r.favorite=1 AND l.id=l.recording_id ORDER BY l.rowid DESC"
@@ -3852,10 +3884,19 @@ impl Store {
             "library" => (
                 "FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id",
                 vec![if include_server_catalog {
-                    format!("l.id=l.recording_id AND (l.in_library=1 OR {})", server_library::VISIBLE_TRACK)
-                } else { "l.id=l.recording_id AND l.in_library=1".into() }],
+                    format!(
+                        "l.id=l.recording_id AND (l.in_library=1 OR {})",
+                        server_library::VISIBLE_TRACK
+                    )
+                } else {
+                    "l.id=l.recording_id AND l.in_library=1".into()
+                }],
                 vec![],
-                if include_server_catalog { "l.in_library,l.rowid" } else { "l.rowid" },
+                if include_server_catalog {
+                    "l.in_library,l.rowid"
+                } else {
+                    "l.rowid"
+                },
                 "NULL",
                 true,
             ),
@@ -3871,12 +3912,17 @@ impl Store {
                     let revision = crate::track_sort_sql::AVAILABILITY_MASK_REVISION;
                     let separator = u32::from(LISTING_SEARCH_SEPARATOR);
                     let folded = format!("COALESCE(CASE WHEN l.sort_projection_revision={revision} THEN l.search_text END,(SELECT lower(COALESCE(json_extract(sl.metadata,'$.title'),''))||char({separator}) FROM catalog_listings sl WHERE sl.rowid=l.rowid))");
-                    let title = format!("(' '||substr({folded},1,instr({folded},char({separator}))-1)||' ')");
-                    let markers = ["bwv", "k. ", "kv", "k.", "rv ", "hwv", "d. ", " d ", "hob", "buxwv", "mwv", "twv", "swv", "woo", " l. ", "op.", " op "]
-                        .iter()
-                        .map(|marker| format!("instr({title},'{marker}')>0"))
-                        .collect::<Vec<_>>()
-                        .join(" OR ");
+                    let title = format!(
+                        "(' '||substr({folded},1,instr({folded},char({separator}))-1)||' ')"
+                    );
+                    let markers = [
+                        "bwv", "k. ", "kv", "k.", "rv ", "hwv", "d. ", " d ", "hob", "buxwv",
+                        "mwv", "twv", "swv", "woo", " l. ", "op.", " op ",
+                    ]
+                    .iter()
+                    .map(|marker| format!("instr({title},'{marker}')>0"))
+                    .collect::<Vec<_>>()
+                    .join(" OR ");
                     let membership = if include_server_catalog {
                         format!("(l.in_library=1 OR {})", server_library::VISIBLE_TRACK)
                     } else {
@@ -3933,7 +3979,8 @@ impl Store {
                 .collect::<Vec<_>>()
                 .join("||");
             conditions.push(format!("instr(COALESCE(CASE WHEN l.sort_projection_revision={search_revision} THEN l.search_text END,(SELECT {fallback_text} FROM catalog_listings sl JOIN recordings sr ON sr.id=sl.recording_id WHERE sl.rowid=l.rowid)),?)>0"));
-            let q = crate::track_sort_text::lowercase(query.trim()).replace(LISTING_SEARCH_SEPARATOR, "");
+            let q = crate::track_sort_text::lowercase(query.trim())
+                .replace(LISTING_SEARCH_SEPARATOR, "");
             values.push(q.into());
         }
         if view == "library" && current_matching_settings(&conn).hide_library_duplicates {
@@ -3941,7 +3988,10 @@ impl Store {
             // first, then the earliest saved. Rows without a current key stay visible.
             let rev = crate::track_sort_sql::AVAILABILITY_MASK_REVISION;
             let visible = if include_server_catalog {
-                format!("(d.in_library=1 OR {})", server_library::VISIBLE_TRACK.replace("l.id", "d.id"))
+                format!(
+                    "(d.in_library=1 OR {})",
+                    server_library::VISIBLE_TRACK.replace("l.id", "d.id")
+                )
             } else {
                 "d.in_library=1".to_owned()
             };
@@ -4437,7 +4487,12 @@ impl Store {
     /// Saved playlists the user made in the sidebar: not deleted, not bound to
     /// an online account playlist and not created by an import.
     pub(crate) fn user_created_playlist_ids(&self) -> Result<Vec<String>> {
-        fn collect(value: &serde_json::Value, keys: &[&str], out: &mut std::collections::HashSet<String>, depth: usize) {
+        fn collect(
+            value: &serde_json::Value,
+            keys: &[&str],
+            out: &mut std::collections::HashSet<String>,
+            depth: usize,
+        ) {
             if depth > 12 {
                 return;
             }
@@ -4488,7 +4543,12 @@ impl Store {
         for raw in payloads {
             let raw = raw.map_err(err)?;
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
-                collect(&value, &["collectionId", "targetCollectionId"], &mut excluded, 0);
+                collect(
+                    &value,
+                    &["collectionId", "targetCollectionId"],
+                    &mut excluded,
+                    0,
+                );
             }
         }
         drop(imports);
@@ -4500,7 +4560,10 @@ impl Store {
             .map_err(err)?
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(err)?;
-        Ok(ids.into_iter().filter(|id| !excluded.contains(id)).collect())
+        Ok(ids
+            .into_iter()
+            .filter(|id| !excluded.contains(id))
+            .collect())
     }
 
     /// Fill only empty fields of one saved listing from a verified exact
@@ -4545,22 +4608,38 @@ impl Store {
         };
         let has_range = !metadata["playbackRange"].is_null()
             || !manual["playbackRange"].is_null()
-            || metadata["provenance"]["chapters"].as_array().is_some_and(|rows| !rows.is_empty());
+            || metadata["provenance"]["chapters"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty());
         let mut filled = Vec::new();
-        if let Some(seconds) = found.duration_seconds.filter(|value| value.is_finite() && *value >= 1. && *value <= 21_600.) {
-            let existing = metadata["durationSeconds"].as_f64().is_some_and(|value| value.is_finite() && value > 0.);
+        if let Some(seconds) = found
+            .duration_seconds
+            .filter(|value| value.is_finite() && *value >= 1. && *value <= 21_600.)
+        {
+            let existing = metadata["durationSeconds"]
+                .as_f64()
+                .is_some_and(|value| value.is_finite() && value > 0.);
             if !existing && !has_range && !manual_field("durationSeconds") {
                 metadata["durationSeconds"] = json!(seconds);
                 filled.push("durationSeconds");
             }
         }
-        if let Some(isrc) = found.isrc.as_deref().and_then(crate::recording_identity::normalize_isrc) {
+        if let Some(isrc) = found
+            .isrc
+            .as_deref()
+            .and_then(crate::recording_identity::normalize_isrc)
+        {
             if empty(&metadata["isrc"]) && !manual_field("isrc") {
                 metadata["isrc"] = json!(isrc);
                 filled.push("isrc");
             }
         }
-        if let Some(album) = found.album.as_deref().map(str::trim).filter(|value| !value.is_empty() && value.len() <= 512) {
+        if let Some(album) = found
+            .album
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && value.len() <= 512)
+        {
             if empty(&metadata["album"]) && !manual_field("album") {
                 metadata["album"] = json!(album);
                 filled.push("album");
@@ -4590,7 +4669,12 @@ impl Store {
         let changed = tx
             .execute(
                 "UPDATE catalog_listings SET metadata=?1,updated_at=?2 WHERE id=?3 AND metadata=?4",
-                params![encode(&metadata)?, chrono::Utc::now().to_rfc3339(), track_id, raw],
+                params![
+                    encode(&metadata)?,
+                    chrono::Utc::now().to_rfc3339(),
+                    track_id,
+                    raw
+                ],
             )
             .map_err(err)?;
         tx.commit().map_err(err)?;
@@ -4598,7 +4682,10 @@ impl Store {
     }
 
     #[cfg(test)]
-    pub(crate) fn insert_test_browser_import_payload(&self, payload: &serde_json::Value) -> Result<()> {
+    pub(crate) fn insert_test_browser_import_payload(
+        &self,
+        payload: &serde_json::Value,
+    ) -> Result<()> {
         let conn = self.lock_connection()?;
         let id = uuid::Uuid::new_v4().to_string();
         conn.execute(
@@ -4718,8 +4805,10 @@ impl Store {
         let terms = terms
             .iter()
             .map(|term| {
-                crate::track_sort_text::lowercase(term.trim())
-                    .replace([LISTING_SEARCH_SEPARATOR, LISTING_SEARCH_CREDITS_MARKER], "")
+                crate::track_sort_text::lowercase(term.trim()).replace(
+                    [LISTING_SEARCH_SEPARATOR, LISTING_SEARCH_CREDITS_MARKER],
+                    "",
+                )
             })
             .filter(|term| !term.is_empty())
             .collect::<Vec<_>>();
@@ -4727,9 +4816,8 @@ impl Store {
         // Stored text is used when it is current and carries the credits field;
         // other listings (not yet backfilled, or with several local files) are
         // pre-filtered on their folded effective metadata and folded in Rust.
-        let current = format!(
-            "(l.sort_projection_revision={revision} AND instr(l.search_text,char(30))>0)"
-        );
+        let current =
+            format!("(l.sort_projection_revision={revision} AND instr(l.search_text,char(30))>0)");
         let effective = "(SELECT CASE WHEN sr.manual_metadata='{}' THEN sl.metadata ELSE json_patch(sl.metadata,COALESCE(sr.manual_metadata,'{}')) END FROM catalog_listings sl JOIN recordings sr ON sr.id=sl.recording_id WHERE sl.rowid=l.rowid)";
         let stored_filter = terms
             .iter()
@@ -4750,7 +4838,11 @@ impl Store {
              WHERE l.id=l.recording_id AND {membership}
                AND CASE WHEN {current} THEN ({stored_filter}) ELSE ({fallback_filter}) END"
         );
-        let values = terms.iter().chain(terms.iter()).cloned().collect::<Vec<_>>();
+        let values = terms
+            .iter()
+            .chain(terms.iter())
+            .cloned()
+            .collect::<Vec<_>>();
         let mut ranked = Vec::new();
         {
             let mut stmt = conn.prepare(&sql).map_err(err)?;
@@ -7908,7 +8000,8 @@ fn ensure_downloads_collection_row(conn: &Connection) -> Result<()> {
          ON CONFLICT(id) DO UPDATE SET name='Downloads',deleted_at=NULL
          WHERE collections.name<>'Downloads' OR collections.deleted_at IS NOT NULL",
         [DOWNLOADS_COLLECTION_ID],
-    ).map_err(err)?;
+    )
+    .map_err(err)?;
     Ok(())
 }
 
@@ -8101,7 +8194,11 @@ fn backfill_stale_index_name(revision: i64) -> String {
 
 /// Must stay textually identical between the partial index and its queries.
 fn backfill_stale_predicate(alias: &str, revision: i64) -> String {
-    let q = if alias.is_empty() { String::new() } else { format!("{alias}.") };
+    let q = if alias.is_empty() {
+        String::new()
+    } else {
+        format!("{alias}.")
+    };
     format!(
         "({q}sort_availability_mask IS NULL OR {q}sort_availability_revision IS NOT {revision} OR {q}sort_metadata_projection IS NULL OR {q}sort_projection_revision IS NOT {revision} OR {q}search_text IS NULL OR {q}dup_key IS NULL)"
     )
@@ -8186,7 +8283,8 @@ fn listing_subquery_aliases(expression: &str) -> String {
     let mut previous: Option<char> = None;
     let mut chars = expression.chars().peekable();
     while let Some(ch) = chars.next() {
-        let boundary = previous.is_none_or(|p| !(p.is_ascii_alphanumeric() || p == '_' || p == '.' || p == '$'));
+        let boundary = previous
+            .is_none_or(|p| !(p.is_ascii_alphanumeric() || p == '_' || p == '.' || p == '$'));
         if boundary && (ch == 'l' || ch == 'r') && chars.peek() == Some(&'.') {
             out.push('s');
         }
@@ -8232,15 +8330,22 @@ fn listing_search_text_with_credits(
 /// `provenance.remixers`, `provenance.artistCredits`), one space apart.
 fn listing_search_credits(metadata: &serde_json::Value) -> String {
     fn names(value: Option<&serde_json::Value>, out: &mut Vec<String>) {
-        let Some(items) = value.and_then(serde_json::Value::as_array) else { return };
+        let Some(items) = value.and_then(serde_json::Value::as_array) else {
+            return;
+        };
         for item in items.iter().take(64) {
             let name = item
                 .as_str()
                 .or_else(|| item.get("name").and_then(serde_json::Value::as_str))
-                .or_else(|| item.pointer("/artist/name").and_then(serde_json::Value::as_str));
+                .or_else(|| {
+                    item.pointer("/artist/name")
+                        .and_then(serde_json::Value::as_str)
+                });
             if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
-                let folded = crate::track_sort_text::lowercase(name)
-                    .replace([LISTING_SEARCH_SEPARATOR, LISTING_SEARCH_CREDITS_MARKER], " ");
+                let folded = crate::track_sort_text::lowercase(name).replace(
+                    [LISTING_SEARCH_SEPARATOR, LISTING_SEARCH_CREDITS_MARKER],
+                    " ",
+                );
                 if !out.contains(&folded) {
                     out.push(folded);
                 }
@@ -8316,19 +8421,35 @@ fn library_search_rank(search_text: &str, terms: &[String]) -> Option<u8> {
 /// labels such as "Remastered 2009" are ignored. The preference ranks rows that
 /// have a duration first. An empty key never groups.
 fn listing_duplicate_key(metadata: &serde_json::Value) -> (String, i64) {
-    let text = |field: &str| metadata.get(field).and_then(serde_json::Value::as_str).unwrap_or("").trim().to_owned();
+    let text = |field: &str| {
+        metadata
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned()
+    };
     let (title, artist) = (text("title"), text("artist"));
-    let has_duration = metadata.get("durationSeconds").and_then(serde_json::Value::as_f64).is_some_and(|value| value > 0.0);
+    let has_duration = metadata
+        .get("durationSeconds")
+        .and_then(serde_json::Value::as_f64)
+        .is_some_and(|value| value > 0.0);
     let pref = if has_duration { 0 } else { 1 };
     if title.is_empty() || artist.is_empty() {
         return (String::new(), pref);
     }
     let parsed = crate::recording_identity::parse_recording_text(&title);
-    let base = if parsed.parsing_incomplete { title.clone() } else { parsed.base_title.clone() };
+    let base = if parsed.parsing_incomplete {
+        title.clone()
+    } else {
+        parsed.base_title.clone()
+    };
     let mut versions: Vec<String> = parsed
         .annotations
         .iter()
-        .filter(|annotation| annotation.kind == crate::recording_identity::AnnotationKind::SemanticVersion)
+        .filter(|annotation| {
+            annotation.kind == crate::recording_identity::AnnotationKind::SemanticVersion
+        })
         .map(|annotation| crate::recording_identity::search_fold(&annotation.value))
         .collect();
     let version = text("version");
@@ -8476,7 +8597,11 @@ fn hydrate_track_batches(
         if chunk.is_empty() {
             break;
         }
-        result.extend(hydrate_track_chunk(conn, chunk, include_cross_recording_matches)?);
+        result.extend(hydrate_track_chunk(
+            conn,
+            chunk,
+            include_cross_recording_matches,
+        )?);
     }
     Ok(result)
 }
@@ -9256,17 +9381,25 @@ mod tests {
     #[test]
     #[ignore]
     fn profile_real_library_search() {
-        let Some(path) = std::env::var_os("BURRATA_PROFILE_LIBRARY") else { return };
+        let Some(path) = std::env::var_os("BURRATA_PROFILE_LIBRARY") else {
+            return;
+        };
         let store = Store::open(std::path::Path::new(&path)).unwrap();
         while store.backfill_sort_availability_batch(500).unwrap() != 0 {}
         for query in ["bach", "bach cello", "b", "beatles", "máté"] {
-            let terms = query.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+            let terms = query
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
             for round in ["cold", "warm"] {
                 let started = std::time::Instant::now();
                 let (rows, total) = store.search_library_tracks(&terms, 30, 0).unwrap();
                 eprintln!(
                     "SEARCH {round} query={query:?} total={total} first={:?} ms={}",
-                    rows.iter().take(3).map(|t| format!("{} - {}", t.artist, t.title)).collect::<Vec<_>>(),
+                    rows.iter()
+                        .take(3)
+                        .map(|t| format!("{} - {}", t.artist, t.title))
+                        .collect::<Vec<_>>(),
                     started.elapsed().as_millis()
                 );
             }
@@ -9275,7 +9408,16 @@ mod tests {
 
     fn seed_library_search_store(rows: usize) -> (tempfile::TempDir, Store) {
         let (dir, store) = db();
-        let words = ["Azabache", "Bombachitas", "Sunrise", "Midnight", "Electric", "Garden", "Ocean", "Velvet"];
+        let words = [
+            "Azabache",
+            "Bombachitas",
+            "Sunrise",
+            "Midnight",
+            "Electric",
+            "Garden",
+            "Ocean",
+            "Velvet",
+        ];
         for index in 0..rows {
             let word = words[index % words.len()];
             store
@@ -9296,9 +9438,21 @@ mod tests {
                 .unwrap();
         }
         for (id, artist, title) in [
-            ("bach-cello", "Johann Sebastian Bach", "Cello Suite No. 1 in G major, BWV 1007"),
-            ("bach-air", "Bach Collegium Japan", "Orchestral Suite No. 3: Air"),
-            ("bachianas", "Heitor Villa-Lobos", "Bachianas Brasileiras No. 5"),
+            (
+                "bach-cello",
+                "Johann Sebastian Bach",
+                "Cello Suite No. 1 in G major, BWV 1007",
+            ),
+            (
+                "bach-air",
+                "Bach Collegium Japan",
+                "Orchestral Suite No. 3: Air",
+            ),
+            (
+                "bachianas",
+                "Heitor Villa-Lobos",
+                "Bachianas Brasileiras No. 5",
+            ),
         ] {
             store
                 .save_track(&Track {
@@ -9318,7 +9472,9 @@ mod tests {
     #[test]
     fn library_search_matches_word_starts_and_ranks_whole_words_first() {
         let (_dir, store) = seed_library_search_store(40);
-        let (rows, total) = store.search_library_tracks(&["bach".into()], 30, 0).unwrap();
+        let (rows, total) = store
+            .search_library_tracks(&["bach".into()], 30, 0)
+            .unwrap();
         let ids = rows.iter().map(|t| t.id.as_str()).collect::<Vec<_>>();
         // Mid-word hits (Azabache, Bombachitas) are not library search results.
         assert_eq!(total, 3, "{ids:?}");
@@ -9326,7 +9482,9 @@ mod tests {
         // Whole-word "Bach" ranks above the "Bachianas" prefix match.
         assert_eq!(ids[2], "fixture:bachianas");
         assert!(ids[..2].contains(&"fixture:bach-cello") && ids[..2].contains(&"fixture:bach-air"));
-        let (rows, total) = store.search_library_tracks(&["bach".into(), "bwv".into()], 30, 0).unwrap();
+        let (rows, total) = store
+            .search_library_tracks(&["bach".into(), "bwv".into()], 30, 0)
+            .unwrap();
         assert_eq!((total, rows[0].id.as_str()), (1, "fixture:bach-cello"));
         // Paging is stable over the ranked list.
         let (first, total) = store.search_library_tracks(&["bach".into()], 2, 0).unwrap();
@@ -9335,7 +9493,9 @@ mod tests {
         assert_eq!(first.len() + second.len(), 3);
         assert_eq!(second[0].id, "fixture:bachianas");
         // Remixers and artist credits outside search_text still match.
-        let (rows, total) = store.search_library_tracks(&["remixer".into(), "0".into()], 30, 0).unwrap();
+        let (rows, total) = store
+            .search_library_tracks(&["remixer".into(), "0".into()], 30, 0)
+            .unwrap();
         assert_eq!((total, rows[0].id.as_str()), (1, "fixture:seed-0"));
     }
 
@@ -9346,44 +9506,78 @@ mod tests {
     fn bench_library_search_seeded() {
         let (_dir, store) = seed_library_search_store(20_000);
         for query in ["bach", "song 1999", "b", "zzz"] {
-            let terms = query.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+            let terms = query
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
             let _ = store.search_library_tracks(&terms, 30, 0).unwrap();
             let started = std::time::Instant::now();
             let mut total = 0;
             for _ in 0..5 {
                 total = store.search_library_tracks(&terms, 30, 0).unwrap().1;
             }
-            eprintln!("BENCH query={query:?} total={total} avg_ms={:.1}", started.elapsed().as_secs_f64() * 1000.0 / 5.0);
+            eprintln!(
+                "BENCH query={query:?} total={total} avg_ms={:.1}",
+                started.elapsed().as_secs_f64() * 1000.0 / 5.0
+            );
         }
     }
 
     #[test]
     #[ignore]
     fn profile_real_library_page() {
-        let Some(path) = std::env::var_os("BURRATA_PROFILE_LIBRARY") else { return };
+        let Some(path) = std::env::var_os("BURRATA_PROFILE_LIBRARY") else {
+            return;
+        };
         let store = Store::open(std::path::Path::new(&path)).unwrap();
         let started = std::time::Instant::now();
         while store.backfill_sort_availability_batch(500).unwrap() != 0 {}
         eprintln!("BACKFILL ms={}", started.elapsed().as_millis());
         for (label, dirty) in [("dirty", true), ("clean", false)] {
             if dirty {
-                store.connection.lock().unwrap().execute("UPDATE library_entity_state SET dirty=1 WHERE id=1", []).unwrap();
+                store
+                    .connection
+                    .lock()
+                    .unwrap()
+                    .execute("UPDATE library_entity_state SET dirty=1 WHERE id=1", [])
+                    .unwrap();
             }
             for kind in ["artist", "album"] {
                 let started = std::time::Instant::now();
                 let page = store
-                    .list_library_entities_filtered(kind, None, "", None, None, "name", false, 100, 0, crate::storage::library::ArtistGrouping::Individual)
+                    .list_library_entities_filtered(
+                        kind,
+                        None,
+                        "",
+                        None,
+                        None,
+                        "name",
+                        false,
+                        100,
+                        0,
+                        crate::storage::library::ArtistGrouping::Individual,
+                    )
                     .unwrap();
-                eprintln!("ENTITIES {label} kind={kind} total={} ms={}", page.total, started.elapsed().as_millis());
+                eprintln!(
+                    "ENTITIES {label} kind={kind} total={} ms={}",
+                    page.total,
+                    started.elapsed().as_millis()
+                );
             }
         }
         for query in [None, Some("beatles"), Some("b")] {
             for limit in [1, 200] {
                 let started = std::time::Instant::now();
                 let (_, total, _, _) = store
-                    .track_page_rows("library", None, limit, 0, query, None, None, None, None, None, None, true, true, true)
+                    .track_page_rows(
+                        "library", None, limit, 0, query, None, None, None, None, None, None, true,
+                        true, true,
+                    )
                     .unwrap();
-                eprintln!("PAGE query={query:?} limit={limit} total={total} ms={}", started.elapsed().as_millis());
+                eprintln!(
+                    "PAGE query={query:?} limit={limit} total={total} ms={}",
+                    started.elapsed().as_millis()
+                );
             }
         }
     }
@@ -9405,7 +9599,19 @@ mod tests {
             .unwrap();
         let search = |query: &str| {
             store
-                .list_tracks_page("library", None, 50, 0, Some(query), None, None, None, None, None, None)
+                .list_tracks_page(
+                    "library",
+                    None,
+                    50,
+                    0,
+                    Some(query),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
                 .unwrap()
                 .0
                 .into_iter()
@@ -9450,7 +9656,10 @@ mod tests {
         // Hide duplicates: a second copy without a duration is hidden, a live version is not.
         store
             .save_library_tracks(&[
-                Track { duration_seconds: None, ..song("blackbird-import", "Blackbird - Remastered 2009", "Wings") },
+                Track {
+                    duration_seconds: None,
+                    ..song("blackbird-import", "Blackbird - Remastered 2009", "Wings")
+                },
                 song("blackbird-live", "Blackbird (Live)", "Wings"),
             ])
             .unwrap();
@@ -9469,16 +9678,155 @@ mod tests {
         shown.sort();
         assert_eq!(shown, ["Blackbird (Live)", "Blackbird - Remastered 2009"]);
         let ids: Vec<String> = store
-            .list_tracks_page("library", None, 50, 0, Some("blackbird"), None, None, None, None, None, None)
+            .list_tracks_page(
+                "library",
+                None,
+                50,
+                0,
+                Some("blackbird"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
             .unwrap()
             .0
             .into_iter()
             .map(|track| track.id)
             .collect();
-        assert!(ids.contains(&"fixture:blackbird".to_owned()), "the copy with a duration is kept: {ids:?}");
+        assert!(
+            ids.contains(&"fixture:blackbird".to_owned()),
+            "the copy with a duration is kept: {ids:?}"
+        );
         settings.hide_library_duplicates = false;
         store.save_settings(&settings).unwrap();
+    }
 
+    #[test]
+    fn channel_cache_registers_missing_uploads_without_overwriting_existing_listings() {
+        let (_dir, store) = db();
+        let channel_upload = |video_id: &str| Track {
+            id: format!("youtube:{video_id}"),
+            provider: "youtube".into(),
+            provider_id: video_id.into(),
+            source_url: format!("https://www.youtube.com/watch?v={video_id}"),
+            title: "Raw upload title".into(),
+            artwork_url: Some(format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")),
+            provenance: serde_json::json!({
+                "sourceKind": "youtubeChannelUpload",
+                "playbackMode": "source",
+                "uploaderChannelId": "UC8TZwtZ17WKFJSmwTZQpBTA",
+            }),
+            ..Track::default()
+        };
+        let duplicate = channel_upload("LSHM_bkSYQI");
+        let saved = Track {
+            title: "Library title".into(),
+            artist: "Library artist".into(),
+            provenance: serde_json::json!({"sourceKind": "audioSearch"}),
+            ..duplicate.clone()
+        };
+        store.save_library_tracks(&[saved]).unwrap();
+        let original = store.get_library_track(&duplicate.id).unwrap().unwrap();
+        let upload = channel_upload("Jnm-TY4WzXY");
+        assert!(store.get_track(&upload.id).unwrap().is_none());
+
+        store
+            .cache_missing_tracks(&[duplicate.clone(), upload.clone()])
+            .unwrap();
+
+        let cached = store.get_track(&upload.id).unwrap().unwrap();
+        assert_eq!(cached.id, upload.id);
+        assert_eq!(cached.source_url, upload.source_url);
+        assert_eq!(cached.artwork_url, upload.artwork_url);
+        assert_eq!(cached.provenance["sourceKind"], "youtubeChannelUpload");
+        assert_eq!(cached.provenance["playbackMode"], "source");
+        assert!(store.get_library_track(&upload.id).unwrap().is_none());
+        let existing = store.get_library_track(&duplicate.id).unwrap().unwrap();
+        assert_eq!(existing.title, original.title);
+        assert_eq!(existing.artist, original.artist);
+        assert_eq!(existing.provenance, original.provenance);
+    }
+
+    fn youtube_caption_fixture() -> Track {
+        let id = "youtube:LSHM_bkSYQI";
+        let url = "https://www.youtube.com/watch?v=LSHM_bkSYQI";
+        Track {
+            id: id.into(),
+            provider: "youtube".into(),
+            provider_id: "LSHM_bkSYQI".into(),
+            source_url: url.into(),
+            artist: "No Viviré".into(),
+            title: "Gipsy Kings".into(),
+            duration_seconds: Some(246.0),
+            provenance: serde_json::json!({
+                "sourceKind": "audioSearch",
+                "artistSource": "inferred_from_title",
+                "weakFields": {"artist": true, "title": true},
+                "audioCandidate": {
+                    "id": id, "provider": "youtube", "url": url,
+                    "title": "No Viviré - Gipsy Kings"
+                }
+            }),
+            ..Track::default()
+        }
+    }
+
+    #[test]
+    fn youtube_caption_repairs_existing_search_listing_and_keeps_manual_edits() {
+        let (_dir, store) = db();
+        let legacy = youtube_caption_fixture();
+        store.save_library_tracks(&[legacy.clone()]).unwrap();
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE catalog_listings SET metadata=?1 WHERE id=?2",
+                params![encode(&legacy).unwrap(), legacy.id],
+            )
+            .unwrap();
+
+        let mut repaired = store.get_library_track(&legacy.id).unwrap().unwrap();
+        assert_eq!(repaired.title, "No Viviré - Gipsy Kings");
+        assert!(repaired.artist.is_empty());
+        assert_eq!(repaired.source_url, legacy.source_url);
+        assert_eq!(repaired.duration_seconds, legacy.duration_seconds);
+        assert_eq!(repaired.provenance["artistSource"], "unknown");
+
+        repaired.title = "No Viviré".into();
+        repaired.artist = "Gipsy Kings".into();
+        store.update_track(&repaired).unwrap();
+        let refreshed = store.cache_track(&legacy).unwrap();
+        assert_eq!(refreshed.title, repaired.title);
+        assert_eq!(refreshed.artist, repaired.artist);
+        assert_eq!(refreshed.provenance["manualFields"]["artist"], true);
+        assert_eq!(refreshed.provenance["manualFields"]["title"], true);
+    }
+
+    #[test]
+    fn youtube_caption_refresh_preserves_structured_playlist_fields() {
+        let (_dir, store) = db();
+        let legacy = youtube_caption_fixture();
+        let mut structured = legacy.clone();
+        structured.title = "No Viviré".into();
+        structured.artist = "Gipsy Kings".into();
+        structured.provenance = serde_json::json!({
+            "remotePlaylist": true,
+            "artistCredits": [{"name": "Gipsy Kings", "role": "artist"}],
+        });
+        store.cache_track(&structured).unwrap();
+
+        let refreshed = store.cache_track(&legacy).unwrap();
+        assert_eq!(refreshed.title, structured.title);
+        assert_eq!(refreshed.artist, structured.artist);
+        assert_eq!(
+            refreshed.provenance["artistCredits"],
+            structured.provenance["artistCredits"]
+        );
+        assert_eq!(refreshed.provenance["weakFields"]["artist"], false);
+        assert_eq!(refreshed.provenance["weakFields"]["title"], false);
     }
 
     #[test]
@@ -12333,8 +12681,7 @@ mod tests {
         local.provider = "local".into();
         local.provider_id = "work-tagged".into();
         local.source_url = "local:work-tagged".into();
-        local.provenance =
-            serde_json::json!({"embeddedClassical":{"version":1,"work":"Symphony"}});
+        local.provenance = serde_json::json!({"embeddedClassical":{"version":1,"work":"Symphony"}});
         let mut cached = catalog.clone();
         cached.id = "musicbrainz:00000000-0000-4000-8000-000000000002".into();
         cached.provider_id = "00000000-0000-4000-8000-000000000002".into();
@@ -12343,8 +12690,14 @@ mod tests {
             ..track("work-titled", "")
         };
         // A marker without a digit, or a digit without a marker, is not a catalogue number.
-        let no_digit = Track { title: "Bwv without number".into(), ..track("no-digit", "") };
-        let no_marker = Track { title: "Track 12".into(), ..track("no-marker", "") };
+        let no_digit = Track {
+            title: "Bwv without number".into(),
+            ..track("no-digit", "")
+        };
+        let no_marker = Track {
+            title: "Track 12".into(),
+            ..track("no-marker", "")
+        };
         // Local rows that merely mention the key in another field are not tagged works.
         let mut untagged_local = local.clone();
         untagged_local.id = "local:untagged".into();
@@ -12373,7 +12726,9 @@ mod tests {
             .unwrap();
         let works = || {
             let page = store
-                .list_tracks_page_with_sort_state("works", None, 200, 0, None, None, None, None, None, None, None)
+                .list_tracks_page_with_sort_state(
+                    "works", None, 200, 0, None, None, None, None, None, None, None,
+                )
                 .unwrap();
             assert!(page.2.is_none());
             assert_eq!(page.1, page.0.len());
@@ -12393,7 +12748,10 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(revision, Some(crate::track_sort_sql::AVAILABILITY_MASK_REVISION));
+        assert_eq!(
+            revision,
+            Some(crate::track_sort_sql::AVAILABILITY_MASK_REVISION)
+        );
         assert_eq!(works(), expected);
         // The stored text is authoritative while current: a title stored in
         // search_text alone still selects the row, so metadata is not re-parsed.

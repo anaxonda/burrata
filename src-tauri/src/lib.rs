@@ -55,6 +55,7 @@ mod import_drop;
 mod import_metadata;
 pub mod imports;
 pub mod install_integration;
+mod jellyfin_client;
 mod legacy_discogs_credit;
 #[cfg(target_os = "linux")]
 pub mod linux_webview_output;
@@ -86,6 +87,7 @@ pub mod monochrome_resolver;
 mod musicbrainz_apple_disc;
 #[cfg(target_os = "linux")]
 pub mod mpris;
+mod musicbrainz_apple_disc;
 pub mod native_output;
 mod native_session_migration;
 pub mod observed_analysis;
@@ -143,6 +145,10 @@ mod jellyfin_client;
 mod subsonic_login;
 pub mod storage;
 pub mod stream_analysis;
+mod subsonic;
+mod subsonic_cache;
+mod subsonic_client;
+mod subsonic_login;
 pub mod system_media;
 pub mod tools;
 pub mod track_sort_sql;

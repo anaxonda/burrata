@@ -735,7 +735,9 @@ impl RawSong {
         };
         // The legacy artistId identifies one artist. A display credit with
         // several structured performers needs its own navigation identities.
-        let artist_id = self.artist_id.filter(|id| self.artists.len() <= 1 && validate_id(id).is_ok());
+        let artist_id = self
+            .artist_id
+            .filter(|id| self.artists.len() <= 1 && validate_id(id).is_ok());
         let performers = if self.artists.len() <= 32 {
             self.artists
                 .into_iter()
@@ -1023,7 +1025,10 @@ mod tests {
             "id":"song", "title":"Track", "displayComposer":"Bach, Johann Sebastian"
         }))
         .unwrap();
-        assert_eq!(raw.into_song().unwrap().composers, ["Bach, Johann Sebastian"]);
+        assert_eq!(
+            raw.into_song().unwrap().composers,
+            ["Bach, Johann Sebastian"]
+        );
     }
 
     #[test]
@@ -1035,7 +1040,10 @@ mod tests {
             serde_json::json!({"id":"song","title":"Track","artist":"Artist",
                 "contributors":[{"role":7},{"artist":null},"text"],"displayComposer":"  "}),
         ] {
-            let song = serde_json::from_value::<RawSong>(value).unwrap().into_song().unwrap();
+            let song = serde_json::from_value::<RawSong>(value)
+                .unwrap()
+                .into_song()
+                .unwrap();
             assert!(song.composers.is_empty());
             assert_eq!(song.artist.as_deref(), Some("Artist"));
         }
@@ -1045,8 +1053,12 @@ mod tests {
     fn song_retains_a_single_server_artist_id() {
         let raw: RawSong = serde_json::from_value(serde_json::json!({
             "id":"song", "title":"Track", "artist":"Artist", "artistId":"artist-id"
-        })).unwrap();
-        assert_eq!(raw.into_song().unwrap().artist_id.as_deref(), Some("artist-id"));
+        }))
+        .unwrap();
+        assert_eq!(
+            raw.into_song().unwrap().artist_id.as_deref(),
+            Some("artist-id")
+        );
     }
 
     #[test]

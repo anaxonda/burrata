@@ -49,7 +49,14 @@ impl Client {
         )
         .await?;
         let user_id = jellyfin_id(&login.user.id).ok_or(BAD_RESPONSE)?;
-        let account_identity = format!("{}:{user_id}", login.server_id.as_deref().and_then(jellyfin_id).unwrap_or_default());
+        let account_identity = format!(
+            "{}:{user_id}",
+            login
+                .server_id
+                .as_deref()
+                .and_then(jellyfin_id)
+                .unwrap_or_default()
+        );
         let authorization = authorization(device_id, Some(&login.access_token))?;
         Ok(Self {
             http,
@@ -60,7 +67,9 @@ impl Client {
         })
     }
 
-    pub(crate) fn account_identity(&self) -> &str { &self.account_identity }
+    pub(crate) fn account_identity(&self) -> &str {
+        &self.account_identity
+    }
 
     fn get(&self, path: &str) -> RequestBuilder {
         self.http
@@ -681,21 +690,34 @@ mod tests {
             {"Name": "johann sebastian bach", "Type": "composer"},
             {"Type": "Composer"}
         ]);
-        let song = serde_json::from_value::<Item>(raw).unwrap().into_song().unwrap();
+        let song = serde_json::from_value::<Item>(raw)
+            .unwrap()
+            .into_song()
+            .unwrap();
         assert_eq!(song.composers, ["Johann Sebastian Bach"]);
         assert_eq!(song.performers, ["Yo-Yo Ma"]);
         assert_eq!(song.artist.as_deref(), Some("Yo-Yo Ma"));
 
-        for people in [Value::Null, json!("text"), json!([{"Name": 4, "Type": "Composer"}, 7])] {
+        for people in [
+            Value::Null,
+            json!("text"),
+            json!([{"Name": 4, "Type": "Composer"}, 7]),
+        ] {
             let mut raw = valid_item();
             raw["People"] = people;
-            let song = serde_json::from_value::<Item>(raw).unwrap().into_song().unwrap();
+            let song = serde_json::from_value::<Item>(raw)
+                .unwrap()
+                .into_song()
+                .unwrap();
             assert!(song.composers.is_empty());
             assert_eq!(song.performers, ["Main Artist"]);
         }
         let mut raw = valid_item();
         raw.as_object_mut().unwrap().remove("People");
-        let song = serde_json::from_value::<Item>(raw).unwrap().into_song().unwrap();
+        let song = serde_json::from_value::<Item>(raw)
+            .unwrap()
+            .into_song()
+            .unwrap();
         assert!(song.composers.is_empty());
     }
 
