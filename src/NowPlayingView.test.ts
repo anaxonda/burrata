@@ -113,6 +113,27 @@ it("uses the same source for cover art and background through image fallbacks",a
  expect(ambient()).toBeNull();
  expect(document.querySelector(".hero-art .placeholder")).not.toBeNull();
 });
+it("fits the entire fullscreen foreground and uses a separate ambient image", async () => {
+  const artworkUrl = "https://example.test/wide-cover.jpg";
+  setup({ artworkUrl });
+  await tick();
+  const foreground = document.querySelector(".hero-art img.contain-image");
+  const ambient = document.querySelector(".hero-art img.artwork-ambient");
+  expect(foreground?.getAttribute("src")).toBe(artworkUrl);
+  expect(ambient?.getAttribute("src")).toBe(artworkUrl);
+  expect(ambient?.classList.contains("contain-image")).toBe(false);
+});
+
+it("exposes the true fullscreen toggle in expanded Now Playing", async () => {
+  const onToggleImmersive = vi.fn();
+  setup({ immersive: true, onToggleImmersive });
+  await tick();
+  const button = document.querySelector<HTMLButtonElement>('button[aria-label="Exit true fullscreen"]')!;
+  expect(button.getAttribute("aria-pressed")).toBe("true");
+  button.click();
+  expect(onToggleImmersive).toHaveBeenCalledOnce();
+});
+
 it("forwards lyrics seeking and the player bottom inset",async()=>{
  const onSeek=vi.fn();
  const loadLyrics=vi.fn().mockResolvedValue({status:"synced",provider:"lrclib",lines:[{id:"line-1",timeSeconds:12,text:"A timed lyric"}]});
