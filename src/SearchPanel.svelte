@@ -1095,15 +1095,16 @@
   let supplementalReleaseLinks = $state<Record<string, string[]>>({});
   let catalogLinkRequests = new Set<string>();
   const comparableCatalogName = (value: string) => value.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+  const nominationName = (value: string) => comparableCatalogName(value).normalize("NFD").replace(/[\u0300-\u036f]/g, "");
   function requestCatalogIdentityLinks(request: number) {
     if (!mergedMode || !desktop()) return;
     const musicBrainz = rowsBySource.musicbrainz ?? [];
     const others = new Set(Object.entries(rowsBySource)
       .filter(([id]) => id !== "musicbrainz" && id !== "soulseek")
       .flatMap(([, rows]) => rows.filter(row => row.kind === "artist" || row.kind === "album")
-        .map(row => `${row.kind}:${comparableCatalogName(row.title)}`)));
+        .map(row => `${row.kind}:${nominationName(row.title)}`)));
     const matchingCandidates = (resultKind: "artist" | "album") => musicBrainz.filter(row =>
-      row.kind === resultKind && others.has(`${row.kind}:${comparableCatalogName(row.title)}`));
+      row.kind === resultKind && others.has(`${row.kind}:${nominationName(row.title)}`));
     const artists = matchingCandidates("artist").flatMap(row => {
       const ref = rowArtist(row);
       return ref?.provider === "musicbrainz" ? [{ ...ref, name: row.title }] : [];
@@ -1177,7 +1178,15 @@
       }
     }
     for (const row of rows) if (!mergedAnchors.has(identity(row))) mergedAnchors.set(identity(row), nextMergedAnchor++);
+    const groupFor = new Map(mergedGroups.flatMap(group => group.items.map(item => [identity(item), group] as const)));
+    const artistEvidence = (row: SearchRow) => {
+      if (row.kind !== "artist") return 0;
+      const items = groupFor.get(identity(row))?.items ?? [row];
+      if (new Set(items.map(item => item.sourceId)).size > 1) return 2;
+      return items.some(item => rowArtist(item)?.provider === "musicbrainz") ? 1 : 0;
+    };
     rows.sort((a, b) => (relevance.get(identity(b)) ?? 0) - (relevance.get(identity(a)) ?? 0)
+      || artistEvidence(b) - artistEvidence(a)
       || mergedAnchors.get(identity(a))! - mergedAnchors.get(identity(b))!);
     if (collectedSort === "sourceOrder" && collectedDirection === "asc") return rows;
     const sortable = new Map<Track, SearchRow>(rows.flatMap(row => row.track ? [[{ ...row.track }, row]] : []));
@@ -1533,7 +1542,7 @@
       if (row.kind === "playlist") return "Open playlist";
       if (row.kind === "profile") return "Open profile";
     }
-    if (row.kind === "artist") return rowArtist(row) ? "Open artist" : null;
+    if (row.kind === "artist") return (mergedMode ? (mergedGroupByRow.get(identity(row))?.items ?? [row]).some(item => rowArtist(item)) : rowArtist(row)) ? "Open artist" : null;
     if (row.kind === "album") return rowAlbum(row) ? "Open album" : null;
     if (row.kind === "playlist") return "Open playlist";
     if (row.kind === "profile") return "Open profile";
@@ -1542,15 +1551,19 @@
   }
   function openNonTrackResult(row: SearchRow, openSharedArtist = true) {
     if (openSharedArtist && row.kind === "artist") {
-      const artist = rowArtist(row);
+      const groupItems = mergedMode ? (mergedGroupByRow.get(identity(row))?.items ?? [row]) : [row];
+      const artistRow = groupItems.find(item => rowArtist(item)?.provider === "youtube-music")
+        ?? groupItems.find(item => rowArtist(item)?.provider === "musicbrainz")
+        ?? groupItems.find(item => rowArtist(item));
+      const artist = artistRow ? rowArtist(artistRow) : null;
       if (artist) {
-        const linked = (mergedGroupByRow.get(identity(row))?.items ?? [])
+        const linked = groupItems
           .flatMap(item => {
             const ref = rowArtist(item);
             return ref && (ref.provider !== artist.provider || ref.id !== artist.id) ? [ref] : [];
           });
-        const data = row.data as { id?: string; artworkUrl?: string } | null;
-        const artworkUrl = row.artworkUrl ?? (data?.id === artist.id ? data.artworkUrl : null);
+        const data = artistRow?.data as { id?: string; artworkUrl?: string } | null;
+        const artworkUrl = artistRow?.artworkUrl ?? (data?.id === artist.id ? data.artworkUrl : null);
         if (artist.provider === "spotify" && artworkUrl) onArtist(artist, row.title, linked, artworkUrl);
         else if (mergedMode) onArtist(artist, row.title, linked);
         else onArtist(artist);

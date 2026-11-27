@@ -50,6 +50,20 @@ function render(props: Record<string, unknown>) {
 }
 
 describe("ArtistPage", () => {
+  it("reports a verified route artist name for a bare provider identity", async () => {
+    const ref = { ...artist("fixture", "Verified Catalog Artist"),
+      artist: { provider: "youtube-music" as const, id: "UCaaaaaaaaaaaaaaaaaaaaaa" } };
+    const onArtistSelected = vi.fn();
+    render({
+      initialArtistRef: ref.artist,
+      getArtistProfile: async () => profile(ref),
+      onArtistSelected,
+    });
+    await settle();
+    expect(onArtistSelected).toHaveBeenLastCalledWith(ref.artist, ref.name, false);
+  });
+
+
   it.each([
     ["not configured", "Connect Last.fm in Settings to load top tracks."],
     ["unavailable", "Last.fm profile details could not be loaded for this artist."],

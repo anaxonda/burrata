@@ -59,6 +59,46 @@ async function chooseSources(target: ParentNode, ids: string[]) {
 }
 
 describe("SearchPanel", () => {
+  it("promotes verified artist groups above typed MusicBrainz and unverified exact namesakes", async () => {
+    const mb = "00000000-0000-4000-8000-000000000021";
+    const yt = "UCaaaaaaaaaaaaaaaaaaaaaa";
+    const ytUrl = `https://music.youtube.com/channel/${yt}`;
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify({ mode: "online", sourceId: "custom", sourceIds: ["youtube-music", "musicbrainz"], merged: true }));
+    apiCall.mockResolvedValue({});
+    const target = render({ initialSources: undefined, query: "Hermanos Gutierrez", availableSources: [{ id: "youtube-music", name: "YouTube Music", kinds: ["artist"] }, { id: "musicbrainz", name: "MusicBrainz", kinds: ["artist"] }], searchSource: async ({ sourceIds }: { sourceIds: string[] }) => ({ complete: true, results: sourceIds[0] === "youtube-music" ? [
+      { id: "generic", kind: "artist", sourceId: "youtube-music", title: "Hermanos Gutiérrez", data: { artist: { provider: "youtube-music", id: "generic" } } },
+      { id: yt, kind: "artist", sourceId: "youtube-music", title: "Hermanos Gutiérrez", url: ytUrl, data: { artist: { provider: "youtube-music", id: yt } } },
+    ] : [
+      { id: "standalone", kind: "artist", sourceId: "musicbrainz", title: "Hermanos Gutiérrez", data: { artist: { provider: "musicbrainz", id: "standalone" } } },
+      { id: mb, kind: "artist", sourceId: "musicbrainz", title: "Hermanos Gutiérrez", url: `https://musicbrainz.org/artist/${mb}`, identityLinks: [ytUrl], data: { artist: { provider: "musicbrainz", id: mb } } },
+    ] }) });
+    await settle();
+    const rows = target.querySelectorAll('[aria-label="Merged catalogs results"] article');
+    expect(rows).toHaveLength(3);
+    expect(rows[0]!.textContent).toContain("YouTube Music");
+    expect(rows[0]!.querySelector<HTMLButtonElement>('[aria-label^="More actions"]')).not.toBeNull();
+    expect(rows[1]!.textContent).toContain("MusicBrainz");
+  });
+
+  it("opens a verified typed artist from an anchored Bandcamp result", async () => {
+    const mb = "00000000-0000-4000-8000-000000000021";
+    const yt = "UCaaaaaaaaaaaaaaaaaaaaaa";
+    const bandcampUrl = "https://example.bandcamp.com";
+    const ytUrl = `https://music.youtube.com/channel/${yt}`;
+    const later = deferred(); const onArtist = vi.fn();
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify({ mode: "online", sourceId: "custom", sourceIds: ["bandcamp", "musicbrainz", "youtube-music"], merged: true }));
+    apiCall.mockResolvedValue({});
+    const target = render({ initialSources: undefined, query: "Hermanos Gutierrez", onArtist, availableSources: [{ id: "bandcamp", name: "Bandcamp", kinds: ["artist"] }, { id: "musicbrainz", name: "MusicBrainz", kinds: ["artist"] }, { id: "youtube-music", name: "YouTube Music", kinds: ["artist"] }], searchSource: ({ sourceIds }: { sourceIds: string[] }) => sourceIds[0] === "bandcamp" ? Promise.resolve({ complete: true, results: [{ id: "bc", kind: "artist", sourceId: "bandcamp", title: "Hermanos Gutiérrez", url: bandcampUrl }] }) : sourceIds[0] === "musicbrainz" ? later.promise : Promise.resolve({ complete: true, results: [{ id: yt, kind: "artist", sourceId: "youtube-music", title: "Other", url: ytUrl, data: { artist: { provider: "youtube-music", id: yt } } }] }) });
+    await settle();
+    const original = [...target.querySelectorAll("article")].find(row => row.textContent?.includes("Bandcamp"))!;
+    expect(original.querySelector(".open-result")).toBeNull();
+    later.resolve({ complete: true, results: [{ id: mb, kind: "artist", sourceId: "musicbrainz", title: "Hermanos Gutiérrez", url: `https://musicbrainz.org/artist/${mb}`, identityLinks: [bandcampUrl, ytUrl], data: { artist: { provider: "musicbrainz", id: mb } } }] });
+    await settle();
+    expect([...target.querySelectorAll("article")]).toContain(original);
+    original.querySelector<HTMLButtonElement>(".open-result")!.click();
+    expect(onArtist).toHaveBeenCalledWith({ provider: "youtube-music", id: yt }, "Hermanos Gutiérrez", [{ provider: "musicbrainz", id: mb }]);
+  });
+
   it("batches saved-library membership for Search rows and keeps download status distinct", async () => {
     const tracks = ["Saved", "Downloaded"].map((title, index) => ({ id: `t${index}`, provider: "youtube", providerId: `t${index}`, artist: "Artist", title, favorite: false, localAvailability: index ? "available" : undefined, provenance: {} }));
     apiCall.mockImplementation((command) => Promise.resolve(command === "get_library_track_membership" ? ["t0"] : {}));
@@ -76,7 +116,7 @@ describe("SearchPanel", () => {
   it("retries a failed matched catalog-link batch only once", async () => {
     storage.set("burrata.discovery.search-scope.v2", JSON.stringify({ mode: "online", sourceId: "custom", sourceIds: ["musicbrainz", "youtube-music"], merged: true }));
     apiCall.mockImplementation((command) => command === "catalog_search_identity_links" ? Promise.reject(new Error("temporary")) : Promise.resolve({}));
-    render({ initialSources: undefined, query: "Artist", availableSources: [{ id: "musicbrainz", name: "MusicBrainz", kinds: ["artist"] }, { id: "youtube-music", name: "YouTube Music", kinds: ["artist"] }], searchSource: async ({ sourceIds }: { sourceIds: string[] }) => ({ complete: true, results: [{ id: sourceIds[0], kind: "artist", sourceId: sourceIds[0], title: "Artist", data: { artist: { provider: sourceIds[0], id: sourceIds[0] } } }] }) });
+    render({ initialSources: undefined, query: "Artist", availableSources: [{ id: "musicbrainz", name: "MusicBrainz", kinds: ["artist"] }, { id: "youtube-music", name: "YouTube Music", kinds: ["artist"] }], searchSource: async ({ sourceIds }: { sourceIds: string[] }) => ({ complete: true, results: [{ id: sourceIds[0], kind: "artist", sourceId: sourceIds[0], title: sourceIds[0] === "musicbrainz" ? "Artist" : "Ártist", data: { artist: { provider: sourceIds[0], id: sourceIds[0] } } }] }) });
     await settle();
     expect(apiCall.mock.calls.filter(([command]) => command === "catalog_search_identity_links")).toHaveLength(2);
   });

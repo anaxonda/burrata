@@ -1000,6 +1000,9 @@
       if (generation !== requestGeneration) return;
       selectedArtist = result.artist;
       profile = result;
+      if (!artist.name.trim() && result.artist.name.trim()) {
+        onArtistSelected?.(artist.artist, result.artist.name, false);
+      }
       if (!releases) releases = result.releases;
       if (section === "releases" || section === "tracks") await loadSection(section);
       if (section === "local" && onLoadLocalAssetsPage) resetLocalArtistQuery();

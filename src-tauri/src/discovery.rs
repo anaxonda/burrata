@@ -1221,6 +1221,11 @@ impl DiscoveryService {
                         .filter(|a| a.artist.provider == "musicbrainz")
                     {
                         let id = format!("musicbrainz:{}", a.artist.id);
+                        let links = self.artists.cached_catalog_artist_identity_links(&a.artist);
+                        let mut data = serde_json::to_value(&a).unwrap_or(Value::Null);
+                        if let Some(object) = data.as_object_mut() {
+                            object.insert("identityLinks".into(), serde_json::json!(links));
+                        }
                         out.results.push(DiscoveryResult {
                             id,
                             kind: "artist".into(),
@@ -1230,7 +1235,7 @@ impl DiscoveryService {
                             url: Some(a.source_url.clone()),
                             artwork_url: a.image_url.clone(),
                             track: None,
-                            data: serde_json::to_value(a).unwrap_or(Value::Null),
+                            data,
                         });
                     }
                     out.next_cursor = p.has_more.then(|| (page + 1).to_string());

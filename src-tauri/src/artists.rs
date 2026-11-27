@@ -3381,6 +3381,21 @@ impl ArtistService {
             .link_library_entities(kind, "spotify", id, "musicbrainz", &target)
     }
 
+    /// Return only already-cached relations for this exact MusicBrainz artist.
+    /// Discovery uses this inline without issuing a per-result network request.
+    pub(crate) fn cached_catalog_artist_identity_links(&self, artist: &ArtistRef) -> Vec<String> {
+        if artist.provider != "musicbrainz" || !valid_crosswalk_mbid(&artist.id) { return vec![]; }
+        let mut links = std::collections::BTreeSet::new();
+        for namespace in ["artists.profile.musicbrainz", "artists.catalog-identity.lidarr.v1", "artists.catalog-identity.musicbrainz.v1"] {
+            let Ok(Some(data)) = self.store.get_provider_cache(namespace, &artist.id) else { continue };
+            if data["id"].as_str() != Some(artist.id.as_str()) { continue; }
+            links.extend(data["relations"].as_array().into_iter().flatten()
+                .filter_map(|relation| relation["url"]["resource"].as_str())
+                .filter_map(catalog_artist_identity_url));
+        }
+        links.into_iter().collect()
+    }
+
     /// Fetch the explicit catalog URLs for an exact MusicBrainz artist. This
     /// lightweight request is separate from Search and artist page loading.
     pub(crate) async fn catalog_artist_identity_links(&self, artist: &ArtistRef) -> Result<Vec<String>, String> {
