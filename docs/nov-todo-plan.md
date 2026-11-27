@@ -143,7 +143,8 @@ Agree on the identity and route interfaces before parallel edits. Give Search an
 
 ### Reconciliation and implementation guardrails
 
-- [ ] Reconcile the committed branch and current worktree with the published v0.1.65 history in an isolated checkout before stacking feature changes. Preserve the active checkout and validate both sides' behavior. Set version and confirm release CI's AcoustID configuration during release preparation.
+- [x] Reconcile the committed branch and captured worktree with the published v0.1.65 history in an isolated checkout. The local `codex/reconciled-v0.1.65` branch contains both histories and the captured changes. Native Cargo check, frontend diagnostics, 180 focused frontend tests, 145 extension tests, and 12 MCP tests passed.
+- [ ] Before release, qualify the reconciled build with the playback corpus and live Search, artist, and album journeys. Set the next release version and confirm release CI's AcoustID secret configuration.
 - [ ] Keep independent stable row IDs during progressive grouping and ranking. Test two groups joining with selection or focus on one of the rows, along with source picker preference migration and scroll preservation.
 - [ ] Resolve verified catalog links in both directions. For entry from a provider-specific artist, try exact provider links and cached mappings before a bounded lookup for a MusicBrainz or other linked identity. Keep distinct Monochrome and Tidal IDs in separate namespaces unless an exact mapping has been verified.
 - [ ] Read album and valid recording MBID from Last.fm track details when available and preserve user edits. Corroborate the evidence before using it for playback. Cover sparse responses without a usable duration.
