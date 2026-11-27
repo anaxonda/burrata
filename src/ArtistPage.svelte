@@ -34,6 +34,7 @@
     artistProviderOnly = false,
     initialSection = "overview",
     initialScroll = 0,
+    restoringNavigationSnapshot = false,
     onSectionChange,
     onArtistSelected,
     showSearchResultsButton = true,
@@ -337,6 +338,7 @@
   }
 
   $effect(() => {
+    if (restoringNavigationSnapshot) return;
     const initialSectionChanged = lastInitialSection !== initialSection;
     if (initialSectionChanged) {
       lastInitialSection = initialSection;
@@ -603,6 +605,12 @@
   });
 
   const releaseIdentityKey = ({release}: ArtistReleaseRef) => `${release.provider}:${release.id}`;
+  // Avoid choosing between multiple same-title releases in either provider.
+  function uniqueEditionPair(a: ArtistReleaseRef, b: ArtistReleaseRef): boolean {
+    if (!possibleReleaseEdition(a, b)) return false;
+    return combinedReleaseItems.filter(row => row.release.provider === a.release.provider && possibleReleaseEdition(row, b)).length === 1
+      && combinedReleaseItems.filter(row => row.release.provider === b.release.provider && possibleReleaseEdition(a, row)).length === 1;
+  }
   const verifiedReleaseGroups = $derived.by(() => {
     const proofs = new Map<string, string[]>();
     for (let i = 0; i < combinedReleaseItems.length; i++) {
@@ -610,7 +618,7 @@
       if (!left?.length) continue;
       for (const b of combinedReleaseItems.slice(i + 1)) {
         const right = releaseTrackCache[b.sourceUrl];
-        if (right?.length && sameReleaseEdition(a, left, b, right)) {
+        if (right?.length && uniqueEditionPair(a, b) && sameReleaseEdition(a, left, b, right)) {
           proofs.set(a.sourceUrl, [...(proofs.get(a.sourceUrl) ?? []), b.sourceUrl]);
           proofs.set(b.sourceUrl, [...(proofs.get(b.sourceUrl) ?? []), a.sourceUrl]);
         }
@@ -655,6 +663,47 @@
         if (generation === requestGeneration) releaseIdentityLoading = false;
       }
     }, 500);
+    return () => clearTimeout(timer);
+  });
+
+  // Compare a small number of unambiguous visible pairs after the catalog has
+  // loaded. Track lists are cached and expansion keeps its normal fast path.
+  const checkedEditionPairs = new Set<string>();
+  let editionProbeGeneration = -1;
+  $effect(() => {
+    if (section !== "releases" || releaseProvider !== "All sources" || !selectedArtist || !getReleaseTracks || expandedRelease) return;
+    const items = combinedReleaseItems.filter(matchesReleaseFilter);
+    const query = normalizeName(releaseQuery);
+    const pairs: [ArtistReleaseRef, ArtistReleaseRef][] = [];
+    for (let i = 0; i < items.length; i++) for (const b of items.slice(i + 1)) {
+      const a = items[i];
+      if ((!query || normalizeName(a.title).includes(query)) && uniqueEditionPair(a, b)) pairs.push([a, b]);
+    }
+    const generation = requestGeneration;
+    if (editionProbeGeneration !== generation) { checkedEditionPairs.clear(); editionProbeGeneration = generation; }
+    const batch = pairs.filter(([a, b]) => !checkedEditionPairs.has([a.sourceUrl, b.sourceUrl].sort().join("\0"))).slice(0, 4);
+    if (!batch.length) return;
+    const timer = setTimeout(async () => {
+      for (const [a, b] of batch) {
+        if (generation !== requestGeneration || expandedRelease) break;
+        const key = [a.sourceUrl, b.sourceUrl].sort().join("\0");
+        if (checkedEditionPairs.has(key)) continue;
+        checkedEditionPairs.add(key);
+        const primary = selectedArtist?.artist;
+        if (!primary || !getReleaseTracks) break;
+        try {
+          const [left, right] = await Promise.all([
+            releaseTrackCache[a.sourceUrl] ?? getReleaseTracks(a, releaseArtist(a, primary)),
+            releaseTrackCache[b.sourceUrl] ?? getReleaseTracks(b, releaseArtist(b, primary)),
+          ]);
+          if (generation !== requestGeneration) break;
+          if (expandedRelease) { checkedEditionPairs.delete(key); break; }
+          releaseTrackCache = { ...releaseTrackCache, [a.sourceUrl]: left, [b.sourceUrl]: right };
+        } catch {
+          // A failed probe never creates proof or suppresses explicit loading.
+        }
+      }
+    }, 750);
     return () => clearTimeout(timer);
   });
 
@@ -748,7 +797,7 @@
     // Probe at most two strong candidates, only in response to opening a row.
     // These are releases from the already linked artist catalogs, not a name search.
     const generation = requestGeneration;
-    const candidates = combinedReleaseItems.filter(item => !group.editions.includes(item) && possibleReleaseEdition(edition, item)).slice(0, 2);
+    const candidates = combinedReleaseItems.filter(item => !group.editions.includes(item) && uniqueEditionPair(edition, item)).slice(0, 2);
     for (const candidate of candidates) {
       if (generation !== requestGeneration || expandedRelease !== group.key) break;
       if (!releaseTrackCache[candidate.sourceUrl]) await loadReleaseTracks(candidate);

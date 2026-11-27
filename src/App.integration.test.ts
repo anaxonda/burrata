@@ -7665,12 +7665,12 @@ describe("saved recording navigation", () => {
     (document.querySelector('[aria-label="Go forward"]') as HTMLButtonElement).click();
     await settle();
     expect(document.querySelector(".artist-heading")?.textContent).toContain("Visible Artist");
-    expect(mocks.call.mock.calls.filter(([command]) => command === "get_artist_profile")).toHaveLength(2);
+    expect(mocks.call.mock.calls.filter(([command]) => command === "get_artist_profile")).toHaveLength(1);
 
     (document.querySelector('[aria-label="Go back"]') as HTMLButtonElement).click();
     await settle();
     expect(document.querySelector(".artist-result")?.textContent).toContain("Visible Artist");
-    expect(mocks.call.mock.calls.filter(([command]) => command === "get_artist_profile")).toHaveLength(2);
+    expect(mocks.call.mock.calls.filter(([command]) => command === "get_artist_profile")).toHaveLength(1);
     (document.querySelector('[aria-label="Go back"]') as HTMLButtonElement).click();
     await settle();
     expect(document.querySelector("h1")?.textContent).toBe("Library");

@@ -15,6 +15,14 @@ describe("release edition proof", () => {
     expect(sameReleaseEdition(a, tracks, b, [tracks[0], { ...tracks[1], discNumber: 2 }])).toBe(false);
     expect(sameReleaseEdition(a, tracks, b, [tracks[0]])).toBe(false);
   });
+  it("accepts complete provider snapshots when release tiles omit counts", () => {
+    const a = { ...album("musicbrainz"), trackCount: null, credits: [{ ...album("musicbrainz").credits[0], role: "artist credit" }] };
+    const b = { ...album("youtube-music"), trackCount: null, credits: [{ ...album("youtube-music").credits[0], role: "Artist" }] };
+    const complete = tracks.map(t => ({ ...t, provenance: { libraryAlbumSnapshot: { complete: true, total: 2 } } }));
+    expect(sameReleaseEdition(a, complete, b, complete)).toBe(true);
+    expect(sameReleaseEdition(a, complete, b, tracks)).toBe(false);
+    expect(sameReleaseEdition(a, complete, b, complete.map(t => ({ ...t, provenance: { libraryAlbumSnapshot: { complete: false, total: 2 } } })))).toBe(false);
+  });
   it("does not conflate singles, collaborators, or same-provider editions", () => {
     const a = album("musicbrainz"), b = album("spotify");
     expect(possibleReleaseEdition(a, { ...b, primaryType: "Single" })).toBe(false);
