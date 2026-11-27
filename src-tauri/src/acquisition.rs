@@ -5652,7 +5652,7 @@ async fn extract_preview_audio_with_prepared_alternate(
     })?;
     let info: Value = serde_json::from_str(&raw)
         .map_err(|_| "yt-dlp returned invalid audio stream metadata".to_string())?;
-    let audio = preview_audio_from_metadata(candidate, &info)?;
+    let audio = preview_audio_from_metadata_scoped(candidate, &info, trace.as_ref().is_some_and(|trace| trace.exact_release_projection))?;
     if let Some(prepared) = prepared {
         if !alternate_format && candidate.provider == "youtube" {
             if let Ok(mut slot) = prepared.lock() {
@@ -6745,6 +6745,14 @@ pub(super) fn preview_audio_from_metadata(
     candidate: &Candidate,
     info: &Value,
 ) -> Result<PreviewAudio, String> {
+    preview_audio_from_metadata_scoped(candidate, info, false)
+}
+
+fn preview_audio_from_metadata_scoped(
+    candidate: &Candidate,
+    info: &Value,
+    exact_release: bool,
+) -> Result<PreviewAudio, String> {
     if info["entries"].is_array()
         || matches!(info["_type"].as_str(), Some("playlist" | "multi_video"))
     {
@@ -6808,7 +6816,7 @@ pub(super) fn preview_audio_from_metadata(
     } else {
         audio_mime_type(info["ext"].as_str().unwrap_or_default(), codec)?
     };
-    let identity = extractor_identity_fields(candidate, info);
+    let identity = extractor_identity_fields_scoped(candidate, info, exact_release);
     Ok(PreviewAudio {
         provider_session: None,
         url: stream_url.into(),
@@ -6843,6 +6851,10 @@ pub(crate) struct ExtractorIdentityFields {
 }
 
 pub(crate) fn extractor_identity_fields(candidate: &Candidate, info: &Value) -> ExtractorIdentityFields {
+    extractor_identity_fields_scoped(candidate, info, false)
+}
+
+fn extractor_identity_fields_scoped(candidate: &Candidate, info: &Value, exact_release: bool) -> ExtractorIdentityFields {
     let duration_seconds = info["duration"]
         .as_f64()
         .filter(|duration| duration.is_finite() && *duration > 0.0);
@@ -6855,10 +6867,11 @@ pub(crate) fn extractor_identity_fields(candidate: &Candidate, info: &Value) -> 
         } else {
             verified_youtube_channel_metadata(candidate, info)
         };
-        resolved_extractor_identity_metadata(
+        resolved_extractor_identity_metadata_scoped(
             candidate,
             info,
             richer_metadata.or_else(|| youtube_identity_only_metadata(candidate, info)),
+            exact_release,
         )
     } else if candidate.provider == "soundcloud" {
         resolved_extractor_identity_metadata(candidate, info, None)
@@ -7330,6 +7343,15 @@ fn resolved_extractor_identity_metadata(
     info: &Value,
     richer: Option<Value>,
 ) -> Option<Value> {
+    resolved_extractor_identity_metadata_scoped(candidate, info, richer, false)
+}
+
+fn resolved_extractor_identity_metadata_scoped(
+    candidate: &Candidate,
+    info: &Value,
+    richer: Option<Value>,
+    exact_release: bool,
+) -> Option<Value> {
     let resolved_id = info["id"]
         .as_str()
         .filter(|id| !id.is_empty() && id.len() <= 256)?;
@@ -7338,7 +7360,7 @@ fn resolved_extractor_identity_metadata(
     {
         return None;
     }
-    let catalog_projection = crate::youtube_recording_metadata::catalog_identity(candidate, info);
+    let catalog_projection = crate::youtube_recording_metadata::catalog_identity_with_exact_release(candidate, info, exact_release);
     let has_catalog_projection = catalog_projection.is_some();
     let mut metadata = catalog_projection
         .or(richer)
@@ -9950,7 +9972,10 @@ impl AcquisitionManager {
         let stamp = self.playback_provider_stamp(&candidate.provider)?;
         self.invalidate_preview_audio(candidate, settings);
         let trace = trace.with_event_provider(&candidate.provider);
-        let key = preview_audio_cache_key(candidate, settings, alternate_format);
+        let mut key = preview_audio_cache_key(candidate, settings, alternate_format);
+        if trace.exact_release_projection {
+            key.push_str("\nexact-release:true");
+        }
         self.inner
             .playback_metadata_cache
             .get_or_resolve_cancelled(

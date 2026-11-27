@@ -542,7 +542,21 @@ pub(crate) fn generated_album_credits_for_request(
 
 /// Reconcile only a fresh, verified-channel, distributor-generated album item.
 /// Extra untyped names remain unclassified credits; no composer/member role is inferred.
+// Only an independently selected exact release may reconcile a generic shelf
+// live suffix omitted by the distributor's otherwise identical track title.
+pub(crate) fn exact_release_title_matches(shelf: &str, fresh: &str, album: &str) -> bool {
+    let shelf = key(shelf);
+    let fresh = key(fresh);
+    shelf == fresh || (!fresh.is_empty()
+        && key(album).split_whitespace().any(|word| word == "live")
+        && shelf.strip_suffix(" live") == Some(fresh.as_str()))
+}
+
 pub(crate) fn catalog_identity(candidate: &Candidate, info: &Value) -> Option<Value> {
+    catalog_identity_with_exact_release(candidate, info, false)
+}
+
+pub(crate) fn catalog_identity_with_exact_release(candidate: &Candidate, info: &Value, exact_release: bool) -> Option<Value> {
     let names = catalog_album_artists(candidate)?;
     let meta = candidate.source_metadata.as_ref()?;
     let id = candidate.id.strip_prefix("youtube:")?;
@@ -559,7 +573,11 @@ pub(crate) fn catalog_identity(candidate: &Candidate, info: &Value) -> Option<Va
         return None;
     }
     let title = text(&info["title"], 512)?;
-    if key(title) != key(text(&meta["catalogTitle"], 512)?) {
+    let shelf_title = text(&meta["catalogTitle"], 512)?;
+    if key(title) != key(shelf_title)
+        && !(exact_release
+            && exact_release_title_matches(shelf_title, title, text(&meta["catalogAlbum"], 512)?))
+    {
         return None;
     }
     if info
@@ -786,6 +804,30 @@ mod tests {
             action(&track, &source, MatchStage::Resolved),
             MatchAction::Reject
         );
+    }
+
+    #[test]
+    fn exact_release_reconciles_only_a_generic_live_suffix() {
+        assert!(exact_release_title_matches("Song [Live]", "Song", "2021 Show Live"));
+        assert!(!exact_release_title_matches("Song [Live]", "Song", "Studio Album"));
+        assert!(!exact_release_title_matches("Song [Live at Tokyo]", "Song", "2021 Show Live"));
+        assert!(!exact_release_title_matches("Song [Live]", "Different Song", "2021 Show Live"));
+        assert!(!exact_release_title_matches("Song (Remix)", "Song", "2021 Show Live"));
+
+        let f = fixture();
+        let mut c = candidate(&f);
+        let mut info = f["officialFullInfo"].clone();
+        let title = info["title"].as_str().unwrap().to_owned();
+        let album = format!("{} Live", info["album"].as_str().unwrap());
+        c.source_metadata.as_mut().unwrap()["catalogTitle"] = json!(format!("{title} [Live]"));
+        c.source_metadata.as_mut().unwrap()["catalogAlbum"] = json!(album);
+        info["album"] = json!(album);
+        assert!(catalog_identity(&c, &info).is_none());
+        c.source_metadata.as_mut().unwrap()["exactReleaseProjection"] = json!(true);
+        assert!(catalog_identity(&c, &info).is_none());
+        assert!(catalog_identity_with_exact_release(&c, &info, true).is_some());
+        info["channel_is_verified"] = json!(false);
+        assert!(catalog_identity_with_exact_release(&c, &info, true).is_none());
     }
 
     #[test]

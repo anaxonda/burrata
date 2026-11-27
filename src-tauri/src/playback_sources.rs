@@ -392,6 +392,7 @@ pub(crate) struct SourceTrace {
     shared_lookup_id: Option<uuid::Uuid>,
     event_provider: Option<&'static str>,
     bound_soundcloud_fallback_search: bool,
+    pub(crate) exact_release_projection: bool,
     extraction_attempts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     extraction_ceiling: usize,
     original_playlist_youtube_link: Option<OriginalPlaylistYoutubeLink>,
@@ -468,6 +469,7 @@ impl SourceTrace {
             shared_lookup_id: None,
             event_provider: None,
             bound_soundcloud_fallback_search: false,
+            exact_release_projection: false,
             extraction_attempts: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             extraction_ceiling: ORDINARY_EXTRACTION_LIMIT,
             original_playlist_youtube_link: None,
@@ -9954,14 +9956,16 @@ async fn try_verified_candidate(
     attempt_limit: usize,
     exact_release: Option<&ExactYoutubeRelease>,
 ) -> Result<ResolvedSource, String> {
-    let mut audio = if exact_release.is_some() {
+    let mut audio = if let Some(release) = exact_release {
+        let mut extraction_trace = trace.clone();
+        extraction_trace.exact_release_projection = release.isrc.is_some();
         acquisition
             .extract_playback_audio_fresh_or_prepared_traced(
                 &candidate,
                 settings,
                 cancel.clone(),
                 false,
-                trace.clone(),
+                extraction_trace,
                 deadline,
                 None,
             )
@@ -9988,7 +9992,14 @@ async fn try_verified_candidate(
         if !release.verifies_audio(&candidate, &audio) {
             return Err(SOURCE_IDENTITY_REJECTED.into());
         }
-        projected = release.assessment_track(track);
+        projected = if release.isrc.is_some() {
+            Track {
+                title: audio.resolved_title.clone().expect("fresh title checked"),
+                ..release.assessment_track(track)
+            }
+        } else {
+            release.assessment_track(track)
+        };
         if let Some(metadata) = audio
             .source_metadata
             .as_mut()
@@ -10333,13 +10344,17 @@ impl ExactYoutubeRelease {
             .iter()
             .filter_map(|field| meta[*field].as_str())
             .all(|version| release_version_compatible(version, &edition));
+        let title_agrees = audio.resolved_title.as_deref()
+            .is_some_and(|title| title_key(title) == title_key(&item.title));
+        let official_live_suffix = self.isrc.is_some()
+            && meta["artistCreditSource"] == "youtubeMusicCatalogVerifiedAlbum"
+            && audio.resolved_title.as_deref().is_some_and(|title| {
+                crate::youtube_recording_metadata::exact_release_title_matches(&item.title, title, &self.album)
+            });
         candidate.provider == "youtube"
             && candidate.id.strip_prefix("youtube:") == Some(item.id.as_str())
             && audio.resolved_provider_id.as_deref() == Some(item.id.as_str())
-            && audio
-                .resolved_title
-                .as_deref()
-                .is_some_and(|title| title_key(title) == title_key(&item.title))
+            && (title_agrees || official_live_suffix)
             && album_position_matches(
                 &self.tracks,
                 &item.id,
@@ -10406,6 +10421,16 @@ fn release_version_compatible(label: &str, edition_title: &str) -> bool {
         return true;
     }
     let edition_title = crate::matching::normalize(edition_title);
+    let category = crate::recording_identity::version_categories(label);
+    // A named mix or edition is corroborated only by its complete label,
+    // not merely a generic word such as "remix" or "version".
+    if category.cover {
+        return false;
+    }
+    if category.mix || category.release || !category.performance {
+        return normalized.contains(' ')
+            && format!(" {edition_title} ").contains(&format!(" {normalized} "));
+    }
     let has_word = |title: &str, word: &str| title.split_whitespace().any(|part| part == word);
     let required = ["live", "acoustic", "demo"]
         .into_iter()
@@ -21819,6 +21844,12 @@ mod play_anyway_tests {
             &track,
             "The Show 2021 Acoustic"
         ));
+        track.version = Some("Rough Trade B-side".into());
+        assert!(release_supports_requested_version(&track, "Song Rough Trade B-side Album"));
+        assert!(!release_supports_requested_version(&track, "Song Other B-side Album"));
+        track.version = Some("Tiësto Remix".into());
+        assert!(release_supports_requested_version(&track, "Song Tiësto Remix Album"));
+        assert!(!release_supports_requested_version(&track, "Song Other Remix Album"));
         track.version = Some("Japanese Version".into());
         assert!(!release_supports_requested_version(
             &track,
