@@ -807,13 +807,25 @@ async fn exact_release_tracks_with_query(
                 .await
                 .into_iter()
                 .flatten();
-            let Some(one) = matches.next() else {
-                return Ok(None);
-            };
-            if matches.any(|other| other.0 != one.0 || other.1 != one.1) {
-                return Ok(None);
+            if let Some(one) = matches.next() {
+                if matches.any(|other| other.0 != one.0 || other.1 != one.1) {
+                    return Ok(None);
+                }
+                one
+            } else {
+                // A filtered album search can surface a typed album hidden by
+                // the mixed search. It only nominates a unique linked release;
+                // the caller still verifies the complete release and audio.
+                let filtered = playback_search_json(
+                    PLAYBACK_SEARCH_ENDPOINT, query, Some(catalog::SEARCH_ALBUM_PARAMS),
+                    cancel, deadline,
+                ).await?;
+                let mut found = matching_release_endpoints(&filtered, album, artist);
+                if found.len() != 1 { return Ok(None); }
+                let (browse_id, artist_id) = found.pop_first().expect("one release");
+                let tracks = read_album_tracks(&browse_id, 1).await?;
+                (browse_id, artist_id, tracks)
             }
-            one
         }
         _ => return Ok(None),
     };
