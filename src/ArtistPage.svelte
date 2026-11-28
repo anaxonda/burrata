@@ -669,40 +669,66 @@
   // Compare a small number of unambiguous visible pairs after the catalog has
   // loaded. Track lists are cached and expansion keeps its normal fast path.
   const checkedEditionPairs = new Set<string>();
+  const editionPairAttempts = new Map<string, number>();
+  const editionPairsInFlight = new Set<string>();
   let editionProbeGeneration = -1;
+  let editionProbeRevision = $state(0);
   $effect(() => {
+    editionProbeRevision;
     if (section !== "releases" || releaseProvider !== "All sources" || !selectedArtist || !getReleaseTracks || expandedRelease) return;
-    const items = combinedReleaseItems.filter(matchesReleaseFilter);
     const query = normalizeName(releaseQuery);
+    const items = combinedReleaseItems.filter(item => matchesReleaseFilter(item) && (!query || normalizeName(item.title).includes(query)));
+    items.sort((a, b) => {
+      if (releaseSort === "title") return a.title.localeCompare(b.title);
+      const date = (item: ArtistReleaseRef) => item.releaseDate ?? String(item.year ?? 0);
+      return (releaseSort === "oldest" ? date(a).localeCompare(date(b)) : date(b).localeCompare(date(a)))
+        || a.title.localeCompare(b.title);
+    });
     const pairs: [ArtistReleaseRef, ArtistReleaseRef][] = [];
-    for (let i = 0; i < items.length; i++) for (const b of items.slice(i + 1)) {
+    for (let i = 0; i < items.length && pairs.length < 8; i++) for (const b of items.slice(i + 1)) {
       const a = items[i];
-      if ((!query || normalizeName(a.title).includes(query)) && uniqueEditionPair(a, b)) pairs.push([a, b]);
+      if (uniqueEditionPair(a, b)) pairs.push([a, b]);
+      if (pairs.length === 8) break;
     }
     const generation = requestGeneration;
-    if (editionProbeGeneration !== generation) { checkedEditionPairs.clear(); editionProbeGeneration = generation; }
-    const batch = pairs.filter(([a, b]) => !checkedEditionPairs.has([a.sourceUrl, b.sourceUrl].sort().join("\0"))).slice(0, 4);
+    if (editionProbeGeneration !== generation) { checkedEditionPairs.clear(); editionPairAttempts.clear(); editionPairsInFlight.clear(); editionProbeGeneration = generation; }
+    if (editionPairsInFlight.size) return;
+    const batch = pairs.filter(([a, b]) => {
+      const key = [a.sourceUrl, b.sourceUrl].sort().join("\0");
+      return !checkedEditionPairs.has(key) && !editionPairsInFlight.has(key) && (editionPairAttempts.get(key) ?? 0) < 3;
+    }).slice(0, 4);
     if (!batch.length) return;
     const timer = setTimeout(async () => {
       for (const [a, b] of batch) {
         if (generation !== requestGeneration || expandedRelease) break;
         const key = [a.sourceUrl, b.sourceUrl].sort().join("\0");
         if (checkedEditionPairs.has(key)) continue;
-        checkedEditionPairs.add(key);
+        if (editionPairsInFlight.has(key)) continue;
+        editionPairsInFlight.add(key);
+        editionPairAttempts.set(key, (editionPairAttempts.get(key) ?? 0) + 1);
         const primary = selectedArtist?.artist;
-        if (!primary || !getReleaseTracks) break;
+        if (!primary || !getReleaseTracks) { editionPairsInFlight.delete(key); break; }
         try {
           const [left, right] = await Promise.all([
             releaseTrackCache[a.sourceUrl] ?? getReleaseTracks(a, releaseArtist(a, primary)),
             releaseTrackCache[b.sourceUrl] ?? getReleaseTracks(b, releaseArtist(b, primary)),
           ]);
           if (generation !== requestGeneration) break;
-          if (expandedRelease) { checkedEditionPairs.delete(key); break; }
-          releaseTrackCache = { ...releaseTrackCache, [a.sourceUrl]: left, [b.sourceUrl]: right };
+          if (expandedRelease) break;
+          if (left.length && right.length) {
+            releaseTrackCache = { ...releaseTrackCache, [a.sourceUrl]: left, [b.sourceUrl]: right };
+            checkedEditionPairs.add(key);
+          }
         } catch {
-          // A failed probe never creates proof or suppresses explicit loading.
+          // Retry transient failures a bounded number of times. Explicit loading
+          // remains available even after those attempts are exhausted.
+        } finally {
+          if (generation === requestGeneration) editionPairsInFlight.delete(key);
         }
       }
+      // Continue through the remaining candidates even when no tracked input
+      // changes after this asynchronous batch completes.
+      if (generation === requestGeneration) editionProbeRevision++;
     }, 750);
     return () => clearTimeout(timer);
   });

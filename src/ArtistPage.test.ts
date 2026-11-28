@@ -845,6 +845,30 @@ describe("ArtistPage", () => {
     expect(getReleaseTracks).toHaveBeenCalledExactlyOnceWith(youtubeAlbum, youtubeArtist);
   });
 
+  it("continues edition proof batches and retries transient track failures", async () => {
+    vi.useFakeTimers();
+    try {
+      const primary = artist("proof-batches", "Big Thief");
+      const linked = { provider: "youtube-music", id: "UCabcdefghijklmnopqrstuv" } as const;
+      const mb = Array.from({ length: 5 }, (_, i) => release(`proof-${i}`, `Album ${i}`, `https://musicbrainz.org/release-group/00000000-0000-0000-0000-00000000000${i}`, "Album"));
+      const yt = mb.map((item, i) => ({ ...item, release: { provider: "youtube-music" as const, id: `yt-${i}` }, sourceUrl: `https://music.youtube.com/browse/MPREb_proof${i}` }));
+      const attempts = new Map<string, number>();
+      const getReleaseTracks = vi.fn(async (item: ArtistReleaseRef) => {
+        const count = (attempts.get(item.sourceUrl) ?? 0) + 1; attempts.set(item.sourceUrl, count);
+        if (item.sourceUrl === yt[4].sourceUrl && count === 1) throw new Error("temporary failure");
+        return [1, 2].map(i => ({ id: `${item.sourceUrl}-${i}`, provider: "catalog", providerId: String(i), sourceUrl: item.sourceUrl, artist: "Big Thief", title: `Track ${i}`, durationSeconds: 180, trackNumber: i, favorite: false, provenance: { libraryAlbumSnapshot: { complete: true, total: 2 } } } as Track));
+      });
+      const target = render({ initialArtistRef: primary.artist, initialSection: "releases", getReleaseTracks,
+        getArtistProfile: async () => ({ ...profile(primary, emptyReleasePage(primary.artist.id, mb)), links: [{ label: "YouTube Music", url: `https://music.youtube.com/channel/${linked.id}` }] }),
+        getArtistReleases: async (ref: ArtistRef) => ({ ...emptyReleasePage(ref.id, ref.provider === linked.provider ? yt : mb), artist: ref }),
+      });
+      await settle();
+      for (let i = 0; i < 5; i++) { await vi.advanceTimersByTimeAsync(800); await settle(); }
+      expect(attempts.get(yt[4].sourceUrl)).toBe(2);
+      expect(target.querySelectorAll(".release-card")).toHaveLength(5);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("loads MusicBrainz editions only on request and uses the selected exact edition for tracks", async () => {
     const ref = artist("lazy-editions", "Edition Artist");
     const group = release("group-lazy", "Lazy Album", "https://musicbrainz.org/release-group/group-lazy", "Album");
