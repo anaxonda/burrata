@@ -2762,7 +2762,8 @@ impl Store {
             .map_err(err)
     }
     pub fn get_track(&self, id: &str) -> Result<Option<Track>> {
-        let conn = self.lock_read_connection()?;
+        // Hydration can populate local-match work tables and record asset dependencies.
+        let conn = self.lock_connection()?;
         let mut stmt = conn
             .prepare("SELECT metadata FROM catalog_listings WHERE id=?1")
             .map_err(err)?;
@@ -2777,7 +2778,7 @@ impl Store {
     /// user's Library. This avoids treating an ephemeral cached search result
     /// as a source identity for persistent playback crosswalks.
     pub fn get_library_track(&self, id: &str) -> Result<Option<Track>> {
-        let conn = self.lock_read_connection()?;
+        let conn = self.lock_connection()?;
         let mut stmt = conn
             .prepare("SELECT metadata FROM catalog_listings WHERE id=?1 AND in_library=1")
             .map_err(err)?;
@@ -19122,6 +19123,24 @@ mod tests {
         assert!(!store.read_connections.is_empty());
         let _reader = store.lock_read_connection().unwrap();
         assert!(store.try_restore_permit().is_ok());
+    }
+
+    #[test]
+    fn track_hydration_can_prepare_local_matches_with_read_pool_enabled() {
+        let (_dir, store) = db();
+        assert_eq!(store.read_connections.len(), 2);
+        let request = Track {
+            id: "spotify:0123456789012345678901".into(),
+            provider: "spotify".into(),
+            provider_id: "0123456789012345678901".into(),
+            title: "Example recording".into(),
+            artist: "Example artist".into(),
+            duration_seconds: Some(180.),
+            ..Track::default()
+        };
+        store.save_track(&request).unwrap();
+        assert_eq!(store.get_track(&request.id).unwrap().unwrap().id, request.id);
+        assert_eq!(store.get_library_track(&request.id).unwrap().unwrap().id, request.id);
     }
 
     #[test]
