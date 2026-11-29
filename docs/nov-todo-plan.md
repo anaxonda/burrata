@@ -37,6 +37,8 @@ Integration completed on `codex/integration-0.1.66` through `b527941`. The backu
 
 ## Release 0.1.66 checklist
 
+Luna 6 qualified the frontend from clean `e56fbb0`. All 2,040 tests passed across 182 files with one worker (233.96 s wall, 1,198,076 KiB peak RSS). The subsequent production frontend build passed (9.10 s wall, 742,608 KiB peak RSS). Both ran serially in 2 GiB scopes with swap disabled. The 45-file sorted manifest SHA-256 is `f8820000a50efac61645eef0a440957b59b86ecad6958f210c2be73e6282d593`. Vite reported two ineffective dynamic imports and a chunk-size warning. The native release build is pending.
+
 After Claude reviewed the grouped Library artist chooser, Luna 6 built the production frontend from clean `4a56446`. The build passed in 8.76 s at 743,076 KiB peak RSS with no swap in a 2 GiB scope. The sorted 45-file manifest SHA-256 is `92329d12036285bc61558365ac8d2351f0bd2a91dbf4a8750b00bb62c36bbaec`. Vite retained two dynamic-import advisories and its chunk-size warning. The native release build remains open.
 
 The full Luna 6 frontend run on the code through `3249d0c` finished with 2,022 passed and 15 failed across 182 files (233.05 s Vitest, 1,047,092 KiB peak RSS, zero swap). Ten first failures pointed to earlier album-card markup. The other five exposed Library album saved/total counts and the explicitly selected Spotify-only artist route. The focused rerun and a new whole-suite result remain separate gates.
