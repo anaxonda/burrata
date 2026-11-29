@@ -95,6 +95,78 @@ pub(crate) fn album(value: &Value) -> Option<Value> {
     )
 }
 
+/// Normalize a complete Lidarr release-group response for representative edition
+/// selection. Edition details still come from MusicBrainz, which supplies fields
+/// absent from Lidarr such as recording relations and ISRCs.
+pub(crate) fn release_group(value: &Value, expected_id: &str) -> Option<Value> {
+    if !crate::spotify_mb_crosswalk::valid_mbid(expected_id) || value["id"].as_str()? != expected_id
+    {
+        return None;
+    }
+    // Album normalization rejects ambiguous joint credits.
+    let group = album(value)?;
+    let artist_id = value["artistid"].as_str()?;
+    let releases = value["Releases"].as_array()?;
+    if releases.is_empty() || releases.len() > 10_000 {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut normalized = Vec::with_capacity(releases.len());
+    for release in releases {
+        let id = release["Id"].as_str()?;
+        if !crate::spotify_mb_crosswalk::valid_mbid(id) || id == expected_id || !seen.insert(id) {
+            return None;
+        }
+        let status = release["Status"].as_str()?;
+        if status.is_empty() {
+            return None;
+        }
+        let date = release["ReleaseDate"].as_str()?;
+        if date.is_empty() {
+            return None;
+        }
+        let count = usize::try_from(release["TrackCount"].as_u64()?).ok()?;
+        let tracks = release["Tracks"].as_array()?;
+        if count == 0 || count != tracks.len() || count > 10_000 {
+            return None;
+        }
+        let media = release["Media"].as_array()?;
+        if media.is_empty() {
+            return None;
+        }
+        let mut positions = std::collections::HashSet::new();
+        let media_positions = media
+            .iter()
+            .map(|m| m["Position"].as_u64().filter(|n| *n > 0))
+            .collect::<Option<std::collections::HashSet<_>>>()?;
+        if media_positions.len() != media.len() {
+            return None;
+        }
+        for track in tracks {
+            let medium = track["MediumNumber"]
+                .as_u64()
+                .filter(|n| media_positions.contains(n))?;
+            let position = track["TrackPosition"].as_u64().filter(|n| *n > 0)?;
+            let title = track["TrackName"].as_str()?;
+            if title.trim().is_empty()
+                || title.len() > 1024
+                || track["ArtistId"].as_str()? != artist_id
+                || !track["Id"]
+                    .as_str()
+                    .is_some_and(crate::spotify_mb_crosswalk::valid_mbid)
+                || !track["RecordingId"]
+                    .as_str()
+                    .is_some_and(crate::spotify_mb_crosswalk::valid_mbid)
+                || !positions.insert((medium, position))
+            {
+                return None;
+            }
+        }
+        normalized.push(serde_json::json!({"id": id, "status": status, "date": date}));
+    }
+    Some(serde_json::json!({"id": group["id"], "releases": normalized}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,5 +182,36 @@ mod tests {
         assert!(artist(&invalid).is_none());
         let album = serde_json::json!({"id":"00000000-0000-4000-8000-000000000002","title":"Album","artistid":a["id"],"artists":[a.clone(),a]});
         assert!(super::album(&album).is_none());
+    }
+    fn group_fixture() -> Value {
+        serde_json::json!({
+            "id":"00000000-0000-4000-8000-000000000001", "title":"Album",
+            "artistid":"00000000-0000-4000-8000-000000000002",
+            "artists":[{"id":"00000000-0000-4000-8000-000000000002","artistname":"Artist","links":[]}],
+            "Releases":[{"Id":"00000000-0000-4000-8000-000000000003", "Status":"Official", "ReleaseDate":"2020-01-01", "TrackCount":1,
+                "Media":[{"Position":1}], "Tracks":[{"Id":"00000000-0000-4000-8000-000000000004", "RecordingId":"00000000-0000-4000-8000-000000000005", "ArtistId":"00000000-0000-4000-8000-000000000002", "TrackName":"Song", "MediumNumber":1, "TrackPosition":1}]}]
+        })
+    }
+    #[test]
+    fn release_group_accepts_complete_exact_edition_and_rejects_wrong_id() {
+        let group = group_fixture();
+        let id = group["id"].as_str().unwrap();
+        let normalized = release_group(&group, id).unwrap();
+        assert_eq!(normalized["releases"][0]["id"], group["Releases"][0]["Id"]);
+        assert!(release_group(&group, "00000000-0000-4000-8000-000000000099").is_none());
+    }
+    #[test]
+    fn release_group_rejects_incomplete_or_joint_credits() {
+        let mut group = group_fixture();
+        let id = group["id"].as_str().unwrap().to_owned();
+        group["Releases"][0]["TrackCount"] = 2.into();
+        assert!(release_group(&group, &id).is_none());
+        group = group_fixture();
+        group["artists"].as_array_mut().unwrap().push(serde_json::json!({"id":"00000000-0000-4000-8000-000000000006","artistname":"Other","links":[]}));
+        assert!(release_group(&group, &id).is_none());
+        group = group_fixture();
+        group["Releases"][0]["Tracks"][0]["ArtistId"] =
+            "00000000-0000-4000-8000-000000000006".into();
+        assert!(release_group(&group, &id).is_none());
     }
 }

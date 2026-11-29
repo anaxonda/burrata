@@ -2398,11 +2398,13 @@ async fn catalog_artist_crosswalk(
 ) -> Result<Vec<artists::ArtistRef>> {
     let cached = if artist.provider == "spotify" {
         artist_alias_discovery::cached_spotify_musicbrainz_artist(&state.store, &artist.id)
-    } else { None };
+    } else { None }
+        .map(|id| artists::ArtistRef { provider: "musicbrainz".into(), id })
+        .or_else(|| catalog_artist_crosswalk::cached_musicbrainz(&state.store, &artist));
     let mut refs = if artist.provider == "musicbrainz" {
         vec![artist.clone()]
-    } else if let Some(id) = cached {
-        vec![artists::ArtistRef { provider: "musicbrainz".into(), id }]
+    } else if let Some(cached) = cached {
+        vec![cached]
     } else {
         catalog_artist_crosswalk::lookup(&state.artists, &artist, &name).await
     };
@@ -2410,6 +2412,13 @@ async fn catalog_artist_crosswalk(
         let mut links = state.artists.catalog_artist_identity_links(mb).await.unwrap_or_default();
         let expanded = catalog_artist_crosswalk::expand_youtube_links(&links).await;
         links.extend(expanded);
+        links.sort();
+        links.dedup();
+        if artist.provider != "musicbrainz" {
+            if let Some(source_url) = catalog_artist_crosswalk::verified_relation_url(&artist, &links) {
+                catalog_artist_crosswalk::cache_verified_musicbrainz(&state.store, &artist, &mb.id, &source_url);
+            }
+        }
         for linked in catalog_artist_crosswalk::linked_artist_refs(&links) {
             if linked != artist && !refs.contains(&linked) { refs.push(linked); }
         }
@@ -2422,6 +2431,7 @@ async fn catalog_artist_crosswalk(
 async fn catalog_search_identity_links(
     state: State<'_, AppState>,
     artists: Vec<artists::ArtistRef>,
+    expand_youtube: Option<bool>,
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
     let mut result = std::collections::BTreeMap::new();
     for artist in artists.into_iter().take(4) {
@@ -2430,8 +2440,10 @@ async fn catalog_search_identity_links(
             Err(_) => state.artists.catalog_artist_identity_links(&artist).await,
         };
         let Ok(mut links) = links else { continue };
-        let expanded = catalog_artist_crosswalk::expand_youtube_links(&links).await;
-        links.extend(expanded);
+        if expand_youtube.unwrap_or(true) {
+            let expanded = catalog_artist_crosswalk::expand_youtube_links(&links).await;
+            links.extend(expanded);
+        }
         links.sort();
         links.dedup();
         result.insert(format!("artist:musicbrainz:{}", artist.id), links);

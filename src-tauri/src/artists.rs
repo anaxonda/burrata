@@ -1973,6 +1973,7 @@ impl ArtistService {
         &self,
         track: &Track,
         api_key: &str,
+        progress: Option<&tokio::sync::watch::Sender<Option<Track>>>,
     ) -> Result<Option<Track>, String> {
         if !lastfm_top_track_metadata_available(track) {
             return Ok(None);
@@ -1981,6 +1982,9 @@ impl ArtistService {
             .ok().flatten()
             .and_then(|info| lastfm_top_track_metadata(track, &info))
             .unwrap_or_else(|| track.clone());
+        if let Some(progress) = progress {
+            progress.send_replace(Some(refreshed.clone()));
+        }
         let artist_id = track.provenance["artistRef"]["id"].as_str();
         if track.provenance["artistRef"]["provider"] == "musicbrainz" {
             if let Some(artist_id) = artist_id.filter(|id| valid_mbid(id)) {
@@ -2505,15 +2509,21 @@ impl ArtistService {
                 let edition_id = match entity.as_str() {
                     "release" => release.release.id.clone(),
                     "release-group" => {
-                        let data = self
-                            .musicbrainz_json(
+                        let lidarr = crate::lidarr_metadata::get(
+                            &self.client,
+                            &format!("album/{}", release.release.id),
+                            &[],
+                        ).await.ok().and_then(|data| crate::lidarr_metadata::release_group(&data, &release.release.id));
+                        let data = match lidarr {
+                            Some(data) => data,
+                            None => self.musicbrainz_json(
                                 &format!("release-group/{}", release.release.id),
                                 &[("inc", "releases+artist-credits".into())],
                                 "artists.release-group.musicbrainz",
                                 &release.release.id,
                                 LIST_TTL,
-                            )
-                            .await?;
+                            ).await?,
+                        };
                         choose_representative_release(&data["releases"])
                             .ok_or("MusicBrainz release group has no representative edition")?
                     }

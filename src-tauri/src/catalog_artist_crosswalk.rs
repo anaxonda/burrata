@@ -5,6 +5,9 @@ use futures_util::{stream, StreamExt};
 use std::time::Duration;
 use url::Url;
 
+const CROSSWALK_CACHE: &str = "artists.catalog-identity.provider-mbid.v1";
+const CROSSWALK_CACHE_TTL_SECONDS: u64 = 30 * 24 * 60 * 60;
+
 fn matches_artist_link(artist: &ArtistRef, value: &str) -> bool {
     let Ok(url) = Url::parse(value) else { return false };
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
@@ -24,6 +27,60 @@ fn matches_artist_link(artist: &ArtistRef, value: &str) -> bool {
             && path.strip_prefix("/artist/").and_then(|id| id.split('-').next()) == Some(artist.id.as_str()),
         _ => false,
     }
+}
+
+/// Reuse only mappings previously verified by an exact MusicBrainz URL
+/// relationship. The cache is provider-scoped and expires so changed catalog
+/// relations can be picked up without retaining user query text.
+pub(crate) fn cached_musicbrainz(store: &crate::storage::Store, artist: &ArtistRef) -> Option<ArtistRef> {
+    if !matches!(artist.provider.as_str(), "spotify" | "youtube-music" | "monochrome" | "discogs")
+        || artist.id.is_empty() || artist.id.len() > 2048
+    {
+        return None;
+    }
+    let key = format!("{}:{}", artist.provider, artist.id);
+    let cached = store.get_provider_cache(CROSSWALK_CACHE, &key).ok()??;
+    let id = cached["musicbrainzArtistId"].as_str()?;
+    let source_url = cached["sourceUrl"].as_str()?;
+    if cached["version"] != 1
+        || cached["provider"].as_str() != Some(artist.provider.as_str())
+        || cached["providerArtistId"].as_str() != Some(artist.id.as_str())
+        || !crate::spotify_mb_crosswalk::valid_mbid(id)
+        || !matches_artist_link(artist, source_url)
+    {
+        return None;
+    }
+    Some(ArtistRef { provider: "musicbrainz".into(), id: id.to_owned() })
+}
+
+/// Save only the exact URL relation that proved a unique MusicBrainz artist.
+pub(crate) fn cache_verified_musicbrainz(
+    store: &crate::storage::Store,
+    artist: &ArtistRef,
+    musicbrainz_id: &str,
+    source_url: &str,
+) {
+    if !matches!(artist.provider.as_str(), "spotify" | "youtube-music" | "monochrome" | "discogs")
+        || artist.id.is_empty() || artist.id.len() > 2048
+        || !crate::spotify_mb_crosswalk::valid_mbid(musicbrainz_id)
+        || !matches_artist_link(artist, source_url)
+    {
+        return;
+    }
+    let key = format!("{}:{}", artist.provider, artist.id);
+    let payload = serde_json::json!({
+        "version": 1,
+        "provider": artist.provider,
+        "providerArtistId": artist.id,
+        "musicbrainzArtistId": musicbrainz_id,
+        "sourceUrl": source_url,
+    });
+    let _ = store.set_provider_cache(CROSSWALK_CACHE, &key, &payload, CROSSWALK_CACHE_TTL_SECONDS);
+}
+
+pub(crate) fn verified_relation_url(artist: &ArtistRef, links: &[String]) -> Option<String> {
+    let matches = links.iter().filter(|link| matches_artist_link(artist, link.as_str())).collect::<Vec<_>>();
+    (matches.len() == 1).then(|| matches[0].clone())
 }
 
 /// Returns an unambiguous MusicBrainz artist only when its own URL relations
@@ -110,6 +167,58 @@ mod tests {
         assert!(!matches_artist_link(&mono, "https://tidal.com/artist/123"));
         assert!(matches_artist_link(&mono, "https://tracks.monochrome.st/artists/123"));
     }
+    #[test]
+    fn generic_profiles_and_channels_are_not_browseable_artist_refs() {
+        // Profile and channel URLs can identify labels or uploaders; the URL
+        // relation alone does not establish a browseable artist identity.
+        let links = ["https://artist.bandcamp.com/", "https://label.bandcamp.com/music",
+            "https://soundcloud.com/artist", "https://soundcloud.com/search",
+            "https://www.youtube.com/channel/UC-XWcJGMTGq9Id_qGeSHA9A",
+            "https://youtube.com/@uploader", "https://tidal.com/artist/123",
+            "https://artist.bandcamp.com.evil.test/", "https://user@soundcloud.com/artist"]
+            .map(str::to_owned);
+        assert!(linked_artist_refs(&links).is_empty());
+        let mono = ArtistRef { provider: "monochrome".into(), id: "123".into() };
+        assert!(!matches_artist_link(&mono, "https://tidal.com/artist/123"));
+    }
+
+    #[test]
+    fn provider_mbid_cache_is_bound_to_exact_provider_identity_and_url_proof() {
+        let store = crate::storage::Store::open(std::path::Path::new(":memory:")).unwrap();
+        let spotify = ArtistRef { provider: "spotify".into(), id: "0123456789012345678901".into() };
+        let mbid = "00000000-0000-4000-8000-000000000009";
+        let url = "https://open.spotify.com/artist/0123456789012345678901";
+        cache_verified_musicbrainz(&store, &spotify, mbid, url);
+        assert_eq!(cached_musicbrainz(&store, &spotify).map(|ref_| ref_.id), Some(mbid.into()));
+        let other = ArtistRef { provider: "spotify".into(), id: "1123456789012345678901".into() };
+        assert!(cached_musicbrainz(&store, &other).is_none());
+        let mono = ArtistRef { provider: "monochrome".into(), id: spotify.id.clone() };
+        cache_verified_musicbrainz(&store, &mono, mbid, url);
+        assert!(cached_musicbrainz(&store, &mono).is_none());
+    }
+
+    #[test]
+    fn expanded_youtube_music_identity_can_be_cached_after_channel_verification() {
+        let store = crate::storage::Store::open(std::path::Path::new(":memory:")).unwrap();
+        let youtube_music = ArtistRef {
+            provider: "youtube-music".into(),
+            id: "UC_x5XG1OV2P6uZZ5FSM9Ttw".into(),
+        };
+        let musicbrainz_id = "00000000-0000-4000-8000-000000000010";
+        // This URL is emitted only after the linked YouTube channel's artist
+        // header reports the matching share-entity channel ID.
+        let expanded_link = "https://music.youtube.com/channel/UC_x5XG1OV2P6uZZ5FSM9Ttw";
+        assert_eq!(
+            verified_relation_url(&youtube_music, &[expanded_link.to_owned()]).as_deref(),
+            Some(expanded_link),
+        );
+        cache_verified_musicbrainz(&store, &youtube_music, musicbrainz_id, expanded_link);
+        assert_eq!(
+            cached_musicbrainz(&store, &youtube_music).map(|artist| artist.id),
+            Some(musicbrainz_id.into()),
+        );
+    }
+
 }
 
 // The artist header pairs its subscription channel with its own share entity.
