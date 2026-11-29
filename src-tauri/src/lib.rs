@@ -2428,6 +2428,33 @@ async fn catalog_artist_crosswalk(
 }
 
 #[tauri::command]
+async fn catalog_search_verified_playback_links(
+    state: State<'_, AppState>,
+    tracks: Vec<models::Track>,
+) -> Result<Vec<Option<String>>> {
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || {
+        let settings = store.playback_settings().map_err(|error| error.to_string())?;
+        let mut links = Vec::new();
+        for requested in tracks.into_iter().take(64) {
+            let link = (|| {
+                let video = playback_sources::exact_search_mapping(&store, &requested, &settings)?;
+                let saved = store.get_track(&requested.id).ok()??;
+                let level = settings.matching_level;
+                let requested_key = playback_sources::recognition_request_fingerprint(&requested, level)?;
+                if Some(requested_key) != playback_sources::recognition_request_fingerprint(&saved, level) { return None; }
+                if saved.local_path.is_some() || saved.asset_id.is_some() {
+                    return None;
+                }
+                store.playback_source_is_unambiguous(&saved.id, &video).unwrap_or(false).then_some(video)
+            })();
+            links.push(link);
+        }
+        Ok(links)
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn catalog_search_identity_links(
     state: State<'_, AppState>,
     artists: Vec<artists::ArtistRef>,
@@ -10808,7 +10835,7 @@ pub fn run() {
             get_radio_metadata,
             get_sidebar_layout,
             save_sidebar_layout,
-            list_search_sources, register_chapter_track, search_source, catalog_artist_crosswalk, catalog_search_identity_links, catalog_search_release_links, poll_search_source, inspect_youtube_source, enrich_search_result, get_autotag_jobs, get_autotag_settings, save_autotag_settings, retry_autotag, repair_download_source_tags, review_autotag_candidate, apply_autotag_review, apply_recognition_review,
+            list_search_sources, register_chapter_track, search_source, catalog_artist_crosswalk, catalog_search_identity_links, catalog_search_release_links, catalog_search_verified_playback_links, poll_search_source, inspect_youtube_source, enrich_search_result, get_autotag_jobs, get_autotag_settings, save_autotag_settings, retry_autotag, repair_download_source_tags, review_autotag_candidate, apply_autotag_review, apply_recognition_review,
             get_browser_status, get_automation_status, set_automation_permissions, automation_playback_state, automation_playback_complete, automation_queued_playback_accept, automation_queued_playback_update, automation_queued_playback_status, automation_identify_complete, set_automation_frontend_ready, automation_layout_complete, automation_search_ui_complete, automation_search_controls_complete, automation_player_panel_complete, automation_ui_navigation_complete,
             request_browser_import,
             import_collection_url,

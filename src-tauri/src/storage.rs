@@ -2925,6 +2925,20 @@ impl Store {
         }))
     }
 
+    /// Refuse a Search join when the same locator has been saved against
+    /// different recordings, even if the other listing is not in this page.
+    pub(crate) fn playback_source_is_unambiguous(&self, track_id: &str, provider_id: &str) -> Result<bool> {
+        let conn = self.lock_connection()?;
+        conn.query_row(
+            "SELECT COALESCE(COUNT(DISTINCT v.recording_id)=1 AND MIN(v.recording_id)=(
+                 SELECT recording_id FROM catalog_listings WHERE id=?1
+             ), 0)
+             FROM verified_playback_sources v
+             WHERE v.provider='youtube' AND v.provider_id=?2 AND v.expires_at>?3",
+            params![track_id, provider_id, chrono::Utc::now().to_rfc3339()], |row| row.get(0),
+        ).map_err(err)
+    }
+
     /// Returns a private digest of the verified mapping, regardless of its
     /// expiry. Refreshing `expires_at` or `updated_at` does not change it.
     pub(crate) fn verified_playback_source_mapping_fingerprint(
@@ -16360,6 +16374,28 @@ mod tests {
                 .verification_proof,
             None
         );
+    }
+
+    #[test]
+    fn search_playback_locator_rejects_conflicting_recordings() {
+        let (_dir, store) = db();
+        let first = track("mapping-first", "one");
+        let second = track("mapping-second", "two");
+        store.save_track(&first).unwrap();
+        store.save_track(&second).unwrap();
+        let fingerprint = "a".repeat(64);
+        let video = "4-XSYttqtls";
+        let url = format!("https://www.youtube.com/watch?v={video}");
+        store.save_verified_playback_source(&first.id, &fingerprint, "youtube", video, &url).unwrap();
+        assert!(store.playback_source_is_unambiguous(&first.id, video).unwrap());
+        assert!(!store.playback_source_is_unambiguous(&second.id, video).unwrap());
+        store.save_verified_playback_source(&second.id, &fingerprint, "youtube", video, &url).unwrap();
+        assert!(!store.playback_source_is_unambiguous(&first.id, video).unwrap());
+        store.connection.lock().unwrap().execute(
+            "UPDATE verified_playback_sources SET expires_at='2000-01-01T00:00:00+00:00' WHERE recording_id=(SELECT recording_id FROM catalog_listings WHERE id=?1)",
+            [&second.id],
+        ).unwrap();
+        assert!(store.playback_source_is_unambiguous(&first.id, video).unwrap());
     }
 
     #[test]

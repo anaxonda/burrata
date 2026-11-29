@@ -248,6 +248,7 @@
     "allow-catalog-artist-crosswalk",
     "allow-catalog-search-identity-links",
     "allow-catalog-search-release-links",
+    "allow-catalog-search-verified-playback-links",
     "allow-poll-search-source",
     "allow-inspect-youtube-source",
     "allow-enrich-search-result",

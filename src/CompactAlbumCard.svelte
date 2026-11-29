@@ -66,7 +66,7 @@
   <div class="album-head">
     <div class="card-art" aria-hidden="true"><ArtworkImage urls={artwork} {artworkLookup} /></div>
     <div class="album-copy release-info">
-      <button class="album-title" type="button" aria-expanded={onTitle ? undefined : expanded} aria-controls={onTitle ? undefined : trackRegion} onclick={onTitle ?? onTracks} onkeydown={handleShortcut}><strong>{title}</strong></button>
+      <button class="album-title" type="button" aria-expanded={onTitle ? undefined : expanded} aria-controls={onTitle ? undefined : trackRegion} onclick={onTitle ?? onTracks} onkeydown={handleShortcut}><strong title={title}>{title}</strong></button>
       {#if artist}<span class="album-artist">{artist}</span>{/if}
       {@render metadata?.()}
     </div>

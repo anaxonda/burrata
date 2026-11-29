@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-catalog-search-verified-playback-links"
+description = "Enables the catalog_search_verified_playback_links command without any pre-configured scope."
+commands.allow = ["catalog_search_verified_playback_links"]
+
+[[permission]]
+identifier = "deny-catalog-search-verified-playback-links"
+description = "Denies the catalog_search_verified_playback_links command without any pre-configured scope."
+commands.deny = ["catalog_search_verified_playback_links"]

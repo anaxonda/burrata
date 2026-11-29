@@ -228,7 +228,43 @@ interface SearchIdentityInput {
   url?: string | null;
   data?: unknown;
   identityLinks?: readonly string[];
-  track?: { title?: string | null; artist?: string | null; version?: string | null; sourceUrl?: string | null; durationSeconds?: number | null; isrc?: string | null } | null;
+  track?: { id?: string; title?: string | null; artist?: string | null; version?: string | null; sourceUrl?: string | null; durationSeconds?: number | null; isrc?: string | null } | null;
+}
+
+/** Apply persisted locators only when the visible YouTube Music metadata also
+ * agrees. A locator is evidence for a recording, not for every upload that
+ * happens to reuse its ID in malformed or stale Search data. */
+export function verifiedSearchPlaybackLinks<T extends SearchIdentityInput>(rows: readonly T[], mappings: Readonly<Record<string, string>>): Record<string, string> {
+  const links: Record<string, string> = {};
+  const videosByKey = new Map<string, T[]>();
+  for (const row of rows) {
+    if (row.kind !== "track" || row.sourceId !== "youtube-music") continue;
+    for (const key of new Set([row.url, row.track?.sourceUrl].flatMap(url => urlKey(url, "track") ?? []))) {
+      const videos = videosByKey.get(key) ?? [];
+      videos.push(row);
+      videosByKey.set(key, videos);
+    }
+  }
+  for (const row of rows) {
+    const track = row.track;
+    const id = mappings[`${row.sourceId}:${row.kind}:${row.id}`];
+    if (row.kind !== "track" || row.sourceId === "youtube-music" || !track || !id || !/^[\w-]{11}$/.test(id)) continue;
+    const key = `youtube:video:${id}`;
+    const videos = videosByKey.get(key) ?? [];
+    const matches = (other: SearchIdentityInput) => {
+      const target = other.track;
+      const duration = track.durationSeconds, otherDuration = target?.durationSeconds;
+      return !!target && !!normalizedText(track.title) && !!normalizedText(track.artist)
+        && normalizedText(track.title) === normalizedText(target.title)
+        && normalizedText(track.artist) === normalizedText(target.artist)
+        && normalizedText(track.version) === normalizedText(target.version)
+        && typeof duration === "number" && Number.isFinite(duration) && duration > 0
+        && typeof otherDuration === "number" && Number.isFinite(otherDuration) && otherDuration > 0
+        && Math.abs(duration - otherDuration) <= 2;
+    };
+    if (videos.length && videos.every(matches)) links[`${row.sourceId}:${row.kind}:${row.id}`] = `https://www.youtube.com/watch?v=${id}`;
+  }
+  return links;
 }
 
 function stringLinks(value: unknown): string[] {

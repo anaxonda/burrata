@@ -1,7 +1,7 @@
 <script lang="ts">
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
-  import { onDestroy, onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { readLibraryTrackMembership } from "./lib/library-track-membership";
   import type { ArtistRef, ArtistReleaseRef, ArtistSearchResult } from "./lib/artist-types";
   import { territoryLabel } from "./lib/territory-label";
@@ -12,7 +12,7 @@
   import { trackSortAvailabilityForSources, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
   import { safeArtworkUrl, safeArtworkUrls } from "./lib/artwork-url";
   import { musicBrainzCover } from "./lib/catalog-artwork";
-  import { groupCatalogItems, searchCatalogIdentity } from "./lib/catalog-identity";
+  import { groupCatalogItems, searchCatalogIdentity, verifiedSearchPlaybackLinks } from "./lib/catalog-identity";
   import { isLinkedAudioSearchCandidate } from "./lib/preview-source";
   import ArtworkImage from "./ArtworkImage.svelte";
   import TrackList from "./TrackList.svelte";
@@ -1185,17 +1185,70 @@
     }
     drainCatalogLookups();
   }
-  const catalogIdentities = new WeakMap<SearchRow, { extra?: readonly string[]; value: ReturnType<typeof searchCatalogIdentity> }>();
+  let playbackMappings = $state<Record<string, string>>({});
+  let playbackMappingEpoch = 0;
+  let playbackMappingQuery = "";
+  let playbackMappingInputs = new Map<string, Track>();
+  let checkedPlaybackInputs = new Map<string, Track>();
+  let playbackMappingRevision = -1;
+  $effect(() => {
+    const revision = searchLibraryRevision;
+    const rows = Object.values(rowsBySource).flat();
+    const hasYouTubeMusicTracks = rows.some(row => row.kind === "track" && row.sourceId === "youtube-music");
+    const candidates = mergedMode && hasYouTubeMusicTracks
+      ? rows.flatMap(row => row.kind === "track" && row.sourceId !== "youtube-music" && row.track
+          ? [{ key: identity(row), track: row.track }] : [])
+      : [];
+    const inputs = new Map(candidates.map(item => [item.key, item.track]));
+    const sameSearch = revision === playbackMappingRevision && submitted === playbackMappingQuery;
+    if (sameSearch && inputs.size === playbackMappingInputs.size
+      && [...inputs].every(([key, track]) => playbackMappingInputs.get(key) === track)) return;
+    const epoch = ++playbackMappingEpoch;
+    playbackMappings = sameSearch
+      ? untrack(() => Object.fromEntries(Object.entries(playbackMappings)
+          .filter(([key]) => inputs.has(key) && inputs.get(key) === playbackMappingInputs.get(key))))
+      : {};
+    checkedPlaybackInputs = sameSearch
+      ? new Map([...checkedPlaybackInputs].filter(([key, track]) => inputs.get(key) === track))
+      : new Map();
+    playbackMappingInputs = inputs;
+    playbackMappingQuery = submitted;
+    playbackMappingRevision = revision;
+    if (!desktop() || !mergedMode || !candidates.length) return;
+    const pending = candidates.filter(({ key, track }) => checkedPlaybackInputs.get(key) !== track);
+    const current = () => playbackMappingEpoch === epoch && !navigationDestroyed;
+    void (async () => {
+      for (let offset = 0; offset < pending.length && current(); offset += 64) {
+        try {
+          const batch = pending.slice(offset, offset + 64);
+          const found = await call<(string | null)[]>("catalog_search_verified_playback_links", { tracks: batch.map(item => item.track) });
+          if (!current()) return;
+          const next = { ...playbackMappings };
+          for (const [index, item] of batch.entries()) {
+            checkedPlaybackInputs.set(item.key, item.track);
+            const video = found[index];
+            if (video) next[item.key] = video;
+            else delete next[item.key];
+          }
+          playbackMappings = next;
+        } catch { /* Search remains usable without local mapping evidence. */ }
+      }
+    })();
+  });
+  const verifiedPlaybackLinks = $derived(verifiedSearchPlaybackLinks(Object.values(rowsBySource).flat(), playbackMappings));
+  const catalogIdentities = new WeakMap<SearchRow, { extra?: readonly string[]; playback?: string; value: ReturnType<typeof searchCatalogIdentity> }>();
   function catalogIdentity(row: SearchRow) {
     const ref = row.kind === "artist" ? rowArtist(row) : null;
     const albumRef = row.kind === "album" ? rowAlbum(row)?.release : null;
     const extra = ref ? supplementalArtistLinks[`artist:${ref.provider}:${ref.id}`]
       : albumRef ? supplementalReleaseLinks[`${albumRef.provider}:${albumRef.id}`] : undefined;
     const cached = catalogIdentities.get(row);
-    if (cached && cached.extra === extra) return cached.value;
+    const playback = verifiedPlaybackLinks[identity(row)];
+    if (cached && cached.extra === extra && cached.playback === playback) return cached.value;
     const result = searchCatalogIdentity(row);
     if (extra) result.links = [...(result.links ?? []), ...extra];
-    catalogIdentities.set(row, { extra, value: result });
+    if (playback) result.links = [...(result.links ?? []), playback];
+    catalogIdentities.set(row, { extra, playback, value: result });
     return result;
   }
   function preferredPlaybackRow(rows: SearchRow[]) {

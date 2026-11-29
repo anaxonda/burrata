@@ -1082,7 +1082,12 @@ fn enum_values(key: &str) -> Option<&'static [&'static str]> {
         "releaseLookupOutcome" => Some(&[
             "found", "ineligible", "missing_release", "artist_conflict",
             "edition_conflict", "album_not_found", "album_request_failed",
-            "missing_track", "track_conflict", "timeout",
+            "missing_track", "track_conflict", "recording_unconfirmed", "timeout",
+        ]),
+        "deezerRecoveryOutcome" => Some(&[
+            "explicit_source", "fallback_disabled", "ineligible_failure",
+            "insufficient_time", "extraction_budget",
+            "fingerprint_unavailable", "no_nomination", "unverified", "verified",
         ]),
         "preparationKind" => Some(&["searchResult", "radioSource", "queueNext", "webviewNext"]),
         "outcome" => Some(&[
@@ -1296,6 +1301,7 @@ fn sanitize_event(value: Value) -> Option<PlaybackDiagnosticEvent> {
         "bandcamp" => "bandcamp",
         "musicbrainz" => "musicbrainz",
         "spotify" => "spotify",
+        "deezer" => "deezer",
         _ => "other",
     };
     let token = |name: &str| {
@@ -1367,6 +1373,7 @@ pub(crate) fn phase_is_allowed(value: &str) -> bool {
             | "play_anyway_offer"
             | "youtube_music_album_position"
             | "isrc_crosswalk_lookup_end"
+            | "deezer_release_recovery"
             | "isrc_release_lookup"
             | "isrc_release_verification"
             | "spotify_track_role_context"
@@ -2207,6 +2214,25 @@ mod tests {
                 .get("formatId")
                 .is_none());
         }
+    }
+
+    #[test]
+    fn deezer_recovery_retains_only_bounded_outcomes() {
+        let mut recovery = event(1);
+        recovery["phase"] = json!("deezer_release_recovery");
+        recovery["provider"] = json!("deezer");
+        for outcome in [
+            "explicit_source", "fallback_disabled", "ineligible_failure", "insufficient_time",
+            "extraction_budget", "fingerprint_unavailable", "no_nomination", "unverified", "verified",
+        ] {
+            recovery["details"] = json!({"deezerRecoveryOutcome": outcome, "rawError": "private"});
+            let sanitized = sanitize_event(recovery.clone()).unwrap();
+            assert_eq!(sanitized.provider, "deezer");
+            assert_eq!(sanitized.details["deezerRecoveryOutcome"], outcome);
+            assert!(!sanitized.details.contains_key("rawError"));
+        }
+        recovery["details"] = json!({"deezerRecoveryOutcome": "arbitrary provider response"});
+        assert!(!sanitize_event(recovery).unwrap().details.contains_key("deezerRecoveryOutcome"));
     }
 
     #[test]

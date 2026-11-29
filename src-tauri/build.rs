@@ -116,6 +116,7 @@ const COMMANDS: &[&str] = &[
     "catalog_artist_crosswalk",
     "catalog_search_identity_links",
     "catalog_search_release_links",
+    "catalog_search_verified_playback_links",
     "poll_search_source",
     "inspect_youtube_source",
     "enrich_search_result",

@@ -1,7 +1,27 @@
 import { describe, expect, it } from "vitest";
-import { groupCatalogItems, releaseCatalogIdentity, searchCatalogIdentity } from "./catalog-identity";
+import { groupCatalogItems, releaseCatalogIdentity, searchCatalogIdentity, verifiedSearchPlaybackLinks } from "./catalog-identity";
 
 describe("catalog identities", () => {
+  it("joins a locally verified recording to matching YouTube Music metadata, but fences conflicting editions", () => {
+    const song = { title: "Song", artist: "Artist", durationSeconds: 180 };
+    const catalog = { id: "a", kind: "track", sourceId: "musicbrainz", track: song };
+    const video = { id: "b", kind: "track", sourceId: "youtube-music", url: "https://music.youtube.com/watch?v=0123456789a", track: song };
+    const mappings = { "musicbrainz:track:a": "0123456789a" };
+    const rows = [catalog, video];
+    const links = verifiedSearchPlaybackLinks(rows, mappings);
+    expect(links["musicbrainz:track:a"]).toBe("https://www.youtube.com/watch?v=0123456789a");
+    expect(groupCatalogItems(rows, row => {
+      const identity = searchCatalogIdentity(row);
+      const link = links[`${row.sourceId}:${row.kind}:${row.id}`];
+      if (link) identity.links = [...(identity.links ?? []), link];
+      return identity;
+    })).toHaveLength(1);
+    expect(verifiedSearchPlaybackLinks([catalog, { ...video, track: { ...song, version: "live" } }], mappings)).toEqual({});
+    expect(verifiedSearchPlaybackLinks([catalog, { ...video, track: { ...song, durationSeconds: 200 } }], mappings)).toEqual({});
+    expect(verifiedSearchPlaybackLinks([catalog, video, { ...video, id: "conflict", track: { ...song, artist: "Other" } }], mappings)).toEqual({});
+    expect(verifiedSearchPlaybackLinks(rows, { "musicbrainz:track:a": "bad" })).toEqual({});
+    expect(verifiedSearchPlaybackLinks(rows, {})).toEqual({});
+  });
   it("groups verified artist links and preserves earlier positions", () => {
     const spotify = "https://open.spotify.com/artist/093VZZbxYt6AqQdA1ZKifR";
     const youtube = "https://music.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa";

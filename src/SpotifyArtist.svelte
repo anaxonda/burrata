@@ -7,11 +7,12 @@
   import { trackSortAvailabilityForSources, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
   import type { Track } from "./lib/types";
   import TrackList from "./TrackList.svelte";
+  import CompactAlbumCard from "./CompactAlbumCard.svelte";
   import ActionMenu from "./ActionMenu.svelte";
-  import ArtworkImage from "./ArtworkImage.svelte";
+  import ListGridToggle from "./ListGridToggle.svelte";
+  import { readDiscographyLayout, saveDiscographyLayout, type DiscographyLayout } from "./lib/discography-layout";
   import ArtistBanner from "./ArtistBanner.svelte";
   import SourceActionMenu from "./SourceActionMenu.svelte";
-  import MenuIcon from "./MenuIcon.svelte";
   import { ProviderReadCancellation } from "./lib/provider-read-cancellation";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { filterTracks, parseDurationBound, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
@@ -24,7 +25,7 @@
   type AlbumPage = { album: Album; tracks: Track[]; nextCursor?: string | null; total?: number | null; complete?: boolean };
   type ArtistTracksPage = { provider: string; accountId?: string | null; artistId: string; tracks: Track[]; nextCursor?: string | null; total?: number | null };
   type ReleaseSortField = Extract<TrackSortField, "sourceOrder" | "title" | "releaseDate">;
-  type ArtistSnapshot = { page: ArtistPage | null; albums: Album[]; albumPage: AlbumPage | null; albumId: string | null; tracks: Track[]; albumCursor: string | null; trackCursor: string | null; seenAlbumCursors: string[]; seenTrackCursors: string[]; topTracks?: Track[]; topTracksCursor?: string | null; topTracksTotal?: number | null; seenTopTrackCursors?: string[]; topTracksLoaded?: boolean; topTrackSort?: TrackSortField; topTrackSortDirection?: SortDirection; topTrackQuery?: string; topTrackMinDuration?: string; topTrackMaxDuration?: string; loadedTopTrackCount?: number; sort: TrackSortField; sortDirection: SortDirection; releaseSort?: ReleaseSortField; releaseSortDirection?: SortDirection; minDuration: string; maxDuration: string; scroll: number; loadedAlbumCount: number; loadedTrackCount: number; needsRefetch: boolean };
+  type ArtistSnapshot = { page: ArtistPage | null; albums: Album[]; albumPage: AlbumPage | null; albumId: string | null; tracks: Track[]; albumCursor: string | null; trackCursor: string | null; seenAlbumCursors: string[]; seenTrackCursors: string[]; topTracks?: Track[]; topTracksCursor?: string | null; topTracksTotal?: number | null; seenTopTrackCursors?: string[]; topTracksLoaded?: boolean; topTrackSort?: TrackSortField; topTrackSortDirection?: SortDirection; topTrackQuery?: string; topTrackMinDuration?: string; topTrackMaxDuration?: string; loadedTopTrackCount?: number; sort: TrackSortField; sortDirection: SortDirection; releaseSort?: ReleaseSortField; releaseSortDirection?: SortDirection; releaseQuery?: string; minDuration: string; maxDuration: string; scroll: number; loadedAlbumCount: number; loadedTrackCount: number; needsRefetch: boolean };
   let { artistId, initialAlbumId = null, navigationSnapshotKey = null, call, onPlay = () => {}, onAlbumOpening = () => {}, onPlaylist = () => {}, onNext, onQueue, onFavorite, onDownload, onArtist, onTrackAlbum, onContext, onAddSelectedToPlaylist, onQueueSelected, onAddAlbumToPlaylist, onSaveToLibrary, onSaveCompleteAlbum, onBrowseArtistProvider, onShowMergedArtist, onShowSharedDiscography, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false, showProviderCounts = true, initialScroll = 0, onScroll = () => {}, searchArtistFallback = null }: {
     artistId: string;
     initialAlbumId?: string | null;
@@ -54,7 +55,9 @@
   } = $props();
   const providerReads = new ProviderReadCancellation((command, args) => call(command, args ?? {}));
   const topTracksReads = new ProviderReadCancellation((command, args) => call(command, args ?? {}));
-  const albumActionReads = new ProviderReadCancellation((command, args) => call(command, args ?? {}));
+  const read = (command: string, args?: Record<string, unknown>) => call(command, args ?? {});
+  const albumActionReads = new ProviderReadCancellation(read);
+  const inlineAlbumReads = new ProviderReadCancellation(read);
   let page = $state<ArtistPage | null>(null);
   let albums = $state<Album[]>([]);
   let albumPage = $state<AlbumPage | null>(null);
@@ -79,15 +82,20 @@
   let failedArtistArtwork = $state<string[]>([]);
   let librarySaveStatus = $state<{ albumId: string; kind: "saving" | "success" | "error"; text: string } | null>(null);
   let librarySaveGeneration = 0;
-  let albumQueueStatus = $state<{ albumId: string; action: "queue" | "download"; loading: boolean; text: string } | null>(null);
+  type AlbumAction = "queue" | "download" | "play" | "playlist";
+  let albumQueueStatus = $state<{ albumId: string; action: AlbumAction; loading: boolean; text: string } | null>(null);
   let albumQueueGeneration = 0;
-  let albumMenu = $state<{ album: Album; anchor: { x: number; y: number } } | null>(null);
+  let inlineAlbum = $state<{ id: string; tracks: Track[]; loading: boolean; error: string } | null>(null);
+  let inlineAlbumRequest = 0;
+  let detailAlbumMenu = $state<{ album: Album; anchor: DOMRect } | null>(null);
   let albumCursor = $state<string | null>(null);
   let trackCursor = $state<string | null>(null);
   let seenAlbumCursors = new Set<string>();
   let seenTrackCursors = new Set<string>();
   let sort = $state<TrackSortField>("sourceOrder");
   let sortDirection = $state<SortDirection>("asc");
+  let discographyLayout = $state<DiscographyLayout>(readDiscographyLayout());
+  let releaseQuery = $state("");
   let releaseSort = $state<ReleaseSortField>("sourceOrder");
   let releaseSortDirection = $state<SortDirection>("asc");
   let minDuration = $state("");
@@ -135,7 +143,7 @@
       title: album.title, artist: album.artists.join(", "), album: album.title,
       releaseDate: album.releaseDate, favorite: false, provenance: null,
     }));
-    return sortTracks(sortRows, releaseSort, releaseSortDirection)
+    return sortTracks(filterTracks(sortRows, { query: releaseQuery }), releaseSort, releaseSortDirection)
       .map((track) => byId.get(track.id)!)
       .filter(Boolean);
   });
@@ -223,7 +231,7 @@
   }
   async function openAlbum(album: Album, restoreToken?: number) {
     if (restoreToken === undefined) onAlbumOpening();
-    invalidateLibrarySave();
+    cancelAlbumActions();
     if (restoreToken === undefined) restoreGeneration += 1;
     else if (restoreToken !== restoreGeneration || artistId !== initializedArtistId) return;
     cancelTopTracks();
@@ -264,7 +272,8 @@
   function invalidateLibrarySave() { librarySaveGeneration += 1; librarySaveStatus = null; }
   function cancelAlbumActions() {
     invalidateLibrarySave();
-    albumMenu = null;
+    clearInlineAlbum();
+    detailAlbumMenu = null;
     albumQueueGeneration++;
     albumQueueStatus = null;
     albumActionReads.cancelAll();
@@ -309,13 +318,13 @@
     }
   }
 
-  async function resolveCompleteAlbum(albumId: string, isCurrent: () => boolean): Promise<Track[] | null> {
+  async function resolveCompleteAlbum(albumId: string, isCurrent: () => boolean, reads = albumActionReads): Promise<Track[] | null> {
     let collected: Track[] = [];
     let cursor: string | null = null;
     const seen = new Set<string>();
     let expected: number | null = null;
     do {
-      const result: AlbumPage = await albumActionReads.read<AlbumPage>("browse_remote_album_tracks", { albumId, cursor });
+      const result: AlbumPage = await reads.read<AlbumPage>("browse_remote_album_tracks", { albumId, cursor });
       if (!isCurrent()) return null;
       if (result.album.id !== albumId || result.complete === false || result.total == null || (expected !== null && expected !== result.total)) {
         throw new Error("The album tracklist is incomplete. Retry loading the album.");
@@ -335,32 +344,56 @@
     return collected;
   }
 
-  function openAlbumMenu(album: Album, event: (MouseEvent | KeyboardEvent) & { currentTarget: HTMLElement }) {
-    event.preventDefault();
-    const card = event.currentTarget;
-    card.focus();
-    const bounds = card.getBoundingClientRect();
-    const anchor = event instanceof MouseEvent && (event.clientX !== 0 || event.clientY !== 0)
-      ? { x: event.clientX, y: event.clientY }
-      : { x: bounds.left, y: bounds.bottom };
-    albumMenu = { album, anchor };
+  function setDiscographyLayout(layout: DiscographyLayout) {
+    discographyLayout = layout;
+    saveDiscographyLayout(layout);
   }
 
-  async function runAlbumAction(album: Album, action: "queue" | "download") {
-    const submit = action === "queue" ? onQueueSelected : onDownloadAlbum;
-    if (!submit || albumQueueStatus?.loading) return;
+  function clearInlineAlbum() {
+    inlineAlbumRequest++;
+    inlineAlbum = null;
+    inlineAlbumReads.cancelAll();
+  }
+
+  async function showInlineAlbum(album: Album) {
+    clearInlineAlbum();
+    const request = inlineAlbumRequest;
+    const owner = artistId;
+    const isCurrent = () => request === inlineAlbumRequest && artistId === owner;
+    inlineAlbum = { id: album.id, tracks: [], loading: true, error: "" };
+    try {
+      const rows = await resolveCompleteAlbum(album.id, isCurrent, inlineAlbumReads);
+      if (isCurrent() && rows) inlineAlbum = { id: album.id, tracks: rows, loading: false, error: "" };
+    } catch (cause) {
+      if (isCurrent()) inlineAlbum = { id: album.id, tracks: [], loading: false, error: cause instanceof Error ? cause.message : String(cause) };
+    }
+  }
+
+  function toggleInlineAlbum(album: Album) {
+    if (inlineAlbum?.id === album.id) clearInlineAlbum();
+    else void showInlineAlbum(album);
+  }
+
+  async function runAlbumAction(album: Album, action: AlbumAction) {
+    if (albumQueueStatus?.loading || (action === "queue" && !onQueueSelected)
+      || (action === "download" && !onDownloadAlbum) || (action === "playlist" && !onAddAlbumToPlaylist)) return;
     const request = ++albumQueueGeneration;
     const owner = artistId;
     const isCurrent = () => request === albumQueueGeneration && artistId === owner;
-    albumQueueStatus = { albumId: album.id, action, loading: true, text: `Loading tracks to ${action} ${album.title}…` };
+    albumQueueStatus = { albumId: album.id, action, loading: true, text: `Loading tracks for ${album.title}…` };
     try {
-      const alreadyLoaded = albumPage?.album.id === album.id && albumTracksComplete && tracks.length;
-      const collected = alreadyLoaded ? [...tracks] : await resolveCompleteAlbum(album.id, isCurrent);
+      const loadedDetail = albumPage?.album.id === album.id && albumTracksComplete && tracks.length ? tracks : null;
+      const loadedInline = inlineAlbum?.id === album.id && inlineAlbum.tracks.length ? inlineAlbum.tracks : null;
+      const collected = loadedDetail ?? loadedInline ?? await resolveCompleteAlbum(album.id, isCurrent);
       if (!collected || !isCurrent()) return;
-      await submit(collected);
+      if (!collected.length) throw new Error("This album has no playable tracks.");
+      if (action === "play") onPlay(collected[0], collected, 0);
+      else if (action === "playlist") await onAddAlbumToPlaylist?.(collected, album.title);
+      else if (action === "queue") await onQueueSelected?.(collected);
+      else await onDownloadAlbum?.(collected);
       if (isCurrent()) albumQueueStatus = null;
     } catch (cause) {
-      if (isCurrent()) albumQueueStatus = { albumId: album.id, action, loading: false, text: `Could not ${action} ${album.title}. ${cause instanceof Error ? cause.message : String(cause)}` };
+      if (isCurrent()) albumQueueStatus = { albumId: album.id, action, loading: false, text: `Could not load ${album.title}. ${cause instanceof Error ? cause.message : String(cause)}` };
     }
   }
 
@@ -444,7 +477,7 @@
   });
 
   function saveArtistSnapshot(id: string, key = initializedAlbumTarget ? `album:${id}` : `artist:${id}`) {
-    const snapshot: ArtistSnapshot = { page, albums, albumPage, albumId: albumPage?.album.id ?? null, tracks, albumCursor, trackCursor, seenAlbumCursors: [...seenAlbumCursors], seenTrackCursors: [...seenTrackCursors], topTracks, topTracksCursor, topTracksTotal, seenTopTrackCursors: [...seenTopTrackCursors], topTracksLoaded, topTrackSort, topTrackSortDirection, topTrackQuery, topTrackMinDuration, topTrackMaxDuration, loadedTopTrackCount: topTracks.length, sort, sortDirection, releaseSort, releaseSortDirection, minDuration, maxDuration, scroll: scrollElement?.scrollTop ?? scrollTop, loadedAlbumCount: albums.length, loadedTrackCount: tracks.length, needsRefetch: false };
+    const snapshot: ArtistSnapshot = { page, albums, albumPage, albumId: albumPage?.album.id ?? null, tracks, albumCursor, trackCursor, seenAlbumCursors: [...seenAlbumCursors], seenTrackCursors: [...seenTrackCursors], topTracks, topTracksCursor, topTracksTotal, seenTopTrackCursors: [...seenTopTrackCursors], topTracksLoaded, topTrackSort, topTrackSortDirection, topTrackQuery, topTrackMinDuration, topTrackMaxDuration, loadedTopTrackCount: topTracks.length, sort, sortDirection, releaseSort, releaseSortDirection, releaseQuery, minDuration, maxDuration, scroll: scrollElement?.scrollTop ?? scrollTop, loadedAlbumCount: albums.length, loadedTrackCount: tracks.length, needsRefetch: false };
     if (accountScope) providerNavigationSnapshots.put({ kind: "spotify-artist", key, accountScope, snapshot, rows: albums.length + tracks.length + topTracks.length, stripRows: value => ({ ...value, page: null, albums: [], albumPage: null, tracks: [], albumCursor: null, trackCursor: null, seenAlbumCursors: [], seenTrackCursors: [], topTracks: [], topTracksCursor: null, seenTopTrackCursors: [], topTracksLoaded: false, needsRefetch: true }) });
   }
 
@@ -485,7 +518,7 @@
       return;
     }
     if (saved && isCurrent()) {
-      sort = saved.sort; sortDirection = saved.sortDirection; releaseSort = saved.releaseSort ?? "sourceOrder"; releaseSortDirection = saved.releaseSortDirection ?? "asc"; minDuration = saved.minDuration; maxDuration = saved.maxDuration; scrollTop = saved.scroll;
+      sort = saved.sort; sortDirection = saved.sortDirection; releaseSort = saved.releaseSort ?? "sourceOrder"; releaseSortDirection = saved.releaseSortDirection ?? "asc"; releaseQuery = saved.releaseQuery ?? ""; minDuration = saved.minDuration; maxDuration = saved.maxDuration; scrollTop = saved.scroll;
       topTracks = saved.topTracks ?? []; topTracksCursor = saved.topTracksCursor ?? null; topTracksTotal = saved.topTracksTotal ?? null; seenTopTrackCursors = new Set(saved.seenTopTrackCursors ?? []); topTracksLoaded = saved.topTracksLoaded ?? false; topTrackSort = saved.topTrackSort ?? "sourceOrder"; topTrackSortDirection = saved.topTrackSortDirection ?? "asc"; topTrackQuery = saved.topTrackQuery ?? ""; topTrackMinDuration = saved.topTrackMinDuration ?? ""; topTrackMaxDuration = saved.topTrackMaxDuration ?? "";
       page = saved.page; albums = saved.albums; albumPage = saved.albumPage; tracks = saved.tracks; albumCursor = saved.albumCursor; trackCursor = saved.trackCursor;
       seenAlbumCursors = new Set(saved.seenAlbumCursors); seenTrackCursors = new Set(saved.seenTrackCursors);
@@ -523,6 +556,7 @@
       return;
     }
     page = null; albums = []; albumPage = null; tracks = []; albumCursor = null; trackCursor = null; seenAlbumCursors = new Set(); seenTrackCursors = new Set(); topTracks = []; topTracksCursor = null; topTracksTotal = null; seenTopTrackCursors = new Set(); topTracksLoaded = false; topTracksError = ""; topTracksNotice = "";
+    releaseQuery = "";
     if (scrollElement) scrollElement.scrollTop = initialScroll;
     await loadArtist(id, null, request);
     if (isCurrent() && page) await loadTopTracks(id, null, request);
@@ -533,7 +567,7 @@
 
 <section class="spotify-artist" class:album-view={Boolean(albumPage)} aria-label={initialAlbumId || albumPage ? "Spotify album" : "Spotify artist"} bind:this={scrollElement} onscroll={(event) => { scrollTop = (event.currentTarget as HTMLElement).scrollTop; onScroll(scrollTop); }}>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
-  {#if albumQueueStatus}<p class={albumQueueStatus.loading ? "notice" : "notice error"} role={albumQueueStatus.loading ? "status" : "alert"}>{albumQueueStatus.text}</p>{/if}
+  {#if albumPage && albumQueueStatus}<p class={albumQueueStatus.loading ? "notice" : "notice error"} role={albumQueueStatus.loading ? "status" : "alert"}>{albumQueueStatus.text}</p>{/if}
   {#if albumPage}
     <ArtistBanner class="hero" heading="h1" name={albumPage.album.title} label={albumPage.album.albumType ?? "Album"} artworkUrl={albumPage.album.artworkUrl}>
       {#snippet details()}
@@ -543,7 +577,11 @@
       {/snippet}
       {#snippet actions()}
         {#if onSearchAlbumYouTube || onDownloadAlbum || onSearchAlbumSoulseek}
-          <button type="button" aria-label="More album actions" onclick={event => { if (albumPage) openAlbumMenu(albumPage.album, event); }}>⋯</button>
+          <button type="button" aria-label="More album actions" onclick={event => {
+            if (!albumPage) return;
+            event.currentTarget.focus();
+            detailAlbumMenu = { album: albumPage.album, anchor: event.currentTarget.getBoundingClientRect() };
+          }}>⋯</button>
         {/if}
         {#if albumPage && onQueueSelected}
           <button type="button" aria-label={`Queue album ${albumPage.album.title}`} disabled={albumQueueStatus?.loading} onclick={() => { if (albumPage) void runAlbumAction(albumPage.album, "queue"); }}>
@@ -598,58 +636,74 @@
       {#if topTracksCursor}<button disabled={topTracksBusy} onclick={() => void loadTopTracks(artistId, topTracksCursor)}>Load more top tracks</button>{/if}
     </section>
     <h2>Releases {#if page.totalAlbums != null}<span>{page.totalAlbums}</span>{/if}</h2>
-    <div class="release-controls" aria-label="Release sorting">
+    <div class="release-controls" aria-label="Discography filters">
+      <input bind:value={releaseQuery} placeholder="Search releases" aria-label="Search discography" />
       {#if onShowSharedDiscography}<button type="button" aria-label="Shared discography" aria-pressed="false" onclick={onShowSharedDiscography}>Shared discography · Off</button>{/if}
       <label>Sort releases<select aria-label="Sort releases" bind:value={releaseSort} onchange={cancelRestore}><option value="sourceOrder">Provider order</option><option value="releaseDate">Release date</option><option value="title">Title</option></select></label>
       <label>Direction<select aria-label="Release sort direction" bind:value={releaseSortDirection} onchange={cancelRestore}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
+      <ListGridToggle value={discographyLayout} itemLabel="albums" groupLabel="Discography layout" onchange={setDiscographyLayout} />
       <span>{albums.length} loaded releases</span>
     </div>
-    <div class="albums">
+    <div class="albums" class:discography-grid={discographyLayout === "grid"}>
       {#each visibleAlbums as album (album.id)}
-        <article class="album-card">
-          <button class="album" aria-haspopup="dialog" aria-keyshortcuts="Shift+F10"
-            onclick={() => { cancelRestore(); void openAlbum(album); }}
-            oncontextmenu={(event) => openAlbumMenu(album, event)}
-            onkeydown={(event) => {
-              if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) openAlbumMenu(album, event);
-            }}
-          >
-            <span class="album-cover"><ArtworkImage urls={[album.artworkUrl]} /></span>
-            <strong title={album.title}>{album.title}</strong>
-            <span>{formatReleaseDate(album.releaseDate, album.albumType)}{#if album.totalTracks != null}{` · ${album.totalTracks} ${album.totalTracks === 1 ? "track" : "tracks"}`}{/if}</span>
-          </button>
-          <button class="album-more" type="button" aria-label={`More actions for ${album.title}`} onclick={event => openAlbumMenu(album, event)}>⋯</button>
-        </article>
+        {@const disclosure = inlineAlbum?.id === album.id ? inlineAlbum : null}
+        {@const action = albumQueueStatus?.albumId === album.id ? albumQueueStatus : null}
+        <CompactAlbumCard class="album-card" title={album.title} artist={album.artists.join(", ") || page.artist.name}
+          layout={discographyLayout} artwork={[album.artworkUrl]} expanded={Boolean(disclosure)} loading={Boolean(disclosure?.loading || action?.loading)}
+          playDisabled={Boolean(albumQueueStatus?.loading)} onPlay={() => void runAlbumAction(album, "play")}
+          onTitle={() => { cancelRestore(); void openAlbum(album); }} onTracks={() => toggleInlineAlbum(album)}>
+          {#snippet metadata()}
+            <small class="album-card-meta">{formatReleaseDate(album.releaseDate, album.albumType)}{#if album.totalTracks != null}{` · ${album.totalTracks} ${album.totalTracks === 1 ? "track" : "tracks"}`}{/if}</small>
+          {/snippet}
+          {#snippet menu()}
+            <button type="button" onclick={() => { cancelRestore(); void openAlbum(album); }}>Open album</button>
+            {#if onQueueSelected}<button type="button" disabled={albumQueueStatus?.loading} onclick={() => void runAlbumAction(album, "queue")}>Queue album</button>{/if}
+            {#if onAddAlbumToPlaylist}<button type="button" disabled={albumQueueStatus?.loading} onclick={() => void runAlbumAction(album, "playlist")}>Add to playlist</button>{/if}
+            {#if onDownloadAlbum}<button type="button" disabled={albumQueueStatus?.loading} onclick={() => void runAlbumAction(album, "download")}>Download album</button>{/if}
+            {#if onSearchAlbumSoulseek}<button type="button" onclick={() => onSearchAlbumSoulseek?.(album.title, album.artists.join(" "))}>Search album on Soulseek</button>{/if}
+            {#if onSearchAlbumYouTube}<button type="button" onclick={() => onSearchAlbumYouTube?.(album.title, album.artists)}>Search YouTube</button>{/if}
+            <a href={album.url} target="_blank" rel="noreferrer">Open album source</a>
+          {/snippet}
+          {#snippet status()}
+            {#if action}<p class:error={!action.loading} role={action.loading ? "status" : "alert"}>{action.text}</p>{/if}
+          {/snippet}
+          {#snippet tracks()}
+            {#if disclosure?.loading}<p class="notice" role="status">Loading Spotify album tracks…</p>
+            {:else if disclosure?.error}<p class="error" role="alert">{disclosure.error}</p><button type="button" onclick={() => void showInlineAlbum(album)}>Retry</button>
+            {:else if disclosure?.tracks.length}
+              <TrackList {showProviderCounts} showLibraryStatus presentation="playlist" tracks={disclosure.tracks} position={(_, index) => index + 1}
+                selectionContext={`spotify-inline-album:${album.id}`} listLabel={`${album.title} tracks`}
+                {onPlay} {onDownload} {onFavorite} {onNext} {onQueue} {onPlaylist} {onArtist} onAlbum={onTrackAlbum} {onContext}
+                {onAddSelectedToPlaylist} {onQueueSelected} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
+            {/if}
+          {/snippet}
+        </CompactAlbumCard>
       {/each}
     </div>
+    {#if releaseQuery.trim() && !visibleAlbums.length}<p class="notice">No loaded releases match this search.</p>{/if}
     {#if albumCursor}<button disabled={busy} onclick={() => { cancelRestore(); void loadArtist(artistId, albumCursor!); }}>Load more releases</button>{/if}
   {:else if busy}<p role="status">Loading Spotify artist…</p>{/if}
 </section>
 
-{#if albumMenu}
-  {@const album = albumMenu.album}
-  <ActionMenu label={`Actions for ${album.title}`} title={album.title} anchor={albumMenu.anchor} onClose={() => albumMenu = null}>
-    {#if onQueueSelected}
-      <button type="button" disabled={albumQueueStatus?.loading} onclick={() => { void runAlbumAction(album, "queue"); albumMenu = null; }}><MenuIcon name="queue" /><span>Queue album</span></button>
-    {/if}
-    {#if onDownloadAlbum}<button type="button" disabled={albumQueueStatus?.loading} onclick={() => { albumMenu = null; void runAlbumAction(album, "download"); }}><MenuIcon name="download" /><span>Download album</span></button>{/if}
-    {#if onSearchAlbumSoulseek}<button type="button" onclick={() => { albumMenu = null; onSearchAlbumSoulseek?.(album.title, album.artists.join(" ")); }}><MenuIcon name="search" /><span>Search album on Soulseek</span></button>{/if}
-    {#if onSearchAlbumYouTube}<button type="button" onclick={() => { albumMenu = null; onSearchAlbumYouTube?.(album.title, album.artists); }}><MenuIcon name="search" /><span>Search YouTube</span></button>{/if}
-    <div class="source-row">
-      <a class="source-link" href={album.url} target="_blank" rel="noreferrer" onclick={() => albumMenu = null}><MenuIcon name="external" /><span>Open album source</span></a>
-    </div>
+{#if detailAlbumMenu}
+  {@const { album, anchor } = detailAlbumMenu}
+  <ActionMenu label={`Actions for ${album.title}`} title={album.title} anchorRect={anchor} onClose={() => detailAlbumMenu = null}>
+    {#if onQueueSelected}<button type="button" disabled={albumQueueStatus?.loading} onclick={() => { detailAlbumMenu = null; void runAlbumAction(album, "queue"); }}>Queue album</button>{/if}
+    {#if onDownloadAlbum}<button type="button" disabled={albumQueueStatus?.loading} onclick={() => { detailAlbumMenu = null; void runAlbumAction(album, "download"); }}>Download album</button>{/if}
+    {#if onSearchAlbumSoulseek}<button type="button" onclick={() => { detailAlbumMenu = null; onSearchAlbumSoulseek?.(album.title, album.artists.join(" ")); }}>Search album on Soulseek</button>{/if}
+    {#if onSearchAlbumYouTube}<button type="button" onclick={() => { detailAlbumMenu = null; onSearchAlbumYouTube?.(album.title, album.artists); }}>Search YouTube</button>{/if}
+    <a class="source-link" href={album.url} target="_blank" rel="noreferrer" onclick={() => detailAlbumMenu = null}>Open album source</a>
   </ActionMenu>
 {/if}
 
 <style>
+  .albums { display:flex; flex-direction:column; gap:.5rem; min-width:0; }
+  .albums.discography-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr)); align-items:start; }
+  .album-card-meta { color:var(--muted); }
   .album-library-actions { display: flex; flex-wrap: wrap; gap: 6px; }
   .album-tracks-title { margin: 0; }
   .artist-genres{margin:.25rem 0;color:var(--muted,#a3a8ae)}
-  .album-cover{display:block;width:100%;aspect-ratio:1;overflow:hidden;border-radius:5px}
-  .album-card{display:flex;flex-direction:column;gap:.3rem;min-width:0}
-  .album-card .album{flex:1}
-  .album-more { align-self:flex-end; }
-  .spotify-artist{height:100%;min-height:0;overflow:auto;padding:1rem;display:flex;flex-direction:column;gap:.8rem;color:var(--text,#eee);background:var(--base,#17191c);border-radius:12px}.spotify-artist button,.spotify-artist input,.spotify-artist select{font:inherit;color:inherit;background:var(--surface,#202328);border:1px solid var(--border,#454a50);border-radius:7px;padding:.5rem .7rem}.spotify-artist button{cursor:pointer}.spotify-artist button:disabled{opacity:.5}.browse-provider{display:block;margin-top:.45rem;font-size:.85rem}.notice{padding:.7rem;border-radius:7px;background:var(--surface,#202328);color:var(--muted,#a3a8ae)}h2 span{font-size:.8rem;color:var(--muted,#a3a8ae);font-weight:400}.release-controls{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}.release-controls label{display:flex;align-items:center;gap:.35rem}.release-controls span{color:var(--muted,#a3a8ae);font-size:.85rem}.albums{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:.8rem}.album{display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:.35rem;min-width:0;width:100%;overflow:hidden}.album strong{display:block;width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.album span:last-child{font-size:.85rem;color:var(--muted,#a3a8ae)}.track-controls{display:flex;gap:.4rem;flex-wrap:wrap}.track-controls input{width:5.5rem}.error{color:var(--danger)}
+  .spotify-artist{height:100%;min-height:0;overflow:auto;padding:1rem;display:flex;flex-direction:column;gap:.8rem;color:var(--text,#eee);background:var(--base,#17191c);border-radius:12px}.spotify-artist button,.spotify-artist input,.spotify-artist select{font:inherit;color:inherit;background:var(--surface,#202328);border:1px solid var(--border,#454a50);border-radius:7px;padding:.5rem .7rem}.spotify-artist button{cursor:pointer}.spotify-artist button:disabled{opacity:.5}.browse-provider{display:block;margin-top:.45rem;font-size:.85rem}.notice{padding:.7rem;border-radius:7px;background:var(--surface,#202328);color:var(--muted,#a3a8ae)}h2 span{font-size:.8rem;color:var(--muted,#a3a8ae);font-weight:400}.release-controls{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}.release-controls label{display:flex;align-items:center;gap:.35rem}.release-controls span{color:var(--muted,#a3a8ae);font-size:.85rem}.track-controls{display:flex;gap:.4rem;flex-wrap:wrap}.track-controls input{width:5.5rem}.error{color:var(--danger)}
   .spotify-artist .track-controls{align-items:center;gap:6px 8px;min-width:0}
 
   .spotify-artist .track-controls select,.spotify-artist .track-controls input,.spotify-artist .album-library-actions .save-album-to-library{box-sizing:border-box;flex:none;height:34px;min-height:34px;padding:.3rem .5rem;font-size:.8rem;line-height:normal}

@@ -1,5 +1,6 @@
 <script lang="ts">
   import ListGridToggle from "./ListGridToggle.svelte";
+  import { readDiscographyLayout, saveDiscographyLayout, type DiscographyLayout } from "./lib/discography-layout";
   import CompactAlbumCard from "./CompactAlbumCard.svelte";
   import { biographySegments } from "./lib/artist-biography";
   import SaveArtistButton from "./SaveArtistButton.svelte";
@@ -208,16 +209,10 @@
   let review = $state<MetadataReview | null>(null);
   let selectedFields = $state<MetadataFieldKey[]>([]);
   let requestGeneration = 0;
-  const discographyLayoutKey = "burrata.artist.discography-layout";
-  let discographyLayout = $state<"list" | "grid">("list");
-  onMount(() => {
-    try {
-      if (localStorage.getItem(discographyLayoutKey) === "grid") discographyLayout = "grid";
-    } catch { /* Optional layout preference. */ }
-  });
-  function setDiscographyLayout(layout: "list" | "grid") {
+  let discographyLayout = $state<DiscographyLayout>(readDiscographyLayout());
+  function setDiscographyLayout(layout: DiscographyLayout) {
     discographyLayout = layout;
-    try { localStorage.setItem(discographyLayoutKey, layout); } catch { /* Optional layout preference. */ }
+    saveDiscographyLayout(layout);
   }
   let releaseFilter = $state<"Albums" | "EPs" | "Singles" | "All">("Albums");
   let releaseQuery = $state("");
@@ -1417,7 +1412,7 @@
       <div class="catalog-controls" aria-label="Discography filters">
         <input bind:value={releaseQuery} placeholder="Search releases and loaded tracks" aria-label="Search discography" />
         <select bind:value={releaseFilter} aria-label="Release type"><option>Albums</option><option>EPs</option><option>Singles</option><option>All</option></select>
-        <button class="secondary" type="button" aria-label="Shared discography" aria-pressed={sharedDiscography} disabled={!selectedArtist} onclick={() => {
+        <button class="secondary shared-discography-toggle" type="button" aria-label="Shared discography" aria-pressed={sharedDiscography} disabled={!selectedArtist} onclick={() => {
           if (!selectedArtist) return;
           if (sharedDiscography) releaseProvider = selectedArtist.artist.provider;
           else {
@@ -1677,4 +1672,5 @@
   .artist-page .artist-provider-action{box-sizing:border-box;min-height:34px;height:auto;padding:.3rem .6rem;font-size:.8rem;line-height:1.2}
   .artist-page .artist-provider-action{display:inline-flex;vertical-align:middle;margin-top:0;margin-left:.5rem}
   .artist-page .catalog-controls>select,.artist-page .catalog-controls>label>select,.artist-page .edition-select select{appearance:none;-webkit-appearance:none;box-sizing:border-box;display:block;height:34px;min-height:34px;max-height:34px;padding:0 30px 0 9px;font-size:12px;line-height:18px;text-align:left;background-image:linear-gradient(45deg,transparent 50%,var(--muted,#a3a8ae) 50%),linear-gradient(135deg,var(--muted,#a3a8ae) 50%,transparent 50%);background-position:calc(100% - 14px) 50%,calc(100% - 10px) 50%;background-size:4px 4px;background-repeat:no-repeat}
+  .catalog-controls > .shared-discography-toggle{flex:0 0 auto;min-width:0;max-width:100%;white-space:normal}
 </style>

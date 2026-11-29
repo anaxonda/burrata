@@ -464,6 +464,31 @@ impl ArtistService {
         .await
     }
 
+    pub(crate) async fn musicbrainz_isrc_identifies_recording(
+        &self,
+        isrc: &str,
+        recording_id: &str,
+    ) -> bool {
+        if crate::recording_identity::normalize_isrc(isrc).as_deref() != Some(isrc)
+            || !valid_mbid(recording_id)
+        {
+            return false;
+        }
+        self.musicbrainz_json(
+            &format!("isrc/{isrc}"),
+            &[],
+            "playback.musicbrainz-isrc.v1",
+            isrc,
+            LIST_TTL,
+        )
+        .await
+        .is_ok_and(|data| {
+            data["recordings"].as_array().is_some_and(|rows| {
+                rows.len() == 1 && rows[0]["id"].as_str() == Some(recording_id)
+            })
+        })
+    }
+
     async fn discogs_json(
         &self,
         path: &str,

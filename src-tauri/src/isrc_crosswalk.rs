@@ -31,6 +31,8 @@ pub(crate) struct CrosswalkRecording {
     pub(crate) artist: String,
     pub(crate) contributors: Vec<String>,
     pub(crate) album: Option<String>,
+    #[serde(default)]
+    pub(crate) compilation: bool,
     pub(crate) track_position: Option<u32>,
     pub(crate) disk_number: Option<u32>,
     pub(crate) duration_seconds: u32,
@@ -82,6 +84,9 @@ pub(crate) fn parse(isrc: &str, body: &Value) -> Option<CrosswalkRecording> {
         artist,
         contributors,
         album: bounded_text(&body["album"]["title"]),
+        compilation: body["album"]["record_type"].as_str()
+            .or_else(|| body["record_type"].as_str())
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("compilation")),
         track_position: positive_u32(&body["track_position"]),
         disk_number: positive_u32(&body["disk_number"]),
         duration_seconds,
