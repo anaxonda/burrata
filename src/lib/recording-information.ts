@@ -107,10 +107,10 @@ function releaseCountry(value: unknown): string | null {
 
 export function normalizeRecordingIsrc(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  const normalized = (trimmed.length === 15 && trimmed[2] === "-" && trimmed[6] === "-" && trimmed[9] === "-"
-    ? trimmed.replaceAll("-", "") : trimmed).toUpperCase();
-  return /^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$/.test(normalized) ? normalized : null;
+  const trimmed = value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+  const normalized = trimmed.length === 15 && trimmed[2] === "-" && trimmed[6] === "-" && trimmed[9] === "-"
+    ? trimmed.replaceAll("-", "") : trimmed;
+  return /^[A-Za-z]{2}[A-Za-z0-9]{3}[0-9]{7}$/.test(normalized) ? normalized.toUpperCase() : null;
 }
 
 function normalizeText(value: string): string {

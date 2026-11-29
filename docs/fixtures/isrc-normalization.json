@@ -1,0 +1,19 @@
+[
+  { "input": "USBB40581215", "expected": "USBB40581215" },
+  { "input": " us-bb4-05-81215 ", "expected": "USBB40581215" },
+  { "input": "usbb40581215", "expected": "USBB40581215" },
+  { "input": "\tUSBB40581215\n", "expected": "USBB40581215" },
+  { "input": "\u0085USBB40581215\u00a0", "expected": "USBB40581215" },
+  { "input": "\ufeffUSBB40581215", "expected": null },
+  { "input": "US-B-B-4-05-81215", "expected": null },
+  { "input": "US‐BB4‐05‐81215", "expected": null },
+  { "input": "USBB 40581215", "expected": null },
+  { "input": "USBB4058121", "expected": null },
+  { "input": "U1BB40581215", "expected": null },
+  { "input": "USBB4O581215", "expected": null },
+  { "input": "USBB4058121５", "expected": null },
+  { "input": "USKB40581215", "expected": null },
+  { "input": "UſBB40581215", "expected": null },
+  { "input": "USBBı0581215", "expected": null },
+  { "input": "UßB40581215", "expected": null }
+]

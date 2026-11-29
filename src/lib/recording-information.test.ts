@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import isrcNormalization from "../../docs/fixtures/isrc-normalization.json";
 import type { Track } from "./types";
 import { createRecordingInformationLoader, normalizeRecordingIsrc } from "./recording-information";
+
+it.each(isrcNormalization)("normalizes ISRC $input according to the shared fixture", ({ input, expected }) => {
+  expect(normalizeRecordingIsrc(input)).toBe(expected);
+});
 
 const recordingId = "b7500000-1111-4111-8111-111111111111";
 const otherRecordingId = "c8500000-1111-4111-8111-111111111111";

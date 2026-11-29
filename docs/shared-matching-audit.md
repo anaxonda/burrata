@@ -2,7 +2,13 @@
 
 This is a source audit of the paths from Search and artist pages through album grouping and playback. It proposes a shared comparison contract and an order for implementation.
 
-## Where the rules differ today
+## Implementation since the audit
+
+The frontend now shares name and title comparisons for edition checks. The candidate gate folds accents and compares complete structured primary credits. Edition proof checks the ordered tracklist, including structured roles when present, with recording and release conflicts kept distinct. This addresses the original candidate-gate problems for Rita Payés and the joint Drake album. The sampled releases still need live verification across their providers. [Matching comparisons](../src/lib/matching-text.ts) · [Edition proof](../src/lib/release-edition-proof.ts)
+
+Merged Search and radio song metadata now use the recording information ISRC validator. It checks ASCII before uppercasing and applies the same Unicode whitespace rule as Rust. Both languages read the same fixture for valid canonical and printed ISRCs, whitespace, and rejected Unicode lookalikes. The comparison contract keeps Search relevance, verified catalog joins and native audio acceptance as separate decisions. [Merged identity](../src/lib/catalog-identity.ts) · [Recording information](../src/lib/recording-information.ts) · [ISRC fixture](fixtures/isrc-normalization.json)
+
+## Findings before implementation
 
 | Path | What it compares | What it can decide |
 | --- | --- | --- |

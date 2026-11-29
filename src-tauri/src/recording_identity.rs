@@ -1471,6 +1471,23 @@ fn trailing_feature_credit(value: &str) -> Option<(&str, &str)> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn normalizes_isrc_according_to_the_shared_fixture() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            input: String,
+            expected: Option<String>,
+        }
+        let cases: Vec<Case> = serde_json::from_str(include_str!(
+            "../../docs/fixtures/isrc-normalization.json"
+        ))
+        .unwrap();
+        for Case { input, expected } in cases {
+            assert_eq!(normalize_isrc(&input), expected, "{input:?}");
+        }
+    }
+
     #[test]
     fn upload_quality_markers_keep_presentation_labels_presentational() {
         for label in [

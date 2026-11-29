@@ -1,3 +1,4 @@
+import { normalizeRecordingIsrc } from "./recording-information";
 import type { Track } from "./types";
 
 /** Project a canonical radio-song listing ID into storage identity fields. */
@@ -26,15 +27,6 @@ function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
     : null;
-}
-
-function normalizedIsrc(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  const code = trimmed.length === 15 && trimmed[2] === "-" && trimmed[6] === "-" && trimmed[9] === "-"
-    ? trimmed.replaceAll("-", "").toUpperCase()
-    : trimmed.toUpperCase();
-  return /^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$/.test(code) ? code : undefined;
 }
 
 /**
@@ -84,7 +76,7 @@ export function radioSongTrackFromSnapshot(radio: RadioSongSnapshot): Track | nu
     ...(typeof identifiers.shazamId === "string" ? { shazamId: identifiers.shazamId } : {}),
     ...(typeof identifiers.appleMusicUrl === "string" ? { appleMusicUrl: identifiers.appleMusicUrl } : {}),
   } : null;
-  const isrc = normalizedIsrc(identifiers?.isrc);
+  const isrc = normalizeRecordingIsrc(identifiers?.isrc) ?? undefined;
 
   return {
     ...identity,
