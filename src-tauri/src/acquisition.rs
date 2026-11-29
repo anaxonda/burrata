@@ -8287,6 +8287,7 @@ impl AcquisitionManager {
     pub(crate) async fn refresh_playback_catalog_track(
         &self,
         track: &Track,
+        progress: Option<&watch::Sender<Option<Track>>>,
     ) -> Result<Option<Track>, String> {
         match track.provider.as_str() {
             "lastfm" => {
@@ -8294,7 +8295,7 @@ impl AcquisitionManager {
                     return Ok(None);
                 };
                 crate::artists::ArtistService::new(self.inner.store.clone())?
-                    .refresh_lastfm_top_track(track, &key)
+                    .refresh_lastfm_top_track(track, &key, progress)
                     .await
             }
             "beatport" | "traxsource" => {

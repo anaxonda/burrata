@@ -2718,7 +2718,7 @@ async fn resolve_inner(
             if early_catalog_refresh {
                 effective_track = refresh_incomplete_catalog(
                     effective_track, cancel.clone(), deadline,
-                    |request| async move { acquisition.refresh_playback_catalog_track(&request).await },
+                    |request, progress| async move { acquisition.refresh_playback_catalog_track(&request, Some(&progress)).await },
                 ).await?;
             }
             let excerpt_request_track = effective_track.clone();
@@ -3017,7 +3017,8 @@ async fn resolve_inner(
                 && (refresh_failure_kind == Some(ResolutionFailureKind::IdentityRejected)
                     || trace.identity_rejected_sources.lock().is_ok_and(|sources| !sources.is_empty()));
             if (refresh_after_identity_rejection || refresh_after_empty_search)
-                && !early_catalog_refresh && automatic_source && !*cancel.borrow() && !deadline.remaining().is_zero()
+                && late_catalog_refresh_allowed(early_catalog_refresh, &effective_track)
+                && automatic_source && !*cancel.borrow() && !deadline.remaining().is_zero()
             {
                 let fresh = tokio::select! {
                     biased;
@@ -3031,14 +3032,16 @@ async fn resolve_inner(
                             );
                             Some(fresh)
                         } else {
-                            tokio::time::timeout_at(
+                            let (progress, partial) = watch::channel(None);
+                            let result = tokio::time::timeout_at(
                                 deadline.cap(Duration::from_secs(4)),
-                                acquisition.refresh_playback_catalog_track(&effective_track),
+                                acquisition.refresh_playback_catalog_track(&effective_track, Some(&progress)),
                             )
                             .await
                             .ok()
                             .and_then(Result::ok)
-                            .flatten()
+                            .flatten();
+                            result.or_else(|| partial.borrow().clone())
                         }
                     } => fresh,
                 };
@@ -3066,6 +3069,32 @@ async fn resolve_inner(
                             _ => None,
                         };
                         if let Some(refresh_failed) = refresh_failed {
+                            // A late Last.fm proof was unavailable during the first
+                            // crosswalk pass. Bind its independently verified ISRC
+                            // before retrying source discovery.
+                            let proof = &refreshed.provenance["playbackLastfmMusicBrainzProof"];
+                            if refreshed.provider == "lastfm"
+                                && proof["verified"] == true
+                                && proof["isrcAuthority"] == "musicbrainz-exact-recording"
+                                && refreshed.provenance["manualFields"]["isrc"] != true
+                                && deadline.remaining() > Duration::from_secs(10)
+                            {
+                                if let Some(isrc) = crate::isrc_crosswalk::request_isrc(&refreshed)
+                                    .filter(|isrc| proof["isrc"].as_str() == Some(isrc.as_str()))
+                                {
+                                    let until = deadline.cap(crate::isrc_crosswalk::FOREGROUND_BUDGET);
+                                    let lookup = tokio::select! {
+                                        biased;
+                                        _ = wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
+                                        result = crate::isrc_crosswalk::lookup(store, &isrc, until) => result,
+                                    };
+                                    let recording = lookup.ok().and_then(crate::isrc_crosswalk::Lookup::recording)
+                                        .filter(|recording| recording.consistent_with(&refreshed));
+                                    if recording.is_some() {
+                                        effective_trace = effective_trace.with_isrc_crosswalk(recording);
+                                    }
+                                }
+                            }
                             result = resolve_inner_prepared(store, acquisition, &refreshed, selected, cancel.clone(),
                                 settings.clone(), &effective_trace, &refresh_failed, deadline, attempt_limit).await;
                         }
@@ -3127,12 +3156,20 @@ fn should_refresh_incomplete_catalog(track: &Track, selected: bool, settings: &S
         track.provider.as_str(),
         "beatport" | "traxsource" | "lastfm"
     ) && supports_catalog_playback_refresh(track)
-        && track.duration_seconds.is_none()
+        && (track.duration_seconds.is_none()
+            || (track.provider == "lastfm"
+                && crate::isrc_crosswalk::request_isrc(track).is_none()
+                && track.provenance["playbackLastfmMusicBrainzProof"]["verified"] != true))
         && track.provenance["manualFields"]["durationSeconds"] != true
         && track.local_path.is_none()
         && track.asset_id.is_none()
         && track.playback_range.is_none()
         && !source_resolution_is_pinned(track, selected, settings, true)
+}
+
+fn late_catalog_refresh_allowed(early_attempted: bool, track: &Track) -> bool {
+    !early_attempted || (track.provider == "lastfm"
+        && crate::isrc_crosswalk::request_isrc(track).is_none())
 }
 
 async fn refresh_incomplete_catalog<F, Fut>(
@@ -3142,7 +3179,7 @@ async fn refresh_incomplete_catalog<F, Fut>(
     fetch: F,
 ) -> Result<Track, String>
 where
-    F: FnOnce(Track) -> Fut,
+    F: FnOnce(Track, watch::Sender<Option<Track>>) -> Fut,
     Fut: std::future::Future<Output = Result<Option<Track>, String>>,
 {
     if *cancel.borrow() {
@@ -3158,10 +3195,11 @@ where
     if opportunity < Duration::from_millis(250) {
         return Ok(track);
     }
+    let (progress, partial) = watch::channel(None);
     let result = tokio::select! {
         biased;
         _ = wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
-        result = tokio::time::timeout(opportunity, fetch(track.clone())) => result,
+        result = tokio::time::timeout(opportunity, fetch(track.clone(), progress)) => result,
     };
     if *cancel.borrow() {
         return Err("Cancelled".into());
@@ -3170,10 +3208,12 @@ where
         .ok()
         .and_then(Result::ok)
         .flatten()
+        .or_else(|| partial.borrow().clone())
         .filter(|fresh| {
             fresh.duration_seconds
                 .or_else(|| fresh.provenance["playbackLastfmMusicBrainzProof"]["durationSeconds"].as_f64())
                 .is_some_and(|d| d.is_finite() && (1.0..=86_400.0).contains(&d))
+                || (fresh.provider == "lastfm" && fresh.provenance["playbackLastfmCandidates"].is_object())
         })
         .and_then(|fresh| refreshed_request_track(&track, &fresh))
         .unwrap_or(track))
@@ -10161,6 +10201,9 @@ impl ExactYoutubeRelease {
             return Err("ineligible");
         }
         let album = recording.album.as_deref().ok_or("missing_release")?;
+        if !crosswalk_album_compatible(track, album) {
+            return Err("edition_conflict");
+        }
         let position = recording
             .track_position
             .filter(|position| (1..=50).contains(position))
@@ -10404,6 +10447,11 @@ impl ExactYoutubeRelease {
             ..track.clone()
         }
     }
+}
+
+fn crosswalk_album_compatible(track: &Track, album: &str) -> bool {
+    track.album.as_deref().is_none_or(|requested|
+        crate::matching::normalize(requested) == crate::matching::normalize(album))
 }
 
 fn release_supports_requested_version(track: &Track, edition_title: &str) -> bool {
@@ -16712,8 +16760,13 @@ mod tests {
         let mut fresh = original.clone();
         fresh.provenance["playbackLastfmMusicBrainzProof"] = json!({"provider":"musicbrainz","verified":true,
             "artistMbid":artist,"recordingMbid":recording,"isrc":"USC4R2218190",
-            "isrcAuthority":"musicbrainz-exact-recording"});
-        assert_eq!(refreshed_request_track(&original, &fresh).unwrap().isrc.as_deref(), Some("USC4R2218190"));
+            "isrcAuthority":"musicbrainz-exact-recording", "album":"El Bueno Y El Malo", "durationSeconds":201.0});
+        let enriched = refreshed_request_track(&original, &fresh).unwrap();
+        assert_eq!(crate::isrc_crosswalk::request_isrc(&enriched).as_deref(), Some("USC4R2218190"));
+        assert!(crosswalk_album_compatible(&enriched, "El Bueno Y El Malo"));
+        assert!(!crosswalk_album_compatible(&enriched, "En Vivo en Los Angeles"));
+        assert_eq!(original.album, None);
+        assert_eq!(original.isrc, None);
         let mut manual = original.clone();
         manual.provenance["manualFields"] = json!({"isrc":true});
         assert!(refreshed_request_track(&manual, &fresh).unwrap().isrc.is_none());
@@ -21369,6 +21422,27 @@ mod incomplete_catalog_tests {
         }
     }
 
+    #[test]
+    fn lastfm_with_duration_but_without_recording_evidence_refreshes_early() {
+        let artist = "01234567-89ab-cdef-0123-456789abcdef";
+        let mut track = Track {
+            provider: "lastfm".into(),
+            provider_id: format!("{artist}:tres hermanos"),
+            title: "Tres Hermanos".into(),
+            artist: "Hermanos Gutiérrez".into(),
+            duration_seconds: Some(201.0),
+            provenance: json!({"source":"Last.fm top tracks","provider":"lastfm","artistRef":{"provider":"musicbrainz","id":artist}}),
+            ..Default::default()
+        };
+        let settings = Settings::default();
+        assert!(should_refresh_incomplete_catalog(&track, false, &settings));
+        track.isrc = Some("USC4R2218190".into());
+        assert!(!should_refresh_incomplete_catalog(&track, false, &settings));
+        track.isrc = None;
+        track.provenance["manualFields"] = json!({"durationSeconds":true});
+        assert!(!should_refresh_incomplete_catalog(&track, false, &settings));
+    }
+
     #[tokio::test]
     async fn exact_refresh_enriches_before_audio_attempts_without_mutating_saved_identity() {
         let track = request();
@@ -21379,7 +21453,7 @@ mod incomplete_catalog_tests {
             track.clone(),
             cancel,
             PlaybackDeadline::after(Duration::from_secs(5)),
-            |mut fresh| async move {
+            |mut fresh, _| async move {
                 fresh.duration_seconds = Some(286.0605);
                 Ok(Some(fresh))
             },
@@ -21401,7 +21475,7 @@ mod incomplete_catalog_tests {
                 track.clone(),
                 cancel,
                 PlaybackDeadline::after(Duration::from_secs(5)),
-                |mut fresh| async move {
+                |mut fresh, _| async move {
                     fresh.duration_seconds = Some(286.);
                     match variant {
                         0 => fresh.provider_id = "different".into(),
@@ -21429,7 +21503,7 @@ mod incomplete_catalog_tests {
             request(),
             cancel,
             PlaybackDeadline::after(Duration::from_secs(1)),
-            |_| async { panic!("must not fetch after cancel") },
+            |_, _| async { panic!("must not fetch after cancel") },
         )
         .await;
         assert_eq!(result.unwrap_err(), "Cancelled");
@@ -21440,7 +21514,7 @@ mod incomplete_catalog_tests {
             track.clone(),
             cancel,
             PlaybackDeadline::after(Duration::ZERO),
-            |_| async { panic!("must not fetch after deadline") },
+            |_, _| async { panic!("must not fetch after deadline") },
         )
         .await
         .unwrap();
@@ -21450,7 +21524,7 @@ mod incomplete_catalog_tests {
             track,
             cancel,
             PlaybackDeadline::after(Duration::from_secs(1)),
-            |_| async move {
+            |_, _| async move {
                 stop.send_replace(true);
                 Ok(Some(request()))
             },
@@ -21468,7 +21542,7 @@ mod incomplete_catalog_tests {
                 original.clone(),
                 cancel,
                 PlaybackDeadline::after(Duration::from_millis(600)),
-                |_| async move {
+                |_, _| async move {
                     if timeout {
                         std::future::pending::<()>().await;
                     }
@@ -21482,6 +21556,38 @@ mod incomplete_catalog_tests {
                 serde_json::to_value(original).unwrap()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn lastfm_partial_metadata_survives_proof_timeout_and_allows_retry() {
+        let artist = "01234567-89ab-cdef-0123-456789abcdef";
+        let original = Track {
+            provider: "lastfm".into(),
+            provider_id: format!("{artist}:tres hermanos"),
+            title: "Tres Hermanos".into(), artist: "Hermanos Gutiérrez".into(),
+            provenance: json!({"source":"Last.fm top tracks","provider":"lastfm",
+                "artistRef":{"provider":"musicbrainz","id":artist}}),
+            ..Default::default()
+        };
+        let (_stop, cancel) = watch::channel(false);
+        let refreshed = refresh_incomplete_catalog(
+            original.clone(), cancel, PlaybackDeadline::after(Duration::from_millis(600)),
+            |mut fresh, progress| async move {
+                fresh.duration_seconds = Some(201.0);
+                fresh.provenance["playbackLastfmCandidates"] = json!({"album":"El Bueno Y El Malo","verified":false});
+                progress.send_replace(Some(fresh));
+                std::future::pending::<Result<Option<Track>, String>>().await
+            },
+        ).await.unwrap();
+        assert_eq!(refreshed.duration_seconds, Some(201.0));
+        assert_eq!(refreshed.provenance["playbackLastfmCandidates"]["album"], "El Bueno Y El Malo");
+        assert!(refreshed.isrc.is_none());
+        assert!(late_catalog_refresh_allowed(true, &refreshed));
+        assert!(original.duration_seconds.is_none());
+        let mut proven = refreshed;
+        proven.isrc = Some("USC4R2218190".into());
+        assert!(!late_catalog_refresh_allowed(true, &proven));
+        assert!(late_catalog_refresh_allowed(false, &proven));
     }
 
     #[test]
@@ -21831,6 +21937,11 @@ mod play_anyway_tests {
     #[test]
     fn isrc_release_lookup_does_not_replace_an_explicit_different_edition() {
         let mut track = request();
+        track.album = Some("El Bueno Y El Malo".into());
+        assert!(crosswalk_album_compatible(&track, "El bueno y el malo"));
+        assert!(!crosswalk_album_compatible(&track, "En Vivo en Los Angeles"));
+        track.album = None;
+        assert!(crosswalk_album_compatible(&track, "El Bueno Y El Malo"));
         track.version = Some("Live, 2021-01-31: The Show".into());
         assert!(release_supports_requested_version(
             &track,
