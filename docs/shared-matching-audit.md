@@ -8,6 +8,8 @@ The frontend now shares canonicalization and Latin accent folding between Search
 
 Merged Search and radio song metadata now use the recording information ISRC validator. It checks ASCII before uppercasing and applies the same Unicode whitespace rule as Rust. Both languages read the same fixture for valid canonical and printed ISRCs, whitespace, and rejected Unicode lookalikes. The comparison contract keeps Search relevance, verified catalog joins and native audio acceptance as separate decisions. [Merged identity](../src/lib/catalog-identity.ts) · [Recording information](../src/lib/recording-information.ts) · [ISRC fixture](fixtures/isrc-normalization.json)
 
+The Luna 6 Rust fixture passed through the existing held-out matcher harness, which imports the production recording identity source. It reused the small offline target and ran in a 2 GiB no-swap scope (22.49 s, 664,612 KiB peak RSS, seven compiler warnings). The desktop crate still needs its own build and playback checks.
+
 ## Findings before implementation
 
 | Path | What it compares | What it can decide |
