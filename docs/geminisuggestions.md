@@ -1,4 +1,72 @@
-# Suggestions for `docs/nov-todo-plan.md`
+# Suggestions and Audit Notes for `docs/nov-todo-plan.md`
+
+## Audit Update (2026-11-28)
+
+Audit of [nov-todo-plan.md](nov-todo-plan.md) (354 lines) and [shared-matching-audit.md](shared-matching-audit.md) against the current git state and codebase as of 2026-11-28.
+
+> [!NOTE]
+> Several 2026-11-27 items below were subsequently addressed on `codex/reconciled-v0.1.65` / `codex/merged-catalog-plan` and in the working tree: Monochrome vs. Tidal ID separation in `catalog-identity.ts`, independent `mergedMode` toggle and stable row keys in `SearchPanel.svelte`, bidirectional `catalog_artist_crosswalk.rs`, Lidarr 2 MiB / 1.5 s bounds, `main-pane` CSS container queries in `desktop-layout.css`, `Top tracks` source dropdown/pagination plumbing, and `playbackLastfmCandidates` extraction in `artists.rs`. The sections below capture the remaining and newly introduced problems.
+
+### 1. Critical Process & Git Hygiene Problems
+
+1. **Workspace branch contradicts the plan's reconciliation state:**
+   - [nov-todo-plan.md](nov-todo-plan.md) L147 marks `[x]` that work was reconciled onto `codex/reconciled-v0.1.65`, and L196 states follow-up work lives on `codex/merged-catalog-plan`.
+   - In reality, the active workspace is still checked out on `codex/playback-reliability-20261114` (`5e73877`, pre-reconciliation) with **60 modified + 24 untracked files** uncommitted, and it has diverged from `codex/merged-catalog-plan` (`a895ad6`) on 9 tracked files (`+618 / -77` lines) plus new/edited code such as `release_group()` in [lidarr_metadata.rs](../src-tauri/src/lidarr_metadata.rs) that is not on `codex/merged-catalog-plan`.
+   - L315 also records that the November 28 binary (`de309888...`) was built *"on the current worktree"* rather than a clean commit.
+   - **Action:** Reconcile the current working tree onto `codex/merged-catalog-plan` (or a clean descendant branch) with discrete commits before starting the next UI/matching round, and anchor every qualified binary to a clean git SHA.
+2. **Top-half vs. bottom-half checklist drift remains:**
+   - Lines 6–9, 13–15, 19, 25–26, 59, and 108 still show `[ ]` / `[~]` / *"not built"* even though the same items are verified or superseded in lines 120–325. Archive lines 1–122 so the active plan has a single source of truth.
+
+### 2. Contradictions & Design Tensions
+
+1. **Expanded Now Playing artwork default flip-flop (L237 vs. L347):**
+   - L237 marked `[x]` switching expanded Now Playing ([NowPlayingView.svelte](../src/NowPlayingView.svelte)) to `fit="contain"` so 16:9 thumbnails (*Elegantly Wasted*, `1280×720`) wouldn't crop faces/text.
+   - L347 now asks to restore crop-to-fill (`Fill`) by default with a `Show full artwork` opt-in.
+   - Flipping back to `Fill` re-introduces the 280 px side-cropping bug on 16:9 artwork and still does **not** fix the *Juicebox* (`xHAeTCdJPQs`) letterbox bars baked into the YouTube thumbnail pixels. The proper fix for *Juicebox* is L348 (preferring Cover Art Archive / release art over YouTube video thumbnails, or trimming baked-in pillarbox bars), rather than reverting the global default back to cropping.
+2. **Library header / tab-strip overlap (L39 vs. L321 vs. L344):**
+   - L39 has an "On hold" ~960 px header/tab overlap item, L321 marks ~955 px checked, and L344 opens a new ~658 px header/tab spacing item.
+   - In [desktop-layout.css](../src/desktop-layout.css), `main > header` wraps only at `@container main-pane (max-width: 600px)`. At ~960 px window width with an expanded ~260 px sidebar (or ~658 px with a collapsed 64 px sidebar), `main-pane` lands around **594–700 px** (right above the `600px` rule), while `.library-view-tabs` in [style.css](../src/style.css) has only `4px` top padding and a right-edge fade mask. Consolidate L39 and L344 into one `main-pane` container-query audit covering 550–750 px (including with Queue/Info open).
+3. **Parallel UI/catalog work vs. shared matching contract (L338 vs. L151/L170/L339):**
+   - [shared-matching-audit.md](shared-matching-audit.md) lays out an explicit order, but L338–354 queues large UI and grouping changes alongside it. Gate album/artist grouping UI changes on steps 1–2 of the shared contract landing first.
+
+### 3. Code-Verified Bugs & Gaps in Planned Items
+
+1. **Merged grouping lost same-provider distinct-ID protection ([catalog-identity.ts](../src/lib/catalog-identity.ts)):**
+   - `compatible()` no longer prevents two items from the **same** provider with **different** `entity.id` values from merging if they share a normalized external link (e.g., two artists/channels sharing a Bandcamp label URL or YouTube link). Restore the same-provider distinct-ID guard in `compatible()` and cover it in [shared-matching-audit.md](shared-matching-audit.md).
+2. **Lidarr routing rejects multi-artist releases & incurs double latency on classical/joint albums ([lidarr_metadata.rs](../src-tauri/src/lidarr_metadata.rs), [artists.rs](../src-tauri/src/artists.rs)):**
+   - `lidarr_metadata::album` (`artists.len() != 1`) and `release_group` (`track["ArtistId"] != artist_id`) return `None` for *all* joint-credit albums and compilations. Because `artists.rs` awaits Lidarr first (up to 1.5 s) before falling back to MusicBrainz, joint releases (*PARTYNEXTDOOR & Drake*) and compilations pay Lidarr + MusicBrainz latency sequentially.
+   - `lidarr_metadata::get` caps responses at `MAX_BODY = 2 MiB`; large classical artist responses (e.g., Bach's 5,829 embedded albums) can hit the byte limit and pay the Lidarr round-trip before falling back to MusicBrainz.
+   - As L348 notes, `lidarr_metadata` also drops cover image fields.
+3. **YouTube Music Top Tracks: Bach policy & cache/pagination issues (L328–330):**
+   - **L328 (Bach YTM Top Tracks):** [playback-matching-research-2026-11-26.md](playback-matching-research-2026-11-26.md) already documented that YTM's Bach Top Songs shelf includes *other composers' works* (Swan Lake, Satie) and mixes performers without performer attribution. Exclude classical composers from unverified name-based YTM artist linking, and evaluate whether YTM Top Tracks is appropriate as a composer default.
+   - **L329–330 (The Strokes 5-track cap & auto-fetch):** In [youtube_music/catalog.rs](../src-tauri/src/youtube_music/catalog.rs), `top_track_endpoint` checks `bottomEndpoint` / `title.runs[0]` / `bottomText.runs[0]`, whereas YTM artist shelves can place the "More" endpoint on `header.musicCarouselShelfBasicHeaderRenderer.moreContentButton` (like `parse_artist_page`). Also `TOP_TRACK_PAGE_CACHE` caches pages for 6 hours (`BROWSE_TTL`), so bump the cache namespace (`v1` → `v2`) when changing pagination so stale `next_cursor: None` entries do not stick. Keep L330's background second-page fetch scoped to the currently active Top Tracks provider rather than eagerly loading all `topRefs`.
+4. **Sparse Last.fm playback failures (`Doomix Edit`, `You Only Live Once`, `Hard to Explain` — L350–351):**
+   - In [artists.rs](../src-tauri/src/artists.rs), `refresh_lastfm_top_track` only runs `lastfm_recording_evidence` when `provenance["artistRef"]["provider"] == "musicbrainz"`. Last.fm rows from other provider pages or missing that ref skip MusicBrainz ISRC/credit corroboration.
+   - Even when `lastfm_top_track_metadata` runs, `album` and `recordingMbid` stay in `provenance["playbackLastfmCandidates"]` (`verified: false`). If MusicBrainz misses or times out, Flexible mode (now the default for new users) evaluates candidates with no duration and no version, allowing SoundCloud remixes (`Doomix Edit`) or wrong-artist tracks (`Flame - You Only Live Once`) to pass. Explicitly fence sparse requests (missing both duration and verified version/release) from auto-accepting remixes/edits or uncorroborated SoundCloud uploads in Flexible mode.
+5. **Pinned YouTube Music vs. explicit user choice (L153, [playback_sources.rs](../src-tauri/src/playback_sources.rs)):**
+   - `exact_youtube_music_selection(track)` matches both a user explicitly clicking a YouTube Music search/album row and an automatic pick by Merged Search's `preferredPlaybackRow`. Tag auto-selected variants (e.g., `"autoSelectedVariant": true` in provenance) so L153 can reliably distinguish automatic routing from an explicit source choice.
+
+### 4. Things Not Yet Considered
+
+1. **Playback qualification debt (`0/34` exact starts on the last full run):**
+   - L324 holds off playback testing while UI/catalog changes accumulate, yet L212 recorded **22 unverified/unavailable, 5 no-match, 3 timeouts, and 4 probable-only starts (0 exact)** on the 34-case failure roster on the prior release binary. Gate `0.1.66` on **both** the 34-case failure roster **and** a 20–30 track healthy-baseline regression set (plus local-file preference checks).
+2. **Subsonic / Jellyfin album-ID convergence can orphan playlists & bookmarks (L343):**
+   - Converging 18 stale cached `subsonic` IDs onto a single Various Artists album ID (`25 ans de Radio Nova`) during background refresh could orphan existing playlists, `track_bookmarks`, or `verified_playback_sources` keyed to the old IDs unless ID remapping/alias preservation is verified.
+3. **Unbounded `Queue all` & eager menu hydration (L335–336, L346):**
+   - [ClassicalWorks.svelte](../src/ClassicalWorks.svelte) loads up to `10,000` tracks. `Queue all` for a prolific composer needs a confirmation threshold / cap and undo integration so it does not stall IPC or bloat persisted queue state.
+   - When unifying right-click and `…` menus (L335), avoid patterns like [App.svelte](../src/App.svelte) firing async `matchArtistPlaybackSources` on context-menu open, which introduces menu latency and stale-target races.
+4. **Composer portrait & alias resolution rate-limit & pagination impact (L345):**
+   - Resolving missing MusicBrainz IDs for unlinked composers against MusicBrainz's 1 req/s limit will take minutes on large classical libraries if run on view open. Run it in the throttled, pausable background enrichment worker and persist resolved composer IDs in SQLite so server-side pagination and counts remain consistent.
+5. **Cache-version discipline across rapid parser fixes:**
+   - `youtube_music/catalog.rs`, `artists.rs`, `lidarr_metadata.rs`, and `catalog_artist_crosswalk.rs` cache payloads for 6 hours to 30 days. Bump cache namespace versions (`v1` → `v2`) whenever changing extracted fields or pagination cursors so stale caches do not mask fixes or reintroduce bugs in live checks.
+6. **CI AcoustID secret gap (L149):**
+   - Confirmed unset on GitHub Actions (`anaxonda/burrata`) on Nov 27: CI-built releases currently ship without built-in AcoustID fingerprinting unless a user supplies their own key. Decide before `0.1.66` whether to provision the secret (subject to AcoustID's non-commercial terms) or document the limitation in release notes/diagnostics.
+7. **Debug Tokio worker stack overflow (L297):**
+   - Debug builds segfaulted on Tokio workers without `RUST_MIN_STACK=16777216` during `resolve_inner` / source preparation. Audit deep async futures (`Box::pin` boundaries or `thread_stack_size` on the Tokio runtime) before adding more nested resolution paths.
+
+---
+
+## Earlier Notes (2026-11-27)
 
 Review based on inspecting [nov-todo-plan.md](nov-todo-plan.md), [playback-matching-research-2026-11-26.md](playback-matching-research-2026-11-26.md), [discography-catalog-comparison-2026-11-26.md](discography-catalog-comparison-2026-11-26.md), git state, and the current codebase (including uncommitted worktree changes) as of 2026-11-27.
 
