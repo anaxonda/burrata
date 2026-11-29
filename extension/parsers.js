@@ -93,9 +93,10 @@ function parseJsonScripts(doc, selectors='script#__NEXT_DATA__,script[type="appl
 }
 function normalizedIsrc(value){
   if(typeof value!=='string')return null;
-  const trimmed=value.trim().toUpperCase();
-  const code=/^[A-Z]{2}-[A-Z0-9]{3}-[0-9]{2}-[0-9]{5}$/.test(trimmed)?trimmed.replaceAll('-',''):trimmed;
-  return /^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$/.test(code)?code:null;
+  const trimmed=value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu,'');
+  const code=trimmed.length===15&&trimmed[2]==='-'&&trimmed[6]==='-'&&trimmed[9]==='-'
+    ?trimmed.replaceAll('-',''):trimmed;
+  return /^[A-Za-z]{2}[A-Za-z0-9]{3}[0-9]{7}$/.test(code)?code.toUpperCase():null;
 }
 function shazamTrack(value){
   const track=value?.track&&typeof value.track==='object'?value.track:value;

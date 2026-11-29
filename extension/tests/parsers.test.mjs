@@ -395,6 +395,16 @@ test('Beatport real row retains independent ranks when several recordings are re
   assert.equal(extract(make('bad-code'),'https://www.shazam.com/charts/top-200/world').entries[0].isrc,null);
  });
 
+test('Shazam ISRC normalization matches the shared recording fixture', () => {
+ const cases = JSON.parse(readFileSync(new URL('../../docs/fixtures/isrc-normalization.json', import.meta.url), 'utf8'));
+ const tracks = cases.map(({ input }, index) => ({
+  rank: index + 1, key: String(1000 + index), title: `Track ${index + 1}`, subtitle: 'Fixture artist', isrc: input,
+ }));
+ const page = doc(`<script type="application/json">${JSON.stringify({ tracks })}</script>`);
+ const result = extract(page, 'https://www.shazam.com/charts/top-200/world');
+ assert.deepEqual(result.entries.map(entry => entry.isrc), cases.map(row => row.expected));
+});
+
 test('Bandcamp album retains artwork, release, page links and public credits without audio URLs',()=>{
  const url='https://artist.bandcamp.com/album/release';
  const data={artist:'Artist',album_title:'Release',art_id:12345,album_release_date:'2026-10-01',current:{about:'Album description',credits:'Recorded by Artist'},trackinfo:[{track_id:7,title:'Song',title_link:'/track/song',track_num:1,duration:123,file:{'mp3-128':'https://cdn.invalid/secret?token=private'}}]};
