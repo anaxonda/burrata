@@ -13,6 +13,7 @@
   import { safeArtworkUrl, safeArtworkUrls } from "./lib/artwork-url";
   import { musicBrainzCover } from "./lib/catalog-artwork";
   import { groupCatalogItems, searchCatalogIdentity, verifiedSearchPlaybackLinks } from "./lib/catalog-identity";
+  import { accentFoldMatchingText, canonicalMatchingText } from "./lib/matching-text";
   import { isLinkedAudioSearchCandidate } from "./lib/preview-source";
   import ArtworkImage from "./ArtworkImage.svelte";
   import TrackList from "./TrackList.svelte";
@@ -1115,8 +1116,7 @@
       });
     }
   }
-  const comparableCatalogName = (value: string) => value.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
-  const nominationName = (value: string) => comparableCatalogName(value).normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const nominationName = (value: string) => accentFoldMatchingText(canonicalMatchingText(value));
   const artistNameTokens = (value: string) => {
     const name = nominationName(value);
     return name.replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim() || name;

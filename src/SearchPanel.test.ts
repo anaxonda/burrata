@@ -405,26 +405,29 @@ describe("SearchPanel", () => {
     } else expect(inspection).not.toHaveProperty("groups");
   });
 
-  it("places an exact artist match ahead of earlier source results", async () => {
+  it.each([
+    ["the strokes", "The Strokes Tribute Band", "The Strokes"],
+    ["Αλέξης", "Αλεξης", "Αλέξης"],
+  ])("ranks an exact artist match for %s ahead of earlier source results", async (query, other, exact) => {
     storage.set("burrata.discovery.search-scope.v2", JSON.stringify({
       mode: "online", sourceId: "merged", sourceIds: ["bandcamp", "youtube-music"],
     }));
     const target = render({
-      initialSources: undefined, query: "the strokes",
+      initialSources: undefined, query,
       availableSources: [
         { id: "bandcamp", name: "Bandcamp", kinds: ["artist"] },
         { id: "youtube-music", name: "YouTube Music", kinds: ["artist"] },
       ],
       searchSource: async ({ sourceIds }: { sourceIds: string[] }) => ({
         complete: true, results: sourceIds[0] === "bandcamp"
-          ? [{ id: "tribute", kind: "artist", sourceId: "bandcamp", title: "The Strokes Tribute Band" }]
-          : [{ id: "strokes", kind: "artist", sourceId: "youtube-music", title: "The Strokes" }],
+          ? [{ id: "other", kind: "artist", sourceId: "bandcamp", title: other }]
+          : [{ id: "exact", kind: "artist", sourceId: "youtube-music", title: exact }],
       }),
     });
     await settle();
     const rows = target.querySelectorAll('[aria-label="Merged catalogs results"] article');
-    expect(rows[0]?.textContent).toContain("The Strokes");
-    expect(rows[0]?.textContent).not.toContain("Tribute");
+    expect(rows[0]?.textContent).toContain(exact);
+    expect(rows[0]?.textContent).not.toContain(other);
   });
 
   it("ranks a linked artist with a leading article ahead of exact titles in merged All", async () => {
