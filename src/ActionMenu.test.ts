@@ -71,10 +71,12 @@ describe("shared action menu frame", () => {
     const children = createRawSnippet(() => ({
       render: () => `<div>
         <a href="https://example.test/">Open source</a>
-        <details><summary>Sources and editions</summary><button>Closed source action</button></details>
+        <details><summary>Sources and editions</summary><details open><summary>Nested sources</summary><button>Closed source action</button></details></details>
         <details><summary tabindex="-1">Skipped</summary></details>
         <details hidden><summary>Hidden</summary></details>
         <details aria-hidden="true"><summary>Aria hidden</summary></details>
+        <div inert><button>Inert action</button></div>
+        <button disabled>Disabled action</button>
       </div>`,
     }));
     const instance = mount(ActionMenu, { target: document.body, props: { label: "Artist actions", title: "Artist", onClose: vi.fn(), children } });
@@ -85,7 +87,7 @@ describe("shared action menu frame", () => {
     const source = dialog.querySelector<HTMLAnchorElement>("a")!;
     const disclosure = dialog.querySelector<HTMLElement>("summary")!;
     const close = dialog.querySelector("header button")!;
-    for (const element of [close, source, ...dialog.querySelectorAll("summary")]) {
+    for (const element of [source, ...dialog.querySelectorAll("summary, button")]) {
       vi.spyOn(element, "getClientRects").mockReturnValue([new DOMRect(0, 0, 40, 20)] as unknown as DOMRectList);
     }
     source.focus();
@@ -98,5 +100,13 @@ describe("shared action menu frame", () => {
     expect(document.activeElement).toBe(close);
     close.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
     expect(document.activeElement).toBe(disclosure);
+    for (const [key, expected] of [["Home", source], ["End", disclosure], ["ArrowDown", source], ["ArrowUp", disclosure]] as const) {
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      expect(document.activeElement).toBe(expected);
+    }
+    disclosure.closest("details")!.open = true;
+    const nestedAction = [...dialog.querySelectorAll("button")].find(button => button.textContent === "Closed source action")!;
+    disclosure.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(nestedAction);
   });
 });

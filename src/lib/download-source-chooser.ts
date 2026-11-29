@@ -58,6 +58,10 @@ export function groupDownloadCandidates(
   }
   const configured = [preferredProvider, ...providerOrder].filter(Boolean);
   const names = [...buckets.keys()].sort((a, b) => {
+    const preferred = Number(b === preferredProvider) - Number(a === preferredProvider);
+    if (preferred) return preferred;
+    // A public Bandcamp MP3 is the last quality option unless explicitly pinned.
+    if (sort === "quality" && (a === "bandcamp" || b === "bandcamp")) return Number(a === "bandcamp") - Number(b === "bandcamp");
     const ai = configured.indexOf(a), bi = configured.indexOf(b);
     if (ai >= 0 || bi >= 0) return (ai < 0 ? Infinity : ai) - (bi < 0 ? Infinity : bi) || a.localeCompare(b);
     return a.localeCompare(b);

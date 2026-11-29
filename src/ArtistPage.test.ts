@@ -50,6 +50,87 @@ function render(props: Record<string, unknown>) {
 }
 
 describe("ArtistPage", () => {
+  const storefront = { provider: "bandcamp", id: "https://fixture.bandcamp.com" } as const;
+  function labelRelease(id: string, title: string, credit: string): ArtistReleaseRef {
+    const sourceUrl = `${storefront.id}/album/${id}`;
+    return {
+      ...release(id, title, sourceUrl, "Album"), release: { provider: "bandcamp", id: `album:${id}` },
+      label: "Fixture label", credits: [{ name: credit, role: "artist credit", sourceUrl }],
+    };
+  }
+
+  it("shows only credited releases when an artist links a Bandcamp label", async () => {
+    const ref = artist("fixture", "Hermanos Gutiérrez");
+    const related = labelRelease("1", "Credited release", "Hermanos Gutierrez");
+    const other = labelRelease("2", "Another artist’s release", "Someone Else");
+    const getArtistReleases = vi.fn(async () => ({
+      ...emptyReleasePage(storefront.id, [related, other]), artist: storefront,
+    }));
+    const target = render({
+      initialArtistRef: ref.artist, initialSection: "releases", getArtistReleases,
+      getArtistProfile: async () => ({ ...profile(ref), links: [{ label: "Bandcamp", url: `${storefront.id}/music` }] }),
+      onOpenArtistProvider: vi.fn(),
+    });
+    await settle();
+    expect(getArtistReleases).toHaveBeenCalledWith(storefront, null);
+    expect([...target.querySelectorAll(".release-card .album-title")].map(item => item.textContent)).toEqual(["Credited release"]);
+    expect(target.querySelector('.artist-provider-menu a[href="https://fixture.bandcamp.com"]')).not.toBeNull();
+    expect([...target.querySelectorAll(".artist-provider-menu button")].some(button => button.textContent === "Open in Bandcamp")).toBe(false);
+    target.querySelector<HTMLButtonElement>('[aria-label="Shared discography"]')!.click();
+    await settle();
+    const source = target.querySelector<HTMLSelectElement>('[aria-label="Source provider"]')!;
+    expect(source.querySelector('option[value="bandcamp"]')?.textContent).toBe("Bandcamp");
+    source.value = "bandcamp";
+    source.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect([...target.querySelectorAll(".release-card .album-title")].map(item => item.textContent)).toEqual(["Credited release"]);
+  });
+
+  it("opens a Bandcamp label directly without exposing artist actions", async () => {
+    const label = { artist: storefront, name: "Fixture label", artistType: "Label", sourceUrl: storefront.id };
+    const items = [labelRelease("1", "One release", "First Artist"), labelRelease("2", "Two releases", "Second Artist")];
+    const onOpenArtistProvider = vi.fn();
+    const onBrowseArtistProvider = vi.fn();
+    const target = render({
+      initialArtistRef: storefront, getArtistProfile: async () => profile(label, { ...emptyReleasePage(storefront.id, items), artist: storefront }),
+      onOpenArtistProvider, onBrowseArtistProvider,
+    });
+    await settle();
+    expect(target.querySelector(".artist-heading")?.textContent).toContain("Bandcamp label");
+    expect([...target.querySelectorAll('[aria-label="Artist sections"] button')].map(button => button.textContent)).toEqual(["Discography"]);
+    expect(target.querySelector(".artist-actions")?.textContent).not.toContain("Save artist");
+    expect(target.querySelector(".artist-provider-menu button")).toBeNull();
+    expect(target.querySelector(".release-list")?.textContent).toContain("First Artist");
+    expect(target.querySelector(".release-list")?.textContent).toContain("Second Artist");
+  });
+
+  it("keeps Bandcamp tracklists lazy and browseable when playback is disabled", async () => {
+    const band = { artist: storefront, name: "Fixture Band", sourceUrl: storefront.id };
+    const album = { ...labelRelease("1", "Browseable album", band.name), label: null };
+    const track: Track = {
+      id: "bandcamp:123", provider: "bandcamp", providerId: "123", sourceUrl: `${storefront.id}/track/song`,
+      title: "Album song", artist: band.name, releaseDate: "2024-06-03", favorite: false, provenance: {},
+    };
+    const getReleaseTracks = vi.fn(async () => [track]);
+    const target = render({
+      initialArtistRef: storefront, bandcampPlaybackEnabled: false, getReleaseTracks,
+      getArtistProfile: async () => profile(band, { ...emptyReleasePage(storefront.id, [album]), artist: storefront }),
+      onPlayTrack: vi.fn(), onQueueTracks: vi.fn(), onDownloadAlbum: vi.fn(),
+    });
+    await settle();
+    expect(getReleaseTracks).not.toHaveBeenCalled();
+    expect(target.querySelector(".album-card-meta")?.textContent).not.toContain("2024-06-03");
+    for (const action of ["Play album", "Queue album", "Download album"]) {
+      expect(target.querySelector<HTMLButtonElement>(`[aria-label="${action} Browseable album"]`)?.disabled).toBe(true);
+    }
+    expect(target.querySelector(".release-card")?.textContent).toContain("Bandcamp playback is disabled.");
+    [...target.querySelectorAll<HTMLButtonElement>(".release-card button")].find(button => button.textContent === "Tracks")!.click();
+    await settle();
+    expect(getReleaseTracks).toHaveBeenCalledWith(album, storefront, expect.any(AbortSignal));
+    expect(target.querySelector('[aria-label="Browseable album tracks"]')?.textContent).toContain("Album song");
+    expect(target.querySelector(".album-card-meta")?.textContent).toContain("2024-06-03");
+  });
+
   it("reports a verified route artist name for a bare provider identity", async () => {
     const ref = { ...artist("fixture", "Verified Catalog Artist"),
       artist: { provider: "youtube-music" as const, id: "UCaaaaaaaaaaaaaaaaaaaaaa" } };
@@ -92,7 +173,7 @@ describe("ArtistPage", () => {
     [...target.querySelectorAll<HTMLButtonElement>('.release-actions button')].find(button=>button.textContent?.trim()==='Save album')!.click();await settle();
     expect(save).toHaveBeenCalledWith(songs,album);
     expect(playlist).not.toHaveBeenCalled();
-    expect(target.querySelector('.album-save-status')?.textContent).toContain('Album saved to library');
+    await vi.waitFor(() => expect(target.querySelector('.album-save-status')?.textContent).toContain('Album saved to library'));
   });
 
   it("lets a host with global navigation hide the duplicate search-results button", async () => {
@@ -157,7 +238,7 @@ describe("ArtistPage", () => {
     menu.querySelector<HTMLButtonElement>('[aria-label="Download album The Parisian Series"]')!.click();
     await settle();
     expect(onDownloadAlbum).toHaveBeenCalledWith(songs, album);
-    expect(target.querySelector('[role="status"]')?.textContent).toContain("Album download failed: music folder is unavailable");
+    await vi.waitFor(() => expect(target.querySelector('[role="status"]')?.textContent).toContain("Album download failed: music folder is unavailable"));
   });
   it("deduplicates the same Monochrome edition returned in both albums and releases before keyed rendering", async () => {
     const ref = { provider: "monochrome" as const, id: "154167137894666240" };
@@ -550,6 +631,33 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".tabs button.active")?.textContent).toBe("Discography");
   });
 
+  it("dismisses the artist provider menu on Escape and returns focus to its trigger", async () => {
+    const ref = artist("provider-menu", "Menu Artist");
+    const target = render({ initialArtistRef: ref.artist, getArtistProfile: async () => profile(ref) });
+    await settle();
+    const menu = target.querySelector<HTMLDetailsElement>(".artist-page > .artist-heading .artist-provider-menu")!;
+    const trigger = menu.querySelector("summary")!;
+    const link = menu.querySelector("a")!;
+    menu.open = true;
+    link.focus();
+    expect(document.activeElement).toBe(link);
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    link.dispatchEvent(escape);
+    expect(menu.open).toBe(false);
+    expect(escape.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(trigger);
+
+    const escapeWhileClosed = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    trigger.dispatchEvent(escapeWhileClosed);
+    expect(escapeWhileClosed.defaultPrevented).toBe(false);
+
+    menu.open = true;
+    target.querySelector('[aria-label="Artist sections"] button')!.dispatchEvent(
+      new MouseEvent("pointerdown", { bubbles: true }),
+    );
+    expect(menu.open).toBe(false);
+  });
+
   it("shows album loading and errors without expanding tracks, and closes the action menu", async () => {
     const ref = artist("pending", "Pending Artist");
     const album = release("pending-album", "Pending Record", "https://musicbrainz.org/release/pending", "Album");
@@ -804,18 +912,23 @@ describe("ArtistPage", () => {
     const old = artist("old-artist", "Old Artist"); const next = artist("new-artist", "New Artist");
     const album = release("old-album", "Old Record", "https://musicbrainz.org/release/old-album", "Album");
     let finishTracks!: (tracks: import("./lib/types").Track[]) => void;
+    let loadSignal: AbortSignal | undefined;
     const songs = [{ id: "old-song", provider: "musicbrainz", providerId: "old-song", sourceUrl: "", artist: "Old Artist", title: "Late Result", favorite: false, provenance: {} }];
     const onPlayTrack = vi.fn();
     const target = render({ artistName: "Artist", initialSection: "releases", onPlayTrack,
       searchArtists: async () => ({ query: "Artist", page: 1, pageSize: 25, hasMore: false, results: [old, next], warnings: [] }),
       getArtistProfile: async (ref: { id: string }) => profile(ref.id === old.artist.id ? old : next, emptyReleasePage(ref.id, ref.id === old.artist.id ? [album] : [])),
-      getReleaseTracks: () => new Promise((resolve) => { finishTracks = resolve; }),
+      getReleaseTracks: (_release: ArtistReleaseRef, _artist: ArtistRef, signal: AbortSignal) =>
+        new Promise((resolve) => { finishTracks = resolve; loadSignal = signal; }),
     });
     await settle(); target.querySelector<HTMLButtonElement>(".artist-result")!.click(); await settle();
     [...target.querySelectorAll<HTMLButtonElement>(".release-actions button")].find((button) => button.textContent === "Play album")!.click();
+    await settle();
+    expect(loadSignal?.aborted).toBe(false);
     target.querySelector<HTMLButtonElement>(".back")!.click(); await settle();
     [...target.querySelectorAll<HTMLButtonElement>(".artist-result")].find((button) => button.textContent?.includes("New Artist"))!.click(); await settle();
     finishTracks(songs); await settle();
+    expect(loadSignal?.aborted).toBe(true);
     expect(target.querySelector(".artist-heading h2")?.textContent).toBe("New Artist");
     expect(onPlayTrack).not.toHaveBeenCalled();
   });
@@ -986,7 +1099,7 @@ describe("ArtistPage", () => {
     await settle();
     target.querySelector<HTMLButtonElement>(".album-title")!.click();
     await settle();
-    expect(getReleaseTracks).toHaveBeenCalledExactlyOnceWith(youtubeAlbum, youtubeArtist);
+    expect(getReleaseTracks).toHaveBeenCalledExactlyOnceWith(youtubeAlbum, youtubeArtist, expect.any(AbortSignal));
   });
 
   it("continues edition proof batches and retries transient track failures", async () => {
@@ -1049,6 +1162,253 @@ describe("ArtistPage", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("bounds parallel edition reads and detaches a stalled read so later batches proceed", async () => {
+    vi.useFakeTimers();
+    try {
+      const primary = artist("proof-detach", "Big Thief");
+      const linked = { provider: "youtube-music", id: "UCabcdefghijklmnopqrstuv" } as const;
+      const mb = Array.from({ length: 3 }, (_, i) => release(
+        `proof-detach-${i}`, `Album ${i}`, `https://musicbrainz.org/release/proof-detach-${i}`, "Album",
+      ));
+      const yt = mb.map((item, i) => ({
+        ...item, release: { provider: linked.provider, id: `detach-${i}` },
+        sourceUrl: `https://music.youtube.com/browse/MPREb_detach${i}`,
+      }));
+      const pending = new Map<string, (rows: Track[]) => void>();
+      const getReleaseTracks = vi.fn((item: ArtistReleaseRef) =>
+        new Promise<Track[]>(resolve => pending.set(item.sourceUrl, resolve)));
+      render({
+        initialArtistRef: primary.artist, initialSection: "releases", getReleaseTracks,
+        getArtistProfile: async () => ({
+          ...profile(primary, emptyReleasePage(primary.artist.id, mb)),
+          links: [{ label: "YouTube Music", url: `https://music.youtube.com/channel/${linked.id}` }],
+        }),
+        getArtistReleases: async () => ({ ...emptyReleasePage(linked.id, yt), artist: linked }),
+      });
+      await settle();
+      await vi.advanceTimersByTimeAsync(800);
+      expect(getReleaseTracks).toHaveBeenCalledTimes(4);
+      expect(new Set(getReleaseTracks.mock.calls.map(([item]) => item.sourceUrl)).size).toBe(4);
+      expect(pending.has(mb[0]!.sourceUrl)).toBe(true);
+      for (const [url, resolve] of pending) {
+        if (url === mb[0]!.sourceUrl) continue;
+        resolve([1, 2].map(index => ({
+          id: `${url}:${index}`, provider: "catalog", providerId: String(index), sourceUrl: url,
+          artist: "Big Thief", title: `Track ${index}`, durationSeconds: 180, trackNumber: index,
+          favorite: false, provenance: { libraryAlbumSnapshot: { complete: true, total: 2 } },
+        })));
+      }
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(getReleaseTracks.mock.calls.filter(([item]) => item.sourceUrl === mb[0]!.sourceUrl)).toHaveLength(1);
+      expect(getReleaseTracks.mock.calls.length).toBe(6);
+    } finally { vi.useRealTimers(); }
+  });
+
+  function probeTracks(edition: ArtistReleaseRef): Track[] {
+    return [1, 2].map(index => ({
+      id: `${edition.release.id}:${index}`, provider: "catalog", providerId: String(index), sourceUrl: edition.sourceUrl,
+      artist: "Big Thief", title: `Proof track ${index}`, durationSeconds: 180, trackNumber: index,
+      favorite: false, provenance: { libraryAlbumSnapshot: { complete: true, total: 2 } },
+    }));
+  }
+
+  it("explains a partial-credit comparison and keeps the exact editions selectable", async () => {
+    vi.useFakeTimers();
+    try {
+      const primary = artist("proof-partial-credits", "Big Thief");
+      const linked = { provider: "youtube-music", id: "UCabcdefghijklmnopqrstuv" } as const;
+      const mb = { ...release("partial-credit-proof", "Four Tracks", "https://musicbrainz.org/release/partial-credit-proof", "Album"), trackCount: 4 };
+      const youtube: ArtistReleaseRef = { ...mb, release: { provider: linked.provider, id: "MPREb_partial_credits" }, sourceUrl: "https://music.youtube.com/browse/MPREb_partial_credits" };
+      const target = render({
+        initialArtistRef: primary.artist, initialSection: "releases",
+        getArtistProfile: async () => ({
+          ...profile(primary, emptyReleasePage(primary.artist.id, [mb])),
+          links: [{ label: "YouTube Music", url: `https://music.youtube.com/channel/${linked.id}` }],
+        }),
+        getArtistReleases: async () => ({ ...emptyReleasePage(linked.id, [youtube]), artist: linked }),
+        getReleaseTracks: async (edition: ArtistReleaseRef) => Array.from({ length: 4 }, (_, index) => ({
+          ...probeTracks(edition)[0],
+          id: `${edition.release.id}:${index}`,
+          title: edition.release.provider === "youtube-music" && index === 0
+            ? "Proof track 1 (feat. Example Guest)" : `Proof track ${index + 1}`,
+          trackNumber: index + 1,
+          provenance: { catalogProvider: edition.release.provider, artistCredits: mb.credits,
+            releaseTrackArtistCredits: index < 2 ? [...mb.credits, { name: "Example Guest", role: "artist" }] : mb.credits },
+        })),
+      });
+      await settle();
+      await vi.advanceTimersByTimeAsync(800);
+      await settle();
+      expect(target.querySelectorAll(".release-card")).toHaveLength(1);
+      const chooser = target.querySelector<HTMLSelectElement>('[aria-label="Edition of Four Tracks"]')!;
+      expect([...chooser.options].map(option => option.value)).toEqual(expect.arrayContaining([mb.sourceUrl, youtube.sourceUrl]));
+      const note = document.getElementById(chooser.getAttribute("aria-describedby")!);
+      expect(note?.textContent).toBe("Sources list different artist credits on 1 track.");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([false, true])("honors the 45-second edition probe ceiling with a foreground join=%s", async foreground => {
+    vi.useFakeTimers();
+    try {
+      const primary = artist("proof-ceiling", "Big Thief");
+      const linked = { provider: "youtube-music", id: "UCabcdefghijklmnopqrstuv" } as const;
+      const mb = { ...release("proof-ceiling-mb", "Proof Album", "https://musicbrainz.org/release/proof-ceiling-mb", "Album"), trackCount: 2 };
+      const youtube: ArtistReleaseRef = { ...mb, release: { provider: linked.provider, id: "MPREb_proof_ceiling" }, sourceUrl: "https://music.youtube.com/browse/MPREb_proof_ceiling" };
+      const reads: Array<{ signal: AbortSignal; resolve: (tracks: Track[]) => void }> = [];
+      const getReleaseTracks = vi.fn((edition: ArtistReleaseRef, _artist: ArtistRef, signal: AbortSignal) =>
+        edition.release.provider === "musicbrainz"
+          ? new Promise<Track[]>(resolve => reads.push({ signal, resolve }))
+          : Promise.resolve(probeTracks(edition)));
+      const onPlayTrack = vi.fn();
+      const target = render({
+        initialArtistRef: primary.artist, initialSection: "releases", getReleaseTracks, onPlayTrack,
+        getArtistProfile: async () => ({
+          ...profile(primary, emptyReleasePage(primary.artist.id, [mb])),
+          links: [{ label: "YouTube Music", url: `https://music.youtube.com/channel/${linked.id}` }],
+        }),
+        getArtistReleases: async () => ({ ...emptyReleasePage(linked.id, [youtube]), artist: linked }),
+      });
+      await settle();
+      await vi.advanceTimersByTimeAsync(750);
+      expect(getReleaseTracks).toHaveBeenCalledTimes(2);
+      expect(reads).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(8_000);
+      if (foreground) {
+        const card = [...target.querySelectorAll(".release-card")].find(row => row.querySelector(".album-card-meta")?.textContent?.includes("MusicBrainz"))!;
+        card.querySelector<HTMLButtonElement>('[aria-label="Play album Proof Album"]')!.click();
+        await settle();
+        expect(getReleaseTracks).toHaveBeenCalledTimes(2);
+      }
+      await vi.advanceTimersByTimeAsync(36_999);
+      expect(reads[0].signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reads[0].signal.aborted).toBe(!foreground);
+
+      if (foreground) {
+        const tracks = probeTracks(mb);
+        reads[0].resolve(tracks);
+        await settle();
+        expect(onPlayTrack).toHaveBeenCalledExactlyOnceWith(tracks[0], tracks, 0);
+        expect(getReleaseTracks).toHaveBeenCalledTimes(2);
+      } else {
+        // The provider ignores cancellation. A late success must not populate
+        // the track cache or prevent the two remaining background attempts.
+        reads[0].resolve(probeTracks(mb));
+        await settle();
+        for (const count of [2, 3]) {
+          await vi.advanceTimersByTimeAsync(750);
+          expect(reads).toHaveLength(count);
+          expect(reads[count - 1].signal.aborted).toBe(false);
+          await vi.advanceTimersByTimeAsync(45_000);
+          expect(reads[count - 1].signal.aborted).toBe(true);
+        }
+        await vi.advanceTimersByTimeAsync(9_000);
+        expect(reads).toHaveLength(3);
+        expect(getReleaseTracks.mock.calls.filter(([edition]) => edition.sourceUrl === youtube.sourceUrl)).toHaveLength(1);
+        expect(target.querySelectorAll(".release-card")).toHaveLength(2);
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(["empty", "rejected"])("publishes two matching peers while the %s edition exhausts three attempts", async failure => {
+    vi.useFakeTimers();
+    try {
+      const primary = artist("proof-third-peer", "Big Thief");
+      const linked = { provider: "youtube-music", id: "UCabcdefghijklmnopqrstuv" } as const;
+      const mb = { ...release("proof-third-mb", "Third Peer Album", "https://musicbrainz.org/release/proof-third-mb", "Album"), trackCount: 2 };
+      const failed: ArtistReleaseRef = { ...mb, release: { provider: "discogs", id: "123" }, sourceUrl: "https://www.discogs.com/release/123" };
+      const youtube: ArtistReleaseRef = { ...mb, release: { provider: linked.provider, id: "MPREb_third_peer" }, sourceUrl: "https://music.youtube.com/browse/MPREb_third_peer" };
+      let finishFirstFailure!: () => void;
+      let failedAttempts = 0;
+      const fail = (resolve: (tracks: Track[]) => void, reject: (reason: Error) => void) => {
+        if (failure === "empty") resolve([]);
+        else reject(new Error("Discogs tracklist unavailable"));
+      };
+      const getReleaseTracks = vi.fn((edition: ArtistReleaseRef) => {
+        if (edition.sourceUrl !== failed.sourceUrl) return Promise.resolve(probeTracks(edition));
+        return new Promise<Track[]>((resolve, reject) => {
+          if (++failedAttempts === 1) finishFirstFailure = () => fail(resolve, reject);
+          else fail(resolve, reject);
+        });
+      });
+      const target = render({
+        initialArtistRef: primary.artist, initialSection: "releases", getReleaseTracks,
+        getArtistProfile: async () => ({
+          ...profile(primary, emptyReleasePage(primary.artist.id, [mb, failed])),
+          links: [{ label: "YouTube Music", url: `https://music.youtube.com/channel/${linked.id}` }],
+        }),
+        getArtistReleases: async () => ({ ...emptyReleasePage(linked.id, [youtube]), artist: linked }),
+      });
+      await settle();
+      await vi.advanceTimersByTimeAsync(750);
+      await settle();
+      expect(getReleaseTracks).toHaveBeenCalledTimes(3);
+      expect(failedAttempts).toBe(1);
+      expect(target.querySelectorAll(".release-card")).toHaveLength(2);
+      const proven = target.querySelector<HTMLSelectElement>('[aria-label="Edition of Third Peer Album"]')!;
+      expect([...proven.options].map(option => option.value)).toEqual(expect.arrayContaining([mb.sourceUrl, youtube.sourceUrl]));
+      expect([...proven.options].map(option => option.value)).not.toContain(failed.sourceUrl);
+      finishFirstFailure();
+      await settle();
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(failedAttempts).toBe(3);
+      expect(getReleaseTracks.mock.calls.filter(([edition]) => edition.sourceUrl === mb.sourceUrl)).toHaveLength(1);
+      expect(getReleaseTracks.mock.calls.filter(([edition]) => edition.sourceUrl === youtube.sourceUrl)).toHaveLength(1);
+      expect(target.querySelectorAll(".release-card")).toHaveLength(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("checks only unresolved release links in display order while a row is expanded", async () => {
+    vi.useFakeTimers();
+    try {
+      const primary = artist("release-link-order", "Big Thief");
+      const linked = { provider: "youtube-music", id: "UCabcdefghijklmnopqrstuv" } as const;
+      const groups: ArtistReleaseRef[] = ["Older", "Already linked", "Newest"].map((title, index) => {
+        const id = `00000000-0000-4000-8000-00000000011${index}`;
+        return { ...release(id, title, `https://musicbrainz.org/release-group/${id}`, "Album"), year: 2020 + index };
+      });
+      const youtube = groups.map((group, index) => ({
+        ...group, release: { provider: linked.provider, id: `MPREb_fixture${index}` },
+        sourceUrl: `https://music.youtube.com/browse/MPREb_fixture${index}`,
+      }));
+      groups[1] = { ...groups[1]!, identityLinks: [youtube[1]!.sourceUrl] };
+      const signals: AbortSignal[] = [];
+      const linkResults = new Map<string, (links: Record<string, string[]>) => void>();
+      const enrichReleaseIdentity = vi.fn((items: readonly ArtistReleaseRef[], signal: AbortSignal) => {
+        signals.push(signal);
+        return new Promise<Record<string, string[]>>(resolve => linkResults.set(items[0]!.title, resolve));
+      });
+      const getReleaseTracks = vi.fn(async (item: ArtistReleaseRef) => [{
+        id: item.sourceUrl, provider: "catalog", providerId: item.release.id, sourceUrl: item.sourceUrl,
+        title: `Track from ${item.release.provider}`, artist: primary.name, favorite: false, provenance: {},
+      }]);
+      const target = render({
+        initialArtistRef: primary.artist, initialSection: "releases", getReleaseTracks, enrichReleaseIdentity,
+        getArtistProfile: async () => ({
+          ...profile(primary, emptyReleasePage(primary.artist.id, groups)),
+          links: [{ label: "YouTube Music", url: `https://music.youtube.com/channel/${linked.id}` }],
+        }),
+        getArtistReleases: async () => ({ ...emptyReleasePage(linked.id, youtube), artist: linked }),
+      });
+      await settle();
+      target.querySelector<HTMLButtonElement>('.release-actions button[aria-expanded="false"]')!.click();
+      await settle();
+      await vi.advanceTimersByTimeAsync(510);
+      expect(enrichReleaseIdentity.mock.calls.map(([items]) => items[0]?.title)).toEqual(["Newest", "Older"]);
+      const opened = () => target.querySelector('.release-card:has(.release-actions button[aria-expanded="true"])');
+      const originalTrack = opened()?.textContent?.match(/Track from [a-z-]+/)?.[0];
+      expect(originalTrack).toBeDefined();
+      linkResults.get("Newest")!({ [`musicbrainz:${groups[2]!.release.id}`]: [youtube[2]!.sourceUrl] });
+      await settle();
+      expect(target.querySelectorAll(".release-card")).toHaveLength(4);
+      expect(opened()?.textContent).toContain(originalTrack);
+      destroy?.();
+      destroy = undefined;
+      expect(signals).toHaveLength(2);
+      expect(signals.every(signal => signal.aborted)).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("loads MusicBrainz editions only on request and uses the selected exact edition for tracks", async () => {
     const ref = artist("lazy-editions", "Edition Artist");
     const group = release("group-lazy", "Lazy Album", "https://musicbrainz.org/release-group/group-lazy", "Album");
@@ -1072,7 +1432,7 @@ describe("ArtistPage", () => {
     expect(getReleaseEditions).toHaveBeenCalledTimes(1);
     const select = target.querySelector<HTMLSelectElement>('[aria-label="Edition of Lazy Album"]')!;
     select.value = edition.sourceUrl; select.dispatchEvent(new Event("change", { bubbles: true })); await settle();
-    expect(getReleaseTracks).toHaveBeenCalledWith(edition, ref.artist);
+    expect(getReleaseTracks).toHaveBeenCalledWith(edition, ref.artist, expect.any(AbortSignal));
     expect(target.querySelector(".expanded-tracks")?.textContent).toContain("Exact edition track");
   });
 

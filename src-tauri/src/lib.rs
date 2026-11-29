@@ -36,6 +36,9 @@ pub mod backup_manager;
 pub mod backup_staging;
 pub mod backup_state;
 pub mod bandcamp;
+mod bandcamp_artist_catalog;
+mod bandcamp_artist_http;
+mod bandcamp_artist_listing;
 mod bandcamp_fallback;
 pub mod browser_bridge;
 mod catalog_artist_crosswalk;
@@ -2159,31 +2162,38 @@ async fn artist_credentials(
 ) -> Result<artists::ArtistCredentials> {
     tokio::task::spawn_blocking(move || {
         let settings = manager.settings()?;
-        let mut warnings = Vec::new();
-        let mut credential = |provider: &str, enabled: bool| {
-            if !enabled {
-                return None;
-            }
-            match manager.credential(provider) {
-                Ok(value) => value,
-                Err(_) => {
-                    warnings.push(format!(
-                        "{provider} credentials unavailable; check Connections settings."
-                    ));
-                    None
-                }
-            }
-        };
-        let discogs_token = credential("discogs", settings.discogs_enabled);
-        let lastfm_api_key = credential("lastfm", settings.lastfm_enabled);
-        Ok(artists::ArtistCredentials {
-            discogs_token,
-            lastfm_api_key,
-            warnings,
-        })
+        Ok(collect_artist_credentials(
+            settings.discogs_enabled,
+            settings.lastfm_enabled,
+            |provider| manager.credential(provider),
+        ))
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn collect_artist_credentials(
+    discogs_enabled: bool,
+    lastfm_enabled: bool,
+    mut lookup: impl FnMut(&str) -> Result<Option<String>>,
+) -> artists::ArtistCredentials {
+    let mut warnings = Vec::new();
+    let mut credential = |provider: &str, label: &str, enabled: bool, required: bool| {
+        if !enabled {
+            return None;
+        }
+        match lookup(provider) {
+            Ok(Some(value)) => Some(value),
+            Ok(None) if !required => None,
+            Ok(None) | Err(_) => {
+                warnings.push(format!("{label} credentials unavailable; check Connections settings."));
+                None
+            }
+        }
+    };
+    let discogs_token = credential("discogs", "Discogs", discogs_enabled, false);
+    let lastfm_api_key = credential("lastfm", "Last.fm", lastfm_enabled, true);
+    artists::ArtistCredentials { discogs_token, lastfm_api_key, warnings }
 }
 #[tauri::command]
 async fn search_artists(
@@ -2333,7 +2343,7 @@ async fn verify_spotify_album_membership(
         .await
 }
 async fn artist_catalog_credentials(state: &AppState, provider: &str) -> Result<artists::ArtistCredentials> {
-    if provider == youtube_music::catalog::PROVIDER {
+    if matches!(provider, youtube_music::catalog::PROVIDER | bandcamp_artist_catalog::PROVIDER) {
         return Ok(artists::ArtistCredentials::default());
     }
     artist_credentials(state.connections.clone()).await
@@ -2488,31 +2498,45 @@ struct CatalogReleaseLinkRequest {
 async fn catalog_search_release_links(
     state: State<'_, AppState>,
     releases: Vec<CatalogReleaseLinkRequest>,
+    request_id: Option<String>,
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
-    let mut result = std::collections::BTreeMap::new();
-    for request in releases.into_iter().take(4) {
-        let links = match state.artists.catalog_release_identity_links(&request.release, &request.source_url).await {
-            Ok(links) => Ok(links),
-            Err(_) => state.artists.catalog_release_identity_links(&request.release, &request.source_url).await,
-        };
-        if let Ok(links) = links {
-            result.insert(format!("{}:{}", request.release.provider, request.release.id), links);
+    state.provider_reads.run(request_id, || async {
+        let mut result = std::collections::BTreeMap::new();
+        for request in releases.into_iter().take(4) {
+            let links = match state.artists.catalog_release_identity_links(&request.release, &request.source_url).await {
+                Ok(links) => Ok(links),
+                Err(_) => state.artists.catalog_release_identity_links(&request.release, &request.source_url).await,
+            };
+            if let Ok(links) = links {
+                result.insert(format!("{}:{}", request.release.provider, request.release.id), links);
+            }
         }
-    }
-    Ok(result)
+        Ok(result)
+    }).await
+}
+
+#[tauri::command]
+async fn resolve_bandcamp_artist_alias(
+    state: State<'_, AppState>,
+    url: String,
+    request_id: Option<String>,
+) -> Result<artists::ArtistRef> {
+    state.provider_reads.run(request_id, || {
+        bandcamp_artist_catalog::resolve_search_alias(&state.store, &url)
+    }).await
 }
 
 #[tauri::command]
 async fn get_artist_profile(
     state: State<'_, AppState>,
     artist: artists::ArtistRef,
+    request_id: Option<String>,
 ) -> Result<artists::ArtistProfile> {
-    state
-        .artists
-        .get_artist_profile(
-            &artist,
-            &artist_catalog_credentials(&state, &artist.provider).await?,
-        )
+    state.provider_reads.run(request_id, || async {
+        state.artists.get_artist_profile(
+            &artist, &artist_catalog_credentials(&state, &artist.provider).await?,
+        ).await
+    })
         .await
 }
 #[tauri::command]
@@ -2535,14 +2559,13 @@ async fn get_artist_discography(
     state: State<'_, AppState>,
     artist: artists::ArtistRef,
     cursor: Option<String>,
+    request_id: Option<String>,
 ) -> Result<artists::ArtistReleasePage> {
-    state
-        .artists
-        .get_artist_discography(
-            &artist,
-            cursor.as_deref(),
-            &artist_catalog_credentials(&state, &artist.provider).await?,
-        )
+    state.provider_reads.run(request_id, || async {
+        state.artists.get_artist_discography(
+            &artist, cursor.as_deref(), &artist_catalog_credentials(&state, &artist.provider).await?,
+        ).await
+    })
         .await
 }
 #[tauri::command]
@@ -2567,10 +2590,12 @@ async fn get_release_tracks(
     state: State<'_, AppState>,
     release: artists::ArtistReleaseRef,
     artist: Option<artists::ArtistRef>,
+    request_id: Option<String>,
 ) -> Result<Vec<Track>> {
-    let tracks = if release.release.provider == "bandcamp" {
+    let tracks = state.provider_reads.run(request_id, || async {
+    if release.release.provider == "bandcamp" {
         collection_sources::get_bandcamp_release_tracks(&release.source_url, &release.release.id)
-            .await?
+            .await
     } else {
         state
             .artists
@@ -2579,8 +2604,9 @@ async fn get_release_tracks(
                 artist.as_ref(),
                 &artist_catalog_credentials(&state, &release.release.provider).await?,
             )
-            .await?
-    };
+            .await
+    }
+    }).await?;
     tracks
         .iter()
         .map(|track| state.store.cache_track(track))
@@ -5961,6 +5987,27 @@ mod playback_metadata_tests {
         assert!(*observer.borrow(), "expired deadline signals nested work");
     }
 
+    #[test]
+    fn artist_credentials_warn_for_keyring_errors_and_missing_lastfm_key() {
+        let unavailable = collect_artist_credentials(true, true, |provider| match provider {
+            "discogs" => Err("stub keyring failure".into()),
+            "lastfm" => Ok(None),
+            _ => unreachable!(),
+        });
+        assert!(unavailable.discogs_token.is_none());
+        assert!(unavailable.lastfm_api_key.is_none());
+        assert_eq!(unavailable.warnings, [
+            "Discogs credentials unavailable; check Connections settings.",
+            "Last.fm credentials unavailable; check Connections settings.",
+        ]);
+
+        let public_discogs = collect_artist_credentials(true, false, |provider| {
+            assert_eq!(provider, "discogs");
+            Ok(None)
+        });
+        assert!(public_discogs.warnings.is_empty());
+    }
+
     #[tokio::test]
     async fn artist_command_keeps_first_match_and_does_not_skip_following_pages() {
         let dir = tempfile::tempdir().unwrap();
@@ -8971,12 +9018,12 @@ fn save_settings(
     ) {
         return Err("Choose Monochrome, YouTube or SoundCloud as the streaming source".into());
     }
-    if !matches!(
-        settings.preferred_download_source.as_str(),
-        "youtube" | "soundcloud" | "slskd" | "monochrome"
-    ) {
+    if !source_fallback::DOWNLOAD_SOURCE_PROVIDERS
+        .contains(&settings.preferred_download_source.as_str())
+    {
         return Err(
-            "Choose YouTube, SoundCloud, Soulseek or Monochrome as the download source".into(),
+            "Choose YouTube, SoundCloud, Soulseek, Monochrome or Bandcamp as the download source"
+                .into(),
         );
     }
     source_fallback::validate(&settings)?;
@@ -10956,7 +11003,7 @@ pub fn run() {
             open_external_url
             ,get_connections, save_connections, test_connections, get_managed_slskd_download_settings, save_managed_slskd_download_settings, get_slskd_shares, rescan_slskd_shares, add_managed_slskd_share, remove_managed_slskd_share, translate_current_track_lyrics, lookup_media_context,
             start_slskd_search, get_slskd_search, cancel_slskd_search,
-            search_artists, search_albums, resolve_track_album, get_cached_track_album, remember_track_album_choice, verify_spotify_album_membership, get_artist_artwork, get_lastfm_top_track_artwork, cached_spotify_artist_ref, get_artist_profile, get_artist_releases, get_artist_discography, get_release_editions, get_release_tracks, save_library_tracks,
+            search_artists, search_albums, resolve_track_album, get_cached_track_album, remember_track_album_choice, verify_spotify_album_membership, get_artist_artwork, get_lastfm_top_track_artwork, cached_spotify_artist_ref, resolve_bandcamp_artist_alias, get_artist_profile, get_artist_releases, get_artist_discography, get_release_editions, get_release_tracks, save_library_tracks,
             get_artist_tracks, get_artist_top_tracks, set_now_playing_fullscreen, get_artist_collaborations, get_musicbrainz_recording_credits, resolve_classical_work_composer, resolve_recording_metadata,
             list_directory_browser_roots, list_directory_browser_children, choose_directory_browser_root, add_directory_browser_root, remove_directory_browser_root, browse_directory_browser, start_directory_browser_sort_availability, get_directory_browser_sort_availability, cancel_directory_browser_sort_availability, start_directory_browser_scan, get_directory_browser_scan, cancel_directory_browser_scan,
             import_onetagger_discogs, list_local_playlists, import_local_playlist,

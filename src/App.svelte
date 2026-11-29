@@ -5,6 +5,7 @@
   import HeartIcon from "./HeartIcon.svelte";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
   import { dismissDetails } from "./lib/dismiss-details";
+  import { ProviderReadCancellation } from "./lib/provider-read-cancellation";
 
   import { hasExplicitSourceLock } from "./lib/source-lock";
   const loadLibraryBrowser = () => import("./LibraryBrowser.svelte").then(module => module.default);
@@ -325,7 +326,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
 
   import SeekSlider from "./SeekSlider.svelte";
   import FallbackSettings from "./FallbackSettings.svelte";
-  import { downloadProviderOrder } from "./lib/source-fallback";
+  import { defaultDownloadFallbackSources, downloadProviderOrder, isDownloadProvider, type DownloadProvider } from "./lib/source-fallback";
+  import { bandcampAlbumDownloadCandidate, recommendedBandcampDownload, typedBandcampRelease } from "./lib/bandcamp-download";
   import PlayingInfo from "./PlayingInfo.svelte";
   import StationInfo from "./StationInfo.svelte";
   import TrackInfoSearch from "./TrackInfoSearch.svelte";
@@ -342,7 +344,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { lyricsTiming } from "./lib/lyrics-timing.svelte";
   import { startAfterBackupHydration } from "./lib/backup-startup-gate";
   import { artistPlaybackTracks } from "./lib/artist-playback";
-  import { spotifyArtistReleaseCredits } from "./lib/artist-catalog";
+  import { nativeBandcampArtist, spotifyArtistReleaseCredits } from "./lib/artist-catalog";
   import type { ArtistRef, ArtistSearchPage, ArtistProfile, ArtistReleasePage, ArtistReleaseRef, ArtistTrackPage, ArtistCollaborationPage, ArtistLocalAssetsPage, ArtistLocalAssetsPageRequest, AlbumSearchPage, MetadataReview as MetadataReviewData, MetadataFieldKey } from "./lib/artist-types";
 
   import { isExplicitSoulseekFolderSource, isExplicitUnresolvedAudioSearchSource, resolveBatchSource, type BatchMatchAssessment } from "./lib/batch";
@@ -791,7 +793,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     bandcampFallbackEnabled: true,
     backgroundSourcePreparation: true,
     downloadFallbackEnabled: false,
-    downloadFallbackSources: ["monochrome", "slskd", "youtube", "soundcloud"],
+    downloadFallbackSources: [...defaultDownloadFallbackSources],
     downloadFallbackAllowLossy: false,
     soulseekWaitForSource: false,
     soulseekLosslessUpgrades: false,
@@ -964,15 +966,20 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     soulseekConfigured = isSoulseekConfigured(status);
     if (!soulseekConfigured) showSavedSoulseekSearches = false;
   }
+  let availableSources = $state<{id:string;name:string;kinds?:string[];enabled?:boolean;detail?:string;playbackEnabled?:boolean}[]>([]);
+  const bandcampDownloadsAvailable = $derived.by(() => {
+    const bandcamp = availableSources.find(source => source.id === "bandcamp");
+    return bandcamp?.enabled !== false && bandcamp?.playbackEnabled !== false;
+  });
   const downloadSourceOptions = $derived([
     { id: "youtube", name: "YouTube" }, { id: "soundcloud", name: "SoundCloud" },
     ...(soulseekConfigured ? [{ id: "slskd", name: "Soulseek" }] : []),
     { id: "monochrome", name: "Monochrome" },
+    ...(bandcampDownloadsAvailable ? [{ id: "bandcamp", name: "Bandcamp", note: "MP3 · 128 kbps stream" }] : []),
   ]);
   const visiblePreferredDownloadSource = $derived(
     !soulseekConfigured && settings.preferredDownloadSource === "slskd" ? "youtube" : preferredSource(settings),
   );
-  let availableSources = $state<{id:string;name:string;kinds?:string[];enabled?:boolean;detail?:string}[]>([]);
   let searchSourcesRevision = 0;
   async function refreshSearchSources(stillCurrent: () => boolean = () => true) {
     const revision = ++searchSourcesRevision;
@@ -1125,7 +1132,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       if (completeLibraryAlbumTrackCount(items, release.trackCount) == null) {
         throw new Error("The complete album tracklist is required.");
       }
-      await queueSelected(items);
+      await queueReleaseDownload(items, release);
     } catch (failure) {
       setNotice(`Could not download ${release.title}. ${failure instanceof Error ? failure.message : String(failure)}`);
     } finally {
@@ -5784,7 +5791,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     await navigate("artist", false);
   }
   function canBrowseArtistCredit(provider: string | null | undefined): boolean {
-    return (provider === "musicbrainz" || provider === "discogs" || provider === "youtube-music")
+    return (provider === "musicbrainz" || provider === "discogs" || provider === "youtube-music" || provider === "bandcamp")
       && availableSources.find(source => source.id === provider)?.enabled !== false;
   }
   function discoverRelatedArtist(artist: ArtistRef, name?: string) {
@@ -5888,7 +5895,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   $effect(() => {
     const artist = activeArtistRef;
     const name = activeArtistName.trim();
-    if (!desktop() || view !== "artist" || artistProviderOnly || !artist || !name) return;
+    if (!desktop() || view !== "artist" || artistProviderOnly || !artist || artist.provider === "bandcamp" || !name) return;
     let current = true;
     void call<ArtistRef[]>("catalog_artist_crosswalk", { artist, name }).then(links => {
       if (!current || !Array.isArray(links) || !links.length) return;
@@ -6205,6 +6212,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     };
     return { artist: page.artist, releases, sourceCoverage };
   }
+  const bandcampArtistReads = new ProviderReadCancellation((command, args) => call(command, args ?? {}));
+  const artistReleaseReads = new ProviderReadCancellation(call);
   async function getArtistProfile(artist: ArtistRef): Promise<ArtistProfile> {
     if (artist.provider === "spotify") {
       const page = await spotifyCatalogArtist(artist);
@@ -6215,6 +6224,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         discogsAvailable: false, lastfmAvailable: false,
       };
     }
+    if (artist.provider === "bandcamp") return bandcampArtistReads.read("get_artist_profile", { artist });
     const profile = await call<ArtistProfile>("get_artist_profile", { artist });
     if (artist.provider === "youtube-music") return profile;
     const names = [profile.artist.name, ...profile.aliases].filter(Boolean);
@@ -6225,20 +6235,29 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
   async function getArtistReleases(artist: ArtistRef, cursor?: string | null) {
     if (artist.provider === "spotify") return (await spotifyCatalogArtist(artist, cursor)).releases;
+    if (artist.provider === "bandcamp") return bandcampArtistReads.read<ArtistReleasePage>("get_artist_discography", { artist, cursor });
     return call<ArtistReleasePage>("get_artist_discography", { artist, cursor });
   }
   async function getReleaseEditions(release: ArtistReleaseRef, artist: ArtistRef, cursor?: string | null): Promise<ArtistReleasePage> {
     if (release.release.provider === "spotify") return { artist, items: [release], sourceCoverage: [], warnings: [] };
     return call<ArtistReleasePage>("get_release_editions", { release, artist, cursor });
   }
-  async function getReleaseTracks(release: ArtistReleaseRef, artist?: ArtistRef) {
+  async function getReleaseTracks(release: ArtistReleaseRef, artist?: ArtistRef, signal?: AbortSignal) {
+    const read = <T,>(command: string, args: Record<string, unknown>) =>
+      signal ? artistReleaseReads.read<T>(command, args, signal) : call<T>(command, args);
+    const typedRelease = typedBandcampRelease(release);
+    if (typedRelease.release.provider === "bandcamp" && /^(album|track):[1-9]\d*$/.test(typedRelease.release.id)) {
+      const args = { release: typedRelease, artist };
+      return signal ? read<Track[]>("get_release_tracks", args)
+        : bandcampArtistReads.read<Track[]>("get_release_tracks", args);
+    }
     if (release.release.provider === "spotify") {
       const tracks: Track[] = [];
       const cursors = new Set<string>();
       let cursor: string | null = null;
       do {
         const page: { tracks: Track[]; nextCursor?: string | null; total?: number | null; complete?: boolean } =
-          await call("browse_remote_album_tracks", { albumId: release.release.id, cursor });
+          await read("browse_remote_album_tracks", { albumId: release.release.id, cursor });
         tracks.push(...page.tracks);
         cursor = page.nextCursor ?? null;
         if (cursor) {
@@ -6250,7 +6269,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       } while (cursor);
       return tracks;
     }
-    const tracks = await call<Track[]>("get_release_tracks", { release, artist });
+    const tracks = await read<Track[]>("get_release_tracks", { release, artist });
+    signal?.throwIfAborted();
     return release.release.provider === "youtube-music" ? tracks : matchArtistPlaybackSources(tracks);
   }
   async function getArtistTracks(artist: ArtistRef, cursor?: string | null, query?: string): Promise<ArtistTrackPage> {
@@ -6798,7 +6818,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if (!selected) return;
     await openDownloadChooser(selected, c);
   }
-  async function openDownloadChooser(track: Track, initialCandidate?: Candidate, initialChapterId?: string, playlistContext?: PlaylistContext, preferredProvider?: "youtube" | "soundcloud" | "monochrome" | "slskd") {
+  async function openDownloadChooser(track: Track, initialCandidate?: Candidate, initialChapterId?: string, playlistContext?: PlaylistContext, preferredProvider?: DownloadProvider) {
     if(track.playbackRange) {
       const provenance=track.provenance as {parentTrack?:Track};const candidate=importedAudioCandidate(track);
       const chapter=candidate?.chapters?.find(ch=>ch.id===track.playbackRange!.chapterId);
@@ -6861,7 +6881,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           } catch { /* Best available remains usable; the job validates the source. */ }
         };
         const currentDownload = () => request === downloadRequest && downloadTrack?.id === track.id;
-        const findProvider = async (provider: string) => {
+        const findProvider = async (provider: DownloadProvider) => {
           const found = await call<Candidate[]>("find_candidates", { track, providerIds: [provider] });
           if (!currentDownload()) return;
           const matches = found.filter(item => item.provider === provider);
@@ -6870,7 +6890,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           if (!downloadCandidate && !portablePlaybackSource(track) && provider === preferred) {
             const recommended = provider === "slskd"
               ? matches.filter(item => item.source?.kind === "soulseek").sort((a, b) => b.score - a.score)[0]
-              : choosePreviewCandidate(track, matches, provider);
+              : provider === "bandcamp" ? recommendedBandcampDownload(track, matches) : choosePreviewCandidate(track, matches, provider);
             if (recommended) { downloadCandidate = recommended; await inspect(recommended); }
           }
           return matches.length;
@@ -6888,11 +6908,17 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             if (currentDownload()) downloadSoulseekStatus = "Soulseek search failed. Check your connection in Settings.";
           }
         };
+        const webProviders: DownloadProvider[] = ["monochrome", "youtube", "soundcloud"];
+        if (bandcampDownloadsAvailable) webProviders.push("bandcamp");
         await Promise.allSettled([
           ...(cached ? [inspect(cached)] : []),
-          ...["monochrome", "youtube", "soundcloud"].map(findProvider),
+          ...webProviders.map(findProvider),
           findSoulseek(),
         ]);
+        if (currentDownload() && !downloadCandidate && !portablePlaybackSource(track)
+          && !downloadCandidates.some(candidate => candidate.provider !== "bandcamp" && candidate.permission !== "restricted")) {
+          downloadCandidate = recommendedBandcampDownload(track, downloadCandidates) ?? null;
+        }
       } finally { if (request === downloadRequest) downloadLoading = false; }
     });
   }
@@ -6934,9 +6960,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       await saveSettingsFields(["preferredDownloadSource", "downloadFallbackEnabled", "downloadFallbackSources"], primaryChanged ? `Preferred download source saved: ${name(primary)}.` : "Download source order saved.");
     }
   }
-  function preferredSource(settingsValue: Settings): "youtube" | "soundcloud" | "slskd" | "monochrome" {
+  function preferredSource(settingsValue: Settings): DownloadProvider {
     const source = settingsValue.preferredDownloadSource;
-    return source === "soundcloud" || source === "slskd" || source === "monochrome" ? source : "youtube";
+    return isDownloadProvider(source) && (source !== "bandcamp" || bandcampDownloadsAvailable) ? source : "youtube";
   }
   async function inspectDownloadCandidate(candidate: Candidate) {
     if (!downloadTrack) return;
@@ -7039,7 +7065,15 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if (requestId) void call("cancel_remote_read", { requestId }).catch(() => {});
   }
 
-  async function queueSelected(items?: Track[], onReceipt?:(receipt:AlbumBatchReceipt)=>void|Promise<void>, sourceProviderOverride?: "monochrome" | "slskd" | "youtube" | "soundcloud", playlistContext?: PlaylistContext):Promise<AlbumBatchReceipt> {
+  function queueReleaseDownload(items: Track[], release: ArtistReleaseRef, onReceipt?: (receipt: AlbumBatchReceipt) => void | Promise<void>, preferredProvider?: DownloadProvider) {
+    if (release.release.provider === "bandcamp" && (!preferredProvider || preferredProvider === "bandcamp")) {
+      if (completeLibraryAlbumTrackCount(items, release.trackCount) === null) throw new Error("The complete Bandcamp tracklist is required.");
+      return queueSelected(items, onReceipt, { bandcampRelease: typedBandcampRelease(release) });
+    }
+    return queueSelected(items, onReceipt, preferredProvider);
+  }
+
+  async function queueSelected(items?: Track[], onReceipt?:(receipt:AlbumBatchReceipt)=>void|Promise<void>, sourceProviderOverride?: DownloadProvider | { bandcampRelease: ArtistReleaseRef }, playlistContext?: PlaylistContext):Promise<AlbumBatchReceipt> {
     const batch = items ?? tracks.filter((t) => checked.includes(t.id));
     const receipt:AlbumBatchReceipt={status:batchRunning?"busy":batch.length?"accepted":"empty",requestedCount:batch.length,completedCount:0,queuedJobs:[],skipped:[],failed:[]};
     if (batchRunning || !batch.length) return receipt;
@@ -7075,7 +7109,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     }
     settings = latestSettings;
     persistedMusicDirectory = targetDirectory;
-    const source = sourceProviderOverride ?? preferredSource(latestSettings);
+    const exactBandcampRelease = typeof sourceProviderOverride === "object" ? sourceProviderOverride.bandcampRelease : undefined;
+    const source = typeof sourceProviderOverride === "string" ? sourceProviderOverride : preferredSource(latestSettings);
     const profile = outputProfile;
     let queued = 0, skipped = 0, failed = 0;
     const failures: string[] = [];
@@ -7093,13 +7128,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         batchStatus = `Matching ${i + 1}/${batch.length}: ${track.title}`;
         try {
           const current = queueCandidates[track.id] ?? (playingTrack?.id === track.id ? playingCandidate ?? undefined : undefined);
-          const linked = current ??
-            linkedSearchCandidate(track) ?? importedAudioCandidate(track);
-          const providers = [...new Set([
+          const sourceHint = current ?? linkedSearchCandidate(track) ?? importedAudioCandidate(track);
+          const linked = exactBandcampRelease || (sourceHint?.provider === "bandcamp" && source !== "bandcamp")
+            || (source === "bandcamp" && sourceHint?.provider !== "bandcamp") ? undefined : sourceHint;
+          const providers = exactBandcampRelease ? [] : [...new Set([
             ...(linked ? [linked.provider] : []),
             ...downloadProviderOrder(source, latestSettings.downloadFallbackEnabled === true,
-              latestSettings.downloadFallbackSources ?? ["monochrome", "slskd", "youtube", "soundcloud"]),
-          ])];
+              latestSettings.downloadFallbackSources ?? defaultDownloadFallbackSources),
+          ])].filter(provider => provider !== "bandcamp" || bandcampDownloadsAvailable);
           if (providers.some((provider) => provider !== "slskd")) {
             batchStatus = `Finding audio ${i + 1}/${batch.length}: ${track.title}`;
             const requestId = crypto.randomUUID();
@@ -7116,7 +7152,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             if (batchCancelled) break;
           }
           let explicitFolderSourceId: string | undefined;
-          const resolution = await resolveBatchSource(
+          const resolution = exactBandcampRelease ? {
+            candidate: bandcampDownloadsAvailable ? bandcampAlbumDownloadCandidate(track, exactBandcampRelease) : undefined,
+            failures: [bandcampDownloadsAvailable ? "Missing the exact Bandcamp track identity for this release." : "Bandcamp downloads are disabled."],
+            waitingForSoulseek: false,
+          } : await resolveBatchSource(
             providers,
             linked,
             async (provider) => {
@@ -8529,13 +8569,20 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
                 artist.provider === "musicbrainz" ? /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(artist.id) :
                 artist.provider === "discogs" ? /^[1-9][0-9]{0,19}$/.test(artist.id) && BigInt(artist.id) <= 18446744073709551615n :
                 artist.provider === "youtube-music" ? /^UC[\w-]{22}$/.test(artist.id) :
+                artist.provider === "bandcamp" ? nativeBandcampArtist(artist.id)?.id === artist.id :
                 artist.provider === "monochrome" && /^[A-Za-z0-9_-]{1,80}$/.test(artist.id));
               if (!validArtist || !["overview","releases","tracks"].includes(section)) throw new Error("invalid catalog artist target");
               await discoverArtistRef(artist, section);
             } else if (target.kind === "catalog_release") {
               const {catalogArtist: artist,catalogRelease: releaseRef}=target;
               const valid=(identity:ArtistRef)=>identity && Object.keys(identity).length===2 && typeof identity.id==="string" && (identity.provider==="musicbrainz" ? /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(identity.id) : identity.provider==="discogs" ? /^[1-9][0-9]{0,19}$/.test(identity.id) : identity.provider==="monochrome" && /^[A-Za-z0-9_-]{1,80}$/.test(identity.id));
-              if(!valid(artist)||!valid(releaseRef)||artist.provider!==releaseRef.provider)throw new Error("invalid or mismatched catalog release identity");
+              const releaseId = releaseRef.id.match(/^(?:album|track):([1-9][0-9]{0,19})$/)?.[1];
+              const validBandcampRelease = artist.provider === "bandcamp" && releaseRef.provider === "bandcamp"
+                && nativeBandcampArtist(artist.id)?.id === artist.id
+                && releaseId !== undefined && BigInt(releaseId) <= 18446744073709551615n;
+              if (!validBandcampRelease && (!valid(artist) || !valid(releaseRef) || artist.provider !== releaseRef.provider)) {
+                throw new Error("invalid or mismatched catalog release identity");
+              }
               let cursor:string|null|undefined=null, exact:ArtistReleaseRef|undefined;
               // The compact artist index usually contains release groups, while
               // automation may target an exact edition. Try the compact path
@@ -8652,7 +8699,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           }
         })();
       });
-      register<{operationId:string;catalogArtist:ArtistRef;catalogRelease:ArtistRef;releaseRevision:string;sourceProviderId?:"monochrome"|"slskd"|"youtube"|"soundcloud"}>("automation-release-download", request=>{
+      register<{operationId:string;catalogArtist:ArtistRef;catalogRelease:ArtistRef;releaseRevision:string;sourceProviderId?:DownloadProvider}>("automation-release-download", request=>{
         const identity=`${request.catalogRelease.provider}:${request.catalogRelease.id}`;
         void (async()=>{
           let receipt:AlbumBatchReceipt;
@@ -8661,8 +8708,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             if(view!=="search"||searchReleaseBusy||searchRelease?.release.provider!==request.catalogRelease.provider||searchRelease.release.id!==request.catalogRelease.id||!snapshot?.loaded||snapshot.revision!==request.releaseRevision||snapshot.identity!==identity)throw new Error("Loaded release changed; reopen its exact catalog release before downloading");
             const selected=searchReleaseTracks;
             if(!selected.length)throw new Error("Loaded catalog release has no tracks to download");
-            const sourceProviderOverride=["monochrome","slskd","youtube","soundcloud"].includes(request.sourceProviderId??"") ? request.sourceProviderId : undefined;
-            receipt=await queueSelected(selected,progress=>call("automation_layout_complete",{requestId:`release-download:${request.operationId}`,layout:progress}).then(()=>{}),sourceProviderOverride) as AlbumBatchReceipt;
+            const sourceProviderOverride = isDownloadProvider(request.sourceProviderId) ? request.sourceProviderId : undefined;
+            receipt=await queueReleaseDownload(selected, searchRelease, progress=>call("automation_layout_complete",{requestId:`release-download:${request.operationId}`,layout:progress}).then(()=>{}),sourceProviderOverride);
             if(!receipt||typeof receipt.status!=="string")throw new Error("Album download action did not return a batch receipt");
           } catch(failure) {
             receipt={status:"failed",requestedCount:searchReleaseTracks.length,completedCount:0,queuedJobs:[],skipped:[],failed:[{index:-1,trackId:"",reason:String(failure)}]};
@@ -8903,15 +8950,21 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     onTrackAlbum: (track: Track) => void openTrackAlbum(track), showSearchResultsButton: false,
     playingTrack, bufferingTrack: loadingPlaybackTrack, paused,
     activeTrack: activeArtistTrack, artistName: activeArtistName, initialArtistRef: activeArtistRef, linkedArtistRefs, artistProviderOnly,
+    groupUnspecifiedReleaseTypes: settings.groupUnspecifiedReleaseTypes !== false,
     initialSection: artistSection, initialScroll: artistScroll, restoringNavigationSnapshot: restoringNativeArtistSnapshot,
     onScroll: (position: number) => artistScroll = position,
     onSectionChange: (section: string) => { if (artistSection !== section) { rememberRoute(); if (!restoringRoute) artistScroll = 0; } artistSection = section as typeof artistSection; },
     onArtistSelected: (artist: ArtistRef | null, name?: string, recordRoute = true) => { if (activeArtistRef?.id === artist?.id && activeArtistRef?.provider === artist?.provider) { if (name && !activeArtistName) activeArtistName = name; return; } if (recordRoute) rememberRoute(); if (!restoringRoute) artistScroll = 0; activeArtistRef = artist; linkedArtistRefs = []; if (name) activeArtistName = name; },
     localTracks: [], onLoadLocalAssetsPage: getArtistLocalAssetsPage,
     searchArtists, getArtistProfile, getArtistReleases, getReleaseEditions, getReleaseTracks, getArtistTracks, getArtistTopTracks,
-    enrichReleaseIdentity: (releases: readonly ArtistReleaseRef[]) => call<Record<string, string[]>>("catalog_search_release_links", {
-      releases: releases.map(({ release, sourceUrl }) => ({ ...release, sourceUrl })),
-    }),
+    onCancelBandcampReads: () => bandcampArtistReads.cancelAll(),
+    bandcampPlaybackEnabled: availableSources.find(source => source.id === "bandcamp")?.playbackEnabled !== false,
+    enrichReleaseIdentity: (releases: readonly ArtistReleaseRef[], signal?: AbortSignal) => {
+      const args = { releases: releases.map(({ release, sourceUrl }) => ({ ...release, sourceUrl })) };
+      return signal
+        ? artistReleaseReads.read<Record<string, string[]>>("catalog_search_release_links", args, signal)
+        : call<Record<string, string[]>>("catalog_search_release_links", args);
+    },
     getArtistCollaborations, resolveRecordingMetadata, onApplyMetadata: applyArtistMetadata,
     onPlayTrack: playArtistTrack, onAddAlbumToPlaylist: addAlbumToPlaylist, onSaveAlbumToLibrary: saveReleaseToLibrary, onSaveLoadedTracks: saveTracksToLibrary,
     onBrowseArtistProvider: browseArtistProvider,
@@ -8922,7 +8975,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       rememberRoute();
       artistProviderOnly = false;
     },
-    onDownloadAlbum: (items: Track[]) => queueSelected(items),
+    onDownloadAlbum: (items: Track[], release: ArtistReleaseRef) => queueReleaseDownload(items, release),
     onSearchAlbumYouTube: (release: ArtistReleaseRef) => void openRegularYouTubeSearch(youtubeSearchText(release.title, release.credits.map(credit => credit.name).join(" "))),
     onSearchAlbumSoulseek: (release: ArtistReleaseRef) => openSoulseekAlbumSearch(release), soulseekSearchAvailable: soulseekAlbumSearchAvailable,
     onQueueTracks: queueArtistTracks,
@@ -9345,6 +9398,15 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           <LazyView loader={loadRestoreWorkReview} label="restore review" componentProps={{ onReviewed: updateStreamMediaAnalysisRestorePolicy }} />
         </section>
         <SettingsAdvanced id="library-advanced" summary="Library view, shortcuts and playlist file details">
+          <SettingRow label="Group editions when a source doesn't specify the release type" hint="Compare editions with missing release types in artist discographies." info="Burrata still verifies the complete track lists and artist credits before grouping. This setting only affects discography grouping.">
+            <input id="group-unspecified-release-types-setting" class="setting-switch" type="checkbox"
+              aria-label="Group editions when a source doesn't specify the release type"
+              checked={settings.groupUnspecifiedReleaseTypes !== false}
+              onchange={event => {
+                settings.groupUnspecifiedReleaseTypes = event.currentTarget.checked;
+                void saveSettingsFields(["groupUnspecifiedReleaseTypes"], "Edition grouping preference saved.");
+              }} />
+          </SettingRow>
           <SettingRow label="Show catalog provider filter" hint="Adds a provider filter to Library." info="Filter Library artists and albums by providers such as MusicBrainz or Spotify."><input id="library-catalog-filter-setting" class="setting-switch" type="checkbox" checked={settings.showLibraryCatalogFilter === true}
             onchange={event => {
               settings.showLibraryCatalogFilter = event.currentTarget.checked;
@@ -9392,7 +9454,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           <FallbackSettings id="preferred-download-source" label="Downloads"
             primary={visiblePreferredDownloadSource}
             fallbackEnabled={settings.downloadFallbackEnabled === true}
-            fallback={settings.downloadFallbackSources ?? ["monochrome","slskd","youtube","soundcloud"]}
+            fallback={settings.downloadFallbackSources ?? [...defaultDownloadFallbackSources]}
             sources={downloadSourceOptions}
             onchange={(primary, enabled, sources) => void saveSourceOrder("download", primary, enabled, sources)} />
           <SettingRow label="Fallback quality" hint="When a lossless download falls back to another source." info="Lossless only keeps fallbacks lossless. Chapter downloads keep their selected source.">
@@ -9441,7 +9503,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         </div>{/if}
       </section>
     {:else if view === "search"}
-      {#if searchRelease}<ReleaseView onSaveCompleteAlbum={saveReleaseToLibrary} onSaveToLibrary={saveTracksToLibrary} bind:this={searchReleaseComponent} playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} release={searchRelease} tracks={searchReleaseTracks} loading={searchReleaseBusy} error={searchReleaseError} onAddAlbumToPlaylist={addAlbumToPlaylist} onAnalyzeLoudness={prepareReleaseLoudnessAnalysis} onPlayAlbum={playReleaseAlbum} onQueueAlbum={(items,resource)=>queueArtistTracks(items,"append",resource)} onPlay={playArtistTrack} onQueue={queueArtistTracks} onDownload={(track)=>void openDownloadChooser(track)} onDownloadAlbum={(items,onReceipt)=>queueSelected(items,onReceipt as ((receipt:AlbumBatchReceipt)=>void|Promise<void>)|undefined)} onSearchAlbumYouTube={() => { const release = searchRelease; if (release) void openRegularYouTubeSearch(youtubeSearchText(release.title, release.credits.map(credit => credit.name).join(" "))); }} onSearchAlbumSoulseek={() => openSoulseekAlbumSearch(searchRelease!)} soulseekSearchAvailable={soulseekAlbumSearchAvailable} onFavorite={(track)=>void favorite(track)} onArtist={(track)=>void discoverArtist(track)} onReleaseArtist={(name, artist) => artist ? discoverRelatedArtist(artist, name) : browseArtistProvider(name, "musicbrainz")} onPlaylist={(track)=>void addArtistTrack(track)} onAddSelectedToPlaylist={addTracksToPlaylist} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} />{:else}
+      {#if searchRelease}<ReleaseView onSaveCompleteAlbum={saveReleaseToLibrary} onSaveToLibrary={saveTracksToLibrary} bind:this={searchReleaseComponent} playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} release={searchRelease} tracks={searchReleaseTracks} loading={searchReleaseBusy} error={searchReleaseError} onAddAlbumToPlaylist={addAlbumToPlaylist} onAnalyzeLoudness={prepareReleaseLoudnessAnalysis} onPlayAlbum={playReleaseAlbum} onQueueAlbum={(items,resource)=>queueArtistTracks(items,"append",resource)} onPlay={playArtistTrack} onQueue={queueArtistTracks} onDownload={(track)=>void openDownloadChooser(track)} onDownloadAlbum={(items,onReceipt)=>queueReleaseDownload(items,searchRelease!,onReceipt as ((receipt:AlbumBatchReceipt)=>void|Promise<void>)|undefined)} onSearchAlbumYouTube={() => { const release = searchRelease; if (release) void openRegularYouTubeSearch(youtubeSearchText(release.title, release.credits.map(credit => credit.name).join(" "))); }} onSearchAlbumSoulseek={() => openSoulseekAlbumSearch(searchRelease!)} soulseekSearchAvailable={soulseekAlbumSearchAvailable} onFavorite={(track)=>void favorite(track)} onArtist={(track)=>void discoverArtist(track)} onReleaseArtist={(name, artist) => artist ? discoverRelatedArtist(artist, name) : browseArtistProvider(name, "musicbrainz")} onPlaylist={(track)=>void addArtistTrack(track)} onAddSelectedToPlaylist={addTracksToPlaylist} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} />{:else}
 <LazyView loader={loadSearchPanel} label="search" componentProps={searchPanelProps} onInstance={captureSearchPanelInstance} />{/if}
     {:else if view === "radio"}
       <LazyView loader={loadRadioView} label="radio" componentProps={radioViewProps} />
@@ -10133,7 +10195,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           <button aria-label="Close download chooser" onclick={() => { downloadRequest++; downloadTrack = null; downloadPlaylistContext = null; downloadCandidates = []; downloadCandidate = null; }}>✕</button>
         </header>
         {#if downloadLoading}<p role="status">{downloadCandidate ? "Checking quality and additional sources…" : "Finding a source…"}</p>{/if}
-        <DownloadSourceChooser candidates={downloadCandidates} selected={downloadCandidate} selectedFormatId={downloadCandidate ? candidateFormats[candidateKey(downloadCandidate)] : undefined} soulseekStatus={downloadSoulseekStatus} loading={downloadLoading} preferredProvider={preferredSource(settings)} providerOrder={downloadProviderOrder(preferredSource(settings),true,settings.downloadFallbackSources??["monochrome","slskd","youtube","soundcloud"])} existingFiles={downloadFiles} onSelect={(candidate)=>void inspectDownloadCandidate(candidate)} onPreferred={(assetId)=>downloadTrack&&void preferTrackFile(downloadTrack,assetId)} onReplace={(assetId)=>{const file=downloadFiles.find(item=>item.id===assetId);if(file)downloadDisposition={mode:"replace",targetAssetId:file.id,expectedHash:file.hash};}} />
+        <DownloadSourceChooser candidates={downloadCandidates} selected={downloadCandidate} selectedFormatId={downloadCandidate ? candidateFormats[candidateKey(downloadCandidate)] : undefined} soulseekStatus={downloadSoulseekStatus} loading={downloadLoading} preferredProvider={preferredSource(settings)} providerOrder={downloadProviderOrder(preferredSource(settings),true,settings.downloadFallbackSources??defaultDownloadFallbackSources)} existingFiles={downloadFiles} onSelect={(candidate)=>void inspectDownloadCandidate(candidate)} onPreferred={(assetId)=>downloadTrack&&void preferTrackFile(downloadTrack,assetId)} onReplace={(assetId)=>{const file=downloadFiles.find(item=>item.id===assetId);if(file)downloadDisposition={mode:"replace",targetAssetId:file.id,expectedHash:file.hash};}} />
         {#if downloadDisposition.mode==="replace"}<div class="download-replacement" role="status">Replace selected file after validation. A recoverable backup will be kept. <button onclick={()=>downloadDisposition={mode:"keep"}}>Keep existing files instead</button></div>{/if}
         {#if !downloadLoading && !downloadCandidates.length}<p>No source found. Try searching for this recording.</p>{/if}
         {#if downloadCandidate}
@@ -10193,12 +10255,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           {#if downloadCandidate.formats?.length}<details class="download-advanced"><summary>Advanced audio options</summary>
             <label>Audio quality
               <select value={candidateFormats[candidateKey(downloadCandidate)] ?? ""} onchange={(e) => candidateFormats = { ...candidateFormats, [candidateKey(downloadCandidate!)]: e.currentTarget.value } }>
-                <option value="">Best available source audio</option>
+                <option value="">{downloadCandidate.provider === "bandcamp" ? "Bandcamp stream · MP3 · 128 kbps" : "Best available source audio"}</option>
                 {#each downloadCandidate.formats as format}<option value={format.id}>{format.codec} · {format.extension}{format.bitrate ? ` · ${Math.round(format.bitrate)} kbps` : ""}{format.sampleRate ? ` · ${format.sampleRate} Hz` : ""}{format.lossless ? " · lossless" : ""}</option>{/each}
               </select>
             </label>
             <label>Output profile
-              <select bind:value={outputProfile}><option value="source">Preserve source audio</option><option value="mp3">Source + MP3 320 kbps export</option></select>
+              <select bind:value={outputProfile}><option value="source">Preserve source audio</option><option value="mp3">{downloadCandidate.provider === "bandcamp" ? "Source + MP3 compatibility copy" : "Source + MP3 320 kbps export"}</option></select>
             </label>
           </details>{:else if downloadCandidate}<button onclick={() => void inspectDownloadCandidate(downloadCandidate!)}>Check available audio quality</button>{/if}
         {/if}

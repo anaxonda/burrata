@@ -58,6 +58,50 @@ pub struct PlaybackFailure {
     pub provider_attempts: Vec<ProviderAttemptSummary>,
 }
 
+/// Evidence about one explicitly identified YouTube Music startup, carried across retries.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct YouTubeMusicStartupEvidence {
+    pub attempted: bool,
+    pub exact_failed: bool,
+    pub verified_candidate: bool,
+    pub verified_alternate: bool,
+    pub deadline_elapsed: bool,
+}
+
+impl YouTubeMusicStartupEvidence {
+    pub(crate) fn include(&mut self, later: Self) {
+        self.attempted |= later.attempted;
+        self.exact_failed |= later.exact_failed;
+        self.verified_candidate |= later.verified_candidate;
+        self.verified_alternate |= later.verified_alternate;
+        self.deadline_elapsed |= later.deadline_elapsed;
+    }
+
+    /// Presentation only. Retry and queue policy must still use the original error.
+    pub(crate) fn terminal_message(self, reason: &str, deadline_elapsed: bool) -> Option<&'static str> {
+        use FailureCategory::*;
+        if !self.attempted {
+            return None;
+        }
+        let category = classify(reason).category;
+        if !matches!(category, Timeout | Network | RateLimited | SourceAccess | SourceUnavailable
+            | SourcePrivate | SourceDeleted | NoMatch)
+        {
+            return None;
+        }
+        if self.deadline_elapsed || deadline_elapsed || category == Timeout {
+            return Some(if self.verified_alternate {
+                "The selected YouTube Music upload could not be streamed. Startup of a verified alternate timed out."
+            } else if self.verified_candidate {
+                "Playback of the selected YouTube Music upload timed out before audio could start."
+            } else {
+                "YouTube Music playback timed out before a recording could be verified."
+            });
+        }
+        self.exact_failed.then_some("Burrata could not stream the selected YouTube Music upload.")
+    }
+}
+
 /// Safe per-provider attempt detail shared with the frontend diagnostic DTO.
 /// Callers populate only fixed enums, bounded elapsed time, and HTTP status.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -666,6 +710,21 @@ pub fn sanitize_extractor_failure(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exact_youtube_music_startup_distinguishes_same_video_from_verified_alternate() {
+        let no_results = "No audio results were returned by the available providers. Open the catalog source or choose another source.";
+        assert_eq!(YouTubeMusicStartupEvidence::default().terminal_message(no_results, true), None);
+        let mut evidence = YouTubeMusicStartupEvidence { attempted: true, exact_failed: true, ..Default::default() };
+        assert_eq!(evidence.terminal_message(no_results, false), Some("Burrata could not stream the selected YouTube Music upload."));
+        assert!(evidence.terminal_message(no_results, true).unwrap().contains("before a recording could be verified"));
+        evidence.verified_candidate = true;
+        assert!(!evidence.terminal_message(no_results, true).unwrap().contains("alternate"));
+        evidence.include(YouTubeMusicStartupEvidence { verified_alternate: true, ..Default::default() });
+        assert!(evidence.terminal_message(no_results, true).unwrap().contains("verified alternate timed out"));
+        assert_eq!(evidence.terminal_message("Cancelled", true), None);
+        assert_eq!(evidence.terminal_message("The resolved audio source identity does not match this recording", true), None);
+    }
+
     #[test]
     fn challenge_solving_failure_suggests_updating_youtube_support() {
         let raw = "WARNING: [youtube] _l1DbqVacBc: Signature solving failed: Some formats may be missing. Ensure you have a supported JavaScript runtime and challenge solver script distribution installed.\nERROR: unable to download video data: HTTP Error 403: Forbidden";

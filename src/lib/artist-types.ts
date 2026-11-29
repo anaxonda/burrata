@@ -1,7 +1,7 @@
 import type { Track } from "./types";
 import type { TrackSortField, SortDirection } from "./track-sort";
 
-export type ArtistProvider = "musicbrainz" | "discogs" | "monochrome" | "spotify" | "youtube-music";
+export type ArtistProvider = "musicbrainz" | "discogs" | "monochrome" | "spotify" | "youtube-music" | "bandcamp";
 
 export interface ArtistRef {
   provider: ArtistProvider;
@@ -47,7 +47,7 @@ export interface ArtistCredit {
 }
 
 export interface ArtistReleaseRef {
-  release: ArtistRef | { provider: "bandcamp"; id: string };
+  release: ArtistRef;
   identityLinks?: string[];
   releaseGroupId?: string | null;
   title: string;
@@ -225,13 +225,16 @@ export interface ArtistPageProps {
   onLoadLocalAssetsPage?: (request: ArtistLocalAssetsPageRequest) => Promise<ArtistLocalAssetsPage>;
   searchArtists: (query: string, page: number) => Promise<ArtistSearchPage>;
   getArtistProfile: (artist: ArtistRef) => Promise<ArtistProfile>;
+  onCancelBandcampReads?: () => void;
+  bandcampPlaybackEnabled?: boolean;
   getArtistTopTracks?: (artist: ArtistRef, cursor?: string | null) => Promise<{ items: Track[]; nextCursor?: string | null }>;
   onOpenArtistProvider?: (artist: ArtistRef, name: string) => void | Promise<void>;
   onShowMergedArtist?: () => void | Promise<void>;
   getArtistReleases: (artist: ArtistRef, cursor?: string | null) => Promise<ArtistReleasePage>;
-  enrichReleaseIdentity?: (releases: readonly ArtistReleaseRef[]) => Promise<Record<string, string[]>>;
+  groupUnspecifiedReleaseTypes?: boolean;
+  enrichReleaseIdentity?: (releases: readonly ArtistReleaseRef[], signal?: AbortSignal) => Promise<Record<string, string[]>>;
   getReleaseEditions?: (releaseGroup: ArtistReleaseRef, artist: ArtistRef, cursor?: string | null) => Promise<ArtistReleasePage>;
-  getReleaseTracks?: (release: ArtistReleaseRef, artist: ArtistRef) => Promise<Track[]>;
+  getReleaseTracks?: (release: ArtistReleaseRef, artist: ArtistRef, signal?: AbortSignal) => Promise<Track[]>;
   getArtistTracks: (artist: ArtistRef, cursor?: string | null, query?: string) => Promise<ArtistTrackPage>;
   onSearchCatalogByName?: (artistName: string, title: string) => void | Promise<void>;
   getArtistCollaborations: (artist: ArtistRef, cursor?: string | null) => Promise<ArtistCollaborationPage>;

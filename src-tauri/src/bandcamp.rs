@@ -2,15 +2,10 @@
 //! Automatic discovery and recording verification live in bandcamp_fallback.
 
 use crate::models::{Candidate, Track};
-use reqwest::{redirect::Policy, Client, Url};
+use reqwest::Url;
 use serde_json::Value;
-use std::{net::SocketAddr, time::Duration};
+use std::net::SocketAddr;
 use tokio::{sync::watch, time::Instant};
-
-const MAX_PAGE_BYTES: usize = 2 * 1024 * 1024;
-const PAGE_TIMEOUT: Duration = Duration::from_secs(8);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-const USER_AGENT: &str = "Burrata/0.1 (public Bandcamp playback)";
 
 fn has_explicit_port(raw: &str) -> bool {
     raw.split_once("://")
@@ -26,6 +21,7 @@ pub(crate) struct TrackAudio {
     pub artist: String,
     pub album_url: Option<Url>,
     pub album_id: Option<u64>,
+    pub band_id: Option<u64>,
     pub duration_seconds: f64,
     pub stream_url: Url,
     pub stream_addresses: Vec<SocketAddr>,
@@ -77,6 +73,12 @@ pub(crate) fn is_original_browser_track_link(track: &Track) -> bool {
 /// fresh page fetch for direct-source playback. This deliberately ignores
 /// candidate source metadata; it is only a request-side gate.
 pub(crate) fn is_exact_direct_source_request(track: &Track, candidate: &Candidate) -> bool {
+    track.duration_seconds.is_none()
+        && has_explicit_source_intent(track)
+        && exact_source_request_fields_match(track, candidate)
+}
+
+fn exact_source_request_fields_match(track: &Track, candidate: &Candidate) -> bool {
     let Some(provider_id) = canonical_numeric_track_id(track) else {
         return false;
     };
@@ -86,7 +88,6 @@ pub(crate) fn is_exact_direct_source_request(track: &Track, candidate: &Candidat
         || track.playback_range.is_some()
         || track.local_path.is_some()
         || track.asset_id.is_some()
-        || track.duration_seconds.is_some()
         || track
             .version
             .as_deref()
@@ -99,7 +100,6 @@ pub(crate) fn is_exact_direct_source_request(track: &Track, candidate: &Candidat
         || track.artist.trim().is_empty()
         || track.title.len() > 512
         || track.artist.len() > 512
-        || !has_explicit_source_intent(track)
         || has_manual_identity_conflict(track)
         || has_unverifiable_artist_credits(track)
         || track.id != format!("bandcamp:{provider_id}")
@@ -112,6 +112,58 @@ pub(crate) fn is_exact_direct_source_request(track: &Track, candidate: &Candidat
     page.as_str() == track.source_url && candidate.url == page.as_str()
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ArtistReleaseSource {
+    band_id: String,
+    release_id: String,
+    release_url: String,
+    kind: ArtistReleaseKind,
+    track_id: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ArtistReleaseKind {
+    Album,
+    Track,
+}
+
+fn artist_release_source(track: &Track, candidate: &Candidate) -> Option<ArtistReleaseSource> {
+    if track.provider != "bandcamp" || !exact_source_request_fields_match(track, candidate) {
+        return None;
+    }
+    track.duration_seconds
+        .filter(|duration| (1.0..=86_400.0).contains(duration))?;
+    let source: ArtistReleaseSource =
+        serde_json::from_value(track.provenance.get("bandcampArtistRelease")?.clone()).ok()?;
+    canonical_numeric_id(&source.band_id)?;
+    canonical_numeric_id(&source.release_id)?;
+    let page = validate_track_page_url(&track.source_url).ok()?;
+    let release_matches = match source.kind {
+        ArtistReleaseKind::Album => validate_album_page_url(&source.release_url).ok().is_some_and(
+            |album| album.as_str() == source.release_url && page.origin() == album.origin(),
+        ),
+        ArtistReleaseKind::Track => source.release_id == source.track_id && page.as_str() == source.release_url,
+    };
+    (source.track_id == track.provider_id && release_matches).then_some(source)
+}
+
+pub(crate) fn needs_fresh_exact_source(track: &Track, candidate: &Candidate) -> bool {
+    is_exact_direct_source_request(track, candidate) || artist_release_source(track, candidate).is_some()
+}
+
+pub(crate) fn requires_exact_download_proof(track: &Track, candidate: &Candidate) -> bool {
+    needs_fresh_exact_source(track, candidate)
+        || track.provider == "bandcamp" && candidate.provider == "bandcamp"
+            && (track.id == candidate.id || track.source_url == candidate.url)
+            && track.provenance.get("bandcampArtistRelease").is_some()
+}
+
+pub(crate) fn requires_artist_release_proof(track: &Track, candidate: &Candidate) -> bool {
+    artist_release_source(track, candidate).is_some()
+}
+
 /// Direct-source proof from one fresh Bandcamp track-page extraction. No
 /// caller or cached candidate metadata participates in this identity check.
 pub(crate) fn exact_direct_source_identity_matches(
@@ -119,7 +171,11 @@ pub(crate) fn exact_direct_source_identity_matches(
     candidate: &Candidate,
     audio: &crate::acquisition::PreviewAudio,
 ) -> bool {
-    if !is_exact_direct_source_request(track, candidate) || candidate.id != track.id {
+    if candidate.id != track.id {
+        return false;
+    }
+    let release = artist_release_source(track, candidate);
+    if release.is_none() && !is_exact_direct_source_request(track, candidate) {
         return false;
     }
     let Some(metadata) = audio.source_metadata.as_ref() else {
@@ -137,6 +193,22 @@ pub(crate) fn exact_direct_source_identity_matches(
     let Some(duration) = audio.duration_seconds else {
         return false;
     };
+    if let Some(release) = release {
+        let release_verified = match release.kind {
+            ArtistReleaseKind::Album => metadata["albumId"].as_u64() == canonical_numeric_id(&release.release_id)
+                && metadata["albumUrl"].as_str()
+                    .and_then(|raw| validate_album_page_url(raw).ok())
+                    .zip(validate_album_page_url(&release.release_url).ok())
+                    .is_some_and(|(fresh, saved)| fresh.origin() == saved.origin()),
+            ArtistReleaseKind::Track => audio.resolved_provider_id.as_deref() == Some(release.release_id.as_str()),
+        };
+        if !release_verified
+            || metadata["bandId"].as_u64() != canonical_numeric_id(&release.band_id)
+            || track.duration_seconds.is_none_or(|expected| (duration - expected).abs() > 1.0)
+        {
+            return false;
+        }
+    }
     validate_stream_url(&audio.url, &track.provider_id).is_ok()
         && metadata["provider"].as_str() == Some("bandcamp")
         && metadata["identityMetadataUncertain"].as_bool() != Some(true)
@@ -152,8 +224,23 @@ pub(crate) fn exact_direct_source_identity_matches(
 
 fn canonical_numeric_track_id(track: &Track) -> Option<&str> {
     let value = track.provider_id.as_str();
+    canonical_numeric_id(value).map(|_| value)
+}
+
+fn canonical_numeric_id(value: &str) -> Option<u64> {
     let numeric = value.parse::<u64>().ok().filter(|id| *id > 0)?;
-    (numeric.to_string() == value).then_some(value)
+    (numeric.to_string() == value).then_some(numeric)
+}
+
+pub(crate) fn page_band_id(html: &str) -> Option<u64> {
+    let document = scraper::Html::parse_document(html);
+    let selector = scraper::Selector::parse("script[data-band]").ok()?;
+    let mut markers = document.select(&selector);
+    let data = markers.next()?.value().attr("data-band")?;
+    if markers.next().is_some() {
+        return None;
+    }
+    serde_json::from_str::<Value>(data).ok()?["id"].as_u64().filter(|id| *id > 0)
 }
 
 fn has_explicit_source_intent(track: &Track) -> bool {
@@ -322,7 +409,7 @@ fn validate_page_url(raw: &str, kind: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-fn validate_stream_url(raw: &str, track_id: &str) -> Result<Url, String> {
+pub(crate) fn validate_stream_url(raw: &str, track_id: &str) -> Result<Url, String> {
     let url = Url::parse(raw).map_err(|_| "Bandcamp did not provide a usable audio stream")?;
     let host = url.host_str().unwrap_or_default();
     let cdn_host = host
@@ -461,61 +548,11 @@ pub(crate) async fn resolve_track_page_audio(
         return Err("Bandcamp audio resolution exceeded the playback deadline".into());
     }
     let page = validate_track_page_url(raw_url)?;
-    let page_addresses = bounded(
+    let (page, html) = bounded(
         deadline,
         cancel.clone(),
-        crate::acquisition::public_addresses(&page),
+        crate::bandcamp_artist_http::fetch_public_track_html(page),
     )
-    .await?;
-    let page_host = page.host_str().ok_or("Bandcamp track host is missing")?;
-    let client = Client::builder()
-        .no_proxy()
-        .user_agent(USER_AGENT)
-        .redirect(Policy::none())
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(PAGE_TIMEOUT)
-        .resolve_to_addrs(page_host, &page_addresses)
-        .build()
-        .map_err(|_| "Could not initialize Bandcamp track access".to_owned())?;
-    let response = bounded(deadline, cancel.clone(), async {
-        crate::diagnostic_metrics::record_http_send_attempt();
-        client
-            .get(page.clone())
-            .send()
-            .await
-            .map_err(|_| "Bandcamp track page could not be reached".to_owned())
-    })
-    .await?;
-    if response.status().is_redirection() {
-        return Err("Bandcamp track page redirects are not supported".into());
-    }
-    if !response.status().is_success() {
-        return Err(match response.status().as_u16() {
-            401 | 403 | 429 => "Bandcamp track access is restricted or rate limited".into(),
-            _ => "Bandcamp track page returned an error".into(),
-        });
-    }
-    if response
-        .content_length()
-        .is_some_and(|length| length > MAX_PAGE_BYTES as u64)
-    {
-        return Err("Bandcamp track page exceeds the size limit".into());
-    }
-    let html = bounded(deadline, cancel.clone(), async move {
-        let mut response = response;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| "Bandcamp track page could not be read".to_owned())?
-        {
-            if bytes.len().saturating_add(chunk.len()) > MAX_PAGE_BYTES {
-                return Err("Bandcamp track page exceeds the size limit".into());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
-    })
     .await?;
     let (provider_id, title, artist, duration_seconds, stream_url) = parse_track_page(&html)?;
     let data = crate::collection_sources::extract_tralbum_data(&html).unwrap_or(Value::Null);
@@ -538,6 +575,7 @@ pub(crate) async fn resolve_track_page_audio(
         artist,
         album_url,
         album_id,
+        band_id: page_band_id(&html),
         duration_seconds,
         stream_url,
         stream_addresses,
@@ -547,6 +585,7 @@ pub(crate) async fn resolve_track_page_audio(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     const REDACTED_TRACK_PAGE: &str = r#"<html><div data-tralbum="{&quot;artist&quot;:&quot;Ergo&quot;,&quot;current&quot;:{&quot;type&quot;:&quot;track&quot;,&quot;id&quot;:292222166,&quot;streaming&quot;:1},&quot;trackinfo&quot;:[{&quot;track_id&quot;:292222166,&quot;title&quot;:&quot;Sorrows Of The Moon (featuring Mary Halvorson)&quot;,&quot;duration&quot;:310.254,&quot;file&quot;:{&quot;mp3-128&quot;:&quot;https://t4.bcbits.com/stream/0123456789abcdef0123456789abcdef/mp3-128/292222166?token=FIXTURE_NOT_REAL&quot;}}]}"></div></html>"#;
 
@@ -664,6 +703,64 @@ mod tests {
             headers: vec![],
         };
         (track, candidate, audio)
+    }
+
+    #[test]
+    fn artist_release_exact_source_requires_fresh_membership_and_runtime() {
+        let (mut track, mut candidate, mut audio) = exact_source_fixture();
+        candidate.id = track.id.clone();
+        track.duration_seconds = Some(197.75);
+        track.provenance = serde_json::json!({
+            "bandcampArtistRelease": {
+                "bandId": "123",
+                "kind": "album",
+                "releaseId": "456",
+                "releaseUrl": "https://lucassanttana.bandcamp.com/album/record",
+                "trackId": "2065435071"
+            }
+        });
+        let metadata = audio.source_metadata.as_mut().unwrap();
+        metadata["bandId"] = 123.into();
+        metadata["albumId"] = 456.into();
+        metadata["albumUrl"] = "https://lucassanttana.bandcamp.com/album/record".into();
+        assert!(!is_exact_direct_source_request(&track, &candidate));
+        assert!(exact_direct_source_identity_matches(&track, &candidate, &audio));
+
+        for (field, wrong) in [
+            ("bandId", serde_json::json!(124)),
+            ("albumId", serde_json::json!(457)),
+            ("albumUrl", serde_json::json!("https://other.bandcamp.com/album/record")),
+        ] {
+            let mut mismatched = audio.clone();
+            mismatched.source_metadata.as_mut().unwrap()[field] = wrong;
+            assert!(!exact_direct_source_identity_matches(&track, &candidate, &mismatched));
+        }
+        audio.source_metadata.as_mut().unwrap()["albumUrl"] =
+            "https://lucassanttana.bandcamp.com/album/renamed-record".into();
+        audio.duration_seconds = Some(198.75);
+        assert!(exact_direct_source_identity_matches(&track, &candidate, &audio));
+        audio.duration_seconds = Some(198.76);
+        assert!(!exact_direct_source_identity_matches(&track, &candidate, &audio));
+    }
+
+    #[test]
+    fn artist_release_single_requires_same_track_and_band() {
+        let (mut track, mut candidate, mut audio) = exact_source_fixture();
+        candidate.id = track.id.clone();
+        track.duration_seconds = Some(197.75);
+        track.provenance = serde_json::json!({
+            "bandcampArtistRelease": {
+                "bandId": "123",
+                "kind": "track",
+                "releaseId": track.provider_id,
+                "releaseUrl": track.source_url,
+                "trackId": track.provider_id
+            }
+        });
+        audio.source_metadata.as_mut().unwrap()["bandId"] = 123.into();
+        assert!(exact_direct_source_identity_matches(&track, &candidate, &audio));
+        track.provenance["bandcampArtistRelease"]["releaseId"] = "2065435072".into();
+        assert!(!exact_direct_source_identity_matches(&track, &candidate, &audio));
     }
 
     #[test]

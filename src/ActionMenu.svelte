@@ -19,12 +19,20 @@
     const bottom = Math.max(8, viewportHeight - Math.max(0, playerHeight) - 8);
     return { left: Math.max(8, Math.min(anchor?.x ?? 8, viewportWidth - width - 8)), top: Math.max(8, Math.min(anchor?.y ?? 8, bottom - height)), maxHeight: Math.max(0, bottom - 8) };
   });
+  function isConcealed(element: HTMLElement) {
+    if (element.closest("[hidden], [aria-hidden='true'], [inert]")) return true;
+    for (let ancestor = element.parentElement; ancestor && ancestor !== dialog; ancestor = ancestor.parentElement) {
+      if (ancestor.matches("details:not([open])") &&
+          !ancestor.querySelector(":scope > summary:first-of-type")?.contains(element)) return true;
+    }
+    return false;
+  }
   function focusable() {
     return [...dialog.querySelectorAll<HTMLElement>("button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), details > summary:first-of-type, [tabindex]:not([tabindex='-1'])")]
       .filter((element) => {
         const nativeDisclosure = element.matches("details > summary:first-of-type:not([tabindex])");
         return !element.matches(":disabled") && (element.tabIndex >= 0 || nativeDisclosure)
-          && !element.closest("[hidden], [aria-hidden='true']") && element.getClientRects().length > 0;
+          && !isConcealed(element) && element.getClientRects().length > 0;
       });
   }
   function handleKeydown(event: KeyboardEvent) {

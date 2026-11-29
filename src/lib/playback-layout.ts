@@ -2,6 +2,7 @@ export type PlaybackLayoutRole =
   | "footer"
   | "now_playing"
   | "transport"
+  | "next_recording"
   | "scrubber"
   | "right"
   | "quality"
@@ -43,6 +44,7 @@ const TARGETS: ReadonlyArray<[PlaybackLayoutRole, string]> = [
   ["footer", "footer.player"],
   ["now_playing", "footer.player > .now-playing"],
   ["transport", "footer.player .player-transport"],
+  ["next_recording", "footer.player .player-transport button[aria-label='Next recording']"],
   ["scrubber", "footer.player .player-scrubber"],
   ["right", "footer.player .player-right"],
   ["quality", "footer.player .now-playing .playback-quality"],

@@ -59,6 +59,50 @@ async function chooseSources(target: ParentNode, ids: string[]) {
 }
 
 describe("SearchPanel", () => {
+  it.each([
+    ["Αλκηστισ", "Άλκηστις", true],
+    ["Ελκα", "Έλκα", true],
+    ["Елка", "Ёлка", true],
+    ["Іжак", "Їжак", true],
+    ["Payes", "Paye\u0301s", true],
+    ["Мумии", "Мумий", false],
+    ["가", "각", false],
+  ])("uses search spelling %s against %s for ranking and link nomination", async (query, title, matches) => {
+    const id = "00000000-0000-4000-8000-000000000021";
+    const archive = `${query} Archive`;
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify({
+      mode: "online", sourceId: "custom", sourceIds: ["youtube-music", "musicbrainz"], merged: true,
+    }));
+    apiCall.mockResolvedValue({});
+    const target = render({
+      initialSources: undefined, query,
+      availableSources: [
+        { id: "youtube-music", name: "YouTube Music", kinds: ["artist"] },
+        { id: "musicbrainz", name: "MusicBrainz", kinds: ["artist"] },
+      ],
+      searchSource: async ({ sourceIds }: { sourceIds: string[] }) => ({
+        complete: true,
+        results: sourceIds[0] === "youtube-music" ? [
+          { id: "archive", kind: "artist", sourceId: "youtube-music", title: archive },
+          { id: "nominee", kind: "artist", sourceId: "youtube-music", title: query },
+        ] : [
+          { id, kind: "artist", sourceId: "musicbrainz", title, data: { artist: { provider: "musicbrainz", id } } },
+        ],
+      }),
+    });
+    await settle();
+    const rows = [...target.querySelectorAll('[aria-label="Merged catalogs results"] article')];
+    const catalogPosition = rows.findIndex(row => row.textContent?.includes(title));
+    const archivePosition = rows.findIndex(row => row.textContent?.includes(archive));
+    expect(catalogPosition).toBeGreaterThanOrEqual(0);
+    expect(archivePosition).toBeGreaterThanOrEqual(0);
+    expect(catalogPosition < archivePosition).toBe(matches);
+    const nominations = apiCall.mock.calls.filter(([command]) => command === "catalog_search_identity_links");
+    expect(nominations).toEqual(matches ? [[
+      "catalog_search_identity_links", { artists: [{ provider: "musicbrainz", id, name: title }], expandYoutube: false },
+    ]] : []);
+  });
+
   it("promotes verified artist groups above typed MusicBrainz and unverified exact namesakes", async () => {
     const mb = "00000000-0000-4000-8000-000000000021";
     const yt = "UCaaaaaaaaaaaaaaaaaaaaaa";
@@ -197,12 +241,51 @@ describe("SearchPanel", () => {
     const target = render({ initialSources: undefined, query: "Hermanos Gutierrez", onArtist, availableSources: [{ id: "bandcamp", name: "Bandcamp", kinds: ["artist"] }, { id: "musicbrainz", name: "MusicBrainz", kinds: ["artist"] }, { id: "youtube-music", name: "YouTube Music", kinds: ["artist"] }], searchSource: ({ sourceIds }: { sourceIds: string[] }) => sourceIds[0] === "bandcamp" ? Promise.resolve({ complete: true, results: [{ id: "bc", kind: "artist", sourceId: "bandcamp", title: "Hermanos Gutiérrez", url: bandcampUrl }] }) : sourceIds[0] === "musicbrainz" ? later.promise : Promise.resolve({ complete: true, results: [{ id: yt, kind: "artist", sourceId: "youtube-music", title: "Other", url: ytUrl, data: { artist: { provider: "youtube-music", id: yt } } }] }) });
     await settle();
     const original = [...target.querySelectorAll("article")].find(row => row.textContent?.includes("Bandcamp"))!;
-    expect(original.querySelector(".open-result")).toBeNull();
+    // Task L makes a native Bandcamp storefront browseable before other catalogs resolve.
+    original.querySelector<HTMLButtonElement>(".open-result")!.click();
+    expect(onArtist).toHaveBeenCalledWith({ provider: "bandcamp", id: bandcampUrl }, "Hermanos Gutiérrez", []);
+    onArtist.mockClear();
     later.resolve({ complete: true, results: [{ id: mb, kind: "artist", sourceId: "musicbrainz", title: "Hermanos Gutiérrez", url: `https://musicbrainz.org/artist/${mb}`, identityLinks: [bandcampUrl, ytUrl], data: { artist: { provider: "musicbrainz", id: mb } } }] });
     await settle();
     expect([...target.querySelectorAll("article")]).toContain(original);
     original.querySelector<HTMLButtonElement>(".open-result")!.click();
     expect(onArtist).toHaveBeenCalledWith({ provider: "youtube-music", id: yt }, "Hermanos Gutiérrez", [{ provider: "musicbrainz", id: mb }]);
+  });
+
+  it.each([true, false])("opens a custom Bandcamp result only after backend verification (%s)", async verified => {
+    const url = "https://music.artist.example/";
+    const artist = { provider: "bandcamp", id: "https://artist.bandcamp.com" };
+    const resolution = deferred<typeof artist>();
+    const onArtist = vi.fn();
+    apiCall.mockImplementation(command => command === "resolve_bandcamp_artist_alias" ? resolution.promise : Promise.resolve({}));
+    const target = render({
+      initialSources: ["bandcamp"], query: "Fixture Artist", onArtist,
+      availableSources: [{ id: "bandcamp", name: "Bandcamp", kinds: ["artist"] }],
+      searchSource: async () => ({
+        complete: true,
+        results: [{ id: "bandcamp:artist:42", kind: "artist", sourceId: "bandcamp", title: "Fixture Artist", url, data: { customArtistAlias: true } }],
+      }),
+    });
+    await settle();
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    input.value = "Fixture Artist";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(apiCall.mock.calls.some(([command]) => command === "resolve_bandcamp_artist_alias")).toBe(false);
+    expect(target.querySelector('a[href="https://music.artist.example/"]')).not.toBeNull();
+    target.querySelector<HTMLButtonElement>('[aria-label="Open artist: Fixture Artist"]')!.click();
+    expect(apiCall).toHaveBeenCalledWith("resolve_bandcamp_artist_alias", { url, requestId: expect.any(String) });
+    expect(onArtist).not.toHaveBeenCalled();
+    if (verified) resolution.resolve(artist);
+    else resolution.reject(new Error("Band ID did not match"));
+    await settle();
+    if (verified) expect(onArtist).toHaveBeenCalledWith(artist);
+    else {
+      expect(onArtist).not.toHaveBeenCalled();
+      expect(target.textContent).toContain("Burrata couldn’t verify this Bandcamp artist");
+      expect(target.querySelector('a[href="https://music.artist.example/"]')).not.toBeNull();
+    }
   });
 
   it("batches saved-library membership for Search rows and keeps download status distinct", async () => {
@@ -828,7 +911,8 @@ describe("SearchPanel", () => {
     const artworkUrl = "https://f4.bcbits.com/img/0020118623_23.jpg";
     const searchSource=vi.fn(async()=>({complete:true,results:[{id:`bandcamp:${kind}:1`,sourceId:"bandcamp",kind,title:"Fixture",url,artworkUrl,data:kind==="album"?album:undefined}]}));
     const onAlbum = vi.fn();
-    const target=render({initialSources:["bandcamp"],searchSource,onAlbum});await settle();
+    const onArtist = vi.fn();
+    const target=render({initialSources:["bandcamp"],searchSource,onAlbum,onArtist});await settle();
     [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button=>button.textContent===label)!.click();
     const input=target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;input.value="Fixture";input.dispatchEvent(new Event("input",{bubbles:true}));
     target.querySelector("form")!.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));await settle();
@@ -846,8 +930,27 @@ describe("SearchPanel", () => {
       target.querySelector<HTMLButtonElement>('[aria-label="Open album: Fixture"]')!.click();
       expect(onAlbum).toHaveBeenCalledWith(album);
     } else {
-      expect(target.querySelector(".open-result")).toBeNull();
+      target.querySelector<HTMLButtonElement>('[aria-label="Open artist: Fixture"]')!.click();
+      expect(onArtist).toHaveBeenCalledWith({ provider: "bandcamp", id: "https://fixture.bandcamp.com" });
     }
+  });
+
+  it("opens a Bandcamp label as its canonical storefront", async () => {
+    const onArtist = vi.fn();
+    const searchSource = vi.fn(async () => ({ complete: true, results: [{
+      id: "bandcamp:artist:42", sourceId: "bandcamp", kind: "artist", title: "Fixture Label",
+      url: "https://fixture.bandcamp.com/music?from=search#ignored", data: { isLabel: true },
+    }] }));
+    const target = render({ initialSources: ["bandcamp"], searchSource, onArtist });
+    await settle();
+    [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")!.click();
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    input.value = "Fixture Label";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Open label: Fixture Label"]')!.click();
+    expect(onArtist).toHaveBeenCalledWith({ provider: "bandcamp", id: "https://fixture.bandcamp.com" });
   });
 
   it("opens a pasted public Bandcamp playlist link without running a keyword search", async () => {

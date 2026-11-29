@@ -162,6 +162,7 @@
     "allow-verify-spotify-album-membership",
     "allow-cached-spotify-artist-ref",
     "allow-get-artist-profile",
+    "allow-resolve-bandcamp-artist-alias",
     "allow-get-artist-artwork",
     "allow-get-lastfm-top-track-artwork",
     "allow-get-artist-releases",

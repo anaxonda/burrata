@@ -966,6 +966,7 @@ struct State {
     last_source_failure: Option<Value>,
     last_skipped_track_failure: Option<Value>,
     failure_attempt_generation: Option<u64>,
+    youtube_music_startup: crate::playback_failure::YouTubeMusicStartupEvidence,
     failure_provider_attempts: Vec<crate::playback_failure::ProviderAttemptSummary>,
     recent_track_failures: Vec<Value>,
     handoff_id: Option<String>,
@@ -1076,6 +1077,7 @@ impl Default for State {
             last_source_failure: None,
             last_skipped_track_failure: None,
             failure_attempt_generation: None,
+            youtube_music_startup: Default::default(),
             failure_provider_attempts: Vec::new(),
             recent_track_failures: Vec::new(),
             handoff_id: None,
@@ -4991,6 +4993,7 @@ impl PlaybackService {
                     .and_then(|deadline| deadline.checked_sub(startup_budget))
                     .unwrap_or_else(Instant::now);
                 s.first_audio_ms = None;
+                s.youtube_music_startup = Default::default();
                 s.source_ready_ms = None;
                 s.operation_source_ready_ms = None;
                 s.operation_first_audio_ms = None;
@@ -5568,6 +5571,7 @@ impl PlaybackService {
         // The source resolver binds reviewed online identities after validating
         // local assets, so downloaded recordings never need an online lookup.
         let provider_attempts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let youtube_music_startup = Arc::new(Mutex::new(crate::playback_failure::YouTubeMusicStartupEvidence::default()));
         let failed_sources = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let excluded = {
             let state = self.inner.state.lock().unwrap();
@@ -5590,8 +5594,18 @@ impl PlaybackService {
             crate::playback_sources::PlaybackDeadline::at(tokio::time::Instant::from_std(deadline)),
             provider_attempts.clone(),
             failed_sources.clone(),
+            youtube_music_startup.clone(),
         )
         .await;
+        if let Ok(evidence) = youtube_music_startup.lock() {
+            if evidence.attempted {
+                if let Ok(mut state) = self.inner.state.lock() {
+                    if state.generation == g && state.first_audio_ms.is_none() {
+                        state.youtube_music_startup.include(*evidence);
+                    }
+                }
+            }
+        }
         if result.is_err() {
             let failed = failed_sources
                 .lock()
@@ -5793,7 +5807,7 @@ impl PlaybackService {
                 let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
                 state
                     .track()
-                    .map(|track| source_failure_snapshot(track, message))
+                    .map(|track| source_failure_snapshot(track, startup_failure_message(&state, message)))
             };
             self.cancel();
             self.change(|s| {
@@ -5872,8 +5886,9 @@ impl PlaybackService {
         s.crossfade_transition = None;
         s.status = "failed".into();
         s.natural_queue_end = false;
-        s.message = clean_error(error);
-        s.last_source_failure = s.track().map(|track| source_failure_snapshot(track, error));
+        let display_error = startup_failure_message(&s, error);
+        s.message = clean_error(display_error);
+        s.last_source_failure = s.track().map(|track| source_failure_snapshot(track, display_error));
         s.revision += 1;
         drop(s);
         self.publish();
@@ -7096,6 +7111,7 @@ impl PlaybackService {
         s.buffered_audio = p.buffered_audio;
         s.last_buffering = None;
         s.index = p.index;
+        s.youtube_music_startup = Default::default();
         s.position = 0.;
         s.offset = p.offset;
         s.end = p.end;
@@ -9435,7 +9451,17 @@ fn begin_operation(
     state.operation_click_to_ipc_ms = click_to_ipc_ms;
     state.operation_command_bytes = command_bytes;
     state.operation_source_ready_ms = None;
+    state.youtube_music_startup = Default::default();
     state.operation_first_audio_ms = None;
+}
+
+fn startup_failure_message<'a>(state: &State, error: &'a str) -> &'a str {
+    if state.first_audio_ms.is_some() {
+        return error;
+    }
+    state.youtube_music_startup
+        .terminal_message(error, Instant::now() >= restart_deadline(state))
+        .unwrap_or(error)
 }
 
 fn source_failure_snapshot(track: &Track, reason: &str) -> Value {
@@ -15240,7 +15266,10 @@ mod tests {
         assert!(!claimed.load(Ordering::Acquire));
         claimed.store(true, Ordering::Release);
         let entries = state.entries.clone();
-        assert!(undo_queue_addition(&mut state, "batch").is_err());
+        assert_eq!(
+            undo_queue_addition(&mut state, "batch").unwrap_err(),
+            "Wait for the current playback transition before undoing the queue change"
+        );
         assert_eq!(state.entries, entries);
         assert!(state.manual_fade.is_some());
         assert!(state.queue_addition_undo.is_some());

@@ -1,5 +1,9 @@
 use crate::models::{Candidate, DownloadJob, Settings, Track};
 
+pub(crate) const DOWNLOAD_SOURCE_PROVIDERS: &[&str] =
+    &["monochrome", "slskd", "youtube", "soundcloud", "bandcamp"];
+const STREAMING_FALLBACK_PROVIDERS: &[&str] = &["monochrome", "youtube", "soundcloud", "bandcamp"];
+
 pub fn provider_order(
     primary: &str,
     enabled: bool,
@@ -9,10 +13,10 @@ pub fn provider_order(
     if !enabled {
         return vec![];
     }
-    let allowed: &[&str] = if download {
-        &["monochrome", "youtube", "soundcloud", "slskd"]
+    let allowed = if download {
+        DOWNLOAD_SOURCE_PROVIDERS
     } else {
-        &["monochrome", "youtube", "soundcloud", "bandcamp"]
+        STREAMING_FALLBACK_PROVIDERS
     };
     let mut result = vec![];
     for id in configured {
@@ -26,15 +30,13 @@ pub fn validate(settings: &Settings) -> Result<(), String> {
     if settings.streaming_fallback_delay_ms > 10_000 {
         return Err("Streaming fallback delay must be between 0 and 10000 ms".into());
     }
-    for (sources, download) in [
-        (&settings.streaming_fallback_sources, false),
-        (&settings.download_fallback_sources, true),
+    for (sources, allowed) in [
+        (
+            &settings.streaming_fallback_sources,
+            STREAMING_FALLBACK_PROVIDERS,
+        ),
+        (&settings.download_fallback_sources, DOWNLOAD_SOURCE_PROVIDERS),
     ] {
-        let allowed: &[&str] = if download {
-            &["monochrome", "youtube", "soundcloud", "slskd"]
-        } else {
-            &["monochrome", "youtube", "soundcloud", "bandcamp"]
-        };
         if sources.len() > allowed.len()
             || sources.iter().any(|s| !allowed.contains(&s.as_str()))
             || sources
@@ -50,6 +52,7 @@ pub fn validate(settings: &Settings) -> Result<(), String> {
 }
 pub fn may_switch(job: &DownloadJob, error: &str, settings: &Settings, cancelled: bool) -> bool {
     settings.download_fallback_enabled
+        && !crate::bandcamp::requires_exact_download_proof(&job.track, &job.candidate)
         && job.track.provenance["downloadAudioVerificationAttempted"] != true
         && !cancelled
         && error != "Cancelled"
@@ -1834,7 +1837,7 @@ mod tests {
         assert!(provider_order("monochrome", false, &list, true).is_empty());
     }
     #[test]
-    fn bandcamp_is_an_ordered_streaming_fallback_not_a_download_provider() {
+    fn bandcamp_is_an_ordered_streaming_and_download_fallback() {
         let list = vec!["bandcamp".into(), "soundcloud".into()];
         assert_eq!(
             provider_order("youtube", true, &list, false),
@@ -1842,12 +1845,17 @@ mod tests {
         );
         assert_eq!(
             provider_order("youtube", true, &list, true),
+            vec!["bandcamp", "soundcloud"]
+        );
+        assert_eq!(
+            provider_order("bandcamp", true, &list, true),
             vec!["soundcloud"]
         );
         let mut settings = Settings::default();
-        settings.streaming_fallback_sources = list;
+        settings.streaming_fallback_sources = list.clone();
+        settings.download_fallback_sources = list;
         assert!(validate(&settings).is_ok());
-        settings.streaming_fallback_sources.push("bandcamp".into());
+        settings.download_fallback_sources.push("bandcamp".into());
         assert!(validate(&settings).is_err());
     }
     fn job() -> DownloadJob {
@@ -1870,6 +1878,21 @@ mod tests {
             playlist_context: None,
         }
     }
+    #[test]
+    fn exact_bandcamp_occurrence_failure_cannot_switch_to_another_source() {
+        let mut job = job();
+        let mut settings = Settings::default();
+        settings.download_fallback_enabled = true;
+        job.candidate.provider = "bandcamp".into();
+        job.candidate.id = "bandcamp:42".into();
+        job.track.id = job.candidate.id.clone();
+        job.track.provider = "bandcamp".into();
+        job.track.provenance = serde_json::json!({"bandcampArtistRelease": {"trackId": "42"}});
+        assert!(!may_switch(&job, "Fresh occurrence conflict", &settings, false));
+        job.track.provenance = serde_json::json!({});
+        assert!(may_switch(&job, "Source unavailable", &settings, false));
+    }
+
     #[test]
     fn switches_only_source_failures_and_never_cancelled_or_processing_jobs() {
         let mut settings = Settings::default();

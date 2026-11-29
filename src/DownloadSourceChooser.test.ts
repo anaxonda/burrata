@@ -26,6 +26,15 @@ describe("download source grouping", () => {
     expect(groupDownloadCandidates([opus, candidate("aac", "source", { formats: [{ id: "a", codec: "aac", extension: "m4a", bitrate: 256, lossless: false }] })], { sort: "quality" })[0].candidates.map((item) => item.id)).toEqual(["opus", "aac"]);
   });
 
+  it("ranks a Bandcamp stream below stronger downloads in Quality unless explicitly preferred", () => {
+    const stream = candidate("stream", "bandcamp", { formats: [{ id: "mp3-128", codec: "mp3", extension: "mp3", bitrate: 128, lossless: false }] });
+    const peer = candidate("verified-peer", "slskd", { confidence: "high", formats: [{ id: "flac", codec: "flac", extension: "flac", lossless: true }] });
+    const other = candidate("higher-mp3", "soundcloud", { confidence: "high", formats: [{ id: "mp3-320", codec: "mp3", extension: "mp3", bitrate: 320, lossless: false }] });
+    const options = { sort: "quality" as const, providerOrder: ["bandcamp", "slskd", "soundcloud"] };
+    expect(groupDownloadCandidates([stream, peer, other], options).map(group => group.provider)).toEqual(["slskd", "soundcloud", "bandcamp"]);
+    expect(groupDownloadCandidates([stream, peer, other], { ...options, preferredProvider: "bandcamp" }).map(group => group.provider)).toEqual(["bandcamp", "slskd", "soundcloud"]);
+  });
+
   it("sorts known durations in either direction and keeps unknown lengths last", () => {
     const candidates = [
       candidate("short", "source", { durationSeconds: 60 }),
@@ -77,6 +86,16 @@ describe("DownloadSourceChooser", () => {
     expect(target.textContent).toContain("Soulseek · 1");
     expect(target.textContent).toContain("Peer source · unverified");
     expect(target.textContent?.replace(/\s+/g, " ")).toMatch(/Lossless listed\s*·\s*unverified/);
+  });
+
+  it("labels a downloadable Bandcamp stream as MP3 at 128 kbps", async () => {
+    const stream = candidate("stream", "bandcamp", { formats: [{ id: "mp3-128", codec: "mp3", extension: "mp3", bitrate: 128, lossless: false }] });
+    const target = document.createElement("div"); document.body.append(target);
+    const instance = mount(DownloadSourceChooser, { target, props: { candidates: [stream], onSelect: vi.fn() } });
+    destroy = () => unmount(instance);
+    await tick();
+    expect(target.querySelector("button.candidate")?.textContent).toContain("MP3 · 128 kbps · Bandcamp stream");
+    expect(target.querySelector("button.candidate")?.textContent).not.toMatch(/lossless|original/i);
   });
 
   it("filters source rows by a duration bound", async () => {

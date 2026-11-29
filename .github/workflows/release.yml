@@ -526,8 +526,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+          BURRATA_ACOUSTID_CLIENT_KEY: ${{ secrets.BURRATA_ACOUSTID_CLIENT_KEY }}
         run: |
           set -euo pipefail
+          if [[ ! "${BURRATA_ACOUSTID_CLIENT_KEY:-}" =~ ^[a-zA-Z0-9]{6,64}$ ]]; then
+            echo "::error::The tagged release requires a valid BURRATA_ACOUSTID_CLIENT_KEY repository secret."
+            exit 1
+          fi
+          unset BURRATA_ACOUSTID_CLIENT_KEY
           shopt -s nullglob
           assets=(release-artifacts/*)
           support_assets=(support-artifacts/*)

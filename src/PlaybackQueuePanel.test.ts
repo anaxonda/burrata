@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import PlaybackQueuePanel from "./PlaybackQueuePanel.svelte";
+// @ts-expect-error Reuse the reactive Svelte prop proxy for queue updates.
+import { proxy } from "../node_modules/svelte/src/internal/client/proxy.js";
 import type { Track } from "./lib/types";
 
 const track: Track = { id: "queue-1", provider: "library", providerId: "queue-1", sourceUrl: "https://example.test/track", artist: "Queue Artist", title: "Queued Track", favorite: false, provenance: {} };
@@ -146,6 +148,33 @@ describe("PlaybackQueuePanel", () => {
     expect(document.activeElement).toBe(sentinel);
   });
 
+  it.each(["revision", "occurrence", "current selection"] as const)(
+    "closes an open queue menu when the %s changes without replacing tracks",
+    async change => {
+      const props = proxy({
+        tracks: [track, track], entryIds: ["current", "upcoming"], queueRevision: 1,
+        currentIndex: 0, position: 0, repeatMode: "off", shuffleEnabled: false,
+        onClose: vi.fn(), onPlay: vi.fn(), onMove: vi.fn(), onRemove: vi.fn(), onSeek: vi.fn(),
+        onToggleShuffle: vi.fn(), onCycleRepeat: vi.fn(),
+      });
+      const instance = mount(PlaybackQueuePanel, { target: document.body, props });
+      cleanup = () => unmount(instance);
+      await tick();
+      const trigger = document.querySelectorAll<HTMLElement>("details.queue-more summary")[1]!;
+      trigger.click();
+      await tick();
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+      if (change === "revision") props.queueRevision++;
+      else if (change === "occurrence") props.entryIds[1] = "replacement";
+      else props.currentIndex = 1;
+      await tick();
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+      expect(document.querySelector("dialog.queue-more-menu")).toBeNull();
+      expect(props.onPlay).not.toHaveBeenCalled();
+      expect(props.onRemove).not.toHaveBeenCalled();
+    },
+  );
+
   it("uses the shared action frame and keyboard navigation without enabling current-track removal", async () => {
     const target = render({ tracks: [track, { ...track, id: "next", title: "Next" }, { ...track, id: "last", title: "Last" }], currentIndex: 1 });
     const summary=target.querySelectorAll<HTMLElement>(".queue-list article summary")[1]!;
@@ -197,8 +226,18 @@ describe("PlaybackQueuePanel", () => {
     selected.click();
     const playSecond = target.querySelectorAll<HTMLButtonElement>(".track-select")[1]!;
     playSecond.focus();
+    for (const key of [new KeyboardEvent("keydown", { key: "F10", bubbles: true, cancelable: true }),
+      new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true })]) {
+      playSecond.dispatchEvent(key);
+      await tick();
+      expect(key.defaultPrevented).toBe(false);
+      expect(menus[1]!.open).toBe(false);
+    }
+    const focus = vi.spyOn(playSecond, "focus");
     const shortcut = new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true });
     playSecond.dispatchEvent(shortcut); await tick();
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    focus.mockRestore();
     expect(shortcut.defaultPrevented).toBe(true);
     expect(menus[0]!.open).toBe(false);
     const dialog = menus[1]!.querySelector("dialog")!;
@@ -209,6 +248,12 @@ describe("PlaybackQueuePanel", () => {
     const contextClick = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
     menus[1]!.closest("article")!.dispatchEvent(contextClick); await tick();
     expect(contextClick.defaultPrevented).toBe(true);
+    const openMenu = menus[1]!.querySelector("dialog");
+    const repeatedContextClick = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    menus[1]!.closest("article")!.dispatchEvent(repeatedContextClick);
+    await tick();
+    expect(repeatedContextClick.defaultPrevented).toBe(true);
+    expect(menus[1]!.querySelector("dialog")).toBe(openMenu);
     expect(selected.getAttribute("aria-pressed")).toBe("true");
     const addAction = [...menus[1]!.querySelectorAll<HTMLButtonElement>(".queue-more-menu button")].find(button => button.textContent?.trim() === "Add to playlist")!;
     expect(addAction.classList.contains("primary-action")).toBe(true);
@@ -484,6 +529,13 @@ describe("PlaybackQueuePanel", () => {
     expect(onSeek).not.toHaveBeenCalled();
     [...more.closest("details")!.querySelectorAll<HTMLButtonElement>('.queue-more-menu button')].find(button => button.textContent?.trim() === "Queue chapter")!.click();
     expect(onQueueChapter).toHaveBeenCalledWith(track, chapter, 0);
+    await tick();
+    const contextClick = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    chapterPlay.dispatchEvent(contextClick);
+    await tick();
+    expect(contextClick.defaultPrevented).toBe(true);
+    expect(onSeek).not.toHaveBeenCalled();
+    more.closest("details")!.querySelector("dialog")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await tick();
     chapterPlay.click();
     expect(onSeek).toHaveBeenCalledExactlyOnceWith(chapter.startTime);

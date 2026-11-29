@@ -6,6 +6,7 @@ const boxes: Partial<Record<PlaybackLayoutRole, {x:number;y:number;width:number;
   footer: {x:0,y:150,width:320,height:110,clientWidth:320,scrollWidth:320},
   now_playing: {x:0,y:150,width:180,height:40,clientWidth:180,scrollWidth:205},
   transport: {x:164,y:151,width:140,height:35,clientWidth:140,scrollWidth:140},
+  next_recording: {x:248,y:152,width:28,height:32,clientWidth:28,scrollWidth:28},
   scrubber: {x:0,y:190,width:180,height:10,clientWidth:180,scrollWidth:180},
   right: {x:278,y:190,width:42,height:10,clientWidth:42,scrollWidth:42},
   quality: {x:38,y:184,width:150,height:12,clientWidth:150,scrollWidth:168},
@@ -16,13 +17,14 @@ function fixtureRoot() {
   const root=document.createElement("main");
   root.innerHTML=`<footer class="player">
     <button class="now-playing" data-source-url="https://private.example/track">PRIVATE TITLE · PRIVATE ARTIST<span class="playback-quality"></span></button>
-    <div class="player-center"><div class="player-transport"></div><div class="player-scrubber"></div></div>
+    <div class="player-center"><div class="player-transport"><button aria-label="Next recording"></button></div><div class="player-scrubber"></div></div>
     <div class="player-right"></div>
   </footer><section class="notification-stack"><div class="player-error" role="alert"></div></section>`;
   const roles: Record<string,PlaybackLayoutRole> = {
     "footer.player":"footer",
     "footer.player > .now-playing":"now_playing",
     "footer.player .player-transport":"transport",
+    "footer.player .player-transport button[aria-label='Next recording']":"next_recording",
     "footer.player .player-scrubber":"scrubber",
     "footer.player .player-right":"right",
     "footer.player .now-playing .playback-quality":"quality",
@@ -55,7 +57,8 @@ describe("measurePlaybackLayout",()=>{
     const footer=report.elements.find(item=>item.role==="footer")!;
     expect(right.x).toBeGreaterThanOrEqual(footer.x);
     expect(right.x+right.width).toBeLessThanOrEqual(footer.x+footer.width); // right-side controls remain inside the player bounds
-    expect(report.elements.map(item=>item.role)).toEqual(["footer","now_playing","transport","scrubber","right","quality","error","queue_panel","queue_header","queue_title","identify","queue_close","panel_close","expanded_player","expanded_artwork","expanded_close","expanded_cards"]);
+    expect(report.elements.map(item=>item.role)).toEqual(["footer","now_playing","transport","next_recording","scrubber","right","quality","error","queue_panel","queue_header","queue_title","identify","queue_close","panel_close","expanded_player","expanded_artwork","expanded_close","expanded_cards"]);
+    expect(report.elements.find(item=>item.role==="next_recording")).toMatchObject({visible:true,x:248,y:152,width:28,height:32});
     expect(report.elements.find(item=>item.role==="now_playing")).toMatchObject({visible:true,x:0,width:180,clientWidth:180,scrollWidth:205});
     expect(report.elements.find(item=>item.role==="error")).toMatchObject({visible:false});
     expect(JSON.stringify(report)).not.toMatch(/"(?:title|artist|sourceUrl)"\s*:|PRIVATE TITLE|PRIVATE ARTIST|https?:/i);

@@ -125,6 +125,7 @@ describe('saved library views', () => {
     expect(albumCard.querySelector('.album-title')?.textContent).toBe(longAlbum);
     expect(albumCard.querySelector('.album-artist')?.textContent).toBe(longName);
     expect(albumCard.textContent).toContain('1 saved track');
+    expect(albumCard.textContent).not.toContain('1 of 1 track');
     expect(libraryBrowserSource).toContain('.entity-grid .entity-card>strong,.entity-grid .entity-card>small');
     expect(libraryBrowserSource).toContain('overflow-wrap:anywhere');
     expect(libraryBrowserSource).toContain('.entity-grid .entity-card>details{min-width:0;max-width:100%;box-sizing:border-box}');
@@ -140,11 +141,11 @@ describe('saved library views', () => {
     expect(target.querySelectorAll('.artist-family .version-choice')).toHaveLength(2);
   });
 
-  it('opens the grouped artist source chooser from the card and its keyboard shortcut', async () => {
+  it.each(['list', 'grid'] as const)('opens the grouped artist source chooser in %s layout', async artistLayout => {
     const discogs = { ...artist, id: 'artist:ref:discogs:one', provider: 'discogs', providerId: 'one' };
     const solo = { ...artist, id: 'artist:ref:spotify:solo', providerId: 'solo', name: 'Solo Artist' };
     const call = vi.fn(async () => ({ items: [artist, discogs, solo], total: 3 }));
-    const { target, props } = render({ call }); await settle();
+    const { target, props } = render({ call, browserState: { ...initialLibraryBrowserState(), artistLayout } }); await settle();
     const card = target.querySelector<HTMLElement>('.artist-family')!;
     const chooser = card.querySelector('details')!;
     const summary = chooser.querySelector('summary')!;
@@ -162,6 +163,12 @@ describe('saved library views', () => {
     expect(openShortcut.defaultPrevented).toBe(true);
     expect(chooser.open).toBe(true);
     expect(document.activeElement).toBe(discogsChoice);
+    const insideClick = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    discogsChoice.dispatchEvent(insideClick);
+    expect(insideClick.defaultPrevented).toBe(true);
+    expect(chooser.open).toBe(true);
+    expect(document.activeElement).toBe(discogsChoice);
+    expect(props.onNavigate).not.toHaveBeenCalled();
 
     discogsChoice.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     expect(chooser.open).toBe(false);
@@ -539,6 +546,8 @@ describe('saved library views', () => {
     const call = vi.fn(async () => ({ tracks: [saved, second], total: 2 }));
     const onAnalyzeLoudness = vi.fn(async () => ({ jobId: 'should-not-start', playbackTracks: [saved, second] }));
     const { target } = render({ browserState: { ...initialLibraryBrowserState(), tab: 'albums', entity: album }, call, onAnalyzeLoudness }); await settle();
+    expect(target.querySelector('.album-detail')?.textContent).toContain('3 saved tracks');
+    expect(target.querySelector('.album-detail')?.textContent).not.toContain('3 of 3 catalog tracks saved');
     target.querySelector<HTMLElement>('[aria-label="More album actions for False Promise"]')!.click();
     [...target.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('Analyze album loudness'))!.click(); await settle();
     expect(onAnalyzeLoudness).not.toHaveBeenCalled();

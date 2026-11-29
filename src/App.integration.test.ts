@@ -1006,11 +1006,12 @@ beforeEach(() => {
         { id: "youtube", name: "YouTube", kinds: ["track", "video"], enabled: true },
         { id: "soundcloud", name: "SoundCloud", kinds: ["track", "set"], enabled: true },
         { id: "soulseek", name: "Soulseek", kinds: ["track"], enabled: slskdConnectionEnabled },
+        ...(discoveryAlbum?.release.provider === "bandcamp" ? [{ id: "bandcamp", name: "Bandcamp", kinds: ["album"], enabled: true, playbackEnabled: true }] : []),
       ];
       case "search_source": {
         const sourceId = String((args?.sourceIds as string[] | undefined)?.[0] ?? "library");
         const requestedKinds = args?.kinds as string[] | undefined;
-        if (sourceId === "musicbrainz" && requestedKinds?.includes("album") && discoveryAlbum) {
+        if (discoveryAlbum && sourceId === discoveryAlbum.release.provider && requestedKinds?.includes("album")) {
           return { sourceId, complete: true, results: [{ id: discoveryAlbum.release.id, kind: "album", sourceId, title: discoveryAlbum.title, url: discoveryAlbum.sourceUrl, data: discoveryAlbum }] };
         }
         if (sourceId === "soulseek") {
@@ -1253,6 +1254,7 @@ beforeEach(() => {
         const batchOverride = requestedProvider ? batchCandidateOverrides.get(`${track.id}:${requestedProvider}`) : undefined;
         if (batchOverride instanceof Error) throw batchOverride;
         if (batchOverride) return batchOverride;
+        if (requestedProvider === "bandcamp") return [];
         if (requestedProvider && delayedCandidateProviders.has(requestedProvider)) {
           return new Promise((resolve) => delayedCandidateProviders.set(requestedProvider, resolve as (value: Candidate[]) => void));
         }
@@ -1602,7 +1604,9 @@ describe("saved library navigation", () => {
     expect(document.querySelector("main > header h1")?.textContent).toBe("Album");
     expect(document.querySelector(".album-detail h1")?.textContent).toBe("Borrowed Light");
     expect(document.querySelector(".album-detail .artists")?.textContent).toBe("Nora Vale");
-    expect(document.querySelector(".album-track-scope")?.textContent).toContain("2 of 2 catalog tracks saved");
+    const savedScope = document.querySelector(".album-track-scope")?.textContent;
+    expect(savedScope).toContain("2 saved tracks");
+    expect(savedScope).not.toContain("2 of 2 catalog tracks saved");
     expect(document.body.textContent).toContain("Download album");
     expect(document.body.textContent).toContain("Play album");
 
@@ -4496,7 +4500,12 @@ describe("saved recording navigation", () => {
     await searchDiscovery(release.title, ["bandcamp"]);
     document.querySelector<HTMLButtonElement>('[aria-label="Open album: Debut"]')!.click();
     await settle();
-    expect(mocks.call).toHaveBeenCalledWith("get_release_tracks", { release, artist: undefined });
+    // Task L keeps the legacy Search ID usable while loading typed occurrences for downloads.
+    expect(mocks.call).toHaveBeenCalledWith("get_release_tracks", {
+      release: { ...release, release: { ...release.release, id: `album:${release.release.id}` } },
+      artist: undefined,
+      requestId: expect.any(String),
+    });
     expect(document.querySelector(".release-view h1")?.textContent).toBe(release.title);
     expect(document.querySelector('[aria-label="Release tracks"]')?.textContent).toContain(track.title);
     expect(mocks.call.mock.calls.some(([command]) => ["search_artists", "preview_collection_import", "save_library_album", "save_library_tracks", "playback_command"].includes(command))).toBe(false);
@@ -7374,6 +7383,24 @@ describe("saved recording navigation", () => {
     expect(document.body.textContent).toContain("Preferred download source saved: SoundCloud.");
   });
 
+  it("saves Bandcamp as the preferred download source", async () => {
+    configuredMusicDirectory = "/saved/music";
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click();
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find(button => button.textContent?.trim() === "Downloads")!.click();
+    await settle();
+    document.querySelector<HTMLInputElement>('[aria-label="Use Bandcamp for downloads"]')!.click();
+    await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Move Bandcamp up"]')!.click();
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("save_settings", {
+      settings: expect.objectContaining({ preferredDownloadSource: "bandcamp", downloadFallbackEnabled: true, downloadFallbackSources: ["youtube"] }),
+    });
+  });
+
   it("keeps loudness analysis active when native cancellation rejects and allows a retry", async () => {
     const localTrack: Track = { ...savedTrack, assetId: "asset-cancel", localPath: "/music/cancel.flac", localAvailability: "available" };
     savedChartTracks = [localTrack];
@@ -7530,6 +7557,53 @@ describe("saved recording navigation", () => {
     expect(queued.map(([, args]) => (args as { request: { track: Track } }).request.track.album))
       .toEqual(["Download Album", "Download Album"]);
     expect(document.querySelector("dialog.download-dialog")).toBeNull();
+  });
+
+  it("queues the selected Bandcamp album's exact typed tracks despite a different preferred source", async () => {
+    configuredMusicDirectory = "/saved/music";
+    configuredPreferredDownloadSource = "youtube";
+    const artistOrigin = "https://visible-artist.bandcamp.com";
+    const sourceUrl = `${artistOrigin}/album/fixture`;
+    discoveryAlbum = {
+      release: { provider: "bandcamp", id: "42" }, title: "Bandcamp Album", sourceUrl, primaryType: "Album", tracks: [], credits: [],
+    };
+    discoveryAlbumTracks = [300, 301].map((id, index) => ({
+      ...savedTrack, id: `bandcamp:${id}`, provider: "bandcamp", providerId: String(id),
+      title: `Album track ${index + 1}`, sourceUrl: `${artistOrigin}/track/track-${id}`,
+      album: "Bandcamp Album", trackNumber: index + 1, releaseDate: "2025-02-03", durationSeconds: 172,
+      provenance: {
+        libraryAlbumSnapshot: { complete: true, total: 2 },
+        bandcampArtistRelease: { bandId: "99", kind: "album", releaseId: "42", releaseUrl: sourceUrl, trackId: String(id) },
+      },
+    }));
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>("nav button")].find(button => button.textContent?.includes("Search"))!.click();
+    await settle();
+    await selectSearchSources(["Bandcamp"]);
+    [...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Albums")!.click();
+    await settle();
+    const query = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    query.value = "Bandcamp Album";
+    query.dispatchEvent(new Event("input", { bubbles: true }));
+    submitSearch(); await settle();
+    document.querySelector<HTMLButtonElement>(".open-result")!.click(); await settle();
+    expect(mocks.call).toHaveBeenCalledWith("get_release_tracks", expect.objectContaining({
+      release: expect.objectContaining({ release: { provider: "bandcamp", id: "album:42" } }),
+    }));
+    [...document.querySelectorAll<HTMLButtonElement>(".hero-actions button")].find(button => button.textContent?.includes("Download album"))!.click();
+    await settle();
+    const queued = mocks.call.mock.calls.filter(([command]) => command === "enqueue_download");
+    expect(queued).toHaveLength(2);
+    queued.forEach(([, args], index) => {
+      const track = discoveryAlbumTracks[index];
+      expect(args?.request).toMatchObject({
+        track: { id: track.id, releaseDate: "2025-02-03", trackNumber: index + 1, provenance: track.provenance },
+        candidate: { provider: "bandcamp", id: track.id, url: track.sourceUrl },
+      });
+    });
+    expect(mocks.call.mock.calls.some(([command]) => command === "find_download_candidates" || command === "inspect_candidate")).toBe(false);
   });
 
   it("uses one lazy Soulseek album search and queues its matched peer files per track", async () => {
@@ -7755,6 +7829,36 @@ describe("saved recording navigation", () => {
     expect(document.querySelector(".player-status")?.textContent).toContain("unavailable");
     expect(document.querySelector(".player-status")?.getAttribute("title")).toContain("uploader disabled this video’s audio stream");
     expect(mocks.call.mock.calls.filter(([command,args]) => command === "playback_command" && (args?.command as {action?:string})?.action === "play")).toHaveLength(1);
+    expect(mocks.call.mock.calls.some(([command]) => command === "find_candidates")).toBe(false);
+  });
+
+  it("shows a startup timeout for a typed YouTube Music song without suggesting Search YouTube", async () => {
+    const videoId = "abcdefghijk";
+    const typedTrack: Track = {
+      id: `youtube:${videoId}`, provider: "youtube", providerId: videoId,
+      sourceUrl: `https://www.youtube.com/watch?v=${videoId}`, artist: "Fixture Artist",
+      title: "Typed YouTube Music Song", durationSeconds: 180, favorite: false,
+      provenance: { catalogProvider: "youtube-music" },
+    };
+    playbackResolverFailure = "Playback of the selected YouTube Music upload timed out before audio could start.";
+    savedChartTracks = [typedTrack];
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+
+    [...document.querySelectorAll(".shared-track-list > li")]
+      .find((item) => item.textContent?.includes(typedTrack.title))!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await settle();
+
+    expect(nativePlaybackSnapshot?.diagnostics?.lastSourceFailure?.reason)
+      .toBe("Playback of the selected YouTube Music upload timed out before audio could start.");
+    expect(document.querySelector(".player-error-details p")?.textContent)
+      .toContain("Playback of the selected YouTube Music upload timed out before audio could start.");
+    expect([...document.querySelectorAll<HTMLButtonElement>(".player-error-actions button")]
+      .some((button) => button.textContent?.includes("Search YouTube"))).toBe(false);
+    expect([...document.querySelectorAll(".search-empty")]
+      .some((element) => /no results/i.test(element.textContent ?? ""))).toBe(false);
     expect(mocks.call.mock.calls.some(([command]) => command === "find_candidates")).toBe(false);
   });
 
@@ -11331,6 +11435,26 @@ it("opens Subsonic artist and album views, fetches their artwork, and saves the 
   expect(mocks.call).toHaveBeenCalledWith("append_playlist_entries", {
     collectionId: "collection-empty", tracks: [expect.objectContaining({ id: track.id, providerId })],
   });
+});
+
+it("defaults unspecified release grouping on and saves when turned off", async () => {
+  const instance = mount(App, { target: document.body });
+  unmountApp = () => { void unmount(instance); };
+  const artists = () => [...document.querySelectorAll<HTMLButtonElement>('nav[aria-label="Library views"] button')]
+    .find(button => button.textContent === "Artists");
+  await vi.waitFor(() => expect(artists()).toBeDefined());
+  artists()!.click();
+  await vi.waitFor(() => expect(document.querySelector('select[aria-label="Sort saved albums and artists"]')).not.toBeNull());
+  document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click();
+  await settle();
+  [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")]
+    .find(button => button.textContent?.trim() === "Library")!.click();
+  const setting = () => document.querySelector<HTMLInputElement>("#group-unspecified-release-types-setting");
+  await vi.waitFor(() => expect(setting()?.checked).toBe(true));
+  setting()!.click();
+  await vi.waitFor(() => expect(mocks.call).toHaveBeenCalledWith("save_settings", {
+    settings: expect.objectContaining({ groupUnspecifiedReleaseTypes: false }),
+  }));
 });
 
 it("hides the optional catalog filter until enabled in Library settings", async () => {

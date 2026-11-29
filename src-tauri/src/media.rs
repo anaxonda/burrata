@@ -1053,6 +1053,7 @@ fn tag_title(track: &Track) -> String {
 
 #[derive(Debug)]
 struct MediaInfo {
+    format_name: Option<String>,
     codec: String,
     bitrate: Option<f64>,
     bitrate_origin: Option<String>,
@@ -1075,6 +1076,29 @@ pub async fn inspect_quality_facts(path: &Path, settings: &Settings) -> Result<A
         duration_seconds: Some(info.duration),
         size_bytes: info.size_bytes,
     })
+}
+
+pub(crate) async fn verify_bandcamp_stream_download(
+    path: &Path,
+    settings: &Settings,
+    expected_seconds: f64,
+) -> Result<f64, String> {
+    let info = probe(path, settings).await
+        .map_err(|_| "Downloaded Bandcamp stream could not be inspected".to_owned())?;
+    validate_bandcamp_stream_media(&info, expected_seconds)
+}
+
+fn validate_bandcamp_stream_media(info: &MediaInfo, expected_seconds: f64) -> Result<f64, String> {
+    if info.codec != "mp3" || info.format_name.as_deref() != Some("mp3")
+        || !matches!(info.sample_rate, Some(44_100 | 48_000))
+    {
+        return Err("Downloaded Bandcamp stream is not MPEG audio".into());
+    }
+    if !expected_seconds.is_finite() || (info.duration - expected_seconds).abs() > 2.0 {
+        return Err("Downloaded Bandcamp stream duration does not match the track".into());
+    }
+    info.bitrate.filter(|rate| rate.is_finite() && *rate > 0.0)
+        .ok_or_else(|| "Downloaded Bandcamp stream bitrate could not be verified".into())
 }
 
 fn resolve_bitrate(
@@ -1126,7 +1150,7 @@ async fn probe(path: &Path, settings: &Settings) -> Result<MediaInfo, String> {
             "-select_streams",
             "a:0",
             "-show_entries",
-            "stream=codec_name,bit_rate,duration,sample_rate,channels,bits_per_sample,bits_per_raw_sample:format=duration,bit_rate",
+            "stream=codec_name,bit_rate,duration,sample_rate,channels,bits_per_sample,bits_per_raw_sample:format=duration,bit_rate,format_name",
             "-of",
             "json",
         ])
@@ -1185,6 +1209,7 @@ async fn probe(path: &Path, settings: &Settings) -> Result<MediaInfo, String> {
         .filter(|value| *value > 0)
         .or_else(|| parse_u32(&stream["bits_per_sample"]).filter(|value| *value > 0));
     Ok(MediaInfo {
+        format_name: value["format"]["format_name"].as_str().map(str::to_owned),
         codec,
         bitrate,
         bitrate_origin,
@@ -4845,6 +4870,28 @@ pub async fn open_in_file_manager(path: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bandcamp_download_quality_requires_mp3_container_and_complete_runtime() {
+        let mut info = MediaInfo {
+            format_name: Some("mp3".into()),
+            codec: "mp3".into(),
+            bitrate: Some(128.0),
+            bitrate_origin: Some("stream".into()),
+            sample_rate: Some(44_100),
+            channels: Some(2),
+            bit_depth: None,
+            duration: 120.0,
+            size_bytes: Some(1_920_000),
+        };
+        assert_eq!(validate_bandcamp_stream_media(&info, 119.0).unwrap(), 128.0);
+        assert!(validate_bandcamp_stream_media(&info, 123.0).is_err());
+        info.format_name = Some("matroska,webm".into());
+        assert!(validate_bandcamp_stream_media(&info, 120.0).is_err());
+        info.format_name = Some("mp3".into());
+        info.codec = "aac".into();
+        assert!(validate_bandcamp_stream_media(&info, 120.0).is_err());
+    }
+
     #[test]
     fn local_classical_tags_keep_work_and_movement_separate_from_recording_identity() {
         use super::*;

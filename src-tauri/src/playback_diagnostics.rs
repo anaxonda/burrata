@@ -1094,6 +1094,13 @@ fn enum_values(key: &str) -> Option<&'static [&'static str]> {
             "task_cancelled", "release_lookup_failed", "task_failed",
             "unverified", "verified",
         ]),
+        "deezerOccurrenceCheck" => Some(&[
+            "request_ineligible", "spotify_context_missing", "spotify_metadata_conflict",
+            "spotify_runtime_conflict", "spotify_album_binding_conflict", "spotify_occurrence_missing",
+            "spotify_occurrence_conflict", "request_album_missing", "musicbrainz_release_missing",
+            "musicbrainz_release_shape_conflict", "musicbrainz_recording_not_unique",
+            "musicbrainz_occurrence_conflict",
+        ]),
         "releaseLookupOrigin" => Some(&["deezerNomination"]),
         "lastfmCatalogLeadOutcome" => Some(&[
             "used", "no_lead", "conflict", "unverified", "timeout", "not_sparse",
@@ -1384,6 +1391,7 @@ pub(crate) fn phase_is_allowed(value: &str) -> bool {
             | "youtube_music_album_position"
             | "isrc_crosswalk_lookup_end"
             | "deezer_release_recovery"
+            | "deezer_occurrence_check"
             | "lastfm_catalog_lead"
             | "isrc_release_lookup"
             | "isrc_release_verification"
@@ -2238,6 +2246,24 @@ mod tests {
         assert_eq!(sanitized.details.len(), 1);
         lead["details"]["lastfmCatalogLeadOutcome"] = json!("private failure");
         assert!(sanitize_event(lead).unwrap().details.get("lastfmCatalogLeadOutcome").is_none());
+    }
+
+    #[test]
+    fn deezer_occurrence_check_exports_only_known_gate_codes() {
+        let mut recovery = event(1);
+        recovery["phase"] = json!("deezer_occurrence_check");
+        recovery["provider"] = json!("deezer");
+        recovery["details"] = json!({
+            "deezerOccurrenceCheck": "spotify_context_missing",
+            "sourceUrl": "https://example.invalid/private",
+            "rawError": "private",
+        });
+        let sanitized = sanitize_event(recovery.clone()).unwrap();
+        assert_eq!(sanitized.phase, "deezer_occurrence_check");
+        assert_eq!(sanitized.details["deezerOccurrenceCheck"], "spotify_context_missing");
+        assert_eq!(sanitized.details.len(), 1);
+        recovery["details"]["deezerOccurrenceCheck"] = json!("arbitrary provider response");
+        assert!(!sanitize_event(recovery).unwrap().details.contains_key("deezerOccurrenceCheck"));
     }
 
     #[test]

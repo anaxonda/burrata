@@ -721,7 +721,11 @@ impl ArtistService {
                 total = data.total;
                 more = data.has_more;
                 results.extend(data.results);
-                warnings.extend(data.warnings);
+                for warning in data.warnings {
+                    if !warnings.contains(&warning) {
+                        warnings.push(warning);
+                    }
+                }
             }
             Err(error) => warnings.push(format!("MusicBrainz artist search failed: {error}")),
         }
@@ -1524,6 +1528,9 @@ impl ArtistService {
         credentials: &ArtistCredentials,
     ) -> Result<ArtistProfile, String> {
         validate_artist_ref(artist)?;
+        if artist.provider == crate::bandcamp_artist_catalog::PROVIDER {
+            return crate::bandcamp_artist_catalog::profile(&self.store, artist).await;
+        }
         if artist.provider == youtube_music_catalog::PROVIDER {
             return youtube_music_catalog::artist_profile(&self.store, artist).await;
         }
@@ -2372,6 +2379,14 @@ impl ArtistService {
         album_index: bool,
     ) -> Result<ArtistReleasePage, String> {
         validate_artist_ref(artist)?;
+        if artist.provider == crate::bandcamp_artist_catalog::PROVIDER {
+            if cursor.is_some() {
+                return Err("Bandcamp listing does not supply a continuation".into());
+            }
+            return crate::bandcamp_artist_catalog::profile(&self.store, artist)
+                .await
+                .map(|profile| profile.releases);
+        }
         if artist.provider == youtube_music_catalog::PROVIDER {
             return youtube_music_catalog::discography(&self.store, artist, cursor).await;
         }
@@ -2934,21 +2949,28 @@ impl ArtistService {
         mbid: &str,
         offset: u32,
     ) -> Result<(Vec<ArtistReleaseRef>, bool, u32, bool), String> {
-        let data = self
-            .musicbrainz_json(
-                "release-group",
-                &[
-                    ("artist", mbid.to_owned()),
-                    ("limit", ARTIST_LIST_PAGE_SIZE.to_string()),
-                    ("offset", offset.to_string()),
-                    ("inc", "artist-credits".into()),
-                ],
-                "artists.discography.musicbrainz.v1",
-                &format!("{mbid}:{offset}"),
-                LIST_TTL,
-            )
-            .await?;
+        let namespace = "artists.discography.musicbrainz.v2";
+        let key = format!("{mbid}:{offset}");
+        let mut query = [
+            ("artist", mbid.to_owned()),
+            ("limit", ARTIST_LIST_PAGE_SIZE.to_string()),
+            ("offset", offset.to_string()),
+            ("inc", "artist-credits+url-rels".into()),
+        ];
+        let data = match self.musicbrainz_json("release-group", &query, namespace, &key, LIST_TTL).await {
+            Ok(data) => data,
+            Err(error) if error.starts_with("Provider returned HTTP 400 ")
+                || error.starts_with("Provider returned HTTP 422 ") =>
+            {
+                // Some mirrors may reject relationship includes on browse requests.
+                // The reduced response still supplies the artist's release index.
+                query[3].1 = "artist-credits".into();
+                self.musicbrainz_json("release-group", &query, namespace, &key, LIST_TTL).await?
+            }
+            Err(error) => return Err(error),
+        };
         let rows = data["release-groups"].as_array();
+        self.seed_artist_release_group_links(rows.into_iter().flatten());
         let raw_len = rows.map_or(0, Vec::len) as u32;
         let count = data["release-group-count"]
             .as_u64()
@@ -2974,6 +2996,24 @@ impl ArtistService {
                 .is_none_or(|(end, count)| end > count || raw_len == 0 && end < count);
         let more = raw_len > 0 && end.zip(count).is_some_and(|(end, count)| end < count);
         Ok((items, more, raw_len, partial))
+    }
+
+    fn seed_artist_release_group_links<'a>(&self, groups: impl Iterator<Item = &'a Value>) {
+        for group in groups.take(ARTIST_LIST_PAGE_SIZE as usize) {
+            let Some(id) = group["id"].as_str().filter(|id| valid_crosswalk_mbid(id)) else { continue };
+            let links = catalog_release_relation_urls(group);
+            if links.is_empty() {
+                // An edition of this group may still carry links of its own.
+                continue;
+            }
+            let key = format!("release-group-browse:{id}");
+            let _ = self.store.set_provider_cache(
+                "releases.catalog-identity.musicbrainz.v1",
+                &key,
+                &json!({ "id": id, "relations": group["relations"] }),
+                PROFILE_TTL,
+            );
+        }
     }
 
     /// Exact editions are requested only when a user opens the edition picker.
@@ -3884,12 +3924,16 @@ impl ArtistService {
         }
         // The browse endpoint scopes these editions to the exact release group.
         // Keep the links to concrete editions so callers can choose their track lists.
-        Ok(data["releases"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let group_links = self.store
+            .get_provider_cache("releases.catalog-identity.musicbrainz.v1", &format!("release-group-browse:{id}"))
+            .ok().flatten()
+            .filter(|group| group["id"].as_str() == Some(id.as_str()))
+            .map(|group| catalog_release_relation_urls(&group))
+            .unwrap_or_default();
+        Ok(group_links.into_iter().chain(data["releases"]
+            .as_array().into_iter().flatten()
             .filter(|row| row["id"].as_str().is_some_and(valid_crosswalk_mbid))
-            .flat_map(catalog_release_relation_urls)
+            .flat_map(catalog_release_relation_urls))
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect())
@@ -5212,6 +5256,7 @@ pub(crate) fn parse_musicbrainz_release_tracks(
                 title.to_owned(),
                 position,
                 credits,
+                track_credits,
                 artist_name,
                 reference_id,
                 source_track_guid,
@@ -5229,7 +5274,7 @@ pub(crate) fn parse_musicbrainz_release_tracks(
     }
     ordered.sort_by_key(|row| (row.0, row.1, row.2));
     let mut occurrences = std::collections::HashMap::<(u32, String), u32>::new();
-    ordered.into_iter().map(|(medium, _, _, title, position, credits, artist, reference_id, source_track_guid, duration_ms, isrc, track_number, disc_number, track_total, source_track_position, source_medium_position, relations, work)| {
+    ordered.into_iter().map(|(medium, _, _, title, position, credits, track_credits, artist, reference_id, source_track_guid, duration_ms, isrc, track_number, disc_number, track_total, source_track_position, source_medium_position, relations, work)| {
         let key = (medium, position.clone());
         let occurrence = occurrences.entry(key).and_modify(|value| *value += 1).or_insert(1);
         let (id, provider_id) = catalog_track_id("musicbrainz", edition_id, reference_id.as_deref(), &medium.to_string(), &position, *occurrence);
@@ -5250,6 +5295,7 @@ pub(crate) fn parse_musicbrainz_release_tracks(
                 "mediumPosition":medium, "trackPosition":position, "occurrence":occurrence,
                 "trackPositionOrdinal":source_track_position, "sourceMediumPosition":source_medium_position,
                 "recordingId":reference_id, "trackGuid":source_track_guid, "artistCredits":credits,
+                "releaseTrackArtistCredits":track_credits,
                 "recordingRelations":relations, "classicalWork":work, "representativeEdition":representative}),
             ..Track::default()
         }
@@ -6629,6 +6675,11 @@ fn parse_release_cursor(cursor: Option<&str>) -> Result<(Option<u32>, Option<u32
 }
 fn validate_artist_ref(artist: &ArtistRef) -> Result<(), String> {
     match artist.provider.as_str() {
+        crate::bandcamp_artist_catalog::PROVIDER
+            if crate::bandcamp_artist_http::native_artist_origin(&artist.id).is_some() =>
+        {
+            Ok(())
+        }
         youtube_music_catalog::PROVIDER if youtube_music_catalog::valid_artist_id(&artist.id) => {
             Ok(())
         }
@@ -6799,7 +6850,7 @@ fn catalog_release_relation_urls(data: &Value) -> Vec<String> {
                     "listen.tidal.com" | "tidal.com",
                     ["", "album", id] | ["", "browse", "album", id],
                 ) if id.parse::<u64>().is_ok_and(|id| id > 0) => {}
-                ("www.discogs.com" | "discogs.com", ["", "release", id])
+                ("www.discogs.com" | "discogs.com", ["", "release" | "master", id])
                     if id.split('-').next()?.parse::<u64>().is_ok_and(|id| id > 0) => {}
                 ("www.deezer.com" | "deezer.com", ["", "album", id] | ["", _, "album", id])
                     if id.parse::<u64>().is_ok_and(|id| id > 0) => {}
@@ -7632,6 +7683,10 @@ mod tests {
             let loaded = store.get_track(&track.id).unwrap().unwrap();
             assert_eq!(loaded.provider_id, track.provider_id);
             assert_eq!(loaded.title, track.title);
+            if let Some(occurrence_credits) = track.provenance.get("releaseTrackArtistCredits") {
+                assert_eq!(&loaded.provenance["releaseTrackArtistCredits"], occurrence_credits);
+                assert_eq!(loaded.provenance["artistCredits"], track.provenance["artistCredits"]);
+            }
         }
     }
 
@@ -8082,6 +8137,90 @@ mod tests {
             parse_release_cursor(Some("200")).unwrap(),
             (Some(200), Some(3))
         );
+    }
+
+    #[tokio::test]
+    async fn artist_release_browse_reuses_group_relations_and_preserves_cached_edition_links() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&directory.path().join("group-links.sqlite")).unwrap());
+        let artist = "00000000-0000-4000-8000-000000000111";
+        let group = "00000000-0000-4000-8000-000000000112";
+        let unlinked = "00000000-0000-4000-8000-000000000113";
+        let edition = "00000000-0000-4000-8000-000000000114";
+        let master_url = "https://www.discogs.com/master/4293972";
+        let edition_url = "https://www.discogs.com/release/412345";
+        let namespace = "releases.catalog-identity.musicbrainz.v1";
+        store.set_provider_cache("artists.discography.musicbrainz.v2", &format!("{artist}:0"),
+            &json!({"release-group-count": 2, "release-groups": [
+                {"id": group, "title": "Linked", "relations": [{"url": {"resource": master_url}}]},
+                {"id": unlinked, "title": "Unlinked"}
+            ]}), PROFILE_TTL).unwrap();
+        store.set_provider_cache(namespace, &format!("release-group:{group}"),
+            &json!({"releases": [{"id": edition, "relations": [{"url": {"resource": edition_url}}]}]}),
+            PROFILE_TTL).unwrap();
+        let mut service = ArtistService::new(store.clone()).unwrap();
+        service.endpoints.musicbrainz = "http://127.0.0.1:1/ws/2".into();
+        let (items, more, _, partial) = service.fetch_musicbrainz_album_index(artist, 0).await.unwrap();
+        assert!(!more && !partial);
+        assert_eq!(items[0].identity_links, [master_url]);
+        let links = service.catalog_release_identity_links(&items[0].release, &items[0].source_url)
+            .await.unwrap();
+        assert_eq!(links, [master_url, edition_url]);
+        assert!(store.get_provider_cache(namespace, &format!("release-group-browse:{unlinked}"))
+            .unwrap().is_none(), "an empty browse relationship cannot rule out concrete edition links");
+
+        store.set_provider_cache(namespace, &format!("release-group:{unlinked}"),
+            &json!({"releases": [{"id": edition, "relations": [{"url": {"resource": edition_url}}]}]}),
+            PROFILE_TTL).unwrap();
+        let links = service.catalog_release_identity_links(&items[1].release, &items[1].source_url)
+            .await.unwrap();
+        assert_eq!(links, [edition_url]);
+    }
+
+    #[tokio::test]
+    async fn artist_release_browse_retries_without_relationships_when_include_is_rejected() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let group = "00000000-0000-4000-8000-000000000115";
+        let server = tokio::spawn(async move {
+            for (include, status, body) in [
+                ("artist-credits+url-rels", "400 Bad Request", json!({"error": "Unsupported include"})),
+                ("artist-credits", "200 OK", json!({"release-group-count": 1, "release-groups": [
+                    {"id": group, "title": "Still available"}
+                ]})),
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut bytes = Vec::new();
+                let mut buffer = [0; 4096];
+                while !bytes.windows(4).any(|part| part == b"\r\n\r\n") {
+                    let len = stream.read(&mut buffer).await.unwrap();
+                    assert_ne!(len, 0);
+                    bytes.extend_from_slice(&buffer[..len]);
+                }
+                let request = String::from_utf8(bytes).unwrap();
+                let path = request.split_whitespace().nth(1).unwrap();
+                let url = Url::parse(&format!("http://{address}{path}")).unwrap();
+                assert!(url.query_pairs().any(|(key, value)| key == "inc" && value == include));
+                let body = body.to_string();
+                stream.write_all(format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
+                ).as_bytes()).await.unwrap();
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&temp.path().join("browse-fallback.sqlite")).unwrap());
+        let mut service = ArtistService::new(store).unwrap();
+        service.endpoints.musicbrainz = format!("http://{address}/ws/2");
+        let artist = "00000000-0000-4000-8000-000000000116";
+        let (items, _, _, partial) = service.fetch_musicbrainz_album_index(artist, 0).await.unwrap();
+        server.await.unwrap();
+        assert!(!partial);
+        assert_eq!(items[0].title, "Still available");
+        assert!(items[0].identity_links.is_empty());
+        let (cached, _, _, _) = service.fetch_musicbrainz_album_index(artist, 0).await.unwrap();
+        assert_eq!(cached[0].title, "Still available");
     }
 
     #[test]
@@ -9056,7 +9195,9 @@ mod tests {
                 "release-group":{"id":"00000000-0000-4000-8000-000000000005"},
                 "media":[{"position":1,"tracks":[
                     {"id":"not-a-recording-mbid","number":"1","position":1,"title":"One","recording":{"id":recording,"length":95000}},
-                    {"id":"00000000-0000-4000-8000-000000000004","number":"1","position":1,"title":"One (reprise)","recording":{"length":97000,"artist-credit":[{"name":"Guest"}]}}
+                    {"id":"00000000-0000-4000-8000-000000000004","number":"1","position":1,"title":"One (reprise)",
+                     "artist-credit":[{"name":"Guest","joinphrase":" feat. "},{"name":"Other Performer"}],
+                     "recording":{"length":97000,"artist-credit":[{"name":"Guest"}]}}
                 ]}]
             }),
             edition,
@@ -9067,6 +9208,9 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].artist, "Various Artists");
         assert_eq!(rows[1].artist, "Guest");
+        assert_eq!(rows[1].provenance["artistCredits"].as_array().unwrap().len(), 1);
+        assert_eq!(rows[1].provenance["releaseTrackArtistCredits"][0]["joinPhrase"], " feat. ");
+        assert_eq!(rows[1].provenance["releaseTrackArtistCredits"][1]["name"], "Other Performer");
         assert_ne!(rows[0].id, rows[1].id);
         assert_eq!(rows[0].provenance["recordingId"], recording);
         assert_eq!(rows[0].provenance["artworkAlternates"], json!([

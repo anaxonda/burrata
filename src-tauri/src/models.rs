@@ -173,6 +173,10 @@ mod download_layout_compatibility_tests {
         value.as_object_mut().unwrap().remove("downloadLayout");
         let legacy: Settings = serde_json::from_value(value).unwrap();
         assert_eq!(legacy.download_layout, DownloadLayout::Flat);
+        let mut future = serde_json::to_value(Settings::default()).unwrap();
+        future["downloadLayout"] = serde_json::json!("futureOrganizedLayout");
+        let future = Settings::from_persisted_value(future).unwrap();
+        assert_eq!(future.download_layout, DownloadLayout::Flat);
         for (wire, expected) in [
             ("flat", DownloadLayout::Flat),
             ("artistAlbum", DownloadLayout::ArtistAlbum),
@@ -195,9 +199,14 @@ mod download_layout_compatibility_tests {
         });
         value["track"] = serde_json::to_value(super::Track::default()).unwrap();
         value["candidate"] = serde_json::to_value(super::Candidate::default()).unwrap();
-        let job: DownloadJob = serde_json::from_value(value).unwrap();
+        let job: DownloadJob = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(job.download_layout, DownloadLayout::Flat);
         assert!(job.playlist_context.is_none());
+        value["downloadLayout"] = serde_json::json!("futureOrganizedLayout");
+        let future_job: DownloadJob = serde_json::from_value(value).unwrap();
+        assert_eq!(future_job.id, job.id);
+        assert_eq!(future_job.state, job.state);
+        assert_eq!(future_job.download_layout, DownloadLayout::Flat);
     }
 }
 
@@ -368,10 +377,11 @@ pub struct DownloadRequest {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum DownloadLayout {
-    Flat,
     ArtistAlbum,
     Playlist,
     LidarrJellyfin,
+    #[serde(other)]
+    Flat,
 }
 
 impl Default for DownloadLayout {
@@ -494,6 +504,8 @@ pub struct Settings {
     pub search_suggestions_enabled: bool,
     #[serde(default)]
     pub show_library_catalog_filter: bool,
+    #[serde(default = "default_true", deserialize_with = "deserialize_default_true")]
+    pub group_unspecified_release_types: bool,
     pub yt_dlp_path: String,
     pub ffmpeg_path: String,
     pub ffprobe_path: String,
@@ -605,6 +617,25 @@ impl Settings {
 fn default_streaming_fallback_delay() -> u32 {
     1500
 }
+#[cfg(test)]
+#[test]
+fn unspecified_release_grouping_defaults_on_and_preserves_off() {
+    let mut value = serde_json::to_value(Settings::default()).unwrap();
+    assert_eq!(value["groupUnspecifiedReleaseTypes"], true);
+    value["groupUnspecifiedReleaseTypes"] = false.into();
+    let settings = serde_json::from_value::<Settings>(value.clone()).unwrap();
+    assert!(!settings.group_unspecified_release_types);
+    assert_eq!(serde_json::to_value(settings).unwrap()["groupUnspecifiedReleaseTypes"], false);
+    value["groupUnspecifiedReleaseTypes"] = "future-mode".into();
+    assert!(serde_json::from_value::<Settings>(value.clone()).unwrap().group_unspecified_release_types);
+    value.as_object_mut().unwrap().remove("groupUnspecifiedReleaseTypes");
+    assert!(serde_json::from_value::<Settings>(value).unwrap().group_unspecified_release_types);
+}
+
+fn deserialize_default_true<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_bool().unwrap_or(true))
+}
 fn default_true() -> bool {
     true
 }
@@ -622,7 +653,33 @@ fn default_download_fallbacks() -> Vec<String> {
         "slskd".into(),
         "youtube".into(),
         "soundcloud".into(),
+        "bandcamp".into(),
     ]
+}
+#[cfg(test)]
+#[test]
+fn bandcamp_defaults_to_last_download_fallback_and_preserves_saved_overrides() {
+    let settings = Settings::default();
+    assert_eq!(
+        settings.download_fallback_sources.last().map(String::as_str),
+        Some("bandcamp")
+    );
+    assert!(!settings.download_fallback_enabled);
+    assert!(!settings.download_fallback_allow_lossy);
+
+    let mut saved = serde_json::to_value(&settings).unwrap();
+    saved.as_object_mut().unwrap().remove("downloadFallbackSources");
+    let legacy = serde_json::from_value::<Settings>(saved.clone()).unwrap();
+    assert_eq!(
+        legacy.download_fallback_sources,
+        settings.download_fallback_sources
+    );
+
+    saved["preferredDownloadSource"] = serde_json::json!("bandcamp");
+    saved["downloadFallbackSources"] = serde_json::json!(["slskd", "monochrome"]);
+    let restored = serde_json::from_value::<Settings>(saved).unwrap();
+    assert_eq!(restored.preferred_download_source, "bandcamp");
+    assert_eq!(restored.download_fallback_sources, ["slskd", "monochrome"]);
 }
 fn default_download_source() -> String {
     "youtube".into()
@@ -657,6 +714,7 @@ impl Default for Settings {
             hide_library_duplicates: false,
             search_suggestions_enabled: true,
             show_library_catalog_filter: false,
+            group_unspecified_release_types: true,
             yt_dlp_path: "yt-dlp".into(),
             ffmpeg_path: "ffmpeg".into(),
             ffprobe_path: "ffprobe".into(),

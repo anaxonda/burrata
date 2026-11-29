@@ -1,6 +1,6 @@
 import type { ArtistCredit, ArtistExternalLink, ArtistProvider, ArtistRef } from "./artist-types";
 
-const artistPaths: Record<ArtistProvider, [origin: string, path: string]> = {
+const artistPaths: Record<Exclude<ArtistProvider, "bandcamp">, [origin: string, path: string]> = {
   musicbrainz: ["https://musicbrainz.org", "/artist/"],
   discogs: ["https://www.discogs.com", "/artist/"],
   monochrome: ["https://tracks.monochrome.st", "/artists/"],
@@ -13,8 +13,20 @@ export function artistCatalogKey(artist: ArtistRef): string {
 }
 
 export function artistCatalogUrl(artist: ArtistRef): string {
+  if (artist.provider === "bandcamp") return nativeBandcampArtist(artist.id)?.id ?? "";
   const [origin, path] = artistPaths[artist.provider];
   return origin + path + encodeURIComponent(artist.id);
+}
+
+export function nativeBandcampArtist(input: string): ArtistRef | null {
+  let url: URL;
+  try { url = new URL(input); } catch { return null; }
+  const subdomain = url.hostname.match(/^([a-z\d](?:[a-z\d-]{0,61}[a-z\d])?)\.bandcamp\.com$/)?.[1];
+  if (!subdomain || subdomain.startsWith("xn--")
+      || ["www", "daily", "api", "discover", "blog", "help", "support", "get"].includes(subdomain)
+      || url.protocol !== "https:" || url.port || url.username || url.password
+      || !["/", "/music", "/music/"].includes(url.pathname)) return null;
+  return { provider: "bandcamp", id: url.origin };
 }
 
 /**
@@ -54,6 +66,6 @@ export function linkedCatalogArtist({ url }: ArtistExternalLink): ArtistRef | nu
       match = path.match(/^\/channel\/(UC[A-Za-z0-9_-]{22})$/);
       return match ? { provider: "youtube-music", id: match[1] } : null;
     default:
-      return null;
+      return nativeBandcampArtist(url);
   }
 }

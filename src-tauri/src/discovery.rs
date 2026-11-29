@@ -66,6 +66,8 @@ pub struct SourceCapability {
     pub kinds: Vec<String>,
     pub enabled: bool,
     pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playback_enabled: Option<bool>,
 }
 
 /// Maximum serialized discovery buffer cursor length accepted by both the
@@ -398,6 +400,7 @@ fn cap(id: &str, kinds: &[&str], enabled: bool, detail: Option<&str>) -> SourceC
         kinds: kinds.iter().map(|x| (*x).into()).collect(),
         enabled,
         detail: detail.map(str::to_owned),
+        playback_enabled: (id == "bandcamp").then(crate::bandcamp::playback_enabled),
     }
 }
 fn youtube_tokens(value: &str) -> std::collections::HashSet<String> {
@@ -1189,6 +1192,11 @@ impl DiscoveryService {
                         let track = self.store.cache_track(&track)?;
                         out.results.push(track_result(source_id, track));
                     } else {
+                        if item.kind == "artist" {
+                            if let Some(id) = item.data["providerId"].as_u64() {
+                                crate::bandcamp_artist_catalog::nominate_search_alias(&self.store, &item.url, id);
+                            }
+                        }
                         out.results.push(bandcamp_result(source_id, item));
                     }
                 }

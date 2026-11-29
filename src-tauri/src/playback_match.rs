@@ -1280,11 +1280,7 @@ pub(super) fn verify_with_discogs_credit_variant_and_options_traced(
         )
     };
     if let Some(trace) = trace {
-        trace.event(
-            "resolved_recording_assessment",
-            &resolved.provider,
-            resolved_assessment_diagnostic_details(&a),
-        );
+        trace.record_resolved_assessment(&resolved.provider, &a);
     }
     // A Deezer nominee's metadata is a retrieval hint. Even an acceptable
     // fresh assessment needs a fingerprint before any success evidence.
@@ -1414,7 +1410,7 @@ fn finish_accepted_verification(
     }
 }
 
-fn resolved_assessment_diagnostic_details(assessment: &MatchAssessment) -> Value {
+pub(super) fn resolved_assessment_diagnostic_details(assessment: &MatchAssessment) -> Value {
     let evidence = assessment.evidence.as_ref();
     let count = |items: Option<usize>| items.map(|count| count.min(1_000_000));
     json!({

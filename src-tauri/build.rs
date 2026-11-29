@@ -289,6 +289,7 @@ const COMMANDS: &[&str] = &[
     "verify_spotify_album_membership",
     "cached_spotify_artist_ref",
     "get_artist_profile",
+    "resolve_bandcamp_artist_alias",
     "get_artist_artwork",
     "get_lastfm_top_track_artwork",
     "get_subsonic_track_artwork",

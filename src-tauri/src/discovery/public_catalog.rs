@@ -364,7 +364,7 @@ mod tests {
             ..Track::default()
         };
         let candidate = deezer_track(&json!({
-            "id":3212120441,"title":"La Rumba","artist":{"name":"Gypsy flamenco"},
+            "id":3212120441_u64,"title":"La Rumba","artist":{"name":"Gypsy flamenco"},
             "album":{"title":"Éxitos Alrededor Del Mundo , Vol 2"},"duration":310,
             "track_position":7,"disk_number":1
         })).unwrap();

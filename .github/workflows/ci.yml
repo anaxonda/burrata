@@ -179,6 +179,9 @@ jobs:
         # Public-provider qualification is an explicit live run. Unit fixtures
         # must not fall through to YouTube when they exercise fake helpers.
         env:
+          # Debug resolver fixtures exceed the default Tokio worker stack.
+          # Release builds and live qualification keep their default stack.
+          RUST_MIN_STACK: '16777216'
           BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
           BURRATA_DIRECT_YOUTUBE: '0'
           BURRATA_BANDCAMP_PLAYBACK: '0'
@@ -194,6 +197,7 @@ jobs:
         timeout-minutes: 45
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --features playback-direct-youtube-experiment --lib
         env:
+          RUST_MIN_STACK: '16777216'
           BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
           BURRATA_DIRECT_YOUTUBE: '0'
           BURRATA_BANDCAMP_PLAYBACK: '0'

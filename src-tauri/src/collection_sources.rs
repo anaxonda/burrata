@@ -1051,6 +1051,31 @@ pub(crate) async fn get_bandcamp_release_tracks(
     input: &str,
     id: &str,
 ) -> Result<Vec<crate::models::Track>, String> {
+    if let Some((kind, raw_id)) = id.split_once(':') {
+        let id = raw_id
+            .parse::<u64>()
+            .ok()
+            .filter(|value| *value > 0 && value.to_string() == raw_id)
+            .ok_or("Invalid Bandcamp release identity")?;
+        let mut url = Url::parse(input).map_err(|_| "Invalid Bandcamp release URL")?;
+        let mut path = url.path_segments().ok_or("Invalid Bandcamp release path")?;
+        if !matches!(kind, "album" | "track")
+            || path.next() != Some(kind)
+            || !path.next().is_some_and(|slug| !slug.is_empty() && slug.len() <= 2048)
+            || path.next().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err("Invalid Bandcamp release path".into());
+        }
+        url.set_query(None);
+        url.set_fragment(None);
+        let origin = crate::bandcamp_artist_http::native_artist_origin(&url.origin().ascii_serialization())
+            .ok_or("Bandcamp release does not use a native artist origin")?;
+        let (url, html) = crate::bandcamp_artist_http::fetch_public_html(url, &[origin]).await?;
+        let snapshot = parse_bandcamp_release(&url, &html, Some((kind, id)))?;
+        return typed_bandcamp_release_tracks(&snapshot, &url, kind, raw_id, crate::bandcamp::page_band_id(&html));
+    }
     let id = id
         .parse::<u64>()
         .ok()
@@ -1058,6 +1083,46 @@ pub(crate) async fn get_bandcamp_release_tracks(
         .ok_or("Invalid Bandcamp album identity")?;
     let snapshot = read_bandcamp_album(input, Some(id)).await?;
     bandcamp_album_tracks(&snapshot)
+}
+
+fn typed_bandcamp_release_tracks(
+    snapshot: &BrowserSnapshot,
+    url: &Url,
+    kind: &str,
+    release_id: &str,
+    band_id: Option<u64>,
+) -> Result<Vec<crate::models::Track>, String> {
+    let mut tracks = bandcamp_album_tracks(snapshot)?;
+    for track in &mut tracks {
+        if let Some(date) = track.release_date.as_deref()
+            .and_then(|value| chrono::DateTime::parse_from_rfc2822(value).ok())
+        {
+            track.release_date = Some(date.date_naive().format("%Y-%m-%d").to_string());
+        }
+        let Some(captures) = track.provenance["rawCaptures"].as_array() else { continue };
+        let valid_id = |capture: &Value| {
+            capture.get("providerId")?.as_str()?.parse::<u64>().ok().filter(|id| *id > 0)
+        };
+        let Some(id) = captures.first().and_then(valid_id) else { continue };
+        if !captures.iter().all(|capture| valid_id(capture) == Some(id))
+            || !crate::bandcamp::validate_track_page_url(&track.source_url)
+                .is_ok_and(|page| page.origin() == url.origin())
+        {
+            continue;
+        }
+        track.provider_id = id.to_string();
+        track.id = format!("bandcamp:{id}");
+        if let Some(band_id) = band_id {
+            track.provenance["bandcampArtistRelease"] = serde_json::json!({
+                "bandId": band_id.to_string(),
+                "kind": kind,
+                "releaseId": release_id,
+                "releaseUrl": url.as_str(),
+                "trackId": track.provider_id
+            });
+        }
+    }
+    Ok(tracks)
 }
 
 fn bandcamp_album_tracks(snapshot: &BrowserSnapshot) -> Result<Vec<crate::models::Track>, String> {
@@ -1091,11 +1156,19 @@ fn parse_bandcamp_album(
     html: &str,
     expected_id: Option<u64>,
 ) -> Result<BrowserSnapshot, String> {
+    parse_bandcamp_release(url, html, expected_id.map(|id| ("album", id)))
+}
+
+fn parse_bandcamp_release(
+    url: &Url,
+    html: &str,
+    expected: Option<(&str, u64)>,
+) -> Result<BrowserSnapshot, String> {
     let data = extract_tralbum_data(html).ok_or(
         "Bandcamp album page has no readable tracklist data; open it in the browser instead.",
     )?;
-    if expected_id.is_some_and(|id| {
-        data["current"]["type"].as_str() != Some("album")
+    if expected.is_some_and(|(kind, id)| {
+        data["current"]["type"].as_str() != Some(kind)
             || data["current"]["id"].as_u64() != Some(id)
     }) {
         return Err("Bandcamp album page no longer matches the search result".into());
@@ -1122,6 +1195,14 @@ fn parse_bandcamp_album(
     }
     let mut entries = Vec::new();
     let details = crate::import_metadata::bandcamp_page(&data, html, url);
+    let release_date = if expected.is_some_and(|(kind, _)| kind == "track") {
+        // A standalone track can be published separately from a linked album.
+        data["current"]["release_date"].as_str()
+            .or_else(|| details["releaseDate"].as_str())
+    } else {
+        details["releaseDate"].as_str()
+            .or_else(|| data["current"]["release_date"].as_str())
+    };
     for row in tracks.iter().take(MAX_ENTRIES) {
         let title = row
             .get("title")
@@ -1136,7 +1217,10 @@ fn parse_bandcamp_album(
             .and_then(Value::as_str)
             .and_then(|p| url.join(p).ok())
             .filter(|u| u.scheme() == "https" && u.host_str() == url.host_str())
-            .map(|u| u.to_string());
+            .map(|u| u.to_string())
+            .or_else(|| expected.filter(|(kind, id)| {
+                *kind == "track" && tracks.len() == 1 && row["track_id"].as_u64() == Some(*id)
+            }).map(|_| url.to_string()));
         entries.push(BrowserEntry {
             metadata: {
                 let mut m = details["metadata"].clone();
@@ -1148,7 +1232,8 @@ fn parse_bandcamp_album(
             artist_credits: None,
             provider_id: row["track_id"].as_u64().map(|id| id.to_string()),
             source_url: track_url,
-            artist: artist.to_owned(),
+            artist: row.get("artist").and_then(Value::as_str).map(str::trim)
+                .filter(|name| !name.is_empty()).unwrap_or(artist).to_owned(),
             title: title.to_owned(),
             version: None,
             position: (entries.len() + 1) as u32,
@@ -1162,7 +1247,7 @@ fn parse_bandcamp_album(
             album: Some(album.to_owned()),
             label: None,
             genre: None,
-            release_date: details["releaseDate"].as_str().map(str::to_owned),
+            release_date: release_date.map(str::to_owned),
             artwork_url: details["artworkUrl"].as_str().map(str::to_owned),
             isrc: None,
             catalog_number: None,
@@ -2084,6 +2169,21 @@ mod tests {
             tracks[2].provenance["libraryAlbumSnapshot"]["complete"],
             true
         );
+    }
+
+    #[test]
+    fn typed_bandcamp_single_retains_its_own_exact_track_url() {
+        let url = Url::parse("https://artist.bandcamp.com/track/single").unwrap();
+        let html = r#"<div data-tralbum='{"artist":"Artist","album_release_date":"14 Jun 2024 00:00:00 GMT","current":{"id":42,"type":"track","title":"Single","release_date":"3 Jun 2024 00:00:00 GMT","publish_date":"15 Feb 2024 05:38:29 GMT"},"trackinfo":[{"title":"Single","track_id":42,"duration":198.5}]}'></div>"#;
+        let snapshot = parse_bandcamp_release(&url, html, Some(("track", 42))).unwrap();
+        let tracks = typed_bandcamp_release_tracks(&snapshot, &url, "track", "42", Some(123)).unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, "bandcamp:42");
+        assert_eq!(tracks[0].source_url, url.as_str());
+        assert_eq!(tracks[0].duration_seconds, Some(198.5));
+        assert_eq!(tracks[0].release_date.as_deref(), Some("2024-06-03"));
+        assert_eq!(tracks[0].provenance["bandcampArtistRelease"]["bandId"], "123");
+        assert!(parse_bandcamp_release(&url, html, Some(("album", 42))).is_err());
     }
 
     #[test]

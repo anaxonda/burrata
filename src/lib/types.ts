@@ -353,6 +353,7 @@ export interface Settings {
   hideLibraryDuplicates?: boolean;
   searchSuggestionsEnabled?: boolean;
   showLibraryCatalogFilter?: boolean;
+  groupUnspecifiedReleaseTypes?: boolean;
   ytDlpPath: string;
   ffmpegPath: string;
   ffprobePath: string;

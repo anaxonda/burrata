@@ -182,11 +182,20 @@ pub fn parse_results(raw: &Value, kinds: &[String]) -> Vec<SearchResult> {
             "artist" => {
                 let Some(url) = row["item_url_root"]
                     .as_str()
-                    .and_then(validate_artist_root_url)
+                    .and_then(|raw| validate_artist_root_url(raw).or_else(|| {
+                        let custom = reqwest::Url::parse(raw).ok()?;
+                        if custom.path() != "/" || custom.query().is_some()
+                            || custom.fragment().is_some() || has_explicit_port(raw)
+                        {
+                            return None;
+                        }
+                        crate::bandcamp_artist_http::custom_artist_origin(raw).map(|origin| origin.to_string())
+                    }))
                 else {
                     continue;
                 };
                 let is_label = row["is_label"].as_bool().unwrap_or(false);
+                let custom_artist_alias = crate::bandcamp_artist_http::custom_artist_origin(&url).is_some();
                 SearchResult {
                     id: format!("bandcamp:artist:{id}"),
                     kind: "artist".into(),
@@ -203,7 +212,7 @@ pub fn parse_results(raw: &Value, kinds: &[String]) -> Vec<SearchResult> {
                     url,
                     artwork_url,
                     track: None,
-                    data: json!({"provider":"bandcamp","providerId":id,"isLabel":is_label,"genre":row["genre_name"]}),
+                    data: json!({"provider":"bandcamp","providerId":id,"isLabel":is_label,"genre":row["genre_name"],"customArtistAlias":custom_artist_alias}),
                 }
             }
             "album" => {

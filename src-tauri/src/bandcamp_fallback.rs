@@ -213,7 +213,7 @@ fn search_rows(track: &Track, raw: &Value) -> Vec<Candidate> {
         })
         .collect()
 }
-async fn discover(
+pub(crate) async fn discover(
     track: &Track,
     cancel: watch::Receiver<bool>,
     deadline: PlaybackDeadline,
@@ -663,6 +663,24 @@ fn proof_identity(proof: &Value, fallback_title: &str, fallback_artist: &str) ->
     (fallback_title.to_owned(), fallback_artist.to_owned())
 }
 
+fn fresh_bandcamp_title<'a>(audio: &'a crate::acquisition::PreviewAudio, artist: &str) -> &'a str {
+    if let Some(title) = audio
+        .source_metadata
+        .as_ref()
+        .and_then(|metadata| metadata["track"].as_str())
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+    {
+        return title;
+    }
+    let caption = audio.resolved_title.as_deref().unwrap_or_default();
+    caption
+        .strip_prefix(artist)
+        .and_then(|suffix| suffix.strip_prefix(" - "))
+        .unwrap_or(caption)
+        .trim()
+}
+
 /// Route the verified Bandcamp identity through the shared 3-level policy.
 /// Strong audio/album proofs are added to cloned policy inputs only; the saved
 /// request and its provider metadata remain untouched.
@@ -904,8 +922,7 @@ pub(crate) async fn resolve_with_linked_album_lookup(
             .as_ref()
             .and_then(|m| m["channel"].as_str())
             .unwrap_or_default();
-        let title = audio.resolved_title.as_deref().unwrap_or_default();
-        let fresh_title = title.strip_prefix(artist).unwrap_or(title).trim();
+        let fresh_title = fresh_bandcamp_title(&audio, artist);
         let mut fresh_linked = linked_proof
             .as_ref()
             .filter(|(id, _)| id == &candidate.id)
@@ -1113,6 +1130,7 @@ pub(crate) async fn resolve_with_linked_album_lookup(
         }
         // Identity evidence survives ordinary cache refreshes; never retain signed URLs.
         store.set_provider_cache(CACHE, &key, &proof, 315_576_000)?;
+        trace.record_resolved_assessment("bandcamp", &assessment);
         return Ok(ResolvedSource {
             origin: ResolvedSourceOrigin::Existing,
             source: AudioSource {
@@ -1583,6 +1601,19 @@ mod tests {
     }
 
     #[test]
+    fn native_bandcamp_title_preserves_punctuation_from_the_structured_track() {
+        let mut audio = preview_audio();
+        let artist = "Lucas Santtana & Arto Lindsay";
+        assert_eq!(
+            fresh_bandcamp_title(&audio, artist),
+            "Nighttime in the Backyard"
+        );
+        audio.source_metadata.as_mut().unwrap()["track"] = json!("- The Title");
+        audio.resolved_title = Some(format!("{artist} - - The Title"));
+        assert_eq!(fresh_bandcamp_title(&audio, artist), "- The Title");
+    }
+
+    #[test]
     fn strong_proof_binding_is_source_scoped_and_shared_policy_accepts_verified_recording() {
         let track = track();
         let candidate = Candidate {
@@ -1770,7 +1801,10 @@ mod tests {
             ..Settings::default()
         };
         let (_stop, cancel) = watch::channel(false);
-        let trace = SourceTrace::new(None, None, None);
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = events.clone();
+        let trace = SourceTrace::new(None, None, None)
+            .with_test_sink(std::sync::Arc::new(move |event| captured.lock().unwrap().push(event)));
         let first = resolve(
             &store,
             &acquisition,
@@ -1793,6 +1827,7 @@ mod tests {
                 "album-crosswalk-v1"
             );
         }
+        events.lock().unwrap().clear();
         let started = std::time::Instant::now();
         let verified = resolve(
             &store,
@@ -1808,12 +1843,38 @@ mod tests {
         .await
         .unwrap();
         let verification_ms = started.elapsed().as_millis();
-        assert_eq!(verified.candidate.unwrap().id, "bandcamp:2065435071");
+        let candidate = verified.candidate.unwrap();
+        assert_eq!(candidate.id, "bandcamp:2065435071");
+        let matching = &candidate.source_metadata.as_ref().unwrap()["matching"];
+        assert_eq!(matching["assessment"]["action"], "accept");
+        assert_ne!(matching["assessment"]["relationship"], "alternative");
+        assert_eq!(matching["resolvedRecording"]["sourceId"], candidate.id);
         let proof = store
             .get_provider_cache(CACHE, &fingerprint(&original))
             .unwrap()
             .unwrap();
         assert_eq!(proof["method"], "album-crosswalk-v1");
+        assert_eq!(proof["recordingMatch"], matching["assessment"]);
+        assert_eq!(proof["candidate"]["id"], candidate.id);
+        {
+            let events = events.lock().unwrap();
+            let assessment_event = events
+                .iter()
+                .find(|event| {
+                    event["phase"] == "resolved_recording_assessment"
+                        && event["provider"] == "bandcamp"
+                })
+                .expect("the accepted Bandcamp source emits the shared assessment");
+            assert_eq!(assessment_event["details"]["sharedAction"], "accept");
+            assert_eq!(
+                assessment_event["details"]["sharedRelationship"],
+                matching["assessment"]["relationship"]
+            );
+            assert_eq!(
+                assessment_event["details"]["proofStrength"],
+                matching["assessment"]["proofStrength"]
+            );
+        }
         assert_eq!(proof["albumTrackCount"], 12);
         assert!(!proof.to_string().contains("mp3-128"));
         assert!(!proof.to_string().contains("previewUrl"));

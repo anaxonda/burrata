@@ -1356,7 +1356,7 @@ pub fn validate_source_url(raw: &str, provider: &str) -> Result<url::Url, String
     Ok(url)
 }
 
-fn is_public_ip(ip: std::net::IpAddr) -> bool {
+pub(crate) fn is_public_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v) => {
             !v.is_private()
@@ -2371,6 +2371,9 @@ async fn find_candidates_with_cancel_until_alias_detailed_traced(
             && provider_ids
                 .iter()
                 .any(|provider| provider == &candidate.provider)
+            // A linked MP3 can save a single-provider search, but must not
+            // suppress higher-quality sources in a multi-provider request.
+            && (candidate.provider != "bandcamp" || provider_ids.len() == 1)
             // Imported audio-search rows can retain an old candidate. For
             // YouTube, bind its stable ID to the exact validated page before
             // returning it; otherwise let the normal search replace the hint.
@@ -2548,6 +2551,23 @@ async fn search_provider_candidates(
     let alternate_titles = trace
         .as_ref()
         .map_or(&[][..], |trace| trace.verified_search_titles());
+    if provider == "bandcamp" {
+        if !crate::bandcamp::playback_enabled() {
+            return (vec![], vec!["Bandcamp playback is disabled".into()]);
+        }
+        let provider_deadline = tokio::time::Instant::now() + per_provider_timeout;
+        let deadline = crate::playback_sources::PlaybackDeadline::at(
+            shared_deadline.map_or(provider_deadline, |shared| provider_deadline.min(shared.instant())),
+        );
+        return match crate::bandcamp_fallback::discover(track, cancel, deadline).await {
+            Ok(rows) => (rows.into_iter().take(result_limit).map(|mut candidate| {
+                candidate.formats = vec![bandcamp_download_format()];
+                candidate.permission = "public_stream".into();
+                candidate
+            }).collect(), vec![]),
+            Err(error) => (vec![], vec![error]),
+        };
+    }
     if provider == "monochrome" {
         let client = match crate::monochrome::Client::new() {
             Ok(client) => client,
@@ -5936,7 +5956,11 @@ async fn resolve_bandcamp_preview_audio(
     let expected_content_length = tokio::time::timeout_at(deadline.instant(), probe)
         .await
         .map_err(|_| "Bandcamp audio resolution exceeded the playback deadline".to_owned())??;
-    Ok(PreviewAudio {
+    Ok(bandcamp_preview(&resolved, Some(expected_content_length)))
+}
+
+fn bandcamp_preview(resolved: &crate::bandcamp::TrackAudio, expected_content_length: Option<u64>) -> PreviewAudio {
+    PreviewAudio {
         provider_session: None,
         url: resolved.stream_url.to_string(),
         mime_type: "audio/mpeg".into(),
@@ -5953,17 +5977,18 @@ async fn resolve_bandcamp_preview_audio(
             "uploader": resolved.artist.clone(),
             "albumUrl": resolved.album_url.as_ref().map(|url| url.as_str()),
             "albumId": resolved.album_id,
+            "bandId": resolved.band_id,
             "pageMetadata": resolved.page_metadata,
         })),
         // Keep the page's structured track and artist fields. A delimiter also
         // prevents a collaboration credit from swallowing the song title when
         // the shared caption parser encounters “with” in the artist credit.
         resolved_title: Some(format!("{} - {}", resolved.artist, resolved.title)),
-        resolved_provider_id: Some(resolved.provider_id),
+        resolved_provider_id: Some(resolved.provider_id.clone()),
         chapters: Some(vec![]),
-        expected_content_length: Some(expected_content_length),
+        expected_content_length,
         headers: vec![],
-    })
+    }
 }
 
 /// Metadata extraction can succeed before a CDN edge is ready to serve a fresh
@@ -7723,11 +7748,138 @@ async fn inspect_with_cancel_until(
     Ok(inspected)
 }
 
+fn validate_bandcamp_download(
+    candidate: &Candidate,
+    format: Option<&str>,
+    chapters: bool,
+) -> Result<(), String> {
+    if !crate::bandcamp::playback_enabled() {
+        return Err("Bandcamp playback is disabled".into());
+    }
+    let id = candidate.id.strip_prefix("bandcamp:")
+        .ok_or("Bandcamp download requires a track identity")?;
+    if !id.parse::<u64>().is_ok_and(|number| number > 0 && number.to_string() == id) {
+        return Err("Bandcamp download requires a numeric track identity".into());
+    }
+    let page = crate::bandcamp::validate_track_page_url(&candidate.url)?;
+    if page.as_str() != candidate.url {
+        return Err("Bandcamp downloads require a canonical track page URL".into());
+    }
+    if chapters || format.is_some_and(|id| id != "mp3-128") {
+        return Err("Bandcamp downloads support the full track in MP3 at 128 kbps".into());
+    }
+    Ok(())
+}
+
+fn bandcamp_download_format() -> AudioFormat {
+    AudioFormat {
+        id: "mp3-128".into(),
+        codec: "mp3".into(),
+        extension: "mp3".into(),
+        bitrate: Some(128.0),
+        ..AudioFormat::default()
+    }
+}
+
+async fn fresh_bandcamp_download(
+    candidate: &Candidate,
+    cancel: watch::Receiver<bool>,
+) -> Result<(Candidate, crate::bandcamp::TrackAudio), String> {
+    validate_bandcamp_download(candidate, None, false)?;
+    let resolved = crate::bandcamp::resolve_track_page_audio(
+        &candidate.url, cancel, tokio::time::Instant::now() + Duration::from_secs(20),
+    ).await?;
+    let inspected = bandcamp_download_candidate_from_page(candidate, &resolved)?;
+    Ok((inspected, resolved))
+}
+
+fn bandcamp_download_candidate_from_page(
+    candidate: &Candidate,
+    resolved: &crate::bandcamp::TrackAudio,
+) -> Result<Candidate, String> {
+    if candidate.id.strip_prefix("bandcamp:") != Some(resolved.provider_id.as_str()) {
+        return Err("The Bandcamp page no longer matches the selected track".into());
+    }
+    let preview = bandcamp_preview(resolved, None);
+    let mut metadata = preview.source_metadata.unwrap_or_default();
+    metadata["resolvedProviderId"] = serde_json::json!(resolved.provider_id.as_str());
+    let inspected = Candidate {
+        id: candidate.id.clone(),
+        provider: "bandcamp".into(),
+        url: candidate.url.clone(),
+        title: resolved.title.clone(),
+        uploader: Some(resolved.artist.clone()),
+        duration_seconds: Some(resolved.duration_seconds),
+        artwork_url: candidate.artwork_url.clone(),
+        source_metadata: Some(metadata),
+        formats: vec![bandcamp_download_format()],
+        permission: "public_stream".into(),
+        confidence: "review".into(),
+        ..Candidate::default()
+    };
+    Ok(inspected)
+}
+
+fn bandcamp_download_exact_identity(
+    track: &Track,
+    candidate: &Candidate,
+    resolved: &crate::bandcamp::TrackAudio,
+) -> Result<bool, String> {
+    if crate::bandcamp::requires_exact_download_proof(track, candidate) {
+        if !crate::bandcamp::exact_direct_source_identity_matches(track, candidate, &bandcamp_preview(resolved, None)) {
+            return Err("The fresh Bandcamp page does not match the saved recording occurrence".into());
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+async fn transfer_verified_bandcamp_download(
+    track: &Track,
+    candidate: &Candidate,
+    mut resolved: crate::bandcamp::TrackAudio,
+    staging: &Path,
+    settings: &Settings,
+    cancel: watch::Receiver<bool>,
+) -> Result<(PathBuf, f64), String> {
+    use crate::bandcamp_artist_http::{download_stream, BandcampStreamDownloadError};
+    let path = match download_stream(&resolved, staging, cancel.clone()).await {
+        Ok(path) => path,
+        Err(BandcampStreamDownloadError::Expired) => {
+            let (fresh_candidate, fresh) = fresh_bandcamp_download(candidate, cancel.clone()).await?;
+            if !bandcamp_download_exact_identity(track, &fresh_candidate, &fresh)?
+                && (fresh_candidate.source_metadata != candidate.source_metadata
+                    || fresh_candidate.duration_seconds != candidate.duration_seconds)
+            {
+                return Err("The fresh Bandcamp page changed after verification".into());
+            }
+            resolved = fresh;
+            download_stream(&resolved, staging, cancel.clone()).await.map_err(|error| error.to_string())?
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    let verified = tokio::select! {
+        biased;
+        _ = crate::playback_sources::wait_for_cancellation(cancel) => Err("Cancelled".into()),
+        result = media::verify_bandcamp_stream_download(&path, settings, resolved.duration_seconds) => result,
+    };
+    match verified {
+        Ok(bitrate) => Ok((path, bitrate)),
+        Err(error) => {
+            let _ = tokio::fs::remove_file(path).await;
+            Err(error)
+        }
+    }
+}
+
 async fn inspect_metadata_with_cancel(
     candidate: &Candidate,
     settings: &Settings,
     cancel: watch::Receiver<bool>,
 ) -> Result<Candidate, String> {
+    if candidate.provider == "bandcamp" {
+        return fresh_bandcamp_download(candidate, cancel).await.map(|(inspected, _)| inspected);
+    }
     if candidate.provider == "monochrome" {
         crate::monochrome::validate_url(&candidate.url)?;
         let client = crate::monochrome::Client::new()?;
@@ -8239,7 +8391,7 @@ impl AcquisitionManager {
         cancel: watch::Receiver<bool>,
         deadline: crate::playback_sources::PlaybackDeadline,
     ) -> Result<Vec<Candidate>, String> {
-        if !matches!(provider, "youtube" | "soundcloud" | "monochrome") {
+        if !matches!(provider, "youtube" | "soundcloud" | "monochrome" | "bandcamp") {
             return Err("Download alias search requires a supported web provider".into());
         }
         let alternate_artist = cached_download_search_alternate(&self.inner.store, track);
@@ -10435,7 +10587,11 @@ impl AcquisitionManager {
             return Err("Track identity must be a canonical provider identity".into());
         }
         if request.candidate.provider == "bandcamp" {
-            return Err("Bandcamp public streams are available for playback only".into());
+            validate_bandcamp_download(
+                &request.candidate,
+                request.format_id.as_deref(),
+                request.chapter_ids.as_ref().is_some_and(|ids| !ids.is_empty()),
+            )?;
         }
         if let Some(ids) = request.chapter_ids.as_ref().filter(|ids| !ids.is_empty()) {
             let chapters = request
@@ -10521,6 +10677,13 @@ impl AcquisitionManager {
         request.track.provenance["downloadAudioVerificationEnabled"] =
             serde_json::json!(settings.download_audio_verification_enabled);
         let mut candidate = request.candidate;
+        if candidate.provider == "bandcamp" {
+            // Carry the page identity; job execution obtains the current audio locator.
+            candidate.source_metadata = None;
+            candidate.source = None;
+            candidate.chapters = None;
+            candidate.formats = vec![bandcamp_download_format()];
+        }
         if let Some(CandidateSource::Soulseek {
             batch_id,
             search_id,
@@ -11209,11 +11372,21 @@ impl AcquisitionManager {
         }
         job.state = "downloading".into();
         self.update(job)?;
-        if job.candidate.provider == "bandcamp" {
-            return Err("Bandcamp public streams are available for playback only".into());
-        }
+        let mut bandcamp_audio = None;
+        let mut bandcamp_exact = false;
         // Re-extract formats immediately before acquisition; never reuse expired stream URLs.
-        if job.candidate.provider != "slskd" {
+        if job.candidate.provider == "bandcamp" {
+            validate_bandcamp_download(
+                &job.candidate,
+                job.format_id.as_deref(),
+                job.chapter_ids.as_ref().is_some_and(|ids| !ids.is_empty()),
+            )?;
+            let (mut inspected, resolved) = fresh_bandcamp_download(&job.candidate, rx.clone()).await?;
+            bandcamp_exact = bandcamp_download_exact_identity(&job.track, &inspected, &resolved)?;
+            matching::score_candidate(&job.track, &mut inspected);
+            job.candidate = inspected;
+            bandcamp_audio = Some(resolved);
+        } else if job.candidate.provider != "slskd" {
             // Acquisition must verify against current provider identity evidence.
             // The chooser's short-lived inspection cache is useful for UI, but
             // it is not the final automatic-download gate.
@@ -11233,7 +11406,7 @@ impl AcquisitionManager {
             ),
         );
         let explicitly_selected = explicit_download_source(&job.track, &job.candidate);
-        let needs_verification = !explicitly_selected
+        let needs_verification = !bandcamp_exact && !explicitly_selected
             && crate::download_verification::needs_staged_verification(
                 &job.track,
                 &job.candidate,
@@ -11241,7 +11414,7 @@ impl AcquisitionManager {
                 &self.inner.store.settings()?,
                 job.chapter_ids.as_ref().is_some_and(|ids| !ids.is_empty()),
             );
-        if selected_assessment.action != crate::recording_match::MatchAction::Accept
+        if !bandcamp_exact && selected_assessment.action != crate::recording_match::MatchAction::Accept
             && !explicitly_selected
             && !needs_verification
         {
@@ -11249,7 +11422,7 @@ impl AcquisitionManager {
                 "The selected source did not meet the automatic recording match policy".into(),
             );
         }
-        if explicitly_selected
+        if !bandcamp_exact && explicitly_selected
             && selected_assessment.action != crate::recording_match::MatchAction::Accept
         {
             if !job.track.provenance.is_object() {
@@ -11273,15 +11446,17 @@ impl AcquisitionManager {
             .as_object()
             .cloned()
             .unwrap_or_default();
-        provenance.insert(
-            "acquisition".into(),
-            serde_json::json!({
-                "provider": job.candidate.provider, "url": job.candidate.url,
-                "id": job.candidate.id, "permission": job.candidate.permission,
-                "formatId": job.format_id,
-                "source": job.candidate.source,
-            }),
-        );
+        let mut acquisition = serde_json::json!({
+            "provider": job.candidate.provider, "url": job.candidate.url,
+            "id": job.candidate.id, "permission": job.candidate.permission,
+            "formatId": job.format_id,
+            "source": job.candidate.source,
+        });
+        if bandcamp_audio.is_some() {
+            acquisition["kind"] = serde_json::json!("bandcamp_stream");
+            acquisition["resolvedFormatId"] = serde_json::json!("mp3-128");
+        }
+        provenance.insert("acquisition".into(), acquisition);
         job.track.provenance = Value::Object(provenance);
         let staging_parent = PathBuf::from(&settings.music_directory).join(".burrata-staging");
         let owned_verification_staging = if needs_verification {
@@ -11387,6 +11562,14 @@ impl AcquisitionManager {
                 },
             )
             .await?
+        } else if let Some(resolved) = bandcamp_audio {
+            let (path, bitrate) = transfer_verified_bandcamp_download(
+                &job.track, &job.candidate, resolved, &staging, settings, rx.clone(),
+            ).await?;
+            job.track.provenance["acquisition"]["quality"] = serde_json::json!({
+                "codec": "mp3", "bitrateKbps": bitrate, "bitrateOrigin": "stream",
+            });
+            path
         } else if matches!(job.candidate.provider.as_str(), "direct" | "monochrome") {
             download_direct(&job.candidate.url, &staging, rx.clone()).await?
         } else {
@@ -12724,7 +12907,7 @@ impl AcquisitionProvider for AcquisitionManager {
     ) -> Result<Vec<Candidate>, String> {
         let web_providers = provider_ids
             .iter()
-            .filter(|id| matches!(id.as_str(), "youtube" | "soundcloud" | "monochrome"))
+            .filter(|id| matches!(id.as_str(), "youtube" | "soundcloud" | "monochrome" | "bandcamp"))
             .cloned()
             .collect::<Vec<_>>();
         let wants_slskd = provider_ids.iter().any(|id| id == "slskd");
@@ -12897,6 +13080,89 @@ async fn download_direct(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bandcamp_download_admits_only_canonical_track_and_stream_format() {
+        let mut candidate = Candidate {
+            id: "bandcamp:42".into(),
+            provider: "bandcamp".into(),
+            url: "https://artist.bandcamp.com/track/song".into(),
+            ..Candidate::default()
+        };
+        assert!(validate_bandcamp_download(&candidate, Some("mp3-128"), false).is_ok());
+        assert!(validate_bandcamp_download(&candidate, Some("flac"), false).is_err());
+        assert!(validate_bandcamp_download(&candidate, None, true).is_err());
+        candidate.url.push_str("?opaque=private");
+        assert!(validate_bandcamp_download(&candidate, None, false).is_err());
+        let format = bandcamp_download_format();
+        assert_eq!(format.bitrate, Some(128.0));
+        assert!(!format.lossless);
+    }
+
+    #[test]
+    fn bandcamp_download_uses_fresh_typed_occurrence_even_for_explicit_selection() {
+        let page = "https://artist.bandcamp.com/track/song";
+        let album = "https://artist.bandcamp.com/album/release";
+        let candidate = Candidate {
+            id: "bandcamp:42".into(),
+            provider: "bandcamp".into(),
+            url: page.into(),
+            ..Candidate::default()
+        };
+        let track = Track {
+            id: candidate.id.clone(),
+            provider: candidate.provider.clone(),
+            provider_id: "42".into(),
+            source_url: page.into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            duration_seconds: Some(120.0),
+            provenance: serde_json::json!({
+                "userSelectedSource": true,
+                "bandcampArtistRelease": {
+                    "bandId": "12", "kind": "album", "releaseId": "13",
+                    "releaseUrl": album, "trackId": "42",
+                }
+            }),
+            ..Track::default()
+        };
+        let mut resolved = crate::bandcamp::TrackAudio {
+            provider_id: "42".into(),
+            page_metadata: serde_json::json!({}),
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album_url: Some(album.parse().unwrap()),
+            album_id: Some(13),
+            band_id: Some(12),
+            duration_seconds: 120.0,
+            stream_url: "https://t4.bcbits.com/stream/0123456789abcdef0123456789abcdef/mp3-128/42?token=fixture".parse().unwrap(),
+            stream_addresses: vec![],
+        };
+        assert_eq!(bandcamp_download_exact_identity(&track, &candidate, &resolved).unwrap(), true);
+        let inspected = bandcamp_download_candidate_from_page(&candidate, &resolved).unwrap();
+        let stored = serde_json::to_string(&inspected).unwrap();
+        assert!(stored.contains(page) && !stored.contains("token=") && !stored.contains("/stream/"));
+        let mut malformed = track.clone();
+        malformed.provenance["bandcampArtistRelease"] = Value::Null;
+        assert!(bandcamp_download_exact_identity(&malformed, &candidate, &resolved).is_err());
+        let mut sparse = track.clone();
+        sparse.duration_seconds = None;
+        sparse.provenance = serde_json::json!({});
+        assert!(!bandcamp_download_exact_identity(&sparse, &candidate, &resolved).unwrap());
+        sparse.provenance["userSelectedSource"] = serde_json::json!(true);
+        assert!(bandcamp_download_exact_identity(&sparse, &candidate, &resolved).unwrap());
+        resolved.duration_seconds = 123.0;
+        assert!(bandcamp_download_exact_identity(&track, &candidate, &resolved).is_err());
+        resolved.duration_seconds = 120.0;
+        resolved.band_id = Some(99);
+        assert!(bandcamp_download_exact_identity(&track, &candidate, &resolved).is_err());
+        resolved.band_id = Some(12);
+        resolved.album_id = Some(99);
+        assert!(bandcamp_download_exact_identity(&track, &candidate, &resolved).is_err());
+        resolved.album_id = Some(13);
+        resolved.provider_id = "99".into();
+        assert!(bandcamp_download_candidate_from_page(&candidate, &resolved).is_err());
+    }
+
     #[test]
     fn reported_nipsey_fallback_retains_fresh_performers_and_matches_recording() {
         let info: Value = serde_json::from_str(include_str!(

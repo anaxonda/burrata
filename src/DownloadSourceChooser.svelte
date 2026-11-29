@@ -76,7 +76,7 @@
   {#if candidates.length === 0 && !loading}<p class="empty">No sources found yet.</p>{:else if !visibleCandidates.length && !loading}<p class="empty">No sources match these duration bounds.</p>{/if}
   {#each groups as group (group.provider)}
     <section class="provider-group" aria-label={`${group.provider} sources`}>
-      <h4>{group.provider === "slskd" ? "Soulseek" : group.provider}{#if group.provider === preferredProvider}<span>Preferred</span>{/if}</h4>
+      <h4>{group.provider === "slskd" ? "Soulseek" : group.provider === "bandcamp" ? "Bandcamp" : group.provider}{#if group.provider === preferredProvider}<span>Preferred</span>{/if}</h4>
       {#each group.candidates as candidate (`${candidate.provider}:${candidate.id}`)}
         {@const facts = qualityDetails(candidate)}
         <button class="candidate" class:selected={isSelected(candidate)} aria-pressed={isSelected(candidate)} onclick={() => onSelect(candidate)}>
@@ -85,10 +85,14 @@
             <span class="candidate-meta">
               {#if candidate.uploader}<span>{candidate.uploader}</span>{/if}
               {#if candidate.durationSeconds}<span>{Math.floor(candidate.durationSeconds / 60)}:{String(Math.floor(candidate.durationSeconds % 60)).padStart(2, "0")}</span>{/if}
-              {#if candidateFormatsLabel(candidate)}<span>{candidateFormatsLabel(candidate)}</span>{/if}
-              {#if facts.bitrate}<span>{Math.round(facts.bitrate)} kbps</span>{/if}
-              {#if facts.sampleRate}<span>{(facts.sampleRate / 1000).toFixed(facts.sampleRate % 1000 ? 1 : 0)} kHz</span>{/if}
-              {#if facts.lossless}<span class="lossless">Lossless listed{#if candidate.source?.kind === "soulseek"} · unverified{/if}</span>{/if}
+              {#if candidate.provider === "bandcamp"}
+                <span>MP3 · 128 kbps · Bandcamp stream</span>
+              {:else}
+                {#if candidateFormatsLabel(candidate)}<span>{candidateFormatsLabel(candidate)}</span>{/if}
+                {#if facts.bitrate}<span>{Math.round(facts.bitrate)} kbps</span>{/if}
+                {#if facts.sampleRate}<span>{(facts.sampleRate / 1000).toFixed(facts.sampleRate % 1000 ? 1 : 0)} kHz</span>{/if}
+                {#if facts.lossless}<span class="lossless">Lossless listed{#if candidate.source?.kind === "soulseek"} · unverified{/if}</span>{/if}
+              {/if}
               {#if candidate.reasons?.[0]}<span title={candidate.reasons.join(" · ")}>{candidate.reasons[0]}</span>{/if}
             </span>
           </span>

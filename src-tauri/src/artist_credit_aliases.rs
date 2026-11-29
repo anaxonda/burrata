@@ -1685,6 +1685,14 @@ pub(crate) fn cached_verified_spotify_recording_occurrence(
     store: &Store,
     track: &Track,
 ) -> Option<crate::artists::ReleaseOccurrence> {
+    check_cached_spotify_recording_occurrence(store, track).ok()
+}
+
+/// The rejection codes describe the local proof gate without exposing provider data.
+pub(crate) fn check_cached_spotify_recording_occurrence(
+    store: &Store,
+    track: &Track,
+) -> Result<crate::artists::ReleaseOccurrence, &'static str> {
     if track.provider != "spotify"
         || !valid_spotify_id(&track.provider_id)
         || track.id != format!("spotify:{}", track.provider_id)
@@ -1696,7 +1704,7 @@ pub(crate) fn cached_verified_spotify_recording_occurrence(
             .duration_seconds
             .is_some_and(|seconds| !seconds.is_finite() || seconds <= 0.0 || seconds > 86_400.0)
     {
-        return None;
+        return Err("request_ineligible");
     }
     // Embedded provenance can outlive a provider album change or be edited with
     // the library row. Always bind it to the cache written by the exact provider
@@ -1705,30 +1713,30 @@ pub(crate) fn cached_verified_spotify_recording_occurrence(
     let Some(context) =
         crate::remote_playlists::read_verified_spotify_track_context(store, &track.provider_id)
     else {
-        return None;
+        return Err("spotify_context_missing");
     };
     if context.title != track.title || context.artist != track.artist {
-        return None;
+        return Err("spotify_metadata_conflict");
     }
     if let (Some(actual), Some(expected)) = (track.duration_seconds, context.duration_ms) {
         if !actual.is_finite()
             || actual <= 0.0
             || ((actual * 1000.0).round() as u64).abs_diff(expected) > 5_000
         {
-            return None;
+            return Err("spotify_runtime_conflict");
         }
     } else if context.duration_ms.is_some() != track.duration_seconds.is_some() {
-        return None;
+        return Err("spotify_runtime_conflict");
     }
     if let Some(embedded) = track.provenance.get("recordingContext") {
         let Some(id) = embedded.get("albumId").and_then(Value::as_str) else {
-            return None;
+            return Err("spotify_album_binding_conflict");
         };
         if !valid_spotify_id(id)
             || id != context.album_id
             || embedded["albumUri"].as_str() != Some(format!("spotify:album:{id}").as_str())
         {
-            return None;
+            return Err("spotify_album_binding_conflict");
         }
     }
     let album_id = context.album_id;
@@ -1739,7 +1747,7 @@ pub(crate) fn cached_verified_spotify_recording_occurrence(
     )
     .ok()
     .flatten() else {
-        return None;
+        return Err("spotify_occurrence_missing");
     };
     if occurrence.spotify_album_id != album_id
         || occurrence.spotify_track_id != track.provider_id
@@ -1757,9 +1765,9 @@ pub(crate) fn cached_verified_spotify_recording_occurrence(
         || !valid_mbid(&occurrence.musicbrainz_recording_id)
         || !valid_mbid(&occurrence.musicbrainz_track_id)
     {
-        return None;
+        return Err("spotify_occurrence_conflict");
     }
-    Some(occurrence)
+    Ok(occurrence)
 }
 
 fn cached_verified_spotify_recording_alias_tracks_with_context(
@@ -4153,6 +4161,45 @@ mod tests {
                 3600,
             )
             .unwrap();
+    }
+
+    #[test]
+    fn spotify_recording_occurrence_reports_missing_context_separately_from_sidecar() {
+        let (_directory, store) = cached_store(&release_fixture(), Some(&profile()));
+        let source = spotify_context_fixture_track();
+        assert_eq!(
+            check_cached_spotify_recording_occurrence(&store, &source).err(),
+            Some("spotify_context_missing"),
+        );
+        cache_verified_spotify_track_context(&store, &source, "aaaaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(
+            check_cached_spotify_recording_occurrence(&store, &source).err(),
+            Some("spotify_occurrence_missing"),
+        );
+
+        let mut conflicting = source.clone();
+        conflicting.title.push_str(" (alternate)");
+        assert_eq!(
+            check_cached_spotify_recording_occurrence(&store, &conflicting).err(),
+            Some("spotify_metadata_conflict"),
+        );
+        conflicting = source.clone();
+        conflicting.duration_seconds = source.duration_seconds.map(|duration| duration + 6.0);
+        assert_eq!(
+            check_cached_spotify_recording_occurrence(&store, &conflicting).err(),
+            Some("spotify_runtime_conflict"),
+        );
+        conflicting = source.clone();
+        conflicting.provenance["recordingContext"] = json!({"albumId": "cccccccccccccccccccccc", "albumUri": "spotify:album:cccccccccccccccccccccc"});
+        assert_eq!(
+            check_cached_spotify_recording_occurrence(&store, &conflicting).err(),
+            Some("spotify_album_binding_conflict"),
+        );
+
+        crate::artists::write_verified_spotify_recording_sidecar(
+            &store, &spotify_occurrence_fixture(), 1,
+        ).unwrap();
+        assert!(check_cached_spotify_recording_occurrence(&store, &source).is_ok());
     }
 
     #[test]

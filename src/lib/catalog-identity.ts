@@ -91,16 +91,93 @@ function strongKeys(identity: CatalogIdentity): string[] {
   if (identity.kind === "album" && identity.releaseGroupId && mbid.test(identity.releaseGroupId)) {
     aliases.push(`musicbrainz:release-group:${identity.releaseGroupId.toLowerCase()}`);
   }
-  const keys = [
-    ...[identity.key, ...aliases].map(value => `${identity.kind}:${value}`),
-    ...(identity.editionProofKeys ?? []).map(value => `edition-proof:${value}`),
-  ];
+  const keys = [identity.key, ...aliases].map(value => `${identity.kind}:${value}`);
+  if (identity.kind !== "album") for (const key of identity.editionProofKeys ?? []) keys.push(`edition-proof:${key}`);
   indexedKeys.set(identity, keys);
   return keys;
 }
 
 function sameRecording(left: RecordingEvidence, right: RecordingEvidence): boolean {
   return left.isrc === right.isrc && left.title === right.title && left.artist === right.artist && Math.abs(left.duration - right.duration) <= 2;
+}
+
+function musicBrainzReleaseGroupKey(identity: CatalogIdentity): string | null {
+  return identity.releaseGroupId && mbid.test(identity.releaseGroupId)
+    ? `musicbrainz:release-group:${identity.releaseGroupId.toLowerCase()}`
+    : identity.key.startsWith("musicbrainz:release-group:") ? identity.key : null;
+}
+
+function musicBrainzAlbumAnchor(identity: CatalogIdentity): string | null {
+  return identity.kind === "album" && identity.entity?.provider === "musicbrainz"
+    ? musicBrainzReleaseGroupKey(identity) ?? identity.key
+    : null;
+}
+
+function contestedAlbumTargets(identities: readonly CatalogIdentity[]): Set<string> {
+  const claims = new Map<string, string>();
+  const contested = new Set<string>();
+  for (const identity of identities) {
+    const anchor = musicBrainzAlbumAnchor(identity);
+    if (!anchor) continue;
+    for (const key of strongKeys(identity)) {
+      if (key.startsWith("album:musicbrainz:")) continue;
+      const owner = claims.get(key);
+      if (owner && owner !== anchor) contested.add(key);
+      else claims.set(key, anchor);
+    }
+  }
+  return contested;
+}
+
+type AlbumProofPair = readonly [number, number];
+
+/** Evaluate proof bridges after explicit links have established their album groups. */
+function uncontestedAlbumProofs(pairs: readonly AlbumProofPair[], anchors: ReadonlyMap<number, string>): AlbumProofPair[] {
+  const unanchoredPeers = new Map<number, Set<number>>();
+  const candidateAnchors = new Map<number, Set<string>>();
+  for (const [a, b] of pairs) {
+    const left = anchors.get(a), right = anchors.get(b);
+    if (!left && !right) {
+      const leftPeers = unanchoredPeers.get(a) ?? new Set<number>();
+      const rightPeers = unanchoredPeers.get(b) ?? new Set<number>();
+      leftPeers.add(b);
+      rightPeers.add(a);
+      unanchoredPeers.set(a, leftPeers);
+      unanchoredPeers.set(b, rightPeers);
+    } else if (!left || !right) {
+      const unanchored = left ? b : a;
+      const anchor = left || right;
+      const owners = candidateAnchors.get(unanchored) ?? new Set<string>();
+      if (anchor) owners.add(anchor);
+      candidateAnchors.set(unanchored, owners);
+      if (!unanchoredPeers.has(unanchored)) unanchoredPeers.set(unanchored, new Set());
+    }
+  }
+  const visited = new Set<number>();
+  const ambiguous = new Set<number>();
+  for (const start of unanchoredPeers.keys()) {
+    if (visited.has(start)) continue;
+    const component = [start];
+    const owners = new Set<string>();
+    visited.add(start);
+    for (let i = 0; i < component.length; i++) {
+      const item = component[i];
+      for (const anchor of candidateAnchors.get(item) ?? []) owners.add(anchor);
+      for (const peer of unanchoredPeers.get(item) ?? []) {
+        if (visited.has(peer)) continue;
+        visited.add(peer);
+        component.push(peer);
+      }
+    }
+    if (owners.size > 1) for (const item of component) ambiguous.add(item);
+  }
+  return pairs.filter(([a, b]) => {
+    const left = anchors.get(a), right = anchors.get(b);
+    if (left && right) return left === right;
+    if (left) return !ambiguous.has(b);
+    if (right) return !ambiguous.has(a);
+    return true;
+  });
 }
 
 function compatible(left: CatalogIdentity, right: CatalogIdentity, artistLinkOwners: ReadonlyMap<string, ReadonlySet<string>>): boolean {
@@ -120,11 +197,8 @@ function compatible(left: CatalogIdentity, right: CatalogIdentity, artistLinkOwn
     if (left.entity.provider !== "musicbrainz") {
       return left.editionProofKeys?.some(key => right.editionProofKeys?.includes(key)) ?? false;
     }
-    const groupKey = (item: CatalogIdentity) => item.releaseGroupId && mbid.test(item.releaseGroupId)
-      ? `musicbrainz:release-group:${item.releaseGroupId.toLowerCase()}`
-      : item.key.startsWith("musicbrainz:release-group:") ? item.key : null;
-    const group = groupKey(left);
-    if (!group || group !== groupKey(right)) return false;
+    const group = musicBrainzReleaseGroupKey(left);
+    if (!group || group !== musicBrainzReleaseGroupKey(right)) return false;
   }
   if (left.recording && right.recording && !sameRecording(left.recording, right.recording)) return false;
   const a = left.track;
@@ -135,6 +209,7 @@ function compatible(left: CatalogIdentity, right: CatalogIdentity, artistLinkOwn
 
 export function groupCatalogItems<T>(rows: readonly T[], identify: (row: T) => CatalogIdentity): CatalogGroup<T>[] {
   const identities = rows.map(identify);
+  const contestedTargets = contestedAlbumTargets(identities);
   const artistLinkOwners = new Map<string, Set<string>>();
   for (const identity of identities) {
     if (identity.kind !== "artist" || identity.entity?.provider !== "musicbrainz") continue;
@@ -158,11 +233,14 @@ export function groupCatalogItems<T>(rows: readonly T[], identify: (row: T) => C
     }
     return index;
   }
+  function groupsCompatible(a: number, b: number): boolean {
+    return members[a].every(left =>
+      members[b].every(right => compatible(identities[left], identities[right], artistLinkOwners)));
+  }
   function join(a: number, b: number, requireRecording: boolean): void {
     a = root(a);
     b = root(b);
-    if (a === b || !members[a].every(left =>
-      members[b].every(right => compatible(identities[left], identities[right], artistLinkOwners)))) return;
+    if (a === b || !groupsCompatible(a, b)) return;
     // A shared ISRC only adds a match when every grouped row can corroborate it.
     // An exact provider link can still connect rows missing a duration or ISRC.
     if (requireRecording && [...members[a], ...members[b]].some(index => !identities[index].recording)) return;
@@ -179,8 +257,39 @@ export function groupCatalogItems<T>(rows: readonly T[], identify: (row: T) => C
     keys.set(key, matches);
   }
   for (const [index, identity] of identities.entries()) {
-    for (const key of new Set(strongKeys(identity))) indexMatch(index, key, byIdentity, false);
+    const ownKey = `album:${identity.key}`;
+    for (const key of new Set(strongKeys(identity))) {
+      // Retain only the exact provider identity of a target claimed by conflicting
+      // MusicBrainz groups. It must not attach through the reverse link either.
+      if (identity.kind === "album" && key !== ownKey && (contestedTargets.has(key) || contestedTargets.has(ownKey))) continue;
+      indexMatch(index, key, byIdentity, false);
+    }
   }
+  const byAlbumProof = new Map<string, number[]>();
+  const albumAnchors = new Map<number, string>();
+  for (const [index, identity] of identities.entries()) {
+    if (identity.kind !== "album") continue;
+    const group = root(index);
+    const anchor = musicBrainzAlbumAnchor(identity);
+    if (anchor) albumAnchors.set(group, anchor);
+    if (contestedTargets.has(`album:${identity.key}`)) continue;
+    for (const key of identity.editionProofKeys ?? []) {
+      const matches = byAlbumProof.get(key) ?? [];
+      matches.push(group);
+      byAlbumProof.set(key, matches);
+    }
+  }
+  const proofPairs: AlbumProofPair[] = [];
+  for (const matches of byAlbumProof.values()) {
+    const unique = [...new Set(matches)];
+    for (const [i, a] of unique.entries()) {
+      for (let j = 0; j < i; j++) {
+        const b = unique[j];
+        if (groupsCompatible(a, b)) proofPairs.push([a, b]);
+      }
+    }
+  }
+  for (const [a, b] of uncontestedAlbumProofs(proofPairs, albumAnchors)) join(a, b, false);
   for (const [index, identity] of identities.entries()) {
     if (identity.recording) indexMatch(index, identity.recording.isrc, byIsrc, true);
   }

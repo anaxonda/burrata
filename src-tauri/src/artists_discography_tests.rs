@@ -122,7 +122,10 @@ async fn compact_discography_paginates_groups_and_editions_are_explicit() {
         assert!(path.ends_with("/release-group"));
         assert_eq!(query.get("artist").map(String::as_str), Some(ARTIST_ID));
         assert_eq!(query.get("limit").map(String::as_str), Some("100"));
-        assert_eq!(query.get("inc").map(String::as_str), Some("artist-credits"));
+        assert_eq!(
+            query.get("inc").map(String::as_str),
+            Some("artist-credits+url-rels"),
+        );
         assert!(!requests.iter().any(|(path, _)| path.ends_with("/release")));
     }
 

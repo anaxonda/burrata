@@ -9,7 +9,7 @@ const states: Record<string, string> = {
 };
 const sources: Record<string, string> = {
   slskd: "Soulseek", youtube: "YouTube", soundcloud: "SoundCloud", direct: "Direct download",
-  monochrome: "Monochrome",
+  monochrome: "Monochrome", bandcamp: "Bandcamp stream",
 };
 export const downloadStateLabel = (state: string) => states[state] || state;
 export const downloadSourceLabel = (job: DownloadJob) => sources[job.candidate.provider] || job.candidate.provider;

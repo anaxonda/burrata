@@ -4,6 +4,7 @@
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { readLibraryTrackMembership } from "./lib/library-track-membership";
   import type { ArtistRef, ArtistReleaseRef, ArtistSearchResult } from "./lib/artist-types";
+  import { nativeBandcampArtist } from "./lib/artist-catalog";
   import { territoryLabel } from "./lib/territory-label";
   import type { Candidate, Chapter, Track } from "./lib/types";
   import { isPlaceholderChapterTitle, validChapterRange } from "./lib/chapters";
@@ -13,7 +14,7 @@
   import { safeArtworkUrl, safeArtworkUrls } from "./lib/artwork-url";
   import { musicBrainzCover } from "./lib/catalog-artwork";
   import { groupCatalogItems, searchCatalogIdentity, verifiedSearchPlaybackLinks } from "./lib/catalog-identity";
-  import { accentFoldMatchingText, canonicalMatchingText } from "./lib/matching-text";
+  import { canonicalMatchingText, searchFoldMatchingText as nominationName } from "./lib/matching-text";
   import { isLinkedAudioSearchCandidate } from "./lib/preview-source";
   import ArtworkImage from "./ArtworkImage.svelte";
   import TrackList from "./TrackList.svelte";
@@ -123,6 +124,7 @@
   let navigationRestoreEpoch = 0;
   let navigationAccountScopes: Record<string,string|null> = {};
   let navigationNotice = $state("");
+  let artistOpenRequest = 0;
   let searchElement: HTMLDivElement | null = null;
   let text = $state("");
   let searchHistory = $state<SearchHistoryEntry[]>([]);
@@ -1120,9 +1122,8 @@
       });
     }
   }
-  const nominationName = (value: string) => accentFoldMatchingText(canonicalMatchingText(value));
-  const artistNameTokens = (value: string) => {
-    const name = nominationName(value);
+  const artistNameTokens = (value: string, fold: (name: string) => string = nominationName) => {
+    const name = fold(value);
     return name.replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim() || name;
   };
   function artistQueryRelevance(row: SearchRow, term: string) {
@@ -1250,7 +1251,10 @@
     const playback = verifiedPlaybackLinks[identity(row)];
     if (cached && cached.extra === extra && cached.playback === playback) return cached.value;
     const result = searchCatalogIdentity(row);
-    if (extra) result.links = [...(result.links ?? []), ...extra];
+    if (isBandcampLabelRow(row)) {
+      result.links = [];
+      result.canonicalEntityKey = undefined;
+    } else if (extra) result.links = [...(result.links ?? []), ...extra];
     if (playback) result.links = [...(result.links ?? []), playback];
     catalogIdentities.set(row, { extra, playback, value: result });
     return result;
@@ -1312,6 +1316,7 @@
     }
     const term = nominationName(submitted);
     const artistTerm = artistNameTokens(submitted);
+    const exactArtistTerm = artistNameTokens(submitted, canonicalMatchingText);
     const sourceOrder = new Map(activeSourceIds().map((id, index) => [id, index]));
     const sourcePositions = new Map(Object.values(rowsBySource).flatMap(rows =>
       rows.map((row, index) => [identity(row), index] as const)));
@@ -1322,6 +1327,7 @@
       if (!mergedAnchors.has(key)) mergedAnchors.set(key, nextMergedAnchor++);
       let relevance = 0;
       let artistEvidence = 0;
+      let exactArtistSpelling = false;
       let source = unranked;
       let position = unranked;
       if (row.kind === "artist") {
@@ -1329,6 +1335,7 @@
         // Rank using every verified member so that title does not hide a better match.
         for (const item of group.items) {
           const match = artistQueryRelevance(item, artistTerm);
+          exactArtistSpelling ||= match >= 3 && artistNameTokens(item.title, canonicalMatchingText) === exactArtistTerm;
           const itemSource = sourceOrder.get(item.sourceId) ?? unranked;
           const itemPosition = sourcePositions.get(identity(item)) ?? unranked;
           if (match > relevance || (match === relevance && (itemSource < source || (itemSource === source && itemPosition < position)))) {
@@ -1351,10 +1358,11 @@
           return name === term ? 3 : name.startsWith(term) ? 2 : name.includes(term) ? 1 : 0;
         }));
       }
-      return { row, relevance, artistEvidence, source, position, anchor: mergedAnchors.get(key)! };
+      return { row, relevance, artistEvidence, exactArtistSpelling, source, position, anchor: mergedAnchors.get(key)! };
     });
     const rows = ranked.sort((a, b) => b.relevance - a.relevance
       || b.artistEvidence - a.artistEvidence
+      || Number(b.exactArtistSpelling) - Number(a.exactArtistSpelling)
       || a.source - b.source
       || a.position - b.position
       || a.anchor - b.anchor).map(item => item.row);
@@ -1594,12 +1602,26 @@
   function cancelCollection() { stopCollection(collectionRequest, "Collection cancelled; loaded results kept."); }
   function rowArtist(row: SearchRow): ArtistRef | null {
     const data = row.data as Record<string, unknown> | null;
+    if (row.kind === "artist" && row.sourceId === "bandcamp") return row.url ? nativeBandcampArtist(row.url) : null;
     if (row.kind === "artist" && row.sourceId === "spotify") {
       const id = row.id.replace(/^spotify:(?:artist:)?/, "");
       if (/^[A-Za-z0-9]{22}$/.test(id)) return { provider: "spotify", id };
     }
     const ref = (data?.artist ?? data?.ref ?? data) as ArtistRef | undefined;
     return ref && ["musicbrainz", "discogs", "monochrome", "youtube-music", "spotify"].includes(ref.provider) && typeof ref.id === "string" ? ref : null;
+  }
+  function isBandcampLabelRow(row: SearchRow): boolean {
+    return row.kind === "artist" && row.sourceId === "bandcamp"
+      && (row.data as { isLabel?: unknown } | null)?.isLabel === true;
+  }
+  function bandcampAliasUrl(row: SearchRow): string | null {
+    if (row.kind !== "artist" || row.sourceId !== "bandcamp" || !row.url
+      || (row.data as { customArtistAlias?: unknown } | null)?.customArtistAlias !== true) return null;
+    try {
+      const url = new URL(row.url);
+      return url.protocol === "https:" && !url.username && !url.password && !url.port
+        && url.pathname === "/" && !url.search && !url.hash ? url.href : null;
+    } catch { return null; }
   }
   function scheduleMusicBrainzArtwork(row: SearchRow, scope: number) {
     if (!loadArtistProfile || scope !== lazyArtworkScope || row.sourceId !== "musicbrainz" || row.kind !== "artist" || row.artworkUrl) return;
@@ -1731,6 +1753,8 @@
     await browseSoulseekFolder(folder);
   }
   function nonTrackAction(row: SearchRow): string | null {
+    if (bandcampAliasUrl(row) && desktop()) return isBandcampLabelRow(row) ? "Open label" : "Open artist";
+    if (isBandcampLabelRow(row) && rowArtist(row)) return "Open label";
     if (row.sourceId === "spotify") {
       if (row.kind === "artist") return "Explore artist";
       if (row.kind === "album") return "Open album";
@@ -1745,7 +1769,29 @@
     return null;
   }
   function openNonTrackResult(row: SearchRow, openSharedArtist = true) {
+    const openRequest = ++artistOpenRequest;
+    const searchGeneration = generation;
+    const alias = bandcampAliasUrl(row);
+    if (alias && desktop()) {
+      const isCurrent = () => !navigationDestroyed && openRequest === artistOpenRequest && searchGeneration === generation;
+      navigationNotice = "Verifying Bandcamp artist…";
+      void providerReads.read<ArtistRef>("resolve_bandcamp_artist_alias", { url: alias }).then(ref => {
+        if (!isCurrent()) return;
+        const artist = ref?.provider === "bandcamp" ? nativeBandcampArtist(ref.id) : null;
+        if (!artist) throw new Error("Missing verified Bandcamp artist");
+        navigationNotice = "";
+        onArtist(artist);
+      }).catch(() => {
+        if (isCurrent()) navigationNotice = "Burrata couldn’t verify this Bandcamp artist. You can still open the source.";
+      });
+      return;
+    }
     if (openSharedArtist && row.kind === "artist") {
+      if (isBandcampLabelRow(row)) {
+        const label = rowArtist(row);
+        if (label) onArtist(label);
+        return;
+      }
       const groupItems = mergedMode ? (mergedGroupByRow.get(identity(row))?.items ?? [row]) : [row];
       const artistRow = groupItems.find(item => rowArtist(item)?.provider === "youtube-music")
         ?? groupItems.find(item => rowArtist(item)?.provider === "musicbrainz")
@@ -1755,7 +1801,7 @@
         const linked = groupItems
           .flatMap(item => {
             const ref = rowArtist(item);
-            return ref && (ref.provider !== artist.provider || ref.id !== artist.id) ? [ref] : [];
+            return ref && ref.provider !== "bandcamp" && (ref.provider !== artist.provider || ref.id !== artist.id) ? [ref] : [];
           });
         const data = artistRow?.data as { id?: string; artworkUrl?: string } | null;
         const artworkUrl = artistRow?.artworkUrl ?? (data?.id === artist.id ? data.artworkUrl : null);
@@ -2098,6 +2144,7 @@
                   if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) openAlbumSourceMenu(row, event);
                 }} onclick={() => openNonTrackResult(row)}><strong>{row.title}</strong><span>{nonTrackAction(row)} →</span></button>{:else}<strong class="result-row-title" title={row.title}>{row.title}</strong>{/if}{#if hasSourceMenu(row)}<button type="button" aria-label={`More actions for ${row.title}`} onclick={(event) => openAlbumSourceMenu(row, event)}>…</button>{/if}</div>{/if}
                 {#if !track && (row.subtitle || mergedMode)}<p class="subtitle">{#if row.kind === "album" && rowAlbum(row)?.credits.length}{#each rowAlbum(row)!.credits as credit, index}{#if index}, {/if}{#if credit.artist}<button class="artist-credit" onclick={() => onArtist(credit.artist!, credit.name)}>{credit.name}</button>{:else}<button class="artist-credit" onclick={() => void openArtistByName(credit.name)}>{credit.name}</button>{/if}{/each}{mergedMode ? ` · ${providerName}` : ""}{:else if row.kind === "album" && row.subtitle}<button class="artist-credit" onclick={() => void openArtistByName(row.subtitle!)}>{row.subtitle}</button>{mergedMode ? ` · ${providerName}` : ""}{:else}{[row.subtitle, mergedMode ? providerName : null].filter(Boolean).join(" · ")}{/if}</p>{/if}
+                {#if bandcampAliasUrl(row)}<a href={bandcampAliasUrl(row)} target="_blank" rel="noreferrer">Open Bandcamp source ↗</a>{/if}
                 {#if track}
                   {#if onPlaylistTracks && searchSelectionMode}<label class="search-track-select"><input type="checkbox" aria-label={`Select ${track.title} for playlist`} checked={isSearchTrackSelected(row)} onchange={() => toggleSelectedSearchTrack(row)} />Select</label>{/if}
                   <div class="compact-track"><TrackList {showProviderCounts} showLibraryStatus libraryMembership={searchLibraryMembership} showUpcomingAvailability={searchMode === "online" && row.sourceId === "youtube"} tracks={[track]} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${providerName} track result`} onPlay={() => playSearchResult(track, row.sourceId, row)} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext ? (item) => onNext(queueSearchTrack(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(queueSearchTrack(item, row)) : undefined} onArtist={onArtistTrack} onAlbum={onTrackAlbum ? (item) => onTrackAlbum(item, searchMode === "library" && row.sourceId === "library") : undefined} onContext={onContext ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={() => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => [providerName, playbackRow.track?.localAvailability === "available" ? "In library" : playbackRow.sourceId !== row.sourceId ? `Play from ${sourceName(playbackRow.sourceId)}` : track.provider === "slskd" ? "Download to play" : null, track.releaseDate, track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null].filter(Boolean).join(" · ")} playingTrack={playbackDisplayTrack(playingTrack, playingTrackId, track, alternatives)} bufferingTrack={playbackDisplayTrack(bufferingTrack, bufferingTrackId, track, alternatives)} {playingTrackId} {bufferingTrackId} {paused} /></div>

@@ -106,6 +106,54 @@ describe("catalog identities", () => {
       .toHaveLength(2);
   });
 
+  it("keeps a shared external album target separate from all MusicBrainz groups claiming it", () => {
+    const first = "11223344-1234-4444-8888-123412341234";
+    const second = "11223344-1234-4444-8888-123412341235";
+    const target = "https://www.discogs.com/master/123";
+    const a = { release: { provider: "musicbrainz", id: first }, sourceUrl: `https://musicbrainz.org/release-group/${first}`, identityLinks: [target], editionProofKeys: ["contested"] };
+    const b = { release: { provider: "musicbrainz", id: second }, sourceUrl: `https://musicbrainz.org/release-group/${second}`, identityLinks: ["https://discogs.com/master/123-Title"] };
+    const external = { release: { provider: "discogs", id: "123" }, sourceUrl: target, identityLinks: [a.sourceUrl], editionProofKeys: ["contested"] };
+    // Repeated observations of the exact same provider entity still deduplicate.
+    const repeated = { ...external, sourceUrl: `${target}?utm_source=fixture`, identityLinks: [] };
+    for (const rows of [[a, b, external, repeated], [external, b, repeated, a]]) {
+      const groups = groupCatalogItems(rows, releaseCatalogIdentity).map(group => group.items);
+      expect(groups).toEqual(expect.arrayContaining([[a], [b], [external, repeated]]));
+      expect(groups).toHaveLength(3);
+    }
+  });
+
+  it("still links a target claimed by multiple editions of one verified MusicBrainz group", () => {
+    const group = "11223344-1234-4444-8888-123412341234";
+    const edition = "11223344-1234-4444-8888-123412341235";
+    const target = "https://www.discogs.com/master/234";
+    const rows = [
+      { release: { provider: "musicbrainz", id: group }, sourceUrl: `https://musicbrainz.org/release-group/${group}`, identityLinks: [target] },
+      { release: { provider: "musicbrainz", id: edition }, sourceUrl: `https://musicbrainz.org/release/${edition}`, releaseGroupId: group, identityLinks: [target] },
+      { release: { provider: "discogs", id: "234" }, sourceUrl: target },
+    ];
+    expect(groupCatalogItems(rows, releaseCatalogIdentity).map(group => group.items)).toEqual([rows]);
+  });
+
+  it("preserves explicit album associations and leaves a contested tracklist bridge separate", () => {
+    const first = "11223344-1234-4444-8888-123412341234";
+    const second = "11223344-1234-4444-8888-123412341235";
+    const linkedFirst = { release: { provider: "discogs", id: "123" }, sourceUrl: "https://www.discogs.com/master/123", editionProofKeys: ["first-bridge", "safe"] };
+    const linkedSecond = { release: { provider: "discogs", id: "234" }, sourceUrl: "https://www.discogs.com/master/234", editionProofKeys: ["second-bridge"] };
+    const a = { release: { provider: "musicbrainz", id: first }, sourceUrl: `https://musicbrainz.org/release-group/${first}`, identityLinks: [linkedFirst.sourceUrl] };
+    const b = { release: { provider: "musicbrainz", id: second }, sourceUrl: `https://musicbrainz.org/release-group/${second}`, identityLinks: [linkedSecond.sourceUrl] };
+    const bridge = { release: { provider: "spotify", id: "bridge" }, sourceUrl: "https://open.spotify.com/album/bridge", editionProofKeys: ["first-bridge", "second-bridge"] };
+    const safe = { release: { provider: "monochrome", id: "safe" }, sourceUrl: "https://tracks.monochrome.st/releases/safe", editionProofKeys: ["safe"] };
+    for (const rows of [[a, linkedFirst, bridge, linkedSecond, b, safe], [bridge, linkedSecond, linkedFirst, safe, b, a]]) {
+      const groups = groupCatalogItems(rows, releaseCatalogIdentity).map(group => group.items.map(item => item.sourceUrl).sort());
+      expect(groups).toEqual(expect.arrayContaining([
+        [a, linkedFirst, safe].map(item => item.sourceUrl).sort(),
+        [b, linkedSecond].map(item => item.sourceUrl).sort(),
+        [bridge.sourceUrl],
+      ]));
+      expect(groups).toHaveLength(3);
+    }
+  });
+
   it("merges exact playlist copies while keeping separate same-title objects", () => {
     const rows = [
       { id: "one", sourceId: "youtube", kind: "playlist", url: "https://www.youtube.com/playlist?list=PLsame" },

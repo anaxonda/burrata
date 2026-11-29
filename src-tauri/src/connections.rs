@@ -5,11 +5,13 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 const KEYRING_SERVICE: &str = "burrata";
 const SETTINGS_KEY: &str = "connections";
 const SESSION_ONLY_KEY: &str = "connections_session_only";
+const CREDENTIAL_ERROR_TTL: Duration = Duration::from_secs(30);
 const APPLICATION_CREDENTIALS: &[&str] = &[
     "slskd",
     "discogs",
@@ -210,6 +212,14 @@ pub struct ConnectionManager {
     store: Arc<Store>,
     session: Mutex<HashMap<String, String>>,
     keyring: Arc<dyn CredentialStore>,
+    credential_errors: Mutex<HashMap<&'static str, CredentialErrorState>>,
+    credential_error_ttl: Duration,
+}
+
+#[derive(Default)]
+struct CredentialErrorState {
+    generation: u64,
+    failure: Option<(Instant, String)>,
 }
 
 impl ConnectionManager {
@@ -218,6 +228,8 @@ impl ConnectionManager {
             store,
             session: Mutex::new(HashMap::new()),
             keyring: Arc::new(OsCredentialStore),
+            credential_errors: Mutex::new(HashMap::new()),
+            credential_error_ttl: CREDENTIAL_ERROR_TTL,
         }
     }
 
@@ -227,6 +239,8 @@ impl ConnectionManager {
             store,
             session: Mutex::new(HashMap::new()),
             keyring,
+            credential_errors: Mutex::new(HashMap::new()),
+            credential_error_ttl: CREDENTIAL_ERROR_TTL,
         }
     }
 
@@ -289,10 +303,25 @@ impl ConnectionManager {
             SETTINGS_KEY,
             &serde_json::to_value(update.settings).map_err(|e| e.to_string())?,
         )?;
+        self.invalidate_credential_errors(None);
         self.status()
     }
 
     pub fn credential(&self, provider: &str) -> Result<Option<String>, String> {
+        self.read_credential(provider, false)
+    }
+
+    fn invalidate_credential_errors(&self, username: Option<&'static str>) {
+        let mut cache = self.credential_errors.lock().unwrap_or_else(|error| error.into_inner());
+        for state in cache.iter_mut().filter_map(|(name, state)| {
+            (username.is_none() || username == Some(*name)).then_some(state)
+        }) {
+            state.generation = state.generation.wrapping_add(1);
+            state.failure = None;
+        }
+    }
+
+    fn read_credential(&self, provider: &str, refresh: bool) -> Result<Option<String>, String> {
         let username = credential_name(provider)?;
         if let Some(secret) = self
             .session
@@ -305,9 +334,31 @@ impl ConnectionManager {
         if self.is_session_only_provider(username)? {
             return Ok(None);
         }
-        self.keyring.get(username).map_err(|error| {
+        let generation = {
+            let mut cache = self.credential_errors.lock().unwrap_or_else(|error| error.into_inner());
+            let state = cache.entry(username).or_default();
+            if refresh {
+                state.generation = state.generation.wrapping_add(1);
+                state.failure = None;
+            } else {
+                if let Some((until, error)) = &state.failure {
+                    if *until > Instant::now() {
+                        return Err(error.clone());
+                    }
+                }
+            }
+            state.generation
+        };
+        let result = self.keyring.get(username).map_err(|error| {
             format!("Cannot read {provider} credential from the system keyring: {error}")
-        })
+        });
+        let mut cache = self.credential_errors.lock().unwrap_or_else(|error| error.into_inner());
+        let state = cache.entry(username).or_default();
+        if state.generation == generation {
+            state.failure = result.as_ref().err()
+                .map(|error| (Instant::now() + self.credential_error_ttl, error.clone()));
+        }
+        result
     }
 
     pub fn set_credential(
@@ -317,6 +368,19 @@ impl ConnectionManager {
         session_only: bool,
     ) -> Result<(), String> {
         let username = credential_name(provider)?;
+        self.invalidate_credential_errors(Some(username));
+        let result = self.write_credential(provider, username, secret, session_only);
+        self.invalidate_credential_errors(Some(username));
+        result
+    }
+
+    fn write_credential(
+        &self,
+        provider: &str,
+        username: &str,
+        secret: &str,
+        session_only: bool,
+    ) -> Result<(), String> {
         if secret.is_empty() {
             self.session
                 .lock()
@@ -376,7 +440,7 @@ impl ConnectionManager {
                 error: None,
             });
         }
-        match self.credential(provider) {
+        match self.read_credential(provider, true) {
             Ok(secret) => Ok(CredentialStatus {
                 present: secret.is_some(),
                 session_only: false,
@@ -687,6 +751,133 @@ mod tests {
             self.0.lock().unwrap().remove(provider);
             Ok(())
         }
+    }
+
+    #[derive(Default)]
+    struct CountingKeyring {
+        failed: std::sync::atomic::AtomicBool,
+        reads: std::sync::atomic::AtomicUsize,
+        inner: MemoryKeyring,
+    }
+
+    impl CredentialStore for CountingKeyring {
+        fn get(&self, username: &str) -> Result<Option<String>, String> {
+            use std::sync::atomic::Ordering::SeqCst;
+            self.reads.fetch_add(1, SeqCst);
+            if self.failed.load(SeqCst) {
+                Err("keyring locked".into())
+            } else {
+                self.inner.get(username)
+            }
+        }
+        fn set(&self, username: &str, secret: &str) -> Result<(), String> {
+            self.inner.set(username, secret)
+        }
+        fn delete(&self, username: &str) -> Result<(), String> {
+            self.inner.delete(username)
+        }
+    }
+
+    #[test]
+    fn credential_errors_are_cached_until_refresh_or_provider_update() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&root.path().join("library.sqlite")).unwrap());
+        let keyring = Arc::new(CountingKeyring::default());
+        let mut manager = ConnectionManager::with_keyring(store, keyring.clone());
+        keyring.failed.store(true, SeqCst);
+        assert!(manager.credential("discogs").is_err());
+        assert!(manager.credential("discogs").is_err());
+        assert_eq!(keyring.reads.load(SeqCst), 1);
+        assert!(manager.credential("lastfm").is_err());
+        assert_eq!(keyring.reads.load(SeqCst), 2);
+        keyring.failed.store(false, SeqCst);
+        assert!(!manager.credential_status("discogs").unwrap().present);
+        assert_eq!(manager.credential("discogs").unwrap(), None);
+        assert_eq!(manager.credential("discogs").unwrap(), None);
+        assert_eq!(keyring.reads.load(SeqCst), 5);
+        manager.set_credential("lastfm", "fixture", false).unwrap();
+        assert_eq!(manager.credential("lastfm").unwrap().as_deref(), Some("fixture"));
+
+        manager.credential_error_ttl = Duration::ZERO;
+        keyring.failed.store(true, SeqCst);
+        assert!(manager.credential("discogs").is_err());
+        keyring.failed.store(false, SeqCst);
+        assert_eq!(manager.credential("discogs").unwrap(), None);
+    }
+
+    #[test]
+    fn slow_keyring_failure_cannot_override_a_replaced_credential() {
+        use std::sync::mpsc::{channel, Receiver, Sender};
+        struct DelayedKeyring {
+            first_read: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+            inner: MemoryKeyring,
+        }
+        impl CredentialStore for DelayedKeyring {
+            fn get(&self, username: &str) -> Result<Option<String>, String> {
+                let first_read = self.first_read.lock().unwrap().take();
+                if let Some((started, finish)) = first_read {
+                    started.send(()).unwrap();
+                    finish.recv_timeout(Duration::from_secs(5)).unwrap();
+                    return Err("earlier keyring read failed".into());
+                }
+                self.inner.get(username)
+            }
+            fn set(&self, username: &str, secret: &str) -> Result<(), String> {
+                self.inner.set(username, secret)
+            }
+            fn delete(&self, username: &str) -> Result<(), String> {
+                self.inner.delete(username)
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&root.path().join("library.sqlite")).unwrap());
+        let (started, started_rx) = channel();
+        let (finish, finish_rx) = channel();
+        let keyring = Arc::new(DelayedKeyring {
+            first_read: Mutex::new(Some((started, finish_rx))),
+            inner: MemoryKeyring::default(),
+        });
+        let manager = Arc::new(ConnectionManager::with_keyring(store, keyring));
+        let reader = {
+            let manager = manager.clone();
+            std::thread::spawn(move || manager.credential("discogs"))
+        };
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        manager.set_credential("discogs", "replacement", false).unwrap();
+        finish.send(()).unwrap();
+        assert!(reader.join().unwrap().is_err());
+        assert_eq!(manager.credential("discogs").unwrap().as_deref(), Some("replacement"));
+    }
+
+    #[tokio::test]
+    async fn automation_artist_search_returns_musicbrainz_results_and_keyring_warning() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&root.path().join("library.sqlite")).unwrap());
+        store.set_provider_cache(
+            "artists.search.musicbrainz",
+            "fixture artist:1:25",
+            &serde_json::json!({"count":1,"artists":[{
+                "id":"2ff49515-1701-4bac-a53a-04345893f3f3","name":"Fixture Artist","score":100
+            }]}),
+            60,
+        ).unwrap();
+        let settings = ConnectionSettings {
+            discogs_enabled: true,
+            lastfm_enabled: false,
+            ..ConnectionSettings::default()
+        };
+        store.set_json_preference(SETTINGS_KEY, &serde_json::to_value(settings).unwrap()).unwrap();
+        let artists = crate::artists::ArtistService::new(store.clone()).unwrap();
+        let manager = Arc::new(ConnectionManager::with_keyring(store, Arc::new(FailingKeyring)));
+        let result = crate::automation::search_artist_payload(
+            &artists, manager, &serde_json::json!({"query":"Fixture Artist"}),
+        ).await.unwrap();
+        assert_eq!(result["results"][0]["name"], "Fixture Artist");
+        assert_eq!(result["warnings"], serde_json::json!([
+            "Discogs credentials unavailable; check Connections settings."
+        ]));
     }
 
     #[test]
