@@ -6944,7 +6944,7 @@ impl AutomationService {
             }
             "search_artists" => {
                 let q = str_arg(&a, "query", 120)?;
-                let creds = self.artist_credentials()?;
+                let creds = self.artist_credentials().await?;
                 let page = usize_arg(&a, "page", 200)?.unwrap_or(1) as u32;
                 let found = self
                     .artists
@@ -6958,7 +6958,7 @@ impl AutomationService {
                 let cursor = cursor_arg(&a)?;
                 let found = self
                     .artists
-                    .get_artist_discography(&artist, cursor, &self.artist_credentials()?)
+                    .get_artist_discography(&artist, cursor, &self.artist_credentials().await?)
                     .await
                     .map_err(ToolError::failed)?;
                 json!(found)
@@ -6969,7 +6969,7 @@ impl AutomationService {
                 let cursor = cursor_arg(&a)?;
                 let found = self
                     .artists
-                    .get_release_editions(&release, &artist, cursor, &self.artist_credentials()?)
+                    .get_release_editions(&release, &artist, cursor, &self.artist_credentials().await?)
                     .await
                     .map_err(ToolError::failed)?;
                 json!(found)
@@ -6979,7 +6979,7 @@ impl AutomationService {
                 let release = release_arg(&a)?;
                 let tracks = self
                     .artists
-                    .get_release_tracks(&release, &artist, &self.artist_credentials()?)
+                    .get_release_tracks(&release, &artist, &self.artist_credentials().await?)
                     .await
                     .map_err(ToolError::failed)?;
                 let mut saved = Vec::with_capacity(tracks.len());
@@ -6994,7 +6994,7 @@ impl AutomationService {
                 let artist = artist_arg(&a)?;
                 let mut page = self
                     .artists
-                    .get_artist_tracks(&artist, cursor_arg(&a)?, &self.artist_credentials()?)
+                    .get_artist_tracks(&artist, cursor_arg(&a)?, &self.artist_credentials().await?)
                     .await
                     .map_err(ToolError::failed)?;
                 let mut saved = Vec::new();
@@ -7018,7 +7018,7 @@ impl AutomationService {
                     .get_artist_collaborations(
                         &artist,
                         cursor_arg(&a)?,
-                        &self.artist_credentials()?,
+                        &self.artist_credentials().await?,
                     )
                     .await
                     .map_err(ToolError::failed)?;
@@ -7028,7 +7028,7 @@ impl AutomationService {
                 let artist = artist_arg(&a)?;
                 let mut profile = self
                     .artists
-                    .get_artist_profile(&artist, &self.artist_credentials()?)
+                    .get_artist_profile(&artist, &self.artist_credentials().await?)
                     .await
                     .map_err(ToolError::failed)?;
                 let mut saved = Vec::new();
@@ -7725,34 +7725,10 @@ impl AutomationService {
         };
         Ok(result)
     }
-    fn artist_credentials(&self) -> Result<ArtistCredentials, ToolError> {
-        let settings = self.connections.settings().map_err(ToolError::failed)?;
-        let mut warnings = Vec::new();
-        let discogs_token = if settings.discogs_enabled {
-            self.connections
-                .credential("discogs")
-                .map_err(ToolError::failed)?
-        } else {
-            None
-        };
-        let lastfm_api_key = if settings.lastfm_enabled {
-            self.connections
-                .credential("lastfm")
-                .map_err(ToolError::failed)?
-        } else {
-            None
-        };
-        if settings.discogs_enabled && discogs_token.is_none() {
-            warnings.push("Discogs credential unavailable".into());
-        }
-        if settings.lastfm_enabled && lastfm_api_key.is_none() {
-            warnings.push("Last.fm credential unavailable".into());
-        }
-        Ok(ArtistCredentials {
-            discogs_token,
-            lastfm_api_key,
-            warnings,
-        })
+    async fn artist_credentials(&self) -> Result<ArtistCredentials, ToolError> {
+        crate::artist_credentials(self.connections.clone())
+            .await
+            .map_err(ToolError::failed)
     }
     fn notify_library(&self) {
         let _ = self.app.emit(
