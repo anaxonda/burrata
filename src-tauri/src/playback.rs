@@ -15222,6 +15222,49 @@ mod tests {
     }
 
     #[test]
+    fn expired_queue_addition_undo_leaves_active_playback_unchanged() {
+        let Some(created_at) = Instant::now().checked_sub(QUEUE_UNDO_TTL + Duration::from_secs(1)) else {
+            // Some platform clocks cannot represent an instant before boot.
+            return;
+        };
+        let mut state = State::default();
+        insert_queue_tracks(&mut state, vec![queued("current")], "append", false);
+        state.status = "playing".into();
+        state.position = 12.;
+        let at = insert_queue_tracks(&mut state, vec![queued("added"), queued("next")], "append", true);
+        state.queue_addition_undo = Some(QueueAdditionUndo {
+            token: "expired".into(),
+            created_at,
+            entries: state.entries[at..at + 2].iter().cloned().collect(),
+        });
+        let entries = state.entries.clone();
+        let user_queued_entries = state.user_queued_entries.clone();
+        let revision = state.queue_revision;
+        let generation = state.generation;
+
+        assert!(state.snapshot_page(true, 0, 3)["queueUndo"].is_null());
+        assert_eq!(
+            undo_queue_addition(&mut state, "expired").unwrap_err(),
+            "This queue change can no longer be undone"
+        );
+        assert_eq!(queue_ids(&state), ["current", "added", "next"]);
+        assert_eq!(state.entries, entries);
+        assert_eq!(state.user_queued_entries, user_queued_entries);
+        assert_eq!(state.queue_revision, revision);
+        assert_eq!(state.generation, generation);
+        assert_eq!(state.index, 0);
+        assert_eq!(state.status, "playing");
+        assert_eq!(state.position, 12.);
+
+        state.queue_addition_undo.as_mut().unwrap().created_at = Instant::now();
+        assert!(undo_queue_addition(&mut state, "expired").unwrap());
+        assert_eq!(queue_ids(&state), ["current"]);
+        assert_eq!(state.index, 0);
+        assert_eq!(state.status, "playing");
+        assert_eq!(state.position, 12.);
+    }
+
+    #[test]
     fn undo_queue_batch_keeps_the_next_surviving_idle_selection() {
         let mut state = State::default();
         insert_queue_tracks(&mut state, vec![queued("one"), queued("two"), queued("a"), queued("b")], "append", false);
