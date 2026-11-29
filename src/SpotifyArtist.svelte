@@ -25,7 +25,7 @@
   type ArtistTracksPage = { provider: string; accountId?: string | null; artistId: string; tracks: Track[]; nextCursor?: string | null; total?: number | null };
   type ReleaseSortField = Extract<TrackSortField, "sourceOrder" | "title" | "releaseDate">;
   type ArtistSnapshot = { page: ArtistPage | null; albums: Album[]; albumPage: AlbumPage | null; albumId: string | null; tracks: Track[]; albumCursor: string | null; trackCursor: string | null; seenAlbumCursors: string[]; seenTrackCursors: string[]; topTracks?: Track[]; topTracksCursor?: string | null; topTracksTotal?: number | null; seenTopTrackCursors?: string[]; topTracksLoaded?: boolean; topTrackSort?: TrackSortField; topTrackSortDirection?: SortDirection; topTrackQuery?: string; topTrackMinDuration?: string; topTrackMaxDuration?: string; loadedTopTrackCount?: number; sort: TrackSortField; sortDirection: SortDirection; releaseSort?: ReleaseSortField; releaseSortDirection?: SortDirection; minDuration: string; maxDuration: string; scroll: number; loadedAlbumCount: number; loadedTrackCount: number; needsRefetch: boolean };
-  let { artistId, initialAlbumId = null, navigationSnapshotKey = null, call, onPlay = () => {}, onAlbumOpening = () => {}, onPlaylist = () => {}, onNext, onQueue, onFavorite, onDownload, onArtist, onTrackAlbum, onContext, onAddSelectedToPlaylist, onQueueSelected, onAddAlbumToPlaylist, onSaveToLibrary, onSaveCompleteAlbum, onBrowseArtistProvider, onShowMergedArtist, onShowSharedDiscography, onSearchAlbumYouTube, playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false, showProviderCounts = true, initialScroll = 0, onScroll = () => {}, searchArtistFallback = null }: {
+  let { artistId, initialAlbumId = null, navigationSnapshotKey = null, call, onPlay = () => {}, onAlbumOpening = () => {}, onPlaylist = () => {}, onNext, onQueue, onFavorite, onDownload, onArtist, onTrackAlbum, onContext, onAddSelectedToPlaylist, onQueueSelected, onAddAlbumToPlaylist, onSaveToLibrary, onSaveCompleteAlbum, onBrowseArtistProvider, onShowMergedArtist, onShowSharedDiscography, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false, showProviderCounts = true, initialScroll = 0, onScroll = () => {}, searchArtistFallback = null }: {
     artistId: string;
     initialAlbumId?: string | null;
     navigationSnapshotKey?: string | null;
@@ -43,6 +43,8 @@
     onAddSelectedToPlaylist?: (tracks: Track[]) => void | Promise<void>; onQueueSelected?: (tracks: Track[]) => void | Promise<void>; onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>; onSaveToLibrary?: (tracks: Track[]) => void | Promise<void>;
     onSaveCompleteAlbum?: (entry: LibraryEntity, tracks: Track[], expectedCount: number) => Promise<void>;
     onBrowseArtistProvider?: (name: string, provider: "spotify" | "musicbrainz") => void | Promise<void>;
+    onDownloadAlbum?: (tracks: Track[]) => void | Promise<unknown>;
+    onSearchAlbumSoulseek?: (title: string, artist: string) => void;
     onSearchAlbumYouTube?: (title: string, artists: string[]) => void;
     onShowSharedDiscography?: () => void;
     onShowMergedArtist?: () => void | Promise<void>;
@@ -77,7 +79,7 @@
   let failedArtistArtwork = $state<string[]>([]);
   let librarySaveStatus = $state<{ albumId: string; kind: "saving" | "success" | "error"; text: string } | null>(null);
   let librarySaveGeneration = 0;
-  let albumQueueStatus = $state<{ albumId: string; loading: boolean; text: string } | null>(null);
+  let albumQueueStatus = $state<{ albumId: string; action: "queue" | "download"; loading: boolean; text: string } | null>(null);
   let albumQueueGeneration = 0;
   let albumMenu = $state<{ album: Album; anchor: { x: number; y: number } } | null>(null);
   let albumCursor = $state<string | null>(null);
@@ -344,20 +346,21 @@
     albumMenu = { album, anchor };
   }
 
-  async function queueAlbum(album: Album) {
-    if (!onQueueSelected || albumQueueStatus?.loading) return;
+  async function runAlbumAction(album: Album, action: "queue" | "download") {
+    const submit = action === "queue" ? onQueueSelected : onDownloadAlbum;
+    if (!submit || albumQueueStatus?.loading) return;
     const request = ++albumQueueGeneration;
     const owner = artistId;
     const isCurrent = () => request === albumQueueGeneration && artistId === owner;
-    albumQueueStatus = { albumId: album.id, loading: true, text: `Loading tracks for ${album.title}…` };
+    albumQueueStatus = { albumId: album.id, action, loading: true, text: `Loading tracks to ${action} ${album.title}…` };
     try {
       const alreadyLoaded = albumPage?.album.id === album.id && albumTracksComplete && tracks.length;
       const collected = alreadyLoaded ? [...tracks] : await resolveCompleteAlbum(album.id, isCurrent);
       if (!collected || !isCurrent()) return;
-      await onQueueSelected(collected);
+      await submit(collected);
       if (isCurrent()) albumQueueStatus = null;
     } catch (cause) {
-      if (isCurrent()) albumQueueStatus = { albumId: album.id, loading: false, text: `Could not queue ${album.title}. ${cause instanceof Error ? cause.message : String(cause)}` };
+      if (isCurrent()) albumQueueStatus = { albumId: album.id, action, loading: false, text: `Could not ${action} ${album.title}. ${cause instanceof Error ? cause.message : String(cause)}` };
     }
   }
 
@@ -539,10 +542,12 @@
         <p>{date}{#if date && artists.length}{" · "}{/if}{#each artists as artist, index}{#if index > 0}{", "}{/if}{#if onArtist || onBrowseArtistProvider}<button class="album-artist-link" type="button" onclick={() => openAlbumArtist(artist)}>{artist}</button>{:else}{artist}{/if}{/each}</p>
       {/snippet}
       {#snippet actions()}
-        {#if onSearchAlbumYouTube}<details><summary aria-label="More album actions">⋯</summary><button type="button" onclick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); if (albumPage) onSearchAlbumYouTube?.(albumPage.album.title, albumPage.album.artists); }}>Search YouTube</button></details>{/if}
+        {#if onSearchAlbumYouTube || onDownloadAlbum || onSearchAlbumSoulseek}
+          <button type="button" aria-label="More album actions" onclick={event => { if (albumPage) openAlbumMenu(albumPage.album, event); }}>⋯</button>
+        {/if}
         {#if albumPage && onQueueSelected}
-          <button type="button" aria-label={`Queue album ${albumPage.album.title}`} disabled={albumQueueStatus?.loading} onclick={() => { if (albumPage) void queueAlbum(albumPage.album); }}>
-            {albumQueueStatus?.loading && albumQueueStatus.albumId === albumPage.album.id ? "Loading tracks…" : "Queue album"}
+          <button type="button" aria-label={`Queue album ${albumPage.album.title}`} disabled={albumQueueStatus?.loading} onclick={() => { if (albumPage) void runAlbumAction(albumPage.album, "queue"); }}>
+            {albumQueueStatus?.loading && albumQueueStatus.action === "queue" && albumQueueStatus.albumId === albumPage.album.id ? "Loading tracks…" : "Queue album"}
           </button>
         {/if}
       {/snippet}
@@ -613,6 +618,7 @@
             <strong title={album.title}>{album.title}</strong>
             <span>{formatReleaseDate(album.releaseDate, album.albumType)}{#if album.totalTracks != null}{` · ${album.totalTracks} ${album.totalTracks === 1 ? "track" : "tracks"}`}{/if}</span>
           </button>
+          <button class="album-more" type="button" aria-label={`More actions for ${album.title}`} onclick={event => openAlbumMenu(album, event)}>⋯</button>
         </article>
       {/each}
     </div>
@@ -624,8 +630,10 @@
   {@const album = albumMenu.album}
   <ActionMenu label={`Actions for ${album.title}`} title={album.title} anchor={albumMenu.anchor} onClose={() => albumMenu = null}>
     {#if onQueueSelected}
-      <button type="button" disabled={albumQueueStatus?.loading} onclick={() => { void queueAlbum(album); albumMenu = null; }}><MenuIcon name="queue" /><span>Queue album</span></button>
+      <button type="button" disabled={albumQueueStatus?.loading} onclick={() => { void runAlbumAction(album, "queue"); albumMenu = null; }}><MenuIcon name="queue" /><span>Queue album</span></button>
     {/if}
+    {#if onDownloadAlbum}<button type="button" disabled={albumQueueStatus?.loading} onclick={() => { albumMenu = null; void runAlbumAction(album, "download"); }}><MenuIcon name="download" /><span>Download album</span></button>{/if}
+    {#if onSearchAlbumSoulseek}<button type="button" onclick={() => { albumMenu = null; onSearchAlbumSoulseek?.(album.title, album.artists.join(" ")); }}><MenuIcon name="search" /><span>Search album on Soulseek</span></button>{/if}
     {#if onSearchAlbumYouTube}<button type="button" onclick={() => { albumMenu = null; onSearchAlbumYouTube?.(album.title, album.artists); }}><MenuIcon name="search" /><span>Search YouTube</span></button>{/if}
     <div class="source-row">
       <a class="source-link" href={album.url} target="_blank" rel="noreferrer" onclick={() => albumMenu = null}><MenuIcon name="external" /><span>Open album source</span></a>
@@ -640,6 +648,7 @@
   .album-cover{display:block;width:100%;aspect-ratio:1;overflow:hidden;border-radius:5px}
   .album-card{display:flex;flex-direction:column;gap:.3rem;min-width:0}
   .album-card .album{flex:1}
+  .album-more { align-self:flex-end; }
   .spotify-artist{height:100%;min-height:0;overflow:auto;padding:1rem;display:flex;flex-direction:column;gap:.8rem;color:var(--text,#eee);background:var(--base,#17191c);border-radius:12px}.spotify-artist button,.spotify-artist input,.spotify-artist select{font:inherit;color:inherit;background:var(--surface,#202328);border:1px solid var(--border,#454a50);border-radius:7px;padding:.5rem .7rem}.spotify-artist button{cursor:pointer}.spotify-artist button:disabled{opacity:.5}.browse-provider{display:block;margin-top:.45rem;font-size:.85rem}.notice{padding:.7rem;border-radius:7px;background:var(--surface,#202328);color:var(--muted,#a3a8ae)}h2 span{font-size:.8rem;color:var(--muted,#a3a8ae);font-weight:400}.release-controls{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}.release-controls label{display:flex;align-items:center;gap:.35rem}.release-controls span{color:var(--muted,#a3a8ae);font-size:.85rem}.albums{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:.8rem}.album{display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:.35rem;min-width:0;width:100%;overflow:hidden}.album strong{display:block;width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.album span:last-child{font-size:.85rem;color:var(--muted,#a3a8ae)}.track-controls{display:flex;gap:.4rem;flex-wrap:wrap}.track-controls input{width:5.5rem}.error{color:var(--danger)}
   .spotify-artist .track-controls{align-items:center;gap:6px 8px;min-width:0}
 

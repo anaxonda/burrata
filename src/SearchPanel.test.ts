@@ -220,6 +220,7 @@ describe("SearchPanel", () => {
 
   it("merges an album as soon as its link arrives while another lookup is pending", async () => {
     const slow = deferred();
+    const onDownloadAlbum = vi.fn();
     storage.set("burrata.discovery.search-scope.v2", JSON.stringify({ mode: "online", sourceId: "custom", sourceIds: ["musicbrainz", "spotify"], merged: true }));
     const albumId = "093VZZbxYt6AqQdA1ZKifR";
     const spotifyUrl = `https://open.spotify.com/album/${albumId}`;
@@ -229,7 +230,7 @@ describe("SearchPanel", () => {
       return release.id === "slow" ? slow.promise : Promise.resolve({ "musicbrainz:fast": [spotifyUrl] });
     });
     const target = render({
-      initialSources: undefined, query: "Artist",
+      initialSources: undefined, query: "Artist", onDownloadAlbum,
       availableSources: [{ id: "musicbrainz", name: "MusicBrainz", kinds: ["album"] }, { id: "spotify", name: "Spotify", enabled: true, kinds: ["album"] }],
       searchSource: async ({ sourceIds }: { sourceIds: string[] }) => {
         const provider = sourceIds[0];
@@ -244,6 +245,14 @@ describe("SearchPanel", () => {
     await settle();
     await vi.waitFor(() => expect(target.querySelectorAll('[aria-label="Merged catalogs results"] article')).toHaveLength(3));
     expect(apiCall.mock.calls.filter(([command]) => command === "catalog_search_release_links")).toHaveLength(2);
+    const mergedAlbum = [...target.querySelectorAll('[aria-label="Merged catalogs results"] article')]
+      .find(row => row.textContent?.includes("fast"))!;
+    mergedAlbum.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    await settle();
+    const menu = document.querySelector('[aria-label="Actions for fast"]')!;
+    menu.querySelector("details")!.open = true;
+    [...menu.querySelectorAll("button")].find(button => button.textContent === "Download from Spotify")!.click();
+    expect(onDownloadAlbum).toHaveBeenCalledWith(expect.objectContaining({ release: { provider: "spotify", id: albumId } }));
     slow.resolve({});
   });
 
@@ -416,6 +425,36 @@ describe("SearchPanel", () => {
     const rows = target.querySelectorAll('[aria-label="Merged catalogs results"] article');
     expect(rows[0]?.textContent).toContain("The Strokes");
     expect(rows[0]?.textContent).not.toContain("Tribute");
+  });
+
+  it("ranks a linked artist with a leading article ahead of exact titles in merged All", async () => {
+    const musicbrainz = "00000000-0000-4000-8000-000000000221";
+    const youtube = "UCaaaaaaaaaaaaaaaaaaaaaa";
+    const youtubeUrl = `https://music.youtube.com/channel/${youtube}`;
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify({
+      mode: "online", sourceId: "custom", sourceIds: ["musicbrainz", "youtube-music"], merged: true,
+    }));
+    apiCall.mockImplementation(async () => ({}));
+    const target = render({
+      initialSources: undefined, query: "strokes",
+      availableSources: [{ id: "musicbrainz", name: "MusicBrainz" }, { id: "youtube-music", name: "YouTube Music" }],
+      searchSource: async ({ sourceIds }: { sourceIds: string[] }) => ({
+        complete: true,
+        results: sourceIds[0] === "musicbrainz" ? [
+          { id: "title", sourceId: "musicbrainz", kind: "album", title: "Strokes" },
+          { id: musicbrainz, sourceId: "musicbrainz", kind: "artist", title: "The Strokes",
+            data: { artist: { provider: "musicbrainz", id: musicbrainz } }, identityLinks: [youtubeUrl] },
+        ] : [
+          { id: youtube, sourceId: "youtube-music", kind: "artist", title: "The Strokes", url: youtubeUrl,
+            data: { artist: { provider: "youtube-music", id: youtube } } },
+        ],
+      }),
+    });
+    await settle();
+    const rows = target.querySelectorAll('[aria-label="Merged catalogs results"] article');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain("The Strokes");
+    expect(rows[1]?.textContent).toContain("Strokes");
   });
 
   it("ranks a verified artist by the best name across its sources while keeping exact namesakes separate", async () => {

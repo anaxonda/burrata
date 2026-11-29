@@ -1,5 +1,6 @@
 <script lang="ts">
   import ListGridToggle from "./ListGridToggle.svelte";
+  import CompactAlbumCard from "./CompactAlbumCard.svelte";
   import { biographySegments } from "./lib/artist-biography";
   import SaveArtistButton from "./SaveArtistButton.svelte";
   import { completeLibraryAlbumTrackCount } from "./lib/library";
@@ -122,6 +123,8 @@
   }) ?? topOptions[0] ?? "lastfm");
   const activeTopRef = $derived(topRefs.get(topProvider));
   const activeTopPage = $derived(savedTopPage(topProvider));
+  const failedDefaultTopRef = $derived(!topChoice && topProvider !== "youtube-music"
+    && savedTopPage("youtube-music")?.error ? topRefs.get("youtube-music") : undefined);
   const topTracks = $derived(activeTopPage?.items.length ? activeTopPage.items : profileTopTracks(topProvider));
   const autoTopPagePending = $derived(topProvider === "youtube-music" && Boolean(activeTopPage?.nextCursor && !activeTopPage.automaticStarted));
 
@@ -991,27 +994,6 @@
       albumActionState = { ...albumActionState, [release.sourceUrl]: { busy: false, message: `Soulseek album search failed: ${message(cause)}` } };
     }
   }
-  function openReleaseContextMenu(event: MouseEvent & { currentTarget: HTMLElement }) {
-    if (event.defaultPrevented || (event.target instanceof Element && event.target.closest(".expanded-tracks"))) return;
-    const menu = event.currentTarget.querySelector<HTMLDetailsElement>(".release-menu");
-    if (!menu) return;
-    event.preventDefault();
-    for (const other of pageElement?.querySelectorAll<HTMLDetailsElement>(".release-menu[open]") ?? []) {
-      if (other !== menu) other.open = false;
-    }
-    menu.open = true;
-    menu.querySelector<HTMLElement>("summary")?.focus();
-  }
-
-  function closeReleaseMenuOnEscape(event: KeyboardEvent) {
-    if (event.key !== "Escape") return;
-    const menu = event.target instanceof Element ? event.target.closest("details.release-menu") : null;
-    if (!(menu instanceof HTMLDetailsElement) || !menu.open) return;
-    event.preventDefault();
-    menu.open = false;
-    menu.querySelector<HTMLElement>("summary")?.focus();
-  }
-
   async function saveAlbumToLibrary(release: ArtistReleaseRef, groupKey: string, playlist = false, loadedOnly = false) {
     if ((!onSaveAlbumToLibrary && !onAddAlbumToPlaylist) || albumSaveState[release.sourceUrl]?.status === "saving") return;
     const generation = requestGeneration;
@@ -1304,17 +1286,6 @@
   function message(cause: unknown): string { return cause instanceof Error ? cause.message : String(cause); }
 </script>
 
-<svelte:window onclick={(event) => {
-  for (const menu of pageElement?.querySelectorAll<HTMLDetailsElement>(".release-menu[open]") ?? []) {
-    if (!(event.target instanceof Node) || !menu.contains(event.target) || (event.target instanceof Element && event.target.closest(".release-menu-content :is(button,a)"))) menu.open = false;
-  }
-}} onkeydown={(event) => {
-  closeReleaseMenuOnEscape(event);
-  if (event.key !== "Escape") return;
-  for (const menu of pageElement?.querySelectorAll<HTMLDetailsElement>(".release-menu[open]") ?? []) {
-    menu.open = false; menu.querySelector<HTMLElement>("summary")?.focus();
-  }
-}} />
 <section bind:this={pageElement} class="artist-page" aria-label="Artist discovery" onscroll={(event) => onScroll?.(event.currentTarget.scrollTop)}>
   {#if !selectedArtist}
   <header>
@@ -1349,7 +1320,7 @@
         {#if selectedArtist?.name}
           <SaveArtistButton name={selectedArtist.name} provider={selectedArtist.artist.provider} providerId={selectedArtist.artist.id} sourceUrl={selectedArtist.sourceUrl} artworkUrl={profile?.imageUrl} />
           <details class="artist-provider-menu"><summary aria-label={`More actions for ${selectedArtist.name}`}>⋯</summary><div class="release-menu-content">
-            {#if artistProviderOnly && onShowMergedArtist}<button onclick={() => void onShowMergedArtist?.()}>Show merged artist</button>{/if}
+            {#if artistProviderOnly && onShowMergedArtist}<button onclick={() => { releaseProvider = "All sources"; void onShowMergedArtist?.(); }}>Show merged artist</button>{/if}
             {#each [selectedArtist.artist, ...supplementalArtists] as ref (artistCatalogKey(ref))}
               {#if onOpenArtistProvider}<button onclick={() => void onOpenArtistProvider?.(ref, selectedArtist!.name)}>Open in {providerLabel(ref.provider)}</button>{/if}
               <a href={artistCatalogKey(ref) === artistCatalogKey(selectedArtist.artist) ? selectedArtist.sourceUrl : artistCatalogUrl(ref)} target="_blank" rel="noreferrer">{artistCatalogKey(ref) === artistCatalogKey(selectedArtist.artist) ? "Open source profile" : `Open ${providerLabel(ref.provider)} profile`} ↗</a>
@@ -1381,6 +1352,14 @@
         {#if topOptions.length > 1}<label>Source <select aria-label="Top tracks source" value={topProvider} onchange={(event) => topChoice = event.currentTarget.value as TopProvider}>
           {#each topOptions as provider}<option value={provider}>{providerLabel(provider)}</option>{/each}
         </select></label>{/if}
+        {#if failedDefaultTopRef}
+          <button type="button" onclick={() => {
+            const retryRef = failedDefaultTopRef;
+            if (!retryRef) return;
+            topChoice = "youtube-music";
+            void loadTopPage(retryRef);
+          }}>Retry YouTube Music</button>
+        {/if}
         {#if topTracks.length}
           {@const topAvailability = trackSortAvailabilityForSources(topTracks, topSortSources)}
           <div class="catalog-controls" aria-label="Artist top tracks controls">
@@ -1475,16 +1454,52 @@
         {@const editionProviders = [...new Set(group.editions.map(edition => edition.release.provider))]}
         {@const artworkTrack = (releaseTrackCache[release.sourceUrl] ?? []).find((track) => track.artworkUrl)}
         {@const artworkSources = [...(artworkTrack ? trackArtworkSources(artworkTrack) : []), ...(release.artworkUrls ?? []), musicBrainzCover(release.sourceUrl)]}
-        <article class="release-card" class:expanded={expandedRelease === group.key} oncontextmenu={openReleaseContextMenu} aria-busy={Boolean(loadingRelease[release.sourceUrl])}><div class="release-card-header"><div class="release-card-main"><div class="release-art" aria-hidden="true"><ArtworkImage urls={artworkSources} /></div><div class="release-info"><div class="release-source" role="group" aria-label="Catalog editions">
-            {#each editionProviders as provider (provider)}
-              <small class:current-source={provider === release.release.provider}>{providerLabel(provider)}</small>
-            {/each}
-          </div><button class="album-title" aria-expanded={expandedRelease === group.key} onclick={() => void toggleRelease(group)}><strong>{release.title}</strong></button><p>{release.year ?? "Year unknown"}{#if release.country} · {territoryLabel(release.country)}{/if}{#if release.label} · {release.label}{/if}</p><small>{release.format ?? release.primaryType ?? "Format unknown"}{#if release.catalogNumber} · {release.catalogNumber}{/if}{#if release.trackCount != null} · {release.trackCount} tracks{/if}</small></div></div>
-          <div class="release-actions"><button class="secondary" aria-label={`Play album ${release.title}`} onclick={() => void playRelease(release)} disabled={!getReleaseTracks || !onPlayTrack || loadingRelease[release.sourceUrl]}>{loadingRelease[release.sourceUrl] ? "Loading tracks…" : "Play album"}</button><button class="secondary" aria-expanded={expandedRelease === group.key} onclick={() => void toggleRelease(group)}>Tracks</button><details class="release-menu"><summary aria-label={`More actions for ${release.title}`} title="More album actions">⋯</summary><div class="release-menu-content">{#if onSaveAlbumToLibrary && onAddAlbumToPlaylist}<button class="secondary" disabled={albumSaveState[release.sourceUrl]?.status === "saving"} onclick={() => void saveAlbumToLibrary(release, group.key)}>Save album</button>{/if}{#if onSaveLoadedTracks}<button class="secondary" disabled={albumSaveState[release.sourceUrl]?.status === "saving"} onclick={() => void saveAlbumToLibrary(release, group.key, false, true)}>Save loaded tracks</button>{/if}{#if onQueueTracks}<button class="secondary" aria-label={`Queue album ${release.title}`} onclick={() => void queueRelease(release, "append")} disabled={!getReleaseTracks || loadingRelease[release.sourceUrl]}>Queue album</button>{/if}{#if group.editions.length > 1}<label class="edition-select">Source / edition <select value={release.sourceUrl} onchange={(event) => { editionByGroup = { ...editionByGroup, [group.key]: event.currentTarget.value }; const chosen = group.editions.find((item) => item.sourceUrl === event.currentTarget.value); if (chosen && expandedRelease === group.key) void loadReleaseTracks(chosen); }} aria-label={`Edition of ${release.title}`}>{#each group.editions as edition (edition.sourceUrl)}<option value={edition.sourceUrl}>{isReleaseGroup(edition) ? "MusicBrainz release group · representative" : `${providerLabel(edition.release.provider)} · ${edition.releaseDate ?? edition.year ?? "Year unknown"}${edition.country ? ` · ${territoryLabel(edition.country)}` : ""}${edition.format ? ` · ${edition.format}` : ""}${edition.catalogNumber ? ` · ${edition.catalogNumber}` : ""}`}</option>{/each}</select></label>{/if}<button class="secondary" aria-label={`Play album ${release.title} next`} onclick={() => void queueRelease(release, "next")} disabled={!getReleaseTracks || !onQueueTracks || loadingRelease[release.sourceUrl]}>Play next</button>{#if onDownloadAlbum}<button class="secondary" aria-label={`Download album ${release.title}`} onclick={() => void downloadRelease(release)} disabled={!getReleaseTracks || loadingRelease[release.sourceUrl] || albumActionState[release.sourceUrl]?.busy}>Download album</button>{/if}{#if onSearchAlbumYouTube}<button class="secondary" onclick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); onSearchAlbumYouTube?.(release); }}>Search YouTube</button>{/if}{#if onSearchAlbumSoulseek && soulseekSearchAvailable}<button class="secondary" aria-label={`Search album ${release.title} on Soulseek`} disabled={albumActionState[release.sourceUrl]?.busy} onclick={() => void searchReleaseSoulseek(release)}>Search album on Soulseek</button>{/if}{#if onAddAlbumToPlaylist || onSaveAlbumToLibrary}<button class="secondary" aria-label={onAddAlbumToPlaylist ? `Add album ${release.title} to playlist` : `Save album ${release.title} to library`} onclick={() => void saveAlbumToLibrary(release, group.key, Boolean(onAddAlbumToPlaylist))} disabled={!getReleaseTracks || loadingRelease[release.sourceUrl] || albumSaveState[release.sourceUrl]?.status === "saving"}>{albumSaveState[release.sourceUrl]?.status === "saving" ? (onAddAlbumToPlaylist ? "Loading…" : "Saving…") : onAddAlbumToPlaylist ? "Add to playlist" : albumSaveState[release.sourceUrl]?.status === "saved" ? "Saved" : "Save to library"}</button>{/if}<a class="secondary" href={release.sourceUrl} target="_blank" rel="noreferrer">Open edition source ↗</a></div></details></div>{#if albumActionState[release.sourceUrl]?.message}<p class="album-action-status" role="status">{albumActionState[release.sourceUrl].message}</p>{/if}</div>
-          {#if loadingRelease[release.sourceUrl]}<p class="muted album-load-status" role="status">Loading tracks for {release.title}…</p>{:else if releaseLoadErrors[release.sourceUrl]}<p class="notice error" role="alert">Could not load tracks for {release.title}: {releaseLoadErrors[release.sourceUrl]}</p>{/if}
-          {#if (onAddAlbumToPlaylist || onSaveAlbumToLibrary) && albumSaveState[release.sourceUrl]}<p class={`notice album-save-status ${albumSaveState[release.sourceUrl].status === "error" ? "error" : ""}`} aria-live="polite">{albumSaveState[release.sourceUrl].message}</p>{/if}
-          {#if release.tracks.length && !getReleaseTracks}<details class="source-track-details"><summary>Track titles from source · {release.tracks.length}</summary><ol class="release-tracklist">{#each release.tracks as sourceTrack, trackIndex (trackIndex)}<li>{sourceTrack.position ? `${sourceTrack.position}. ` : ""}{sourceTrack.title}</li>{/each}</ol></details>{/if}
-          {#if expandedRelease === group.key}<div class="expanded-tracks">
+        <CompactAlbumCard class="release-card" layout={discographyLayout} title={release.title}
+          artist={release.credits.map((credit, index) => credit.name + (index < release.credits.length - 1 ? credit.joinPhrase || ", " : "")).join("") || selectedArtist.name}
+          artwork={artworkSources} expanded={expandedRelease === group.key} loading={Boolean(loadingRelease[release.sourceUrl])}
+          playDisabled={!getReleaseTracks || !onPlayTrack} onPlay={() => void playRelease(release)}
+          onTracks={() => void toggleRelease(group)}>
+          {#snippet metadata()}
+            <small class="album-card-meta">{[
+              providerLabel(release.release.provider), release.year, release.country ? territoryLabel(release.country) : null,
+              release.label, release.format ?? release.primaryType, release.catalogNumber,
+              release.trackCount == null ? null : `${release.trackCount} ${release.trackCount === 1 ? "track" : "tracks"}`,
+              group.editions.length > 1 ? `${group.editions.length} versions · ${editionProviders.length} ${editionProviders.length === 1 ? "source" : "sources"}` : null,
+            ].filter(Boolean).join(" · ")}</small>
+          {/snippet}
+          {#snippet menu()}
+            {#if group.editions.length > 1}
+              <label class="edition-select">Choose a version
+                <select value={release.sourceUrl} onchange={(event) => {
+                  const sourceUrl = event.currentTarget.value;
+                  const chosen = group.editions.find(item => item.sourceUrl === sourceUrl);
+                  if (!chosen) return;
+                  editionByGroup = { ...editionByGroup, [group.key]: sourceUrl };
+                  if (expandedRelease === group.key) void loadReleaseTracks(chosen);
+                }} aria-label={`Edition of ${release.title}`}>
+                  {#each group.editions as edition (edition.sourceUrl)}<option value={edition.sourceUrl}>{isReleaseGroup(edition) ? "MusicBrainz release group · representative" : `${providerLabel(edition.release.provider)} · ${edition.releaseDate ?? edition.year ?? "Year unknown"}${edition.country ? ` · ${territoryLabel(edition.country)}` : ""}${edition.format ? ` · ${edition.format}` : ""}${edition.catalogNumber ? ` · ${edition.catalogNumber}` : ""}`}</option>{/each}
+                </select>
+              </label>
+            {/if}
+            {#if onQueueTracks}
+              <button class="secondary" aria-label={`Play album ${release.title} next`} onclick={() => void queueRelease(release, "next")} disabled={!getReleaseTracks || loadingRelease[release.sourceUrl]}>Play next</button>
+              <button class="secondary" aria-label={`Queue album ${release.title}`} onclick={() => void queueRelease(release, "append")} disabled={!getReleaseTracks || loadingRelease[release.sourceUrl]}>Queue album</button>
+            {/if}
+            {#if onDownloadAlbum}<button class="secondary" aria-label={`Download album ${release.title}`} onclick={() => void downloadRelease(release)} disabled={!getReleaseTracks || loadingRelease[release.sourceUrl] || albumActionState[release.sourceUrl]?.busy}>Download album</button>{/if}
+            {#if onSearchAlbumYouTube}<button class="secondary" onclick={() => onSearchAlbumYouTube?.(release)}>Search YouTube</button>{/if}
+            {#if onSearchAlbumSoulseek && soulseekSearchAvailable}<button class="secondary" aria-label={`Search album ${release.title} on Soulseek`} disabled={albumActionState[release.sourceUrl]?.busy} onclick={() => void searchReleaseSoulseek(release)}>Search album on Soulseek</button>{/if}
+            {#if onAddAlbumToPlaylist || onSaveAlbumToLibrary}<button class="secondary" aria-label={onAddAlbumToPlaylist ? `Add album ${release.title} to playlist` : `Save album ${release.title} to library`} onclick={() => void saveAlbumToLibrary(release, group.key, Boolean(onAddAlbumToPlaylist))} disabled={!getReleaseTracks || loadingRelease[release.sourceUrl] || albumSaveState[release.sourceUrl]?.status === "saving"}>{albumSaveState[release.sourceUrl]?.status === "saving" ? (onAddAlbumToPlaylist ? "Loading…" : "Saving…") : onAddAlbumToPlaylist ? "Add to playlist" : albumSaveState[release.sourceUrl]?.status === "saved" ? "Saved" : "Save to library"}</button>{/if}
+            {#if onSaveAlbumToLibrary && onAddAlbumToPlaylist}<button class="secondary" disabled={albumSaveState[release.sourceUrl]?.status === "saving"} onclick={() => void saveAlbumToLibrary(release, group.key)}>Save album</button>{/if}
+            {#if onSaveLoadedTracks}<button class="secondary" disabled={albumSaveState[release.sourceUrl]?.status === "saving"} onclick={() => void saveAlbumToLibrary(release, group.key, false, true)}>Save loaded tracks</button>{/if}
+            {#if activeTrack}<button class="secondary" disabled={busy} onclick={() => void inspectRelease(release)}>Review metadata</button>{/if}
+            <a class="secondary" href={release.sourceUrl} target="_blank" rel="noreferrer">Open edition source ↗</a>
+          {/snippet}
+          {#snippet status()}
+            {#if albumActionState[release.sourceUrl]?.message}<p class="album-action-status" role="status">{albumActionState[release.sourceUrl].message}</p>{/if}
+            {#if loadingRelease[release.sourceUrl]}<p class="muted album-load-status" role="status">Loading tracks for {release.title}…</p>{:else if releaseLoadErrors[release.sourceUrl]}<p class="notice error" role="alert">Could not load tracks for {release.title}: {releaseLoadErrors[release.sourceUrl]}</p>{/if}
+            {#if (onAddAlbumToPlaylist || onSaveAlbumToLibrary) && albumSaveState[release.sourceUrl]}<p class={`notice album-save-status ${albumSaveState[release.sourceUrl].status === "error" ? "error" : ""}`} aria-live="polite">{albumSaveState[release.sourceUrl].message}</p>{/if}
+          {/snippet}
+          {#snippet tracks()}
             {#if group.editions.find(isReleaseGroup) && getReleaseEditions}{@const groupRef = group.editions.find(isReleaseGroup)!}<div class="edition-discovery">{#if !releaseEditionPages[groupRef.sourceUrl]}<button class="secondary" onclick={() => void loadReleaseEditions(groupRef)} disabled={loadingReleaseEditions[groupRef.sourceUrl]}>{loadingReleaseEditions[groupRef.sourceUrl] ? "Loading editions…" : "Choose edition"}</button>{:else if releaseEditionPages[groupRef.sourceUrl].nextCursor}<button class="secondary" onclick={() => void loadReleaseEditions(groupRef, releaseEditionPages[groupRef.sourceUrl].nextCursor)} disabled={loadingReleaseEditions[groupRef.sourceUrl]}>More editions</button>{:else}<p class="muted" role="status">All available editions loaded.</p>{/if}{#if releaseEditionErrors[groupRef.sourceUrl]}<p class="notice error" role="alert">Could not load editions: {releaseEditionErrors[groupRef.sourceUrl]}</p>{/if}{#if releaseEditionPages[groupRef.sourceUrl]?.warnings.length}<p class="notice">{releaseEditionPages[groupRef.sourceUrl].warnings.join(" · ")}</p>{/if}</div>{/if}
             {#if !loadingRelease[release.sourceUrl] && (releaseTrackCache[release.sourceUrl] ?? []).length}
               {@const sourceTracks = releaseTrackCache[release.sourceUrl] ?? []}
@@ -1515,11 +1530,13 @@
               {#if visibleReleaseTracks.length}
                 <TrackList {showProviderCounts} showLibraryStatus presentation="playlist" tracks={visibleReleaseTracks} selectionContext={`artist-release:${release.sourceUrl}`} selectionKeys={visibleReleaseOccurrences.map(row => String(row.sourceIndex))} selectionTracks={sourceTracks} selectionTrackKeys={sourceTracks.map((_, index) => String(index))} listLabel={`${release.title} tracks`} position={(_track, index) => (visibleReleaseOccurrences[index]?.sourceIndex ?? index) + 1} onPlay={(_track, _list, index) => void playReleaseOccurrence(release, visibleReleaseOccurrences[index]?.sourceIndex ?? -1)} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
               {:else}<p class="muted">No loaded tracks match these filters.</p>{/if}
+            {:else if !getReleaseTracks && release.tracks.length}
+              <ol class="release-tracklist">{#each release.tracks as sourceTrack, trackIndex (trackIndex)}<li>{sourceTrack.position ? `${sourceTrack.position}. ` : ""}{sourceTrack.title}</li>{/each}</ol>
             {:else if !loadingRelease[release.sourceUrl] && !releaseLoadErrors[release.sourceUrl]}<p class="muted">No track details available for this edition.</p>{/if}
-          </div>{/if}
-          {#if activeTrack}<div class="release-source-link"><button class="secondary" disabled={busy} onclick={() => void inspectRelease(release)}>Review metadata</button></div>{/if}</article>
+          {/snippet}
+        </CompactAlbumCard>
       {/each}</div>
-      {#if combinedReleaseItems.length && !releaseGroups.length}<p class="muted">No loaded releases match these filters. <button class="secondary" onclick={() => { releaseQuery = ""; releaseFilter = "All"; releaseProvider = "All sources"; }}>Clear filters</button></p>{/if}
+      {#if combinedReleaseItems.length && !releaseGroups.length}<p class="muted">No loaded releases match these filters. <button class="secondary" onclick={() => { releaseQuery = ""; releaseFilter = "All"; }}>Clear filters</button></p>{/if}
       <div class="release-pagination" role="group" aria-label="Discography source pages">
         {#if releases?.nextCursor && (releaseProvider === "All sources" || releaseProvider === releases.artist.provider || releases.sourceCoverage.some(coverage => coverage.provider === releaseProvider))}
           <button class="secondary" onclick={() => void moreReleases()} disabled={busy}>{releases.warnings.length ? "Retry" : "Load more"}{supplementalArtists.length ? ` ${providerLabel(releases.artist.provider)}` : ""} releases</button>
@@ -1623,33 +1640,26 @@
   .search{display:flex;gap:.5rem}.search input{flex:1;min-width:80px}.search input,input[type=checkbox]{accent-color:var(--accent,#67c3a5)}
   input:not([type=checkbox]){background:var(--input,#22262b);border:1px solid var(--border,#383d43);color:inherit;border-radius:7px;padding:.65rem}
   .back{background:transparent;color:var(--text);border:1px solid var(--line);align-self:start}
-  .results,.release-list{display:flex;flex-direction:column;gap:.5rem;min-width:0}.artist-result,.release-list article{width:100%;min-width:0;text-align:left;background:var(--input,#22262b);color:inherit;border:1px solid var(--border,#383d43);padding:.8rem;border-radius:8px;overflow-wrap:anywhere}.artist-result span{min-width:0;overflow-wrap:anywhere}.artist-result span:first-child{display:flex;flex-direction:column;gap:.2rem}.artist-result .source{text-align:right}
-  .artist-provider-action{display:block;margin-top:.5rem}.notice{padding:.65rem .8rem;border-left:3px solid var(--accent,#67c3a5);background:var(--input,#22262b);border-radius:4px}.error{border-color:var(--danger)}.artist-details{margin:1.25rem 0}.artist-details>summary{cursor:pointer;color:var(--muted);font-size:13px}.artist-details[open]>summary{margin-bottom:.75rem}.artist-details .links{margin-top:.75rem}.top-tracks h2{font-size:20px;margin:0 0 .5rem}.overview-grid{display:grid;align-items:start;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.75rem}.overview-grid article,.review{padding:.8rem;border:1px solid var(--border,#383d43);border-radius:8px}.bio{white-space:pre-wrap;max-height:20rem;overflow:auto;line-height:1.6;overflow-wrap:anywhere}.bio a{color:var(--accent)}.artist-biography{margin-bottom:1.25rem}.links{display:flex;gap:.75rem;flex-wrap:wrap}.release-list article{align-items:flex-start}.release-list article>div{min-width:0}.review{display:flex;flex-direction:column;gap:.6rem}.field{display:flex;gap:.65rem;align-items:flex-start;padding:.5rem;border:1px solid var(--border,#383d43);border-radius:6px}.field>span{display:flex;flex-direction:column;gap:.2rem}.candidate{justify-content:space-between;padding:.5rem 0}
-  .release-menu,.artist-provider-menu{position:relative}.release-menu summary,.artist-provider-menu summary{box-sizing:border-box;display:grid;place-items:center;min-width:34px;min-height:34px;cursor:pointer;list-style:none;background:var(--surface,#202328);border:1px solid var(--border,#383d43);border-radius:6px;padding:0 .4rem;font-size:1.2rem}.release-menu summary::-webkit-details-marker,.artist-provider-menu summary::-webkit-details-marker{display:none}.release-menu-content{position:absolute;z-index:5;right:0;top:100%;display:flex;flex-direction:column;gap:.25rem;min-width:10rem;padding:.4rem;background:var(--input,#22262b);border:1px solid var(--border,#383d43);border-radius:6px;box-shadow:0 4px 12px #0008}.release-menu-content button,.release-menu-content a{text-align:left}.release-menu-content a{padding:.43rem .58rem;font-size:.8rem;border-radius:6px;color:inherit;text-decoration:none}.release-menu-content a:hover{background:var(--raised,#30363a)}.album-load-status{margin:0}
+  .results,.release-list{display:flex;flex-direction:column;gap:.5rem;min-width:0}.artist-result{width:100%;min-width:0;text-align:left;background:var(--input,#22262b);color:inherit;border:1px solid var(--border,#383d43);padding:.8rem;border-radius:8px;overflow-wrap:anywhere}.artist-result span{min-width:0;overflow-wrap:anywhere}.artist-result span:first-child{display:flex;flex-direction:column;gap:.2rem}.artist-result .source{text-align:right}
+  .artist-provider-action{display:block;margin-top:.5rem}.notice{padding:.65rem .8rem;border-left:3px solid var(--accent,#67c3a5);background:var(--input,#22262b);border-radius:4px}.error{border-color:var(--danger)}.artist-details{margin:1.25rem 0}.artist-details>summary{cursor:pointer;color:var(--muted);font-size:13px}.artist-details[open]>summary{margin-bottom:.75rem}.artist-details .links{margin-top:.75rem}.top-tracks h2{font-size:20px;margin:0 0 .5rem}.overview-grid{display:grid;align-items:start;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.75rem}.overview-grid article,.review{padding:.8rem;border:1px solid var(--border,#383d43);border-radius:8px}.bio{white-space:pre-wrap;max-height:20rem;overflow:auto;line-height:1.6;overflow-wrap:anywhere}.bio a{color:var(--accent)}.artist-biography{margin-bottom:1.25rem}.links{display:flex;gap:.75rem;flex-wrap:wrap}.review{display:flex;flex-direction:column;gap:.6rem}.field{display:flex;gap:.65rem;align-items:flex-start;padding:.5rem;border:1px solid var(--border,#383d43);border-radius:6px}.field>span{display:flex;flex-direction:column;gap:.2rem}.candidate{justify-content:space-between;padding:.5rem 0}
+  .artist-provider-menu{position:relative}.artist-provider-menu summary{box-sizing:border-box;display:grid;place-items:center;min-width:34px;min-height:34px;cursor:pointer;list-style:none;background:var(--surface,#202328);border:1px solid var(--border,#383d43);border-radius:6px;padding:0 .4rem;font-size:1.2rem}.artist-provider-menu summary::-webkit-details-marker{display:none}.release-menu-content{position:absolute;z-index:5;right:0;top:100%;display:flex;flex-direction:column;gap:.25rem;min-width:10rem;padding:.4rem;background:var(--input,#22262b);border:1px solid var(--border,#383d43);border-radius:6px;box-shadow:0 4px 12px #0008}.release-menu-content button,.release-menu-content a{text-align:left}.release-menu-content a{padding:.43rem .58rem;font-size:.8rem;border-radius:6px;color:inherit;text-decoration:none}.release-menu-content a:hover{background:var(--raised,#30363a)}.album-load-status{margin:0}
   .release-list.discography-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr)); align-items:start; }
-  .discography-grid .release-card.expanded { grid-column:1/-1; }
-  .discography-grid .release-card:not(.expanded) .release-card-main { flex-direction:column; align-items:stretch; }
-  .discography-grid .release-card:not(.expanded) .release-art { width:100%; height:auto; aspect-ratio:1; }
-  .discography-grid .release-card:not(.expanded) .release-actions { flex:1 1 100%; justify-content:flex-start; }
-  .release-menu-content .edition-select { flex-direction:column; align-items:stretch; }
+  .edition-select { display:flex; flex-direction:column; align-items:stretch; gap:.2rem; }
+  .album-card-meta { color:var(--muted); }
   .catalog-provider-details { position:relative; }
   .catalog-provider-details .source-coverage {
     position:absolute; z-index:6; top:100%; right:0;
     width:min(19rem,78cqi); padding:.6rem; border:1px solid var(--border);
     border-radius:7px; background:var(--input); box-shadow:0 4px 12px #0008;
   }
-  .release-source,.release-pagination{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem}
-  .release-source{margin-bottom:.3rem}
-  .release-source>small{border:1px solid var(--border);border-radius:4px;padding:.12rem .3rem;font-size:.68rem;line-height:1.2}
-  .release-source>.current-source{color:var(--text);background:var(--surface)}
+  .release-pagination{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem}
   .release-pagination:empty{display:none}
-  .catalog-provider-details{font-size:.82rem;color:var(--muted)}.catalog-provider-details summary{cursor:pointer}.edition-select{flex-direction:row;justify-content:flex-start;margin:0}.release-info{overflow-wrap:anywhere}
-  .album-title{display:block;max-width:100%;min-width:0;background:transparent;color:inherit;text-align:left;padding:0;white-space:normal;overflow-wrap:anywhere}.album-title strong{overflow-wrap:anywhere}
-  .catalog-controls{display:flex;gap:.55rem;align-items:center;flex-wrap:wrap;min-width:0}.catalog-controls input{flex:1;min-width:min(12rem,100%)}.catalog-controls select,.edition-select select{background:var(--input,#22262b);color:var(--text,#eee);border:1px solid var(--border,#383d43);border-radius:7px;padding:.6rem;max-width:100%;min-width:0}.catalog-count{margin-top:-.6rem}.release-card{display:grid!important;grid-template-columns:minmax(0,1fr);align-items:center!important;gap:.65rem!important}.release-card-header{display:flex;flex-wrap:wrap;align-items:center;gap:.65rem;min-width:0}.release-card-main{display:flex;flex:1 1 20rem;align-items:center;gap:.8rem;min-width:0}.release-art{position:relative;width:62px;height:62px;flex:none;display:grid;place-items:center;border-radius:7px;background:linear-gradient(145deg,#2b4039,#20242a);color:var(--accent,#67c3a5);font-size:1.8rem;overflow:hidden}.release-art :global(img){position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.release-info{flex:1 1 0;min-width:0;overflow-wrap:anywhere}.release-info strong{font-size:1rem}.release-info p{color:var(--muted,#a3a8ae);font-size:.86rem;overflow-wrap:anywhere}.release-actions{display:flex;flex:1 1 22rem;gap:.3rem;flex-wrap:wrap;justify-content:flex-end;min-width:0;max-width:100%}.release-actions button{max-width:100%;white-space:normal;overflow-wrap:anywhere;padding:.43rem .58rem;font-size:.8rem}.edition-select{grid-column:1/-1;display:flex;align-items:center;gap:.5rem;font-size:.82rem;color:var(--muted,#a3a8ae);min-width:0}.edition-select select{flex:1}.source-track-details,.expanded-tracks,.release-source-link{grid-column:1/-1;min-width:0}.source-track-details{font-size:.85rem;color:var(--muted,#a3a8ae)}.expanded-tracks{border-top:1px solid var(--border,#383d43);padding-top:.4rem}.release-source-link{justify-content:space-between;overflow-wrap:anywhere}
+  .catalog-provider-details{font-size:.82rem;color:var(--muted)}.catalog-provider-details summary{cursor:pointer}.edition-select{margin:0}
+  .catalog-controls{display:flex;gap:.55rem;align-items:center;flex-wrap:wrap;min-width:0}.catalog-controls input{flex:1;min-width:min(12rem,100%)}.catalog-controls select,.edition-select select{background:var(--input,#22262b);color:var(--text,#eee);border:1px solid var(--border,#383d43);border-radius:7px;padding:.6rem;max-width:100%;min-width:0}.catalog-count{margin-top:-.6rem}.edition-select{grid-column:1/-1;display:flex;align-items:center;gap:.5rem;font-size:.82rem;color:var(--muted,#a3a8ae);min-width:0}.edition-select select{flex:1}.source-track-details{font-size:.85rem;color:var(--muted,#a3a8ae)}
   .album-save-status{grid-column:1/-1;margin:0;font-size:.82rem}
   .release-tracklist{max-height:14rem;overflow:auto;padding-left:1.7rem}.release-tracklist li{padding:.3rem}.release-tracklist li.possible-match{font-weight:700;color:var(--accent,#67c3a5)}.release-tracklist small{display:block}.source-tags,.source-coverage{list-style:none;padding:0;margin:.5rem 0;display:flex;flex-direction:column;gap:.45rem}.source-tags li,.source-coverage li{display:flex;flex-wrap:wrap;gap:.45rem;align-items:baseline}.source-tags small,.source-coverage small{flex-basis:100%;padding-left:.2rem}.source-coverage li{padding:.35rem 0;border-bottom:1px solid var(--border,#383d43)}
-  @media(max-width:650px){.release-card{grid-template-columns:minmax(0,1fr)}.release-actions{justify-content:flex-start}.release-list article{align-items:flex-start;flex-direction:column}.search{flex-wrap:wrap}.search input{flex-basis:100%}.catalog-controls>*{flex:1;min-width:9rem}.release-source-link{flex-direction:row!important}}
-  @container artist-pane (max-width:700px){.artist-result{align-items:flex-start;flex-direction:column;gap:.35rem}.artist-result .source{text-align:left}.overview-grid{grid-template-columns:minmax(0,1fr)}.release-card{grid-template-columns:minmax(0,1fr)}.release-actions{justify-content:flex-start}.release-actions button{flex:1 1 auto}.search{flex-wrap:wrap}.search input{flex-basis:100%}.catalog-controls input{flex-basis:100%}.catalog-controls>select{flex:1 1 9rem}.candidate{align-items:flex-start;flex-direction:column;overflow-wrap:anywhere}}
+  @media(max-width:650px){.search{flex-wrap:wrap}.search input{flex-basis:100%}.catalog-controls>*{flex:1;min-width:9rem}}
+  @container artist-pane (max-width:700px){.artist-result{align-items:flex-start;flex-direction:column;gap:.35rem}.artist-result .source{text-align:left}.overview-grid{grid-template-columns:minmax(0,1fr)}.search{flex-wrap:wrap}.search input{flex-basis:100%}.catalog-controls input{flex-basis:100%}.catalog-controls>select{flex:1 1 9rem}.candidate{align-items:flex-start;flex-direction:column;overflow-wrap:anywhere}}
 
   /* Nested controls must not inherit the pane rule's vertical 9rem flex basis. */
   @media (min-width:901px) {

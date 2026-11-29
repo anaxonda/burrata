@@ -889,6 +889,12 @@ struct QueueUndo {
     position: f64,
 }
 
+struct QueueAdditionUndo {
+    token: String,
+    created_at: Instant,
+    entries: HashSet<String>,
+}
+
 fn queue_context_name(value: Option<&Value>) -> Option<String> {
     let name = value?.as_str()?.trim();
     (!name.is_empty() && !name.chars().any(char::is_control))
@@ -912,6 +918,7 @@ struct State {
     queue_context_name: Option<String>,
     /// The queue a large context replacement discarded, for one Undo.
     queue_undo: Option<QueueUndo>,
+    queue_addition_undo: Option<QueueAdditionUndo>,
     queue_revision: u64,
     published_queue_revision: Option<u64>,
     persisted_queue_revision: Option<u64>,
@@ -1023,6 +1030,7 @@ impl Default for State {
             user_queued_entries: HashSet::new(),
             queue_context_name: None,
             queue_undo: None,
+            queue_addition_undo: None,
             queue_revision: 0,
             published_queue_revision: None,
             persisted_queue_revision: None,
@@ -1226,12 +1234,15 @@ impl State {
             value["queueContextName"] = json!(self.queue_context_name);
         }
         value["queueUndo"] = self
-            .queue_undo
+            .queue_addition_undo
             .as_ref()
+            .filter(|undo| undo.created_at.elapsed() < QUEUE_UNDO_TTL)
+            .map(|undo| json!({"token":undo.token,"addedCount":undo.entries.len()}))
+            .unwrap_or_else(|| self.queue_undo.as_ref()
             .filter(|undo| undo.created_at.elapsed() < QUEUE_UNDO_TTL)
             .map_or(Value::Null, |undo| {
                 json!({"token":undo.token,"droppedCount":undo.dropped,"contextName":undo.queue_context_name})
-            });
+            }));
         value
     }
 
@@ -4288,9 +4299,19 @@ impl PlaybackService {
                         s.queue_context_name =
                             queue_context_name(command.get("contextName"));
                         s.queue_undo = None;
+                        s.queue_addition_undo = None;
                         0
                     } else {
-                        insert_queue_tracks(s, tracks, mode, user_queued)
+                        let at = insert_queue_tracks(s, tracks, mode, user_queued);
+                        if user_queued && track_count > 1 {
+                            s.queue_undo = None;
+                            s.queue_addition_undo = Some(QueueAdditionUndo {
+                                token: uuid::Uuid::new_v4().to_string(),
+                                created_at: Instant::now(),
+                                entries: s.entries[at..at + track_count].iter().cloned().collect(),
+                            });
+                        }
+                        at
                     };
                     bind_loudness_context_to_queue_range(
                         s,
@@ -4734,32 +4755,48 @@ impl PlaybackService {
                     .as_str()
                     .filter(|token| !token.is_empty() && token.len() <= 64)
                     .ok_or("Queue undo token is missing")?;
-                self.clear_preload();
-                self.cancel();
-                let mut position = 0.;
-                let mut restored = Ok(());
-                self.change(|s| {
-                    match restore_queue_undo(s, token) {
-                        Ok(saved) => {
-                            position = saved;
-                            begin_operation(
-                                s,
-                                operation_id.as_deref(),
-                                "startup",
-                                operation_received_at,
-                                client_started_at_ms,
-                                click_to_ipc_ms,
-                                command_bytes,
-                            );
-                            s.queued_intent_epoch = s.queued_intent_epoch.wrapping_add(1);
-                            s.queued_operation_id = None;
-                            s.failed_occurrence_ids.clear();
-                        }
-                        Err(error) => restored = Err(error),
+                let undone_addition = {
+                    let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let undone = undo_queue_addition(&mut state, token)?;
+                    if undone {
+                        state.revision += 1;
+                    } else {
+                        check_queue_replacement_undo(&state, token)?;
                     }
-                });
-                restored?;
-                self.start(None, position, false);
+                    undone
+                };
+                if undone_addition {
+                    self.clear_preload();
+                    self.publish();
+                    self.prepare_next();
+                } else {
+                    self.clear_preload();
+                    self.cancel();
+                    let mut position = 0.;
+                    let mut restored = Ok(());
+                    self.change(|s| {
+                        match restore_queue_undo(s, token) {
+                            Ok(saved) => {
+                                position = saved;
+                                begin_operation(
+                                    s,
+                                    operation_id.as_deref(),
+                                    "startup",
+                                    operation_received_at,
+                                    client_started_at_ms,
+                                    click_to_ipc_ms,
+                                    command_bytes,
+                                );
+                                s.queued_intent_epoch = s.queued_intent_epoch.wrapping_add(1);
+                                s.queued_operation_id = None;
+                                s.failed_occurrence_ids.clear();
+                            }
+                            Err(error) => restored = Err(error),
+                        }
+                    });
+                    restored?;
+                    self.start(None, position, false);
+                }
             }
             "restore" => {
                 let empty = self.inner.state.lock().unwrap().queue.is_empty();
@@ -8419,6 +8456,7 @@ fn restore_state(state: &mut State, saved: &Value) -> Result<(), String> {
         .unwrap_or_default();
     state.queue_context_name = queue_context_name(saved.get("contextName"));
     state.queue_undo = None;
+    state.queue_addition_undo = None;
     mark_queue_changed(state);
     if let Some(revision) = queue_revision {
         state.queue_revision = revision;
@@ -9721,6 +9759,7 @@ fn replace_play_queue(state: &mut State, tracks: Vec<Track>, index: usize) {
     state.index = index;
     state.user_queued_entries = kept_entries.into_iter().collect();
     state.queue_undo = undo;
+    state.queue_addition_undo = None;
     state.unshuffled_entries = state.shuffle.then(|| state.entries.clone());
     if state.shuffle {
         // "Next up" keeps its order; only the context is shuffled.
@@ -9785,18 +9824,54 @@ fn replaced_queue_undo(
     })
 }
 
-/// Put back the queue a replacement discarded: occurrences, order, origins,
-/// current occurrence and its position. Playback restarts there.
-fn restore_queue_undo(state: &mut State, token: &str) -> Result<f64, String> {
+/// Remove remaining occurrences of the last explicit batch without restarting playback.
+fn undo_queue_addition(state: &mut State, token: &str) -> Result<bool, String> {
+    let Some(undo) = state.queue_addition_undo.as_ref() else { return Ok(false) };
+    if undo.token != token || undo.created_at.elapsed() >= QUEUE_UNDO_TTL {
+        return Err("This queue change can no longer be undone".into());
+    }
+    let keep_current = !matches!(state.status.as_str(), "idle" | "stopped");
+    let mut indices: Vec<usize> = state.entries.iter().enumerate()
+        .filter_map(|(index, entry)| {
+            let in_crossfade = state.crossfade_transition.as_ref()
+                .is_some_and(|fade| entry == &fade.from_entry || entry == &fade.to_entry);
+            (undo.entries.contains(entry) && !in_crossfade
+                && (index != state.index || !keep_current)).then_some(index)
+        })
+        .collect();
+    if indices.contains(&state.index) {
+        // An idle queue has no active audio to preserve.
+        let removed_before = indices.partition_point(|&index| index < state.index);
+        for index in indices.drain(..).rev() {
+            state.queue.remove(index);
+            state.entries.remove(index);
+        }
+        state.index = (state.index - removed_before).min(state.queue.len().saturating_sub(1));
+        mark_queue_changed(state);
+    } else {
+        remove_queue_occurrences(state, &indices, None)?;
+    }
+    state.queue_addition_undo = None;
+    Ok(true)
+}
+
+/// Reject stale replacement tokens before touching active playback.
+fn check_queue_replacement_undo(state: &State, token: &str) -> Result<(), String> {
     let undo = state
         .queue_undo
-        .take()
+        .as_ref()
         .filter(|undo| undo.created_at.elapsed() < QUEUE_UNDO_TTL)
         .ok_or("There is no queue change to undo")?;
     if undo.token != token {
-        state.queue_undo = Some(undo);
         return Err("This queue change can no longer be undone".into());
     }
+    Ok(())
+}
+
+/// Restore the replaced queue at its previous occurrence and position.
+fn restore_queue_undo(state: &mut State, token: &str) -> Result<f64, String> {
+    check_queue_replacement_undo(state, token)?;
+    let undo = state.queue_undo.take().ok_or("There is no queue change to undo")?;
     state.queue = undo.queue;
     state.entries = undo.entries;
     state.unshuffled_entries = undo.unshuffled_entries.filter(|_| state.shuffle);
@@ -15121,6 +15196,45 @@ mod tests {
 
     fn queue_ids(state: &State) -> Vec<&str> {
         state.queue.iter().map(|track| track.id.as_str()).collect()
+    }
+
+    #[test]
+    fn undo_queue_batch_uses_occurrences_and_preserves_current_playback() {
+        let mut state = State::default();
+        insert_queue_tracks(&mut state, vec![queued("current"), queued("same")], "append", false);
+        state.status = "playing".into();
+        state.position = 12.;
+        let at = insert_queue_tracks(&mut state, vec![queued("same"), queued("added")], "next", true);
+        state.queue_addition_undo = Some(QueueAdditionUndo {
+            token: "batch".into(),
+            created_at: Instant::now(),
+            entries: state.entries[at..at + 2].iter().cloned().collect(),
+        });
+        insert_queue_tracks(&mut state, vec![queued("later")], "append", true);
+
+        assert!(undo_queue_addition(&mut state, "wrong").is_err());
+        assert!(undo_queue_addition(&mut state, "batch").unwrap());
+        assert_eq!(queue_ids(&state), ["current", "later", "same"]);
+        assert_eq!(state.position, 12.);
+        assert_eq!(state.status, "playing");
+        assert_eq!(state.index, 0);
+        assert!(state.queue_addition_undo.is_none());
+    }
+
+    #[test]
+    fn undo_queue_batch_keeps_the_next_surviving_idle_selection() {
+        let mut state = State::default();
+        insert_queue_tracks(&mut state, vec![queued("one"), queued("two"), queued("a"), queued("b")], "append", false);
+        state.index = 1;
+        state.queue_addition_undo = Some(QueueAdditionUndo {
+            token: "batch".into(),
+            created_at: Instant::now(),
+            entries: state.entries[..2].iter().cloned().collect(),
+        });
+
+        assert!(undo_queue_addition(&mut state, "batch").unwrap());
+        assert_eq!(queue_ids(&state), ["a", "b"]);
+        assert_eq!(state.index, 0);
     }
 
     #[test]

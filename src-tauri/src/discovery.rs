@@ -2,7 +2,7 @@
 //! selected source and render each bounded response as it arrives.
 mod public_catalog;
 
-pub(crate) use public_catalog::enrich_deezer_search_track;
+pub(crate) use public_catalog::{enrich_deezer_search_track, find_deezer_release_recording};
 
 use crate::{
     acquisition::{AcquisitionManager, SlskdSearchPoll},

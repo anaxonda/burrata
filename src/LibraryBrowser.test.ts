@@ -122,10 +122,10 @@ describe('saved library views', () => {
     const albumCall = vi.fn(async () => ({ items: [longEntry], total: 1 }));
     const albumView = render({ browserState: { ...initialLibraryBrowserState(), tab: 'albums' }, call: albumCall }); await settle();
     const albumCard = albumView.target.querySelector<HTMLButtonElement>('.entity-card')!;
-    expect(albumCard.querySelector(':scope > strong')?.textContent).toBe(longAlbum);
-    expect(albumCard.querySelector(':scope > span')?.textContent).toBe(longName);
-    expect(albumCard.textContent).toContain('1 of 1 track saved');
-    expect(libraryBrowserSource).toContain('.entity-grid .entity-card>strong,.entity-grid .entity-card>span,.entity-grid .entity-card>small');
+    expect(albumCard.querySelector('.album-title')?.textContent).toBe(longAlbum);
+    expect(albumCard.querySelector('.album-artist')?.textContent).toBe(longName);
+    expect(albumCard.textContent).toContain('1 saved track');
+    expect(libraryBrowserSource).toContain('.entity-grid .entity-card>strong,.entity-grid .entity-card>small');
     expect(libraryBrowserSource).toContain('overflow-wrap:anywhere');
     expect(libraryBrowserSource).toContain('.entity-grid .entity-card>details{min-width:0;max-width:100%;box-sizing:border-box}');
   });
@@ -211,15 +211,51 @@ describe('saved library views', () => {
     const family = target.querySelector<HTMLElement>('.album-family')!;
     expect(family.textContent).toContain('2 versions');
     expect(family.textContent).toContain('2 sources');
-    const choices = family.querySelectorAll<HTMLButtonElement>('.version-choice');
-    expect(choices).toHaveLength(2);
-    expect(choices[0].textContent).toContain('musicbrainz-id');
-    expect(choices[0].textContent).toContain('1999-03-01');
-    expect(choices[1].textContent).toContain('spotify-id');
-    expect(choices[1].textContent).toContain('2001');
-    choices[1].click();
+    const chooser = family.querySelector<HTMLSelectElement>('select')!;
+    expect(chooser.options).toHaveLength(2);
+    expect(chooser.options[0].title).toBe('musicbrainz-id');
+    expect(chooser.options[0].textContent).toContain('1999-03-01');
+    expect(chooser.options[1].title).toBe('spotify-id');
+    expect(chooser.options[1].textContent).toContain('2001');
+    chooser.value = metadata.id;
+    chooser.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    family.querySelector<HTMLButtonElement>('.album-title')!.click();
     expect(props.onNavigate).toHaveBeenCalledWith(expect.objectContaining({ entity: metadata }));
     expect(props.onNavigate.mock.calls[0][0].entity.id).toBe(metadata.id);
+  });
+
+  it.each(['list', 'grid'] as const)('uses the exact selected saved edition for inline tracks and playback in %s', async albumLayout => {
+    const first = albumVersion('album:ref:musicbrainz:first', 'Shared Album', 'The Band', 'musicbrainz', '1999');
+    const second = albumVersion('album:ref:spotify:second', 'Shared Album', 'The Band', 'spotify', '2001');
+    const song = { ...saved, title: 'Second Edition Song' };
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => command === 'list_library_entities'
+      ? { items: [first, second], total: 2 }
+      : { tracks: args?.id === second.id ? [song] : [], total: args?.id === second.id ? 1 : 0 });
+    const { target, props } = render({ browserState: { ...initialLibraryBrowserState(), tab: 'albums', albumLayout }, call });
+    await settle();
+
+    const card = target.querySelector<HTMLElement>('.compact-album-card')!;
+    expect(card.classList.contains('grid')).toBe(albumLayout === 'grid');
+    const menu = card.querySelector<HTMLDetailsElement>('details.release-menu')!;
+    card.querySelector<HTMLButtonElement>('.album-title')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }));
+    expect(menu.open).toBe(true);
+    const editions = menu.querySelector<HTMLSelectElement>('select')!;
+    editions.value = second.id;
+    editions.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    card.querySelector<HTMLButtonElement>('.album-actions button[aria-expanded]')!.click();
+    await settle();
+
+    expect(call).toHaveBeenCalledWith('list_library_entity_tracks', expect.objectContaining({
+      id: second.id, familyListingId: null, savedOnly: true, sort: 'sourceOrder',
+    }));
+    expect(call.mock.calls.some(([command, args]) => command === 'list_library_entity_tracks' && args?.id === first.id)).toBe(false);
+    expect(card.querySelector('.expanded-tracks')?.textContent).toContain(song.title);
+    expect(card.querySelector('.album-card-meta')?.textContent).toContain('1 saved track');
+    card.querySelector<HTMLButtonElement>('[aria-label="Play saved tracks for Shared Album"]')!.click();
+    await settle();
+    expect(props.onPlay).toHaveBeenCalledWith(song, [song], 0);
   });
 
   it('groups exact artist names as separate source profiles and leaves unstructured collaborations intact', async () => {

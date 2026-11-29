@@ -9,7 +9,7 @@ use crate::spotify_mb_crosswalk::{
     validate_spotify_target,
 };
 use crate::{
-    matching,
+    catalog_artist_crosswalk, matching,
     models::{Candidate, Chapter, Track},
     youtube_music::catalog as youtube_music_catalog,
     Store,
@@ -30,6 +30,9 @@ const ARTIST_LIST_PAGE_SIZE: u32 = 100;
 const SEARCH_TTL: u64 = 60 * 60;
 const PROFILE_TTL: u64 = 24 * 60 * 60;
 const LIST_TTL: u64 = 6 * 60 * 60;
+const LASTFM_RECORDING_PROOF_CACHE: &str = "artists.lastfm-recording.verified.v1";
+const LASTFM_RECORDING_PROOF_TTL: u64 = 30 * 24 * 60 * 60;
+const LASTFM_ARTIST_RETRY_CACHE: &str = "artists.lastfm-artist.retry.v1";
 const MUSICBRAINZ_RELEASE_GROUP_SEARCH_CACHE: &str = "albums.search.musicbrainz.v2";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1962,22 +1965,140 @@ impl ArtistService {
         if !lastfm_top_track_metadata_available(track) {
             return Ok(None);
         }
-        let mut refreshed = self.lastfm_top_track_info(track, api_key).await
+        let mut request = track.clone();
+        strip_unverified_lastfm_recording_proof(&self.store, &mut request);
+        if let Some(provenance) = request.provenance.as_object_mut() {
+            provenance.remove("playbackLastfmMusicBrainzProof");
+            provenance.remove("playbackLastfmCandidates");
+        }
+        let mut refreshed = self.lastfm_top_track_info(&request, api_key).await
             .ok().flatten()
-            .and_then(|info| lastfm_top_track_metadata(track, &info))
-            .unwrap_or_else(|| track.clone());
+            .and_then(|info| lastfm_top_track_metadata(&request, &info))
+            .unwrap_or(request);
         if let Some(progress) = progress {
             progress.send_replace(Some(refreshed.clone()));
         }
-        let artist_id = track.provenance["artistRef"]["id"].as_str();
-        if track.provenance["artistRef"]["provider"] == "musicbrainz" {
-            if let Some(artist_id) = artist_id.filter(|id| valid_mbid(id)) {
-                if let Some(proof) = self.lastfm_recording_evidence(&refreshed, artist_id).await {
-                    refreshed.provenance["playbackLastfmMusicBrainzProof"] = proof;
-                }
+        let Some(artist) = lastfm_artist_ref(track) else {
+            return Ok(Some(refreshed));
+        };
+        let candidate = refreshed.provenance["playbackLastfmCandidates"].is_object();
+        let proof = if !candidate {
+            None
+        } else if artist.provider == "musicbrainz" {
+            self.lastfm_recording_evidence(&refreshed, &artist.id).await
+        } else if let Some((musicbrainz, relation)) = self.lastfm_artist_identity(&artist, &track.artist).await {
+            self.lastfm_recording_evidence(&refreshed, &musicbrainz.id).await.map(|mut proof| {
+                proof["artistIdentity"] = json!({
+                    "artistRef":artist, "relationshipUrl":relation,
+                });
+                proof
+            })
+        } else {
+            None
+        };
+        if let Some(proof) = proof {
+            if cache_lastfm_recording_proof(&self.store, track, &proof).is_ok() {
+                refreshed.provenance["playbackLastfmMusicBrainzProof"] = proof;
             }
         }
         Ok(Some(refreshed))
+    }
+
+    async fn lastfm_artist_identity(&self, artist: &ArtistRef, name: &str) -> Option<(ArtistRef, String)> {
+        if let Some(cached) = catalog_artist_crosswalk::cached_musicbrainz_relation(&self.store, artist) {
+            return Some(cached);
+        }
+        // Playback constructs a service per refresh. Avoid concurrent cold
+        // discovery across queued tracks for the same catalog artist.
+        type IdentityGate = tokio::sync::Mutex<()>;
+        type IdentityGates = std::collections::HashMap<(usize, String), std::sync::Weak<IdentityGate>>;
+        static GATES: std::sync::OnceLock<std::sync::Mutex<IdentityGates>> = std::sync::OnceLock::new();
+        let key = format!("{}:{}", artist.provider, artist.id);
+        let gate = {
+            let mut gates = GATES.get_or_init(Default::default).lock().ok()?;
+            gates.retain(|_, gate| gate.strong_count() > 0);
+            let key = (Arc::as_ptr(&self.store) as usize, key.clone());
+            if let Some(gate) = gates.get(&key).and_then(std::sync::Weak::upgrade) {
+                gate
+            } else {
+                let gate = Arc::new(IdentityGate::new(()));
+                gates.insert(key, Arc::downgrade(&gate));
+                gate
+            }
+        };
+        let _active = gate.try_lock().ok()?;
+        if self.store.get_provider_cache(LASTFM_ARTIST_RETRY_CACHE, &key).ok().flatten().is_some() {
+            return None;
+        }
+        let retry_after = match tokio::time::timeout(
+            Duration::from_millis(2500),
+            self.lastfm_artist_identity_uncached(artist, name),
+        ).await {
+            Ok(Some(result)) => return Some(result),
+            Ok(None) => 30,
+            Err(_) => 120,
+        };
+        let _ = self.store.set_provider_cache(LASTFM_ARTIST_RETRY_CACHE, &key, &json!(true), retry_after);
+        None
+    }
+
+    async fn lastfm_artist_identity_uncached(&self, artist: &ArtistRef, name: &str) -> Option<(ArtistRef, String)> {
+        let canonical = lastfm_artist_url(artist)?;
+        match tokio::time::timeout(
+            Duration::from_millis(1100),
+            self.lastfm_musicbrainz_artist_for_url(&canonical),
+        ).await {
+            Ok(Ok(Some(musicbrainz))) => {
+                catalog_artist_crosswalk::cache_verified_musicbrainz(&self.store, artist, &musicbrainz.id, &canonical);
+                return Some((musicbrainz, canonical));
+            }
+            // Do not work around a contradictory relationship through search.
+            Ok(Err(())) => return None,
+            Ok(Ok(None)) | Err(_) => {}
+        }
+
+        // A typed YouTube Music result can nominate a MusicBrainz identity.
+        // The selected row's own provider ID still needs an explicit relation.
+        let (candidates, _) = tokio::time::timeout(
+            Duration::from_millis(800),
+            youtube_music_catalog::search_artists(&self.store, name, 1, 5),
+        ).await.ok()?.ok()?;
+        let youtube = lastfm_youtube_artist_candidate(artist, name, &candidates)?;
+        let musicbrainz = if let Some(known) = catalog_artist_crosswalk::cached_musicbrainz(&self.store, youtube) {
+            known
+        } else {
+            let mut matches = tokio::time::timeout(
+                Duration::from_millis(1800),
+                catalog_artist_crosswalk::lookup(self, youtube, name),
+            ).await.ok()?;
+            matches.pop()?
+        };
+        let links = self.catalog_artist_identity_links(&musicbrainz).await.ok()?;
+        let relation = match catalog_artist_crosswalk::verified_relation_url(artist, &links) {
+            Some(direct) => direct,
+            None if artist.provider == youtube_music_catalog::PROVIDER => {
+                let mut expanded = catalog_artist_crosswalk::expand_youtube_links(&links).await;
+                expanded.sort_unstable();
+                expanded.dedup();
+                catalog_artist_crosswalk::verified_relation_url(artist, &expanded)?
+            }
+            None => return None,
+        };
+        catalog_artist_crosswalk::cache_verified_musicbrainz(&self.store, artist, &musicbrainz.id, &relation);
+        Some((musicbrainz, relation))
+    }
+
+    async fn lastfm_musicbrainz_artist_for_url(&self, url: &str) -> Result<Option<ArtistRef>, ()> {
+        let Ok(data) = self.musicbrainz_json(
+            "url",
+            &[("resource", url.to_owned()), ("inc", "artist-rels".into())],
+            "artists.lastfm-artist.musicbrainz-url.v1",
+            url,
+            LIST_TTL,
+        ).await else {
+            return Ok(None);
+        };
+        lastfm_musicbrainz_artist_url_relation(&data, url)
     }
 
     async fn lastfm_recording_evidence(&self, track: &Track, artist_id: &str) -> Option<Value> {
@@ -3151,6 +3272,101 @@ impl ArtistService {
             source_coverage,
             warnings,
         })
+    }
+
+    pub(crate) async fn resolve_classical_work_composer(
+        &self,
+        composer: &str,
+        title: &str,
+        catalogue: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let composer = composer.trim();
+        let title = title.trim();
+        if !(1..=160).contains(&composer.len()) || !(1..=512).contains(&title.len())
+            || composer.chars().chain(title.chars()).any(char::is_control)
+        {
+            return Err("Invalid composer or work title".into());
+        }
+        let catalogue = catalogue.filter(|value| supported_work_catalogue(value));
+        let subject = json!({"composer":composer,"title":title,"catalogue":catalogue});
+        let cache_key = format!("{:x}", Sha256::digest(subject.to_string()));
+        let namespace = "artists.classical-work-composer.verified.v1";
+        if let Some(cached) = self.store.get_provider_cache(namespace, &cache_key)? {
+            if cached["version"] == 1 && cached["subject"] == subject
+                && cached["works"].as_array().is_some_and(|works| !works.is_empty()
+                    && works.iter().all(|work| work.as_str().is_some_and(valid_mbid)))
+            {
+                if let Some(id) = cached["artistMbid"].as_str().filter(|id| valid_mbid(id)) {
+                    return Ok(Some(id.to_owned()));
+                }
+            }
+        }
+        let retry_namespace = "artists.classical-work-composer.retry.v1";
+        if self.store.get_provider_cache(retry_namespace, &cache_key)?.is_some() {
+            return Ok(None);
+        }
+        let (id, works) = match tokio::time::timeout(
+            Duration::from_secs(8),
+            self.resolve_classical_work_composer_uncached(composer, title, catalogue),
+        ).await {
+            Ok(Ok(Some(verified))) => verified,
+            outcome => {
+                // A complete miss can wait longer than a timeout or a provider failure.
+                let ttl = if matches!(outcome, Ok(Ok(None))) { 3600 } else { 30 };
+                let _ = self.store.set_provider_cache(retry_namespace, &cache_key, &json!(true), ttl);
+                return Ok(None);
+            }
+        };
+        self.store.set_retained_provider_cache(namespace, &cache_key, &json!({
+            "version":1,"subject":subject,"artistMbid":id,"works":works,"fetchedAt":chrono::Utc::now().timestamp()
+        }))?;
+        Ok(Some(id))
+    }
+
+    async fn resolve_classical_work_composer_uncached(
+        &self,
+        composer: &str,
+        title: &str,
+        catalogue: Option<&str>,
+    ) -> Result<Option<(String, Vec<String>)>, String> {
+        let query = match catalogue {
+            Some(catalogue) => format!("work:\"{}\" AND artist:\"{}\"", lucene_escape(catalogue), lucene_escape(composer)),
+            None => format!("work:\"{}\"", lucene_escape(title)),
+        };
+        let query_key = format!("{:x}", Sha256::digest(&query));
+        let page = self.musicbrainz_json("work", &[("query", query), ("limit", "12".into())],
+            "artists.classical-work-search.musicbrainz.v1", &query_key, LIST_TTL).await?;
+        let Some(candidates) = classical_work_candidates(&page, title, catalogue) else {
+            return Ok(None);
+        };
+        let mut verified_id: Option<String> = None;
+        let mut works = Vec::with_capacity(candidates.len());
+        for id in candidates {
+            let details = self.musicbrainz_json(&format!("work/{id}"), &[("inc", "artist-rels".into())],
+                "artists.classical-work-details.musicbrainz.v1", id, LIST_TTL).await?;
+            if details["id"].as_str() != Some(id) || !exact_classical_work_title(&details, title, catalogue) {
+                return Ok(None);
+            }
+            let Some(primary) = classical_work_composer_relation(&details) else { return Ok(None) };
+            let Some(artist_id) = primary["id"].as_str().filter(|id| valid_mbid(id)) else { return Ok(None) };
+            if verified_id.as_deref().is_some_and(|known| known != artist_id) {
+                return Ok(None);
+            }
+            if verified_id.is_none() && !classical_credit_matches(primary, composer) {
+                let artist = self.musicbrainz_json(&format!("artist/{artist_id}"), &[("inc", "aliases".into())],
+                    "artists.classical-composer-aliases.musicbrainz.v1", artist_id, PROFILE_TTL).await?;
+                if artist["id"].as_str() != Some(artist_id)
+                    || !(classical_credit_matches(&artist, composer)
+                        || artist["aliases"].as_array().is_some_and(|aliases| aliases.iter().take(128).any(|alias|
+                            alias["type"] == "Artist name" && classical_credit_matches(alias, composer))))
+                {
+                    return Ok(None);
+                }
+            }
+            verified_id = Some(artist_id.to_owned());
+            works.push(id.to_owned());
+        }
+        Ok(verified_id.map(|id| (id, works)))
     }
 
     pub async fn resolve_recording_metadata(
@@ -5292,6 +5508,60 @@ fn musicbrainz_recording_relations(recording: &Value) -> Vec<Value> {
         .collect()
 }
 
+fn supported_work_catalogue(value: &str) -> bool {
+    let Some((prefix, number)) = value.split_once(' ') else { return false };
+    matches!(prefix, "bwv" | "rv" | "hwv" | "buxwv" | "mwv" | "twv" | "swv")
+        && (1..=12).contains(&number.len())
+        && number.bytes().any(|byte| byte.is_ascii_digit())
+        && number.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+fn exact_classical_work_title(work: &Value, requested: &str, catalogue: Option<&str>) -> bool {
+    let Some(title) = work["title"].as_str() else { return false };
+    let fold = crate::recording_identity::search_fold;
+    let folded = fold(title);
+    if !folded.is_empty() && folded == fold(requested) {
+        return true;
+    }
+    catalogue.is_some_and(|catalogue| {
+        let tokens: Vec<_> = folded.split_whitespace().collect();
+        let wanted: Vec<_> = catalogue.split_whitespace().collect();
+        !wanted.is_empty() && tokens.windows(wanted.len()).any(|window| window == wanted.as_slice())
+    })
+}
+
+fn classical_work_candidates<'a>(page: &'a Value, title: &str, catalogue: Option<&str>) -> Option<Vec<&'a str>> {
+    let rows = page["works"].as_array()?;
+    if rows.len() > 12 || page["count"].as_u64()? != rows.len() as u64 {
+        return None;
+    }
+    let mut matches = rows.iter().filter(|row| exact_classical_work_title(row, title, None)).collect::<Vec<_>>();
+    if matches.is_empty() {
+        matches.extend(rows.iter().filter(|row| exact_classical_work_title(row, title, catalogue)));
+    }
+    let ids = matches.into_iter().map(|row| row["id"].as_str().filter(|id| valid_mbid(id)))
+        .collect::<Option<std::collections::BTreeSet<_>>>()?;
+    (1..=3).contains(&ids.len()).then(|| ids.into_iter().collect())
+}
+
+fn classical_work_composer_relation(work: &Value) -> Option<&Value> {
+    let relations = work["relations"].as_array()?;
+    if relations.len() > 128 { return None; }
+    let mut composers = relations.iter().filter(|relation| relation["type"] == "composer");
+    let relation = composers.next()?;
+    if composers.next().is_some() || relation["target-type"] != "artist" {
+        return None;
+    }
+    Some(&relation["artist"])
+}
+
+fn classical_credit_matches(artist: &Value, composer: &str) -> bool {
+    let fold = crate::recording_identity::search_fold;
+    let wanted = fold(composer);
+    !wanted.is_empty() && ["name", "sort-name"].into_iter()
+        .any(|key| artist[key].as_str().is_some_and(|name| fold(name) == wanted))
+}
+
 fn musicbrainz_work_context(recording: &Value, recording_title: &str) -> Value {
     let mut works = musicbrainz_relation_rows(recording).filter(|relation| {
         relation["type"] == "performance"
@@ -5597,6 +5867,132 @@ pub(crate) fn lastfm_top_track_metadata_available(track: &Track) -> bool {
         && !track.title.trim().is_empty()
         && track.provenance["manualFields"]["artist"] != true
         && track.provenance["manualFields"]["title"] != true
+}
+
+fn lastfm_artist_ref(track: &Track) -> Option<ArtistRef> {
+    let artist = serde_json::from_value::<ArtistRef>(track.provenance["artistRef"].clone()).ok()?;
+    if artist.provider == "musicbrainz" {
+        return valid_mbid(&artist.id).then_some(artist);
+    }
+    lastfm_artist_url(&artist)?;
+    Some(artist)
+}
+
+fn lastfm_artist_url(artist: &ArtistRef) -> Option<String> {
+    let id = &artist.id;
+    match artist.provider.as_str() {
+        "spotify" if valid_spotify_id(id) => Some(format!("https://open.spotify.com/artist/{id}")),
+        "youtube-music" if youtube_music_catalog::valid_artist_id(id) => Some(youtube_music_catalog::artist_url(id)),
+        "monochrome" if valid_monochrome_id(id) => Some(format!("https://tracks.monochrome.st/artists/{id}")),
+        "discogs" if id.len() <= 20 && id.bytes().all(|byte| byte.is_ascii_digit())
+            && id.parse::<u64>().is_ok_and(|number| number > 0) => Some(format!("https://www.discogs.com/artist/{id}")),
+        _ => None,
+    }
+}
+
+fn lastfm_musicbrainz_artist_url_relation(data: &Value, expected_url: &str) -> Result<Option<ArtistRef>, ()> {
+    if data["resource"].as_str() != Some(expected_url) {
+        return Err(());
+    }
+    let ids = data["relations"].as_array().ok_or(())?.iter()
+        .filter(|relation| relation["target-type"] == "artist")
+        .map(|relation| relation["artist"]["id"].as_str().filter(|id| valid_crosswalk_mbid(id)))
+        .collect::<Option<std::collections::BTreeSet<_>>>().ok_or(())?;
+    if ids.len() > 1 {
+        return Err(());
+    }
+    Ok(ids.first().map(|id| ArtistRef { provider: "musicbrainz".into(), id: id.to_string() }))
+}
+
+fn lastfm_youtube_artist_candidate<'a>(
+    artist: &ArtistRef,
+    name: &str,
+    candidates: &'a [ArtistSearchResult],
+) -> Option<&'a ArtistRef> {
+    let normalized = matching::normalize(name);
+    if normalized.is_empty() {
+        return None;
+    }
+    let mut exact = candidates.iter().filter(|candidate| {
+        candidate.artist.provider == youtube_music_catalog::PROVIDER
+            && youtube_music_catalog::valid_artist_id(&candidate.artist.id)
+            && (artist.provider != youtube_music_catalog::PROVIDER || candidate.artist == *artist)
+            && matching::normalize(&candidate.name) == normalized
+    });
+    let candidate = &exact.next()?.artist;
+    exact.next().is_none().then_some(candidate)
+}
+
+fn lastfm_recording_proof_key(track: &Track, artist: &ArtistRef) -> String {
+    let artist_name = matching::normalize(&track.artist);
+    let title = matching::normalize(&track.title);
+    let version = matching::normalize(track.version.as_deref().unwrap_or_default());
+    format!("{:x}", Sha256::digest(format!(
+        "{}\0{}\0{}\0{artist_name}\0{title}\0{version}",
+        artist.provider, artist.id, track.provider_id,
+    )))
+}
+
+pub(crate) fn cache_lastfm_recording_proof(store: &Store, track: &Track, proof: &Value) -> Result<(), String> {
+    let artist = lastfm_artist_ref(track).ok_or("Missing Last.fm artist identity")?;
+    store.set_provider_cache(LASTFM_RECORDING_PROOF_CACHE, &lastfm_recording_proof_key(track, &artist), proof, LASTFM_RECORDING_PROOF_TTL)
+}
+
+pub(crate) fn lastfm_artist_proof_matches(store: &Store, track: &Track, proof: &Value) -> bool {
+    if track.provider != "lastfm" || proof["provider"] != "musicbrainz" || proof["verified"] != true {
+        return false;
+    }
+    let Some(artist) = lastfm_artist_ref(track) else { return false };
+    let Some(mbid) = proof["artistMbid"].as_str().filter(|id| valid_mbid(id)) else { return false };
+    if artist.provider == "musicbrainz" {
+        if artist.id != mbid { return false; }
+    } else {
+        let identity = &proof["artistIdentity"];
+        let Some(relation) = identity["relationshipUrl"].as_str() else { return false };
+        if proof["artistCredit"][0]["artist"]["id"].as_str() != Some(mbid)
+            || serde_json::from_value::<ArtistRef>(identity["artistRef"].clone()).ok().as_ref() != Some(&artist)
+            || !catalog_artist_crosswalk::cached_musicbrainz_relation(store, &artist)
+                .is_some_and(|(musicbrainz, url)| musicbrainz.id == mbid && url == relation)
+        {
+            return false;
+        }
+    }
+    store.get_provider_cache(LASTFM_RECORDING_PROOF_CACHE, &lastfm_recording_proof_key(track, &artist))
+        .ok().flatten().is_some_and(|cached| equivalent_lastfm_recording_proof(&cached, proof))
+}
+
+fn equivalent_lastfm_recording_proof(cached: &Value, proof: &Value) -> bool {
+    let (Some(cached), Some(proof)) = (cached.as_object(), proof.as_object()) else { return false };
+    // JavaScript sends a whole-second duration such as 201.0 back as 201.
+    // All other fields remain exactly bound to server-generated evidence.
+    let duration = cached.get("durationSeconds").and_then(Value::as_f64);
+    duration.is_some_and(|value| (1.0..=86_400.0).contains(&value))
+        && duration == proof.get("durationSeconds").and_then(Value::as_f64)
+        && cached.len() == proof.len()
+        && cached.iter().all(|(key, value)| key == "durationSeconds" || proof.get(key) == Some(value))
+}
+
+pub(crate) fn strip_unverified_lastfm_recording_proof(store: &Store, track: &mut Track) {
+    if track.provider != "lastfm" {
+        return;
+    }
+    let proof = &track.provenance["playbackLastfmMusicBrainzProof"];
+    if proof.is_null() || lastfm_artist_proof_matches(store, track, proof) {
+        return;
+    }
+    let unverified_isrc = proof["isrc"].as_str().and_then(crate::recording_identity::normalize_isrc).is_some_and(|isrc|
+        track.isrc.as_deref().and_then(crate::recording_identity::normalize_isrc).as_deref() == Some(isrc.as_str()))
+        && track.provenance["manualFields"]["isrc"] != true;
+    let unverified_album = proof["album"].as_str().is_some_and(|album| track.album.as_deref() == Some(album))
+        && track.provenance["manualFields"]["album"] != true;
+    let unverified_recording = proof["recordingMbid"].as_str().is_some_and(|id| track.provenance["recordingId"].as_str() == Some(id))
+        && track.provenance["manualFields"]["recordingId"] != true;
+    if unverified_isrc { track.isrc = None; }
+    if unverified_album { track.album = None; }
+    if let Some(provenance) = track.provenance.as_object_mut() {
+        if unverified_recording { provenance.remove("recordingId"); }
+        provenance.remove("playbackLastfmMusicBrainzProof");
+    }
 }
 
 fn lastfm_top_track_metadata(track: &Track, info: &Value) -> Option<Track> {
@@ -7692,6 +8088,127 @@ mod tests {
         let mut manually_edited = track;
         manually_edited.provenance["manualFields"] = json!({"title": true});
         assert!(!lastfm_top_track_metadata_available(&manually_edited));
+    }
+
+    #[tokio::test]
+    async fn classical_work_composer_requires_work_relationship_and_retains_verified_identity() {
+        let work_id = "e9aed5e5-ed35-4244-872e-194862290295";
+        let artist_id = "510eaf7a-2c68-4e06-8154-108e88ed0b17";
+        let composer = "Johann Sebastian Bach";
+        let work_title = "Cello Suite No. 1, BWV 1007";
+        let result_title = "Suite for Solo Cello No. 1, BWV 1007";
+        let query = format!("work:\"bwv 1007\" AND artist:\"{composer}\"");
+        let search_key = format!("{:x}", Sha256::digest(query));
+        let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
+        let service = ArtistService::new(store.clone()).unwrap();
+        let mut search = json!({"count":2,"works":[{"id":work_id,"title":result_title}]});
+        let mut details = json!({"id":work_id,"title":result_title,"relations":[
+            {"target-type":"artist","type":"performer","artist":{"id":artist_id,"name":composer}}
+        ]});
+        assert!(classical_work_candidates(&search, work_title, Some("bwv 1007")).is_none());
+        search["count"] = json!(1);
+        assert!(classical_work_candidates(&search, work_title, Some("bwv 100")).is_none());
+        store.set_provider_cache("artists.classical-work-search.musicbrainz.v1", &search_key, &search, LIST_TTL).unwrap();
+        store.set_provider_cache("artists.classical-work-details.musicbrainz.v1", work_id, &details, LIST_TTL).unwrap();
+        assert!(service.resolve_classical_work_composer(composer, work_title, Some("bwv 1007")).await.unwrap().is_none());
+
+        details["relations"][0]["type"] = json!("composer");
+        store.set_provider_cache("artists.classical-work-details.musicbrainz.v1", work_id, &details, LIST_TTL).unwrap();
+        assert!(service.resolve_classical_work_composer(composer, work_title, Some("bwv 1007")).await.unwrap().is_none());
+        let subject = json!({"composer":composer,"title":work_title,"catalogue":"bwv 1007"});
+        let retry_key = format!("{:x}", Sha256::digest(subject.to_string()));
+        store.set_provider_cache("artists.classical-work-composer.retry.v1", &retry_key, &json!(true), 0).unwrap();
+        assert_eq!(service.resolve_classical_work_composer(composer, work_title, Some("bwv 1007")).await.unwrap().as_deref(), Some(artist_id));
+        store.set_provider_cache("artists.classical-work-composer.retry.v1", &retry_key, &json!(true), LIST_TTL).unwrap();
+        store.set_provider_cache("artists.classical-work-details.musicbrainz.v1", work_id, &json!({}), LIST_TTL).unwrap();
+        assert_eq!(service.resolve_classical_work_composer(composer, work_title, Some("bwv 1007")).await.unwrap().as_deref(), Some(artist_id));
+    }
+
+    #[test]
+    fn lastfm_artist_url_requires_a_unique_typed_musicbrainz_relation() {
+        let url = "https://open.spotify.com/artist/0123456789012345678901";
+        let mbid = "e9aed5e5-ed35-4244-872e-194862290295";
+        let artist_relation = json!({"target-type":"artist","artist":{"id":mbid}});
+        let mut data = json!({"resource":url,"relations":[artist_relation]});
+        let resolved = lastfm_musicbrainz_artist_url_relation(&data, url).unwrap().unwrap();
+        assert_eq!(resolved.id, mbid);
+        assert!(lastfm_musicbrainz_artist_url_relation(&data, "https://example.com/artist/123").is_err());
+        data["relations"][0]["target-type"] = json!("release");
+        assert!(lastfm_musicbrainz_artist_url_relation(&data, url).unwrap().is_none());
+        data["relations"] = json!([artist_relation, {
+            "target-type":"artist","artist":{"id":"510eaf7a-2c68-4e06-8154-108e88ed0b17"}
+        }]);
+        assert!(lastfm_musicbrainz_artist_url_relation(&data, url).is_err());
+        data["relations"][1]["artist"]["id"] = json!("invalid");
+        assert!(lastfm_musicbrainz_artist_url_relation(&data, url).is_err());
+    }
+
+    #[tokio::test]
+    async fn lastfm_non_musicbrainz_artist_can_use_cached_exact_relationship_and_recording() {
+        let spotify = ArtistRef { provider:"spotify".into(), id:"0123456789012345678901".into() };
+        let url = "https://open.spotify.com/artist/0123456789012345678901";
+        let artist_id = "e9aed5e5-ed35-4244-872e-194862290295";
+        let recording_id = "510eaf7a-2c68-4e06-8154-108e88ed0b17";
+        let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
+        let service = ArtistService::new(store.clone()).unwrap();
+        // Both exact provider responses are already cached. No HTTP is needed.
+        store.set_provider_cache("artists.lastfm-artist.musicbrainz-url.v1", url,
+            &json!({"resource":url,"relations":[{"target-type":"artist","artist":{"id":artist_id}}]}), LIST_TTL).unwrap();
+        store.set_provider_cache("artists.lastfm-recording.musicbrainz.v2", recording_id,
+            &json!({"id":recording_id,"title":"Song","length":201000,"isrcs":["US-C4R-22-18190"],
+                "artist-credit":[{"name":"Artist","artist":{"id":artist_id}}],"releases":[{"title":"Album"}]}), LIST_TTL).unwrap();
+        let lastfm_key = format!("{:x}", Sha256::digest("Artist\0Song"));
+        store.set_provider_cache("artists.track_info.lastfm", &lastfm_key,
+            &json!({"track":{"artist":{"name":"Artist"},"name":"Song","mbid":recording_id,
+                "duration":"201000","album":{"title":"Album"}}}), LIST_TTL).unwrap();
+        let track = parse_lastfm_tracks(&json!({"toptracks":{"track":[{"name":"Song"}]}}), "Artist", &spotify)
+            .into_iter().next().unwrap();
+        let (progress, partial) = tokio::sync::watch::channel(None);
+        let refreshed = service.refresh_lastfm_top_track(&track, "fixture", Some(&progress)).await.unwrap().unwrap();
+        assert_eq!(partial.borrow().as_ref().unwrap().duration_seconds, Some(201.0));
+        assert!(partial.borrow().as_ref().unwrap().provenance["playbackLastfmMusicBrainzProof"].is_null());
+        let proof = &refreshed.provenance["playbackLastfmMusicBrainzProof"];
+        assert!(lastfm_artist_proof_matches(&store, &track, proof));
+        assert_eq!(proof["isrc"], "USC4R2218190");
+        assert_eq!(proof["artistIdentity"]["relationshipUrl"], url);
+        assert_eq!(catalog_artist_crosswalk::cached_musicbrainz(&store, &spotify).unwrap().id, artist_id);
+
+        store.set_provider_cache("artists.track_info.lastfm", &lastfm_key, &json!({}), LIST_TTL).unwrap();
+        let mut carried = track;
+        carried.provenance["playbackLastfmMusicBrainzProof"] = proof.clone();
+        carried.provenance["playbackLastfmCandidates"] = json!({"verified":true,"recordingMbid":recording_id});
+        let refreshed = service.refresh_lastfm_top_track(&carried, "fixture", None).await.unwrap().unwrap();
+        assert!(refreshed.provenance["playbackLastfmMusicBrainzProof"].is_null());
+        assert!(refreshed.provenance["playbackLastfmCandidates"].is_null());
+    }
+
+    #[tokio::test]
+    async fn lastfm_youtube_nomination_cannot_authorize_an_unlinked_provider_artist() {
+        let spotify = ArtistRef { provider:"spotify".into(), id:"0123456789012345678901".into() };
+        let youtube = ArtistRef { provider:"youtube-music".into(), id:"UC_x5XG1OV2P6uZZ5FSM9Ttw".into() };
+        let youtube_url = youtube_music_catalog::artist_url(&youtube.id);
+        let artist_id = "e9aed5e5-ed35-4244-872e-194862290295";
+        let spotify_url = lastfm_artist_url(&spotify).unwrap();
+        let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
+        let service = ArtistService::new(store.clone()).unwrap();
+        store.set_provider_cache("artists.lastfm-artist.musicbrainz-url.v1", &spotify_url,
+            &json!({"resource":spotify_url,"relations":[]}), LIST_TTL).unwrap();
+        let youtube_result = json!({"artist":youtube,"name":"Artist","sourceUrl":youtube_url});
+        store.set_provider_cache("youtube-music.catalog-search.v1", "page:1:EgWKAQIgAWoMEA4QChADEAQQCRAF:5:Artist",
+            &json!([[youtube_result], false]), LIST_TTL).unwrap();
+        catalog_artist_crosswalk::cache_verified_musicbrainz(&store, &youtube, artist_id, &youtube_url);
+        let mut profile = json!({"id":artist_id,"relations":[{"url":{"resource":youtube_url}}]});
+        store.set_provider_cache("artists.profile.musicbrainz", artist_id, &profile, LIST_TTL).unwrap();
+        assert!(service.lastfm_artist_identity(&spotify, "Artist").await.is_none());
+        let retry_key = format!("{}:{}", spotify.provider, spotify.id);
+        assert!(store.get_provider_cache(LASTFM_ARTIST_RETRY_CACHE, &retry_key).unwrap().is_some());
+        store.set_provider_cache(LASTFM_ARTIST_RETRY_CACHE, &retry_key, &json!(true), 0).unwrap();
+        profile["relations"].as_array_mut().unwrap().push(json!({"url":{"resource":spotify_url}}));
+        store.set_provider_cache("artists.profile.musicbrainz", artist_id, &profile, LIST_TTL).unwrap();
+        assert_eq!(
+            service.lastfm_artist_identity(&spotify, "Artist").await.map(|(artist, url)| (artist.id, url)),
+            Some((artist_id.into(), spotify_url)),
+        );
     }
 
     #[test]

@@ -144,7 +144,7 @@ export interface NativePlaybackSnapshot {
   /** Name of the list that started playback, when known. */
   queueContextName?: string | null;
   /** A recent context replacement that dropped several upcoming tracks. */
-  queueUndo?: { token: string; droppedCount: number; contextName?: string | null } | null;
+  queueUndo?: { token: string; droppedCount?: number; addedCount?: number; contextName?: string | null } | null;
   currentIndex: number;
   paused: boolean;
   position: number;

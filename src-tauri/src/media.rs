@@ -69,7 +69,7 @@ fn date_kind_marker(comment: Option<String>) -> Option<String> {
 static RETAG_LOCKS: OnceLock<StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
     OnceLock::new();
 
-async fn lock_asset_retag(asset_id: &str) -> OwnedMutexGuard<()> {
+pub(crate) async fn lock_asset_retag(asset_id: &str) -> OwnedMutexGuard<()> {
     let locks = RETAG_LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
     let lock = {
         let mut locks = locks
@@ -1440,6 +1440,176 @@ mod compatible_download_layout_tests {
         assert!(numbered_publication_stem(&track).len() + " [take 999].flac".len() <= 255);
         assert_eq!(publication_directory(root, &track, DownloadLayout::LidarrJellyfin, None), root.join("Various Artists").join("Album"));
     }
+
+    #[test]
+    fn reorganization_previews_only_registered_downloads_without_creating_folders() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(directory.path()).unwrap();
+        let settings = Settings { music_directory: root.to_str().unwrap().into(), ..Settings::default() };
+        let asset = |name: &str, downloaded: bool| -> LocalAsset {
+            let path = root.join(format!("{name}.flac"));
+            fs::write(&path, name).unwrap();
+            serde_json::from_value(serde_json::json!({
+                "id": name, "recordingId": name, "path": path, "hash": name,
+                "sourceCodec": "flac", "finalCodec": "flac", "processing": "fixture",
+                "track": Track {
+                    artist: "Band".into(), album: Some("Album".into()),
+                    title: name.into(), track_number: Some(2),
+                    provenance: if downloaded { serde_json::json!({"publicationJobId":name}) } else { serde_json::Value::Null },
+                    ..Track::default()
+                }
+            })).unwrap()
+        };
+        let first = asset("Track", true);
+        let ignored = asset("Imported", false);
+        let previews = preview_download_moves(&settings, &[first, ignored]).unwrap();
+        assert_eq!(previews.len(), 1);
+        assert_eq!(previews[0].status, DownloadMoveStatus::Ready);
+        assert_eq!(
+            previews[0].destination_path.as_deref(),
+            root.join("Band").join("Album").join("02 - Track.flac").to_str()
+        );
+        assert!(!root.join("Band").exists());
+
+        let mut colliding = asset("Another file", true);
+        colliding.track.title = "Track".into();
+        let first = asset("Track", true);
+        let previews = preview_download_moves(&settings, &[first, colliding]).unwrap();
+        assert!(previews.iter().all(|row| row.status == DownloadMoveStatus::DestinationOccupied));
+        assert!(!root.join("Band").exists());
+    }
+
+    fn move_fixture(store: &crate::Store, root: &Path) -> LocalAsset {
+        let source = root.join("Band - Song.flac");
+        fs::write(&source, b"registered audio fixture").unwrap();
+        let asset: LocalAsset = serde_json::from_value(serde_json::json!({
+            "id": "registered", "recordingId": "catalog:track", "path": source, "hash": hash_file(&source).unwrap(),
+            "sourceCodec": "flac", "finalCodec": "flac", "processing": "fixture",
+            "track": Track {
+                id: "catalog:track".into(), provider: "catalog".into(), provider_id: "track".into(),
+                title: "Song".into(), artist: "Band".into(), album: Some("Album".into()),
+                track_number: Some(2), asset_id: Some("registered".into()),
+                local_path: Some(source.to_string_lossy().into_owned()),
+                provenance: serde_json::json!({"publicationJobId":"job"}),
+                ..Track::default()
+            },
+        })).unwrap();
+        store.save_asset(&asset).unwrap();
+        let job: crate::models::DownloadJob = serde_json::from_value(serde_json::json!({
+            "id": "job", "track": asset.track, "candidate": Candidate::default(),
+            "state": "completed", "progress": 100.0, "error": null, "outputPath": asset.path,
+            "createdAt": "", "outputProfile": "source",
+        })).unwrap();
+        store.save_job(&job).unwrap();
+        asset
+    }
+
+    #[test]
+    fn reorganization_recovers_linked_download_and_updates_bookmark_snapshot() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(directory.path()).unwrap();
+        let store = crate::Store::open(&root.join("library.sqlite")).unwrap();
+        let settings = Settings { music_directory: root.to_str().unwrap().into(), ..Settings::default() };
+        let asset = move_fixture(&store, &root);
+        let bookmark = store.create_track_bookmark("fixture-source", Some("catalog:track"), &asset.track, 1.0, Some("Cue")).unwrap();
+        let preview = preview_download_moves(&settings, &[asset.clone()]).unwrap().pop().unwrap();
+        let request = DownloadMoveRequest {
+            asset_id: asset.id.clone(), source_path: asset.path.clone(),
+            destination_path: preview.destination_path.unwrap(),
+        };
+        let journal = DownloadMoveJournal { request, hash: asset.hash.clone() };
+        let (source, target) = verify_download_move_paths(&root, &journal).unwrap();
+        let stage = move_journal_root(&root).join(uuid::Uuid::new_v4().to_string());
+        create_confined_directory(&root, &stage).unwrap();
+        create_confined_directory(&root, target.parent().unwrap()).unwrap();
+        write_download_move_journal(&stage, &journal).unwrap();
+        fs::hard_link(&source, stage.join("audio")).unwrap();
+        fs::hard_link(stage.join("audio"), &target).unwrap();
+
+        assert!(recover_download_moves(&store, &settings).unwrap().is_empty());
+        assert!(!source.exists());
+        assert!(target.exists());
+        assert!(!stage.exists());
+        let moved = store.get_asset_by_id(&asset.id).unwrap().unwrap();
+        assert_eq!(moved.path, journal.request.destination_path);
+        assert_eq!(moved.hash, asset.hash);
+        assert_eq!(store.get_job("job").unwrap().output_path.as_deref(), target.to_str());
+        let saved = store.get_track_bookmark(&bookmark.id).unwrap().unwrap();
+        assert_eq!(saved.source_key, bookmark.source_key);
+        assert_eq!(saved.track.local_path.as_deref(), target.to_str());
+    }
+    #[test]
+    fn download_move_refuses_reserved_paths_active_jobs_and_changed_files_before_linking() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(directory.path()).unwrap();
+        let store = crate::Store::open(&root.join("library.sqlite")).unwrap();
+        let settings = Settings { music_directory: root.to_str().unwrap().into(), ..Settings::default() };
+        let asset = move_fixture(&store, &root);
+        let target = root.join("Band").join("Album").join("02 - Song.flac");
+        let request = || DownloadMoveRequest {
+            asset_id: asset.id.clone(), source_path: asset.path.clone(),
+            destination_path: target.to_str().unwrap().into(),
+        };
+        let mut job = store.get_job("job").unwrap();
+        job.state = "downloading".into();
+        store.save_job(&job).unwrap();
+        assert_eq!(preview_registered_download_moves(&store, &settings).unwrap()[0].status, DownloadMoveStatus::DownloadActive);
+        assert!(apply_download_move(&store, &settings, request()).is_err());
+        job.state = "completed".into();
+        store.save_job(&job).unwrap();
+        assert_eq!(preview_registered_download_moves(&store, &settings).unwrap()[0].status, DownloadMoveStatus::Ready);
+        fs::write(&asset.path, b"updated outside Burrata").unwrap();
+        assert!(apply_download_move(&store, &settings, request()).unwrap_err().contains("changed"));
+        fs::write(&asset.path, b"registered audio fixture").unwrap();
+        let mut reserved = asset.clone();
+        reserved.id = "missing-destination".into();
+        reserved.path = target.to_str().unwrap().into();
+        reserved.track.provenance = serde_json::Value::Null;
+        store.save_asset(&reserved).unwrap();
+        assert_eq!(preview_registered_download_moves(&store, &settings).unwrap()[0].status, DownloadMoveStatus::DestinationRegistered);
+        assert!(apply_download_move(&store, &settings, request()).is_err());
+        assert!(!target.exists());
+        assert!(!move_journal_root(&root).exists());
+        assert!(Path::new(&asset.path).exists());
+    }
+
+    #[test]
+    fn recovery_rolls_back_owned_destination_after_a_database_refusal() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(directory.path()).unwrap();
+        let store = crate::Store::open(&root.join("library.sqlite")).unwrap();
+        let settings = Settings { music_directory: root.to_str().unwrap().into(), ..Settings::default() };
+        let asset = move_fixture(&store, &root);
+        let preview = preview_registered_download_moves(&store, &settings).unwrap().pop().unwrap();
+        let journal = DownloadMoveJournal {
+            request: DownloadMoveRequest {
+                asset_id: asset.id.clone(),
+                source_path: asset.path.clone(),
+                destination_path: preview.destination_path.unwrap(),
+            },
+            hash: asset.hash,
+        };
+        let (source, target) = verify_download_move_paths(&root, &journal).unwrap();
+        let stage = move_journal_root(&root).join(uuid::Uuid::new_v4().to_string());
+        create_confined_directory(&root, &stage).unwrap();
+        create_confined_directory(&root, target.parent().unwrap()).unwrap();
+        write_download_move_journal(&stage, &journal).unwrap();
+        fs::hard_link(&source, stage.join("audio")).unwrap();
+        fs::hard_link(stage.join("audio"), &target).unwrap();
+        let mut job = store.get_job("job").unwrap();
+        job.state = "downloading".into();
+        store.save_job(&job).unwrap();
+
+        let errors = recover_download_moves(&store, &settings).unwrap();
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("job still owns"));
+        assert!(source.exists());
+        assert!(!target.exists());
+        assert!(!stage.exists());
+        assert_eq!(store.get_asset_by_id(&asset.id).unwrap().unwrap().path, asset.path);
+        assert!(recover_download_moves(&store, &settings).unwrap().is_empty());
+    }
+
 }
 
 fn publication_directory(
@@ -1485,6 +1655,408 @@ fn publication_directory(
             None => artist_directory(),
         },
     }
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DownloadMovePreview {
+    asset_id: String,
+    source_path: String,
+    destination_path: Option<String>,
+    status: DownloadMoveStatus,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+enum DownloadMoveStatus {
+    Ready,
+    AlreadyOrganized,
+    MissingOrUnsafeSource,
+    FileSizeChanged,
+    UnsupportedAudio,
+    UnsafeDestination,
+    DestinationOccupied,
+    DestinationRegistered,
+    DownloadActive,
+}
+
+/// Plan moves only for Burrata publications registered in the configured music
+/// root. The layout is inferred from saved track metadata; no filesystem
+/// operation is performed and occupied targets are surfaced for review.
+pub(crate) fn preview_download_moves(
+    settings: &Settings,
+    assets: &[LocalAsset],
+) -> Result<Vec<DownloadMovePreview>, String> {
+    if settings.music_directory.trim().is_empty() {
+        return Err("Choose a music directory before organizing downloads".into());
+    }
+    let root = fs::canonicalize(&settings.music_directory).map_err(|e| e.to_string())?;
+    if !root.is_dir() {
+        return Err("The configured music directory is not a directory".into());
+    }
+    let mut previews = Vec::new();
+    let mut destinations = std::collections::HashMap::<PathBuf, Vec<usize>>::new();
+    let mut registered_paths = std::collections::HashMap::<&Path, Vec<&str>>::new();
+    for asset in assets {
+        registered_paths.entry(Path::new(&asset.path)).or_default().push(&asset.id);
+    }
+    for asset in assets {
+        if asset.track.provenance["publicationJobId"].as_str().is_none() {
+            continue;
+        }
+        let path = Path::new(&asset.path);
+        let source = fs::symlink_metadata(path).ok().filter(|metadata| {
+            path.starts_with(&root) && metadata.is_file()
+                && fs::canonicalize(path).is_ok_and(|canonical| canonical == path)
+        });
+        let mut preview = DownloadMovePreview {
+            asset_id: asset.id.clone(),
+            source_path: asset.path.clone(),
+            destination_path: None,
+            status: DownloadMoveStatus::MissingOrUnsafeSource,
+        };
+        if let Some(source) = source {
+            if asset.size_bytes.is_some_and(|size| source.len() != size) {
+                preview.status = DownloadMoveStatus::FileSizeChanged;
+                previews.push(preview);
+                continue;
+            }
+            match published_audio_extension(&asset.final_codec, path) {
+                Ok(extension) if path.extension().and_then(|value| value.to_str())
+                    .is_some_and(|current| current.eq_ignore_ascii_case(extension)) =>
+                {
+                    let directory = publication_directory(&root, &asset.track, DownloadLayout::LidarrJellyfin, None);
+                    let stem = numbered_publication_stem(&asset.track);
+                    let target = directory.join(format!("{stem}.{extension}"));
+                    preview.destination_path = Some(target.to_string_lossy().into_owned());
+                    preview.status = if target == path {
+                        DownloadMoveStatus::AlreadyOrganized
+                    } else if registered_paths.get(target.as_path())
+                        .is_some_and(|ids| ids.iter().any(|id| *id != asset.id.as_str()))
+                    {
+                        DownloadMoveStatus::DestinationRegistered
+                    } else if !download_move_parent_is_safe(&root, &directory) {
+                        DownloadMoveStatus::UnsafeDestination
+                    } else {
+                        match fs::symlink_metadata(&target) {
+                            Ok(_) => DownloadMoveStatus::DestinationOccupied,
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                destinations.entry(target).or_default().push(previews.len());
+                                DownloadMoveStatus::Ready
+                            }
+                            Err(_) => DownloadMoveStatus::UnsafeDestination,
+                        }
+                    };
+                }
+                _ => preview.status = DownloadMoveStatus::UnsupportedAudio,
+            }
+        }
+        previews.push(preview);
+    }
+    // A dry run cannot arbitrarily pick a winner between two moves with the
+    // same final path. Report the collision on every affected row.
+    for rows in destinations.values().filter(|rows| rows.len() > 1) {
+        for &index in rows {
+            previews[index].status = DownloadMoveStatus::DestinationOccupied;
+        }
+    }
+    Ok(previews)
+}
+
+pub(crate) fn preview_registered_download_moves(
+    store: &crate::Store,
+    settings: &Settings,
+) -> Result<Vec<DownloadMovePreview>, String> {
+    let assets = store.list_assets()?;
+    let active = store.list_jobs()?.into_iter()
+        .filter(|job| crate::storage::download_move_job_is_active(&job.state))
+        .map(|job| job.id)
+        .collect::<std::collections::HashSet<_>>();
+    let blocked = assets.iter().filter_map(|asset| {
+        let job_id = asset.track.provenance["publicationJobId"].as_str()?;
+        active.contains(job_id).then_some(asset.id.as_str())
+    }).collect::<std::collections::HashSet<_>>();
+    let mut previews = preview_download_moves(settings, &assets)?;
+    for row in &mut previews {
+        if row.status == DownloadMoveStatus::Ready && blocked.contains(row.asset_id.as_str()) {
+            row.status = DownloadMoveStatus::DownloadActive;
+        }
+    }
+    Ok(previews)
+}
+
+fn download_move_parent_is_safe(root: &Path, directory: &Path) -> bool {
+    let Ok(relative) = directory.strip_prefix(root) else {
+        return false;
+    };
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return false;
+        };
+        current.push(name);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DownloadMoveRequest {
+    pub(crate) asset_id: String,
+    source_path: String,
+    destination_path: String,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct DownloadMoveJournal {
+    request: DownloadMoveRequest,
+    hash: String,
+}
+
+static DOWNLOAD_MOVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn move_journal_root(root: &Path) -> PathBuf {
+    root.join(".burrata-staging").join("download-moves")
+}
+
+fn regular_confined_file(root: &Path, path: &Path) -> bool {
+    path.starts_with(root)
+        && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+        && fs::canonicalize(path).is_ok_and(|canonical| canonical == path)
+}
+
+fn sync_move_directory(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    File::open(path).and_then(|directory| directory.sync_all()).map_err(|e| e.to_string())?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+fn sync_move_ancestors(path: &Path, root: &Path) -> Result<(), String> {
+    for parent in path.ancestors().take_while(|path| path.starts_with(root)) {
+        sync_move_directory(parent)?;
+    }
+    Ok(())
+}
+
+fn write_download_move_journal(path: &Path, journal: &DownloadMoveJournal) -> Result<(), String> {
+    let bytes = serde_json::to_vec(journal).map_err(|e| e.to_string())?;
+    let mut temp = tempfile::NamedTempFile::new_in(path).map_err(|e| e.to_string())?;
+    temp.write_all(&bytes).and_then(|_| temp.as_file().sync_all()).map_err(|e| e.to_string())?;
+    temp.persist_noclobber(path.join("move.json")).map_err(|e| e.to_string())?;
+    sync_move_directory(path)
+}
+
+fn verify_download_move_paths(root: &Path, journal: &DownloadMoveJournal) -> Result<(PathBuf, PathBuf), String> {
+    let source = PathBuf::from(&journal.request.source_path);
+    let target = PathBuf::from(&journal.request.destination_path);
+    let stage = root.join(".burrata-staging");
+    if source == target || ![&source, &target].iter().all(|path| {
+        path.starts_with(root) && !path.starts_with(&stage)
+            && path.parent().is_some_and(|parent| download_move_parent_is_safe(root, parent))
+            && path.strip_prefix(root).is_ok_and(|relative| relative.components()
+                .all(|component| matches!(component, std::path::Component::Normal(_))))
+    }) {
+        return Err("Download move paths are outside the configured music layout".into());
+    }
+    if journal.hash.len() != 64 || !journal.hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("Invalid download move file fingerprint".into());
+    }
+    Ok((source, target))
+}
+
+/// Finish only a fully linked move. The staged hard link provides proof that a
+/// destination present during recovery belongs to this operation.
+fn finish_download_move(
+    store: &crate::Store,
+    root: &Path,
+    stage: &Path,
+    journal: &DownloadMoveJournal,
+) -> Result<(), String> {
+    let (source, target) = verify_download_move_paths(root, journal)?;
+    let owned = stage.join("audio");
+    if !regular_confined_file(root, &target) || hash_file(&target)? != journal.hash {
+        return Err("The download destination no longer matches this move".into());
+    }
+    let request = &journal.request;
+    if !regular_confined_file(root, &owned) {
+        // Interruption after the move committed and removed the staged link.
+        // There is no original left to remove in this recovery branch.
+        let complete = store.get_asset_by_id(&request.asset_id)?.is_some_and(|asset|
+            asset.path == request.destination_path && asset.hash == journal.hash
+        ) && fs::symlink_metadata(&source).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        return if complete { remove_download_move_journal(stage) }
+        else { Err("The download move is missing its staged file".into()) };
+    }
+    if !same_file::is_same_file(&owned, &target).map_err(|e| e.to_string())? {
+        return Err("The download destination is owned by another file".into());
+    }
+    sync_move_ancestors(target.parent().unwrap(), root)?;
+    match store.commit_download_move(&request.asset_id, &journal.hash, &request.source_path, &request.destination_path) {
+        Ok(()) => {}
+        Err(crate::storage::DownloadMoveCommitError::Uncertain(error)) => {
+            return Err(format!("Download move needs recovery: {error}"));
+        }
+        Err(crate::storage::DownloadMoveCommitError::Rejected(error)) => {
+            if let Err(rollback) = rollback_download_move(store, root, stage, journal, &source, &target) {
+                return Err(format!("{error}; download move needs recovery: {rollback}"));
+            }
+            return Err(error);
+        }
+    }
+    match fs::symlink_metadata(&source) {
+        Ok(metadata) if metadata.is_file() && regular_confined_file(root, &source)
+            && same_file::is_same_file(&owned, &source).unwrap_or(false) =>
+        {
+            fs::remove_file(&source).map_err(|e| format!("New path saved, but the old link could not be removed: {e}"))?;
+            sync_move_directory(source.parent().unwrap())?;
+        }
+        Ok(_) => return Err("New path saved. The original path now contains a different file and was left in place.".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    remove_download_move_journal(stage)
+}
+
+fn rollback_download_move(
+    store: &crate::Store,
+    root: &Path,
+    stage: &Path,
+    journal: &DownloadMoveJournal,
+    source: &Path,
+    target: &Path,
+) -> Result<(), String> {
+    let request = &journal.request;
+    let owned = stage.join("audio");
+    if !regular_confined_file(root, source)
+        || !regular_confined_file(root, target)
+        || !regular_confined_file(root, &owned)
+        || !same_file::is_same_file(&owned, source).map_err(|e| e.to_string())?
+        || !same_file::is_same_file(&owned, target).map_err(|e| e.to_string())?
+        || hash_file(source)? != journal.hash
+    {
+        return Err("Source or destination changed during the move".into());
+    }
+    if store.get_asset_by_id(&request.asset_id)?.is_some_and(|asset| asset.path == request.destination_path) {
+        return Err("The library already references the destination".into());
+    }
+    fs::remove_file(target).map_err(|e| e.to_string())?;
+    sync_move_directory(target.parent().unwrap())?;
+    remove_download_move_journal(stage)
+}
+
+fn remove_download_move_journal(stage: &Path) -> Result<(), String> {
+    match fs::remove_file(stage.join("audio")) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    sync_move_directory(stage)?;
+    fs::remove_file(stage.join("move.json")).map_err(|e| e.to_string())?;
+    fs::remove_dir(stage).map_err(|e| e.to_string())?;
+    sync_move_directory(stage.parent().unwrap())
+}
+
+pub(crate) fn apply_download_move(
+    store: &crate::Store,
+    settings: &Settings,
+    request: DownloadMoveRequest,
+) -> Result<(), String> {
+    let _guard = DOWNLOAD_MOVE_LOCK.lock().map_err(|e| e.to_string())?;
+    let _permit = store.try_library_write()?;
+    let asset = store.get_asset_by_id(&request.asset_id)?.ok_or("Download is no longer registered")?;
+    let preview = preview_registered_download_moves(store, settings)?;
+    if !preview.iter().find(|row| row.asset_id == request.asset_id).is_some_and(|row| row.status == DownloadMoveStatus::Ready
+        && row.source_path == request.source_path
+        && row.destination_path.as_deref() == Some(request.destination_path.as_str()))
+    {
+        return Err("This download or destination changed. Refresh the preview.".into());
+    }
+    let journal = DownloadMoveJournal { request, hash: asset.hash };
+    let request = &journal.request;
+    store.preflight_download_move(&request.asset_id, &journal.hash, &request.source_path, &request.destination_path)?;
+    let root = fs::canonicalize(&settings.music_directory).map_err(|e| e.to_string())?;
+    let (source, target) = verify_download_move_paths(&root, &journal)?;
+    if !regular_confined_file(&root, &source) || hash_file(&source)? != journal.hash {
+        return Err("The download file changed after registration. Review or re-register it before moving it.".into());
+    }
+    let directory = create_confined_directory(&root, target.parent().unwrap())?;
+    let staging = move_journal_root(&root).join(uuid::Uuid::new_v4().to_string());
+    let staging = create_confined_directory(&root, &staging)?;
+    write_download_move_journal(&staging, &journal)?;
+    sync_move_ancestors(staging.parent().unwrap(), &root)?;
+    let owned = staging.join("audio");
+    if let Err(error) = fs::hard_link(&source, &owned).and_then(|_| fs::hard_link(&owned, &target)) {
+        remove_download_move_journal(&staging)?;
+        return Err(format!("Cannot link the download into its new folder: {error}"));
+    }
+    sync_move_directory(&staging)?;
+    sync_move_ancestors(&directory, &root)?;
+    finish_download_move(store, &root, &staging, &journal)
+}
+
+pub(crate) fn recover_download_moves(store: &crate::Store, settings: &Settings) -> Result<Vec<String>, String> {
+    if settings.music_directory.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let root = match fs::canonicalize(&settings.music_directory) {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let stages = move_journal_root(&root);
+    if !download_move_parent_is_safe(&root, &stages) {
+        return Err("Download move journal directory is unsafe".into());
+    }
+    let entries = match fs::read_dir(&stages) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut errors = Vec::new();
+    for entry in entries {
+        let result = (|| -> Result<(), String> {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let stage = entry.path();
+            if !entry.file_type().map_err(|e| e.to_string())?.is_dir()
+                || uuid::Uuid::parse_str(&entry.file_name().to_string_lossy()).is_err()
+            {
+                return Ok(());
+            }
+            let path = stage.join("move.json");
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(value) => value,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(error.to_string()),
+            };
+            if !metadata.is_file() || metadata.len() > 16 * 1024 {
+                return Err("Invalid download move journal".into());
+            }
+            let raw = fs::read(&path).map_err(|e| e.to_string())?;
+            let journal: DownloadMoveJournal = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+            let (source, target) = verify_download_move_paths(&root, &journal)?;
+            match fs::symlink_metadata(&target) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+                    && regular_confined_file(&root, &source)
+                    && store.get_asset_by_id(&journal.request.asset_id)?.is_some_and(|asset|
+                        asset.path == journal.request.source_path && asset.hash == journal.hash) =>
+                {
+                    remove_download_move_journal(&stage)
+                }
+                _ => finish_download_move(store, &root, &stage, &journal),
+            }
+        })();
+        if let Err(error) = result {
+            errors.push(error);
+        }
+    }
+    Ok(errors)
 }
 
 fn create_confined_directory(library: &Path, directory: &Path) -> Result<PathBuf, String> {

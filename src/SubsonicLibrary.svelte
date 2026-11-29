@@ -4,7 +4,7 @@
   import type { Track } from "./lib/types";
   import { subsonicArtworkDataUrl, type SubsonicPage, type SubsonicScope, type SubsonicStatus } from "./lib/subsonic";
 
-  let { call, provider = "subsonic", status, scope, onStatus, onClearScope, onArtist, onAlbum, onPlay, onFavorite, onPlaylist, onAddSelectedToPlaylist, onAddAlbumToPlaylist, onQueue, favoriteIds,
+  let { call, provider = "subsonic", status, scope, onStatus, onClearScope, onArtist, onAlbum, onPlay, onFavorite, onPlaylist, onAddSelectedToPlaylist, onAddAlbumToPlaylist, onSearchAlbumYouTube, onSearchAlbumSoulseek, onQueue, favoriteIds,
     playingTrack, bufferingTrack, paused, playbackFailed }: {
     call: <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
     provider?: "subsonic" | "jellyfin";
@@ -19,6 +19,8 @@
     onPlaylist: (track: Track) => void;
     onAddSelectedToPlaylist?: (tracks: Track[]) => void;
     onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>;
+    onSearchAlbumYouTube?: (title: string, artist: string) => void;
+    onSearchAlbumSoulseek?: (title: string, artist: string) => Promise<void>;
     onQueue: (tracks: Track[], placement: "append" | "next") => void;
     favoriteIds: readonly string[];
     playingTrack?: Track | null;
@@ -150,6 +152,9 @@
     <AlbumDetailView ownsScroll={false} metadata={{ title: scope.label, artist: albumArtist, artworkUrl: albumArtwork, sourceLabel, year: tracks[0]?.releaseDate, trackCountLabel: total ? `${total} tracks` : null }}
       albumTracks={visibleTracks} {resolveAlbumTracks} actionTrackCount={total} loading={busy && !tracks.length} analysisIdentity={scope.trackId}
       onPlayAlbum={items => { if (items.length) return onPlay(items[0], items, 0); }} onQueueAlbum={items => onQueue(items, "append")}
+      onSearchAlbumYouTube={onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(scope.label, albumArtist) : undefined}
+      onSearchAlbumSoulseek={onSearchAlbumSoulseek ? () => onSearchAlbumSoulseek?.(scope.label, albumArtist) : undefined}
+      soulseekSearchAvailable={Boolean(onSearchAlbumSoulseek && albumArtist)}
       {onAddAlbumToPlaylist} onArtistClick={creditedAlbumArtist && onArtist ? () => onArtist?.(creditedAlbumArtist!) : undefined}
       trackListProps={{ tracks: visibleTracks, listLabel: `${scope.label} tracks`, onPlay, onFavorite, onPlaylist, onArtist, onAddSelectedToPlaylist,
         onQueue: track => onQueue([track], "append"), onNext: track => onQueue([track], "next"),

@@ -44,7 +44,9 @@ afterEach(async () => {
 });
 const settle = async () => { for (let i = 0; i < 6; i++) { await new Promise(resolve => setTimeout(resolve, 0)); await tick(); } };
 
-async function render(patch: Partial<LibraryBrowserState> = {}, rows: Track[] = [...titled, ...tagged, sortName], call = vi.fn(async (_command: string, args?: Record<string, unknown>) => {
+type ComposerCall = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
+
+async function render(patch: Partial<LibraryBrowserState> = {}, rows: Track[] = [...titled, ...tagged, sortName], call = vi.fn<ComposerCall>(async (_command, args) => {
   const offset = Number(args?.offset ?? 0), limit = Number(args?.limit ?? 0);
   return { tracks: [...rows].reverse().slice(offset, offset + limit), total: rows.length };
 })) {
@@ -88,6 +90,51 @@ it("filters composers by work text, availability and source, and sorts by record
   const source = await render({ classicalSource: "subsonic", classicalSort: "recordings", entityDescending: true });
   expect(cardNames(source.target)).toEqual(["Johann Sebastian Bach", "Wolfgang Amadeus Mozart"]);
 });
+
+it("keeps a title-only composer visible while resolving its portrait identity", async () => {
+  const visible = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  try {
+    const rows = titled.slice(0, 2);
+    const call = vi.fn(async (command: string) => {
+      if (command === "list_tracks_page") return { tracks: rows, total: rows.length };
+      if (command === "resolve_classical_work_composer") return mbid(9);
+      return null;
+    });
+    const { target } = await render({ artistLayout: "grid" }, rows, call);
+    expect(cardNames(target)).toEqual(["Johann Sebastian Bach"]);
+    expect(target.querySelector(".monogram")).not.toBeNull();
+    await vi.waitFor(() => expect(target.querySelector(".monogram")).toBeNull(), { timeout: 2000 });
+    expect(call).toHaveBeenCalledWith("resolve_classical_work_composer", expect.objectContaining({
+      composer: "Johann Sebastian Bach", catalogue: "bwv 1007",
+    }));
+    expect(target.querySelector(".composer-card")?.textContent).toContain("1 work · 1 recording");
+  } finally {
+    visible.mockRestore();
+  }
+});
+
+it("resolves distinct work credits after the first composer link is found", async () => {
+  const visible = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  try {
+    const rows = tagged.map((track, index) => ({ ...track, provenance: {
+      source: "local file tags",
+      embeddedClassical: { version: 1, work: `Sonata, Op. ${index + 2}`, composers: ["Beethoven"] },
+    } }));
+    const call = vi.fn(async (command: string) => {
+      if (command === "list_tracks_page") return { tracks: rows, total: rows.length };
+      if (command === "resolve_classical_work_composer") return mbid(9);
+      return null;
+    });
+    const { target } = await render({}, rows, call);
+    await vi.waitFor(() => expect(call.mock.calls.filter(([command]) => command === "resolve_classical_work_composer")).toHaveLength(2), { timeout: 3200 });
+    await tick();
+    expect(cardNames(target)).toEqual(["Ludwig van Beethoven"]);
+    expect(target.querySelector(".composer-card")?.textContent).toContain("2 works · 2 recordings");
+    expect(target.querySelector(".monogram")).toBeNull();
+  } finally {
+    visible.mockRestore();
+  }
+}, 5000);
 
 it("reuses the loaded index between visits and reloads after a library change", async () => {
   const reads = (call: ReturnType<typeof vi.fn>) => call.mock.calls.filter(([command]) => command === "list_tracks_page").length;

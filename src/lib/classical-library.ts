@@ -1,7 +1,7 @@
 import type { Track } from "./types";
 import { displayAlbum } from "./track-display";
 import {
-  catalogueSortKey, classicalText, classicalWorkPlacement, composerIdentity, foldClassicalText as fold, labelFromKey,
+  catalogueNumbers, catalogueSortKey, classicalText, classicalWorkPlacement, composerIdentity, foldClassicalText as fold, labelFromKey,
   placementComposer, type WorkPlacement,
 } from "./classical-works";
 
@@ -18,7 +18,12 @@ export type ComposerArtistTarget = "musicbrainz" | "spotify";
 
 export type CallFn = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
-export interface ClassicalEntry { track: Track; placement: WorkPlacement }
+export interface ClassicalEntry {
+  track: Track;
+  placement: WorkPlacement;
+  /** Composer relationship verified for this saved track's exact work or recording. */
+  verifiedComposerId?: string;
+}
 
 export interface ClassicalRecording {
   key: string;
@@ -68,6 +73,7 @@ export interface LibraryComposer {
 export interface ClassicalLibraryIndex {
   composers: LibraryComposer[];
   works: Map<string, LibraryWork>;
+  grouping: ComposerGrouping;
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -155,25 +161,42 @@ export function classicalEntries(tracks: readonly Track[]): ClassicalEntry[] {
   return entries;
 }
 
-function composerIds(track: Track, placement: WorkPlacement, key: string) {
+function composerIds(entry: ClassicalEntry, key: string) {
+  const { track, placement } = entry;
   const provenance = record(track.provenance);
-  let musicbrainz: string | null = null, spotify: string | null = null;
-  if (placement.source === "catalog") {
-    const composers = Array.isArray(record(provenance.classicalWork).composers) ? record(provenance.classicalWork).composers as unknown[] : [];
-    for (const raw of composers.slice(0, 16)) {
-      const composer = record(raw), id = classicalText(composer.id);
-      if (MBID.test(id) && composerIdentity(classicalText(composer.name))?.key === key) { musicbrainz = id.toLowerCase(); break; }
+  const work = record(provenance.classicalWork);
+  const matches = (name: unknown) => composerIdentity(classicalText(name))?.key === key;
+  const linked = new Set<string>();
+  const spotify = new Set<string>();
+  const addMusicBrainz = (id: unknown) => {
+    if (typeof id === "string" && MBID.test(id)) linked.add(id.toLowerCase());
+  };
+  if (placement.source === "catalog" && Array.isArray(work.composers)) {
+    for (const raw of work.composers.slice(0, 16)) {
+      const composer = record(raw);
+      if (matches(composer.name)) addMusicBrainz(composer.id);
+    }
+  }
+  for (const value of [provenance.artistCredits, provenance.composerCredits]) {
+    if (!Array.isArray(value)) continue;
+    for (const raw of value.slice(0, 32)) {
+      const credit = record(raw), artist = record(credit.artist);
+      if (classicalText(credit.role).toLowerCase() !== "composer" || !matches(credit.name)) continue;
+      if (artist.provider === "musicbrainz") addMusicBrainz(artist.id);
+      if (artist.provider === "spotify" && typeof artist.id === "string" && SPOTIFY_ID.test(artist.id)) spotify.add(artist.id);
     }
   }
   const artists = record(provenance.catalog).artists;
   if (Array.isArray(artists)) {
     for (const raw of artists.slice(0, 32)) {
-      const artist = record(raw), id = classicalText(artist.id);
-      if (artist.provider === "spotify" && SPOTIFY_ID.test(id) && composerIdentity(classicalText(artist.name))?.key === key) { spotify = id; break; }
-      if (!musicbrainz && artist.provider === "musicbrainz" && MBID.test(id) && composerIdentity(classicalText(artist.name))?.key === key) musicbrainz = id.toLowerCase();
+      const artist = record(raw);
+      if (!matches(artist.name)) continue;
+      if (artist.provider === "spotify" && typeof artist.id === "string" && SPOTIFY_ID.test(artist.id)) spotify.add(artist.id);
+      if (artist.provider === "musicbrainz") addMusicBrainz(artist.id);
     }
   }
-  return { musicbrainz, spotify };
+  addMusicBrainz(entry.verifiedComposerId);
+  return { musicbrainz: linked, spotify };
 }
 
 /** The most frequent spelling; ties prefer the fuller one (more words or accents: "Prélude" over "Prelude"). */
@@ -225,56 +248,108 @@ function buildRecordings(entries: ClassicalEntry[], singlePiece: boolean): Class
     || (a.performers[0] ?? "").localeCompare(b.performers[0] ?? "") || a.album.localeCompare(b.album));
 }
 
-/** Union-find over composer keys, joined when one MusicBrainz composer ID is credited under two spellings. */
-class ComposerUnion {
-  private parent = new Map<string, string>();
-  find(key: string): string {
-    let root = key;
-    while (this.parent.has(root) && this.parent.get(root) !== root) root = this.parent.get(root)!;
-    this.parent.set(key, root);
-    return root;
-  }
-  join(a: string, b: string) {
-    const left = this.find(a), right = this.find(b);
-    if (left !== right) this.parent.set(right < left ? left : right, right < left ? right : left);
-  }
+interface ComposerGrouping {
+  trackKeys: ReadonlyMap<string, string>;
+  nameKeys: ReadonlyMap<string, string>;
+  musicbrainzIds: ReadonlyMap<string, string>;
+  spotifyIds: ReadonlyMap<string, string>;
+  labels: ReadonlyMap<string, { name: string; aliases: string[] }>;
 }
 
-export function buildClassicalIndex(entries: readonly ClassicalEntry[]): ClassicalLibraryIndex {
-  const union = new ComposerUnion();
-  const byMbid = new Map<string, string>();
+function addValues<T>(map: Map<string, Set<T>>, key: string, values: Iterable<T>) {
+  const existing = map.get(key) ?? new Set<T>();
+  for (const value of values) existing.add(value);
+  map.set(key, existing);
+}
+
+function uniqueValue<T>(values: ReadonlySet<T> | undefined): T | undefined {
+  return values?.size === 1 ? values.values().next().value : undefined;
+}
+
+/** Independent work evidence can carry an existing composer link across listings. */
+function composerWorkScopes(placement: WorkPlacement): string[] {
+  const scopes = placement.source === "catalog" ? [placement.key] : [];
+  const catalogue = placement.catalogue?.split(" ")[0];
+  // These catalogues identify a particular composer independently of the credit spelling.
+  if (catalogue && ["bwv", "buxwv", "hwv", "mwv", "rv", "swv", "twv"].includes(catalogue)) {
+    scopes.push(`catalogue:${catalogue}`);
+  }
+  return scopes;
+}
+
+function groupComposers(entries: readonly ClassicalEntry[]): ComposerGrouping {
+  const knownByName = new Map<string, Set<string>>();
+  const knownByWork = new Map<string, Set<string>>();
+  const rows = entries.map(entry => {
+    const composer = placementComposer(entry.placement);
+    const nameKey = composer?.key ?? "";
+    const ids = nameKey ? composerIds(entry, nameKey) : { musicbrainz: new Set<string>(), spotify: new Set<string>() };
+    const scopes = composerWorkScopes(entry.placement).map(scope => JSON.stringify([nameKey, scope]));
+    if (nameKey) {
+      addValues(knownByName, nameKey, ids.musicbrainz);
+      for (const scope of scopes) addValues(knownByWork, scope, ids.musicbrainz);
+    }
+    return { entry, composer, nameKey, scopes, ...ids };
+  }).map(row => {
+    const safeWorkIds = row.musicbrainz.size || knownByName.get(row.nameKey)?.size !== 1
+      ? row.musicbrainz
+      : new Set(row.scopes.flatMap(scope => [...knownByWork.get(scope) ?? []]));
+    return { ...row, id: uniqueValue(safeWorkIds) };
+  });
+  const unlinkedNames = new Set(rows.filter(row => !row.id).map(row => row.nameKey));
+  const keysByMbid = new Map<string, Set<string>>();
+  for (const [key, ids] of knownByName) {
+    const id = uniqueValue(ids);
+    if (id && !unlinkedNames.has(key)) addValues(keysByMbid, id, [key]);
+  }
+  const trackKeys = new Map<string, string>();
+  const nameKeys = new Map<string, string>();
+  const musicbrainzIds = new Map<string, string>();
+  const spotifyCandidates = new Map<string, Set<string>>();
   const names = new Map<string, Map<string, number>>();
-  const credited = new Map<string, Set<string>>();
-  const ids = new Map<string, { musicbrainz: string | null; spotify: string | null }>();
-  const rows: { entry: ClassicalEntry; composerKey: string }[] = [];
-  for (const entry of entries) {
-    const identity = placementComposer(entry.placement);
-    const key = identity?.key ?? "";
-    rows.push({ entry, composerKey: key });
-    if (!key) continue;
-    union.find(key);
-    const spellings = names.get(key) ?? new Map<string, number>();
-    spellings.set(identity!.name, (spellings.get(identity!.name) ?? 0) + 1);
-    names.set(key, spellings);
-    const credits = credited.get(key) ?? new Set<string>();
-    for (const name of entry.placement.composers) credits.add(name);
-    credited.set(key, credits);
-    const found = composerIds(entry.track, entry.placement, key);
-    const known = ids.get(key) ?? { musicbrainz: null, spotify: null };
-    known.musicbrainz ??= found.musicbrainz;
-    known.spotify ??= found.spotify;
-    ids.set(key, known);
-    if (found.musicbrainz) {
-      const other = byMbid.get(found.musicbrainz);
-      if (other) union.join(other, key);
-      else byMbid.set(found.musicbrainz, key);
+  const credits = new Map<string, Set<string>>();
+  const roots = new Map([...keysByMbid].map(([id, keys]) => [id, [...keys].sort()[0]!]));
+  for (const row of rows) {
+    const { id, nameKey, composer, entry } = row;
+    const key = id ? roots.get(id) ?? `musicbrainz:${id}` : nameKey;
+    trackKeys.set(entry.track.id, key);
+    if (id) musicbrainzIds.set(key, id);
+    if (id && knownByName.get(nameKey)?.size === 1 && !unlinkedNames.has(nameKey)) nameKeys.set(nameKey, key);
+    if (row.spotify.size) addValues(spotifyCandidates, key, row.spotify);
+    if (composer) {
+      const spellings = names.get(key) ?? new Map<string, number>();
+      spellings.set(composer.name, (spellings.get(composer.name) ?? 0) + 1);
+      names.set(key, spellings);
+      addValues(credits, key, entry.placement.composers);
     }
   }
+  const spotifyIds = new Map<string, string>();
+  for (const [key, ids] of spotifyCandidates) {
+    const id = uniqueValue(ids);
+    if (id) spotifyIds.set(key, id);
+  }
+  const labels = new Map([...names].map(([key, spellings]) => {
+    const name = mostCommon(spellings);
+    const aliases = [...credits.get(key) ?? []].filter(alias => alias !== name).sort();
+    return [key, { name, aliases }] as const;
+  }));
+  return { trackKeys, nameKeys, musicbrainzIds, spotifyIds, labels };
+}
 
+export function resolveClassicalComposerKey(index: ClassicalLibraryIndex, key: string): string {
+  return index.grouping.nameKeys.get(key) ?? key;
+}
+
+export function resolveClassicalWorkKey(index: ClassicalLibraryIndex, key: string): string {
+  const separator = key.indexOf("|");
+  return separator < 0 ? key : resolveClassicalComposerKey(index, key.slice(0, separator)) + key.slice(separator);
+}
+
+export function buildClassicalIndex(entries: readonly ClassicalEntry[], grouping = groupComposers(entries)): ClassicalLibraryIndex {
   // Works: one per composer and catalogue number (or exact folded title when none).
   const workEntries = new Map<string, { composerKey: string; entries: ClassicalEntry[] }>();
-  for (const { entry, composerKey } of rows) {
-    const root = composerKey ? union.find(composerKey) : "";
+  for (const entry of entries) {
+    const root = grouping.trackKeys.get(entry.track.id) ?? "";
     const { placement } = entry;
     const identity = placement.catalogue ? `c:${placement.catalogue}`
       : placement.source === "catalog" ? `w:${placement.key}` : `t:${fold(placement.title)}`;
@@ -326,16 +401,11 @@ export function buildClassicalIndex(entries: readonly ClassicalEntry[]): Classic
   for (const work of works.values()) {
     let composer = composers.get(work.composerKey);
     if (!composer) {
-      const members = [...names.keys()].filter(key => union.find(key) === work.composerKey);
-      const spellings = new Map<string, number>();
-      for (const member of members) for (const [name, count] of names.get(member) ?? []) spellings.set(name, (spellings.get(name) ?? 0) + count);
-      const name = mostCommon(spellings);
-      const aliases = [...new Set(members.flatMap(member => [...credited.get(member) ?? []]))].filter(alias => alias !== name).sort();
-      const memberIds = members.map(member => ids.get(member));
+      const { name, aliases } = grouping.labels.get(work.composerKey) ?? { name: "", aliases: [] };
       composer = {
         key: work.composerKey, name, aliases,
-        musicbrainzId: memberIds.find(id => id?.musicbrainz)?.musicbrainz ?? null,
-        spotifyId: memberIds.find(id => id?.spotify)?.spotify ?? null,
+        musicbrainzId: grouping.musicbrainzIds.get(work.composerKey) ?? null,
+        spotifyId: grouping.spotifyIds.get(work.composerKey) ?? null,
         works: [], recordingCount: 0, trackCount: 0,
       };
       composers.set(work.composerKey, composer);
@@ -347,7 +417,7 @@ export function buildClassicalIndex(entries: readonly ClassicalEntry[]): Classic
   for (const composer of composers.values()) composer.works.sort(compareWorksByCatalogue);
   return {
     composers: [...composers.values()].sort((a, b) => Number(!a.key) - Number(!b.key) || a.name.localeCompare(b.name)),
-    works,
+    works, grouping,
   };
 }
 
@@ -433,4 +503,161 @@ export function loadClassicalLibrary(call: CallFn): Promise<ClassicalLibrarySnap
   }).finally(() => { if (pending?.promise === promise) pending = null; });
   pending = { call, generation, promise };
   return promise;
+}
+
+
+/** Only the exact MusicBrainz listing identity starts a recording lookup. */
+function exactComposerRecording(track: Track): string | null {
+  const provenance = record(track.provenance);
+  if (track.provider === "musicbrainz" && MBID.test(track.providerId)
+    && track.id === `musicbrainz:${track.providerId}`
+    && track.sourceUrl === `https://musicbrainz.org/recording/${track.providerId}`) {
+    return track.providerId.toLowerCase();
+  }
+  const release = classicalText(provenance.releaseId);
+  const recording = classicalText(provenance.recordingId);
+  if (track.provider === "catalog" && provenance.sourceKind === "catalog" && provenance.catalogProvider === "musicbrainz"
+    && MBID.test(release) && MBID.test(recording)
+    && track.sourceUrl === `https://musicbrainz.org/release/${release}`
+    && track.id === `catalog:${track.providerId}`
+    && track.providerId.startsWith(`musicbrainz:${release}:`)
+    && track.providerId.endsWith(`:${recording}`)) {
+    return recording.toLowerCase();
+  }
+  return null;
+}
+
+export function composerIdFromExactRecording(placement: WorkPlacement, response: unknown): string | null {
+  const work = record(record(response).classicalWork);
+  const workId = classicalText(work.id);
+  const parentId = classicalText(work.parentId);
+  const title = classicalText(work.title);
+  if (work.classical !== true || !MBID.test(workId) || !title || !Array.isArray(work.composers)) return null;
+  if (placement.source === "catalog") {
+    if (placement.key !== `musicbrainz:${parentId || workId}`) return null;
+  } else if (placement.catalogue) {
+    if (!catalogueNumbers(title).some(number => placement.catalogue === `${number.prefix} ${number.number}`)) return null;
+  } else if (fold(placement.title) !== fold(title)) return null;
+
+  const key = placementComposer(placement)?.key;
+  const ids = new Set<string>();
+  if (!key) return null;
+  for (const value of work.composers.slice(0, 16)) {
+    const composer = record(value);
+    const id = classicalText(composer.id);
+    if (MBID.test(id) && composerIdentity(classicalText(composer.name))?.key === key) ids.add(id.toLowerCase());
+  }
+  return uniqueValue(ids) ?? null;
+}
+
+function waitForComposerLookup(signal: AbortSignal): Promise<boolean> {
+  return new Promise(resolve => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (ready: boolean) => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", schedule);
+      signal.removeEventListener("abort", abort);
+      resolve(ready);
+    };
+    const abort = () => finish(false);
+    const schedule = () => {
+      clearTimeout(timer);
+      if (!document.hidden) timer = setTimeout(() => finish(true), 1100);
+    };
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    document.addEventListener("visibilitychange", schedule);
+    schedule();
+  });
+}
+
+interface ComposerLookup {
+  key: string;
+  command: "get_musicbrainz_recording_credits" | "resolve_classical_work_composer";
+  args: Record<string, unknown>;
+  entries: ClassicalEntry[];
+}
+
+function composerLookups(snapshot: ClassicalLibrarySnapshot) {
+  const byComposer = new Map<string, Map<string, ComposerLookup>>();
+  for (const entry of snapshot.entries) {
+    const key = snapshot.index.grouping.trackKeys.get(entry.track.id);
+    const composer = placementComposer(entry.placement);
+    if (!key || !composer || snapshot.index.grouping.musicbrainzIds.has(key)) continue;
+    const lookups = byComposer.get(key) ?? new Map<string, ComposerLookup>();
+    const add = (lookup: Omit<ComposerLookup, "entries">) => {
+      const existing = lookups.get(lookup.key);
+      if (existing) {
+        existing.entries.push(entry);
+      } else if ([...lookups.values()].filter(value => value.command === lookup.command).length < 2) {
+        lookups.set(lookup.key, { ...lookup, entries: [entry] });
+      }
+    };
+    const recordingId = exactComposerRecording(entry.track);
+    if (recordingId) add({
+      key: `recording:${recordingId}`,
+      command: "get_musicbrainz_recording_credits",
+      args: { recordingId },
+    });
+    const { title, catalogue } = entry.placement;
+    if (title && entry.placement.source !== "catalog") add({
+      key: `work:${JSON.stringify([composer.name, title, catalogue])}`,
+      command: "resolve_classical_work_composer",
+      args: { composer: composer.name, title, catalogue },
+    });
+    byComposer.set(key, lookups);
+  }
+  return byComposer;
+}
+
+const composerLookupCache = new WeakMap<CallFn, Map<string, { response: unknown; expiresAt: number }>>();
+
+/** Resolve one request at a time while the Composers view is mounted and visible. */
+export async function enrichClassicalComposerLinks(
+  call: CallFn,
+  snapshot: ClassicalLibrarySnapshot,
+  signal: AbortSignal,
+  update: (snapshot: ClassicalLibrarySnapshot) => void,
+) {
+  let results = composerLookupCache.get(call);
+  if (!results) {
+    results = new Map();
+    composerLookupCache.set(call, results);
+  }
+  const resolved = new Set(snapshot.entries.filter(entry => entry.verifiedComposerId).map(entry => entry.track.id));
+  let current = snapshot;
+  for (const grouped of composerLookups(snapshot).values()) {
+    if (signal.aborted || cache?.snapshot !== current) return;
+    const lookups = [...grouped.values()].sort((a, b) => a.command.localeCompare(b.command));
+    for (const { key, command, args, entries } of lookups) {
+      const unresolved = entries.filter(entry => !resolved.has(entry.track.id));
+      if (!unresolved.length) continue;
+      let result = results.get(key);
+      if (!result || result.expiresAt <= Date.now()) {
+        if (!await waitForComposerLookup(signal)) return;
+        // The work resolver backs off both misses and failures natively. A
+        // null work result may be a timeout, so do not extend that backoff here.
+        const response = await call(command, args).catch(() => null);
+        const ttl = response == null ? 30_000 : 3_600_000;
+        result = { response, expiresAt: Date.now() + ttl };
+        results.set(key, result);
+        if (results.size > 512) results.delete(results.keys().next().value!);
+        if (signal.aborted || cache?.snapshot !== current) return;
+      }
+      const verified = new Map<string, string>();
+      const response = result.response;
+      for (const { track, placement } of unresolved) {
+        const id = command === "get_musicbrainz_recording_credits" ? composerIdFromExactRecording(placement, response)
+          : typeof response === "string" && MBID.test(response) ? response.toLowerCase() : null;
+        if (id) verified.set(track.id, id);
+      }
+      if (!verified.size) continue;
+      for (const id of verified.keys()) resolved.add(id);
+      const nextEntries = current.entries.map(entry => verified.has(entry.track.id)
+        ? { ...entry, verifiedComposerId: verified.get(entry.track.id) } : entry);
+      current = { ...current, entries: nextEntries, index: buildClassicalIndex(nextEntries) };
+      cache = { call, snapshot: current };
+      update(current);
+    }
+  }
 }

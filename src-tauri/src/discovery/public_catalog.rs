@@ -12,6 +12,67 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 const DEEZER_MAX_INDEX: usize = 10_000;
 const ITUNES_LIMIT: usize = 50;
 
+/// Recover a metadata lead for a catalog track without an ISRC. This does
+/// not produce an audio candidate; playback still verifies the recording.
+pub(crate) async fn find_deezer_release_recording(
+    track: &Track,
+    deadline: tokio::time::Instant,
+) -> Option<isrc_crosswalk::CrosswalkRecording> {
+    let identity = RecordingIdentity::from_track(track);
+    let album = track.album.as_deref()?;
+    if track.provider != "spotify"
+        || identity.isrc.is_some()
+        || identity.identifier_conflict
+        || identity.credits.len() > 1
+        || !track.duration_seconds.is_some_and(|seconds| seconds.is_finite() && seconds > 0.)
+        || ["isrc", "artist", "title", "version", "album", "durationSeconds", "trackNumber", "discNumber"]
+            .iter().any(|field| track.provenance["manualFields"][*field] == true)
+    {
+        return None;
+    }
+    let query = format!("{} {} {}", track.title, track.artist, album);
+    if query.len() > 400 || query.chars().any(char::is_control) {
+        return None;
+    }
+    let page = isrc_crosswalk::fetch_path("/search", &[("q", query), ("limit", "8".into())], deadline)
+        .await.ok()?;
+    let candidates = page["data"].as_array()?;
+    if page["next"].as_str().is_some_and(|next| !next.is_empty())
+        || page["total"].as_u64().is_some_and(|total| total > candidates.len() as u64)
+    {
+        return None;
+    }
+    let mut rows = candidates.iter().take(8).filter_map(deezer_track)
+        .filter(|candidate| same_deezer_release_recording(track, candidate));
+    let candidate = rows.next()?;
+    if rows.next().is_some() {
+        return None;
+    }
+    let id = candidate.provider_id.parse::<u64>().ok()?;
+    let body = isrc_crosswalk::fetch_path(&format!("/track/{id}"), &[], deadline).await.ok()?;
+    let detail = deezer_track(&body)?;
+    let (_, recording) = bind_deezer_detail(&candidate, id, &body)?;
+    (same_deezer_release_recording(track, &detail)
+        && recording.track_position.is_some()
+        && (track.disc_number.is_none() || recording.disk_number == track.disc_number))
+        .then_some(recording)
+}
+
+fn same_deezer_release_recording(request: &Track, candidate: &Track) -> bool {
+    let same_name = |left: &str, right: &str| {
+        let left = normalize(left);
+        !left.is_empty() && left == normalize(right)
+    };
+    same_name(&request.title, &candidate.title)
+        && same_name(&request.artist, &candidate.artist)
+        && request.album.as_deref().zip(candidate.album.as_deref()).is_some_and(|(left, right)| same_name(left, right))
+        && request.version.as_deref().map(normalize).unwrap_or_default()
+            == candidate.version.as_deref().map(normalize).unwrap_or_default()
+        && request.duration_seconds.zip(candidate.duration_seconds).is_some_and(|(left, right)| (left - right).abs() <= 1.5)
+        && request.track_number.zip(candidate.track_number).is_none_or(|(left, right)| left == right)
+        && request.disc_number.zip(candidate.disc_number).is_none_or(|(left, right)| left == right)
+}
+
 /// Deezer's search page omits identifiers and release position. Read the exact
 /// catalog item only when its recording is selected for resolution.
 pub(crate) async fn enrich_deezer_search_track(
@@ -290,6 +351,28 @@ fn artwork(value: &Value, domain: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_crosswalk_keeps_version_duration_and_position_constraints() {
+        let request = Track {
+            title: "La Rumba".into(),
+            artist: "Gypsy Flamenco".into(),
+            album: Some("Éxitos Alrededor Del Mundo, Vol 2".into()),
+            duration_seconds: Some(310.948),
+            track_number: Some(7),
+            disc_number: Some(1),
+            ..Track::default()
+        };
+        let candidate = deezer_track(&json!({
+            "id":3212120441,"title":"La Rumba","artist":{"name":"Gypsy flamenco"},
+            "album":{"title":"Éxitos Alrededor Del Mundo , Vol 2"},"duration":310,
+            "track_position":7,"disk_number":1
+        })).unwrap();
+        assert!(same_deezer_release_recording(&request, &candidate));
+        assert!(!same_deezer_release_recording(&request, &Track { track_number: Some(8), ..candidate.clone() }));
+        assert!(!same_deezer_release_recording(&request, &Track { version: Some("Live".into()), ..candidate.clone() }));
+        assert!(!same_deezer_release_recording(&request, &Track { duration_seconds: Some(300.), ..candidate }));
+    }
 
     #[test]
     fn public_catalog_rows_carry_recording_metadata_without_promoting_previews_to_audio() {

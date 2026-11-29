@@ -119,6 +119,9 @@ describe("ArtistPage", () => {
     await settle();
     expect(target.querySelector(".artist-heading h2")?.textContent).toBe("Gillian Welch");
     expect(target.querySelector(".release-list")?.textContent).toContain("The Palms, Davis CA");
+    const album = target.querySelector(".release-list .release-card")!;
+    [...album.querySelectorAll("button")].find(button => button.textContent === "Tracks")!.click();
+    await settle();
     const titles = [...target.querySelectorAll(".release-tracklist li")].map(item => item.textContent);
     expect(titles.filter(title => title?.includes("Caleb Meyer"))).toHaveLength(2);
     expect(titles.filter(title => title?.includes("Time (The Revelator)"))).toHaveLength(2);
@@ -336,6 +339,32 @@ describe("ArtistPage", () => {
     expect(getArtistTopTracks.mock.calls).toEqual([[youtube, null], [spotify, null]]);
     expect(target.querySelector<HTMLSelectElement>('[aria-label="Top tracks source"]')?.value).toBe("spotify");
     expect(target.querySelector('.top-tracks .track-title')?.textContent?.trim()).toBe("Fallback track");
+    expect([...target.querySelectorAll(".top-tracks button")].some(button => button.textContent === "Retry YouTube Music")).toBe(false);
+  });
+
+  it("offers a YouTube Music retry after falling back from a failed shelf", async () => {
+    const ref = artist("top-retry", "Top Retry Artist");
+    const youtube = { provider: "youtube-music" as const, id: "UCaaaaaaaaaaaaaaaaaaaaaa" };
+    const spotify = { provider: "spotify" as const, id: "0123456789012345678901" };
+    const getArtistTopTracks = vi.fn(async (source: ArtistRef) => ({
+      items: [{ id: source.provider, provider: source.provider === "spotify" ? "spotify" as const : "youtube" as const,
+        providerId: source.id, sourceUrl: "", artist: ref.name, title: source.provider, favorite: false, provenance: {} }],
+      nextCursor: null,
+    }));
+    getArtistTopTracks.mockRejectedValueOnce(new Error("Temporary failure"));
+    const target = render({ initialArtistRef: ref.artist, linkedArtistRefs: [youtube, spotify],
+      initialSection: "overview", getArtistProfile: async () => profile(ref), getArtistTopTracks });
+    await settle();
+
+    const retry = [...target.querySelectorAll<HTMLButtonElement>(".top-tracks button")]
+      .find(button => button.textContent === "Retry YouTube Music");
+    expect(retry).toBeDefined();
+    retry!.click();
+    await settle();
+
+    expect(getArtistTopTracks.mock.calls).toEqual([[youtube, null], [spotify, null], [youtube, null]]);
+    expect(target.querySelector<HTMLSelectElement>('[aria-label="Top tracks source"]')?.value).toBe("youtube-music");
+    expect(target.querySelector(".top-tracks .track-title")?.textContent?.trim()).toBe("youtube-music");
   });
 
   it("loads artist local recordings in explicit 200-row backend pages with global sort/filter arguments", async () => {
@@ -485,6 +514,25 @@ describe("ArtistPage", () => {
     expect(target.querySelector<HTMLButtonElement>(".release-actions button")?.disabled).toBe(true);
   });
 
+  it("clears discography filters without changing provider-only scope", async () => {
+    const ref = artist("artist-scope");
+    const album = release("album-scope", "A Saved Album", "https://musicbrainz.org/release-group/album-scope", "Album");
+    const target = render({ initialArtistRef: ref.artist, initialSection: "releases", artistProviderOnly: true,
+      getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [album])),
+    });
+    await settle();
+    const toggle = target.querySelector<HTMLButtonElement>('[aria-label="Shared discography"]')!;
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    const filter = target.querySelector<HTMLInputElement>('[aria-label="Search discography"]')!;
+    filter.value = "No matches";
+    filter.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    [...target.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Clear filters")!.click();
+    await settle();
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(target.querySelector(".release-list")?.textContent).toContain("A Saved Album");
+  });
+
   it("ignores a stale profile response and preserves the requested section", async () => {
     let finishOld!: (value: ArtistProfile) => void;
     const old = artist("old", "Old Artist");
@@ -512,7 +560,7 @@ describe("ArtistPage", () => {
     await settle();
     const menu = target.querySelector<HTMLDetailsElement>(".release-menu")!;
     menu.open = true;
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    menu.querySelector("summary")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     expect(menu.open).toBe(false);
     target.querySelector<HTMLButtonElement>('[aria-label="Play album Pending Record"]')!.click();
     await settle();
@@ -544,7 +592,7 @@ describe("ArtistPage", () => {
     expect(menu.open).toBe(false);
     menu.open = true;
     queue.focus();
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    queue.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     expect(menu.open).toBe(false);
     expect(document.activeElement).toBe(summary);
   });

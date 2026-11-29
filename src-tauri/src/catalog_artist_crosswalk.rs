@@ -33,6 +33,13 @@ fn matches_artist_link(artist: &ArtistRef, value: &str) -> bool {
 /// relationship. The cache is provider-scoped and expires so changed catalog
 /// relations can be picked up without retaining user query text.
 pub(crate) fn cached_musicbrainz(store: &crate::storage::Store, artist: &ArtistRef) -> Option<ArtistRef> {
+    cached_musicbrainz_relation(store, artist).map(|(musicbrainz, _)| musicbrainz)
+}
+
+pub(crate) fn cached_musicbrainz_relation(
+    store: &crate::storage::Store,
+    artist: &ArtistRef,
+) -> Option<(ArtistRef, String)> {
     if !matches!(artist.provider.as_str(), "spotify" | "youtube-music" | "monochrome" | "discogs")
         || artist.id.is_empty() || artist.id.len() > 2048
     {
@@ -50,7 +57,7 @@ pub(crate) fn cached_musicbrainz(store: &crate::storage::Store, artist: &ArtistR
     {
         return None;
     }
-    Some(ArtistRef { provider: "musicbrainz".into(), id: id.to_owned() })
+    Some((ArtistRef { provider: "musicbrainz".into(), id: id.to_owned() }, source_url.to_owned()))
 }
 
 /// Save only the exact URL relation that proved a unique MusicBrainz artist.

@@ -2884,6 +2884,15 @@ async fn get_musicbrainz_recording_credits(
     state.artists.musicbrainz_recording_credits(&recording_id).await
 }
 #[tauri::command]
+async fn resolve_classical_work_composer(
+    state: State<'_, AppState>,
+    composer: String,
+    title: String,
+    catalogue: Option<String>,
+) -> Result<Option<String>> {
+    state.artists.resolve_classical_work_composer(&composer, &title, catalogue.as_deref()).await
+}
+#[tauri::command]
 async fn resolve_recording_metadata(
     state: State<'_, AppState>,
     track: Track,
@@ -9421,6 +9430,38 @@ async fn list_assets(state: State<'_, AppState>) -> Result<Vec<LocalAsset>> {
     .map_err(|error| error.to_string())?
 }
 #[tauri::command]
+async fn preview_download_reorganization(
+    state: State<'_, AppState>,
+) -> Result<Vec<media::DownloadMovePreview>> {
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || {
+        let settings = store.settings()?;
+        media::preview_registered_download_moves(&store, &settings)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+#[tauri::command]
+async fn apply_download_reorganization(
+    state: State<'_, AppState>,
+    request: media::DownloadMoveRequest,
+) -> Result<()> {
+    let guard = media::lock_asset_retag(&request.asset_id).await;
+    let playback = state.playback.clone();
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        let snapshot = playback.snapshot();
+        if matches!(snapshot["status"].as_str(), Some("playing" | "buffering" | "paused" | "resolving")) {
+            return Err("Stop playback before moving a download".into());
+        }
+        let settings = store.settings()?;
+        media::apply_download_move(&store, &settings, request)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+#[tauri::command]
 async fn get_asset_by_id(
     state: State<'_, AppState>,
     asset_id: String,
@@ -10391,6 +10432,10 @@ pub fn run() {
                 diagnostics.push(format!("Restore cleanup needs review: {error}"));
             }
             startup_mark("store.recovery.begin");
+            match media::recover_download_moves(&store, &settings) {
+                Ok(errors) => diagnostics.extend(errors.into_iter().map(|error| format!("Download move needs review: {error}"))),
+                Err(error) => diagnostics.push(format!("Download move recovery needs review: {error}")),
+            }
             match media::recover_publications(&settings) {
                 Ok(recovered)=>for (job_id,asset) in recovered {
                     let commit: Result<()>=(||{
@@ -10856,6 +10901,8 @@ pub fn run() {
             save_settings, reset_application_settings, factory_reset, get_factory_reset_status, ack_factory_reset,
             check_dependencies,
             list_assets,
+            preview_download_reorganization,
+            apply_download_reorganization,
             get_asset_by_id,
             list_assets_for_paths,
             list_assets_by_ids,
@@ -10884,7 +10931,7 @@ pub fn run() {
             ,get_connections, save_connections, test_connections, get_managed_slskd_download_settings, save_managed_slskd_download_settings, get_slskd_shares, rescan_slskd_shares, add_managed_slskd_share, remove_managed_slskd_share, translate_current_track_lyrics, lookup_media_context,
             start_slskd_search, get_slskd_search, cancel_slskd_search,
             search_artists, search_albums, resolve_track_album, get_cached_track_album, remember_track_album_choice, verify_spotify_album_membership, get_artist_artwork, get_lastfm_top_track_artwork, cached_spotify_artist_ref, get_artist_profile, get_artist_releases, get_artist_discography, get_release_editions, get_release_tracks, save_library_tracks,
-            get_artist_tracks, get_artist_top_tracks, set_now_playing_fullscreen, get_artist_collaborations, get_musicbrainz_recording_credits, resolve_recording_metadata,
+            get_artist_tracks, get_artist_top_tracks, set_now_playing_fullscreen, get_artist_collaborations, get_musicbrainz_recording_credits, resolve_classical_work_composer, resolve_recording_metadata,
             list_directory_browser_roots, list_directory_browser_children, choose_directory_browser_root, add_directory_browser_root, remove_directory_browser_root, browse_directory_browser, start_directory_browser_sort_availability, get_directory_browser_sort_availability, cancel_directory_browser_sort_availability, start_directory_browser_scan, get_directory_browser_scan, cancel_directory_browser_scan,
             import_onetagger_discogs, list_local_playlists, import_local_playlist,
             analyze_local_assets, get_analysis_status, start_selected_asset_analysis, get_selected_asset_analysis, cancel_selected_asset_analysis, apply_selected_asset_analysis, start_selected_stream_analysis, start_stream_media_analysis, get_cached_stream_media_analysis, get_selected_stream_analysis, cancel_selected_stream_analysis, apply_selected_stream_analysis, scan_local_playlists, sync_playlists, playlist_watcher_running,

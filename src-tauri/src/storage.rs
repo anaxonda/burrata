@@ -388,6 +388,48 @@ type Result<T> = std::result::Result<T, String>;
 /// Reserved collection identity for the automatically populated Downloads view.
 /// Collection names are user-editable and therefore are not used as identity.
 pub const DOWNLOADS_COLLECTION_ID: &str = "00000000-0000-4000-8000-000000000001";
+pub(crate) enum DownloadMoveCommitError {
+    Rejected(String),
+    Uncertain(String),
+}
+
+fn download_move_records(
+    conn: &Connection,
+    asset_id: &str,
+    hash: &str,
+    old_path: &str,
+    new_path: &str,
+) -> Result<(LocalAsset, Option<DownloadJob>)> {
+    let raw: String = conn.query_row(
+        "SELECT payload FROM local_assets WHERE id=?1 AND hash=?2 AND path IN (?3,?4)",
+        params![asset_id, hash, old_path, new_path],
+        |row| row.get(0),
+    ).optional().map_err(err)?.ok_or("The download changed after preview")?;
+    let asset: LocalAsset = decode(raw)?;
+    let job_id = asset.track.provenance["publicationJobId"]
+        .as_str().ok_or("The asset is not a managed download")?;
+    let occupied: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM local_assets WHERE path=?1 AND id<>?2)",
+        params![new_path, asset_id],
+        |row| row.get(0),
+    ).map_err(err)?;
+    if occupied {
+        return Err("Another asset already owns the destination".into());
+    }
+    let job = conn.query_row(
+        "SELECT payload FROM download_jobs WHERE id=?1",
+        [job_id], |row| row.get::<_, String>(0),
+    ).optional().map_err(err)?.map(decode::<DownloadJob>).transpose()?;
+    if job.as_ref().is_some_and(|job| download_move_job_is_active(&job.state)) {
+        return Err("The download job still owns the source file".into());
+    }
+    Ok((asset, job))
+}
+
+pub(crate) fn download_move_job_is_active(state: &str) -> bool {
+    !matches!(state, "completed" | "failed" | "interrupted" | "cancelled")
+}
+
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -6118,6 +6160,71 @@ impl Store {
         tx.execute("INSERT INTO local_assets(id,recording_id,path,hash,payload) VALUES(?1,(SELECT recording_id FROM catalog_listings WHERE id=?2),?3,?4,?5) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,path=excluded.path,hash=excluded.hash", params![asset.id,asset.track.id,asset.path,asset.hash,encode(asset)?]).map_err(err)?;
         promote_track(&tx, &asset.track.id)?;
         tx.commit().map_err(err)
+    }
+
+    pub(crate) fn preflight_download_move(
+        &self,
+        asset_id: &str,
+        hash: &str,
+        old_path: &str,
+        new_path: &str,
+    ) -> Result<()> {
+        let conn = self.lock_connection()?;
+        let (asset, _) = download_move_records(&conn, asset_id, hash, old_path, new_path)?;
+        if asset.path != old_path {
+            return Err("The download changed after preview".into());
+        }
+        Ok(())
+    }
+
+    /// Change the location while preserving the asset and recording identity.
+    /// The file publisher keeps the old name until this commits.
+    pub(crate) fn commit_download_move(
+        &self,
+        asset_id: &str,
+        hash: &str,
+        old_path: &str,
+        new_path: &str,
+    ) -> std::result::Result<(), DownloadMoveCommitError> {
+        let mut conn = self.lock_connection().map_err(DownloadMoveCommitError::Uncertain)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| DownloadMoveCommitError::Uncertain(err(error)))?;
+        let updates = (|| -> Result<()> {
+            let (mut asset, job) = download_move_records(&tx, asset_id, hash, old_path, new_path)?;
+            asset.path = new_path.to_owned();
+            asset.track.local_path = Some(new_path.to_owned());
+            tx.execute(
+                "UPDATE local_assets SET path=?1,payload=?2 WHERE id=?3 AND hash=?4",
+                params![new_path, encode(&asset)?, asset_id, hash],
+            ).map_err(err)?;
+            if let Some(mut job) = job {
+                if job.output_path.as_deref() == Some(old_path) {
+                    job.output_path = Some(new_path.to_owned());
+                }
+                if job.track.local_path.as_deref() == Some(old_path) {
+                    job.track.local_path = Some(new_path.to_owned());
+                }
+                tx.execute("UPDATE download_jobs SET payload=?1 WHERE id=?2", params![encode(&job)?, job.id])
+                    .map_err(err)?;
+            }
+            tx.execute(
+                "UPDATE track_bookmarks
+                 SET track_snapshot=json_set(track_snapshot,'$.localPath',?1)
+                 WHERE json_valid(track_snapshot)
+                   AND json_extract(track_snapshot,'$.localPath')=?2
+                   AND (json_extract(track_snapshot,'$.assetId')=?3
+                        OR (json_extract(track_snapshot,'$.assetId') IS NULL AND json_extract(track_snapshot,'$.id')=?4))",
+                params![new_path, old_path, asset_id, asset.track.id],
+            ).map_err(err)?;
+            Ok(())
+        })();
+        if let Err(error) = updates {
+            return match tx.rollback() {
+                Ok(()) => Err(DownloadMoveCommitError::Rejected(error)),
+                Err(rollback) => Err(DownloadMoveCommitError::Uncertain(format!("{error}; cannot verify rollback: {rollback}"))),
+            };
+        }
+        tx.commit().map_err(|error| DownloadMoveCommitError::Uncertain(err(error)))
     }
     /// A filesystem freshness observation must not add the asset's recording
     /// to the Library. Update only the still-matching asset and keep its tags.

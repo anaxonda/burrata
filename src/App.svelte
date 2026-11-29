@@ -331,6 +331,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import TrackInfoSearch from "./TrackInfoSearch.svelte";
   import PlaybackQueuePanel from "./PlaybackQueuePanel.svelte";
   import DownloadActivity from "./DownloadActivity.svelte";
+  import DownloadReorganizationPreview from "./DownloadReorganizationPreview.svelte";
   import VirtualResults from "./VirtualResults.svelte";
   import { downloadStateLabel, downloadSourceLabel, downloadPeer, downloadTitle, downloadTransferDetail } from "./lib/download-display";
   import LibrarySidebar from "./LibrarySidebar.svelte";
@@ -1097,18 +1098,40 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const request=++searchReleaseRequest;
     searchRelease=release;searchReleaseTracks=[];searchReleaseError="";searchReleaseBusy=true;
     try {
-      let artist=release.credits.find(credit=>credit.artist)?.artist ?? artistHint;
-      if(!artist && !["discogs", "bandcamp", "youtube-music", "spotify", "monochrome"].includes(release.release.provider)) {
-        const name = release.credits.find(credit => credit.name.trim())?.name.trim();
-        if (name && name.length <= 120) {
-          const found = await searchArtists(name, 1);
-          artist = found.results.find(result => result.name.toLowerCase() === name.toLowerCase())?.artist;
-        }
-        if (!artist) throw new Error("This release has no unambiguous artist identity. Open its source to inspect it.");
-      }
-      const rows=await getReleaseTracks(release,artist ?? undefined);
+      const rows = await loadSearchAlbumTracks(release, artistHint);
       if(request===searchReleaseRequest&&view==="search"&&searchRelease?.sourceUrl===release.sourceUrl&&searchRelease.release.id===release.release.id)searchReleaseTracks=rows;
     }catch(failure){if(request===searchReleaseRequest)searchReleaseError=String(failure);}finally{if(request===searchReleaseRequest)searchReleaseBusy=false;}
+  }
+  async function loadSearchAlbumTracks(release: ArtistReleaseRef, artistHint?: ArtistRef | null) {
+    let artist = release.credits.find(credit => credit.artist)?.artist ?? artistHint;
+    if (!artist && !["discogs", "bandcamp", "youtube-music", "spotify", "monochrome"].includes(release.release.provider)) {
+      const name = release.credits.find(credit => credit.name.trim())?.name.trim();
+      if (name && name.length <= 120) {
+        const found = await searchArtists(name, 1);
+        artist = found.results.find(result => result.name.toLowerCase() === name.toLowerCase())?.artist;
+      }
+      if (!artist) throw new Error("This release has no unambiguous artist identity. Open its source to inspect it.");
+    }
+    return getReleaseTracks(release, artist ?? undefined);
+  }
+  let searchAlbumDownloadPending = false;
+  async function downloadSearchAlbum(release: ArtistReleaseRef) {
+    if (searchAlbumDownloadPending) return;
+    searchAlbumDownloadPending = true;
+    const loadingMessage = `Loading tracks for ${release.title}…`;
+    setNotice(loadingMessage, "persistent");
+    try {
+      const items = await loadSearchAlbumTracks(release);
+      if (completeLibraryAlbumTrackCount(items, release.trackCount) == null) {
+        throw new Error("The complete album tracklist is required.");
+      }
+      await queueSelected(items);
+    } catch (failure) {
+      setNotice(`Could not download ${release.title}. ${failure instanceof Error ? failure.message : String(failure)}`);
+    } finally {
+      if (notice === loadingMessage) setNotice("");
+      searchAlbumDownloadPending = false;
+    }
   }
   const soulseekAlbumSearchAvailable = $derived.by(() => {
     const source = availableSources.find(item => item.id === "soulseek");
@@ -2594,7 +2617,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     queueUndoToken = token;
     if (token === announcedQueueUndoToken) return;
     announcedQueueUndoToken = token;
-    const count = Number.isSafeInteger(undo!.droppedCount) ? undo!.droppedCount : 0;
+    const added = undo?.addedCount ?? 0;
+    if (Number.isSafeInteger(added) && added > 0) {
+      setNotice(`Queued ${added} tracks.`, "transient", "queueUndo");
+      return;
+    }
+    const count = undo?.droppedCount ?? 0;
     const from = undo!.contextName ? ` from ${undo!.contextName}` : "";
     setNotice(`Replaced ${count} upcoming ${count === 1 ? "track" : "tracks"}${from}.`, "transient", "queueUndo");
   }
@@ -2609,7 +2637,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     await nativeCommand({ action: "restore_queue", token });
   }
   async function nativeCommand(command: Parameters<NativePlaybackBridge["command"]>[0]) {
-    if (["play", "select", "pause", "resume", "stop", "next", "previous", "seek", "restore", "restore_queue"].includes(command.action)
+    const restoresReplacement = command.action === "restore_queue" && nativeSnapshot?.queueUndo?.token === command.token
+      && Boolean(nativeSnapshot?.queueUndo?.droppedCount);
+    if (["play", "select", "pause", "resume", "stop", "next", "previous", "seek", "restore"].includes(command.action)
+      || restoresReplacement
       || (command.action === "queue" && command.mode === "replace")) {
       cancelPendingArtistPlayback();
     }
@@ -5830,7 +5861,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   async function discoverArtistRef(artist: ArtistRef, initialSection: "overview" | "releases" | "tracks" = "overview", linked: readonly ArtistRef[] = [], name = "", providerOnly = false, artworkUrl?: string | null) {
     rememberRoute();
     spotifyNavigationSnapshotKey = null;
-    spotifyArtistId = providerOnly && artist.provider === "spotify" ? artist.id : "";
+    spotifyArtistId = "";
     spotifyAlbumId = "";
     const previousSpotifyArtist = spotifyArtistSearchFallback;
     spotifyArtistSearchFallback = artist.provider === "spotify" ? {
@@ -8915,6 +8946,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     onArtist: (artist: ArtistRef, name?: string, linked?: readonly ArtistRef[], artworkUrl?: string | null) => void discoverArtistRef(artist, "overview", linked, name, false, artworkUrl),
     onArtistTrack: (track: Track) => void discoverArtist(track),
     onSearchAlbumYouTube: (title: string, artist?: string | null) => void openRegularYouTubeSearch(youtubeSearchText(title, artist)),
+    onDownloadAlbum: downloadSearchAlbum,
+    onSearchAlbumSoulseek: soulseekAlbumSearchAvailable
+      ? (release: ArtistReleaseRef) => void openSoulseekAlbumSearch(release).catch(failure => setNotice(String(failure)))
+      : undefined,
     onAlbum: (release: ArtistReleaseRef) => void openSearchAlbum(release),
     onPlay: (track: Track, list?: Track[], index?: number) => void startPreview(track, false, false, list ?? [track], index ?? 0),
     onDownload: (track: Track) => void openDownloadChooser(track),
@@ -9184,7 +9219,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     {#if autotagReviewId && currentTagJob && currentTagAsset}<section class="autotag-page"><button onclick={()=>{autotagReviewId=null;autotagReviewAsset=null;}}>← Back</button><AutotagReview job={currentTagJob} asset={currentTagAsset} onReview={(assetId,providerId)=>call<AutotagJob>("review_autotag_candidate",{assetId,providerId})} onApply={async(assetId,fieldKeys)=>{await call("apply_autotag_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onApplyRecognition={async(assetId,fieldKeys)=>{await call("apply_recognition_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onRepairSource={desktop()?recoverDownloadSourceTags:undefined} onRetry={async(assetId)=>{await call("retry_autotag",{assetId});await loadAutotagState();}} /></section>
     {:else if view === "artist"}
       <section class="artist-page-host">
-        {#if spotifyArtistId || spotifyAlbumId}<SpotifyArtist onShowSharedDiscography={spotifyArtistId ? () => void discoverArtistRef({ provider: "spotify", id: spotifyArtistId }, "releases", [], activeArtistName) : undefined} onSearchAlbumYouTube={(title, artists) => void openRegularYouTubeSearch(youtubeSearchText(title, artists.join(" ")))} showProviderCounts={!!spotifyArtistId && showProviderCounts} onSaveCompleteAlbum={async (entry, items, expected) => { await saveCompleteLibraryAlbum(call, entry, items, expected); requestLocalPrefixRefresh(undefined, true); }} onSaveToLibrary={saveTracksToLibrary} onTrackAlbum={(track) => void openTrackAlbum(track)} bind:this={spotifyArtistComponent} navigationSnapshotKey={spotifyNavigationSnapshotKey} artistId={spotifyArtistId || spotifyAlbumId} initialAlbumId={spotifyAlbumId || null} searchArtistFallback={spotifyArtistSearchFallback} call={spotifyArtistCall} playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} onPlay={playArtistTrack} onPlaylist={addArtistTrack} onAddSelectedToPlaylist={addTracksToPlaylist} onQueueSelected={items=>queueArtistTracks(items,"append")} onAddAlbumToPlaylist={addAlbumToPlaylist} onBrowseArtistProvider={browseArtistProvider} onShowMergedArtist={spotifyArtistId ? () => void discoverArtistRef({ provider: "spotify", id: spotifyArtistId }, "overview", [], activeArtistName) : undefined} onFavorite={(track)=>void favorite(track)} onDownload={(track)=>void openDownloadChooser(track)} onNext={(track)=>queueArtistTracks([track],"next")} onQueue={(track)=>queueArtistTracks([track],"append")} onArtist={(track)=>void discoverArtist(track)} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} onAlbumOpening={()=>rememberRoute()} initialScroll={artistScroll} onScroll={(value)=>artistScroll=value}/>{:else}
+        {#if spotifyArtistId || spotifyAlbumId}<SpotifyArtist onDownloadAlbum={(items) => queueSelected(items)} onSearchAlbumSoulseek={soulseekAlbumSearchAvailable ? (title, artist) => void openSoulseekAlbumSearchByTitle(title, artist).catch(failure => setNotice(String(failure))) : undefined} onShowSharedDiscography={spotifyArtistId ? () => void discoverArtistRef({ provider: "spotify", id: spotifyArtistId }, "releases", [], activeArtistName) : undefined} onSearchAlbumYouTube={(title, artists) => void openRegularYouTubeSearch(youtubeSearchText(title, artists.join(" ")))} showProviderCounts={!!spotifyArtistId && showProviderCounts} onSaveCompleteAlbum={async (entry, items, expected) => { await saveCompleteLibraryAlbum(call, entry, items, expected); requestLocalPrefixRefresh(undefined, true); }} onSaveToLibrary={saveTracksToLibrary} onTrackAlbum={(track) => void openTrackAlbum(track)} bind:this={spotifyArtistComponent} navigationSnapshotKey={spotifyNavigationSnapshotKey} artistId={spotifyArtistId || spotifyAlbumId} initialAlbumId={spotifyAlbumId || null} searchArtistFallback={spotifyArtistSearchFallback} call={spotifyArtistCall} playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} onPlay={playArtistTrack} onPlaylist={addArtistTrack} onAddSelectedToPlaylist={addTracksToPlaylist} onQueueSelected={items=>queueArtistTracks(items,"append")} onAddAlbumToPlaylist={addAlbumToPlaylist} onBrowseArtistProvider={browseArtistProvider} onShowMergedArtist={spotifyArtistId ? () => void discoverArtistRef({ provider: "spotify", id: spotifyArtistId }, "overview", [], activeArtistName) : undefined} onFavorite={(track)=>void favorite(track)} onDownload={(track)=>void openDownloadChooser(track)} onNext={(track)=>queueArtistTracks([track],"next")} onQueue={(track)=>queueArtistTracks([track],"append")} onArtist={(track)=>void discoverArtist(track)} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} onAlbumOpening={()=>rememberRoute()} initialScroll={artistScroll} onScroll={(value)=>artistScroll=value}/>{:else}
         <LazyView loader={loadArtistPage} label="artist" componentProps={artistPageProps} onInstance={captureNativeArtistInstance} />{/if}
       </section>
     {:else if view === "settings"}
@@ -9335,6 +9370,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
               <option value="playlist">Playlist first</option>
             </select>
           </SettingRow>
+          <DownloadReorganizationPreview preview={() => call("preview_download_reorganization")} apply={async request => {
+            if (playingTrack && !paused) throw new Error("Stop playback before moving a download");
+            await call("apply_download_reorganization", { request });
+            await refreshJobs();
+          }} />
         </section>
         <section class="settings-group" aria-labelledby="download-settings-title">
           <h2 id="download-settings-title">Download from</h2>
@@ -9489,6 +9529,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             onPlay: playArtistTrack, onArtist: (track: Track) => discoverArtist(track), onAlbum: (track: Track) => openTrackAlbum(track),
             onFavorite: (track: Track) => void favorite(track), onPlaylist: (track: Track) => addArtistTrack(track),
             onAddSelectedToPlaylist: addTracksToPlaylist, onAddAlbumToPlaylist: addAlbumToPlaylist, onQueue: queueArtistTracks, favoriteIds: favoriteTrackIds,
+            onSearchAlbumYouTube: (title: string, artist: string) => void openRegularYouTubeSearch(youtubeSearchText(title, artist)),
+            onSearchAlbumSoulseek: soulseekAlbumSearchAvailable ? openSoulseekAlbumSearchByTitle : undefined,
             playingTrack, bufferingTrack: loadingPlaybackTrack, paused, playbackFailed,
           }} />
         {/key}

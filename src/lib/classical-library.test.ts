@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildClassicalIndex, classicalEntries, movementLabel, workForm, workMusicalKey } from "./classical-library";
+import { buildClassicalIndex, classicalEntries, composerIdFromExactRecording, movementLabel, resolveClassicalWorkKey, workForm, workMusicalKey } from "./classical-library";
 import { composerIdentity } from "./classical-works";
 import type { Track } from "./types";
 
@@ -63,6 +63,58 @@ describe("classical index", () => {
     expect(index.composers).toHaveLength(1);
     expect(index.composers[0]).toMatchObject({ musicbrainzId: id(7), recordingCount: 2, aliases: ["A. Pärt"] });
     expect(index.composers[0]!.works.map(work => work.title)).toEqual(["Fratres", "Tabula Rasa"]);
+  });
+
+  it("keeps conflicting MusicBrainz IDs and unknown same-name credits separate", () => {
+    const composer = "Julián Aguirre";
+    const resolved = classicalEntries([
+      catalog(1, { id: id(11), name: composer }, "Aire criollo", 1),
+      catalog(1, { id: id(12), name: "Julian Aguirre" }, "Aire criollo", 2),
+      tagged(composer, "Aire criollo", 1, 1, "unlisted", "Pianist"),
+    ]);
+    const index = buildClassicalIndex(resolved);
+    expect(index.composers.map(row => row.musicbrainzId)).toEqual(expect.arrayContaining([id(11), id(12), null]));
+    expect(index.composers).toHaveLength(3);
+    expect(new Set(index.composers.map(row => row.key)).size).toBe(3);
+    expect(index.composers.every(row => row.trackCount === 1)).toBe(true);
+  });
+
+  it("keeps community spellings, counts and work routes when verified aliases converge", () => {
+    const entries = classicalEntries([
+      tagged("Peter I. Tchaikovsky", "The Nutcracker, Op. 71", 1, 1, "Nutcracker", "Ensemble A"),
+      tagged("Pyotr Ilyich Tchaikovsky", "The Nutcracker, Op. 71", 1, 1, "Nutcracker B", "Ensemble B"),
+      tagged("Johann Strauss I", "Radetzky March, Op. 228", 1, 1, "Strauss I", "Ensemble C"),
+      tagged("Johann Strauss II", "By the Beautiful Blue Danube, Op. 314", 1, 1, "Strauss II", "Ensemble D"),
+    ]);
+    const first = buildClassicalIndex(entries);
+    const priorWorkKey = first.composers.find(row => row.name.includes("Pyotr"))!.works[0]!.key;
+    expect(first.composers).toHaveLength(4);
+    entries[0]!.verifiedComposerId = id(7);
+    entries[1]!.verifiedComposerId = id(7);
+    const linked = buildClassicalIndex(entries);
+    const composer = linked.composers.find(row => row.musicbrainzId === id(7))!;
+    expect(linked.composers).toHaveLength(3);
+    expect(composer.works).toHaveLength(1);
+    expect(composer.trackCount).toBe(2);
+    expect([composer.name, ...composer.aliases]).toEqual(expect.arrayContaining(["Peter I. Tchaikovsky", "Pyotr Ilyich Tchaikovsky"]));
+    expect(linked.works.get(resolveClassicalWorkKey(linked, priorWorkKey))).toEqual(composer.works[0]);
+
+    const filtered = buildClassicalIndex([entries[1]!], linked.grouping);
+    expect(filtered.composers[0]).toMatchObject({ key: composer.key, musicbrainzId: id(7), trackCount: 1 });
+  });
+
+  it("corroborates a composer through a matching exact recording work relationship", () => {
+    const entry = classicalEntries([
+      tagged("Bach", "Cello Suite No. 1, BWV 1007", 1, 1, "Suite", "Cellist"),
+    ])[0]!;
+    const work = {
+      id: id(21), title: "Suite for Solo Cello No. 1 in G major, BWV 1007",
+      classical: true, composers: [{ id: id(7), name: "Johann Sebastian Bach" }],
+    };
+    expect(composerIdFromExactRecording(entry.placement, { classicalWork: work })).toBe(id(7));
+    expect(composerIdFromExactRecording(entry.placement, { classicalWork: { ...work, title: "BWV 1008" } })).toBeNull();
+    expect(composerIdFromExactRecording(entry.placement, { classicalWork: { ...work,
+      composers: [...work.composers, { id: id(8), name: "Johann Sebastian Bach" }] } })).toBeNull();
   });
 
   it("merges a work across sources by catalogue number and orders complete recordings first", () => {

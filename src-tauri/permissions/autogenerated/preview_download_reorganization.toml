@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-preview-download-reorganization"
+description = "Enables the preview_download_reorganization command without any pre-configured scope."
+commands.allow = ["preview_download_reorganization"]
+
+[[permission]]
+identifier = "deny-preview-download-reorganization"
+description = "Denies the preview_download_reorganization command without any pre-configured scope."
+commands.deny = ["preview_download_reorganization"]

@@ -7,8 +7,8 @@
   import ListGridToggle from "./ListGridToggle.svelte";
   import type { ArtworkLookup } from "./lib/visible-artwork";
   import {
-    buildClassicalIndex, cachedClassicalLibrary, classicalTextMatches, compareWorksByCatalogue, invalidateClassicalLibrary,
-    isLocalTrack, loadClassicalLibrary, movementLabel, CLASSICAL_MAX_TRACKS,
+    buildClassicalIndex, cachedClassicalLibrary, classicalTextMatches, compareWorksByCatalogue, enrichClassicalComposerLinks, invalidateClassicalLibrary,
+    isLocalTrack, loadClassicalLibrary, movementLabel, resolveClassicalComposerKey, resolveClassicalWorkKey, CLASSICAL_MAX_TRACKS,
     type ClassicalLibrarySnapshot, type ClassicalRecording, type ComposerArtistTarget, type LibraryComposer, type LibraryWork,
   } from "./lib/classical-library";
   import { saveLibraryEntityLayouts, type LibraryBrowserState } from "./lib/library";
@@ -43,6 +43,7 @@
   };
   let menu = $state<{ action: ClassicalAction; anchor: { x: number; y: number }; pending?: { tracks: Track[]; mode: "append" | "next" } } | null>(null);
   let generation = 0;
+  let composerResolution: AbortController | null = null;
 
   const sourceLabels: Readonly<Record<string, string>> = {
     local: "Local files", jellyfin: "Jellyfin", subsonic: "Subsonic", spotify: "Spotify", musicbrainz: "MusicBrainz",
@@ -60,14 +61,16 @@
     if (availability === "all" && !source) return snapshot.index;
     return buildClassicalIndex(snapshot.entries.filter(({ track }) =>
       (availability === "all" || isLocalTrack(track) === (availability === "local"))
-      && (!source || sourceKey(track.provider) === source)));
+      && (!source || sourceKey(track.provider) === source)), snapshot.index.grouping);
   });
   const workKey = $derived(browserState.workKey ?? null);
   const composerKey = $derived(browserState.composerKey ?? null);
-  const work = $derived(workKey ? index?.works.get(workKey) ?? null : null);
+  const work = $derived(workKey && index ? index.works.get(resolveClassicalWorkKey(index, workKey)) ?? null : null);
   const composer = $derived.by(() => {
     const key = work ? work.composerKey : composerKey;
-    return key === null ? null : index?.composers.find(entry => entry.key === key) ?? null;
+    if (key === null || !index) return null;
+    const resolvedKey = resolveClassicalComposerKey(index, key);
+    return index.composers.find(entry => entry.key === resolvedKey) ?? null;
   });
   const descending = $derived(browserState.entityDescending);
   const direction = $derived(descending ? -1 : 1);
@@ -99,11 +102,18 @@
 
   async function load() {
     const request = ++generation;
+    composerResolution?.abort();
     if (!snapshot) loading = true;
     error = "";
     try {
       const next = await loadClassicalLibrary(call);
-      if (request === generation) snapshot = next;
+      if (request === generation) {
+        snapshot = next;
+        composerResolution = new AbortController();
+        void enrichClassicalComposerLinks(call, next, composerResolution.signal, enriched => {
+          if (request === generation) snapshot = enriched;
+        });
+      }
     } catch (failure) {
       if (request === generation) error = failure instanceof Error ? failure.message : String(failure);
     } finally {
@@ -117,6 +127,7 @@
     window.addEventListener("library-entities-refreshed", refresh);
     return () => {
       generation++;
+      composerResolution?.abort();
       window.removeEventListener("library-changed", refresh);
       window.removeEventListener("library-entities-refreshed", refresh);
     };

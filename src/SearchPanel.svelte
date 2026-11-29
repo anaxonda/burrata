@@ -56,7 +56,7 @@
   ];
   let {
     query: initialQuery = "", navigationSnapshotKey = null, initialSources, availableSources, sourceCapabilities = {}, searchSource, enrichSource, enrichTrack, searchPreset, startupReadStorage,
-    onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onPlaylistTracks, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
+    onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onPlaylistTracks, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
     onPlayChapter = () => {}, onQueueChapter = () => {}, onDownloadChapter = () => {}, onInfoChapter = () => {}, onInspectedChapters,
     playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false, showProviderCounts = true,
     automationSearch = null, automationSearchCancelled = null, onAutomationSearchComplete = () => {},
@@ -67,7 +67,7 @@
     searchSource?: (request: { query: string; sourceIds: string[]; kinds: string[]; cursor?: string | null; limit: number; exactVideoUrl?: boolean }) => Promise<SearchPage>;
     enrichSource?: (url: string) => Promise<Candidate>;
     enrichTrack?: (track: Track) => Promise<Track>;
-    onArtist?: (artist: ArtistRef, name?: string, linkedArtistRefs?: readonly ArtistRef[], artworkUrl?: string | null) => void; searchArtists?: (query: string) => Promise<ArtistSearchResult[]>; searchSuggestionsEnabled?: boolean; onArtistTrack?: (track: Track) => void; onAlbum?: (album: ArtistReleaseRef) => void; onSearchAlbumYouTube?: (title: string, artist?: string | null) => void; onTrackAlbum?: (track: Track, fromLibrary?: boolean) => void | Promise<void>;
+    onArtist?: (artist: ArtistRef, name?: string, linkedArtistRefs?: readonly ArtistRef[], artworkUrl?: string | null) => void; searchArtists?: (query: string) => Promise<ArtistSearchResult[]>; searchSuggestionsEnabled?: boolean; onArtistTrack?: (track: Track) => void; onAlbum?: (album: ArtistReleaseRef) => void; onSearchAlbumYouTube?: (title: string, artist?: string | null) => void; onDownloadAlbum?: (release: ArtistReleaseRef) => void | Promise<void>; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => void; onTrackAlbum?: (track: Track, fromLibrary?: boolean) => void | Promise<void>;
     loadArtistProfile?: (artist: ArtistRef) => Promise<{ imageUrl?: string | null }>;
     onRemoteResult?: (row: SearchRow) => void;
     onOpenBandcampPlaylist?: (url: string) => void;
@@ -2119,11 +2119,34 @@
 
 {#if albumSourceMenu}
   {@const alternatives = mergedGroupByRow.get(identity(albumSourceMenu.row))?.items ?? []}
+  {@const release = albumSourceMenu.row.kind === "album" ? rowAlbum(albumSourceMenu.row) : null}
   <ActionMenu label={`Actions for ${albumSourceMenu.row.title}`} title={albumSourceMenu.row.title} anchor={albumSourceMenu.anchor} onClose={() => albumSourceMenu = null}>
+    {#if release && onDownloadAlbum && alternatives.length < 2}<button type="button" onclick={() => { albumSourceMenu = null; void onDownloadAlbum?.(release); }}><MenuIcon name="download" /><span>Download album</span></button>{/if}
+    {#if release && onSearchAlbumSoulseek}<button type="button" onclick={() => { albumSourceMenu = null; onSearchAlbumSoulseek?.(release); }}><MenuIcon name="search" /><span>Search album on Soulseek</span></button>{/if}
     <div class="source-row">
       {#if albumSourceMenu.row.kind === "album" && onSearchAlbumYouTube}<button type="button" onclick={() => { const row = albumSourceMenu?.row; albumSourceMenu = null; if (row) onSearchAlbumYouTube?.(row.title, rowAlbum(row)?.credits.map(credit => credit.name).join(" ") || row.subtitle); }}><MenuIcon name="search" /><span>Search YouTube</span></button>{/if}
       {#if albumSourceMenu.row.url}<a class="source-link" href={albumSourceMenu.row.url} target="_blank" rel="noreferrer" onclick={() => albumSourceMenu = null}><MenuIcon name="external" /><span>{albumSourceMenu.row.kind === "album" ? "Open album source" : "Open source"}</span></a>{/if}
-      {#if alternatives.length > 1}<details class="catalog-alternatives"><summary>Sources and editions · {alternatives.length}</summary><ul>{#each alternatives as alternative (identity(alternative))}<li><span>{sourceName(alternative.sourceId)} · {alternative.title}{alternative.subtitle ? ` · ${alternative.subtitle}` : ""}</span>{#if nonTrackAction(alternative)}<button onclick={() => { openNonTrackResult(alternative, false); albumSourceMenu = null; }}>Open in {sourceName(alternative.sourceId)}</button>{:else if alternative.url}<a href={alternative.url} target="_blank" rel="noreferrer">Open {sourceName(alternative.sourceId)} ↗</a>{/if}</li>{/each}</ul></details>{/if}
+      {#if alternatives.length > 1}
+        <details class="catalog-alternatives">
+          <summary>Sources and editions · {alternatives.length}</summary>
+          <ul>
+            {#each alternatives as alternative (identity(alternative))}
+              {@const edition = alternative.kind === "album" ? rowAlbum(alternative) : null}
+              <li>
+                <span>{sourceName(alternative.sourceId)} · {alternative.title}{alternative.subtitle ? ` · ${alternative.subtitle}` : ""}</span>
+                {#if nonTrackAction(alternative)}
+                  <button onclick={() => { openNonTrackResult(alternative, false); albumSourceMenu = null; }}>Open in {sourceName(alternative.sourceId)}</button>
+                {:else if alternative.url}
+                  <a href={alternative.url} target="_blank" rel="noreferrer">Open {sourceName(alternative.sourceId)} ↗</a>
+                {/if}
+                {#if edition && onDownloadAlbum}
+                  <button type="button" onclick={() => { albumSourceMenu = null; void onDownloadAlbum?.(edition); }}>Download from {sourceName(alternative.sourceId)}</button>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        </details>
+      {/if}
     </div>
   </ActionMenu>
 {/if}
