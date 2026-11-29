@@ -791,8 +791,8 @@
         if (!primary || !getReleaseTracks) { editionPairsInFlight.delete(key); break; }
         try {
           const [left, right] = await Promise.all([
-            releaseTrackCache[a.sourceUrl] ?? getReleaseTracks(a, releaseArtist(a, primary)),
-            releaseTrackCache[b.sourceUrl] ?? getReleaseTracks(b, releaseArtist(b, primary)),
+            releaseTrackCache[a.sourceUrl] ?? requestReleaseTracks(a, releaseArtist(a, primary), generation),
+            releaseTrackCache[b.sourceUrl] ?? requestReleaseTracks(b, releaseArtist(b, primary), generation),
           ]);
           if (generation !== requestGeneration) break;
           if (expandedRelease) break;
@@ -870,30 +870,34 @@
     return task;
   }
 
+  function requestReleaseTracks(release: ArtistReleaseRef, artist: ArtistRef, generation: number): Promise<Track[]> {
+    const load = getReleaseTracks;
+    if (!load) return Promise.resolve([]);
+    const key = `${generation}:${artist.provider}:${artist.id}:${release.sourceUrl}`;
+    const existing = releaseTrackLoads.get(key);
+    if (existing) return existing;
+    const task = Promise.resolve().then(() => load(release, artist)).finally(() => {
+      if (releaseTrackLoads.get(key) === task) releaseTrackLoads.delete(key);
+    });
+    releaseTrackLoads.set(key, task);
+    return task;
+  }
+
   async function loadReleaseTracks(release: ArtistReleaseRef) {
     if (!selectedArtist || !getReleaseTracks) return releaseTrackCache[release.sourceUrl] ?? [];
     if (releaseTrackCache[release.sourceUrl]) return releaseTrackCache[release.sourceUrl];
     const generation = requestGeneration;
     const artist = releaseArtist(release, selectedArtist.artist);
-    const key = `${generation}:${artist.provider}:${artist.id}:${release.sourceUrl}`;
-    const existing = releaseTrackLoads.get(key);
-    if (existing) return existing;
     loadingRelease = { ...loadingRelease, [release.sourceUrl]: true }; releaseLoadErrors = { ...releaseLoadErrors, [release.sourceUrl]: "" };
-    let task!: Promise<Track[]>;
-    task = (async () => {
-      try {
-        const result = await getReleaseTracks(release, artist);
-        if (generation !== requestGeneration) return [];
-        releaseTrackCache = { ...releaseTrackCache, [release.sourceUrl]: result };
-        return result;
-      } catch (cause) { if (generation === requestGeneration) releaseLoadErrors = { ...releaseLoadErrors, [release.sourceUrl]: message(cause) }; return []; }
-      finally {
-        if (releaseTrackLoads.get(key) === task) releaseTrackLoads.delete(key);
-        if (generation === requestGeneration) { const next = { ...loadingRelease }; delete next[release.sourceUrl]; loadingRelease = next; }
-      }
-    })();
-    releaseTrackLoads.set(key, task);
-    return task;
+    try {
+      const result = await requestReleaseTracks(release, artist, generation);
+      if (generation !== requestGeneration) return [];
+      releaseTrackCache = { ...releaseTrackCache, [release.sourceUrl]: result };
+      return result;
+    } catch (cause) { if (generation === requestGeneration) releaseLoadErrors = { ...releaseLoadErrors, [release.sourceUrl]: message(cause) }; return []; }
+    finally {
+      if (generation === requestGeneration) { const next = { ...loadingRelease }; delete next[release.sourceUrl]; loadingRelease = next; }
+    }
   }
 
   async function toggleRelease(group: { key: string; editions: ArtistReleaseRef[] }) {

@@ -1013,6 +1013,40 @@ describe("ArtistPage", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("shares a pending background edition track request when the user opens Tracks", async () => {
+    vi.useFakeTimers();
+    try {
+      const primary = artist("proof-overlap", "Big Thief");
+      const linked = { provider: "youtube-music", id: "UCabcdefghijklmnopqrstuv" } as const;
+      const mb = release("mb-overlap", "Proof Album", "https://musicbrainz.org/release/mb-overlap", "Album");
+      const yt: ArtistReleaseRef = { ...mb, release: { provider: linked.provider, id: "yt-overlap" }, sourceUrl: "https://music.youtube.com/browse/MPREb_overlap" };
+      const resolutions = new Map<string, (tracks: Track[]) => void>();
+      const getReleaseTracks = vi.fn((edition: ArtistReleaseRef) => new Promise<Track[]>(resolve => resolutions.set(edition.sourceUrl, resolve)));
+      const target = render({ initialArtistRef: primary.artist, initialSection: "releases", getReleaseTracks,
+        getArtistProfile: async () => ({ ...profile(primary, emptyReleasePage(primary.artist.id, [mb])), links: [{ label: "YouTube Music", url: `https://music.youtube.com/channel/${linked.id}` }] }),
+        getArtistReleases: async (ref: ArtistRef) => ({ ...emptyReleasePage(ref.id, [ref.provider === linked.provider ? yt : mb]), artist: ref }),
+      });
+      await settle();
+      expect(target.querySelectorAll(".release-card")).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(800);
+      expect(getReleaseTracks.mock.calls.map(([edition]) => edition.sourceUrl)).toEqual(expect.arrayContaining([mb.sourceUrl, yt.sourceUrl]));
+
+      const tracksButton = target.querySelector<HTMLButtonElement>('.release-actions button[aria-expanded="false"]')!;
+      tracksButton.click();
+      await settle();
+      expect(getReleaseTracks).toHaveBeenCalledTimes(2);
+
+      for (const [sourceUrl, resolve] of resolutions) {
+        resolve([{ id: sourceUrl, provider: "catalog", providerId: sourceUrl, sourceUrl, artist: "Big Thief", title: "Requested Track", durationSeconds: 180, favorite: false, provenance: {} }]);
+      }
+      await settle();
+      expect(target.textContent).toContain("Requested Track");
+      // Expansion can fall back to a later peer probe after the shared requests settle.
+      for (const resolve of resolutions.values()) resolve([]);
+      await settle();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("loads MusicBrainz editions only on request and uses the selected exact edition for tracks", async () => {
     const ref = artist("lazy-editions", "Edition Artist");
     const group = release("group-lazy", "Lazy Album", "https://musicbrainz.org/release-group/group-lazy", "Album");
