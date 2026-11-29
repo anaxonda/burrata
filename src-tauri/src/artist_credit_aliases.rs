@@ -1679,11 +1679,12 @@ pub(crate) fn cached_verified_spotify_recording_alias_tracks(
     cached_verified_spotify_recording_alias_tracks_with_context(store, track, &mut Vec::new())
 }
 
-fn cached_verified_spotify_recording_alias_tracks_with_context(
+/// A cache-backed recording binding for the unchanged exact Spotify row.
+/// Embedded provenance never supplies a MusicBrainz identity by itself.
+pub(crate) fn cached_verified_spotify_recording_occurrence(
     store: &Store,
     track: &Track,
-    credit_sets: &mut Vec<VerifiedCreditSet>,
-) -> Vec<Track> {
+) -> Option<crate::artists::ReleaseOccurrence> {
     if track.provider != "spotify"
         || !valid_spotify_id(&track.provider_id)
         || track.id != format!("spotify:{}", track.provider_id)
@@ -1695,7 +1696,7 @@ fn cached_verified_spotify_recording_alias_tracks_with_context(
             .duration_seconds
             .is_some_and(|seconds| !seconds.is_finite() || seconds <= 0.0 || seconds > 86_400.0)
     {
-        return Vec::new();
+        return None;
     }
     // Embedded provenance can outlive a provider album change or be edited with
     // the library row. Always bind it to the cache written by the exact provider
@@ -1704,30 +1705,30 @@ fn cached_verified_spotify_recording_alias_tracks_with_context(
     let Some(context) =
         crate::remote_playlists::read_verified_spotify_track_context(store, &track.provider_id)
     else {
-        return Vec::new();
+        return None;
     };
     if context.title != track.title || context.artist != track.artist {
-        return Vec::new();
+        return None;
     }
     if let (Some(actual), Some(expected)) = (track.duration_seconds, context.duration_ms) {
         if !actual.is_finite()
             || actual <= 0.0
             || ((actual * 1000.0).round() as u64).abs_diff(expected) > 5_000
         {
-            return Vec::new();
+            return None;
         }
     } else if context.duration_ms.is_some() != track.duration_seconds.is_some() {
-        return Vec::new();
+        return None;
     }
     if let Some(embedded) = track.provenance.get("recordingContext") {
         let Some(id) = embedded.get("albumId").and_then(Value::as_str) else {
-            return Vec::new();
+            return None;
         };
         if !valid_spotify_id(id)
             || id != context.album_id
             || embedded["albumUri"].as_str() != Some(format!("spotify:album:{id}").as_str())
         {
-            return Vec::new();
+            return None;
         }
     }
     let album_id = context.album_id;
@@ -1738,7 +1739,7 @@ fn cached_verified_spotify_recording_alias_tracks_with_context(
     )
     .ok()
     .flatten() else {
-        return Vec::new();
+        return None;
     };
     if occurrence.spotify_album_id != album_id
         || occurrence.spotify_track_id != track.provider_id
@@ -1756,8 +1757,19 @@ fn cached_verified_spotify_recording_alias_tracks_with_context(
         || !valid_mbid(&occurrence.musicbrainz_recording_id)
         || !valid_mbid(&occurrence.musicbrainz_track_id)
     {
-        return Vec::new();
+        return None;
     }
+    Some(occurrence)
+}
+
+fn cached_verified_spotify_recording_alias_tracks_with_context(
+    store: &Store,
+    track: &Track,
+    credit_sets: &mut Vec<VerifiedCreditSet>,
+) -> Vec<Track> {
+    let Some(occurrence) = cached_verified_spotify_recording_occurrence(store, track) else {
+        return Vec::new();
+    };
     let Ok(Some(release)) =
         store.get_provider_cache(RELEASE_CACHE, &occurrence.musicbrainz_release_id)
     else {

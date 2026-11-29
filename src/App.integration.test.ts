@@ -3508,19 +3508,29 @@ describe("saved recording navigation", () => {
     expect([...playlistMenu.querySelectorAll<HTMLButtonElement>("button")].some((item) => menuActionText(item) === "Add to queue")).toBe(false);
   });
 
-  it("removes one recording directly from its active playlist only", async () => {
+  it("explicitly removes all occurrences of a recording from the active playlist only", async () => {
     delayedBrowserImports = Promise.resolve([]);
+    const unrelated = { ...collectionTrack, id: "unrelated-playlist-recording", title: "Unrelated Playlist Recording", provenance: { playlistPosition: 3 } };
+    mockCollectionRows = [
+      { ...collectionTrack, provenance: { playlistPosition: 1 } },
+      { ...collectionTrack, provenance: { playlistPosition: 2 } },
+      unrelated,
+    ];
+    automationTrackLookup = [collectionTrack, unrelated];
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
     collectionCard().click(); await settle();
+    expect([...document.querySelectorAll(".shared-track-list .track-title")].filter(item => item.textContent?.trim() === "Existing Collection Member")).toHaveLength(2);
     mocks.call.mockClear();
-    await chooseTrackAction("Remove from playlist", "Existing Collection Member");
+    await chooseTrackAction("Remove all occurrences of this recording", "Existing Collection Member");
     expect(mocks.call).toHaveBeenCalledWith("remove_from_collection", { collectionId: "collection-full", trackIds: [collectionTrack.id] });
     expect(mocks.call.mock.calls.filter(([command]) => command === "remove_from_collection")).toHaveLength(1);
     expect(document.querySelector(".shared-track-list")?.textContent).not.toContain("Existing Collection Member");
+    expect(document.querySelector(".shared-track-list")?.textContent).toContain("Unrelated Playlist Recording");
+    expect(document.body.textContent).toContain("Removed all occurrences of this recording from the playlist.");
     expect(collectionCard("Empty Collection")).not.toBeNull();
-    expect(mocks.call).toHaveBeenCalledWith("list_track_prefix", expect.objectContaining({view:"collections",collectionId:"collection-full",limit:1}));
+    expect(mocks.call).toHaveBeenCalledWith("list_track_prefix", expect.objectContaining({view:"collections",collectionId:"collection-full",limit:3}));
     expect(mocks.call.mock.calls.some(([command]) => command === "list_tracks")).toBe(false);
   });
 

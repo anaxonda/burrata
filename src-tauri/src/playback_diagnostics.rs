@@ -737,6 +737,7 @@ fn bool_key(key: &str) -> bool {
             | "localSource"
             | "background"
             | "attempted"
+            | "fingerprintAvailable"
             | "waitedForGate"
             | "lossless"
             | "candidateArtistMetadataPresent"
@@ -1082,12 +1083,21 @@ fn enum_values(key: &str) -> Option<&'static [&'static str]> {
         "releaseLookupOutcome" => Some(&[
             "found", "ineligible", "missing_release", "artist_conflict",
             "edition_conflict", "album_not_found", "album_request_failed",
-            "missing_track", "track_conflict", "recording_unconfirmed", "timeout",
+            "missing_track", "track_conflict", "recording_unconfirmed",
+            "recording_lookup_timeout", "timeout",
         ]),
         "deezerRecoveryOutcome" => Some(&[
             "explicit_source", "fallback_disabled", "ineligible_failure",
             "insufficient_time", "extraction_budget",
-            "fingerprint_unavailable", "no_nomination", "unverified", "verified",
+            "fingerprint_unavailable", "no_nomination", "nomination_not_ready", "candidate_excluded",
+            "occurrence_unconfirmed", "occurrence_conflict", "nomination_lookup_timeout",
+            "task_cancelled", "release_lookup_failed", "task_failed",
+            "unverified", "verified",
+        ]),
+        "releaseLookupOrigin" => Some(&["deezerNomination"]),
+        "lastfmCatalogLeadOutcome" => Some(&[
+            "used", "no_lead", "conflict", "unverified", "timeout", "not_sparse",
+            "retry_failed", "insufficient_time",
         ]),
         "preparationKind" => Some(&["searchResult", "radioSource", "queueNext", "webviewNext"]),
         "outcome" => Some(&[
@@ -1374,6 +1384,7 @@ pub(crate) fn phase_is_allowed(value: &str) -> bool {
             | "youtube_music_album_position"
             | "isrc_crosswalk_lookup_end"
             | "deezer_release_recovery"
+            | "lastfm_catalog_lead"
             | "isrc_release_lookup"
             | "isrc_release_verification"
             | "spotify_track_role_context"
@@ -2217,13 +2228,29 @@ mod tests {
     }
 
     #[test]
+    fn lastfm_catalog_lead_diagnostics_keep_outcome_without_query_or_identity() {
+        let mut lead = event(1);
+        lead["phase"] = json!("lastfm_catalog_lead");
+        lead["provider"] = json!("youtube");
+        lead["details"] = json!({"lastfmCatalogLeadOutcome":"timeout","query":"private","isrc":"USABC1234567"});
+        let sanitized = sanitize_event(lead.clone()).unwrap();
+        assert_eq!(sanitized.details["lastfmCatalogLeadOutcome"], "timeout");
+        assert_eq!(sanitized.details.len(), 1);
+        lead["details"]["lastfmCatalogLeadOutcome"] = json!("private failure");
+        assert!(sanitize_event(lead).unwrap().details.get("lastfmCatalogLeadOutcome").is_none());
+    }
+
+    #[test]
     fn deezer_recovery_retains_only_bounded_outcomes() {
         let mut recovery = event(1);
         recovery["phase"] = json!("deezer_release_recovery");
         recovery["provider"] = json!("deezer");
         for outcome in [
             "explicit_source", "fallback_disabled", "ineligible_failure", "insufficient_time",
-            "extraction_budget", "fingerprint_unavailable", "no_nomination", "unverified", "verified",
+            "extraction_budget", "fingerprint_unavailable", "no_nomination", "nomination_not_ready", "candidate_excluded",
+            "occurrence_unconfirmed", "occurrence_conflict", "nomination_lookup_timeout",
+            "task_cancelled", "release_lookup_failed", "task_failed",
+            "unverified", "verified",
         ] {
             recovery["details"] = json!({"deezerRecoveryOutcome": outcome, "rawError": "private"});
             let sanitized = sanitize_event(recovery.clone()).unwrap();
@@ -2233,6 +2260,10 @@ mod tests {
         }
         recovery["details"] = json!({"deezerRecoveryOutcome": "arbitrary provider response"});
         assert!(!sanitize_event(recovery).unwrap().details.contains_key("deezerRecoveryOutcome"));
+        assert_eq!(
+            sanitize_details(json!({"releaseLookupOrigin":"deezerNomination"}))["releaseLookupOrigin"],
+            "deezerNomination",
+        );
     }
 
     #[test]

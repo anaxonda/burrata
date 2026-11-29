@@ -10,7 +10,16 @@ pub(crate) async fn get(
     path: &str,
     query: &[(&str, String)],
 ) -> Result<Value, String> {
-    let mut url = reqwest::Url::parse(BASE)
+    get_at(client, BASE, path, query).await
+}
+
+pub(crate) async fn get_at(
+    client: &reqwest::Client,
+    base: &str,
+    path: &str,
+    query: &[(&str, String)],
+) -> Result<Value, String> {
+    let mut url = reqwest::Url::parse(base)
         .map_err(|_| "Invalid metadata endpoint")?
         .join(path)
         .map_err(|_| "Invalid metadata path")?;

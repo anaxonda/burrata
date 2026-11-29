@@ -2219,15 +2219,14 @@ async fn search_albums(
     state: State<'_, AppState>,
     query: String,
     page: Option<u32>,
+    candidate_only: Option<bool>,
 ) -> Result<artists::AlbumSearchPage> {
-    state
-        .artists
-        .search_albums(
-            &query,
-            page.unwrap_or(1),
-            &artist_credentials(state.connections.clone()).await?,
-        )
-        .await
+    let credentials = artist_credentials(state.connections.clone()).await?;
+    if candidate_only.unwrap_or(false) && page.unwrap_or(1) == 1 {
+        state.artists.search_album_candidates(&query, &credentials).await
+    } else {
+        state.artists.search_albums(&query, page.unwrap_or(1), &credentials).await
+    }
 }
 
 #[tauri::command]

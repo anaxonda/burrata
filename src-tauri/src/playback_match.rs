@@ -1286,6 +1286,16 @@ pub(super) fn verify_with_discogs_credit_variant_and_options_traced(
             resolved_assessment_diagnostic_details(&a),
         );
     }
+    // A Deezer nominee's metadata is a retrieval hint. Even an acceptable
+    // fresh assessment needs a fingerprint before any success evidence.
+    if let Some(trace) = trace.filter(|trace| trace.release_recovery_nomination) {
+        let mut pending = a;
+        if pending.action == MatchAction::Accept {
+            pending.action = MatchAction::Inspect;
+        }
+        trace.remember_resolved_rejection(&resolved, &pending);
+        return None;
+    }
     if a.action != MatchAction::Accept {
         if let Some(trace) = trace {
             trace.remember_resolved_rejection(&resolved, &a);
@@ -1298,7 +1308,7 @@ pub(super) fn verify_with_discogs_credit_variant_and_options_traced(
         resolved,
         &a,
         level,
-        store,
+        Some(store),
         extractor,
         &expected_id,
     ))
@@ -1312,7 +1322,7 @@ pub(super) fn accept_with_audio_fingerprint(
     candidate: &mut Candidate,
     rejection: super::ResolvedRejection,
     level: MatchLevel,
-    store: &Store,
+    evidence_store: Option<&Store>,
     recording_id: &str,
     score: f64,
 ) -> Option<VerifiedRecordingProof> {
@@ -1346,7 +1356,7 @@ pub(super) fn accept_with_audio_fingerprint(
         resolved,
         &assessment,
         level,
-        store,
+        evidence_store,
         true,
         &expected_id,
     ))
@@ -1358,7 +1368,7 @@ fn finish_accepted_verification(
     mut resolved: Candidate,
     a: &MatchAssessment,
     level: MatchLevel,
-    store: &Store,
+    evidence_store: Option<&Store>,
     extractor: bool,
     expected_id: &str,
 ) -> VerifiedRecordingProof {
@@ -1380,7 +1390,7 @@ fn finish_accepted_verification(
     });
     metadata["matching"] = json!({"evaluatorVersion":VERSION,"level":level,"assessment":a,"resolvedRecording":{"title":resolved.title,"artist":artist,"version":crate::recording_identity::parse_title(&resolved.title).version,"sourceId":resolved.id}});
     // Persist observations without stream URLs, credentials or raw provider responses.
-    if let Some(identity) = recording_identity_fingerprint(track) {
+    if let Some((store, identity)) = evidence_store.zip(recording_identity_fingerprint(track)) {
         let record = crate::storage::MatchingEvidenceRecord {
             schema_version: 1,
             evaluator_version: VERSION.into(),

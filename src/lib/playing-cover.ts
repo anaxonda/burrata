@@ -86,7 +86,7 @@ export async function findPlayingCover(track: Track, candidate: Candidate | null
     } catch { /* Fall through to a search. */ }
     if (!isCurrent()) return null;
     try {
-      const page = await call<{ items?: ArtistReleaseRef[] }>("search_albums", { query: `${artist} ${album}`, page: 1 });
+      const page = await call<{ items?: ArtistReleaseRef[] }>("search_albums", { query: `${artist} ${album}`, page: 1, candidateOnly: true });
       const url = Array.isArray(page?.items) ? matchingAlbumCover(page.items, artist, album) : null;
       if (url) return url;
     } catch { /* Fall through to the source thumbnail. */ }

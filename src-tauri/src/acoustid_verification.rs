@@ -491,6 +491,9 @@ pub(crate) struct Request<'a> {
     pub(crate) store: &'a Store,
     pub(crate) key: Option<String>,
     pub(crate) track: &'a Track,
+    /// Independently verified original-row identity from a native crosswalk.
+    pub(crate) verified_recording_id: Option<&'a str>,
+    pub(crate) persist_verdict: bool,
     pub(crate) candidate: &'a Candidate,
     pub(crate) assessment: &'a MatchAssessment,
     pub(crate) candidate_duration: Option<f64>,
@@ -513,9 +516,17 @@ where
     if !metadata_only_blockers(request.assessment) {
         return Outcome::Skipped(SkipReason::Ineligible);
     }
-    let Some(expected) = ExpectedRecording::from_track(request.track) else {
+    let Some(mut expected) = ExpectedRecording::from_track(request.track) else {
         return Outcome::Skipped(SkipReason::NoRecordingIdentity);
     };
+    if let Some(recording_id) = request.verified_recording_id {
+        if !valid_mbid(recording_id) || expected.recording_id.as_deref()
+            .is_some_and(|known| !known.eq_ignore_ascii_case(recording_id))
+        {
+            return Outcome::Skipped(SkipReason::NoRecordingIdentity);
+        }
+        expected.recording_id = Some(recording_id.to_ascii_lowercase());
+    }
     let Some(source) = supported_source(request.candidate) else {
         return Outcome::Skipped(SkipReason::UnsupportedSource);
     };
@@ -582,11 +593,13 @@ where
     let Some(verdict) = decide(&expected, &body) else {
         return Outcome::Skipped(SkipReason::InvalidResponse);
     };
-    let _ = request.store.set_retained_acoustid_verification(
-        &key,
-        &json!({"schemaVersion":1,"source":source,"recording":expected.cache_identity(),
-            "verdict":verdict,"checkedAt":chrono::Utc::now().to_rfc3339()}),
-    );
+    if request.persist_verdict {
+        let _ = request.store.set_retained_acoustid_verification(
+            &key,
+            &json!({"schemaVersion":1,"source":source,"recording":expected.cache_identity(),
+                "verdict":verdict,"checkedAt":chrono::Utc::now().to_rfc3339()}),
+        );
+    }
     Outcome::Verdict {
         verdict,
         cached: false,
@@ -834,6 +847,8 @@ mod tests {
                 store,
                 key: key.map(str::to_owned),
                 track,
+                verified_recording_id: None,
+                persist_verdict: true,
                 candidate: &candidate(),
                 assessment,
                 candidate_duration: Some(332.),
@@ -877,6 +892,43 @@ mod tests {
             cached_verdict(&store, &kunzel(), &candidate()),
             Some(Verdict::Confirmed { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn transient_verification_requires_the_bound_recording_and_caches_no_verdict() {
+        let (_directory, store) = store();
+        let mut track = kunzel();
+        track.provider = "spotify".into();
+        track.provenance = json!({});
+        let candidate = candidate();
+        let assessment = uncertain();
+        let mut expected = ExpectedRecording::from_track(&track).unwrap();
+        expected.recording_id = Some(REQUESTED.into());
+        let key = cache_key(&supported_source(&candidate).unwrap(), &expected);
+        for (id, confirmed) in [(OTHER, false), (REQUESTED, true)] {
+            let limiter = tokio::sync::Mutex::new(Limiter::default());
+            let transport = MockTransport::new(vec![(
+                200, json!({"status":"ok","results":[result(0.97, id, "Clair de lune")]}),
+            )]);
+            let outcome = verify_with(
+                Request {
+                    store: &store,
+                    key: Some("test-key".into()),
+                    track: &track,
+                    verified_recording_id: Some(REQUESTED),
+                    persist_verdict: false,
+                    candidate: &candidate,
+                    assessment: &assessment,
+                    candidate_duration: Some(332.0),
+                    deadline: Instant::now() + TOTAL_BUDGET,
+                },
+                |_| std::future::ready(Ok("AQAAfingerprint".into())),
+                &transport,
+                &limiter,
+            ).await;
+            assert_eq!(outcome.confirmed().is_some(), confirmed);
+            assert!(store.retained_acoustid_verification(&key).unwrap().is_none());
+        }
     }
 
     #[tokio::test]

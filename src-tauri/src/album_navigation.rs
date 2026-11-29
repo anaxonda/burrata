@@ -1756,7 +1756,7 @@ pub async fn resolve(state: &crate::AppState, track: &Track) -> Result<AlbumReso
     };
     let (source_timeline, album_search) = tokio::join!(
         source_timeline,
-        state.artists.search_albums(album, 1, &credentials)
+        state.artists.search_album_candidates(album, &credentials)
     );
     let page = match album_search {
         Ok(page) => page,

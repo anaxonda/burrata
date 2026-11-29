@@ -2674,9 +2674,9 @@ async fn search_provider_candidates(
     if provider == "youtube" {
         if let Some(query) = trace
             .as_ref()
-            .and_then(|trace| trace.verified_discogs_edition_query(track))
+            .and_then(|trace| trace.playback_release_retrieval_query(track))
         {
-            // Prioritize the verified edition within the existing query budget.
+            // Prioritize release context within the existing query budget.
             queries.retain(|text| text != &query);
             queries.insert(0, query);
         }
@@ -8283,6 +8283,15 @@ impl AcquisitionManager {
             *slot = Some(service);
         }
     }
+    pub(crate) async fn playback_lastfm_catalog_retrieval_query(
+        &self,
+        track: &Track,
+        candidates: &[Candidate],
+    ) -> Result<String, &'static str> {
+        crate::artists::ArtistService::new(self.inner.store.clone()).map_err(|_| "unverified")?
+            .lastfm_catalog_retrieval_query(track, candidates).await
+    }
+
     /// Refresh provider metadata for one playback request without saving a library row.
     pub(crate) async fn refresh_playback_catalog_track(
         &self,
@@ -9473,7 +9482,7 @@ impl AcquisitionManager {
             .then(|| {
                 trace
                     .as_ref()?
-                    .verified_discogs_edition_query(&search_track)
+                    .playback_release_retrieval_query(&search_track)
             })
             .flatten();
         let alternate_titles = trace
@@ -9526,7 +9535,7 @@ impl AcquisitionManager {
             None
         };
         let query_trace = trace.clone();
-        self.inner
+        let found = self.inner
             .search_cache
             .get_or_search_cancelled_observed_decided_with_deadline(
                 key,
@@ -9569,14 +9578,20 @@ impl AcquisitionManager {
                         let search_track = &search_track;
                         let alternate_artist = alternate_artist.as_deref();
                         let alternate_titles = &alternate_titles;
+                        let lastfm_query = query_trace.as_ref().and_then(|trace| trace.lastfm_catalog_retrieval_query());
                         let cancel = cancel.clone();
                         async move {
-                            let queries = playback_music_catalog_queries_with_title_alternatives(
+                            let mut queries = playback_music_catalog_queries_with_title_alternatives(
                                 search_track,
                                 alternate_artist,
                                 alternate_titles,
                                 settings,
                             );
+                            if let Some(query) = lastfm_query {
+                                queries.retain(|text| text != query);
+                                queries.insert(0, query.to_owned());
+                                queries.truncate(2);
+                            }
                             let classical_album =
                                 crate::spotify_catalog_identity::numbered_movement_album_request(search_track);
                             let mut queries = queries.into_iter();
@@ -9681,7 +9696,11 @@ impl AcquisitionManager {
                     Ok((completed, flat_complete && catalog_complete))
                 },
             )
-            .await
+            .await?;
+        if let Some(trace) = query_trace {
+            trace.remember_lastfm_catalog_leads(track, &found);
+        }
+        Ok(found)
     }
 
     pub async fn find_preview_candidates(

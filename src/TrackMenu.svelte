@@ -51,7 +51,7 @@
   {#if onOpenMpv}<button onclick={()=>action(onOpenMpv!)}><MenuIcon name="window"/><span>Open in mpv</span></button>{/if}
   {#if onMoreInfo}<button onclick={() => action(onMoreInfo)}><MenuIcon name="search"/><span>Search for more info</span></button>{/if}
   {#if onSelect}<button class="menu-section" onclick={() => action(onSelect!)}><MenuIcon name="select"/><span>Select for batch actions</span></button>{/if}
-  {#if onRemove}<button class="menu-section destructive" onclick={() => action(onRemove!)}><MenuIcon name="remove"/><span>Remove from playlist</span></button>{/if}
+  {#if onRemove}<button class="menu-section destructive" onclick={() => action(onRemove!)}><MenuIcon name="remove"/><span>Remove all occurrences of this recording</span></button>{/if}
 </ActionMenu>
 <style>
   .catalog-alternative{padding-inline-start:18px}.catalog-alternative small{display:block;color:var(--muted);font-size:.75rem}
