@@ -1824,27 +1824,13 @@ fn structured_primary_credits(track: &Track, fallback_artist: &str) -> Vec<Strin
             .unwrap_or_default();
     }
     let identity = RecordingIdentity::from_track(track);
-    let mut credits = identity
+    let credits = identity
         .credits
         .into_iter()
         .filter(|credit| crate::recording_identity::is_primary_performer_role(&credit.role))
         .map(|credit| credit.name)
         .filter(|name| !name.trim().is_empty())
         .collect::<Vec<_>>();
-    // MoBlack's Sambei credits and the Beatport release both spell the name
-    // NOTHANKYOU. Traxsource's occurrence has an extra U. Apply the correction
-    // to this catalog occurrence only, and keep saved/user-edited tags intact.
-    // https://moblack.bandcamp.com/track/sambei
-    // https://www.beatport.com/release/sambei/7598231
-    if track.provider == "traxsource"
-        && track.provider_id == "15140553"
-        && track.source_url == "https://www.traxsource.com/track/15140553/sambei-extended-mix"
-        && track.title == "Sambei"
-        && track.provenance["manualFields"]["artistCredits"] != true
-        && credits == ["Eran Hersh", "Aycond", "NOTHANKYOUU"]
-    {
-        credits[2] = "NOTHANKYOU".into();
-    }
     // A structured row preserves each credited artist as an atomic name even
     // when it is not complete enough to close the request's performer set.
     if !credits.is_empty() {
@@ -12158,8 +12144,8 @@ mod video_edition_fallback_tests {
                 MatchAction::Accept
             );
         }
-        // A tighter configured limit never removes a candidate inside the
-        // usual Flexible tolerance (20.5 s of 30.7 s here)...
+        // A named performance requires the separate different-lengths option
+        // even when its runtime fits the ordinary Flexible tolerance.
         let shorter_limit = FlexibleMatchingOptions {
             max_shorter_by_seconds: 10,
             ..policy.clone()
@@ -12178,15 +12164,22 @@ mod video_edition_fallback_tests {
                     options
                 )
                 .action,
-                MatchAction::Accept
+                MatchAction::Reject
             );
         }
-        // ...and beyond the tolerance an exceeded limit still rejects.
+        let mut inside_bound = candidate.clone();
+        inside_bound.duration_seconds = Some(175.);
+        assert_eq!(
+            assess_with_options(&request, &inside_bound, MatchLevel::Flexible, MatchStage::Resolved, &policy).action,
+            MatchAction::Accept
+        );
+        // Larger differences also reject when the option or its bound disallows them.
         let mut much_shorter = candidate.clone();
         much_shorter.duration_seconds = Some(170.);
         for (options, expected) in [
             (&shorter_limit, MatchAction::Reject),
             (&lengths_off, MatchAction::Reject),
+            (&policy, MatchAction::Reject),
         ] {
             assert_eq!(
                 assess_with_options(
