@@ -5870,7 +5870,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   async function discoverArtistRef(artist: ArtistRef, initialSection: "overview" | "releases" | "tracks" = "overview", linked: readonly ArtistRef[] = [], name = "", providerOnly = false, artworkUrl?: string | null) {
     rememberRoute();
     spotifyNavigationSnapshotKey = null;
-    spotifyArtistId = "";
+    spotifyArtistId = providerOnly && artist.provider === "spotify" ? artist.id : "";
     spotifyAlbumId = "";
     const previousSpotifyArtist = spotifyArtistSearchFallback;
     spotifyArtistSearchFallback = artist.provider === "spotify" ? {

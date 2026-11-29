@@ -73,7 +73,11 @@
 
   function listedAlbumCount(entry: LibraryEntity) {
     const saved = knownSavedCount(entry);
-    return saved === null ? countLabel(entry.trackCount, 'server track') : countLabel(saved, 'saved track');
+    if (saved === null) return countLabel(entry.trackCount, 'server track');
+    if (entry.totalTracks != null && entry.totalTracks > saved) {
+      return `${saved} of ${countLabel(entry.totalTracks, 'track')} saved`;
+    }
+    return countLabel(saved, 'saved track');
   }
 
   function readSavedAlbum(entry: LibraryEntity, isCurrent: () => boolean) {

@@ -252,7 +252,7 @@ describe('saved library views', () => {
     }));
     expect(call.mock.calls.some(([command, args]) => command === 'list_library_entity_tracks' && args?.id === first.id)).toBe(false);
     expect(card.querySelector('.expanded-tracks')?.textContent).toContain(song.title);
-    expect(card.querySelector('.album-card-meta')?.textContent).toContain('1 saved track');
+    expect(card.querySelector('.album-card-meta')?.textContent).toContain('1 of 12 tracks saved');
     card.querySelector<HTMLButtonElement>('[aria-label="Play saved tracks for Shared Album"]')!.click();
     await settle();
     expect(props.onPlay).toHaveBeenCalledWith(song, [song], 0);

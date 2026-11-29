@@ -35,6 +35,10 @@ Integration completed on `codex/integration-0.1.66` through `b527941`. The backu
 
 ## Release 0.1.66 checklist
 
+The full Luna 6 frontend run on the code through `3249d0c` finished with 2,022 passed and 15 failed across 182 files (233.05 s Vitest, 1,047,092 KiB peak RSS, zero swap). Ten first failures pointed to earlier album-card markup. The other five exposed Library album saved/total counts and the explicitly selected Spotify-only artist route. The focused rerun and a new whole-suite result remain separate gates.
+
+Claude checked the fixes before testing. General artist entry keeps the shared page. The explicit **Open in Spotify** menu action takes the user to the provider-specific Spotify view, preserving its album actions, artwork fallback, and Back/Forward snapshots. The shared Discography toggle remains a separate in-place control. Compact Library cards use a saved-of-total label for partial albums and a simple saved count for complete ones. The 15 named failures passed on rerun (20.63 s, 1,002,368 KiB peak RSS), and all 33 Library Browser tests passed (7.29 s, 402,364 KiB peak RSS). Both used one worker and zero swap.
+
 Frontend qualification on 2026-11-29 used a Luna 6 agent and one Vitest worker. The 13-file focused run passed 289 tests and found three failures in Search and Now Playing (25.03 s, 401,696 KB peak RSS). After the fixes, `npx vitest run --configLoader runner --maxWorkers=1 src/SearchPanel.test.ts src/NowPlayingView.test.ts src/LibraryComposers.test.ts` passed all 136 tests (13.89 s, 397,288 KB peak RSS). This verifies the focused frontend paths. Production build and live playback qualification are pending.
 
 Luna 6 rebuilt the current production frontend at `cd570a33` after the Queue Undo review. The 2 GiB no-swap scope completed in 8.70 s at 1,060,136 KiB peak RSS, exit 0. The sorted dist manifest SHA-256 is `297b2e1d2d5b609e5b3c69233b5f9da76cf03b6c7b64828babfc321248357f6b`. The existing Vite dynamic-import and chunk-size advisories remain. This verifies the frontend bundle for the current code; native compilation is separate.

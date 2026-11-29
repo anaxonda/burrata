@@ -60,7 +60,7 @@ describe("Spotify artwork visibility", () => {
     searchImage.dispatchEvent(new Event("error")); await settle();
     expect(target.querySelector(".hero img")).toBeNull();
     expect(target.querySelector(".hero .placeholder")).not.toBeNull();
-    expect(target.querySelector<HTMLImageElement>(".album img")?.src).toBe(releaseArt);
+    expect(target.querySelector<HTMLImageElement>(".album-card .card-art img")?.src).toBe(releaseArt);
   });
 
   it("renders artwork on Spotify profile search choices", async () => {

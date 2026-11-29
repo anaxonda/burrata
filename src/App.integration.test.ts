@@ -1387,7 +1387,7 @@ describe("saved library navigation", () => {
     });
     const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
     [...document.querySelectorAll<HTMLButtonElement>(".library-view-tabs button")].find(button => button.textContent === "Albums")!.click(); await settle();
-    document.querySelector<HTMLButtonElement>(".entity-card")!.click(); await settle();
+    document.querySelector<HTMLButtonElement>(".entity-card .album-title")!.click(); await settle();
     expect(document.querySelector(".album-detail h1")?.textContent).toBe("PROLIFIC");
     [...document.querySelectorAll<HTMLButtonElement>(".album-detail button")].find(button => button.textContent?.trim() === "Browse catalog")!.click(); await settle();
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("PROLIFIC Nipsey Hussle, Bino Rideaux");
@@ -1419,7 +1419,7 @@ describe("saved library navigation", () => {
     });
     const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
     [...document.querySelectorAll<HTMLButtonElement>(".library-view-tabs button")].find(button => button.textContent === "Albums")!.click(); await settle();
-    document.querySelector<HTMLButtonElement>(".entity-card")!.click(); await settle();
+    document.querySelector<HTMLButtonElement>(".entity-card .album-title")!.click(); await settle();
     [...document.querySelectorAll<HTMLButtonElement>(".album-detail button")].find(button => button.textContent?.trim() === "Browse catalog")!.click(); await settle();
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("PROLIFIC Nipsey Hussle, Bino Rideaux");
     expect(selectedSearchSource()).toBe("musicbrainz");
@@ -1451,7 +1451,7 @@ describe("saved library navigation", () => {
     });
     const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
     [...document.querySelectorAll<HTMLButtonElement>(".library-view-tabs button")].find(button => button.textContent === "Albums")!.click(); await settle();
-    document.querySelector<HTMLButtonElement>(".entity-card")!.click(); await settle();
+    document.querySelector<HTMLButtonElement>(".entity-card .album-title")!.click(); await settle();
     deferNextSources = true;
     [...document.querySelectorAll<HTMLButtonElement>(".album-detail button")].find(button => button.textContent?.trim() === "Browse catalog")!.click();
     await tick();
@@ -1574,7 +1574,7 @@ describe("saved library navigation", () => {
     });
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
     [...document.querySelectorAll<HTMLButtonElement>('.library-view-tabs button')].find(b=>b.textContent==='Albums')!.click();await settle();
-    document.querySelector<HTMLButtonElement>('.entity-card')!.click();await settle();
+    document.querySelector<HTMLButtonElement>('.entity-card .album-title')!.click();await settle();
     [...document.querySelectorAll<HTMLButtonElement>('.library-browser button')].find(b=>b.textContent==='Browse catalog')!.click();await settle();
     expect(mocks.call).toHaveBeenCalledWith('get_release_tracks',expect.objectContaining({artist:{provider:'musicbrainz',id:artistId},release:expect.objectContaining({release:{provider:'musicbrainz',id:releaseId}})}));
     expect(mocks.call.mock.calls.some(([command])=>command==='search_artists')).toBe(false);
@@ -1597,7 +1597,7 @@ describe("saved library navigation", () => {
     });
     const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
     [...document.querySelectorAll<HTMLButtonElement>(".library-view-tabs button")].find(button => button.textContent === "Albums")!.click(); await settle();
-    document.querySelector<HTMLButtonElement>(".entity-card")!.click(); await settle();
+    document.querySelector<HTMLButtonElement>(".entity-card .album-title")!.click(); await settle();
 
     expect(document.querySelector("main > header h1")?.textContent).toBe("Album");
     expect(document.querySelector(".album-detail h1")?.textContent).toBe("Borrowed Light");
@@ -4275,7 +4275,7 @@ describe("saved recording navigation", () => {
     [...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")!.click(); submitSearch(); await settle();
     document.querySelector<HTMLButtonElement>(".open-result")!.click(); await settle();
     await openSpotifyProviderFromSharedArtist();
-    document.querySelector<HTMLButtonElement>(".spotify-artist .album")!.click(); await settle();
+    document.querySelector<HTMLButtonElement>(".spotify-artist .album-card .album-title")!.click(); await settle();
     const minimum = document.querySelector<HTMLInputElement>('[aria-label="Minimum track duration"]')!;
     minimum.value = "200"; minimum.dispatchEvent(new Event("input", { bubbles: true })); await settle();
     expect(document.querySelectorAll(".shared-track-list li")).toHaveLength(1);
@@ -4335,7 +4335,7 @@ describe("saved recording navigation", () => {
     [...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")!.click(); submitSearch(); await settle();
     document.querySelector<HTMLButtonElement>(".open-result")!.click(); await settle();
     await openSpotifyProviderFromSharedArtist();
-    document.querySelector<HTMLButtonElement>(".spotify-artist .album")!.click(); await settle();
+    document.querySelector<HTMLButtonElement>(".spotify-artist .album-card .album-title")!.click(); await settle();
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click(); await settle();
     document.querySelector<HTMLButtonElement>('[aria-label="Go forward"]')!.click(); await settle();
     expect(document.querySelector(".spotify-artist h1")?.textContent).toContain("Snapshot Source Album");
@@ -4381,7 +4381,7 @@ describe("saved recording navigation", () => {
     document.querySelector<HTMLButtonElement>(".open-result")!.click(); await settle();
     await openSpotifyProviderFromSharedArtist();
     expect((document.querySelector(".spotify-artist .hero img") as HTMLImageElement)?.src).toBe(searchArtwork);
-    document.querySelector<HTMLButtonElement>(".spotify-artist .album")!.click(); await settle();
+    document.querySelector<HTMLButtonElement>(".spotify-artist .album-card .album-title")!.click(); await settle();
     const remoteCalls = () => mocks.call.mock.calls.filter(([command]) => command === "browse_remote_artist" || command === "browse_remote_album_tracks").length;
     const callsBeforeBack = remoteCalls();
     expect(document.querySelector(".spotify-artist h1")?.textContent).toBe("Route Album");
@@ -5181,7 +5181,7 @@ describe("saved recording navigation", () => {
     expect(mocks.call).not.toHaveBeenCalledWith("get_artist_profile", expect.anything());
     expect(mocks.call).not.toHaveBeenCalledWith("search_artists", expect.anything());
 
-    document.querySelector<HTMLButtonElement>(".spotify-artist .album")!.click();
+    document.querySelector<HTMLButtonElement>(".spotify-artist .album-card .album-title")!.click();
     await settle();
     const matchingCalls = () => mocks.call.mock.calls.filter(([command]) => command === "match_artist_playback_sources");
     expect(matchingCalls().map(([, args]) => (args as { sourceTracks: Track[] }).sourceTracks.length)).toEqual([200, 200, 101]);
@@ -11603,7 +11603,7 @@ describe("remote occurrence save wiring", () => {
     releaseSort.value = "title"; releaseSort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
     const artistPane = document.querySelector<HTMLElement>(".spotify-artist")!;
     artistPane.scrollTop = 275; artistPane.dispatchEvent(new Event("scroll"));
-    document.querySelector<HTMLButtonElement>(".spotify-artist .album")!.click(); await settle();
+    document.querySelector<HTMLButtonElement>(".spotify-artist .album-card .album-title")!.click(); await settle();
     expect(document.querySelector(".spotify-artist h1")?.textContent).toBe("History Album");
     expect([...document.querySelectorAll(".spotify-artist button")].some(button => /^(← Back|Back to releases)/.test(button.textContent ?? ""))).toBe(false);
     const sort = document.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;
@@ -11643,7 +11643,7 @@ describe("remote occurrence save wiring", () => {
     await settle();
     eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: { requestId: "open-duplicate-album", target: { kind: "spotify_artist", spotifyArtistId: artistId } } });
     await settle(); await settle();
-    document.querySelector<HTMLButtonElement>(".spotify-artist .album")!.click(); await settle();
+    document.querySelector<HTMLButtonElement>(".spotify-artist .album-card .album-title")!.click(); await settle();
     const artist = document.querySelector(".spotify-artist")!;
     artist.querySelector<HTMLButtonElement>(".start-selection")!.click(); await settle();
     const duplicateChecks = [...artist.querySelectorAll<HTMLInputElement>('[aria-label^="Select "]')];
