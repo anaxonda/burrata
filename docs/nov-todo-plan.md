@@ -264,6 +264,7 @@ Run on the qualified binary from a recorded commit, by Luna testing agents throu
 ### Interaction and UX
 
 - [ ] **Menus.** For each item type, open right-click and … menus by mouse and keyboard; compare labels, order and target; check focus return and clipping in narrow panes. Feeds the menu audit.
+  - On isolated `2a948bf` at a 1440 × 900 client size, ellipsis, right-click, and Shift+F10 all opened the Hermanos Gutiérrez row's action menu with **Open source** and **Sources and editions · 3**. The keyboard-triggered expanded screenshot showed Bandcamp, YouTube Music, and MusicBrainz in that order, agreeing with the inspected group. The other expanded captures and focus return need a separate check. The source disclosure was missing from the first/last focus calculation when collapsed, so Tab could wrap before reaching it. Fixed in the shared ActionMenu and reviewed by Claude. Luna 6 passed all 121 ActionMenu and SearchPanel tests (12.22 s, 400,436 KiB peak RSS, zero swap), including forward and backward wrapping and hidden disclosure exclusions.
 - [ ] **Album actions.** Download album, Search album on Soulseek, Play, Queue and Add to playlist on every album surface listed under Menus and album actions, with correct singular/plural labels and disabled states.
 - [ ] **Keyboard-only journeys.** Search → open artist → open album → play → queue, without a mouse; visible focus at each step.
 - [ ] **Empty, error and loading states.** Provider unavailable, no results, Top Tracks with no continuation, failed continuation with retry, blank Details controls.

@@ -20,8 +20,12 @@
     return { left: Math.max(8, Math.min(anchor?.x ?? 8, viewportWidth - width - 8)), top: Math.max(8, Math.min(anchor?.y ?? 8, bottom - height)), maxHeight: Math.max(0, bottom - 8) };
   });
   function focusable() {
-    return [...dialog.querySelectorAll<HTMLElement>("button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex='-1'])")]
-      .filter((element) => !element.matches(":disabled") && element.tabIndex >= 0 && !element.hidden && !element.closest("[hidden], [aria-hidden='true']") && element.getClientRects().length > 0);
+    return [...dialog.querySelectorAll<HTMLElement>("button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), details > summary:first-of-type, [tabindex]:not([tabindex='-1'])")]
+      .filter((element) => {
+        const nativeDisclosure = element.matches("details > summary:first-of-type:not([tabindex])");
+        return !element.matches(":disabled") && (element.tabIndex >= 0 || nativeDisclosure)
+          && !element.closest("[hidden], [aria-hidden='true']") && element.getClientRects().length > 0;
+      });
   }
   function handleKeydown(event: KeyboardEvent) {
     if (event.key === "Escape") { event.preventDefault(); onClose(); }

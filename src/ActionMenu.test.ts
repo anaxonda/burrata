@@ -66,4 +66,37 @@ describe("shared action menu frame", () => {
     window.dispatchEvent(new Event("scroll"));
     expect(onClose).toHaveBeenCalledOnce();
   });
+
+  it("keeps a source disclosure in the keyboard focus loop", async () => {
+    const children = createRawSnippet(() => ({
+      render: () => `<div>
+        <a href="https://example.test/">Open source</a>
+        <details><summary>Sources and editions</summary><button>Closed source action</button></details>
+        <details><summary tabindex="-1">Skipped</summary></details>
+        <details hidden><summary>Hidden</summary></details>
+        <details aria-hidden="true"><summary>Aria hidden</summary></details>
+      </div>`,
+    }));
+    const instance = mount(ActionMenu, { target: document.body, props: { label: "Artist actions", title: "Artist", onClose: vi.fn(), children } });
+    dispose = () => unmount(instance);
+    await tick();
+
+    const dialog = document.querySelector<HTMLDialogElement>(".action-menu")!;
+    const source = dialog.querySelector<HTMLAnchorElement>("a")!;
+    const disclosure = dialog.querySelector<HTMLElement>("summary")!;
+    const close = dialog.querySelector("header button")!;
+    for (const element of [close, source, ...dialog.querySelectorAll("summary")]) {
+      vi.spyOn(element, "getClientRects").mockReturnValue([new DOMRect(0, 0, 40, 20)] as unknown as DOMRectList);
+    }
+    source.focus();
+    const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    source.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(false);
+    source.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(disclosure);
+    disclosure.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(close);
+    close.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(disclosure);
+  });
 });
