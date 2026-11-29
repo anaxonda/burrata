@@ -331,16 +331,16 @@ See [Claude audit §5](claudesuggestions.md#5-speed-and-merging-opportunities-co
 
 ## Downloads: layout and naming
 
-See [Claude audit §7](claudesuggestions.md#7-download-folder-layout-and-file-naming-compared-with-lidarr-and-jellyfin). Today: `Flat`, `ArtistAlbum` (`{album artist}/{album or "Singles"}/`) or `Playlist` layouts; file name always `{Artist} - {Title}.ext`; collisions get a content-hash suffix; no folder art; existing files never reorganized.
+See [Claude audit §7](claudesuggestions.md#7-download-folder-layout-and-file-naming-compared-with-lidarr-and-jellyfin). The legacy Flat, Artist / Album and Playlist layouts are still selectable. Lidarr / Jellyfin is available for new downloads alongside them.
 
 Lidarr documents an artist/release/track import tree. Jellyfin expects one album per folder, reads disc and sequence from embedded tags, and recognizes `cover.jpg` as primary artwork. Burrata's numbered filenames are a compatible convention. [Lidarr Quick Start](https://wiki.servarr.com/lidarr/quick-start-guide) · [Lidarr tag reference](https://wiki.servarr.com/lidarr/lidarr-tag-reference) · [Jellyfin music documentation](https://jellyfin.org/docs/general/server/media/music/)
 
-- [ ] **Add a Lidarr / Jellyfin compatible layout and make it the default for new installs.** `{Album Artist}/{Album Title} ({Year})/{disc-}{track:00} - {Title}.ext`, with a disc prefix or `Disc N` folder only for multi-disc releases and the track artist in the name only on compilations. Fall back to `Artist - Title` when the track number is unknown. Confirm the target against current Lidarr and Jellyfin documentation.
-- [ ] **Keep editions apart.** Include year or edition disambiguation in album folders so same-title editions do not share a folder; replace the hash collision suffix with edition disambiguation, and skip or replace a true duplicate of the same recording by quality.
-- [ ] **Fix singles and compilations.** Give each single its own release folder instead of one `Singles` folder per artist. Set album artist to “Various Artists” for compilations established by catalog evidence so the album stays in one folder.
-- [ ] **Write folder art and complete tags.** Write the verified release cover as `cover.jpg` once per album folder. Write album artist, track/disc numbers and totals, year, and MusicBrainz IDs consistently.
-- [ ] **Align defaults.** Rust `DownloadLayout::default()` is `Flat` (`models.rs:375`) while the frontend's initial settings use `artistAlbum` (`App.svelte:784`).
-- [ ] **Reorganize existing downloads.** Add a dry-run preview and apply action, reusing the journaled publish for crash safety and updating stored local paths, playlists, bookmarks and verified playback bindings. Optionally offer a Lidarr-style naming template behind an advanced setting.
+- [i] **Add a Lidarr / Jellyfin compatible layout and make it the default for new installs.** Implemented album artist, release folder, and numbered filenames, with a disc prefix for known multi-disc sets, track artist for compilations, and an unnumbered fallback when needed. Validate the actual imports.
+- [~] **Keep editions apart.** Release folders use the available year and edition evidence. Same-path collisions in this layout use a numbered take suffix. Verify distinct editions and same-recording duplicate quality handling before calling this complete.
+- [i] **Fix singles and compilations.** The new layout uses release-level folders and a collective album artist for compilations supported by the metadata. Verify real single and compilation imports.
+- [~] **Write folder art and complete tags.** New compatible-layout downloads publish a verified release cover as `cover.jpg`. Inspect embedded album artist, track and disc numbers and totals, year, and MusicBrainz identifiers on representative downloads. Moving existing sidecars remains open.
+- [i] **Align defaults.** Fresh native Settings and the frontend both start on `lidarrJellyfin`. The enum fallback for older serialized values remains Flat. Verify fresh and legacy settings through the app.
+- [~] **Reorganize existing downloads.** Settings exposes a dry-run preview and journaled apply. Moves are on the same filesystem. Verify the path updates, conflict recovery and stored relationships in a private profile before applying to a real library. Cover art and sidecar migration remain open.
 - [ ] Test partial albums, multi-disc releases, compilations, singles, same-title editions, names near the 255-byte limit, and Windows-reserved names.
 
 ## Playback correctness
