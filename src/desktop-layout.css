@@ -123,18 +123,17 @@
 @media(min-width:901px) and (max-width:1199px) {
   .app-shell.has-player-panel { grid-template-columns:var(--library-sidebar-width,64px) minmax(0,1fr) var(--info-panel-width,340px); }
 }
-@media(min-width:680px) and (max-width:1199px) {
+@media(min-width:624px) and (max-width:1199px) {
   .player-panel-host { position:relative; grid-column:3; grid-row:1; inset:auto; width:auto; }
-}
-@media(min-width:680px) and (max-width:900px) {
-  .app-shell.has-player-panel { grid-template-columns:64px minmax(0,1fr) var(--info-panel-width,340px); }
-}
-@media(min-width:680px) and (max-width:1199px) {
   .player-panel-host .playing-info { width:100%; }
   .player-panel-host .playing-info-backdrop.docked { width:100%; }
   .player-panel-host .playback-queue-panel { min-width:0; }
 }
-@media(max-width:679px) {
+/* The compact rail and both usable 280px panes fit from 624px. */
+@media(min-width:624px) and (max-width:900px) {
+  .app-shell.has-player-panel { grid-template-columns:64px minmax(0,1fr) var(--info-panel-width,340px); }
+}
+@media not all and (min-width:624px) {
   .app-shell,.app-shell.has-player-panel { grid-template-columns:64px minmax(0,1fr); }
   .player-panel-host { left:auto; right:0; width:min(var(--info-panel-width,340px),calc(100% - 64px)); }
   .player-panel-host .playing-info { max-width:100%; }
@@ -228,6 +227,16 @@
   .app-shell > main > .library-view-tabs {
     column-gap: 6px;
     padding-block: 9px 12px;
+  }
+}
+@container main-pane (max-width: 340px) {
+  .app-shell > main > .library-view-tabs {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    mask-image: none;
+  }
+  .app-shell > main > .library-view-tabs > button:last-child {
+    margin-inline-end: 0;
   }
 }
 /* Track controls depend on the pane, including both side panels. */

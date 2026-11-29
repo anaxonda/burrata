@@ -58,6 +58,8 @@ There is no `Deno` dependency: yt-dlp EJS is supplied by the official PyInstalle
 
 slskd remains a separate, optional service configured by the user. Burrata connects to its HTTP API and does not install or supervise it. Browser capture requires the companion extension and native messaging host. Optional AcoustID fingerprinting requires `fpcalc` plus an AcoustID key. Provider credentials are stored in the operating system credential store where supported; they are not release build secrets. See [tool setup](tool-setup.md), [connections](connections.md), and [MCP bridge](mcp.md).
 
+The release workflow can embed a registered AcoustID application key from `BURRATA_ACOUSTID_CLIENT_KEY`. When that secret is unset, users who want fingerprint lookup must enter their own registered application key under **Settings → Connections → AcoustID**. Metadata matching remains available without a key. State the key requirement in release notes for builds that ship without an embedded key, since they cannot reproduce fingerprint-supported playback recoveries until a key is configured.
+
 The repository's `audit_secrets.py` checks common private-key, cloud-token, and credential-assignment formats without printing matches. It is heuristic, does not scan Git history, and does not replace secret rotation if a credential was ever committed.
 
 ## Release and usability follow-through
