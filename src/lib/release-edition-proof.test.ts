@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import isrcNormalization from "../../docs/fixtures/isrc-normalization.json";
 import { possibleReleaseEdition, sameReleaseEdition } from "./release-edition-proof";
 import { spotifyArtistReleaseCredits } from "./artist-catalog";
 import type { ArtistReleaseRef } from "./artist-types";
@@ -8,6 +9,12 @@ const album = (provider: string): ArtistReleaseRef => ({ release: { provider, id
 const tracks = [{ artist: "Hermanos Gutiérrez", title: "El Bueno y El Malo", durationSeconds: 205, discNumber: 1, trackNumber: 1 }, { artist: "Hermanos Gutiérrez", title: "Tres Hermanos", durationSeconds: 201, discNumber: 1, trackNumber: 2 }] as Track[];
 
 describe("release edition proof", () => {
+  it.each(isrcNormalization)("requires a valid ISRC before treating it as an edition conflict ($input)", ({ input, expected }) => {
+    const a = album("musicbrainz"), b = album("spotify");
+    const left = [{ ...tracks[0], isrc: input }, tracks[1]];
+    const right = [{ ...tracks[0], isrc: "USBB40581216" }, tracks[1]];
+    expect(sameReleaseEdition(a, left, b, right)).toBe(expected === null);
+  });
   it("requires ordered complete title, duration and disc evidence", () => {
     const a = album("musicbrainz"), b = album("spotify");
     expect(sameReleaseEdition(a, tracks, b, tracks.map(t => ({ ...t })))).toBe(true);

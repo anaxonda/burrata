@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import isrcNormalization from "../../docs/fixtures/isrc-normalization.json";
 import type { ArtistProfile, ArtistRef, ArtistSearchPage } from "./artist-types";
 import type { Track } from "./types";
 import { artistFromRecordingInformation, artistRecordingSearchQuery, createTrackArtistInformationLoader } from "./track-information";
@@ -21,6 +22,21 @@ function profile(artist: ArtistRef): ArtistProfile {
 }
 
 describe("track artist information loader", () => {
+  it.each(isrcNormalization)("validates radio recognition evidence before artist lookup ($input)", async ({ input, expected }) => {
+    const lookupRecordingArtist = vi.fn(async (_track: Track) => faithMb);
+    const loader = createTrackArtistInformationLoader({
+      searchArtists: async () => page([]),
+      getArtistProfile: async artist => profile(artist),
+      lookupRecordingArtist,
+    });
+    const station = { ...track({ radioMetadata: { title: "Song", artist: "Faith Evans", identifiers: { isrc: input } } }), provider: "radio", isrc: "GBBAD0000000" };
+    await loader.load(station);
+    expect(lookupRecordingArtist).toHaveBeenCalledWith(expect.objectContaining({
+      isrc: expected,
+      sourceUrl: "",
+      provenance: { recognitionIdentifiers: { isrc: input } },
+    }), "Faith Evans");
+  });
   it("quotes and bounds artist recording search fields without allowing query injection", () => {
     expect(artistRecordingSearchQuery({...track(),title:'Song "title" \\ remix'},'Beck" OR artist:*')).toBe('recording:"Song \\"title\\" \\\\ remix" AND artist:"Beck\\" OR artist:*"');
     expect(artistRecordingSearchQuery({...track(),title:'"'.repeat(500)},'\\'.repeat(500)).length).toBeLessThan(512);

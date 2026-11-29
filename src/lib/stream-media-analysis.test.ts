@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import isrcNormalization from "../../docs/fixtures/isrc-normalization.json";
 import { claimAutomaticStreamMediaAnalysis, streamAudioVariantIdentity, streamAudioVariantSha256, fullStreamAnalysisOutcome, isCompleteStreamMediaWaveform, streamMediaResourceKey, streamMediaTrackContext, verifiedStreamWaveform, type StreamMediaAnalysis, type StreamMediaResource } from "./stream-media-analysis";
 import type { Track } from "./types";
 
@@ -18,6 +19,10 @@ const completeAnalysis = async (): Promise<StreamMediaAnalysis> => {
 };
 
 describe("verified streamed media analysis", () => {
+  it.each(isrcNormalization)("only forwards valid stream analysis ISRCs ($input)", ({ input, expected }) => {
+    const track: Track = { id: "recording-1", provider: "youtube", providerId: "video-1", sourceUrl: "", artist: "Artist", title: "Song", favorite: false, provenance: {}, isrc: input };
+    expect(streamMediaTrackContext(track).isrc).toBe(expected);
+  });
   it("binds cached waveforms to the encoding and length without signed URLs or rounded bitrate", async () => {
     const variant = { formatId: "140", codec: "mp4a.40.2", mimeType: "audio/mp4", containsVideo: false, expectedContentLength: 123456 };
     const digest = await streamAudioVariantSha256(variant);

@@ -29,6 +29,16 @@ function row(id: string, options: { isrcs?: string[]; title?: string; version?: 
 }
 
 describe("recording information loader", () => {
+  it.each(isrcNormalization)("uses the same ISRC rule for a lookup request and supplied recording ($input)", async ({ input, expected }) => {
+    const searchSource = vi.fn(async () => ({ results: [row(recordingId, { isrcs: [input] })] }));
+    const loader = createRecordingInformationLoader({ searchSource });
+    const info = await loader.load(track({ recognitionIdentifiers: { isrc: input } }));
+    expect(info.resolution).toBe(expected ? "exact_isrc" : "unresolved");
+    expect(info.candidates[0]?.recording.isrcs).toEqual(expected ? [expected] : []);
+    expect(searchSource).toHaveBeenCalledWith(expected
+      ? expect.objectContaining({ isrc: expected })
+      : expect.not.objectContaining({ isrc: expect.any(String) }));
+  });
   it("accepts only an echoed MusicBrainz recording ID and returns bounded release choices", async () => {
     const searchSource = vi.fn(async () => ({ results: [row(recordingId, { releases: [
       { id: releaseId, title: "Faithfully", date: "2005-04-05", country: "US", "artist-credit": [{ name: "Faith Evans", artist: { id: artistId } }] },

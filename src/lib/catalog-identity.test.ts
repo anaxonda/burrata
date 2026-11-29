@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import isrcNormalization from "../../docs/fixtures/isrc-normalization.json";
 import { groupCatalogItems, releaseCatalogIdentity, searchCatalogIdentity, verifiedSearchPlaybackLinks } from "./catalog-identity";
 
 describe("catalog identities", () => {
@@ -57,6 +58,15 @@ describe("catalog identities", () => {
       { id: "two", sourceId: "musicbrainz", kind: "artist", identityLinks: [profile] },
     ];
     expect(groupCatalogItems(rows, searchCatalogIdentity)).toHaveLength(2);
+  });
+
+  it.each(isrcNormalization)("groups Search recordings only for validated ISRC evidence ($input)", ({ input, expected }) => {
+    const recording = { title: "Song", artist: "Artist", durationSeconds: 180 };
+    const rows = [
+      { id: "a", kind: "track", sourceId: "musicbrainz", track: { ...recording, isrc: "USBB40581215" } },
+      { id: "b", kind: "track", sourceId: "deezer", track: { ...recording, isrc: input } },
+    ];
+    expect(groupCatalogItems(rows, searchCatalogIdentity)).toHaveLength(expected ? 1 : 2);
   });
 
   it.each([

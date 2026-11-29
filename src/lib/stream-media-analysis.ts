@@ -1,5 +1,6 @@
 import { streamWaveformSnapshot, type WaveformBin, type WaveformSnapshot } from "./waveform-data";
 import type { Track } from "./types";
+import { normalizeRecordingIsrc } from "./recording-information";
 
 export type StreamAudioVariant = {
   formatId?: string | null; codec?: string | null; mimeType?: string | null;
@@ -118,7 +119,7 @@ export function streamMediaTrackContext(track: Track, playbackProvider?: string,
     version: boundedText(track.version, 256), album: boundedText(track.album, 512),
     albumArtist: boundedText(track.albumArtist, 512), recordingDate: boundedText(track.recordingDate, 64),
     durationSeconds: typeof track.durationSeconds === "number" && Number.isFinite(track.durationSeconds) ? track.durationSeconds : null,
-    isrc: boundedText(track.isrc, 32), catalogNumber: boundedText(track.catalogNumber, 128),
+    isrc: normalizeRecordingIsrc(track.isrc), catalogNumber: boundedText(track.catalogNumber, 128),
     releaseDate: boundedText(track.releaseDate, 64), hasPlaybackRange: Boolean(track.playbackRange),
   };
   if (playbackProvider && sourceId && (track.provider === playbackProvider || youtubeFallback)) {

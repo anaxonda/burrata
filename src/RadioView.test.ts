@@ -2,6 +2,7 @@
 // @ts-expect-error Use Svelte's browser runtime because Vitest otherwise picks its server export.
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import isrcNormalization from "../docs/fixtures/isrc-normalization.json";
 beforeEach(() => {
   globalThis.ResizeObserver = class {observe() {} unobserve() {} disconnect() {}} as unknown as typeof ResizeObserver;
   Object.defineProperty(HTMLDialogElement.prototype, "showModal", {configurable: true, value: function(this: HTMLDialogElement) {this.setAttribute("open", "");}});
@@ -606,6 +607,64 @@ it("selects radio history for playlists and keeps canonical song downloads", asy
 
 
 });
+
+it.each(["offline recognition", "native track", "recognition on a native track"] as const)(
+  "normalizes radio history identifiers from %s before download",
+  async source => {
+    const otherIsrc = "USBB40581216";
+    const rows = [
+      ...isrcNormalization.map(({ input, expected }) => ({
+        nativeIsrc: source === "native track" ? input : undefined,
+        recognitionIsrc: source === "native track" ? otherIsrc : input,
+        expected: expected ?? (source === "native track" ? otherIsrc : undefined),
+      })),
+      { nativeIsrc: undefined, recognitionIsrc: undefined, expected: undefined },
+      { nativeIsrc: source === "offline recognition" ? undefined : otherIsrc, recognitionIsrc: "USBB40581215" + "!".repeat(33), expected: source === "offline recognition" ? undefined : otherIsrc },
+    ].map((row, index) => ({
+      ...row,
+      metadata: {
+        stationId: "main",
+        artist: "Fixture Artist",
+        title: `Heard Song ${index + 1}`,
+        sourceUrl: "",
+        metadataConfidence: "station",
+        identifiers: row.recognitionIsrc === undefined ? undefined : { isrc: row.recognitionIsrc },
+      },
+    }));
+    mocks.call.mockImplementation(async (command: string, args?: { metadata?: RadioTrackMetadata }) => {
+      if (command === "get_radio_playlist_option") return { enabled: false, collectionId: null };
+      if (command === "list_radio_playlist_targets") return [];
+      if (command === "get_station_details") return { stationId: "main", history: rows.map(row => row.metadata), historyAvailable: true };
+      if (command === "search_playback_history") return { items: [], total: 0 };
+      if (command === "get_radio_song_track") {
+        if (source === "offline recognition") throw new Error("Radio song lookup unavailable");
+        const row = rows.find(row => row.metadata.title === args?.metadata?.title)!;
+        return {
+          id: `radio_song:${row.metadata.title}`, provider: "radio_song", providerId: row.metadata.title,
+          title: row.metadata.title, artist: row.metadata.artist, sourceUrl: "", isrc: row.nativeIsrc,
+          provenance: { sourceKind: "radioSong" },
+        };
+      }
+      throw new Error(`Unexpected command ${command}`);
+    });
+    const onDownloadTrack = vi.fn();
+    const instance = mount(RadioView, {
+      target: document.body,
+      props: { savedStations: stations, selectedStationId: "main", onPlayStation: vi.fn(), onArtist: vi.fn(), onDownloadTrack },
+    });
+    cleanup = () => unmount(instance);
+    await vi.waitFor(() => expect(document.querySelectorAll('.history [aria-label^="Download Heard Song "]')).toHaveLength(rows.length));
+    for (const { metadata } of rows) {
+      document.querySelector<HTMLButtonElement>(`.history [aria-label="Download ${metadata.title}"]`)!.click();
+    }
+    await vi.waitFor(() => expect(onDownloadTrack).toHaveBeenCalledTimes(rows.length));
+    const downloaded = new Map(onDownloadTrack.mock.calls.map(([track]) => [track.title, track]));
+    expect(rows.map(({ metadata }) => {
+      const track = downloaded.get(metadata.title);
+      return [track?.isrc, track?.provenance.recognitionIdentifiers?.isrc];
+    })).toEqual(rows.map(row => [row.expected, (row.recognitionIsrc?.length ?? 0) <= 32 ? row.recognitionIsrc : undefined]));
+  },
+);
 
 it.each([false, true])("updates an unhydrated radio favorite before lookup completes (clicked twice: %s)", async (clickedTwice) => {
   const metadata = {stationId: "main", artist: "Fixture Artist", title: "Heard Song", sourceUrl: "", metadataConfidence: "station"};

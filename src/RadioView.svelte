@@ -7,6 +7,7 @@
   import { call } from "./lib/api";
   import { FAVORITE_MEMBERSHIP, type FavoriteMembership } from "./lib/favorite-membership";
   import { radioSongTrackIdentity } from "./lib/radio-song-identity";
+  import { normalizeRecordingIsrc } from "./lib/recording-information";
   import type { Track } from "./lib/types";
   import TrackList from "./TrackList.svelte";
   import StationArtwork from "./StationArtwork.svelte";
@@ -332,13 +333,24 @@
 
   function metadataKey(item: RadioTrackMetadata) { return `${item.artist}\u0000${item.title}\u0000${item.album ?? ""}`.toLocaleLowerCase(); }
   function radioIdentityKey(item: Pick<RadioTrackMetadata, "artist" | "title">) { return `${item.artist.trim().toLocaleLowerCase()}\n${item.title.trim().toLocaleLowerCase()}`; }
+  function boundedRecognitionIdentifiers(raw: unknown) {
+    if (typeof raw !== "object" || !raw) return undefined;
+    const fields = raw as Record<string, unknown>;
+    const preserve = (value: unknown, limit: number) =>
+      typeof value === "string" && value.length <= limit ? value : undefined;
+    const isrc = preserve(fields.isrc, 32);
+    const shazamId = preserve(fields.shazamId, 128);
+    const appleMusicUrl = preserve(fields.appleMusicUrl, 2048);
+    return isrc || shazamId || appleMusicUrl ? { isrc, shazamId, appleMusicUrl } : undefined;
+  }
+  // All emitted fallback tracks pass through withOccurrence.
   function fallbackTrackForMetadata(item: RadioTrackMetadata): Track {
     const identity = radioIdentityKey(item);
     return {
       id: `radio_song:unresolved:${encodeURIComponent(identity)}`, provider: "radio_song", providerId: identity,
       sourceUrl: "", artist: item.artist.trim(), title: item.title.trim(), album: item.album ?? undefined,
-      releaseDate: item.year ?? undefined, artworkUrl: item.artworkUrl ?? undefined, isrc: item.identifiers?.isrc ?? undefined, favorite: false,
-      provenance: { sourceKind: "radioSong", identity: "unverified station metadata; canonical track lookup unavailable", radioStationId: item.stationId, radioMetadataConfidence: item.metadataConfidence, radioObservedAt: item.observedAt ?? null, recognitionIdentifiers: item.identifiers ?? null },
+      releaseDate: item.year ?? undefined, artworkUrl: item.artworkUrl ?? undefined, favorite: false,
+      provenance: { sourceKind: "radioSong", identity: "unverified station metadata; canonical track lookup unavailable", radioStationId: item.stationId, radioMetadataConfidence: item.metadataConfidence, radioObservedAt: item.observedAt ?? null },
     };
   }
   function withOccurrence(track: Track, item: RadioTrackMetadata): Track {
@@ -346,8 +358,8 @@
     return {
       ...track,
       favorite: favoriteTrackIds.includes(track.id),
-      isrc: track.isrc ?? item.identifiers?.isrc ?? undefined,
-      provenance: { ...provenance, stationId: item.stationId, observedAt: item.observedAt ?? null, radioStationId: item.stationId, radioStationName: stationNames[item.stationId] ?? provenance.radioStationName ?? "Radio", radioObservedAt: item.observedAt ?? provenance.radioObservedAt ?? null, radioMetadataConfidence: item.metadataConfidence ?? provenance.radioMetadataConfidence, recognitionIdentifiers: item.identifiers ?? provenance.recognitionIdentifiers },
+      isrc: normalizeRecordingIsrc(track.isrc) ?? normalizeRecordingIsrc(item.identifiers?.isrc) ?? undefined,
+      provenance: { ...provenance, stationId: item.stationId, observedAt: item.observedAt ?? null, radioStationId: item.stationId, radioStationName: stationNames[item.stationId] ?? provenance.radioStationName ?? "Radio", radioObservedAt: item.observedAt ?? provenance.radioObservedAt ?? null, radioMetadataConfidence: item.metadataConfidence ?? provenance.radioMetadataConfidence, recognitionIdentifiers: boundedRecognitionIdentifiers(item.identifiers ?? provenance.recognitionIdentifiers) },
     };
   }
   async function hydrateRadioSong(item: RadioTrackMetadata): Promise<Track> {

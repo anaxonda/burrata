@@ -1,8 +1,19 @@
 import { describe, expect, it } from "vitest";
+import isrcNormalization from "../../docs/fixtures/isrc-normalization.json";
 import { radioSongTrackFromSnapshot, radioSongTrackIdentity } from "./radio-song-identity";
 import type { Track } from "./types";
 
 describe("radio song track identity", () => {
+  it.each(isrcNormalization)("validates legacy snapshot recognition ISRC ($input)", ({ input, expected }) => {
+    const track = radioSongTrackFromSnapshot({
+      id: `radio_song:${"d".repeat(64)}`,
+      stationName: "Radio One",
+      metadata: { stationId: "station-a", artist: "Artist", title: "Song", identifiers: { isrc: input } },
+    });
+    expect(track).not.toBeNull();
+    expect(track?.isrc).toBe(expected ?? undefined);
+    expect(track?.provenance).toMatchObject({ recognitionIdentifiers: { isrc: input } });
+  });
   it("projects a canonical listing ID into matching storage identity fields", () => {
     const id = `radio_song:${"a".repeat(64)}`;
     expect(radioSongTrackIdentity(id)).toEqual({
