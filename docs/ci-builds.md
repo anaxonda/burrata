@@ -1,0 +1,59 @@
+# Building and testing with GitHub CI
+
+Use GitHub Actions for heavy builds. Local runs on the development host are for focused tests and live playback qualification. The development host has limited memory and disk, and a local optimized release build has been OOM-killed. That build peaked at about 7.4 GB resident plus swap and took about 42 minutes.
+
+## What runs where
+
+| Work | Where |
+|---|---|
+| Optimized release builds and installers | **CI**: `release.yml`, non-publishing `workflow_dispatch` |
+| Full native test suite (`cargo test`) and full frontend suite | **CI**: `ci.yml` on push. Locally only for a focused filter, or when CI isn't available |
+| Focused unit or regression tests while developing | Local, serialized, within the resource rules below |
+| Live playback qualification (private audio sink, PCM receipts, UI checks) | Local, against the **CI-built artifact** |
+
+## Qualifying a branch with a CI build
+
+1. **Commit the reviewed work** on a branch. Never include private evidence, application logs, raw PCM or credentials.
+2. **Push the branch.** Get the user's approval first, every time. A push makes the code visible to everyone with repository access.
+3. **Start a non-publishing build:**
+
+   ```bash
+   gh workflow run release.yml -f source_ref=<branch-or-commit> -f linux_only=true
+   gh run list --workflow release.yml --limit 1     # note the run ID
+   gh run watch <run-id>
+   ```
+
+   - `source_ref` must not be combined with `tag`.
+   - With `linux_only=true`, only the `linux-x64` target (deb, rpm and AppImage) is built.
+   - Leave `tag` empty. A tagged dispatch drafts a release.
+4. **Download and verify the artifact:**
+
+   ```bash
+   gh run download <run-id> -n burrata-linux-x64-<full-commit-sha> -D .cache/ci-artifacts/<short-sha>
+   sha256sum .cache/ci-artifacts/<short-sha>/*
+   ```
+
+   Record the commit, the run ID and each file's SHA-256 in the plan. The binary hash is the identity that every live-qualification receipt must carry.
+5. **Run live qualification locally** on the downloaded build: the isolated-profile, private-sink harness under `.cache` and `/tmp`, as described in `docs/nov-todo-plan.md`. Don't rebuild locally to test the same commit.
+6. **Full tests:** rely on the `ci.yml` run for the same commit. Record its run ID and result alongside the build.
+
+## Releases
+
+Tagged releases (`push` of a `v*` tag, or a dispatch with `tag`) run the same workflow and create a **draft** prerelease only.
+- The draft fails before contacting GitHub if the `BURRATA_ACOUSTID_CLIENT_KEY` repository secret is missing or invalid.
+- Version notes come from `docs/releases/<version>.md` **in the tagged commit**. Commit them before tagging.
+
+## If a CI build runs out of memory
+
+The optimized build's thin-LTO peak is about 8–10 GB, including swap headroom. If a hosted runner is killed or fails for lack of memory, add a swap-file step to the build job before the Cargo build, or move to a larger runner. **Never** change `[profile.release]` (`lto`, `codegen-units`, `strip`) to make a build fit. That changes the shipped artifact.
+
+## Local resource rules (when you must build or test locally)
+
+- Run one heavy job at a time, and never run a native build at the same time as another native build or a full Vitest run.
+- Use `CARGO_BUILD_JOBS=1` (or `-j1`) and `CARGO_INCREMENTAL=0`. For Vitest, use `--maxWorkers=1`.
+- Run inside a memory-capped scope sized from the measured `MemAvailable` minus about 1 GiB. Set `MemoryHigh` about 0.5 GiB lower. Allow bounded swap (`MemorySwapMax`) only when it is needed to complete, and record `MemoryPeak`.
+- Make the compiler the OOM victim: `choom -n 1000 -- cargo …`.
+- Put build temp files on disk (`TMPDIR` under `.cache` or `target/tmp`), not on the RAM-backed `/tmp`. Keep a free-disk watchdog at 2 GiB or more.
+- Don't change `RUSTFLAGS` or profile settings, so the existing dependency artifacts stay valid.
+- The debug test harness may need `RUST_MIN_STACK=16777216` for one known deep Tokio test. Use it **only** for debug tests, never for the qualified release binary.
+- Never kill, pause or reconfigure the user's applications or other agents' processes to make room. Ask the user for a memory window instead.
