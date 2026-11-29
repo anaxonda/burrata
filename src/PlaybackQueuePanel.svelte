@@ -205,11 +205,21 @@
     catch { moveFailureSerial++;selectedRows=[];selectionAnchor=-1;moveError="Could not finish moving queue tracks."; }
     finally { movingRows=false; }
   }
-  function removeSelectionKey(event: KeyboardEvent) {
-    if (event.key !== "Delete" || !selectedRows.length || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+  function clearSelection() {
+    const position = visibleQueueRows.findIndex(row => row.index === selectionAnchor);
+    const rowButtons = panel?.querySelectorAll<HTMLButtonElement>(".queue-list .queue-drag-select");
+    (rowButtons?.[position] ?? rowButtons?.[0] ?? panel?.querySelector<HTMLButtonElement>(".close"))?.focus();
+    selectedRows = [];
+    selectionAnchor = -1;
+  }
+  function selectionKey(event: KeyboardEvent) {
+    if (!["Delete", "Escape"].includes(event.key) || !selectedRows.length || movingRows || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
     const target = event.target;
     if (!(target instanceof HTMLElement) || !panel?.contains(target) || target.closest('input,textarea,select,[contenteditable="true"],[role="dialog"]')) return;
-    event.preventDefault(); event.stopPropagation(); removeQueueRows(selectedRows);
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Escape") clearSelection();
+    else removeQueueRows(selectedRows);
   }
   function moveSelectionKey(event: KeyboardEvent, index: number) {
     if(!["ArrowUp","ArrowDown"].includes(event.key)||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
@@ -323,13 +333,17 @@
   };
 </script>
 
-<svelte:window onkeydown={removeSelectionKey} />
+<svelte:window onkeydown={selectionKey} />
 
 <aside bind:this={panel} aria-busy={movingRows} data-queue-move-failures={moveFailureSerial} class="playback-queue-panel" aria-label="Playback queue">
   <header class="queue-header">
     <div><p class="eyebrow">PLAYER</p><h2>Queue <span>{tracks.length}</span></h2></div>
     {#if onIdentifyCurrent}<button class="identify" aria-label={identifyingCurrentAudio ? "Cancel current audio capture" : "Identify currently playing audio"} disabled={identifyingCurrentAudio && !onCancelIdentifyCurrent} onclick={identifyingCurrentAudio ? onCancelIdentifyCurrent ?? onIdentifyCurrent : onIdentifyCurrent}>{identifyingCurrentAudio ? onCancelIdentifyCurrent ? `Cancel capture · ${Math.floor(radioIdentifyProgress)} / 8 s` : "Identifying…" : "Identify audio"}</button>{/if}
-    {#if tracks.length}<button class="clear-queue" title="Keeps the currently playing track" disabled={movingRows || !(selectedRows.length ? selectedRows : tracks.map((_, index) => index)).some(index=>index!==currentIndex)} onclick={() => removeQueueRows(selectedRows.length ? selectedRows : tracks.map((_, index) => index))}>{selectedRows.length ? "Clear selection" : "Clear queue"}</button>{/if}
+    {#if selectedRows.length}
+      <button type="button" class="clear-queue" disabled={movingRows} onclick={clearSelection}>Clear selection</button>
+    {:else if tracks.length}
+      <button type="button" class="clear-queue" title="Keeps the currently playing track" disabled={movingRows || !tracks.some((_, index) => index !== currentIndex)} onclick={() => removeQueueRows(tracks.map((_, index) => index))}>Clear queue</button>
+    {/if}
     <button class="close" aria-label="Close playback queue" onclick={onClose}>✕</button>
   </header>
 

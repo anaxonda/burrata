@@ -211,6 +211,7 @@ pub(crate) struct Status {
     can_seed: bool,
     strawberry_found: bool,
     refresh_after_login: bool,
+    snapshot_stale: bool,
     warning: Option<String>,
 }
 
@@ -385,10 +386,18 @@ impl Service {
                 .is_some()
             || self.automatic_login_attempted.swap(true, Ordering::AcqRel)
         {
-            if let Ok(_update) = self.updates.try_lock() {
-                self.sync_library_catalog(self.configuration()?).await?;
+            let Ok(_update) = self.updates.try_lock() else {
+                return self.status();
+            };
+            let configuration = self.configuration()?;
+            self.sync_library_catalog(configuration.clone()).await?;
+            let mut status = self.status()?;
+            if let Some(config) = configuration {
+                status.snapshot_stale = self.with_cache(|conn| {
+                    subsonic_cache::needs_refresh(conn, &config.account())
+                })?;
             }
-            return self.status();
+            return Ok(status);
         }
         let Some(login) = crate::subsonic_login::discover_strawberry().await else {
             return self.status();
@@ -625,6 +634,7 @@ impl Service {
             strawberry_found: self.protocol == Protocol::Subsonic
                 && strawberry_default_path().is_some(),
             refresh_after_login: false,
+            snapshot_stale: false,
             warning: None,
         })
     }

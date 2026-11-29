@@ -1,3 +1,5 @@
+import { normalizeRecordingIsrc } from "./recording-information";
+
 interface RecordingEvidence {
   isrc: string;
   title: string;
@@ -10,9 +12,11 @@ export interface CatalogIdentity {
   kind: string;
   links?: readonly string[];
   releaseGroupId?: string | null;
+  editionProofKeys?: readonly string[];
   recording?: RecordingEvidence;
   track?: { duration?: number; version?: string };
   entity?: { provider: string; id: string };
+  canonicalEntityKey?: string;
 }
 
 export interface CatalogGroup<T> {
@@ -79,20 +83,49 @@ function urlKey(value: unknown, kind: string): string | undefined {
   } catch { /* ignore malformed metadata */ }
 }
 
+const indexedKeys = new WeakMap<CatalogIdentity, string[]>();
 function strongKeys(identity: CatalogIdentity): string[] {
+  const cached = indexedKeys.get(identity);
+  if (cached) return cached;
   const aliases = (identity.links ?? []).flatMap(link => urlKey(link, identity.kind) ?? []);
   if (identity.kind === "album" && identity.releaseGroupId && mbid.test(identity.releaseGroupId)) {
     aliases.push(`musicbrainz:release-group:${identity.releaseGroupId.toLowerCase()}`);
   }
-  return [identity.key, ...aliases].map(value => `${identity.kind}:${value}`);
+  const keys = [
+    ...[identity.key, ...aliases].map(value => `${identity.kind}:${value}`),
+    ...(identity.editionProofKeys ?? []).map(value => `edition-proof:${value}`),
+  ];
+  indexedKeys.set(identity, keys);
+  return keys;
 }
 
 function sameRecording(left: RecordingEvidence, right: RecordingEvidence): boolean {
   return left.isrc === right.isrc && left.title === right.title && left.artist === right.artist && Math.abs(left.duration - right.duration) <= 2;
 }
 
-function compatible(left: CatalogIdentity, right: CatalogIdentity): boolean {
+function compatible(left: CatalogIdentity, right: CatalogIdentity, artistLinkOwners: ReadonlyMap<string, ReadonlySet<string>>): boolean {
   if (left.kind !== right.kind) return false;
+  if ((left.kind === "artist" || left.kind === "album")
+    && left.entity && right.entity && left.entity.provider === right.entity.provider
+    && left.entity.id !== right.entity.id) {
+    if (left.kind === "artist") {
+      const owners = left.canonicalEntityKey && artistLinkOwners.get(left.canonicalEntityKey);
+      const other = right.canonicalEntityKey && artistLinkOwners.get(right.canonicalEntityKey);
+      return Boolean(owners && other && [...owners].some(owner => other.has(owner)));
+    }
+    if (left.entity.provider === "discogs"
+        && left.key.startsWith("discogs:master:") !== right.key.startsWith("discogs:master:")) {
+      return strongKeys(left).includes(`album:${right.key}`) || strongKeys(right).includes(`album:${left.key}`);
+    }
+    if (left.entity.provider !== "musicbrainz") {
+      return left.editionProofKeys?.some(key => right.editionProofKeys?.includes(key)) ?? false;
+    }
+    const groupKey = (item: CatalogIdentity) => item.releaseGroupId && mbid.test(item.releaseGroupId)
+      ? `musicbrainz:release-group:${item.releaseGroupId.toLowerCase()}`
+      : item.key.startsWith("musicbrainz:release-group:") ? item.key : null;
+    const group = groupKey(left);
+    if (!group || group !== groupKey(right)) return false;
+  }
   if (left.recording && right.recording && !sameRecording(left.recording, right.recording)) return false;
   const a = left.track;
   const b = right.track;
@@ -102,6 +135,17 @@ function compatible(left: CatalogIdentity, right: CatalogIdentity): boolean {
 
 export function groupCatalogItems<T>(rows: readonly T[], identify: (row: T) => CatalogIdentity): CatalogGroup<T>[] {
   const identities = rows.map(identify);
+  const artistLinkOwners = new Map<string, Set<string>>();
+  for (const identity of identities) {
+    if (identity.kind !== "artist" || identity.entity?.provider !== "musicbrainz") continue;
+    for (const link of strongKeys(identity)) {
+      const key = link.slice("artist:".length);
+      if (!/^(?:spotify:artist:|youtube:channel:)/.test(key)) continue;
+      const owners = artistLinkOwners.get(key) ?? new Set<string>();
+      owners.add(identity.entity.id);
+      artistLinkOwners.set(key, owners);
+    }
+  }
   const parents = rows.map((_, index) => index);
   const members = rows.map((_, index) => [index]);
   const byIdentity = new Map<string, number[]>();
@@ -118,7 +162,7 @@ export function groupCatalogItems<T>(rows: readonly T[], identify: (row: T) => C
     a = root(a);
     b = root(b);
     if (a === b || !members[a].every(left =>
-      members[b].every(right => compatible(identities[left], identities[right])))) return;
+      members[b].every(right => compatible(identities[left], identities[right], artistLinkOwners)))) return;
     // A shared ISRC only adds a match when every grouped row can corroborate it.
     // An exact provider link can still connect rows missing a duration or ISRC.
     if (requireRecording && [...members[a], ...members[b]].some(index => !identities[index].recording)) return;
@@ -162,10 +206,19 @@ interface ReleaseIdentityInput {
   sourceUrl: string;
   identityLinks?: readonly string[];
   releaseGroupId?: string | null;
+  editionProofKeys?: readonly string[];
 }
 
 export function releaseCatalogIdentity(item: ReleaseIdentityInput): CatalogIdentity {
-  return { key: urlKey(item.sourceUrl, "album") ?? `${item.release.provider}:album:${item.release.id}`, kind: "album", links: [item.sourceUrl, ...(item.identityLinks ?? [])], releaseGroupId: item.releaseGroupId };
+  const canonicalUrl = urlKey(item.sourceUrl, "album");
+  return {
+    key: canonicalUrl ?? `${item.release.provider}:album:${item.release.id}`,
+    kind: "album",
+    entity: { provider: item.release.provider, id: canonicalUrl ?? item.release.id },
+    links: [item.sourceUrl, ...(item.identityLinks ?? [])],
+    releaseGroupId: item.releaseGroupId,
+    editionProofKeys: item.editionProofKeys,
+  };
 }
 
 interface SearchIdentityInput {
@@ -185,10 +238,9 @@ function stringLinks(value: unknown): string[] {
 export function searchCatalogIdentity(row: SearchIdentityInput): CatalogIdentity {
   const key = row.kind === "album" ? urlKey(row.url, row.kind) ?? `${row.sourceId}:${row.kind}:${row.id}` : `${row.sourceId}:${row.kind}:${row.id}`;
   const identity: CatalogIdentity = { kind: row.kind, key };
-  const canonicalUrl = urlKey(row.url, row.kind);
-  if (["artist", "channel", "profile"].includes(row.kind) && canonicalUrl) {
-    const provider = canonicalUrl.split(":", 1)[0];
-    identity.entity = { provider, id: canonicalUrl };
+  if (row.kind === "artist" || row.kind === "album") {
+    identity.entity = { provider: row.sourceId, id: row.kind === "album" ? key : row.id };
+    if (row.kind === "artist") identity.canonicalEntityKey = urlKey(row.url, row.kind);
   }
   if (row.sourceId === "soulseek") return identity;
   const data = (row.data ?? {}) as { identityLinks?: unknown; sourceUrl?: unknown; releaseGroupId?: unknown };
@@ -203,10 +255,10 @@ export function searchCatalogIdentity(row: SearchIdentityInput): CatalogIdentity
     version: normalizedText(track.version),
   };
   if (track && row.kind === "track" && ["musicbrainz", "deezer", "spotify", "monochrome", "youtube-music"].includes(row.sourceId)) {
-    const isrc = track.isrc?.replaceAll("-", "").toUpperCase();
+    const isrc = normalizeRecordingIsrc(track.isrc);
     const title = normalizedText(track.title);
     const artist = normalizedText(track.artist);
-    if (isrc && /^[A-Z]{2}[A-Z\d]{3}\d{7}$/.test(isrc) && title && artist && typeof duration === "number" && Number.isFinite(duration) && duration > 0) {
+    if (isrc && title && artist && typeof duration === "number" && Number.isFinite(duration) && duration > 0) {
       identity.recording = { isrc, title: `${title}\0${normalizedText(track.version)}`, artist, duration };
     }
   }

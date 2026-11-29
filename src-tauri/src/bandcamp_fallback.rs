@@ -165,15 +165,16 @@ async fn body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, 
     }
     Ok(bytes)
 }
-fn client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent("Burrata/0.1 (public recording playback)")
-        .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(8))
-        .build()
-        .map_err(|_| "Could not initialize Bandcamp fallback".into())
+fn client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: std::sync::LazyLock<Result<reqwest::Client, reqwest::Error>> =
+        std::sync::LazyLock::new(|| reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent("Burrata/0.1 (public recording playback)")
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(8))
+            .build());
+    CLIENT.as_ref().map_err(|_| "Could not initialize Bandcamp fallback".into())
 }
 
 fn search_rows(track: &Track, raw: &Value) -> Vec<Candidate> {

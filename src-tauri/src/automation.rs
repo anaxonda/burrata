@@ -3164,10 +3164,57 @@ fn sanitize_search_control_result(action: &str, result: &Value) -> Result<Value,
                     .ok_or_else(|| "invalid title".to_string())?;
                 safe_cards.push(json!({"cardToken":token,"sourceId":source,"kind":kind,"title":title}));
             }
-            Ok(json!({
+            let mut response = json!({
                 "status":"ready","revision":revision,"total":total,"offset":offset,
                 "hasMore":offset + (cards.len() as u64) < total,"cards":safe_cards
-            }))
+            });
+            if let Some(groups) = result.get("groups") {
+                let validated = (|| -> Result<(u64, Vec<Value>), String> {
+                    let group_total = result["groupTotal"]
+                        .as_u64()
+                        .filter(|v| *v <= 1_000_000)
+                        .ok_or_else(|| "invalid group total".to_string())?;
+                    let groups = groups.as_array()
+                        .filter(|v| v.len() <= 40 && v.len() as u64 <= group_total.saturating_sub(offset))
+                        .ok_or_else(|| "invalid groups".to_string())?;
+                    let read_label = |value: &Value, limit| value.as_str()
+                        .filter(|v| v.len() <= limit)
+                        .map(str::to_owned)
+                        .ok_or_else(|| "invalid group label".to_string());
+                    let mut safe_groups = Vec::with_capacity(groups.len());
+                    for group in groups {
+                        let kind = group["kind"].as_str()
+                            .filter(|kind| matches!(*kind, "track" | "artist" | "album" | "video" | "set" | "playlist" | "profile" | "channel"))
+                            .ok_or_else(|| "invalid group kind".to_string())?;
+                        let count = group["memberCount"].as_u64()
+                            .filter(|count| (1..=1_000_000).contains(count))
+                            .ok_or_else(|| "invalid group member count".to_string())?;
+                        let members = group["members"].as_array()
+                            .filter(|members| members.len() as u64 == count.min(24))
+                            .ok_or_else(|| "invalid group members".to_string())?;
+                        let mut safe_members = Vec::with_capacity(members.len());
+                        for member in members {
+                            let source = member["sourceId"].as_str()
+                                .filter(|source| (SEARCH_UI_SOURCE_IDS.contains(source) || matches!(*source, "beatport" | "traxsource")) && !matches!(*source, "all" | "merged"))
+                                .ok_or_else(|| "invalid member source".to_string())?;
+                            safe_members.push(json!({"sourceId":source,"title":read_label(&member["title"], 160)?,
+                                "subtitle":read_label(&member["subtitle"], 160)?}));
+                        }
+                        safe_groups.push(json!({"kind":kind,"title":read_label(&group["title"], 300)?,
+                            "memberCount":count,"members":safe_members}));
+                    }
+                    Ok((group_total, safe_groups))
+                })();
+                match validated {
+                    Ok((group_total, groups)) => {
+                        response["groupTotal"] = json!(group_total);
+                        response["groupsHaveMore"] = json!(offset + (groups.len() as u64) < group_total);
+                        response["groups"] = json!(groups);
+                    }
+                    Err(_) => response["groupsError"] = json!("invalid_group_membership"),
+                }
+            }
+            Ok(response)
         }
         ("open_card", "dispatched") => {
             let (source, kind) = search_control_card_kind(result)?;
@@ -7492,9 +7539,10 @@ impl AutomationService {
                     "flat" => DownloadLayout::Flat,
                     "artistAlbum" => DownloadLayout::ArtistAlbum,
                     "playlist" => DownloadLayout::Playlist,
+                    "lidarrJellyfin" => DownloadLayout::LidarrJellyfin,
                     _ => {
                         return Err(ToolError::bad(
-                            "layout must be flat, artistAlbum, or playlist",
+                            "layout must be flat, artistAlbum, playlist, or lidarrJellyfin",
                         ))
                     }
                 };
@@ -9449,7 +9497,7 @@ fn tool_definitions() -> Vec<Value> {
  ("get_managed_provider_session_status","Get redacted provider session and credential-storage status", "read"),
  ("search_ui","Run a search in the visible app and return sanitized source counts", "control"),
  ("inspect_search_ui","Read bounded currently loaded playable rows from the visible search UI", "read"),
- ("inspect_search_cards","Read loaded playlist and channel cards from expanded Search results with expiring tokens", "read"),
+ ("inspect_search_cards","Read loaded playlist and channel handles and inspect merged Search group membership", "read"),
  ("open_search_card","Open a currently displayed playlist or channel card by its expiring UI token", "control"),
  ("set_search_continuation","Set the visible search continuation preference for loaded results", "control"),
  ("play_search_result","Play one exact currently loaded search occurrence by its expiring UI token", "control"),
@@ -9562,7 +9610,7 @@ fn tool_definitions() -> Vec<Value> {
  "create_track_bookmark"=>(json!({"trackId":{"type":"string","minLength":1,"maxLength":300},"positionSeconds":{"type":"number","minimum":0},"name":{"type":"string","maxLength":120}}),json!(["trackId","positionSeconds"])),
  "check_youtube_support_update"|"update_youtube_support"=>(json!({"channel":{"type":"string","enum":["recommended","stable","nightly"]}}),json!([])),
  "list_library_entities"=>(json!({"kind":{"type":"string","enum":["artist","album"]},"query":{"type":"string","maxLength":300},"limit":{"type":"integer","minimum":1,"maximum":200},"offset":{"type":"integer","minimum":0,"maximum":1000000}}),json!(["kind"])),
- "set_download_layout"=>(json!({"layout":{"type":"string","enum":["flat","artistAlbum","playlist"]}}),json!(["layout"])),
+ "set_download_layout"=>(json!({"layout":{"type":"string","enum":["flat","artistAlbum","playlist","lidarrJellyfin"]}}),json!(["layout"])),
  "resize_app_window"=>(json!({"width":{"type":"integer","minimum":320,"maximum":7680},"height":{"type":"integer","minimum":240,"maximum":4320},"restoreMaximized":{"type":"boolean","description":"Whether to maximize the window after resizing; omitted preserves its prior maximized state."}}),json!(["width","height"])),
  "play_tracks_queued"=>(json!({"trackIds":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"string"}},"operationId":{"type":"string","format":"uuid","minLength":36,"maxLength":36}}),json!(["trackIds","operationId"])),
  "get_playback_operation"|"cancel_playback_operation"=>(json!({"operationId":{"type":"string","format":"uuid","minLength":36,"maxLength":36}}),json!(["operationId"])),
@@ -9955,6 +10003,22 @@ mod tests {
             assert!(sanitize_search_control_result("inspect_cards", &invalid).is_err());
         }
         assert!(!search_control_completion_expired("inspect_cards", &inspection, 100, 101));
+        let mut merged = inspection.clone();
+        merged["groupTotal"] = json!(1);
+        merged["groups"] = json!([{
+            "kind":"artist","title":"The Strokes","memberCount":2,
+            "members":[
+                {"sourceId":"musicbrainz","title":"The Strokes","subtitle":"","privateId":"opaque"},
+                {"sourceId":"youtube-music","title":"The Strokes","subtitle":"Artist"}
+            ]
+        }]);
+        let checked = sanitize_search_control_result("inspect_cards", &merged).unwrap();
+        assert_eq!(checked["groupsHaveMore"], false);
+        assert!(checked["groups"][0]["members"][0].get("privateId").is_none());
+        merged["groups"][0]["members"][1]["sourceId"] = json!("merged");
+        let degraded = sanitize_search_control_result("inspect_cards", &merged).unwrap();
+        assert_eq!(degraded["groupsError"], "invalid_group_membership");
+        assert_eq!(degraded["cards"], checked["cards"]);
         let dispatch = json!({"status":"dispatched","revision":revision,"sourceId":"spotify",
             "kind":"playlist","dispatchedAtMs":100,"url":"https://open.spotify.com/playlist/example"});
         assert_eq!(
@@ -11613,7 +11677,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             layout_tool["inputSchema"]["properties"]["layout"]["enum"],
-            json!(["flat", "artistAlbum", "playlist"])
+            json!(["flat", "artistAlbum", "playlist", "lidarrJellyfin"])
         );
 
         let dir = tempfile::tempdir().unwrap();

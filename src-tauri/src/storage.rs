@@ -3,7 +3,7 @@ use crate::browser_bridge::{
 };
 use crate::models::*;
 use icu_normalizer::ComposingNormalizerBorrowed;
-use rusqlite::{functions::FunctionFlags, params, Connection, OptionalExtension, Transaction};
+use rusqlite::{functions::FunctionFlags, params, Connection, OpenFlags, OptionalExtension, Transaction};
 use std::{
     collections::{BTreeMap, HashMap},
     ops::{Deref, DerefMut},
@@ -151,6 +151,8 @@ pub struct Store {
     playback_settings: std::sync::RwLock<Option<Settings>>,
     pub(crate) playlist_incremental: Mutex<crate::playlist_incremental::Cache>,
     connection: Mutex<Connection>,
+    read_connections: Vec<Mutex<Connection>>,
+    next_reader: AtomicU64,
     library_barrier: LibraryWriteBarrier,
     connection_metrics_enabled: bool,
     connection_wait_metrics: ConnectionWaitMetrics,
@@ -1397,10 +1399,21 @@ impl Store {
         conn.execute_batch("CREATE INDEX IF NOT EXISTS collection_members_recording_sync ON collection_members(recording_id,collection_id);").map_err(err)?;
         local_matches::install(&conn)?;
         crate::playlist_incremental::install(&conn)?;
+        // An in-memory database has no shared filename. If a filesystem
+        // cannot open WAL readers, keep using the primary connection there.
+        let read_connections = conn.path().filter(|path| !path.is_empty()).map(|path| {
+            (0..2).filter_map(|_| {
+                let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+                reader.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=5000;").ok()?;
+                Some(Mutex::new(reader))
+            }).collect()
+        }).unwrap_or_default();
         let store = Self {
             playback_settings: std::sync::RwLock::new(None),
             playlist_incremental: Mutex::new(crate::playlist_incremental::Cache::default()),
             connection: Mutex::new(conn),
+            read_connections,
+            next_reader: AtomicU64::new(0),
             library_barrier: Arc::new(RwLock::new(())),
             connection_metrics_enabled: db_wait_metrics_enabled(),
             connection_wait_metrics: ConnectionWaitMetrics::default(),
@@ -1532,6 +1545,35 @@ impl Store {
         })
     }
 
+    /// WAL readers bypass the primary writer mutex for queries that need no
+    /// TEMP tables or custom SQL functions. Readers return committed state
+    /// without delaying restore; staged restore files install after restart.
+    #[track_caller]
+    fn lock_read_connection(&self) -> Result<MeasuredConnectionGuard<'_>> {
+        if self.read_connections.is_empty() {
+            return self.lock_connection();
+        }
+        let metrics = self.connection_metrics_enabled.then_some(&self.connection_wait_metrics);
+        let operation = metrics.map(|_| {
+            let caller = std::panic::Location::caller();
+            format!("read:{}:{}", caller.file().rsplit('/').next().unwrap_or(caller.file()), caller.line())
+        }).unwrap_or_default();
+        let first = self.next_reader.fetch_add(1, Ordering::Relaxed) as usize % self.read_connections.len();
+        let started = Instant::now();
+        let guard = self.read_connections.iter().cycle().skip(first).take(self.read_connections.len())
+            .find_map(|reader| reader.try_lock().ok())
+            .unwrap_or_else(|| self.read_connections[first].lock().unwrap_or_else(|error| error.into_inner()));
+        if let Some(metrics) = metrics {
+            metrics.record_wait(&operation, started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+        }
+        Ok(MeasuredConnectionGuard {
+            guard,
+            metrics,
+            operation,
+            acquired_at: Instant::now(),
+        })
+    }
+
     /// Run a read-only snapshot operation while holding the library connection
     /// mutex. Backup coordination always acquires this guard before the
     /// playback-history guard.
@@ -1542,12 +1584,13 @@ impl Store {
         let connection = self.lock_connection()?;
         operation(&connection)
     }
-    /// Opt-in diagnostic for the single global Store connection mutex. This
+    /// Opt-in diagnostic for Store connection locks. Read-pool operations
+    /// have a `read:` prefix. This
     /// intentionally does not claim to measure SQLite engine busy-handler waits.
     pub fn connection_wait_metrics(&self) -> Option<serde_json::Value> {
         self.connection_metrics_enabled.then(|| {
             serde_json::json!({
-                "scope": "global_store_connection_mutex",
+                "scope": "store_connection_locks",
                 "lockCount": self.connection_wait_metrics.lock_count.load(Ordering::Relaxed),
                 "totalWaitNs": self.connection_wait_metrics.total_wait_ns.load(Ordering::Relaxed),
                 "maxWaitNs": self.connection_wait_metrics.max_wait_ns.load(Ordering::Relaxed),
@@ -1966,7 +2009,7 @@ impl Store {
         namespace: &str,
         key: &str,
     ) -> Result<Option<serde_json::Value>> {
-        let conn = self.lock_connection()?;
+        let conn = self.lock_read_connection()?;
         let row: Option<(String, String)> = conn
             .query_row(
                 "SELECT payload,expires_at FROM provider_cache WHERE namespace=?1 AND key=?2",
@@ -1979,11 +2022,17 @@ impl Store {
             return Ok(None);
         };
         if expires_at <= chrono::Utc::now().to_rfc3339() {
-            conn.execute(
-                "DELETE FROM provider_cache WHERE namespace=?1 AND key=?2",
-                params![namespace, key],
-            )
-            .map_err(err)?;
+            // Expiry is a read miss even while the writer is busy. Do not
+            // wait to prune it or delete a payload refreshed since the read.
+            drop(conn);
+            if let Ok(_restore_lease) = self.try_library_write() {
+                if let Ok(writer) = self.connection.try_lock() {
+                    let _ = writer.execute(
+                        "DELETE FROM provider_cache WHERE namespace=?1 AND key=?2 AND expires_at=?3",
+                        params![namespace, key, expires_at],
+                    );
+                }
+            }
             return Ok(None);
         }
         Ok(Some(decode(payload)?))
@@ -2000,7 +2049,7 @@ impl Store {
         if name.is_empty() || name.len() > 200 || name.chars().any(char::is_control) {
             return Ok(Vec::new());
         }
-        let conn = self.lock_connection()?;
+        let conn = self.lock_read_connection()?;
         let mut stmt = conn
             .prepare(
                 "SELECT payload FROM provider_cache
@@ -2671,7 +2720,7 @@ impl Store {
             .map_err(err)
     }
     pub fn get_track(&self, id: &str) -> Result<Option<Track>> {
-        let conn = self.lock_connection()?;
+        let conn = self.lock_read_connection()?;
         let mut stmt = conn
             .prepare("SELECT metadata FROM catalog_listings WHERE id=?1")
             .map_err(err)?;
@@ -2686,7 +2735,7 @@ impl Store {
     /// user's Library. This avoids treating an ephemeral cached search result
     /// as a source identity for persistent playback crosswalks.
     pub fn get_library_track(&self, id: &str) -> Result<Option<Track>> {
-        let conn = self.lock_connection()?;
+        let conn = self.lock_read_connection()?;
         let mut stmt = conn
             .prepare("SELECT metadata FROM catalog_listings WHERE id=?1 AND in_library=1")
             .map_err(err)?;
@@ -2923,7 +2972,7 @@ impl Store {
     /// library (unlike `list_tracks("library")`).
     pub fn list_library_tracks_from_provider(&self, provider: &str) -> Result<Vec<Track>> {
         let ids: Vec<String> = {
-            let conn = self.lock_connection()?;
+            let conn = self.lock_read_connection()?;
             let mut statement = conn
                 .prepare("SELECT id FROM catalog_listings WHERE provider=?1 AND in_library=1 AND id=recording_id ORDER BY rowid")
                 .map_err(err)?;
@@ -18938,7 +18987,7 @@ mod tests {
         worker.join().unwrap();
 
         let metrics = store.connection_wait_metrics().unwrap();
-        assert_eq!(metrics["scope"], "global_store_connection_mutex");
+        assert_eq!(metrics["scope"], "store_connection_locks");
         assert_eq!(metrics["lockCount"], 3);
         let minimum_wait_ns = minimum_wait.as_nanos() as u64;
         assert!(metrics["totalWaitNs"].as_u64().unwrap() >= minimum_wait_ns);
@@ -18958,6 +19007,40 @@ mod tests {
             .values()
             .any(|operation| { operation["maxHoldNs"].as_u64().unwrap() > 0 }));
         assert_eq!(metrics["sqliteEngineBusyWait"], "not_measured");
+    }
+
+    #[test]
+    fn read_pool_does_not_hold_the_restore_barrier() {
+        let (_dir, store) = db();
+        assert!(!store.read_connections.is_empty());
+        let _reader = store.lock_read_connection().unwrap();
+        assert!(store.try_restore_permit().is_ok());
+    }
+
+    #[test]
+    fn provider_cache_reads_committed_payload_while_writer_is_busy() {
+        let (_dir, store) = db();
+        assert_eq!(store.read_connections.len(), 2);
+        let payload = serde_json::json!({"value":"committed"});
+        store.set_provider_cache("reader-test", "key", &payload, 60).unwrap();
+        let writer = store.lock_connection().unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        writer.execute(
+            "UPDATE provider_cache SET payload='null' WHERE namespace='reader-test'",
+            [],
+        ).unwrap();
+        let seen = std::thread::scope(|scope| {
+            let (send, receive) = std::sync::mpsc::channel();
+            let store = &store;
+            scope.spawn(move || {
+                let _ = send.send(store.get_provider_cache("reader-test", "key"));
+            });
+            let seen = receive.recv_timeout(std::time::Duration::from_secs(2));
+            writer.execute_batch("ROLLBACK").unwrap();
+            drop(writer);
+            seen
+        });
+        assert_eq!(seen.expect("read pool should bypass the writer guard").unwrap(), Some(payload));
     }
 
     #[test]
@@ -18988,7 +19071,7 @@ mod tests {
             .unwrap());
 
         let metrics = store.connection_wait_metrics().unwrap();
-        assert_eq!(metrics["scope"], "global_store_connection_mutex");
+        assert_eq!(metrics["scope"], "store_connection_locks");
         assert_eq!(metrics["lockCount"], 6);
         let operations = metrics["operations"].as_object().unwrap();
         assert_eq!(

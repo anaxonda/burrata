@@ -17,6 +17,19 @@ const PLAYBACK_SEARCH_TIMEOUT: Duration = Duration::from_secs(8);
 const PLAYBACK_SEARCH_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_PLAYBACK_SEARCH_BYTES: usize = 1024 * 1024;
 const MAX_PLAYBACK_SEARCH_QUERY_BYTES: usize = 512;
+const EXACT_RELEASE_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+const EXACT_RELEASE_CACHE_CAPACITY: usize = 24;
+
+struct CachedExactRelease {
+    cached_at: std::time::Instant,
+    tracks: Vec<YouTubeMusicItem>,
+    artist_id: String,
+}
+
+// Process-local v1 cache. A cached nomination still needs track and audio proof.
+static EXACT_RELEASE_CACHE_V1: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<(String, String), CachedExactRelease>>,
+> = std::sync::LazyLock::new(Default::default);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -450,12 +463,13 @@ async fn playback_metadata_json(
     if budget.is_zero() {
         return Err("YouTube Music playback search deadline expired".into());
     }
-    let client = Client::builder()
-        .connect_timeout(PLAYBACK_SEARCH_CONNECT_TIMEOUT.min(budget))
-        .timeout(budget)
-        .user_agent("Mozilla/5.0 Burrata/0.1")
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
+    static CLIENT: std::sync::LazyLock<Result<Client, reqwest::Error>> =
+        std::sync::LazyLock::new(|| Client::builder()
+            .connect_timeout(PLAYBACK_SEARCH_CONNECT_TIMEOUT)
+            .user_agent("Mozilla/5.0 Burrata/0.1")
+            .redirect(reqwest::redirect::Policy::none())
+            .build());
+    let client = CLIENT.as_ref()
         .map_err(|_| "Could not initialize YouTube Music playback search".to_owned())?;
     payload["context"] = json!({
         "client": {
@@ -474,7 +488,7 @@ async fn playback_metadata_json(
         }
         result = {
             crate::diagnostic_metrics::record_http_send_attempt();
-            client.post(endpoint).json(&payload).send()
+            client.post(endpoint).timeout(budget).json(&payload).send()
         } => {
             result.map_err(|_| "YouTube Music playback search request failed".to_owned())?
         }
@@ -752,6 +766,27 @@ async fn exact_release_tracks_with_query(
     deadline: crate::playback_sources::PlaybackDeadline,
     query: Option<&str>,
 ) -> Result<Option<(Vec<YouTubeMusicItem>, String)>, String> {
+    if *cancel.borrow() || deadline.remaining().is_zero() {
+        return Err("YouTube Music release lookup cancelled or expired".into());
+    }
+    let cache_key = query.is_none().then(|| {
+        (crate::matching::normalize(album), crate::matching::normalize_single_artist_name(artist))
+    }).filter(|(album, artist)| !album.is_empty() && !artist.is_empty());
+    if let Some(key) = &cache_key {
+        if let Ok(cache) = EXACT_RELEASE_CACHE_V1.lock() {
+            if let Some(entry) = cache.get(key).filter(|entry| entry.cached_at.elapsed() < EXACT_RELEASE_CACHE_TTL) {
+                let matching_position = position.checked_sub(1)
+                    .and_then(|index| entry.tracks.get(index as usize))
+                    .is_some_and(|item| {
+                        item.duration_seconds.is_some_and(|observed| (observed - duration).abs() <= 2.0)
+                            && titles.iter().any(|title| crate::recording_match::same_retrieval_title(title, &item.title))
+                    });
+                if matching_position {
+                    return Ok(Some((entry.tracks.clone(), entry.artist_id.clone())));
+                }
+            }
+        }
+    }
     let filtered_first = query.is_none() && album_starts_with_artist(album, artist);
     let mixed_query = format!("{artist} {album}");
     let query = query.unwrap_or(&mixed_query);
@@ -776,11 +811,11 @@ async fn exact_release_tracks_with_query(
     } else {
         None
     };
-    let (browse_id, artist_id, mut tracks) = match albums.len() {
+    let (browse_id, artist_id, mut tracks, album_nominated) = match albums.len() {
         1 => {
             let (browse_id, artist_id) = albums.pop_first().expect("one release");
             let tracks = read_album_tracks(&browse_id, 1).await?;
-            (browse_id, artist_id, tracks)
+            (browse_id, artist_id, tracks, true)
         }
         0 => {
             let artist_key = crate::matching::normalize_single_artist_name(artist);
@@ -833,20 +868,20 @@ async fn exact_release_tracks_with_query(
                 if matches.any(|other| other.0 != one.0 || other.1 != one.1) {
                     return Ok(None);
                 }
-                one
+                (one.0, one.1, one.2, false)
             } else if !filtered_first {
                 // A filtered album search can surface a typed album hidden by
                 // the mixed search. It only nominates a unique linked release;
                 // the caller still verifies the complete release and audio.
                 let filtered = playback_search_json(
                     PLAYBACK_SEARCH_ENDPOINT, query, Some(catalog::SEARCH_ALBUM_PARAMS),
-                    cancel, deadline,
+                    cancel.clone(), deadline,
                 ).await?;
                 let mut found = matching_release_endpoints(&filtered, album, artist);
                 if found.len() != 1 { return Ok(None); }
                 let (browse_id, artist_id) = found.pop_first().expect("one release");
                 let tracks = read_album_tracks(&browse_id, 1).await?;
-                (browse_id, artist_id, tracks)
+                (browse_id, artist_id, tracks, true)
             } else {
                 return Ok(None);
             }
@@ -856,6 +891,23 @@ async fn exact_release_tracks_with_query(
     for track in &mut tracks {
         track.album = Some(album.to_owned());
         track.album_browse_id = Some(browse_id.clone());
+    }
+    // A release found through one song is track-specific. Only cache an
+    // unambiguous album-search result for reuse across other positions.
+    if album_nominated && tracks.len() <= 100 && !*cancel.borrow() {
+        if let (Some(key), Ok(mut cache)) = (cache_key, EXACT_RELEASE_CACHE_V1.lock()) {
+            cache.retain(|_, entry| entry.cached_at.elapsed() < EXACT_RELEASE_CACHE_TTL);
+            if cache.len() >= EXACT_RELEASE_CACHE_CAPACITY {
+                if let Some(oldest) = cache.iter().min_by_key(|(_, entry)| entry.cached_at).map(|(key, _)| key.clone()) {
+                    cache.remove(&oldest);
+                }
+            }
+            cache.insert(key, CachedExactRelease {
+                cached_at: std::time::Instant::now(),
+                tracks: tracks.clone(),
+                artist_id: artist_id.clone(),
+            });
+        }
     }
     Ok(Some((tracks, artist_id)))
 }
@@ -1954,10 +2006,11 @@ async fn read_album_tracks(
     if !valid_playback_album_id(browse_id) {
         return Err("Invalid YouTube Music album identity".into());
     }
-    let client = Client::builder()
-        .timeout(Duration::from_secs(8))
-        .build()
-        .map_err(|e| e.to_string())?;
+    static CLIENT: std::sync::LazyLock<Result<Client, reqwest::Error>> =
+        std::sync::LazyLock::new(|| Client::builder()
+            .timeout(Duration::from_secs(8))
+            .build());
+    let client = CLIENT.as_ref().map_err(|error| error.to_string())?;
     let mut response = client.post("https://music.youtube.com/youtubei/v1/browse")
         .json(&json!({"context":{"client":{"clientName":"WEB_REMIX","clientVersion":"1.20250101.01.00","hl":"en","gl":"US"}},"browseId":browse_id}))
         .send().await.map_err(|_| "YouTube album metadata could not be read")?;

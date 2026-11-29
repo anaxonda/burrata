@@ -565,11 +565,23 @@ it("displays the chapter playable duration instead of the full parent duration",
    grips[3]!.dispatchEvent(new MouseEvent("click",{bubbles:true,ctrlKey:true})); await tick();
    const clear = target.querySelector<HTMLButtonElement>(".clear-queue")!;
    expect(clear.textContent).toBe("Clear selection");
-   if (method === "button") clear.click();
+   if (method === "button") {
+     clear.click(); await tick();
+     expect(onRemoveMany).not.toHaveBeenCalled();
+     expect(grips[3]!.getAttribute("aria-pressed")).toBe("false");
+     expect(document.activeElement).toBe(grips[3]);
+     grips[3]!.click(); await tick();
+     grips[3]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); await tick();
+     expect(grips[3]!.getAttribute("aria-pressed")).toBe("false");
+     expect(onRemoveMany).not.toHaveBeenCalled();
+     grips[1]!.click();
+     grips[3]!.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true })); await tick();
+     [...target.querySelectorAll<HTMLButtonElement>(".queue-selection button")].find(button => button.textContent === "Remove selected")!.click();
+   }
    else grips[3]!.dispatchEvent(new KeyboardEvent("keydown",{key:"Delete",bubbles:true,cancelable:true}));
    await tick();
    expect(onRemoveMany).toHaveBeenCalledExactlyOnceWith([3]);
-   expect(clear.textContent).toBe("Clear queue");
+   expect(target.querySelector(".clear-queue")?.textContent).toBe("Clear queue");
  });
 
 describe("queue replacement notice", () => {

@@ -4056,6 +4056,14 @@ async fn resolve_inner_prepared(
     attempt_limit: usize,
 ) -> Result<ResolvedSource, String> {
     let mut pass = AliasResolutionPass::default();
+    // Try the typed video alone first. The caller owns the bounded,
+    // independently verified fallback for a failed automatic catalog video.
+    if exact_youtube_music_selection(track) {
+        return resolve_serial(
+            store, acquisition, track, selected, cancel, settings, trace,
+            failed, deadline, attempt_limit, &pass,
+        ).await;
+    }
     let pinned = source_resolution_is_pinned(track, selected.is_some(), &settings, true);
     let alias_preparation_skip_reason = catalog_alias_preparation_skip_reason(
         store,
@@ -4681,7 +4689,6 @@ pub(crate) fn source_resolution_is_pinned(
     let playback_mode = track.provenance["playbackMode"].as_str();
     selected
         || (local_path_pins && track.local_path.is_some())
-        || exact_youtube_music_selection(track)
         || matches!(
             track.provider.as_str(),
             "radio" | "local" | "upload" | "slsk" | "slskd"
@@ -5690,6 +5697,14 @@ fn automatic_bandcamp_discovery(
     provider == "bandcamp" && !pinned && no_selected_candidates
 }
 
+struct OrdinarySearchTask(tokio::task::JoinHandle<Result<Vec<Candidate>, String>>);
+
+impl Drop for OrdinarySearchTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 async fn resolve_serial(
     store: &Store,
     acquisition: &AcquisitionManager,
@@ -5789,7 +5804,8 @@ async fn resolve_serial(
         });
     }
 
-    let pinned = source_resolution_is_pinned(track, selected.is_some(), &settings, true);
+    let pinned = exact_youtube_music_selection(track)
+        || source_resolution_is_pinned(track, selected.is_some(), &settings, true);
     let linked =
         if alias_pass.retry || (overrides_import_url(track, &settings) && selected.is_none()) {
             None
@@ -6429,6 +6445,7 @@ async fn resolve_serial(
                 }
             }
         }
+        let mut parallel_search: Option<(Instant, OrdinarySearchTask)> = None;
         if provider == "youtube"
             && candidates.is_empty()
             && !pinned
@@ -6444,6 +6461,21 @@ async fn resolve_serial(
                 .as_deref()
                 .zip(mapping_fingerprint.as_deref())
             {
+                if !failed_unlocked_audio_search_candidate(track, &provider, failed) {
+                    let acquisition = acquisition.clone();
+                    let track = track.clone();
+                    let artists = alternate_search_artists.clone();
+                    let provider = provider.clone();
+                    let settings = settings.clone();
+                    let cancel = cancel.clone();
+                    let search_trace = trace.clone().with_event_provider(&provider);
+                    trace.event("search_start", &provider, json!({"overlapsReleaseLookup":true}));
+                    parallel_search = Some((Instant::now(), OrdinarySearchTask(tokio::spawn(async move {
+                        acquisition.prefetch_playback_candidates_cancelled_traced(
+                            &track, &artists, &[provider], &settings, cancel, deadline, search_trace,
+                        ).await
+                    }))));
+                }
                 let start = Instant::now();
                 let lookup_deadline =
                     PlaybackDeadline::at(deadline.cap(Duration::from_millis(2500)));
@@ -6508,8 +6540,10 @@ async fn resolve_serial(
             && !alias_pass.retry
             && (!global_attempt_cap || total_candidate_attempts < attempt_limit)
         {
-            trace.event("search_start", &provider, json!({}));
-            let provider_search_started = Instant::now();
+            let provider_search_started = parallel_search.as_ref().map_or_else(|| {
+                trace.event("search_start", &provider, json!({}));
+                Instant::now()
+            }, |(started, _)| *started);
             if provider == "youtube" {
                 if let Some(support) = crate::youtube_support::global() {
                     let search_cancel = cancel.clone();
@@ -6538,7 +6572,11 @@ async fn resolve_serial(
                     deadline,
                 );
             #[cfg(feature = "playback-early-candidate-experiment")]
-            let search_result = if recover_failed_audio_candidate {
+            let search_result = if let Some((_, search)) = parallel_search.as_mut() {
+                (&mut search.0).await
+                    .unwrap_or_else(|_| Err("Parallel YouTube search stopped".into()))
+                    .map(|found| (found, None::<()>))
+            } else if recover_failed_audio_candidate {
                 acquisition
                     .prefetch_playback_candidates_after_audio_candidate_failure_traced(
                         track,
@@ -6589,7 +6627,11 @@ async fn resolve_serial(
                     .map(|found| (found, None::<()>))
             };
             #[cfg(not(feature = "playback-early-candidate-experiment"))]
-            let search_result = if recover_failed_audio_candidate {
+            let search_result = if let Some((_, search)) = parallel_search.as_mut() {
+                (&mut search.0).await
+                    .unwrap_or_else(|_| Err("Parallel YouTube search stopped".into()))
+                    .map(|found| (found, None::<()>))
+            } else if recover_failed_audio_candidate {
                 acquisition
                     .prefetch_playback_candidates_after_audio_candidate_failure_traced(
                         track,
@@ -10169,6 +10211,40 @@ struct ExactYoutubeRelease {
     title: String,
     position: u32,
     tracks: Vec<crate::youtube_music::YouTubeMusicItem>,
+}
+
+pub(crate) async fn warm_following_release_metadata(
+    store: &Store,
+    track: &Track,
+    cancel: watch::Receiver<bool>,
+) {
+    let Ok(settings) = store.playback_settings() else { return };
+    if *cancel.borrow() || exact_youtube_music_selection(track)
+        || source_resolution_is_pinned(track, false, &settings, true)
+    {
+        return;
+    }
+    let Some(isrc) = crate::isrc_crosswalk::request_isrc(track) else { return };
+    let deadline = PlaybackDeadline::after(Duration::from_secs(4));
+    let work = async {
+        let lookup = match crate::isrc_crosswalk::cached(store, &isrc) {
+            Some(cached) => Some(cached),
+            None => crate::isrc_crosswalk::lookup(
+                store, &isrc, deadline.cap(crate::isrc_crosswalk::FOREGROUND_BUDGET),
+            ).await.ok(),
+        };
+        let youtube_enabled = settings.preferred_streaming_source == "youtube"
+            || (settings.streaming_fallback_enabled
+                && settings.streaming_fallback_sources.iter().any(|source| source == "youtube"));
+        if let Some(recording) = lookup.and_then(crate::isrc_crosswalk::Lookup::recording).filter(|_| youtube_enabled) {
+            let _ = ExactYoutubeRelease::find(track, &recording, cancel.clone(), deadline).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = wait_for_cancellation(cancel.clone()) => {}
+        _ = tokio::time::timeout_at(deadline.instant(), work) => {}
+    }
 }
 
 impl ExactYoutubeRelease {
@@ -21969,7 +22045,7 @@ mod play_anyway_tests {
     }
 
     #[test]
-    fn selected_youtube_music_recording_uses_its_exact_video() {
+    fn youtube_music_catalog_video_is_preferred_and_only_pinned_by_explicit_selection() {
         let mut track = Track {
             id: "youtube:ELgXv4InYgE".into(),
             provider: "youtube".into(),
@@ -21983,12 +22059,16 @@ mod play_anyway_tests {
             preferred_streaming_source: "soundcloud".into(),
             ..Settings::default()
         };
-        assert!(source_resolution_is_pinned(&track, false, &settings, false));
+        assert!(exact_youtube_music_selection(&track));
+        assert!(!source_resolution_is_pinned(&track, false, &settings, false));
         let candidate = linked_candidate_for_resolution(&track, &[], &settings, true).unwrap();
         assert_eq!(
             direct_youtube_explicit_id(&track, &candidate, 2),
             Some("ELgXv4InYgE")
         );
+        track.provenance["userSelectedSource"] = json!(true);
+        assert!(source_resolution_is_pinned(&track, false, &settings, false));
+        track.provenance["userSelectedSource"] = json!(false);
         track.source_url = "https://www.youtube.com/watch?v=AAAAAAAAAAA".into();
         assert!(!source_resolution_is_pinned(
             &track, false, &settings, false

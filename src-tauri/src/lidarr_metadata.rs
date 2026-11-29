@@ -60,17 +60,58 @@ pub(crate) fn artist(value: &Value) -> Option<Value> {
     if name.trim().is_empty() || name.len() > 1024 {
         return None;
     }
-    let mut relations = Vec::new();
-    for link in value["links"].as_array()? {
-        if let (Some(target), Some(kind)) = (link["target"].as_str(), link["type"].as_str()) {
-            if target.len() <= 2048 && kind.len() <= 128 {
-                relations.push(serde_json::json!({"type":kind,"url":{"resource":target}}));
-            }
-        }
-    }
+    let relations = relations(value["links"].as_array()?);
     Some(
         serde_json::json!({"id":id,"name":name,"sort-name":value["sortname"],"disambiguation":value["disambiguation"],"type":value["type"],"relations":relations}),
     )
+}
+
+fn relations(links: &[Value]) -> Vec<Value> {
+    links.iter().filter_map(|link| {
+        let target = link["target"].as_str()?;
+        let kind = link["type"].as_str()?;
+        (target.len() <= 2048 && kind.len() <= 128)
+            .then(|| serde_json::json!({"type":kind,"url":{"resource":target}}))
+    }).collect()
+}
+
+fn release_cover(value: &Value, group: &str) -> Option<String> {
+    value["images"].as_array()?.iter().find_map(|image| {
+        if !image["CoverType"].as_str()?.eq_ignore_ascii_case("cover") {
+            return None;
+        }
+        let mut url = reqwest::Url::parse(image["remoteUrl"].as_str()?).ok()?;
+        if url.scheme() != "https" || url.host_str() != Some("coverartarchive.org")
+            || !url.username().is_empty() || url.password().is_some()
+            || url.port().is_some() || url.query().is_some() || url.fragment().is_some() {
+            return None;
+        }
+        let mut parts = url.path_segments()?;
+        let entity = parts.next()?;
+        let id = parts.next()?;
+        let file = parts.next()?;
+        if parts.next().is_some() || file.is_empty() {
+            return None;
+        }
+        let verified = match entity {
+            "release-group" if id == group => true,
+            "release" if crate::spotify_mb_crosswalk::valid_mbid(id)
+                && value["Releases"].as_array()?.iter().any(|row| row["Id"].as_str() == Some(id)) =>
+                true,
+            _ => false,
+        };
+        if !verified {
+            return None;
+        }
+        let stem = file.strip_suffix(".jpg")?;
+        let image_id = stem.split('-').next()?;
+        if image_id.is_empty() || !image_id.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let thumbnail = format!("/{entity}/{id}/{image_id}-250.jpg");
+        url.set_path(&thumbnail);
+        Some(url.to_string())
+    })
 }
 
 /// The release-group ID is distinct from every contained release edition ID.
@@ -91,7 +132,9 @@ pub(crate) fn album(value: &Value) -> Option<Value> {
         return None;
     }
     Some(
-        serde_json::json!({"id":id,"title":title,"first-release-date":value["releasedate"],"primary-type":value["type"],"artist-credit":[{"name":artist["name"],"artist":{"id":artist["id"],"name":artist["name"]}}]}),
+        serde_json::json!({"id":id,"title":title,"first-release-date":value["releasedate"],"primary-type":value["type"],"artist-credit":[{"name":artist["name"],"artist":{"id":artist["id"],"name":artist["name"]}}],
+            "relations":value["links"].as_array().map(|links| relations(links)).unwrap_or_default(),
+            "lidarr-cover":release_cover(value, id)}),
     )
 }
 
@@ -170,6 +213,25 @@ pub(crate) fn release_group(value: &Value, expected_id: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn album_keeps_relations_and_artwork_from_a_member_edition() {
+        let edition = "00000000-0000-4000-8000-000000000003";
+        let cover = format!("https://coverartarchive.org/release/{edition}/1234-1200.jpg");
+        let other = "https://coverartarchive.org/release/00000000-0000-4000-8000-000000000004/5678-1200.jpg";
+        let album = serde_json::json!({
+            "id":"00000000-0000-4000-8000-000000000002",
+            "title":"Album",
+            "artistid":"00000000-0000-4000-8000-000000000001",
+            "artists":[{"id":"00000000-0000-4000-8000-000000000001","artistname":"Artist","links":[]}],
+            "links":[{"target":"https://open.spotify.com/album/123","type":"streaming"}],
+            "Releases":[{"Id":edition}],
+            "images":[{"CoverType":"Cover","remoteUrl":other},{"CoverType":"Cover","remoteUrl":cover}],
+        });
+        let normalized = super::album(&album).unwrap();
+        assert_eq!(normalized["lidarr-cover"], cover.replace("-1200.jpg", "-250.jpg"));
+        assert_eq!(normalized["relations"][0]["url"]["resource"], "https://open.spotify.com/album/123");
+    }
+
     #[test]
     fn refuses_invalid_and_oversize_identity_and_joint_credits() {
         let a = serde_json::json!({"id":"00000000-0000-4000-8000-000000000001","artistname":"Artist","links":[]});

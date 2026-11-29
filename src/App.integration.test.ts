@@ -11206,6 +11206,28 @@ it.each([true, false])("refreshes the Subsonic catalog only after a reused login
     .toHaveLength(Number(refreshAfterLogin));
 });
 
+it.each(["subsonic", "jellyfin"] as const)("refreshes a stale %s catalog in the background", async provider => {
+  const original = mocks.call.getMockImplementation()!;
+  const status = {
+    visible: true, endpoint: "https://fixture.invalid", username: "fixture",
+    allowFallback: false, trackCount: 18, canSeed: false, strawberryFound: false, snapshotStale: true,
+  };
+  let rejectRefresh: (error: Error) => void = () => {};
+  const refresh = new Promise((_, reject) => { rejectRefresh = reject; });
+  mocks.call.mockImplementation(async (command, args) => {
+    if (command === `get_${provider}_status`) return status;
+    if (command === `refresh_${provider}`) return refresh;
+    return original(command, args);
+  });
+  const instance = mount(App, { target: document.body });
+  unmountApp = () => { void unmount(instance); };
+  await settle();
+  expect(mocks.call.mock.calls.filter(([command]) => command === `refresh_${provider}`)).toHaveLength(1);
+  rejectRefresh(new Error("Server unavailable"));
+  await settle();
+  expect(mocks.call.mock.calls.filter(([command]) => command === `refresh_${provider}`)).toHaveLength(1);
+});
+
 it("opens Subsonic artist and album views, fetches their artwork, and saves the track to a Burrata playlist", async () => {
   const original = mocks.call.getMockImplementation()!;
   const providerId = `${"a".repeat(64)}.b25l`;

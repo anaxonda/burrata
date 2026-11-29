@@ -250,15 +250,16 @@ describe("ArtistPage", () => {
     const lastfm: Track = { id: "lastfm-row", provider: "lastfm", providerId: "lastfm-row", sourceUrl: "", artist: ref.name, title: "Last.fm track", favorite: false, provenance: {} };
     const ytm: Track = { id: "ytm-row", provider: "youtube-music", providerId: "ytm-row", sourceUrl: "", artist: ref.name, title: "YouTube Music track", favorite: false, provenance: {} };
     const spotifyTrack: Track = { id: "spotify-row", provider: "spotify", providerId: "spotify-row", sourceUrl: "", artist: ref.name, title: "Spotify track", favorite: false, provenance: {} };
+    const getArtistTopTracks = vi.fn(async (source: ArtistRef) => ({
+      items: source.provider === "youtube-music" ? [ytm] : [spotifyTrack],
+      nextCursor: null,
+    }));
     const target = render({
       initialArtistRef: ref.artist,
       linkedArtistRefs: [youtube, spotify],
       initialSection: "overview",
       getArtistProfile: async () => ({ ...profile(ref), topTracks: [lastfm] }),
-      getArtistTopTracks: async (source: { provider: string }) => ({
-        items: source.provider === "youtube-music" ? [ytm] : [spotifyTrack],
-        nextCursor: null,
-      }),
+      getArtistTopTracks,
     });
     await settle();
 
@@ -267,6 +268,74 @@ describe("ArtistPage", () => {
     expect([...source.options].map(option => option.textContent)).toEqual(["YouTube Music", "Spotify", "Last.fm"]);
     expect(target.querySelector('[aria-label="Artist top tracks"]')?.textContent).toContain("YouTube Music track");
     expect(target.querySelector('[aria-label="Artist top tracks"]')?.textContent).not.toContain("Last.fm track");
+    expect(getArtistTopTracks.mock.calls).toEqual([[youtube, null]]);
+
+    source.value = "spotify";
+    source.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(getArtistTopTracks.mock.calls).toEqual([[youtube, null], [spotify, null]]);
+    expect(target.querySelector('[aria-label="Artist top tracks"]')?.textContent).toContain("Spotify track");
+  });
+
+  it("keeps the first YouTube Music page playable during automatic continuation and retries a failure", async () => {
+    const ref = {
+      ...artist("top-paging", "Top Paging Artist"),
+      artist: { provider: "youtube-music" as const, id: "UCaaaaaaaaaaaaaaaaaaaaaa" },
+    };
+    const first: Track = { id: "first", provider: "youtube-music", providerId: "first", sourceUrl: "", artist: ref.name, title: "First track", favorite: false, provenance: {} };
+    const second = { ...first, id: "second", providerId: "second", title: "Second track" };
+    let failPage!: (error: Error) => void;
+    const pending = new Promise<never>((_, reject) => { failPage = reject; });
+    let attempted = false;
+    const getArtistTopTracks = vi.fn(async (_source: ArtistRef, cursor: string | null) => {
+      if (!cursor) return { items: [first], nextCursor: "page-two" };
+      if (!attempted) {
+        attempted = true;
+        return pending;
+      }
+      return { items: [first, second], nextCursor: "page-three" };
+    });
+    const onPlayTrack = vi.fn();
+    const target = render({ initialArtistRef: ref.artist, initialSection: "overview",
+      getArtistProfile: async () => profile(ref), getArtistTopTracks, onPlayTrack });
+    const titles = () => [...target.querySelectorAll<HTMLButtonElement>('.top-tracks .track-title')];
+    const continuation = () => [...target.querySelectorAll<HTMLButtonElement>('.top-tracks button')]
+      .find(button => /^(Retry|Load more) top tracks$/.test(button.textContent ?? ""));
+    await settle();
+
+    expect(getArtistTopTracks.mock.calls).toEqual([[ref.artist, null], [ref.artist, "page-two"]]);
+    expect(titles().map(button => button.textContent?.trim())).toEqual(["First track"]);
+    expect(continuation()).toBeUndefined();
+    titles()[0].click();
+    expect(onPlayTrack).toHaveBeenCalled();
+
+    failPage(new Error("Continuation failed"));
+    await settle();
+    expect(target.querySelector('.top-tracks [role="alert"]')?.textContent).toContain("Continuation failed");
+    expect(continuation()?.textContent).toBe("Retry top tracks");
+    continuation()!.click();
+    await settle();
+
+    expect(titles().map(button => button.textContent?.trim())).toEqual(["First track", "Second track"]);
+    expect(continuation()?.textContent).toBe("Load more top tracks");
+    expect(getArtistTopTracks.mock.calls).toEqual([[ref.artist, null], [ref.artist, "page-two"], [ref.artist, "page-two"]]);
+  });
+
+  it("falls back to Spotify only after the default YouTube Music shelf is empty", async () => {
+    const ref = artist("top-fallback", "Top Fallback Artist");
+    const youtube = { provider: "youtube-music" as const, id: "UCaaaaaaaaaaaaaaaaaaaaaa" };
+    const spotify = { provider: "spotify" as const, id: "0123456789012345678901" };
+    const fallback: Track = { id: "fallback", provider: "spotify", providerId: "fallback", sourceUrl: "", artist: ref.name, title: "Fallback track", favorite: false, provenance: {} };
+    const getArtistTopTracks = vi.fn(async (source: ArtistRef) => ({
+      items: source.provider === "youtube-music" ? [] : [fallback], nextCursor: null,
+    }));
+    const target = render({ initialArtistRef: ref.artist, linkedArtistRefs: [youtube, spotify],
+      initialSection: "overview", getArtistProfile: async () => profile(ref), getArtistTopTracks });
+    await settle();
+
+    expect(getArtistTopTracks.mock.calls).toEqual([[youtube, null], [spotify, null]]);
+    expect(target.querySelector<HTMLSelectElement>('[aria-label="Top tracks source"]')?.value).toBe("spotify");
+    expect(target.querySelector('.top-tracks .track-title')?.textContent?.trim()).toBe("Fallback track");
   });
 
   it("loads artist local recordings in explicit 200-row backend pages with global sort/filter arguments", async () => {
@@ -563,7 +632,8 @@ describe("ArtistPage", () => {
     });
     await settle();
     expect(target.querySelector<HTMLDetailsElement>(".release-menu")?.open).toBe(false);
-    target.querySelector<HTMLButtonElement>('.release-actions > [aria-label="Queue album Queue Record"]')!.click();
+    target.querySelector<HTMLElement>(".release-menu summary")!.click();
+    target.querySelector<HTMLButtonElement>('.release-menu [aria-label="Queue album Queue Record"]')!.click();
     await settle();
     expect(onQueueTracks).toHaveBeenCalledWith(songs, "append");
     expect(onPlayTrack).not.toHaveBeenCalled();

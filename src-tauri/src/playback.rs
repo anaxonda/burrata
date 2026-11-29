@@ -6532,7 +6532,7 @@ impl PlaybackService {
     }
 
     fn prepare_next(&self) {
-        let (owner, track, candidate, cancel, manual) = {
+        let (owner, track, candidate, cancel, manual, following) = {
             let mut s = self.inner.state.lock().unwrap();
             if s.status != "playing"
                 || s.station.is_some()
@@ -6570,7 +6570,17 @@ impl PlaybackService {
                     .clone(),
                 cancel: tx,
             };
-            (owner, track, candidate, rx, s.manual_fade.is_some())
+            let manual = s.manual_fade.is_some();
+            let following = if manual {
+                None
+            } else {
+                queue_next(s.queue.len(), index, &s.repeat, 1, true)
+                    .filter(|next| *next != index && *next != s.index)
+                    .and_then(|next| s.queue.get(next))
+                    .filter(|next| next.id != track.id && next.local_path.is_none())
+                    .cloned()
+            };
+            (owner, track, candidate, rx, manual, following)
         };
         let track = self.track_with_registered_chapter_asset(&track);
         let service = self.clone();
@@ -6631,6 +6641,13 @@ impl PlaybackService {
                 );
                 span.finish("failed");
                 return;
+            }
+            if let Some(following) = following {
+                let store = service.inner.store.clone();
+                let cancel = cancel.clone();
+                tauri::async_runtime::spawn(async move {
+                    crate::playback_sources::warm_following_release_metadata(&store, &following, cancel).await;
+                });
             }
             trace.event(
                 "next_preparation_policy",

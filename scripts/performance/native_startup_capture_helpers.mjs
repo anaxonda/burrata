@@ -229,7 +229,7 @@ export function parseIdleIpcCounter(text) {
 
 export function safeStoreMutexMetrics(status) {
   const metrics=status?.diagnostics?.storeConnectionWait;
-  if(!metrics || metrics.scope!=='global_store_connection_mutex')return null;
+  if(!metrics || !['global_store_connection_mutex','store_connection_locks'].includes(metrics.scope))return null;
   const number=value=>Number.isSafeInteger(value)&&value>=0?value:null;
   const operations={};
   const hasOperations=Boolean(metrics.operations && typeof metrics.operations==='object' && !Array.isArray(metrics.operations));

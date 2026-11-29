@@ -115,7 +115,7 @@ it("uses the same source for cover art and background through image fallbacks",a
 });
 it("fits the entire fullscreen foreground and uses a separate ambient image", async () => {
   const artworkUrl = "https://example.test/wide-cover.jpg";
-  setup({ artworkUrl });
+  setup({ artworkUrl, showFullArtwork: true });
   await tick();
   const foreground = document.querySelector(".hero-art img.contain-image");
   const ambient = document.querySelector(".hero-art img.artwork-ambient");

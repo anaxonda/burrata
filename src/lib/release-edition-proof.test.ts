@@ -37,10 +37,67 @@ describe("release edition proof", () => {
     expect(sameReleaseEdition(musicbrainz, mbTracks, spotify, spotifyTracks)).toBe(true);
     expect(sameReleaseEdition(musicbrainz, mbTracks, spotify, [...spotifyTracks].reverse())).toBe(false);
   });
-  it("does not conflate singles, collaborators, or same-provider editions", () => {
+  it("requires proof for same-provider editions and keeps singles and collaborators separate", () => {
     const a = album("musicbrainz"), b = album("spotify");
     expect(possibleReleaseEdition(a, { ...b, primaryType: "Single" })).toBe(false);
     expect(possibleReleaseEdition(a, { ...b, credits: [...b.credits, { ...b.credits[0], name: "Guest" }] })).toBe(false);
     expect(possibleReleaseEdition(a, album("musicbrainz"))).toBe(false);
+    const otherMusicBrainzGroup = { ...a, release: { ...a.release, id: "other-group" } };
+    expect(sameReleaseEdition(a, tracks, otherMusicBrainzGroup, tracks)).toBe(false);
+    const otherSpotifyEdition = { ...b, release: { ...b.release, id: "alternate" }, sourceUrl: "https://spotify.example/alternate" };
+    expect(possibleReleaseEdition(b, otherSpotifyEdition)).toBe(true);
+    expect(sameReleaseEdition(b, tracks, otherSpotifyEdition, tracks)).toBe(true);
+    expect(sameReleaseEdition(b, tracks, otherSpotifyEdition, [
+      { ...tracks[0], version: "Live" }, tracks[1],
+    ])).toBe(false);
+  });
+});
+
+describe("cross-provider release credits", () => {
+  it("uses accent-folded names and titles only with complete track evidence", () => {
+    const a = { ...album("musicbrainz"), title: "De camino al camino", credits: [{ name: "Rita Payés", role: "artist credit", sourceUrl: "" }] };
+    const b = { ...album("youtube-music"), title: "De camino al camino", credits: [{ name: "Rita Payes", role: "Artist", sourceUrl: "" }] };
+    const left = tracks.map((track, index) => ({ ...track, artist: "Rita Payés", title: index ? "Rueda Eterna" : "No Sé" }));
+    const right = left.map((track, index) => ({ ...track, artist: "Rita Payes", title: index ? "Rueda Eterna" : "No Se" }));
+    expect(possibleReleaseEdition(a, b)).toBe(true);
+    expect(sameReleaseEdition(a, left, b, right)).toBe(true);
+    expect(sameReleaseEdition(a, left, b, [{ ...right[0], durationSeconds: 255 }, right[1]])).toBe(false);
+    expect(possibleReleaseEdition(a, { ...b, primaryType: "Single" })).toBe(false);
+  });
+
+  it("matches complete joint credits by participant and rejects a missing or unbilled partner", () => {
+    const credits = [{ name: "PARTYNEXTDOOR", role: "artist credit", sourceUrl: "" }, { name: "Drake", role: "artist credit", sourceUrl: "" }];
+    const a = { ...album("musicbrainz"), title: "$ome $exy $ongs 4 U", credits: [{ ...credits[0], joinPhrase: " & " }, credits[1]] };
+    const b = { ...album("spotify"), title: a.title, credits: [credits[1], credits[0]] };
+    const left = tracks.map(track => ({ ...track, artist: "PARTYNEXTDOOR & Drake", provenance: { artistCredits: a.credits } }));
+    const right = tracks.map(track => ({ ...track, artist: "Drake, PARTYNEXTDOOR", provenance: { artistCredits: b.credits } }));
+    expect(sameReleaseEdition(a, left, b, right)).toBe(true);
+    expect(possibleReleaseEdition(a, { ...b, credits: [credits[1]] })).toBe(false);
+    expect(possibleReleaseEdition({ ...a, credits: [{ ...a.credits[0], joinPhrase: " feat. " }, credits[1]] }, b)).toBe(false);
+    expect(sameReleaseEdition(a, left, b, [{ ...right[0], provenance: { artistCredits: [credits[1]] } }, right[1]])).toBe(false);
+    expect(sameReleaseEdition(a, left, b, [{ ...right[0], provenance: { artistCredits: [credits[1], { ...credits[0], role: "featuring" }] } }, right[1]])).toBe(false);
+    expect(sameReleaseEdition(a, left, b, right.map(track => ({ ...track, artist: "PARTYNEXTDOOR, Drake", provenance: null })))).toBe(true);
+    expect(sameReleaseEdition(a, left, b, right.map(track => ({ ...track, artist: "Drake", provenance: null })))).toBe(false);
+  });
+
+  it("rejects conflicting typed IDs and versions even when the names or ISRC agree", () => {
+    const artist = { provider: "musicbrainz" as const, id: "e9aed5e5-ed35-4244-872e-194862290295" };
+    const a = { ...album("musicbrainz"), credits: [{ ...album("musicbrainz").credits[0], artist }] };
+    const b = { ...album("spotify"), credits: [{ ...a.credits[0], name: "Verified alternative name" }] };
+    const otherId = "510eaf7a-2c68-4e06-8154-108e88ed0b17";
+    expect(possibleReleaseEdition(a, b)).toBe(true);
+    expect(possibleReleaseEdition(a, { ...b, credits: [{ ...a.credits[0], artist: { ...artist, id: otherId } }] })).toBe(false);
+    expect(possibleReleaseEdition({ ...a, releaseGroupId: artist.id }, { ...b, releaseGroupId: otherId })).toBe(false);
+
+    const left = tracks.map(track => ({ ...track, isrc: "US-ABC-12-34567" }));
+    const right = tracks.map(track => ({ ...track, isrc: "USABC1234567" }));
+    expect(sameReleaseEdition(a, left, b, right)).toBe(true);
+    expect(sameReleaseEdition(a, left, b, [{ ...right[0], isrc: "USABC1234568" }, right[1]])).toBe(false);
+    expect(sameReleaseEdition(a, left, b, [{ ...right[0], version: "Doomix Edit" }, right[1]])).toBe(false);
+    expect(sameReleaseEdition(a, left, b, [{ ...right[0], title: `${right[0].title} (Live)` }, right[1]])).toBe(false);
+
+    const leftWithIds = left.map(track => ({ ...track, provenance: { recordingId: artist.id } }));
+    const rightWithIds = right.map(track => ({ ...track, provenance: { recordingId: otherId } }));
+    expect(sameReleaseEdition(a, leftWithIds, b, rightWithIds)).toBe(false);
   });
 });

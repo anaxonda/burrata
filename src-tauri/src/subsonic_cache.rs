@@ -10,7 +10,8 @@ pub(crate) fn open(path: &Path) -> Result<Connection, String> {
     conn.execute_batch(
         "PRAGMA trusted_schema=OFF;
          CREATE TABLE IF NOT EXISTS snapshots (
-            account TEXT PRIMARY KEY, source TEXT NOT NULL, revision TEXT NOT NULL DEFAULT ''
+            account TEXT PRIMARY KEY, source TEXT NOT NULL, revision TEXT NOT NULL DEFAULT '',
+            refreshed_at INTEGER
          );
          CREATE TABLE IF NOT EXISTS songs (
             account TEXT NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL,
@@ -34,7 +35,30 @@ pub(crate) fn open(path: &Path) -> Result<Connection, String> {
         )
         .map_err(|_| "Could not update the Subsonic catalog schema")?;
     }
+    let has_refreshed_at: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('snapshots') WHERE name='refreshed_at')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| "Could not check the Subsonic catalog schema")?;
+    if !has_refreshed_at {
+        conn.execute("ALTER TABLE snapshots ADD COLUMN refreshed_at INTEGER", [])
+            .map_err(|_| "Could not update the Subsonic catalog schema")?;
+    }
     Ok(conn)
+}
+
+pub(crate) fn needs_refresh(conn: &Connection, account: &str) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT NOT EXISTS(
+            SELECT 1 FROM snapshots WHERE account=?1 AND source='server'
+              AND refreshed_at > unixepoch('now','-1 day') AND refreshed_at <= unixepoch()
+         )",
+        [account],
+        |row| row.get(0),
+    )
+    .map_err(|_| "Could not check the Subsonic catalog age".into())
 }
 
 pub(crate) fn revision(conn: &Connection, account: &str) -> Result<Option<String>, String> {
@@ -126,8 +150,10 @@ pub(crate) fn replace(
         }
     }
     tx.execute(
-        "INSERT INTO snapshots(account,source,revision) VALUES(?1,?2,?3)
-         ON CONFLICT(account) DO UPDATE SET source=excluded.source, revision=excluded.revision",
+        "INSERT INTO snapshots(account,source,revision,refreshed_at)
+         VALUES(?1,?2,?3,CASE WHEN ?2='server' THEN unixepoch() END)
+         ON CONFLICT(account) DO UPDATE SET source=excluded.source, revision=excluded.revision,
+           refreshed_at=excluded.refreshed_at",
         params![
             account,
             if from_strawberry {
@@ -340,6 +366,54 @@ pub(crate) fn strawberry(path: &Path) -> Result<Vec<Song>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_age_is_account_scoped_and_legacy_rows_stay_browsable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.sqlite");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(
+            "CREATE TABLE snapshots (account TEXT PRIMARY KEY, source TEXT NOT NULL);
+             INSERT INTO snapshots(account,source) VALUES('legacy','server');",
+        )
+        .unwrap();
+        drop(old);
+        let mut db = open(&path).unwrap();
+        let track = Song {
+            id: "track".into(),
+            title: "Track".into(),
+            album_id: Some("old-album".into()),
+            ..Song::default()
+        };
+        assert!(needs_refresh(&db, "legacy").unwrap());
+        assert!(needs_refresh(&db, "missing").unwrap());
+        replace(&mut db, "seeded", std::slice::from_ref(&track), true).unwrap();
+        assert!(needs_refresh(&db, "seeded").unwrap());
+        replace(&mut db, "legacy", std::slice::from_ref(&track), false).unwrap();
+        replace(&mut db, "empty", &[], false).unwrap();
+        assert!(!needs_refresh(&db, "legacy").unwrap());
+        assert!(!needs_refresh(&db, "empty").unwrap());
+        db.execute(
+            "UPDATE snapshots SET refreshed_at=unixepoch('now','-2 days') WHERE account='legacy'",
+            [],
+        )
+        .unwrap();
+        assert!(needs_refresh(&db, "legacy").unwrap());
+        let (cached, total) =
+            page(&db, "legacy", "", 0, 10, Some(Scope::Album("old-album"))).unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(cached[0].id, "track");
+        let updated = Song {
+            album_id: Some("server-album".into()),
+            ..track
+        };
+        replace(&mut db, "legacy", &[updated], false).unwrap();
+        assert!(!needs_refresh(&db, "legacy").unwrap());
+        let (fresh, total) =
+            page(&db, "legacy", "", 0, 10, Some(Scope::Album("server-album"))).unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(fresh[0].id, "track");
+    }
 
     #[test]
     fn scoped_browse_keeps_album_editions_and_accounts_separate() {

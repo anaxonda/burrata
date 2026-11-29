@@ -112,6 +112,8 @@ pub struct ArtistReleaseRef {
     pub tracks: Vec<ArtistReleaseTrack>,
     #[serde(default)]
     pub artwork_urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identity_links: Vec<String>,
     pub source_url: String,
     pub credits: Vec<ArtistCredit>,
 }
@@ -650,37 +652,19 @@ impl ArtistService {
         if !(1..=200).contains(&page) || !(1..=PAGE_SIZE).contains(&page_size) {
             return Err("Artist search page or page size is out of range".into());
         }
-        let offset = (page - 1) * page_size;
         let cache_id = format!("{}:{page}:{page_size}", query.to_lowercase());
         let mut warnings = credentials.warnings.clone();
         let mut results = Vec::new();
         let mut total = None;
         let mut more = false;
         let mut provider_succeeded = false;
-        let mb_query = vec![
-            ("query", query.to_owned()),
-            ("limit", page_size.to_string()),
-            ("offset", offset.to_string()),
-        ];
-        match self
-            .musicbrainz_json(
-                "artist",
-                &mb_query,
-                "artists.search.musicbrainz",
-                &cache_id,
-                SEARCH_TTL,
-            )
-            .await
-        {
+        match self.search_artists_for("musicbrainz", query, page, page_size, credentials).await {
             Ok(data) => {
                 provider_succeeded = true;
-                total = data["count"]
-                    .as_u64()
-                    .map(|n| n.min(u32::MAX as u64) as u32);
-                more = total.is_some_and(|count| offset + page_size < count);
-                if let Some(items) = data["artists"].as_array() {
-                    results.extend(items.iter().filter_map(parse_musicbrainz_artist));
-                }
+                total = data.total;
+                more = data.has_more;
+                results.extend(data.results);
+                warnings.extend(data.warnings);
             }
             Err(error) => warnings.push(format!("MusicBrainz artist search failed: {error}")),
         }
@@ -2509,11 +2493,21 @@ impl ArtistService {
                 let edition_id = match entity.as_str() {
                     "release" => release.release.id.clone(),
                     "release-group" => {
-                        let lidarr = crate::lidarr_metadata::get(
-                            &self.client,
-                            &format!("album/{}", release.release.id),
-                            &[],
-                        ).await.ok().and_then(|data| crate::lidarr_metadata::release_group(&data, &release.release.id));
+                        // The Lidarr adapter requires a single artist across
+                        // the edition. Skip the request when the catalog row
+                        // already identifies a joint or various-artist release.
+                        let lidarr = if lidarr_supports_release_credits(&release.credits) {
+                            crate::lidarr_metadata::get(
+                                &self.client,
+                                &format!("album/{}", release.release.id),
+                                &[],
+                            )
+                            .await
+                            .ok()
+                            .and_then(|data| crate::lidarr_metadata::release_group(&data, &release.release.id))
+                        } else {
+                            None
+                        };
                         let data = match lidarr {
                             Some(data) => data,
                             None => self.musicbrainz_json(
@@ -4153,6 +4147,7 @@ fn parse_monochrome_release(value: &Value) -> Option<ArtistReleaseRef> {
         .and_then(Value::as_str)
         .map(str::to_owned);
     Some(ArtistReleaseRef {
+        identity_links: Vec::new(),
         release: ArtistRef {
             provider: "monochrome".into(),
             id,
@@ -4441,6 +4436,22 @@ fn selected_artist_name_for_release(
         })
 }
 
+fn lidarr_supports_release_credits(credits: &[ArtistCredit]) -> bool {
+    const VARIOUS_ARTISTS_MBID: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
+    let mut primary = credits.iter().filter(|credit| {
+        credit.role.eq_ignore_ascii_case("artist")
+            || credit.role.eq_ignore_ascii_case("artist credit")
+    });
+    let Some(first) = primary.next() else {
+        return true;
+    };
+    primary.next().is_none()
+        && !is_various_artist(&first.name)
+        && !first.artist.as_ref().is_some_and(|artist| {
+            artist.provider == "musicbrainz" && artist.id.eq_ignore_ascii_case(VARIOUS_ARTISTS_MBID)
+        })
+}
+
 fn is_various_artist(name: &str) -> bool {
     let normalized = name.trim().to_ascii_lowercase();
     normalized == "various" || normalized == "various artists"
@@ -4663,7 +4674,14 @@ pub(crate) fn parse_musicbrainz_release_tracks(
         .next()
         .unwrap_or_else(|| format!("https://coverartarchive.org/release/{edition_id}/front-250"));
     let mut ordered = Vec::new();
+    let disc_total = data["media"].as_array()
+        .and_then(|media| u32::try_from(media.len()).ok())
+        .filter(|total| *total > 0);
     for (medium_index, medium) in data["media"].as_array().into_iter().flatten().enumerate() {
+        let track_total = medium["track-count"].as_u64()
+            .and_then(|count| u32::try_from(count).ok())
+            .or_else(|| medium["tracks"].as_array().and_then(|tracks| u32::try_from(tracks.len()).ok()))
+            .filter(|total| *total > 0);
         let medium_position = medium["position"]
             .as_u64()
             .and_then(|position| u32::try_from(position).ok())
@@ -4829,6 +4847,7 @@ pub(crate) fn parse_musicbrainz_release_tracks(
                 isrc,
                 source_track_number,
                 source_disc_number,
+                track_total,
                 track["position"].as_u64(),
                 medium["position"].as_u64(),
                 relations,
@@ -4838,7 +4857,7 @@ pub(crate) fn parse_musicbrainz_release_tracks(
     }
     ordered.sort_by_key(|row| (row.0, row.1, row.2));
     let mut occurrences = std::collections::HashMap::<(u32, String), u32>::new();
-    ordered.into_iter().map(|(medium, _, _, title, position, credits, artist, reference_id, source_track_guid, duration_ms, isrc, track_number, disc_number, source_track_position, source_medium_position, relations, work)| {
+    ordered.into_iter().map(|(medium, _, _, title, position, credits, artist, reference_id, source_track_guid, duration_ms, isrc, track_number, disc_number, track_total, source_track_position, source_medium_position, relations, work)| {
         let key = (medium, position.clone());
         let occurrence = occurrences.entry(key).and_modify(|value| *value += 1).or_insert(1);
         let (id, provider_id) = catalog_track_id("musicbrainz", edition_id, reference_id.as_deref(), &medium.to_string(), &position, *occurrence);
@@ -4848,6 +4867,8 @@ pub(crate) fn parse_musicbrainz_release_tracks(
             duration_seconds: duration_ms.map(|duration| duration as f64 / 1000.0),
             track_number,
             disc_number,
+            track_total,
+            disc_total,
             release_date: release_date.clone(), isrc,
             artwork_url: Some(artwork_url.clone()),
             provenance: json!({"sourceKind":"catalog", "catalogProvider":"musicbrainz", "sourceUrl":release_url,
@@ -4999,6 +5020,11 @@ pub(crate) fn musicbrainz_artwork_urls(value: &Value, entity: &str, id: &str) ->
             "https://coverartarchive.org/release/{id}/front-250"
         ));
     }
+    if entity == "release-group" {
+        if let Some(cover) = value["lidarr-cover"].as_str().and_then(secure_url) {
+            urls.push(cover);
+        }
+    }
     if let Some(group) = group {
         urls.push(format!(
             "https://coverartarchive.org/release-group/{group}/front-250"
@@ -5022,6 +5048,7 @@ fn parse_musicbrainz_release_group(value: &Value) -> Option<ArtistReleaseRef> {
     let release_date = value["first-release-date"].as_str().map(str::to_owned);
     let credits = parse_musicbrainz_credits(&value["artist-credit"], &source_url);
     Some(ArtistReleaseRef {
+        identity_links: catalog_release_relation_urls(value),
         artwork_urls: musicbrainz_artwork_urls(value, "release-group", &id),
         release: ArtistRef {
             provider: "musicbrainz".into(),
@@ -5132,6 +5159,7 @@ pub(crate) fn parse_musicbrainz_release(
         .collect();
     let _ = artist;
     Some(ArtistReleaseRef {
+        identity_links: Vec::new(),
         artwork_urls: musicbrainz_artwork_urls(value, "release", &id),
         release: ArtistRef {
             provider: "musicbrainz".into(),
@@ -5186,6 +5214,7 @@ fn parse_discogs_release(value: &Value) -> Option<ArtistReleaseRef> {
         }
     });
     Some(ArtistReleaseRef {
+        identity_links: Vec::new(),
         artwork_urls: value["cover_image"]
             .as_str()
             .and_then(secure_url)

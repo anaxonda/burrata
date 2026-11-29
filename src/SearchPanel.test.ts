@@ -129,7 +129,7 @@ describe("SearchPanel", () => {
     apiCall.mockImplementation((command, args) => command !== "catalog_search_identity_links" ? Promise.resolve({})
       : args.expandYoutube ? expansion.promise : Promise.resolve({ [key]: [spotify, bandcamp, channel] }));
     const target = render({ initialSources: undefined, query: "Artist", availableSources: [
-      { id: "spotify", name: "Spotify", kinds: ["artist"] }, { id: "bandcamp", name: "Bandcamp", kinds: ["artist"] },
+      { id: "spotify", name: "Spotify", enabled: true, kinds: ["artist"] }, { id: "bandcamp", name: "Bandcamp", kinds: ["artist"] },
       { id: "youtube-music", name: "YouTube Music", kinds: ["artist"] }, { id: "musicbrainz", name: "MusicBrainz", kinds: ["artist"] },
     ], searchSource: async ({ sourceIds }: { sourceIds: string[] }) => {
       const sourceId = sourceIds[0];
@@ -141,7 +141,7 @@ describe("SearchPanel", () => {
     } });
     await settle();
     const results = target.querySelector('[aria-label="Merged catalogs results"]')!;
-    expect(results.querySelectorAll("article")).toHaveLength(3);
+    await vi.waitFor(() => expect(results.querySelectorAll("article")).toHaveLength(3));
     expect(apiCall).toHaveBeenCalledWith("catalog_search_identity_links", expect.objectContaining({ expandYoutube: true }));
     expansion.resolve({ [key]: [spotify, bandcamp, channel, ytm] });
     await settle();
@@ -218,20 +218,67 @@ describe("SearchPanel", () => {
     expect(apiCall.mock.calls.filter(([command]) => command === "catalog_search_identity_links")).toHaveLength(2);
   });
 
+  it("merges an album as soon as its link arrives while another lookup is pending", async () => {
+    const slow = deferred();
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify({ mode: "online", sourceId: "custom", sourceIds: ["musicbrainz", "spotify"], merged: true }));
+    const albumId = "093VZZbxYt6AqQdA1ZKifR";
+    const spotifyUrl = `https://open.spotify.com/album/${albumId}`;
+    apiCall.mockImplementation((command, args) => {
+      if (command !== "catalog_search_release_links") return Promise.resolve({});
+      const release = (args as { releases: { id: string }[] }).releases[0];
+      return release.id === "slow" ? slow.promise : Promise.resolve({ "musicbrainz:fast": [spotifyUrl] });
+    });
+    const target = render({
+      initialSources: undefined, query: "Artist",
+      availableSources: [{ id: "musicbrainz", name: "MusicBrainz", kinds: ["album"] }, { id: "spotify", name: "Spotify", enabled: true, kinds: ["album"] }],
+      searchSource: async ({ sourceIds }: { sourceIds: string[] }) => {
+        const provider = sourceIds[0];
+        const results = ["slow", "fast"].map(key => {
+          const id = provider === "spotify" && key === "fast" ? albumId : key;
+          const url = provider === "spotify" && key === "fast" ? spotifyUrl : `https://example.test/${provider}/${key}`;
+          return { id, kind: "album", sourceId: provider, title: key, url, data: { release: { provider, id }, title: key, sourceUrl: url, credits: [], tracks: [] } };
+        });
+        return { complete: true, results };
+      },
+    });
+    await settle();
+    await vi.waitFor(() => expect(target.querySelectorAll('[aria-label="Merged catalogs results"] article')).toHaveLength(3));
+    expect(apiCall.mock.calls.filter(([command]) => command === "catalog_search_release_links")).toHaveLength(2);
+    slow.resolve({});
+  });
+
   it("migrates merged mode and remembers it independently of selected providers", async () => {
     storage.set("burrata.discovery.search-scope.v2", JSON.stringify({ mode: "online", sourceId: "merged", sourceIds: ["bandcamp", "youtube-music"] }));
     const target = render({ initialSources: undefined, availableSources: [{ id: "bandcamp", name: "Bandcamp" }, { id: "youtube-music", name: "YouTube Music" }, { id: "musicbrainz", name: "MusicBrainz" }] });
     await settle();
-    const toggle = target.querySelector<HTMLButtonElement>('button[aria-pressed="true"]:not([aria-label])')!;
-    expect(toggle.textContent).toContain("Merged catalogs");
+    const toggle = target.querySelector<HTMLButtonElement>('button[aria-label="Merged catalogs"]')!;
+    expect(toggle.textContent).toContain("Merged catalogs · On");
     const picker = await openSources(target);
     expect(picker.textContent).not.toContain("Merged catalogs");
     expect(picker.querySelector<HTMLInputElement>('[data-source-id="bandcamp"]')!.checked).toBe(true);
     sourceToggle(target).click(); await settle();
     toggle.click(); await settle();
+    expect(toggle.textContent).toContain("Merged catalogs · Off");
     expect(JSON.parse(storage.get("burrata.discovery.search-scope.v2")!)).toMatchObject({ sourceId: "custom", sourceIds: ["bandcamp", "youtube-music"] });
     toggle.click(); await settle();
     expect(JSON.parse(storage.get("burrata.discovery.search-scope.v2")!)).toMatchObject({ sourceId: "custom", sourceIds: ["bandcamp", "youtube-music"], merged: true });
+  });
+
+  it("omits empty or redundant artist details in merged results", async () => {
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify({ mode: "online", sourceId: "custom", sourceIds: ["musicbrainz", "youtube-music"], merged: true }));
+    const target = render({
+      initialSources: undefined,
+      query: "Drake",
+      availableSources: [{ id: "musicbrainz", name: "MusicBrainz", kinds: ["artist"] }, { id: "youtube-music", name: "YouTube Music", kinds: ["artist"] }],
+      searchSource: async ({ sourceIds }: { sourceIds: string[] }) => ({
+        complete: true,
+        results: [{ id: sourceIds[0], kind: "artist", sourceId: sourceIds[0], title: "Drake", subtitle: sourceIds[0] === "musicbrainz" ? "US rapper" : undefined }],
+      }),
+    });
+    await settle();
+    const results = target.querySelector('[aria-label="Merged catalogs results"]')!;
+    expect(results.querySelectorAll("article")).toHaveLength(2);
+    expect(results.querySelector(".details-toggle")).toBeNull();
   });
 
   it("keeps an existing merged row and focus when a delayed provider adds an exact accented match", async () => {
@@ -340,6 +387,13 @@ describe("SearchPanel", () => {
       status: "ready", sourceId: merged ? "merged" : "all",
       rows: expect.arrayContaining([{ sourceId: "musicbrainz" }, { sourceId: "youtube-music" }].map(row => expect.objectContaining(row))),
     });
+    const inspection = instance.inspectAutomationSearchCards(0, 1);
+    if (merged) {
+      expect(inspection).toMatchObject({
+        total: 0, groupTotal: 2,
+        groups: [{ kind: "track", memberCount: 1, members: [{ sourceId: expect.any(String) }] }],
+      });
+    } else expect(inspection).not.toHaveProperty("groups");
   });
 
   it("places an exact artist match ahead of earlier source results", async () => {

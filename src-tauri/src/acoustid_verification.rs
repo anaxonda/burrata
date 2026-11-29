@@ -342,15 +342,16 @@ impl LookupTransport for HttpLookup {
         if budget.is_zero() {
             return Err(());
         }
-        let client = reqwest::Client::builder()
-            .timeout(budget)
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent("Burrata/0.1 (playback verification)")
-            .build()
-            .map_err(|_| ())?;
+        static CLIENT: std::sync::LazyLock<Result<reqwest::Client, reqwest::Error>> =
+            std::sync::LazyLock::new(|| reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent("Burrata/0.1 (playback verification)")
+                .build());
+        let client = CLIENT.as_ref().map_err(|_| ())?;
         let duration = duration_seconds.to_string();
         let mut response = client
             .post(LOOKUP_ENDPOINT)
+            .timeout(budget)
             .form(&[
                 ("client", key),
                 ("meta", "recordings"),
@@ -645,12 +646,12 @@ async fn fingerprint_stream(
     if budget < Duration::from_millis(600) {
         return Err(SkipReason::Budget);
     }
-    let client = reqwest::Client::builder()
-        .timeout(budget)
-        .build()
-        .map_err(|_| SkipReason::Excerpt)?;
+    static CLIENT: std::sync::LazyLock<Result<reqwest::Client, reqwest::Error>> =
+        std::sync::LazyLock::new(|| reqwest::Client::builder().build());
+    let client = CLIENT.as_ref().map_err(|_| SkipReason::Excerpt)?;
     let mut request = client
         .get(url)
+        .timeout(budget)
         .header(reqwest::header::RANGE, format!("bytes=0-{}", limit - 1));
     for (name, value) in &audio.headers {
         if !name.eq_ignore_ascii_case("range") {

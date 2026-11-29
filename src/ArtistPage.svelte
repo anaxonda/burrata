@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ListGridToggle from "./ListGridToggle.svelte";
   import { biographySegments } from "./lib/artist-biography";
   import SaveArtistButton from "./SaveArtistButton.svelte";
   import { completeLibraryAlbumTrackCount } from "./lib/library";
@@ -16,7 +17,7 @@
   import { musicBrainzCover, trackArtworkSources } from "./lib/catalog-artwork";
   import { artistCatalogKey, artistCatalogUrl, linkedCatalogArtist } from "./lib/artist-catalog";
   import { groupCatalogItems, releaseCatalogIdentity } from "./lib/catalog-identity";
-  import { possibleReleaseEdition, sameReleaseEdition } from "./lib/release-edition-proof";
+  import { possibleReleaseEdition, releaseEditionBucket, sameReleaseEdition } from "./lib/release-edition-proof";
   import { isTrackDownloaded, filterTracks, parseDurationBound, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
   import type {
     ArtistPageProps, ArtistRef, ArtistSearchResult, ArtistProfile, ArtistReleaseRef,
@@ -62,6 +63,7 @@
     onFavoriteTrack,
     onDownloadAlbum,
     onSearchAlbumSoulseek,
+    onSearchAlbumYouTube,
     soulseekSearchAvailable = false,
     onSaveAlbumToLibrary,
     onSaveLoadedTracks,
@@ -77,7 +79,7 @@
     playingTrackId = "",
     bufferingTrackId = "",
     paused = false, showProviderCounts = true,
-  }: ArtistPageProps & { showSearchResultsButton?: boolean; onSaveLoadedTracks?: (tracks: Track[]) => Promise<void>; onDownloadAlbum?: (tracks: Track[], release: ArtistReleaseRef) => unknown | Promise<unknown>; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => unknown | Promise<unknown>; soulseekSearchAvailable?: boolean; onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>; onSaveAlbumToLibrary?: (tracks: Track[], release: ArtistReleaseRef) => Promise<void>; onBrowseArtistProvider?: (name: string, provider: string) => void | Promise<void>; artistSearchProviders?: readonly { id: string; name: string }[]; onTrackAlbum?: (track: Track) => void | Promise<void> } = $props();
+  }: ArtistPageProps & { showSearchResultsButton?: boolean; onSaveLoadedTracks?: (tracks: Track[]) => Promise<void>; onDownloadAlbum?: (tracks: Track[], release: ArtistReleaseRef) => unknown | Promise<unknown>; onSearchAlbumYouTube?: (release: ArtistReleaseRef) => void; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => unknown | Promise<unknown>; soulseekSearchAvailable?: boolean; onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>; onSaveAlbumToLibrary?: (tracks: Track[], release: ArtistReleaseRef) => Promise<void>; onBrowseArtistProvider?: (name: string, provider: string) => void | Promise<void>; artistSearchProviders?: readonly { id: string; name: string }[]; onTrackAlbum?: (track: Track) => void | Promise<void> } = $props();
 
   let query = $state("");
   let results = $state<ArtistSearchResult[]>([]);
@@ -88,42 +90,90 @@
   let profile = $state<ArtistProfile | null>(null);
   type TopProvider = "youtube-music" | "spotify" | "lastfm";
   let topChoice = $state<TopProvider | null>(null);
-  let linkedLastfmTracks = $state<Track[] | null>(null);
-  let lastfmProfileKey = "";
-  let topPages = $state<Partial<Record<TopProvider, { items: Track[]; nextCursor: string | null; loading: boolean; error: string }>>>({});
+  type TopPage = { items: Track[]; nextCursor: string | null; loading: boolean; error: string; automaticStarted: boolean };
+  const topProviderOrder: TopProvider[] = ["youtube-music", "spotify", "lastfm"];
+  let topPages = $state<Partial<Record<string, TopPage>>>({});
   let topGeneration = 0;
+
+  const profileTopProvider = $derived<TopProvider>(selectedArtist?.artist.provider === "youtube-music" || selectedArtist?.artist.provider === "spotify" ? selectedArtist.artist.provider : "lastfm");
   const topRefs = $derived.by(() => {
     const refs = selectedArtist ? [selectedArtist.artist, ...supplementalArtists] : [];
-    return refs.filter(ref => ref.provider === "youtube-music" || ref.provider === "spotify");
+    const shelves = new Map<TopProvider, ArtistRef>();
+    for (const provider of topProviderOrder) {
+      if (provider === "lastfm" && profileTopProvider === "lastfm") continue;
+      if (provider !== "lastfm" && !getArtistTopTracks) continue;
+      const ref = refs.find(ref => ref.provider === (provider === "lastfm" ? "musicbrainz" : provider));
+      if (ref) shelves.set(provider, ref);
+    }
+    return shelves;
   });
-  const profileTopProvider = $derived<TopProvider>(selectedArtist?.artist.provider === "youtube-music" || selectedArtist?.artist.provider === "spotify" ? selectedArtist.artist.provider : "lastfm");
-  const topProvider = $derived(topChoice ?? (topPages["youtube-music"]?.items.length ? "youtube-music" : topPages.spotify?.items.length ? "spotify" : profile?.topTracks.length ? profileTopProvider : "lastfm"));
-  const topTracks = $derived(topPages[topProvider]?.items.length ? topPages[topProvider]!.items : topProvider === profileTopProvider ? (profile?.topTracks ?? []) : topProvider === "lastfm" ? (linkedLastfmTracks ?? []) : []);
-  async function loadTopPage(ref: ArtistRef, cursor: string | null = null) {
-    if (!getArtistTopTracks || (ref.provider !== "youtube-music" && ref.provider !== "spotify")) return;
-    const provider = ref.provider, generation = topGeneration;
-    const previous = topPages[provider];
+  const topOptions = $derived(topProviderOrder.filter(provider => topRefs.has(provider) || provider === profileTopProvider));
+  function savedTopPage(provider: TopProvider) {
+    const ref = topRefs.get(provider);
+    return ref ? topPages[artistCatalogKey(ref)] : undefined;
+  }
+  function profileTopTracks(provider: TopProvider) {
+    return provider === profileTopProvider ? profile?.topTracks ?? [] : [];
+  }
+  const topProvider = $derived(topChoice && topOptions.includes(topChoice) ? topChoice : topOptions.find(provider => {
+    const page = savedTopPage(provider);
+    return Boolean(page?.items.length || (page?.nextCursor && !page.error) || profileTopTracks(provider).length
+      || (topRefs.has(provider) && (!page || page.loading)));
+  }) ?? topOptions[0] ?? "lastfm");
+  const activeTopRef = $derived(topRefs.get(topProvider));
+  const activeTopPage = $derived(savedTopPage(topProvider));
+  const topTracks = $derived(activeTopPage?.items.length ? activeTopPage.items : profileTopTracks(topProvider));
+  const autoTopPagePending = $derived(topProvider === "youtube-music" && Boolean(activeTopPage?.nextCursor && !activeTopPage.automaticStarted));
+
+  function resetTopTracks() {
+    topGeneration++;
+    topPages = {};
+    topChoice = null;
+  }
+
+  async function loadTopPage(ref: ArtistRef, cursor: string | null = null, automatic = false) {
+    const key = artistCatalogKey(ref), generation = topGeneration;
+    const previous = topPages[key];
     if (previous?.loading) return;
-    topPages = { ...topPages, [provider]: { items: cursor ? previous?.items ?? [] : [], nextCursor: cursor, loading: true, error: "" } };
+    const catalogShelf = ref.provider === "youtube-music" || ref.provider === "spotify";
+    if (catalogShelf && !getArtistTopTracks) return;
+    const current = () => !navigationDestroyed && generation === topGeneration;
+    const items = previous?.items ?? [];
+    const automaticStarted = automatic || previous?.automaticStarted || false;
+    topPages = { ...topPages, [key]: { items, nextCursor: cursor, loading: true, error: "", automaticStarted } };
     try {
-      const page = await getArtistTopTracks(ref, cursor);
-      if (generation !== topGeneration) return;
-      topPages = { ...topPages, [provider]: { items: [...(cursor ? previous?.items ?? [] : []), ...page.items], nextCursor: page.nextCursor && page.nextCursor !== cursor ? page.nextCursor : null, loading: false, error: "" } };
+      const page = catalogShelf
+        ? await getArtistTopTracks!(ref, cursor)
+        : { items: (await getArtistProfile(ref)).topTracks, nextCursor: null };
+      if (!current()) return;
+      const seen = new Set(items.map(track => track.providerId || track.id));
+      const additions = page.items.filter(track => {
+        const identity = track.providerId || track.id;
+        if (seen.has(identity)) return false;
+        seen.add(identity);
+        return true;
+      });
+      topPages = { ...topPages, [key]: {
+        items: [...items, ...additions], nextCursor: page.nextCursor && page.nextCursor !== cursor ? page.nextCursor : null,
+        loading: false, error: "", automaticStarted,
+      } };
     } catch (cause) {
-      if (generation !== topGeneration) return;
-      topPages = { ...topPages, [provider]: { items: previous?.items ?? [], nextCursor: cursor, loading: false, error: message(cause) } };
+      if (!current()) return;
+      const error = message(cause);
+      const expired = ref.provider === "youtube-music" && cursor && error.includes("YouTube Music top tracks page expired");
+      topPages = { ...topPages, [key]: {
+        items, nextCursor: expired ? null : cursor, loading: false,
+        error: expired ? "This top tracks page expired. Retry to refresh it." : error,
+        automaticStarted: expired ? false : automaticStarted,
+      } };
     }
   }
+
   $effect(() => {
-    const ref = supplementalArtists.find(ref => ref.provider === "musicbrainz");
-    if (!ref || profileTopProvider === "lastfm" || lastfmProfileKey === artistCatalogKey(ref)) return;
-    lastfmProfileKey = artistCatalogKey(ref);
-    const generation = topGeneration;
-    void getArtistProfile(ref).then(result => { if (generation === topGeneration) linkedLastfmTracks = result.topTracks; }).catch(() => {});
-  });
-  $effect(() => {
-    if (!getArtistTopTracks) return;
-    for (const ref of topRefs) if (!untrack(() => topPages[ref.provider as TopProvider])) void loadTopPage(ref);
+    if (section !== "overview" || !activeTopRef || (!profile && topProvider !== "youtube-music")) return;
+    const ref = activeTopRef, page = activeTopPage;
+    if (!page) untrack(() => void loadTopPage(ref));
+    else if (autoTopPagePending && !page.loading) untrack(() => void loadTopPage(ref, page.nextCursor, true));
   });
   const providerLabels: Record<string, string> = { musicbrainz: "MusicBrainz", discogs: "Discogs", monochrome: "Monochrome", lastfm: "Last.fm", spotify: "Spotify", "youtube-music": "YouTube Music" };
   const providerLabel = (value: string) => providerLabels[value] ?? value;
@@ -155,9 +205,21 @@
   let review = $state<MetadataReview | null>(null);
   let selectedFields = $state<MetadataFieldKey[]>([]);
   let requestGeneration = 0;
+  const discographyLayoutKey = "burrata.artist.discography-layout";
+  let discographyLayout = $state<"list" | "grid">("list");
+  onMount(() => {
+    try {
+      if (localStorage.getItem(discographyLayoutKey) === "grid") discographyLayout = "grid";
+    } catch { /* Optional layout preference. */ }
+  });
+  function setDiscographyLayout(layout: "list" | "grid") {
+    discographyLayout = layout;
+    try { localStorage.setItem(discographyLayoutKey, layout); } catch { /* Optional layout preference. */ }
+  }
   let releaseFilter = $state<"Albums" | "EPs" | "Singles" | "All">("Albums");
   let releaseQuery = $state("");
   let releaseProvider = $state("All sources");
+  const sharedDiscography = $derived(releaseProvider === "All sources");
   let releaseSort = $state<"newest" | "oldest" | "title">("newest");
   let loadingReleaseOrder = $state(false);
   let trackQuery = $state("");
@@ -250,6 +312,7 @@
     return [...coverageByProvider.values()];
   });
   const releaseProviders = $derived([...new Set([
+    ...(selectedArtist ? [selectedArtist.artist.provider] : []),
     ...combinedReleaseItems.map(item => item.release.provider),
     ...supplementalArtists.map(artist => artist.provider),
   ])]);
@@ -260,7 +323,11 @@
 
   $effect(() => {
     if (section !== "releases") return;
-    for (const artist of supplementalArtists) untrack(() => { void loadLinkedReleasePage(artist); });
+    for (const artist of supplementalArtists) {
+      if (sharedDiscography || releaseProvider === artist.provider) {
+        untrack(() => { void loadLinkedReleasePage(artist); });
+      }
+    }
   });
 
   onMount(() => {
@@ -292,7 +359,7 @@
     const saved=providerNavigationSnapshots.get<ReturnType<typeof nativeNavigationSnapshot>>("artist-page",key,"public-catalog");
     if(!saved)return;
     const restore=++navigationRestoreGeneration;
-    requestGeneration++;localArtistRequestGeneration++;localArtistLoading=false;busy=false;resetLinkedReleases();
+    requestGeneration++;localArtistRequestGeneration++;localArtistLoading=false;busy=false;resetLinkedReleases();resetTopTracks();
     const isCurrent=()=>!navigationDestroyed&&restore===navigationRestoreGeneration;
     const guarded = async (operation:()=>Promise<unknown>) => {
       const pending=operation();
@@ -351,6 +418,7 @@
       lastInitialArtistKey = artistKey;
       if (!artistKey && previousArtistKey) {
         requestGeneration++;
+        resetTopTracks();
         selectedArtist = null; profile = null; releases = null; tracks = null; collaborations = null; resetLinkedReleases();
         const restoreQuery = artistName?.trim() || query.trim();
         if (restoreQuery) { query = restoreQuery; void runSearch(Boolean(activeTrack)); }
@@ -605,28 +673,43 @@
   });
 
   const releaseIdentityKey = ({release}: ArtistReleaseRef) => `${release.provider}:${release.id}`;
-  // Avoid choosing between multiple same-title releases in either provider.
-  function uniqueEditionPair(a: ArtistReleaseRef, b: ArtistReleaseRef): boolean {
-    if (!possibleReleaseEdition(a, b)) return false;
-    return combinedReleaseItems.filter(row => row.release.provider === a.release.provider && possibleReleaseEdition(row, b)).length === 1
-      && combinedReleaseItems.filter(row => row.release.provider === b.release.provider && possibleReleaseEdition(a, row)).length === 1;
+  const editionPairKey = (a: ArtistReleaseRef, b: ArtistReleaseRef) => [a.sourceUrl, b.sourceUrl].sort().join("\0");
+  function* releaseCandidatePairs(items: readonly ArtistReleaseRef[]) {
+    const previousByBucket = new Map<string, ArtistReleaseRef[]>();
+    for (const item of items) {
+      const key = releaseEditionBucket(item);
+      const previous = previousByBucket.get(key);
+      if (previous) {
+        for (const peer of previous) yield [peer, item] as const;
+        previous.push(item);
+      } else previousByBucket.set(key, [item]);
+    }
   }
   const verifiedReleaseGroups = $derived.by(() => {
     const proofs = new Map<string, string[]>();
-    for (let i = 0; i < combinedReleaseItems.length; i++) {
-      const a = combinedReleaseItems[i], left = releaseTrackCache[a.sourceUrl];
-      if (!left?.length) continue;
-      for (const b of combinedReleaseItems.slice(i + 1)) {
-        const right = releaseTrackCache[b.sourceUrl];
-        if (right?.length && uniqueEditionPair(a, b) && sameReleaseEdition(a, left, b, right)) {
-          proofs.set(a.sourceUrl, [...(proofs.get(a.sourceUrl) ?? []), b.sourceUrl]);
-          proofs.set(b.sourceUrl, [...(proofs.get(b.sourceUrl) ?? []), a.sourceUrl]);
+    const loaded = combinedReleaseItems.filter(item => releaseTrackCache[item.sourceUrl]?.length);
+    const proven: [ArtistReleaseRef, ArtistReleaseRef][] = [];
+    const musicBrainzMatches = new Map<string, number>();
+    for (const [a, b] of releaseCandidatePairs(loaded)) {
+      if (sameReleaseEdition(a, releaseTrackCache[a.sourceUrl]!, b, releaseTrackCache[b.sourceUrl]!)) {
+        proven.push([a, b]);
+        if (a.release.provider === "musicbrainz" || b.release.provider === "musicbrainz") {
+          const other = a.release.provider === "musicbrainz" ? b : a;
+          musicBrainzMatches.set(other.sourceUrl, (musicBrainzMatches.get(other.sourceUrl) ?? 0) + 1);
         }
       }
     }
+    for (const [a, b] of proven) {
+      if ((a.release.provider === "musicbrainz" && (musicBrainzMatches.get(b.sourceUrl) ?? 0) > 1)
+        || (b.release.provider === "musicbrainz" && (musicBrainzMatches.get(a.sourceUrl) ?? 0) > 1)) continue;
+      const proof = editionPairKey(a, b);
+      proofs.set(a.sourceUrl, [...(proofs.get(a.sourceUrl) ?? []), proof]);
+      proofs.set(b.sourceUrl, [...(proofs.get(b.sourceUrl) ?? []), proof]);
+    }
     return groupCatalogItems(combinedReleaseItems, item => releaseCatalogIdentity({
       ...item,
-      identityLinks: [...(item.identityLinks ?? []), ...(releaseIdentityLinks[releaseIdentityKey(item)] ?? []), ...(proofs.get(item.sourceUrl) ?? [])],
+      identityLinks: [...(item.identityLinks ?? []), ...(releaseIdentityLinks[releaseIdentityKey(item)] ?? [])],
+      editionProofKeys: proofs.get(item.sourceUrl),
     }));
   });
 
@@ -655,10 +738,12 @@
       releaseIdentityLoading = true;
       for (const item of batch) checkedReleaseIdentities.add(releaseIdentityKey(item));
       try {
-        const result = await enrich(batch);
-        if (generation === requestGeneration) releaseIdentityLinks = { ...releaseIdentityLinks, ...result };
-      } catch {
-        // Identity lookup is optional; source rows remain available independently.
+        await Promise.allSettled(batch.map(async item => {
+          const result = await enrich([item]);
+          if (generation === requestGeneration && !navigationDestroyed) {
+            releaseIdentityLinks = { ...releaseIdentityLinks, ...result };
+          }
+        }));
       } finally {
         if (generation === requestGeneration) releaseIdentityLoading = false;
       }
@@ -684,24 +769,22 @@
       return (releaseSort === "oldest" ? date(a).localeCompare(date(b)) : date(b).localeCompare(date(a)))
         || a.title.localeCompare(b.title);
     });
-    const pairs: [ArtistReleaseRef, ArtistReleaseRef][] = [];
-    for (let i = 0; i < items.length && pairs.length < 8; i++) for (const b of items.slice(i + 1)) {
-      const a = items[i];
-      if (uniqueEditionPair(a, b)) pairs.push([a, b]);
-      if (pairs.length === 8) break;
-    }
     const generation = requestGeneration;
     if (editionProbeGeneration !== generation) { checkedEditionPairs.clear(); editionPairAttempts.clear(); editionPairsInFlight.clear(); editionProbeGeneration = generation; }
     if (editionPairsInFlight.size) return;
-    const batch = pairs.filter(([a, b]) => {
-      const key = [a.sourceUrl, b.sourceUrl].sort().join("\0");
-      return !checkedEditionPairs.has(key) && !editionPairsInFlight.has(key) && (editionPairAttempts.get(key) ?? 0) < 3;
-    }).slice(0, 4);
+    const batch: [ArtistReleaseRef, ArtistReleaseRef][] = [];
+    for (const [a, b] of releaseCandidatePairs(items)) {
+      const key = editionPairKey(a, b);
+      if (!checkedEditionPairs.has(key) && (editionPairAttempts.get(key) ?? 0) < 3 && possibleReleaseEdition(a, b)) {
+        batch.push([a, b]);
+      }
+      if (batch.length === 4) break;
+    }
     if (!batch.length) return;
     const timer = setTimeout(async () => {
       for (const [a, b] of batch) {
         if (generation !== requestGeneration || expandedRelease) break;
-        const key = [a.sourceUrl, b.sourceUrl].sort().join("\0");
+        const key = editionPairKey(a, b);
         if (checkedEditionPairs.has(key)) continue;
         if (editionPairsInFlight.has(key)) continue;
         editionPairsInFlight.add(key);
@@ -823,19 +906,19 @@
     // Probe at most two strong candidates, only in response to opening a row.
     // These are releases from the already linked artist catalogs, not a name search.
     const generation = requestGeneration;
-    const candidates = combinedReleaseItems.filter(item => !group.editions.includes(item) && uniqueEditionPair(edition, item)).slice(0, 2);
+    const knownEditions = new Set(group.editions.map(item => item.sourceUrl));
+    const candidates = combinedReleaseItems.filter(item => !knownEditions.has(item.sourceUrl)
+      && releaseEditionBucket(item) === releaseEditionBucket(edition)
+      && possibleReleaseEdition(edition, item)).slice(0, 2);
     for (const candidate of candidates) {
       if (generation !== requestGeneration || expandedRelease !== group.key) break;
       if (!releaseTrackCache[candidate.sourceUrl]) await loadReleaseTracks(candidate);
-      await tick();
-      if (generation !== requestGeneration) break;
-      const merged = releaseGroups.find(item => item.editions.some(row => row.sourceUrl === edition.sourceUrl));
-      if (merged && expandedRelease === group.key && merged.editions.some(row => row.sourceUrl === candidate.sourceUrl)) {
-        expandedRelease = merged.key;
-        editionByGroup = { ...editionByGroup, [merged.key]: edition.sourceUrl };
-        break;
-      }
     }
+    if (generation !== requestGeneration || expandedRelease !== group.key) return;
+    const merged = releaseGroups.find(item => item.editions.some(row => row.sourceUrl === edition.sourceUrl));
+    if (!merged || merged.key === group.key) return;
+    expandedRelease = merged.key;
+    editionByGroup = { ...editionByGroup, [merged.key]: edition.sourceUrl };
   }
 
   async function playRelease(release: ArtistReleaseRef, index = 0) {
@@ -1016,8 +1099,9 @@
     loadingReleaseOrder = false;
     releaseTrackCache = {}; releaseEditionPages = {}; loadingReleaseEditions = {}; releaseEditionErrors = {}; loadingRelease = {}; releaseLoadErrors = {}; expandedRelease = ""; editionByGroup = {};
     localArtistRequestGeneration++; localArtistTracks = []; localArtistTotal = 0; localArtistSortAvailability = null; localArtistLoading = false;
-    topGeneration++; topPages = {}; topChoice = null; linkedLastfmTracks = null; lastfmProfileKey = "";
+    resetTopTracks();
     selectedArtist = artist; profile = null; section = initialSection;
+    releaseProvider = artistProviderOnly ? artist.artist.provider : "All sources";
     catalogTrackInput = trackSearch; catalogTrackQuery = trackSearch;
     scrollRestorePending = true;
     releases = null; tracks = null; collaborations = null;
@@ -1067,6 +1151,7 @@
     localArtistRequestGeneration++;
     localArtistLoading = false;
     busy = false;
+    resetTopTracks();
     selectedArtist = null;
     profile = null;
     releases = null;
@@ -1287,14 +1372,14 @@
     </nav>
     {#if profile?.warnings.length}<div class="notice">{#each profile.warnings.filter(warning => section !== "releases" || !releases?.warnings.includes(warning)) as warning}<p>{warning}</p>{/each}</div>{/if}
     {#if section === "overview"}
-      {#if profile}
-        {@const lastfmCoverage = profile.sourceCoverage?.find(coverage => coverage.provider === "lastfm")}
-        {@const topSortSources = topProvider === "lastfm" ? ["lastfm-top-tracks"] : [topProvider === "youtube-music" ? "youtube" : "spotify"]}
-        {#if profile.biography}<section class="artist-biography" aria-label="Artist biography"><h3>Biography {#if profile.biographySource}<small>· {profile.biographySource}</small>{/if}</h3><p class="bio">{#each biographySegments(profile.biography, profile.biographySource) as segment}{#if segment.url}<a href={segment.url} target="_blank" rel="noopener noreferrer">{segment.text}</a>{:else}{segment.text}{/if}{/each}</p></section>{/if}
+      {@const lastfmCoverage = profile?.sourceCoverage?.find(coverage => coverage.provider === "lastfm")}
+      {@const topSortSources = topProvider === "lastfm" ? ["lastfm-top-tracks"] : [topProvider === "youtube-music" ? "youtube" : "spotify"]}
+      {#if profile || topProvider === "youtube-music"}
+        {#if profile?.biography}<section class="artist-biography" aria-label="Artist biography"><h3>Biography {#if profile.biographySource}<small>· {profile.biographySource}</small>{/if}</h3><p class="bio">{#each biographySegments(profile.biography, profile.biographySource) as segment}{#if segment.url}<a href={segment.url} target="_blank" rel="noopener noreferrer">{segment.text}</a>{:else}{segment.text}{/if}{/each}</p></section>{/if}
         <section class="top-tracks" aria-label="Artist top tracks">
         <h2>Top tracks</h2>
-        {#if getArtistTopTracks && topRefs.length}<label>Source <select aria-label="Top tracks source" value={topProvider} onchange={(event) => topChoice = event.currentTarget.value as TopProvider}>
-          {#each ["youtube-music", "spotify", "lastfm"] as provider}{#if (provider === "lastfm" && (profileTopProvider === "lastfm" || linkedLastfmTracks !== null)) || topRefs.some(ref => ref.provider === provider)}<option value={provider}>{providerLabel(provider)}</option>{/if}{/each}
+        {#if topOptions.length > 1}<label>Source <select aria-label="Top tracks source" value={topProvider} onchange={(event) => topChoice = event.currentTarget.value as TopProvider}>
+          {#each topOptions as provider}<option value={provider}>{providerLabel(provider)}</option>{/each}
         </select></label>{/if}
         {#if topTracks.length}
           {@const topAvailability = trackSortAvailabilityForSources(topTracks, topSortSources)}
@@ -1317,20 +1402,28 @@
             <TrackDurationFilter bind:minDuration={topTrackMinDuration} bind:maxDuration={topTrackMaxDuration} minLabel="Minimum artist top track duration" maxLabel="Maximum artist top track duration" /><TrackDownloadFilter bind:value={topDownloadAvailability} />
             <span>{visibleTopTracks.length} of {topTracks.length} loaded tracks</span>
           </div>
-          {#if visibleTopTracks.length}<TrackList {showProviderCounts} showLibraryStatus presentation="playlist" tracks={visibleTopTracks} selectionContext={`artist-top:${selectedArtist?.artist.provider}:${selectedArtist?.artist.id}`} selectionKeys={visibleTopTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={topTracks} selectionTrackKeys={topTracks.map((_, index) => String(index))} listLabel="Artist top tracks" onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{:else}<p class="muted">No loaded top tracks match these filters.</p>{/if}
-        {:else if lastfmCoverage?.status === "not configured"}
-          <p class="muted">Connect Last.fm in Settings to load top tracks.</p>
-        {:else if lastfmCoverage?.status === "unavailable"}
-          <p class="muted">Last.fm profile details could not be loaded for this artist.</p>
-        {:else if topProvider === "lastfm"}
-          <p class="muted">No Last.fm top tracks to display for this artist.</p>
-        {:else}
-          <p class="muted">No top tracks available from {providerLabel(topProvider)}.</p>
+          {#if visibleTopTracks.length}<TrackList {showProviderCounts} showLibraryStatus presentation="playlist" tracks={visibleTopTracks} selectionContext={`artist-top:${selectedArtist?.artist.provider}:${selectedArtist?.artist.id}:${activeTopRef?.id ?? topProvider}`} selectionKeys={visibleTopTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={topTracks} selectionTrackKeys={topTracks.map((_, index) => String(index))} listLabel="Artist top tracks" onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{:else}<p class="muted">No loaded top tracks match these filters.</p>{/if}
+        {:else if !activeTopPage?.loading && !activeTopPage?.error && !autoTopPagePending && (!activeTopRef || activeTopPage)}
+          {#if topProvider === "lastfm" && lastfmCoverage?.status === "not configured"}
+            <p class="muted">Connect Last.fm in Settings to load top tracks.</p>
+          {:else if topProvider === "lastfm" && lastfmCoverage?.status === "unavailable"}
+            <p class="muted">Last.fm profile details could not be loaded for this artist.</p>
+          {:else if topProvider === "lastfm"}
+            <p class="muted">No Last.fm top tracks to display for this artist.</p>
+          {:else}
+            <p class="muted">No top tracks available from {providerLabel(topProvider)}.</p>
+          {/if}
         {/if}
-        {#if topProvider !== "lastfm" && topPages[topProvider]?.loading}<p role="status">Loading {providerLabel(topProvider)} top tracks…</p>{/if}
-        {#if topProvider !== "lastfm" && topPages[topProvider]?.error}<p role="alert">{topPages[topProvider]?.error}</p>{/if}
-        {#if topProvider !== "lastfm" && topPages[topProvider]?.nextCursor}{@const ref = topRefs.find(ref => ref.provider === topProvider)}{#if ref}<button disabled={topPages[topProvider]?.loading} onclick={() => void loadTopPage(ref, topPages[topProvider]?.nextCursor)}>Load more top tracks</button>{/if}{/if}
+        {#if activeTopRef && (!activeTopPage || activeTopPage.loading)}<p role="status">{topTracks.length ? "Loading more" : "Loading"} {providerLabel(topProvider)} top tracks…</p>{/if}
+        {#if activeTopPage?.error}<p role="alert">{activeTopPage.error}</p>{/if}
+        {#if activeTopRef && activeTopPage && !activeTopPage.loading && !autoTopPagePending && (activeTopPage.error || activeTopPage.nextCursor)}
+          {@const ref = activeTopRef}
+          {@const cursor = activeTopPage.nextCursor}
+          <button onclick={() => void loadTopPage(ref, cursor)}>{activeTopPage.error ? "Retry top tracks" : "Load more top tracks"}</button>
+        {/if}
         </section>
+      {/if}
+      {#if profile}
         <details class="artist-details"><summary>Artist details</summary>
         <div class="overview-grid">
           <article><h3>Genres and tags by source</h3>{#if sourceTags.length}<ul class="source-tags">{#each sourceTags as tag (tag.provider + tag.name)}<li><span>{tag.name}</span><small>{tag.kinds.join(", ")} · {providerLabel(tag.provider)}</small></li>{/each}</ul>{:else}<p>No source tags available.</p>{/if}</article>
@@ -1341,22 +1434,33 @@
         </details>
       {:else}<p class="muted">Loading artist profile…</p>{/if}
     {:else if section === "releases"}
-      {#if releaseCoverage.length}
+      {#if releaseWarnings.length}<div class="notice">{#each releaseWarnings as warning}<p>{warning}</p>{/each}</div>{/if}
+      <div class="catalog-controls" aria-label="Discography filters">
+        <input bind:value={releaseQuery} placeholder="Search releases and loaded tracks" aria-label="Search discography" />
+        <select bind:value={releaseFilter} aria-label="Release type"><option>Albums</option><option>EPs</option><option>Singles</option><option>All</option></select>
+        <button class="secondary" type="button" aria-label="Shared discography" aria-pressed={sharedDiscography} disabled={!selectedArtist} onclick={() => {
+          if (!selectedArtist) return;
+          if (sharedDiscography) releaseProvider = selectedArtist.artist.provider;
+          else {
+            releaseProvider = "All sources";
+            if (artistProviderOnly) void onShowMergedArtist?.();
+          }
+        }}>Shared discography · {sharedDiscography ? "On" : "Off"}</button>
+        {#if !sharedDiscography}
+          <select bind:value={releaseProvider} aria-label="Source provider">{#each releaseProviders as provider (provider)}<option value={provider}>{providerLabel(provider)}</option>{/each}</select>
+        {/if}
+        <select bind:value={releaseSort} aria-label="Sort releases"><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="title">Title A–Z</option></select>
+        <ListGridToggle value={discographyLayout} itemLabel="albums" groupLabel="Discography layout" onchange={setDiscographyLayout} />
+        {#if releaseCoverage.length}
         <details class="catalog-provider-details">
-          <summary>Catalog sources · {releaseCoverage.map(coverage => providerLabel(coverage.provider)).join(" · ")}</summary>
+          <summary class="secondary" aria-label="Catalog source status" title="Catalog source status">⋯</summary>
           <ul class="source-coverage">
             {#each releaseCoverage as coverage (coverage.provider)}
               <li><strong>{providerLabel(coverage.provider)}</strong><span>{coverageLabel(coverage.status)}</span><small>{coverage.detail}</small></li>
             {/each}
           </ul>
         </details>
-      {/if}
-      {#if releaseWarnings.length}<div class="notice">{#each releaseWarnings as warning}<p>{warning}</p>{/each}</div>{/if}
-      <div class="catalog-controls" aria-label="Discography filters">
-        <input bind:value={releaseQuery} placeholder="Search releases and loaded tracks" aria-label="Search discography" />
-        <select bind:value={releaseFilter} aria-label="Release type"><option>Albums</option><option>EPs</option><option>Singles</option><option>All</option></select>
-        <select bind:value={releaseProvider} aria-label="Source provider"><option>All sources</option>{#each releaseProviders as provider (provider)}<option value={provider}>{providerLabel(provider)}</option>{/each}</select>
-        <select bind:value={releaseSort} aria-label="Sort releases"><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="title">Title A–Z</option></select>
+        {/if}
       </div>
       {@const releaseNoun = releaseFilter === "Albums" ? "album" : "release"}
       {@const hasGroupIndex = combinedReleaseItems.some(isReleaseGroup)}
@@ -1366,21 +1470,20 @@
         <p class="muted catalog-count">{`${releaseGroups.length} ${releaseNoun}${releaseGroups.length === 1 ? "" : "s"}${hasGroupIndex || loadedEditionCount <= releaseGroups.length ? " loaded" : ""}${loadedEditionCount > releaseGroups.length ? ` · ${loadedEditionCount} editions loaded` : ""}`}</p>
       {/if}
       {#if loadingReleaseOrder}<p class="muted" role="status">Loading remaining releases to order albums…</p>{/if}
-      <div class="release-list">{#each releaseGroups as group (group.key)}
+      <div class="release-list" class:discography-grid={discographyLayout === "grid"}>{#each releaseGroups as group (group.key)}
         {@const release = selectedEdition(group)}
         {@const editionProviders = [...new Set(group.editions.map(edition => edition.release.provider))]}
         {@const artworkTrack = (releaseTrackCache[release.sourceUrl] ?? []).find((track) => track.artworkUrl)}
         {@const artworkSources = [...(artworkTrack ? trackArtworkSources(artworkTrack) : []), ...(release.artworkUrls ?? []), musicBrainzCover(release.sourceUrl)]}
-        <article class="release-card" oncontextmenu={openReleaseContextMenu} aria-busy={Boolean(loadingRelease[release.sourceUrl])}><div class="release-card-header"><div class="release-card-main"><div class="release-art" aria-hidden="true"><ArtworkImage urls={artworkSources} /></div><div class="release-info"><div class="release-source" role="group" aria-label="Catalog editions">
+        <article class="release-card" class:expanded={expandedRelease === group.key} oncontextmenu={openReleaseContextMenu} aria-busy={Boolean(loadingRelease[release.sourceUrl])}><div class="release-card-header"><div class="release-card-main"><div class="release-art" aria-hidden="true"><ArtworkImage urls={artworkSources} /></div><div class="release-info"><div class="release-source" role="group" aria-label="Catalog editions">
             {#each editionProviders as provider (provider)}
               <small class:current-source={provider === release.release.provider}>{providerLabel(provider)}</small>
             {/each}
           </div><button class="album-title" aria-expanded={expandedRelease === group.key} onclick={() => void toggleRelease(group)}><strong>{release.title}</strong></button><p>{release.year ?? "Year unknown"}{#if release.country} · {territoryLabel(release.country)}{/if}{#if release.label} · {release.label}{/if}</p><small>{release.format ?? release.primaryType ?? "Format unknown"}{#if release.catalogNumber} · {release.catalogNumber}{/if}{#if release.trackCount != null} · {release.trackCount} tracks{/if}</small></div></div>
-          <div class="release-actions">{#if onSaveAlbumToLibrary && onAddAlbumToPlaylist}<button class="secondary" disabled={albumSaveState[release.sourceUrl]?.status === "saving"} onclick={() => void saveAlbumToLibrary(release, group.key)}>Save album</button>{/if}{#if onSaveLoadedTracks}<button class="secondary" disabled={albumSaveState[release.sourceUrl]?.status === "saving"} onclick={() => void saveAlbumToLibrary(release, group.key, false, true)}>Save loaded tracks</button>{/if}<button class="secondary" aria-label={`Play album ${release.title}`} onclick={() => void playRelease(release)} disabled={!getReleaseTracks || !onPlayTrack || loadingRelease[release.sourceUrl]}>{loadingRelease[release.sourceUrl] ? "Loading tracks…" : "Play album"}</button>{#if onQueueTracks}<button class="secondary" aria-label={`Queue album ${release.title}`} onclick={() => void queueRelease(release, "append")} disabled={!getReleaseTracks || loadingRelease[release.sourceUrl]}>Queue album</button>{/if}<button class="secondary" aria-expanded={expandedRelease === group.key} onclick={() => void toggleRelease(group)}>Tracks</button><details class="release-menu"><summary aria-label={`More actions for ${release.title}`} title="More album actions">⋯</summary><div class="release-menu-content"><button class="secondary" aria-label={`Play album ${release.title} next`} onclick={() => void queueRelease(release, "next")} disabled={!getReleaseTracks || !onQueueTracks || loadingRelease[release.sourceUrl]}>Play next</button>{#if onDownloadAlbum}<button class="secondary" aria-label={`Download album ${release.title}`} onclick={() => void downloadRelease(release)} disabled={!getReleaseTracks || loadingRelease[release.sourceUrl] || albumActionState[release.sourceUrl]?.busy}>Download album</button>{/if}{#if onSearchAlbumSoulseek && soulseekSearchAvailable}<button class="secondary" aria-label={`Search album ${release.title} on Soulseek`} disabled={albumActionState[release.sourceUrl]?.busy} onclick={() => void searchReleaseSoulseek(release)}>Search album on Soulseek</button>{/if}{#if onAddAlbumToPlaylist || onSaveAlbumToLibrary}<button class="secondary" aria-label={onAddAlbumToPlaylist ? `Add album ${release.title} to playlist` : `Save album ${release.title} to library`} onclick={() => void saveAlbumToLibrary(release, group.key, Boolean(onAddAlbumToPlaylist))} disabled={!getReleaseTracks || loadingRelease[release.sourceUrl] || albumSaveState[release.sourceUrl]?.status === "saving"}>{albumSaveState[release.sourceUrl]?.status === "saving" ? (onAddAlbumToPlaylist ? "Loading…" : "Saving…") : onAddAlbumToPlaylist ? "Add to playlist" : albumSaveState[release.sourceUrl]?.status === "saved" ? "Saved" : "Save to library"}</button>{/if}<a class="secondary" href={release.sourceUrl} target="_blank" rel="noreferrer">Open edition source ↗</a></div></details></div>{#if albumActionState[release.sourceUrl]?.message}<p class="album-action-status" role="status">{albumActionState[release.sourceUrl].message}</p>{/if}</div>
+          <div class="release-actions"><button class="secondary" aria-label={`Play album ${release.title}`} onclick={() => void playRelease(release)} disabled={!getReleaseTracks || !onPlayTrack || loadingRelease[release.sourceUrl]}>{loadingRelease[release.sourceUrl] ? "Loading tracks…" : "Play album"}</button><button class="secondary" aria-expanded={expandedRelease === group.key} onclick={() => void toggleRelease(group)}>Tracks</button><details class="release-menu"><summary aria-label={`More actions for ${release.title}`} title="More album actions">⋯</summary><div class="release-menu-content">{#if onSaveAlbumToLibrary && onAddAlbumToPlaylist}<button class="secondary" disabled={albumSaveState[release.sourceUrl]?.status === "saving"} onclick={() => void saveAlbumToLibrary(release, group.key)}>Save album</button>{/if}{#if onSaveLoadedTracks}<button class="secondary" disabled={albumSaveState[release.sourceUrl]?.status === "saving"} onclick={() => void saveAlbumToLibrary(release, group.key, false, true)}>Save loaded tracks</button>{/if}{#if onQueueTracks}<button class="secondary" aria-label={`Queue album ${release.title}`} onclick={() => void queueRelease(release, "append")} disabled={!getReleaseTracks || loadingRelease[release.sourceUrl]}>Queue album</button>{/if}{#if group.editions.length > 1}<label class="edition-select">Source / edition <select value={release.sourceUrl} onchange={(event) => { editionByGroup = { ...editionByGroup, [group.key]: event.currentTarget.value }; const chosen = group.editions.find((item) => item.sourceUrl === event.currentTarget.value); if (chosen && expandedRelease === group.key) void loadReleaseTracks(chosen); }} aria-label={`Edition of ${release.title}`}>{#each group.editions as edition (edition.sourceUrl)}<option value={edition.sourceUrl}>{isReleaseGroup(edition) ? "MusicBrainz release group · representative" : `${providerLabel(edition.release.provider)} · ${edition.releaseDate ?? edition.year ?? "Year unknown"}${edition.country ? ` · ${territoryLabel(edition.country)}` : ""}${edition.format ? ` · ${edition.format}` : ""}${edition.catalogNumber ? ` · ${edition.catalogNumber}` : ""}`}</option>{/each}</select></label>{/if}<button class="secondary" aria-label={`Play album ${release.title} next`} onclick={() => void queueRelease(release, "next")} disabled={!getReleaseTracks || !onQueueTracks || loadingRelease[release.sourceUrl]}>Play next</button>{#if onDownloadAlbum}<button class="secondary" aria-label={`Download album ${release.title}`} onclick={() => void downloadRelease(release)} disabled={!getReleaseTracks || loadingRelease[release.sourceUrl] || albumActionState[release.sourceUrl]?.busy}>Download album</button>{/if}{#if onSearchAlbumYouTube}<button class="secondary" onclick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); onSearchAlbumYouTube?.(release); }}>Search YouTube</button>{/if}{#if onSearchAlbumSoulseek && soulseekSearchAvailable}<button class="secondary" aria-label={`Search album ${release.title} on Soulseek`} disabled={albumActionState[release.sourceUrl]?.busy} onclick={() => void searchReleaseSoulseek(release)}>Search album on Soulseek</button>{/if}{#if onAddAlbumToPlaylist || onSaveAlbumToLibrary}<button class="secondary" aria-label={onAddAlbumToPlaylist ? `Add album ${release.title} to playlist` : `Save album ${release.title} to library`} onclick={() => void saveAlbumToLibrary(release, group.key, Boolean(onAddAlbumToPlaylist))} disabled={!getReleaseTracks || loadingRelease[release.sourceUrl] || albumSaveState[release.sourceUrl]?.status === "saving"}>{albumSaveState[release.sourceUrl]?.status === "saving" ? (onAddAlbumToPlaylist ? "Loading…" : "Saving…") : onAddAlbumToPlaylist ? "Add to playlist" : albumSaveState[release.sourceUrl]?.status === "saved" ? "Saved" : "Save to library"}</button>{/if}<a class="secondary" href={release.sourceUrl} target="_blank" rel="noreferrer">Open edition source ↗</a></div></details></div>{#if albumActionState[release.sourceUrl]?.message}<p class="album-action-status" role="status">{albumActionState[release.sourceUrl].message}</p>{/if}</div>
           {#if loadingRelease[release.sourceUrl]}<p class="muted album-load-status" role="status">Loading tracks for {release.title}…</p>{:else if releaseLoadErrors[release.sourceUrl]}<p class="notice error" role="alert">Could not load tracks for {release.title}: {releaseLoadErrors[release.sourceUrl]}</p>{/if}
           {#if (onAddAlbumToPlaylist || onSaveAlbumToLibrary) && albumSaveState[release.sourceUrl]}<p class={`notice album-save-status ${albumSaveState[release.sourceUrl].status === "error" ? "error" : ""}`} aria-live="polite">{albumSaveState[release.sourceUrl].message}</p>{/if}
           {#if release.tracks.length && !getReleaseTracks}<details class="source-track-details"><summary>Track titles from source · {release.tracks.length}</summary><ol class="release-tracklist">{#each release.tracks as sourceTrack, trackIndex (trackIndex)}<li>{sourceTrack.position ? `${sourceTrack.position}. ` : ""}{sourceTrack.title}</li>{/each}</ol></details>{/if}
-          {#if group.editions.length > 1}<label class="edition-select">Source / edition <select value={release.sourceUrl} onchange={(event) => { editionByGroup = { ...editionByGroup, [group.key]: event.currentTarget.value }; const chosen = group.editions.find((item) => item.sourceUrl === event.currentTarget.value); if (chosen && expandedRelease === group.key) void loadReleaseTracks(chosen); }} aria-label={`Edition of ${release.title}`}>{#each group.editions as edition (edition.sourceUrl)}<option value={edition.sourceUrl}>{isReleaseGroup(edition) ? "MusicBrainz release group · representative" : `${providerLabel(edition.release.provider)} · ${edition.releaseDate ?? edition.year ?? "Year unknown"}${edition.country ? ` · ${territoryLabel(edition.country)}` : ""}${edition.format ? ` · ${edition.format}` : ""}${edition.catalogNumber ? ` · ${edition.catalogNumber}` : ""}`}</option>{/each}</select></label>{/if}
           {#if expandedRelease === group.key}<div class="expanded-tracks">
             {#if group.editions.find(isReleaseGroup) && getReleaseEditions}{@const groupRef = group.editions.find(isReleaseGroup)!}<div class="edition-discovery">{#if !releaseEditionPages[groupRef.sourceUrl]}<button class="secondary" onclick={() => void loadReleaseEditions(groupRef)} disabled={loadingReleaseEditions[groupRef.sourceUrl]}>{loadingReleaseEditions[groupRef.sourceUrl] ? "Loading editions…" : "Choose edition"}</button>{:else if releaseEditionPages[groupRef.sourceUrl].nextCursor}<button class="secondary" onclick={() => void loadReleaseEditions(groupRef, releaseEditionPages[groupRef.sourceUrl].nextCursor)} disabled={loadingReleaseEditions[groupRef.sourceUrl]}>More editions</button>{:else}<p class="muted" role="status">All available editions loaded.</p>{/if}{#if releaseEditionErrors[groupRef.sourceUrl]}<p class="notice error" role="alert">Could not load editions: {releaseEditionErrors[groupRef.sourceUrl]}</p>{/if}{#if releaseEditionPages[groupRef.sourceUrl]?.warnings.length}<p class="notice">{releaseEditionPages[groupRef.sourceUrl].warnings.join(" · ")}</p>{/if}</div>{/if}
             {#if !loadingRelease[release.sourceUrl] && (releaseTrackCache[release.sourceUrl] ?? []).length}
@@ -1523,6 +1626,18 @@
   .results,.release-list{display:flex;flex-direction:column;gap:.5rem;min-width:0}.artist-result,.release-list article{width:100%;min-width:0;text-align:left;background:var(--input,#22262b);color:inherit;border:1px solid var(--border,#383d43);padding:.8rem;border-radius:8px;overflow-wrap:anywhere}.artist-result span{min-width:0;overflow-wrap:anywhere}.artist-result span:first-child{display:flex;flex-direction:column;gap:.2rem}.artist-result .source{text-align:right}
   .artist-provider-action{display:block;margin-top:.5rem}.notice{padding:.65rem .8rem;border-left:3px solid var(--accent,#67c3a5);background:var(--input,#22262b);border-radius:4px}.error{border-color:var(--danger)}.artist-details{margin:1.25rem 0}.artist-details>summary{cursor:pointer;color:var(--muted);font-size:13px}.artist-details[open]>summary{margin-bottom:.75rem}.artist-details .links{margin-top:.75rem}.top-tracks h2{font-size:20px;margin:0 0 .5rem}.overview-grid{display:grid;align-items:start;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.75rem}.overview-grid article,.review{padding:.8rem;border:1px solid var(--border,#383d43);border-radius:8px}.bio{white-space:pre-wrap;max-height:20rem;overflow:auto;line-height:1.6;overflow-wrap:anywhere}.bio a{color:var(--accent)}.artist-biography{margin-bottom:1.25rem}.links{display:flex;gap:.75rem;flex-wrap:wrap}.release-list article{align-items:flex-start}.release-list article>div{min-width:0}.review{display:flex;flex-direction:column;gap:.6rem}.field{display:flex;gap:.65rem;align-items:flex-start;padding:.5rem;border:1px solid var(--border,#383d43);border-radius:6px}.field>span{display:flex;flex-direction:column;gap:.2rem}.candidate{justify-content:space-between;padding:.5rem 0}
   .release-menu,.artist-provider-menu{position:relative}.release-menu summary,.artist-provider-menu summary{box-sizing:border-box;display:grid;place-items:center;min-width:34px;min-height:34px;cursor:pointer;list-style:none;background:var(--surface,#202328);border:1px solid var(--border,#383d43);border-radius:6px;padding:0 .4rem;font-size:1.2rem}.release-menu summary::-webkit-details-marker,.artist-provider-menu summary::-webkit-details-marker{display:none}.release-menu-content{position:absolute;z-index:5;right:0;top:100%;display:flex;flex-direction:column;gap:.25rem;min-width:10rem;padding:.4rem;background:var(--input,#22262b);border:1px solid var(--border,#383d43);border-radius:6px;box-shadow:0 4px 12px #0008}.release-menu-content button,.release-menu-content a{text-align:left}.release-menu-content a{padding:.43rem .58rem;font-size:.8rem;border-radius:6px;color:inherit;text-decoration:none}.release-menu-content a:hover{background:var(--raised,#30363a)}.album-load-status{margin:0}
+  .release-list.discography-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr)); align-items:start; }
+  .discography-grid .release-card.expanded { grid-column:1/-1; }
+  .discography-grid .release-card:not(.expanded) .release-card-main { flex-direction:column; align-items:stretch; }
+  .discography-grid .release-card:not(.expanded) .release-art { width:100%; height:auto; aspect-ratio:1; }
+  .discography-grid .release-card:not(.expanded) .release-actions { flex:1 1 100%; justify-content:flex-start; }
+  .release-menu-content .edition-select { flex-direction:column; align-items:stretch; }
+  .catalog-provider-details { position:relative; }
+  .catalog-provider-details .source-coverage {
+    position:absolute; z-index:6; top:100%; right:0;
+    width:min(19rem,78cqi); padding:.6rem; border:1px solid var(--border);
+    border-radius:7px; background:var(--input); box-shadow:0 4px 12px #0008;
+  }
   .release-source,.release-pagination{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem}
   .release-source{margin-bottom:.3rem}
   .release-source>small{border:1px solid var(--border);border-radius:4px;padding:.12rem .3rem;font-size:.68rem;line-height:1.2}

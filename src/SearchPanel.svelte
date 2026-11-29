@@ -56,7 +56,7 @@
   ];
   let {
     query: initialQuery = "", navigationSnapshotKey = null, initialSources, availableSources, sourceCapabilities = {}, searchSource, enrichSource, enrichTrack, searchPreset, startupReadStorage,
-    onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onPlaylistTracks, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
+    onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onPlaylistTracks, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
     onPlayChapter = () => {}, onQueueChapter = () => {}, onDownloadChapter = () => {}, onInfoChapter = () => {}, onInspectedChapters,
     playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false, showProviderCounts = true,
     automationSearch = null, automationSearchCancelled = null, onAutomationSearchComplete = () => {},
@@ -67,7 +67,7 @@
     searchSource?: (request: { query: string; sourceIds: string[]; kinds: string[]; cursor?: string | null; limit: number; exactVideoUrl?: boolean }) => Promise<SearchPage>;
     enrichSource?: (url: string) => Promise<Candidate>;
     enrichTrack?: (track: Track) => Promise<Track>;
-    onArtist?: (artist: ArtistRef, name?: string, linkedArtistRefs?: readonly ArtistRef[], artworkUrl?: string | null) => void; searchArtists?: (query: string) => Promise<ArtistSearchResult[]>; searchSuggestionsEnabled?: boolean; onArtistTrack?: (track: Track) => void; onAlbum?: (album: ArtistReleaseRef) => void; onTrackAlbum?: (track: Track, fromLibrary?: boolean) => void | Promise<void>;
+    onArtist?: (artist: ArtistRef, name?: string, linkedArtistRefs?: readonly ArtistRef[], artworkUrl?: string | null) => void; searchArtists?: (query: string) => Promise<ArtistSearchResult[]>; searchSuggestionsEnabled?: boolean; onArtistTrack?: (track: Track) => void; onAlbum?: (album: ArtistReleaseRef) => void; onSearchAlbumYouTube?: (title: string, artist?: string | null) => void; onTrackAlbum?: (track: Track, fromLibrary?: boolean) => void | Promise<void>;
     loadArtistProfile?: (artist: ArtistRef) => Promise<{ imageUrl?: string | null }>;
     onRemoteResult?: (row: SearchRow) => void;
     onOpenBandcampPlaylist?: (url: string) => void;
@@ -105,7 +105,7 @@
   let navigationReady = $state(false);
   let albumSourceMenu = $state<{ row: SearchRow; anchor: { x: number; y: number } } | null>(null);
   function openAlbumSourceMenu(row: SearchRow, event: (MouseEvent | KeyboardEvent) & { currentTarget: HTMLElement }) {
-    if (!row.url && (mergedGroupByRow.get(identity(row))?.items.length ?? 0) < 2) return;
+    if (!(row.kind === "album" && onSearchAlbumYouTube) && !row.url && (mergedGroupByRow.get(identity(row))?.items.length ?? 0) < 2) return;
     event.preventDefault();
     const trigger = event.currentTarget;
     const bounds = trigger.getBoundingClientRect();
@@ -853,7 +853,7 @@
           const left = buffered.slice(batch.length);
           overflowRows = { ...overflowRows, [sourceId]: left };
           if (collectionBudget) collectionBudget.used += batch.length;
-          if (batch.length) { mergeRows(sourceId, batch, true); queueNewSearchRows(batch, request); queueVisibleEnrichment(sourceId, request); scheduleInitialMusicBrainzArtwork(sourceId, lazyArtworkScope); }
+          if (batch.length) { mergeRows(sourceId, batch, true); requestCatalogIdentityLinks(request); queueNewSearchRows(batch, request); queueVisibleEnrichment(sourceId, request); scheduleInitialMusicBrainzArtwork(sourceId, lazyArtworkScope); }
           if (collection && (collectionBudget?.used ?? 0) >= MAX_COLLECTION_RESULTS_PER_ACTION) {
             statuses = { ...statuses, [sourceId]: "Collection action limit reached; collect more to continue" };
             return;
@@ -1102,6 +1102,19 @@
   let supplementalArtistLinks = $state<Record<string, string[]>>({});
   let supplementalReleaseLinks = $state<Record<string, string[]>>({});
   let catalogLinkRequests = new Set<string>();
+  const catalogLinkQueue: { generation: number; run: () => Promise<void> }[] = [];
+  let activeCatalogLookups = 0;
+  function drainCatalogLookups() {
+    while (activeCatalogLookups < 4 && catalogLinkQueue.length) {
+      const next = catalogLinkQueue.shift()!;
+      if (next.generation !== generation || navigationDestroyed || !mergedMode) continue;
+      activeCatalogLookups++;
+      void next.run().finally(() => {
+        activeCatalogLookups--;
+        drainCatalogLookups();
+      });
+    }
+  }
   const comparableCatalogName = (value: string) => value.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
   const nominationName = (value: string) => comparableCatalogName(value).normalize("NFD").replace(/[\u0300-\u036f]/g, "");
   const artistNameTokens = (value: string) => {
@@ -1134,44 +1147,55 @@
     const artists = matchingCandidates("artist").sort((a, b) => artistQueryRelevance(b, artistTerm) - artistQueryRelevance(a, artistTerm)).flatMap(row => {
       const ref = rowArtist(row);
       return ref?.provider === "musicbrainz" ? [{ ...ref, name: row.title }] : [];
-    }).filter(ref => !catalogLinkRequests.has(`artist:${ref.id}`)).slice(0, Math.max(0, 4 - [...catalogLinkRequests].filter(key => key.startsWith("artist:")).length));
+    }).filter(ref => !catalogLinkRequests.has(`artist:${ref.id}`)).slice(0, 4);
     const releases = matchingCandidates("album").flatMap(row => {
       const album = rowAlbum(row);
       return album?.release.provider === "musicbrainz" ? [{ ...album.release, sourceUrl: album.sourceUrl }] : [];
-    }).filter(ref => !catalogLinkRequests.has(`album:${ref.id}`)).slice(0, Math.max(0, 4 - [...catalogLinkRequests].filter(key => key.startsWith("album:")).length));
+    }).filter(ref => !catalogLinkRequests.has(`album:${ref.id}`)).slice(0, 4);
     for (const ref of artists) catalogLinkRequests.add(`artist:${ref.id}`);
     for (const ref of releases) catalogLinkRequests.add(`album:${ref.id}`);
-    async function fetchLinks(command: string, args: Record<string, unknown>, apply: (result: Record<string, string[]>) => void) {
+    async function fetchLinks(command: string, args: Record<string, unknown>): Promise<Record<string, string[]> | undefined> {
       for (let attempt = 0; attempt < 2 && request === generation && !navigationDestroyed && mergedMode; attempt++) {
         try {
           const result = await call<Record<string, string[]>>(command, args);
-          if (request === generation && !navigationDestroyed && mergedMode) apply(result);
-          return;
+          return request === generation && !navigationDestroyed && mergedMode ? result : undefined;
         } catch { /* Retry a transient command failure once for this candidate. */ }
       }
     }
-    // A slow identity lookup must not hold back other verified artist groups.
-    // The four-candidate cap above also bounds the number of concurrent calls.
-    for (const artist of artists) void fetchLinks("catalog_search_identity_links", { artists: [artist], expandYoutube: false }, result => {
+    for (const artist of artists) catalogLinkQueue.push({ generation: request, run: async () => {
+      const args = { artists: [artist], expandYoutube: false };
+      const result = await fetchLinks("catalog_search_identity_links", args);
+      if (!result) return;
       supplementalArtistLinks = { ...supplementalArtistLinks, ...result };
       const links = result[`artist:musicbrainz:${artist.id}`] ?? [];
       // Expansion verifies an explicit YouTube channel through the provider's
       // artist header. Keep the already verified direct links visible while it runs.
       if (links.some(link => /^https:\/\/(?:www\.|music\.)?youtube\.com\/channel\//i.test(link))) {
-        void fetchLinks("catalog_search_identity_links", { artists: [artist], expandYoutube: true }, expanded => {
-          supplementalArtistLinks = { ...supplementalArtistLinks, ...expanded };
-        });
+        catalogLinkQueue.push({ generation: request, run: async () => {
+          const expanded = await fetchLinks("catalog_search_identity_links", { ...args, expandYoutube: true });
+          if (expanded) supplementalArtistLinks = { ...supplementalArtistLinks, ...expanded };
+        } });
       }
-    });
-    if (releases.length) void fetchLinks("catalog_search_release_links", { releases }, result => { supplementalReleaseLinks = { ...supplementalReleaseLinks, ...result }; });
+    } });
+    for (const release of releases) {
+      catalogLinkQueue.push({ generation: request, run: async () => {
+        const result = await fetchLinks("catalog_search_release_links", { releases: [release] });
+        if (result) supplementalReleaseLinks = { ...supplementalReleaseLinks, ...result };
+      } });
+    }
+    drainCatalogLookups();
   }
+  const catalogIdentities = new WeakMap<SearchRow, { extra?: readonly string[]; value: ReturnType<typeof searchCatalogIdentity> }>();
   function catalogIdentity(row: SearchRow) {
     const ref = row.kind === "artist" ? rowArtist(row) : null;
     const albumRef = row.kind === "album" ? rowAlbum(row)?.release : null;
     const extra = ref ? supplementalArtistLinks[`artist:${ref.provider}:${ref.id}`]
       : albumRef ? supplementalReleaseLinks[`${albumRef.provider}:${albumRef.id}`] : undefined;
+    const cached = catalogIdentities.get(row);
+    if (cached && cached.extra === extra) return cached.value;
     const result = searchCatalogIdentity(row);
     if (extra) result.links = [...(result.links ?? []), ...extra];
+    catalogIdentities.set(row, { extra, value: result });
     return result;
   }
   function preferredPlaybackRow(rows: SearchRow[]) {
@@ -1202,14 +1226,16 @@
   const mergedRows = $derived.by(() => {
     const representatives = new Map<string, SearchRow>();
     const claimedKeys = new Set<string>();
-    const orderedGroups = [...mergedGroups].sort((left, right) => {
-      const leftFocused = left.items.some(item => identity(item) === focusedMergedMember);
-      const rightFocused = right.items.some(item => identity(item) === focusedMergedMember);
-      if (leftFocused !== rightFocused) return leftFocused ? -1 : 1;
-      const firstAnchor = (group: typeof left) => Math.min(...group.items.map(item => mergedAnchors.get(identity(item)) ?? Number.MAX_SAFE_INTEGER));
-      return firstAnchor(left) - firstAnchor(right);
-    });
-    for (const group of orderedGroups) {
+    const orderedGroups = mergedGroups.map(group => {
+      let focused = false, anchor = Number.MAX_SAFE_INTEGER;
+      for (const item of group.items) {
+        const key = identity(item);
+        focused ||= key === focusedMergedMember;
+        anchor = Math.min(anchor, mergedAnchors.get(key) ?? Number.MAX_SAFE_INTEGER);
+      }
+      return { group, focused, anchor };
+    }).sort((left, right) => Number(right.focused) - Number(left.focused) || left.anchor - right.anchor);
+    for (const { group } of orderedGroups) {
       const known = group.items.filter(item => mergedAnchors.has(identity(item))).sort((a, b) => mergedAnchors.get(identity(a))! - mergedAnchors.get(identity(b))!);
       const row = known[0] ?? representative(group.items);
       const focused = group.items.find(item => identity(item) === focusedMergedMember);
@@ -1258,6 +1284,7 @@
         artistEvidence = providers.size > 1 ? 3
           : group.items.some(item => rowArtist(item)?.provider === "musicbrainz") ? 2
           : group.items.some(item => rowArtist(item)) ? 1 : 0;
+        if (relevance >= 2.75 && artistEvidence === 3) relevance += 0.25;
       } else if (term) {
         const values = [row.title, row.subtitle ?? "", row.track?.artist ?? ""];
         const data = row.data as { aliases?: unknown } | null;
@@ -1366,7 +1393,21 @@
       return { cardToken, sourceId: row.sourceId, kind: row.kind, title: boundedAutomationText(row.title) };
     });
     while (searchCardTokens.size > 1000) searchCardTokens.delete(searchCardTokens.keys().next().value!);
-    return { status: "ready", revision, observedAtMs, total: navigableSearchCards.length, offset: start, cards };
+    const groups = mergedMode ? mergedRows.slice(start, start + Math.min(40, count)).map(row => {
+      const items = mergedGroupByRow.get(identity(row))?.items ?? [row];
+      return {
+        kind: row.kind,
+        title: boundedAutomationText(row.title),
+        memberCount: items.length,
+        members: items.slice(0, 24).map(item => ({
+          sourceId: item.sourceId,
+          title: boundedAutomationText(item.title, 160),
+          subtitle: boundedAutomationText(item.subtitle ?? "", 160),
+        })),
+      };
+    }) : [];
+    return { status: "ready", revision, observedAtMs, total: navigableSearchCards.length, offset: start, cards,
+      ...(mergedMode ? { groups, groupTotal: mergedRows.length } : {}) };
   }
 
   export function openAutomationSearchCard(expectedRevision: string, cardToken: string, expiresAtMs: number) {
@@ -1874,7 +1915,7 @@
           <MenuIcon name={sourcePickerOpen ? "arrow-up" : "arrow-down"} />
         </button>
       </div>
-      <button type="button" aria-pressed={mergeCatalogs} onclick={toggleMergedSources}>Merged catalogs</button>
+      <button type="button" aria-label="Merged catalogs" aria-pressed={mergeCatalogs} onclick={toggleMergedSources}>Merged catalogs · {mergeCatalogs ? "On" : "Off"}</button>
       {#if sourcePickerOpen}
         <div class="source-picker dropdown-menu" id={sourcePickerId} role="group" aria-label="Choose online sources"
           bind:this={sourcePicker} use:portalSourcePicker style:left={`${pickerLeft}px`}
@@ -1955,7 +1996,7 @@
       {@const searchingSoulseek = source.id === "soulseek" && (sourceStatus === "Searching…" || sourceStatus === "Searching Soulseek…")}
       <section class="source-group" aria-label={`${source.name} results`}>
         {#if mergedMode}
-          <header><h3>Merged catalogs</h3>{#if rows.length}<span>{rows.length} loaded</span>{/if}</header>
+          <header><h3>{displayedSources.length === 1 ? displayedSources[0].name : "Merged catalogs"}</h3>{#if rows.length}<span>{rows.length} loaded</span>{/if}</header>
           {#if submitted && displayedSources.length}
             <details class="catalog-coverage">
               <summary>Source status{Object.values(statuses).some(status => status.includes("Searching") || status === "Loading more…") ? " · searching" : ""}{displayedSources.some(provider => Boolean(errors[provider.id])) ? " · some sources unavailable" : ""}</summary>
@@ -1998,7 +2039,7 @@
               <div class="result-main">
                 {#if !track}<div class="result-title">{#if artwork.length}<span class="search-result-art" class:portrait={["artist", "profile", "channel"].includes(row.kind)} aria-hidden="true"><ArtworkImage urls={artwork} /></span>{/if}<span class="kind-badge">{row.kind === "video" || row.kind === "set" ? "Video / set" : row.kind}</span>{#if nonTrackAction(row)}<button class="open-result" aria-label={`${nonTrackAction(row)}: ${row.title}`} title={row.title} aria-keyshortcuts={row.kind === "album" && row.url ? "Shift+F10" : undefined} onkeydown={(event) => {
                   if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) openAlbumSourceMenu(row, event);
-                }} onclick={() => openNonTrackResult(row)}><strong>{row.title}</strong><span>{nonTrackAction(row)} →</span></button>{:else}<strong class="result-row-title" title={row.title}>{row.title}</strong>{/if}{#if row.url || alternatives.length > 1}<button type="button" aria-label={`More actions for ${row.title}`} onclick={(event) => openAlbumSourceMenu(row, event)}>…</button>{/if}</div>{/if}
+                }} onclick={() => openNonTrackResult(row)}><strong>{row.title}</strong><span>{nonTrackAction(row)} →</span></button>{:else}<strong class="result-row-title" title={row.title}>{row.title}</strong>{/if}{#if row.url || alternatives.length > 1 || (row.kind === "album" && onSearchAlbumYouTube)}<button type="button" aria-label={`More actions for ${row.title}`} onclick={(event) => openAlbumSourceMenu(row, event)}>…</button>{/if}</div>{/if}
                 {#if !track && (row.subtitle || mergedMode)}<p class="subtitle">{#if row.kind === "album" && rowAlbum(row)?.credits.length}{#each rowAlbum(row)!.credits as credit, index}{#if index}, {/if}{#if credit.artist}<button class="artist-credit" onclick={() => onArtist(credit.artist!, credit.name)}>{credit.name}</button>{:else}<button class="artist-credit" onclick={() => void openArtistByName(credit.name)}>{credit.name}</button>{/if}{/each}{mergedMode ? ` · ${providerName}` : ""}{:else if row.kind === "album" && row.subtitle}<button class="artist-credit" onclick={() => void openArtistByName(row.subtitle!)}>{row.subtitle}</button>{mergedMode ? ` · ${providerName}` : ""}{:else}{[row.subtitle, mergedMode ? providerName : null].filter(Boolean).join(" · ")}{/if}</p>{/if}
                 {#if track}
                   {#if onPlaylistTracks && searchSelectionMode}<label class="search-track-select"><input type="checkbox" aria-label={`Select ${track.title} for playlist`} checked={isSearchTrackSelected(row)} onchange={() => toggleSelectedSearchTrack(row)} />Select</label>{/if}
@@ -2052,10 +2093,11 @@
                 {:else if ["playlist","profile","channel"].includes(row.kind) || row.kind === "album" || (["spotify", "bandcamp"].includes(row.sourceId) && row.kind === "artist")}
                   {#if ["spotify", "youtube"].includes(row.sourceId) && row.kind === "playlist" && onAddRemotePlaylist}<button class="add-playlist-result" type="button" disabled={playlistImportDone.includes(identity(row))} onclick={() => void addPlaylistResult(row)}>{playlistImportBusy.includes(identity(row)) ? "Adding…" : playlistImportDone.includes(identity(row)) ? "Added to library" : "Add to library"}</button>{#if playlistImportBusy.includes(identity(row))}<span class="notice" role="status">{playlistImportProgress[identity(row)] ?? "Adding playlist…"}</span><button type="button" onclick={() => cancelPlaylistImport(row)}>Cancel import</button>{/if}{#if playlistImportProgress[identity(row)] && !playlistImportBusy.includes(identity(row))}<p class="notice" role="status">{playlistImportProgress[identity(row)]}</p>{/if}{#if playlistImportErrors[identity(row)]}<p class="notice error" role="alert">{playlistImportErrors[identity(row)]}</p>{/if}{/if}
                 {:else}
-                  <button class="details-toggle" aria-expanded={Boolean(expanded[identity(row)])} onclick={() => expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }}>{expanded[identity(row)] ? "Hide details" : "Details"}</button>
-                  {#if expanded[identity(row)]}
-                    {@const metadata = row.data && typeof row.data === "object" ? row.data as Record<string, unknown> : {}}
-                    <p class="result-details">{[metadata.description ?? row.subtitle, metadata.creator ?? metadata.uploader, metadata.uploadDate ? `Uploaded ${metadata.uploadDate}` : null, metadata.releaseDate ? `Released ${metadata.releaseDate}` : null].filter(Boolean).join(" · ")}</p>
+                  {@const metadata = row.data && typeof row.data === "object" ? row.data as Record<string, unknown> : {}}
+                  {@const details = [metadata.description, metadata.creator ?? metadata.uploader, metadata.uploadDate ? `Uploaded ${metadata.uploadDate}` : null, metadata.releaseDate ? `Released ${metadata.releaseDate}` : null].filter((value): value is string => typeof value === "string" && Boolean(value.trim()) && value.trim() !== row.subtitle?.trim())}
+                  {#if details.length}
+                    <button class="details-toggle" aria-expanded={Boolean(expanded[identity(row)])} onclick={() => expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }}>{expanded[identity(row)] ? "Hide details" : "Details"}</button>
+                    {#if expanded[identity(row)]}<p class="result-details">{details.join(" · ")}</p>{/if}
                   {/if}
                   {#if row.url && row.kind !== "artist"}<a href={row.url} target="_blank" rel="noreferrer">Open source ↗</a>{/if}
                 {/if}
@@ -2079,6 +2121,7 @@
   {@const alternatives = mergedGroupByRow.get(identity(albumSourceMenu.row))?.items ?? []}
   <ActionMenu label={`Actions for ${albumSourceMenu.row.title}`} title={albumSourceMenu.row.title} anchor={albumSourceMenu.anchor} onClose={() => albumSourceMenu = null}>
     <div class="source-row">
+      {#if albumSourceMenu.row.kind === "album" && onSearchAlbumYouTube}<button type="button" onclick={() => { const row = albumSourceMenu?.row; albumSourceMenu = null; if (row) onSearchAlbumYouTube?.(row.title, rowAlbum(row)?.credits.map(credit => credit.name).join(" ") || row.subtitle); }}><MenuIcon name="search" /><span>Search YouTube</span></button>{/if}
       {#if albumSourceMenu.row.url}<a class="source-link" href={albumSourceMenu.row.url} target="_blank" rel="noreferrer" onclick={() => albumSourceMenu = null}><MenuIcon name="external" /><span>{albumSourceMenu.row.kind === "album" ? "Open album source" : "Open source"}</span></a>{/if}
       {#if alternatives.length > 1}<details class="catalog-alternatives"><summary>Sources and editions · {alternatives.length}</summary><ul>{#each alternatives as alternative (identity(alternative))}<li><span>{sourceName(alternative.sourceId)} · {alternative.title}{alternative.subtitle ? ` · ${alternative.subtitle}` : ""}</span>{#if nonTrackAction(alternative)}<button onclick={() => { openNonTrackResult(alternative, false); albumSourceMenu = null; }}>Open in {sourceName(alternative.sourceId)}</button>{:else if alternative.url}<a href={alternative.url} target="_blank" rel="noreferrer">Open {sourceName(alternative.sourceId)} ↗</a>{/if}</li>{/each}</ul></details>{/if}
     </div>

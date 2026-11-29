@@ -11,6 +11,19 @@ function validMbid(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 }
 
+/** Use edition identity from the catalog row, never from a playback thumbnail. */
+export function verifiedReleaseCoverUrls(track: Track): string[] {
+  const provenance = isRecord(track.provenance) ? track.provenance : {};
+  if (provenance.catalogProvider !== "musicbrainz") return [];
+  const entities = [
+    ["release", provenance.releaseId],
+    ["release-group", provenance.releaseGroupId],
+  ] as const;
+  return entities.flatMap(([kind, id]) => validMbid(id)
+    ? [1200, 500].map(size => `https://coverartarchive.org/${kind}/${id.toLowerCase()}/front-${size}`)
+    : []);
+}
+
 function publicArtworkUrl(value: unknown, allowQuery = false): URL | null {
   if (typeof value !== "string" || value.length > 2048) return null;
   try {

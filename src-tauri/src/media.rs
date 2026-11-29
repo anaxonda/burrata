@@ -1273,18 +1273,173 @@ fn safe_component(value: &str) -> String {
     }
     result
 }
-fn file_stem(track: &Track) -> String {
-    let title = match track.version.as_deref().filter(|v| !v.trim().is_empty()) {
+fn publication_title(track: &Track) -> String {
+    match track.version.as_deref().filter(|v| !v.trim().is_empty()) {
         Some(v) if !track.title.to_lowercase().contains(&v.to_lowercase()) => {
             format!("{} ({})", track.title, v)
         }
         _ => track.title.clone(),
-    };
+    }
+}
+
+fn file_stem(track: &Track) -> String {
     format!(
         "{} - {}",
         safe_component(&track.artist),
-        safe_component(&title)
+        safe_component(&publication_title(track))
     )
+}
+
+fn album_publication_artist(track: &Track) -> &str {
+    track.album_artist.as_deref().filter(|name| !name.trim().is_empty()).unwrap_or(&track.artist)
+}
+
+fn compilation_credit(track: &Track) -> bool {
+    track.album_artist.as_deref().is_some_and(|artist| {
+        let name = artist.trim();
+        name.eq_ignore_ascii_case("various artists") || name.eq_ignore_ascii_case("various")
+    })
+}
+
+fn release_year(track: &Track) -> Option<&str> {
+    let date = track.release_date.as_deref()?.trim();
+    let year = date.split('-').next()?;
+    (year.len() == 4 && year.bytes().all(|byte| byte.is_ascii_digit()) && year != "0000").then_some(year)
+}
+
+fn musicbrainz_publication_id<'a>(track: &'a Track, field: &str) -> Option<&'a str> {
+    (track.provenance["catalogProvider"] == "musicbrainz")
+        .then(|| track.provenance[field].as_str())
+        .flatten()
+        .filter(|id| crate::spotify_mb_crosswalk::valid_mbid(id))
+}
+
+fn release_folder(track: &Track) -> String {
+    let title = track.album.as_deref().filter(|title| !title.trim().is_empty()).unwrap_or(&track.title);
+    let mut folder = safe_component(title);
+    if let Some(year) = release_year(track) {
+        folder.push_str(&format!(" ({year})"));
+    }
+    // A stable edition ID keeps same-year releases separate, even when
+    // downloads arrive in batches that do not overlap in track positions.
+    if let Some(id) = musicbrainz_publication_id(track, "releaseId")
+        .or_else(|| musicbrainz_publication_id(track, "musicbrainzReleaseId"))
+    {
+        folder.push_str(&format!(" [mbid-{}]", id.to_ascii_lowercase()));
+    } else if track.provenance["catalogProvider"] == "youtube-music" {
+        if let Some(id) = track.provenance["albumBrowseId"]
+            .as_str()
+            .filter(|id| crate::youtube_music::valid_playback_album_id(id))
+        {
+            folder.push_str(&format!(" [ytm-{}]", safe_component(id)));
+        }
+    } else if track.provider == "spotify" {
+        if let Some(id) = track.provenance["recordingContext"]["albumId"]
+            .as_str()
+            .filter(|id| crate::spotify_mb_crosswalk::valid_spotify_id(id))
+        {
+            folder.push_str(&format!(" [spotify-{id}]"));
+        }
+    }
+    folder
+}
+
+fn verified_release_cover(track: &Track) -> bool {
+    let Some(id) = musicbrainz_publication_id(track, "releaseId") else {
+        return false;
+    };
+    let Some(url) = track.artwork_url.as_deref().and_then(|url| url::Url::parse(url).ok()) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url.host_str() == Some("coverartarchive.org")
+        && url.path().split('/').eq(["", "release", id, "front-250"])
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+fn publish_release_cover(stage: &Path, audio_path: &Path, cover: &[u8]) -> std::io::Result<()> {
+    let Some(directory) = audio_path.parent() else {
+        return Ok(());
+    };
+    let mut temp = tempfile::NamedTempFile::new_in(stage)?;
+    temp.write_all(cover)?;
+    temp.as_file().sync_all()?;
+    match fs::hard_link(temp.path(), directory.join("cover.jpg")) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn numbered_publication_stem(track: &Track) -> String {
+    let Some(number) = track.track_number.filter(|number| *number > 0) else {
+        return file_stem(track);
+    };
+    let disc = if track.disc_total.is_some_and(|total| total > 1)
+        || track.disc_number.is_some_and(|number| number > 1)
+    {
+        format!("{}-", track.disc_number.filter(|number| *number > 0).unwrap_or(1))
+    } else {
+        String::new()
+    };
+    let artist = if compilation_credit(track) {
+        format!("{} - ", safe_component(&track.artist))
+    } else {
+        String::new()
+    };
+    format!("{disc}{number:02} - {artist}{}", safe_component(&publication_title(track)))
+}
+
+#[cfg(test)]
+mod compatible_download_layout_tests {
+    use super::*;
+
+    #[test]
+    fn album_paths_preserve_disc_order_and_distinct_same_year_editions() {
+        let mut track = Track {
+            artist: "Band".into(),
+            title: "Song".into(),
+            album: Some("Album".into()),
+            release_date: Some("2000-02".into()),
+            track_number: Some(5),
+            disc_number: Some(1),
+            disc_total: Some(2),
+            provenance: serde_json::json!({
+                "catalogProvider": "musicbrainz", "releaseId": "00000000-0000-4000-8000-000000000001",
+            }),
+            ..Track::default()
+        };
+        let root = Path::new("Music");
+        let first = publication_directory(root, &track, DownloadLayout::LidarrJellyfin, None);
+        assert_eq!(first, root.join("Band").join("Album (2000) [mbid-00000000-0000-4000-8000-000000000001]"));
+        assert_eq!(numbered_publication_stem(&track), "1-05 - Song");
+        track.disc_number = Some(2);
+        assert_eq!(numbered_publication_stem(&track), "2-05 - Song");
+        track.provenance["releaseId"] = serde_json::json!("00000000-0000-4000-8000-000000000002");
+        assert_ne!(publication_directory(root, &track, DownloadLayout::LidarrJellyfin, None), first);
+    }
+
+    #[test]
+    fn singles_compilations_and_unsafe_labels_use_safe_fallbacks() {
+        let mut track = Track {
+            title: "NUL".into(), artist: "CON".into(), ..Track::default()
+        };
+        let root = Path::new("Music");
+        assert_eq!(publication_directory(root, &track, DownloadLayout::LidarrJellyfin, None), root.join("_CON").join("_NUL"));
+        assert_eq!(numbered_publication_stem(&track), "_CON - _NUL");
+        track.title = "é".repeat(255);
+        track.artist = "é".repeat(255);
+        track.album_artist = Some("Various Artists".into());
+        track.album = Some("Album".into());
+        track.track_number = Some(3);
+        assert!(numbered_publication_stem(&track).starts_with("03 - "));
+        assert!(numbered_publication_stem(&track).len() + " [take 999].flac".len() <= 255);
+        assert_eq!(publication_directory(root, &track, DownloadLayout::LidarrJellyfin, None), root.join("Various Artists").join("Album"));
+    }
 }
 
 fn publication_directory(
@@ -1312,6 +1467,9 @@ fn publication_directory(
     };
     match layout {
         DownloadLayout::Flat => library.to_path_buf(),
+        DownloadLayout::LidarrJellyfin => library
+            .join(safe_component(album_publication_artist(track)))
+            .join(release_folder(track)),
         DownloadLayout::ArtistAlbum => artist_directory(),
         DownloadLayout::Playlist => match playlist.filter(|p| {
             !p.id.trim().is_empty()
@@ -1716,6 +1874,17 @@ fn tag_media(path: &Path, track: &Track, cover: Option<Vec<u8>>) -> Result<(), S
     ] {
         if let Some(value) = value {
             tag.insert_text(key, value.to_string());
+        }
+    }
+    for (key, field) in [
+        (ItemKey::MusicBrainzReleaseId, "releaseId"),
+        (ItemKey::MusicBrainzReleaseGroupId, "releaseGroupId"),
+        (ItemKey::MusicBrainzRecordingId, "recordingId"),
+        (ItemKey::MusicBrainzTrackId, "trackGuid"),
+        (ItemKey::MusicBrainzReleaseArtistId, "musicbrainzReleaseArtistId"),
+    ] {
+        if let Some(id) = musicbrainz_publication_id(track, field) {
+            tag.insert_text(key, id.to_owned());
         }
     }
     // Keep live-source evidence in the exported file as well as Burrata's DB.
@@ -2876,10 +3045,19 @@ pub(crate) fn journaled_publish_with_layout(
     let library = fs::canonicalize(&settings.music_directory).map_err(|e| e.to_string())?;
     let requested_directory = publication_directory(&library, &asset.track, layout, playlist);
     let directory = create_confined_directory(&library, &requested_directory)?;
+    let compatible_stem;
+    let stem = if layout == DownloadLayout::LidarrJellyfin {
+        compatible_stem = numbered_publication_stem(&asset.track);
+        compatible_stem.as_str()
+    } else {
+        stem
+    };
     flush_staged_audio(path).map_err(|e| format!("Cannot flush staged audio: {e}"))?;
     for index in 0..1000 {
         let suffix = if index == 0 {
             String::new()
+        } else if layout == DownloadLayout::LidarrJellyfin {
+            format!(" [take {index}]")
         } else if index == 1 {
             format!(" [{}]", &asset.hash[..12])
         } else {
@@ -3232,6 +3410,17 @@ async fn finalize_download_inner(
             source_track.provenance["artworkSource"] = serde_json::json!("audio source thumbnail");
         }
     }
+    if layout == DownloadLayout::LidarrJellyfin {
+        if compilation_credit(&source_track) {
+            source_track.album_artist = Some("Various Artists".into());
+        } else if source_track.album_artist.as_deref().is_none_or(|artist| artist.trim().is_empty())
+            && !source_track.artist.trim().is_empty()
+        {
+            source_track.album_artist = crate::recording_identity::declared_credit_names(&source_track)
+                .and_then(|names| names.into_iter().next())
+                .or_else(|| Some(source_track.artist.clone()));
+        }
+    }
     set_finalize_diagnostic_stage(&mut failure_stage, "finalize_analysis");
     let tagged_track = analyze_missing_fields(path, &source_track, settings, false).await;
     set_finalize_diagnostic_stage(&mut failure_stage, "finalize_staging_directory");
@@ -3253,8 +3442,16 @@ async fn finalize_download_inner(
                 .map_err(|e| format!("Cannot stage audio: {e}"))?;
         }
         set_finalize_diagnostic_stage(&mut failure_stage, "finalize_artwork");
+        let fetched_cover = artwork(&source_track).await;
+        let release_cover = if layout == DownloadLayout::LidarrJellyfin && verified_release_cover(&source_track) {
+            fetched_cover.as_ref().ok().and_then(Option::as_ref)
+                .filter(|bytes| artwork_extension(bytes).ok() == Some("jpg"))
+                .cloned()
+        } else {
+            None
+        };
         let cover = optional_artwork_or_embedded_with_source(
-            artwork(&source_track).await,
+            fetched_cover,
             &staged,
             Some(path),
         );
@@ -3323,6 +3520,9 @@ async fn finalize_download_inner(
             layout,
             playlist,
         )?;
+        if let Some(cover) = release_cover {
+            let _ = publish_release_cover(&stage, Path::new(&asset.path), &cover);
+        }
         Ok(asset)
     }
     .await;

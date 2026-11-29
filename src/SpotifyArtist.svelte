@@ -25,7 +25,7 @@
   type ArtistTracksPage = { provider: string; accountId?: string | null; artistId: string; tracks: Track[]; nextCursor?: string | null; total?: number | null };
   type ReleaseSortField = Extract<TrackSortField, "sourceOrder" | "title" | "releaseDate">;
   type ArtistSnapshot = { page: ArtistPage | null; albums: Album[]; albumPage: AlbumPage | null; albumId: string | null; tracks: Track[]; albumCursor: string | null; trackCursor: string | null; seenAlbumCursors: string[]; seenTrackCursors: string[]; topTracks?: Track[]; topTracksCursor?: string | null; topTracksTotal?: number | null; seenTopTrackCursors?: string[]; topTracksLoaded?: boolean; topTrackSort?: TrackSortField; topTrackSortDirection?: SortDirection; topTrackQuery?: string; topTrackMinDuration?: string; topTrackMaxDuration?: string; loadedTopTrackCount?: number; sort: TrackSortField; sortDirection: SortDirection; releaseSort?: ReleaseSortField; releaseSortDirection?: SortDirection; minDuration: string; maxDuration: string; scroll: number; loadedAlbumCount: number; loadedTrackCount: number; needsRefetch: boolean };
-  let { artistId, initialAlbumId = null, navigationSnapshotKey = null, call, onPlay = () => {}, onAlbumOpening = () => {}, onPlaylist = () => {}, onNext, onQueue, onFavorite, onDownload, onArtist, onTrackAlbum, onContext, onAddSelectedToPlaylist, onQueueSelected, onAddAlbumToPlaylist, onSaveToLibrary, onSaveCompleteAlbum, onBrowseArtistProvider, onShowMergedArtist, playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false, showProviderCounts = true, initialScroll = 0, onScroll = () => {}, searchArtistFallback = null }: {
+  let { artistId, initialAlbumId = null, navigationSnapshotKey = null, call, onPlay = () => {}, onAlbumOpening = () => {}, onPlaylist = () => {}, onNext, onQueue, onFavorite, onDownload, onArtist, onTrackAlbum, onContext, onAddSelectedToPlaylist, onQueueSelected, onAddAlbumToPlaylist, onSaveToLibrary, onSaveCompleteAlbum, onBrowseArtistProvider, onShowMergedArtist, onShowSharedDiscography, onSearchAlbumYouTube, playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false, showProviderCounts = true, initialScroll = 0, onScroll = () => {}, searchArtistFallback = null }: {
     artistId: string;
     initialAlbumId?: string | null;
     navigationSnapshotKey?: string | null;
@@ -43,6 +43,8 @@
     onAddSelectedToPlaylist?: (tracks: Track[]) => void | Promise<void>; onQueueSelected?: (tracks: Track[]) => void | Promise<void>; onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>; onSaveToLibrary?: (tracks: Track[]) => void | Promise<void>;
     onSaveCompleteAlbum?: (entry: LibraryEntity, tracks: Track[], expectedCount: number) => Promise<void>;
     onBrowseArtistProvider?: (name: string, provider: "spotify" | "musicbrainz") => void | Promise<void>;
+    onSearchAlbumYouTube?: (title: string, artists: string[]) => void;
+    onShowSharedDiscography?: () => void;
     onShowMergedArtist?: () => void | Promise<void>;
     playingTrack?: Track | null; bufferingTrack?: Track | null; playingTrackId?: string; bufferingTrackId?: string; paused?: boolean; showProviderCounts?: boolean;
     initialScroll?: number; onScroll?: (scrollTop: number) => void;
@@ -537,6 +539,7 @@
         <p>{date}{#if date && artists.length}{" · "}{/if}{#each artists as artist, index}{#if index > 0}{", "}{/if}{#if onArtist || onBrowseArtistProvider}<button class="album-artist-link" type="button" onclick={() => openAlbumArtist(artist)}>{artist}</button>{:else}{artist}{/if}{/each}</p>
       {/snippet}
       {#snippet actions()}
+        {#if onSearchAlbumYouTube}<details><summary aria-label="More album actions">⋯</summary><button type="button" onclick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); if (albumPage) onSearchAlbumYouTube?.(albumPage.album.title, albumPage.album.artists); }}>Search YouTube</button></details>{/if}
         {#if albumPage && onQueueSelected}
           <button type="button" aria-label={`Queue album ${albumPage.album.title}`} disabled={albumQueueStatus?.loading} onclick={() => { if (albumPage) void queueAlbum(albumPage.album); }}>
             {albumQueueStatus?.loading && albumQueueStatus.albumId === albumPage.album.id ? "Loading tracks…" : "Queue album"}
@@ -591,6 +594,7 @@
     </section>
     <h2>Releases {#if page.totalAlbums != null}<span>{page.totalAlbums}</span>{/if}</h2>
     <div class="release-controls" aria-label="Release sorting">
+      {#if onShowSharedDiscography}<button type="button" aria-label="Shared discography" aria-pressed="false" onclick={onShowSharedDiscography}>Shared discography · Off</button>{/if}
       <label>Sort releases<select aria-label="Sort releases" bind:value={releaseSort} onchange={cancelRestore}><option value="sourceOrder">Provider order</option><option value="releaseDate">Release date</option><option value="title">Title</option></select></label>
       <label>Direction<select aria-label="Release sort direction" bind:value={releaseSortDirection} onchange={cancelRestore}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
       <span>{albums.length} loaded releases</span>
@@ -622,6 +626,7 @@
     {#if onQueueSelected}
       <button type="button" disabled={albumQueueStatus?.loading} onclick={() => { void queueAlbum(album); albumMenu = null; }}><MenuIcon name="queue" /><span>Queue album</span></button>
     {/if}
+    {#if onSearchAlbumYouTube}<button type="button" onclick={() => { albumMenu = null; onSearchAlbumYouTube?.(album.title, album.artists); }}><MenuIcon name="search" /><span>Search YouTube</span></button>{/if}
     <div class="source-row">
       <a class="source-link" href={album.url} target="_blank" rel="noreferrer" onclick={() => albumMenu = null}><MenuIcon name="external" /><span>Open album source</span></a>
     </div>

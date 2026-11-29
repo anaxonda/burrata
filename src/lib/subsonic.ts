@@ -9,6 +9,7 @@ export type SubsonicStatus = {
   canSeed: boolean;
   strawberryFound: boolean;
   refreshAfterLogin?: boolean;
+  snapshotStale?: boolean;
   warning?: string | null;
 };
 

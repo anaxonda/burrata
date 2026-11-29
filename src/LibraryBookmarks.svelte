@@ -1,14 +1,18 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import ActionMenu from "./ActionMenu.svelte";
+  import BookmarkEditDialog from "./BookmarkEditDialog.svelte";
+  import type { SeekBookmarkMarker } from "./lib/track-bookmarks";
   import { formatSeekTime } from "./lib/seek-preview";
   import { shortArtistCredit } from "./lib/track-display";
   import { groupBookmarksByTrack, type TrackBookmark, type TrackBookmarkPage } from "./lib/track-bookmarks";
 
-  let { call, query = "", onQuery, onPlayBookmark }: {
+  let { call, query = "", onQuery, onPlayBookmark, onSaveBookmark }: {
     call: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
     query?: string;
     onQuery: (query: string) => void;
     onPlayBookmark: (bookmark: TrackBookmark) => void | Promise<void>;
+    onSaveBookmark?: (bookmark: SeekBookmarkMarker, name: string, note: string) => Promise<unknown>;
   } = $props();
 
   type BookmarkSort = "recent" | "title" | "position";
@@ -32,6 +36,8 @@
   let grouped = $state(initial.grouped);
   let source = $state("");
   let expanded = $state<string[]>([]);
+  let menu = $state<{ bookmark: TrackBookmark; x: number; y: number } | null>(null);
+  let editing = $state<TrackBookmark | null>(null);
   let generation = 0;
 
   const sourceLabels: Readonly<Record<string, string>> = {
@@ -89,24 +95,44 @@
     const artist = shortArtistCredit(bookmark.track?.artist);
     return `${bookmark.track?.title || "Untitled recording"}${artist.text ? ` — ${artist.text}` : ""}`;
   }
+  function openActions(bookmark: TrackBookmark, trigger: HTMLElement, pointer?: MouseEvent) {
+    trigger.focus();
+    const rect = trigger.getBoundingClientRect();
+    menu = { bookmark, x: pointer?.clientX ?? rect.left, y: pointer?.clientY ?? rect.bottom };
+  }
 </script>
 
 {#snippet bookmarkRow(bookmark: TrackBookmark, showTrack: boolean)}
   {@const note = bookmark.note.trim()}
   {@const open = expanded.includes(bookmark.id)}
   <li class="bookmark-item" title={note || undefined}>
-    <button class="bookmark-row" aria-label={`Play ${bookmark.track?.title ?? "recording"} from ${bookmark.name} at ${formatSeekTime(bookmark.positionSeconds)}`} onclick={() => void onPlayBookmark(bookmark)}>
+    <button class="bookmark-row" aria-label={`Play ${bookmark.track?.title ?? "recording"} from ${bookmark.name} at ${formatSeekTime(bookmark.positionSeconds)}`} onclick={() => void onPlayBookmark(bookmark)}
+      oncontextmenu={(event) => { if (onSaveBookmark) { event.preventDefault(); openActions(bookmark, event.currentTarget, event); } }}
+      onkeydown={(event) => { if (onSaveBookmark && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) { event.preventDefault(); openActions(bookmark, event.currentTarget); } }}>
       <span class="bookmark-time">{formatSeekTime(bookmark.positionSeconds)}</span>
       <span class="bookmark-name">{bookmark.name}</span>
       {#if note && !open}<span class="bookmark-note">{note}</span>{/if}
       {#if showTrack}<span class="bookmark-track" title={bookmark.track?.artist ?? undefined}>{trackLabel(bookmark)}</span>{/if}
     </button>
+    {#if onSaveBookmark}
+      <button type="button" class="note-toggle" aria-label={`Actions for ${bookmark.name}`} onclick={(event) => openActions(bookmark, event.currentTarget)} aria-haspopup="menu">…</button>
+    {/if}
     {#if note}
       <button type="button" class="note-toggle" aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} the note for ${bookmark.name}`} title={open ? "Hide note" : "Show full note"} onclick={() => toggleNote(bookmark.id)}>{open ? "▴" : "▾"}</button>
       {#if open}<p class="bookmark-note-full">{bookmark.note}</p>{/if}
     {/if}
   </li>
 {/snippet}
+
+{#if menu}
+  {@const current = menu}
+  <ActionMenu role="menu" label={`Actions for ${current.bookmark.name}`} anchor={current} onClose={() => { menu = null; }}>
+    <button class="primary-action" role="menuitem" onclick={() => { editing = current.bookmark; menu = null; }}>{current.bookmark.note.trim() ? "Edit note" : "Add note"}</button>
+  </ActionMenu>
+{/if}
+{#if editing && onSaveBookmark}
+  <BookmarkEditDialog bookmark={editing} noteOnly onSave={onSaveBookmark} onClose={() => { editing = null; }} />
+{/if}
 
 <section class="library-bookmarks" aria-label="Bookmarks">
   <div class="controls">

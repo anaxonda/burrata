@@ -3,6 +3,8 @@
   import TrackList from "./TrackList.svelte";
   import ArtistBanner from "./ArtistBanner.svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
+  import ActionMenu from "./ActionMenu.svelte";
+  import ListGridToggle from "./ListGridToggle.svelte";
   import type { ArtworkLookup } from "./lib/visible-artwork";
   import {
     buildClassicalIndex, cachedClassicalLibrary, classicalTextMatches, compareWorksByCatalogue, invalidateClassicalLibrary,
@@ -15,7 +17,7 @@
   type TrackActions = Pick<ComponentProps<typeof TrackList>,
     "onPlay" | "onQueue" | "onNext" | "onDownload" | "onFavorite" | "onArtist" | "onAlbum" | "onPlaylist" | "onContext"
     | "playingTrack" | "bufferingTrack" | "bufferingTrackId" | "playbackFailed" | "paused" | "showProviderCounts">;
-  let { call, browserState, onStateChange, onNavigate, trackActions, onOpenComposerArtist }: {
+  let { call, browserState, onStateChange, onNavigate, trackActions, onOpenComposerArtist, onQueueRecordings }: {
     call: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
     browserState: LibraryBrowserState;
     /** Filter and sort changes (no history entry). */
@@ -23,6 +25,7 @@
     /** Opening a composer or work (adds a history entry). */
     onNavigate: (next: LibraryBrowserState) => void;
     trackActions: TrackActions;
+    onQueueRecordings?: (tracks: Track[], mode: "append" | "next") => void | Promise<void>;
     onOpenComposerArtist?: (name: string, target: ComposerArtistTarget, ids: { musicbrainz?: string | null; spotify?: string | null }) => void | Promise<void>;
   } = $props();
 
@@ -32,6 +35,13 @@
   let error = $state("");
   let playbackError = $state("");
   let recordingFilter = $state("");
+  type ClassicalAction = {
+    title: string;
+    tracks: () => Track[];
+    kind: "composer" | "work" | "recording";
+    composer?: LibraryComposer;
+  };
+  let menu = $state<{ action: ClassicalAction; anchor: { x: number; y: number }; pending?: { tracks: Track[]; mode: "append" | "next" } } | null>(null);
   let generation = 0;
 
   const sourceLabels: Readonly<Record<string, string>> = {
@@ -85,7 +95,7 @@
     classicalTextMatches(recordingFilter, ...recording.performers, recording.album, recording.year, ...recording.providers.map(sourceLabel))));
   const layout = $derived(browserState.artistLayout);
 
-  $effect(() => { workKey; composerKey; playbackError = ""; recordingFilter = ""; });
+  $effect(() => { workKey; composerKey; playbackError = ""; recordingFilter = ""; menu = null; });
 
   async function load() {
     const request = ++generation;
@@ -147,6 +157,32 @@
   function workSummary(entry: LibraryWork) {
     return [entry.catalogue, entry.form, entry.musicalKey].filter(Boolean).join(" · ");
   }
+  function showActions(event: MouseEvent | KeyboardEvent, action: ClassicalAction) {
+    if (event instanceof KeyboardEvent && event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+    const trigger = event.currentTarget;
+    if (!(trigger instanceof HTMLElement)) return;
+    const bounds = trigger.getBoundingClientRect();
+    event.preventDefault();
+    menu = { action, anchor: event instanceof MouseEvent && event.type === "contextmenu"
+      ? { x: event.clientX, y: event.clientY } : { x: bounds.left, y: bounds.bottom } };
+  }
+  function composerActions(entry: LibraryComposer, works: readonly LibraryWork[]): ClassicalAction {
+    return { title: entry.name || "Unknown composer", kind: "composer", composer: entry,
+      tracks: () => works.flatMap(work => work.recordings.flatMap(recording => recording.tracks)) };
+  }
+  function workActions(entry: LibraryWork, recordings: readonly ClassicalRecording[]): ClassicalAction {
+    return { title: entry.title, kind: "work", tracks: () => recordings.flatMap(recording => recording.tracks) };
+  }
+  async function queueAction(tracks: Track[], mode: "append" | "next", confirmed = false) {
+    if (!tracks.length || !onQueueRecordings) return;
+    if (tracks.length > 100 && !confirmed && menu) {
+      menu = { ...menu, pending: { tracks, mode } };
+      return;
+    }
+    menu = null;
+    try { await onQueueRecordings(tracks, mode); }
+    catch (failure) { playbackError = failure instanceof Error ? failure.message : String(failure); }
+  }
   async function play(tracks: Track[], index = 0) {
     const key = workKey;
     playbackError = "";
@@ -157,6 +193,12 @@
     }
   }
 </script>
+
+{#snippet moreActions(action: ClassicalAction)}
+  <button class="icon-action" type="button" aria-label={`More actions for ${action.title}`}
+    title="More actions" onclick={event => showActions(event, action)}
+    oncontextmenu={event => showActions(event, action)}>⋯</button>
+{/snippet}
 
 {#snippet availabilityControls()}
   <select aria-label="Classical recording availability" value={availability} onchange={event => change({ availability: event.currentTarget.value })}>
@@ -198,6 +240,7 @@
       <div class="controls">
         <input type="search" aria-label="Filter recordings" placeholder="Filter recordings…" title="Performer, album, year or source" bind:value={recordingFilter} />
         <small>{count(work.recordings.length, "recording")}{work.hasComplete ? "" : " · no complete recording saved"}</small>
+        {@render moreActions(workActions(work, visibleRecordings))}
       </div>
       {#if playbackError}<p role="alert">{playbackError}</p>{/if}
       <section class="work-recordings" aria-label="Recordings">
@@ -205,10 +248,12 @@
         <ul class="recording-list">
           {#each visibleRecordings as recording (recording.key)}
             {@const label = `${performersLabel(recording)}${recording.album ? ` — ${recording.album}` : ""}`}
+            {@const action = { title: label, kind: "recording" as const, tracks: () => recording.tracks }}
             <li class="recording-row" class:complete={recording.complete}>
-              <button type="button" class="icon-action play" aria-label={`Play recording: ${label}`} title="Play recording" onclick={() => void play(recording.tracks)}>▶</button>
+              <button type="button" class="icon-action play" aria-label={`Play recording: ${label}`} title="Play recording" onclick={() => void play(recording.tracks)}
+                oncontextmenu={event => showActions(event, action)} onkeydown={event => showActions(event, action)}>▶</button>
               <details>
-                <summary>
+                <summary oncontextmenu={event => showActions(event, action)} onkeydown={event => showActions(event, action)}>
                   <strong title={performersLabel(recording)}>{performersLabel(recording)}</strong>
                   <span class="recording-meta">{[recording.album, recording.year, recording.providers.map(sourceLabel).join(", ")].filter(Boolean).join(" · ")}</span>
                   <span class="recording-badge" class:complete={recording.complete}>{completeness(recording, work)}</span>
@@ -217,6 +262,7 @@
                   listLabel={`Movements of ${work.title}: ${label}`} position={(_, index) => index + 1}
                   onPlay={(_, tracks, index) => play(tracks, index)} />
               </details>
+              {@render moreActions(action)}
             </li>
           {:else}
             <li class="empty">No recordings match this filter.</li>
@@ -234,6 +280,7 @@
           <p class="composer-counts">{count(entry.works.length, "work")} · {count(entry.recordingCount, "recording")}{#if entry.aliases.length}<span title={entry.aliases.join("\n")}> · also credited as {entry.aliases.slice(0, 3).join(", ")}{entry.aliases.length > 3 ? "…" : ""}</span>{/if}</p>
         {/snippet}
         {#snippet actions()}
+          {@render moreActions(composerActions(entry, visibleWorks))}
           {#if onOpenComposerArtist && entry.name}
             <button type="button" aria-label={`Open ${entry.name} on MusicBrainz`} onclick={() => void onOpenComposerArtist?.(entry.name, "musicbrainz", { musicbrainz: entry.musicbrainzId })}>MusicBrainz artist</button>
             <button type="button" aria-label={`Open ${entry.name} on Spotify`} onclick={() => void onOpenComposerArtist?.(entry.name, "spotify", { spotify: entry.spotifyId })}>Spotify artist</button>
@@ -255,14 +302,17 @@
           {#each forms as value (value)}<button type="button" aria-pressed={form === value} onclick={() => change({ classicalForm: value })}>{value}</button>{/each}
         </div>
       {/if}
+      {#if playbackError}<p role="alert">{playbackError}</p>{/if}
       <small>{visibleWorks.length} of {count(entry.works.length, "work")}</small>
       <ul class="work-list">
         {#each visibleWorks as item (item.key)}
-          <li><button type="button" class="work-row" onclick={() => openWork(item.key)}>
+          {@const action = workActions(item, item.recordings)}
+          <li class="classical-action-row"><button type="button" class="work-row" onclick={() => openWork(item.key)}
+            oncontextmenu={event => showActions(event, action)} onkeydown={event => showActions(event, action)}>
             <strong>{item.title}</strong>
             <span class="work-meta">{workSummary(item)}</span>
             <small>{count(item.recordings.length, "recording")}{#if item.hasComplete}<span class="recording-badge complete">Complete</span>{/if}{#if item.fromTitles}<span class="recording-badge" title="Recognised from track titles with a catalogue number">from titles</span>{/if}</small>
-          </button></li>
+          </button>{@render moreActions(action)}</li>
         {:else}
           <li class="empty">No works match this filter.</li>
         {/each}
@@ -279,20 +329,26 @@
         <option value="recordings">Recordings</option>
       </select>
       {@render availabilityControls()}
-      <div class="layout-toggle section-switcher" role="group" aria-label="Library layout"><button aria-label="View composers as a list" aria-pressed={layout === "list"} onclick={() => setLayout("list")}><span aria-hidden="true">☰</span> List</button><button aria-label="View composers as a grid" aria-pressed={layout === "grid"} onclick={() => setLayout("grid")}><span aria-hidden="true">▦</span> Grid</button></div>
+      <ListGridToggle value={layout} itemLabel="composers" groupLabel="Library layout" onchange={setLayout} />
     </div>
     {#if error}<p role="alert">{error}</p>{/if}
+    {#if playbackError}<p role="alert">{playbackError}</p>{/if}
     {#if snapshot?.truncated}<p role="status">Showing composers from the first {CLASSICAL_MAX_TRACKS.toLocaleString()} candidate recordings.</p>{/if}
     {#if visibleComposers.length}
       <small>{visibleComposers.length} {visibleComposers.length === 1 ? "composer" : "composers"}</small>
       <div class="entity-grid" class:entity-list={layout === "list"}>
         {#each visibleComposers as entry (entry.key)}
           {@const artwork = composerArtwork(entry)}
-          <button class="entity-card composer-card" onclick={() => openComposer(entry.key)}>
+          {@const matchingWorks = classicalTextMatches(browserState.query, entry.name, ...entry.aliases)
+            ? entry.works
+            : entry.works.filter(item => classicalTextMatches(browserState.query, entry.name, item.title, item.catalogue))}
+          {@const action = composerActions(entry, matchingWorks)}
+          <div class="classical-action-row"><button class="entity-card composer-card" onclick={() => openComposer(entry.key)}
+            oncontextmenu={event => showActions(event, action)} onkeydown={event => showActions(event, action)}>
             <div class="card-art">{#if artwork}<ArtworkImage artworkLookup={artwork} />{:else}<span class="monogram" aria-hidden="true">{initials(entry.name)}</span>{/if}</div>
             <strong>{entry.name || "Unknown composer"}</strong>
             <small>{count(entry.works.length, "work")} · {count(entry.recordingCount, "recording")}</small>
-          </button>
+          </button>{@render moreActions(action)}</div>
         {/each}
       </div>
     {:else if browserState.query.trim() || availability !== "all" || source}
@@ -303,7 +359,34 @@
   {/if}
 </section>
 
+{#if menu}
+  {@const action = menu.action}
+  {@const tracks = action.tracks()}
+  <ActionMenu label={`Actions for ${action.title}`} title={action.title} anchor={menu.anchor} onClose={() => menu = null}>
+    {#if menu.pending}
+      {@const pending = menu.pending}
+      <p>Queue {count(pending.tracks.length, "track")} from {action.title}?</p>
+      <button type="button" onclick={() => void queueAction(pending.tracks, pending.mode, true)}>Confirm queue</button>
+      <button type="button" onclick={() => { if (menu) menu = { ...menu, pending: undefined }; }}>Back</button>
+    {:else}
+    {#if onQueueRecordings && tracks.length}
+      {#if action.kind === "recording"}<button type="button" onclick={() => void queueAction(tracks, "next")}>Play next · {count(tracks.length, "track")}</button>{/if}
+      <button type="button" onclick={() => void queueAction(tracks, "append")}>{action.kind === "recording" ? "Add to queue" : "Queue all"} · {count(tracks.length, "track")}</button>
+    {/if}
+    {#if action.composer && onOpenComposerArtist}
+      {@const entry = action.composer}
+      {#if entry.name}
+        <button type="button" onclick={() => { menu = null; void onOpenComposerArtist?.(entry.name, "musicbrainz", { musicbrainz: entry.musicbrainzId }); }}>{entry.musicbrainzId ? "MusicBrainz artist" : "Review composer link"}</button>
+        <button type="button" onclick={() => { menu = null; void onOpenComposerArtist?.(entry.name, "spotify", { spotify: entry.spotifyId }); }}>Spotify artist</button>
+      {/if}
+    {/if}
+    {/if}
+  </ActionMenu>
+{/if}
+
 <style>
+  .classical-action-row { display: flex; align-items: start; gap: .35rem; min-width: 0; }
+  .classical-action-row > :first-child { flex: 1; min-width: 0; }
   .library-composers{display:flex;flex-direction:column;gap:1rem;min-width:0}
   .library-composers p{margin:0}
   .library-composers h3{margin:0;font-size:1rem}
@@ -312,7 +395,6 @@
   .controls{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
   .controls input{flex:1 1 9rem;min-width:8rem;max-width:18rem}
   .controls select,.controls button{flex:none;white-space:nowrap}
-  .layout-toggle{display:flex;gap:.25rem}
   /* Entity cards mirror LibraryBrowser's Artists/Albums grid and list. */
   .entity-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:1rem}
   .entity-card{display:flex;flex-direction:column;gap:.4rem;padding:.7rem;text-align:left;min-width:0;max-width:100%;box-sizing:border-box;white-space:normal}

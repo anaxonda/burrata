@@ -167,7 +167,7 @@ mod download_layout_compatibility_tests {
         );
         assert_eq!(
             Settings::default().download_layout,
-            DownloadLayout::ArtistAlbum
+            DownloadLayout::LidarrJellyfin
         );
         let mut value = serde_json::to_value(Settings::default()).unwrap();
         value.as_object_mut().unwrap().remove("downloadLayout");
@@ -177,6 +177,7 @@ mod download_layout_compatibility_tests {
             ("flat", DownloadLayout::Flat),
             ("artistAlbum", DownloadLayout::ArtistAlbum),
             ("playlist", DownloadLayout::Playlist),
+            ("lidarrJellyfin", DownloadLayout::LidarrJellyfin),
         ] {
             assert_eq!(
                 serde_json::from_str::<DownloadLayout>(&format!("\"{wire}\"")).unwrap(),
@@ -370,6 +371,7 @@ pub enum DownloadLayout {
     Flat,
     ArtistAlbum,
     Playlist,
+    LidarrJellyfin,
 }
 
 impl Default for DownloadLayout {
@@ -632,7 +634,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             music_directory: String::new(),
-            download_layout: DownloadLayout::ArtistAlbum,
+            download_layout: DownloadLayout::LidarrJellyfin,
             embed_lyrics_on_download: false,
             auto_preview: false,
             play_radio_on_click: false,

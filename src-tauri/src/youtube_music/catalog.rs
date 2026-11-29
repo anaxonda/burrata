@@ -28,11 +28,11 @@ const SEARCH_TRACK_PARAMS: &str = "EgWKAQIIAWoKEAkQChADEAQQBQ%3D%3D";
 const SEARCH_ARTIST_PARAMS: &str = "EgWKAQIgAWoMEA4QChADEAQQCRAF";
 pub(crate) const SEARCH_ALBUM_PARAMS: &str = "EgWKAQIYAWoMEA4QChADEAQQCRAF";
 const SEARCH_CACHE: &str = "youtube-music.catalog-search.v1";
-const PROFILE_CACHE: &str = "youtube-music.artist-profile.v1";
+const PROFILE_CACHE: &str = "youtube-music.artist-profile.v2";
 const DISCOGRAPHY_CACHE: &str = "youtube-music.discography-seed.v1";
 const DISCOGRAPHY_PAGE_CACHE: &str = "youtube-music.discography-page.v1";
-const TOP_TRACK_SEED_CACHE: &str = "youtube-music.top-track-seed.v1";
-const TOP_TRACK_PAGE_CACHE: &str = "youtube-music.top-track-page.v1";
+const TOP_TRACK_SEED_CACHE: &str = "youtube-music.top-track-seed.v2";
+const TOP_TRACK_PAGE_CACHE: &str = "youtube-music.top-track-page.v2";
 const RELEASE_CACHE: &str = "youtube-music.release-tracks.v1";
 const SEARCH_TTL: u64 = 3600;
 const BROWSE_TTL: u64 = 6 * 3600;
@@ -342,6 +342,7 @@ fn parse_release(
         .or_else(|| row.get("thumbnailRenderer"))
         .and_then(artwork);
     Some(ArtistReleaseRef {
+        identity_links: Vec::new(),
         release: identity(id),
         title: text(primary_text(row))?,
         year,
@@ -545,24 +546,10 @@ fn discography_cursor(store: &Store, previous: &str, seed: &DiscographySeed) -> 
 }
 
 fn top_songs(body: &Value, artist: &ArtistSearchResult) -> Vec<Track> {
-    renderers(body, &["musicShelfRenderer"])
+    song_shelf(body)
         .into_iter()
-        .find(|shelf| {
-            matches!(
-                text(&shelf["title"]).as_deref(),
-                Some("Songs" | "Top songs")
-            )
-        })
-        .into_iter()
-        .flat_map(|shelf| shelf["contents"].as_array().into_iter().flatten())
-        .filter_map(|row| {
-            track(
-                &row["musicResponsiveListItemRenderer"],
-                Some(artist),
-                None,
-                None,
-            )
-        })
+        .flat_map(shelf_rows)
+        .filter_map(|row| track(row, Some(artist), None, None))
         .collect()
 }
 
@@ -577,19 +564,27 @@ struct TopTrackSeed {
 }
 
 fn song_shelf(body: &Value) -> Option<&Value> {
-    renderers(&body["contents"], &["musicShelfRenderer"])
-        .into_iter()
-        .find(|shelf| {
-            matches!(
-                text(&shelf["title"]).as_deref(),
-                Some("Songs" | "Top songs")
-            )
-        })
+    renderers(
+        &body["contents"],
+        &["musicShelfRenderer", "musicCarouselShelfRenderer"],
+    )
+    .into_iter()
+    .find(|shelf| {
+        matches!(
+            text(&shelf["title"])
+                .or_else(|| text(&shelf["header"]["musicCarouselShelfBasicHeaderRenderer"]["title"]))
+                .as_deref(),
+            Some("Songs" | "Top songs")
+        )
+    })
 }
 
 fn top_track_endpoint(shelf: &Value) -> Option<(String, Option<String>)> {
+    let more = &shelf["header"]["musicCarouselShelfBasicHeaderRenderer"]["moreContentButton"]
+        ["buttonRenderer"]["navigationEndpoint"];
     let endpoints = [
         &shelf["bottomEndpoint"],
+        more,
         &shelf["title"]["runs"][0]["navigationEndpoint"],
         &shelf["bottomText"]["runs"][0]["navigationEndpoint"],
     ];
@@ -624,7 +619,7 @@ fn top_track_cursor(store: &Store, previous: &str, seed: &TopTrackSeed) -> Optio
     let mut hash = Sha256::new();
     hash.update(previous);
     hash.update(serde_json::to_vec(seed).ok()?);
-    let cursor = format!("ytmt1:{:x}", hash.finalize());
+    let cursor = format!("ytmt2:{:x}", hash.finalize());
     save(store, TOP_TRACK_SEED_CACHE, &cursor, seed, BROWSE_TTL);
     Some(cursor)
 }
@@ -638,7 +633,10 @@ pub(crate) async fn artist_top_tracks(
         return Err("Invalid YouTube Music artist identity".into());
     }
     if let Some(cursor) = cursor {
-        if !cursor.starts_with("ytmt1:")
+        if cursor.starts_with("ytmt1:") {
+            return Err("YouTube Music top tracks page expired. Reload the artist to start again.".into());
+        }
+        if !cursor.starts_with("ytmt2:")
             || cursor.len() != 70
             || !cursor[6..].bytes().all(|b| b.is_ascii_hexdigit())
         {
@@ -646,8 +644,12 @@ pub(crate) async fn artist_top_tracks(
         }
     }
     let key = format!("{}:{}", artist.id, cursor.unwrap_or("first"));
-    if let Some(page) = load(store, TOP_TRACK_PAGE_CACHE, &key) {
-        return Ok(page);
+    if let Some(page) = load::<ArtistTrackPage>(store, TOP_TRACK_PAGE_CACHE, &key) {
+        if page.next_cursor.as_deref().is_none_or(|next| {
+            load::<TopTrackSeed>(store, TOP_TRACK_SEED_CACHE, next).is_some()
+        }) {
+            return Ok(page);
+        }
     }
     let (mut seed, items) = if let Some(cursor) = cursor {
         let mut seed: TopTrackSeed = load(store, TOP_TRACK_SEED_CACHE, cursor)
@@ -664,14 +666,24 @@ pub(crate) async fn artist_top_tracks(
         let containers = renderers(
             &body,
             &[
-                "musicShelfRenderer",
+                "musicPlaylistShelfRenderer",
                 "musicShelfContinuation",
+                "musicPlaylistShelfContinuation",
                 "appendContinuationItemsAction",
             ],
         );
+        let containers = if containers.is_empty() {
+            renderers(&body, &["musicShelfRenderer"])
+        } else {
+            containers
+        };
+        let container = containers.into_iter().find(|container| {
+            shelf_rows(container).next().is_some()
+                || next_token(container, seed.continuation.as_ref()).is_some()
+        });
         let mut items = Vec::new();
-        for container in containers {
-            for row in renderers(container, &["musicResponsiveListItemRenderer"]) {
+        if let Some(container) = container {
+            for row in shelf_rows(container) {
                 if seed.seen.len() >= MAX_TRACKS {
                     break;
                 }
@@ -682,7 +694,7 @@ pub(crate) async fn artist_top_tracks(
                 }
             }
         }
-        seed.continuation = next_token(&body, seed.continuation.as_ref());
+        seed.continuation = container.and_then(|container| next_token(container, seed.continuation.as_ref()));
         seed.pages += 1;
         (seed, items)
     } else {
@@ -1261,6 +1273,28 @@ mod tests {
         )
         .is_none());
         assert!(top_track_endpoint(&json!({"bottomEndpoint": {"browseEndpoint": {"browseId": "valid", "params": "x".repeat(4097)}}})).is_none());
+    }
+
+    #[test]
+    fn carousel_top_songs_uses_only_its_own_more_endpoint() {
+        let body = json!({"contents": [
+            {"musicCarouselShelfRenderer": {"header": {"musicCarouselShelfBasicHeaderRenderer": {
+                "title": "Albums", "moreContentButton": {"buttonRenderer": {
+                    "navigationEndpoint": {"browseEndpoint": {"browseId": "wrong"}}
+                }}
+            }}}},
+            {"musicCarouselShelfRenderer": {
+                "header": {"musicCarouselShelfBasicHeaderRenderer": {
+                    "title": "Top songs", "moreContentButton": {"buttonRenderer": {
+                        "navigationEndpoint": {"browseEndpoint": {"browseId": "songs", "params": "opaque"}}
+                    }}
+                }},
+                "contents": [track_row(VIDEO_ID, "First"), track_row("AbCdEfGhI02", "Second")]
+            }}
+        ]});
+        let shelf = song_shelf(&body).unwrap();
+        assert_eq!(top_track_endpoint(shelf), Some(("songs".into(), Some("opaque".into()))));
+        assert_eq!(shelf_rows(shelf).count(), 2);
     }
 
     #[test]

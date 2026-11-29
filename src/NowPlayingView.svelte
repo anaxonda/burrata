@@ -1,3 +1,7 @@
+<script module lang="ts">
+  const releaseCoverCache = new Map<string, { url: string; expires: number }>();
+</script>
+
 <script lang="ts">
   import HeartIcon from "./HeartIcon.svelte";
   import { dismissDetails } from "./lib/dismiss-details";
@@ -9,11 +13,12 @@
   import type {RecordingInformationResult, RecordingReleaseInfo} from "./lib/recording-information";
   import type { Track } from "./lib/types";
   import { shortArtistCredit, youtubeFeaturedArtist } from "./lib/track-display";
-  import { fullscreenArtworkUpgradeCandidates } from "./lib/fullscreen-artwork";
+  import { fullscreenArtworkUpgradeCandidates, verifiedReleaseCoverUrls } from "./lib/fullscreen-artwork";
   import type { ArtistProfile, ArtistRef } from "./lib/artist-types";
-  let { fallbackArtworkUrl = null, track, setTrack = track, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onFavorite }: {
+  let { fallbackArtworkUrl = null, showFullArtwork = false, onShowFullArtworkChange, track, setTrack = track, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onFavorite }: {
     fallbackArtworkUrl?: string | null;
     track: Track; setTrack?: Track; contextLookupConfigured?: boolean; contextLookupRevision?: number; nextTrack?: Track | null; title: string; artworkUrl?: string | null; sourceArtworkUrl?: string | null; bottom?: number; context?: string;
+    showFullArtwork?: boolean; onShowFullArtworkChange?: (show: boolean) => void;
     detectedArtworkUrl?: string | null; artworkMode?: "set" | "detected" | "both"; onArtworkModeChange?: (mode: "set" | "detected" | "both") => void;
     onSeek?: (seconds: number) => void;
     saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string,text:string) => Promise<{cancelled?:boolean}>; translationLanguage?:string; changeTranslationLanguage?: (language:string)=>Promise<unknown>;
@@ -40,6 +45,44 @@
     });
   });
   let view: HTMLElement;
+  let preferredReleaseCover = $state<{ scope: string; url: string } | null>(null);
+  const releaseCoverUrls = $derived.by(() => {
+    const selected = sourceArtworkUrl || artworkUrl || track.artworkUrl || fallbackArtworkUrl;
+    if (selected && !/^https:\/\/(?:i\.ytimg\.com|img\.youtube\.com)\//i.test(selected)) return [];
+    return verifiedReleaseCoverUrls(track);
+  });
+  const releaseCoverScope = $derived(releaseCoverUrls.join("|"));
+  const verifiedReleaseCover = $derived(preferredReleaseCover?.scope === releaseCoverScope ? preferredReleaseCover?.url : null);
+  $effect(() => {
+    const candidates = releaseCoverUrls;
+    const scope = releaseCoverScope;
+    if (!scope || !showSetArtwork || typeof Image !== "function") return;
+    const cached = releaseCoverCache.get(scope);
+    if (cached && cached.expires > Date.now()) {
+      preferredReleaseCover = { scope, url: cached.url };
+      return;
+    }
+    let current = true;
+    const probe = new Image();
+    function load(index: number) {
+      if (!current || !candidates[index]) return;
+      probe.onload = () => {
+        if (current && probe.naturalWidth >= 250 && probe.naturalHeight >= 250) {
+          const url = candidates[index]!;
+          if (releaseCoverCache.size >= 64) {
+            const oldest = releaseCoverCache.keys().next().value;
+            if (oldest) releaseCoverCache.delete(oldest);
+          }
+          releaseCoverCache.set(scope, { url, expires: Date.now() + 30 * 60_000 });
+          preferredReleaseCover = { scope, url };
+        } else load(index + 1);
+      };
+      probe.onerror = () => load(index + 1);
+      probe.src = candidates[index]!;
+    }
+    load(0);
+    return () => { current = false; probe.onload = null; probe.onerror = null; };
+  });
   let artworkMenu = $state<HTMLDetailsElement>();
   const playerInset = $derived(Math.max(0, Number.isFinite(bottom) ? bottom : 0));
   const showSetArtwork = $derived(artworkMode !== "detected" || !detectedArtworkUrl);
@@ -52,20 +95,23 @@
 </script>
 <svelte:window onkeydown={(event) => { if (event.key === "Escape" && !panelOpen && !event.defaultPrevented) { event.preventDefault(); onClose(); } }} />
 <section bind:this={view} class="now-playing-view" style:bottom={`${playerInset}px`} style:--player-inset={`${playerInset}px`} aria-label="Expanded Now Playing" tabindex="-1">
-  {#if onToggleImmersive}
+  {#if onToggleImmersive || onShowFullArtworkChange}
     <div class="fullscreen-corner">
+      {#if onShowFullArtworkChange}<button type="button" class="artwork-fit-button" aria-pressed={showFullArtwork} onclick={() => onShowFullArtworkChange?.(!showFullArtwork)}>Show full artwork</button>{/if}
+      {#if onToggleImmersive}
       <button type="button" class="true-fullscreen-button" aria-label={immersive ? "Exit true fullscreen" : "Enter true fullscreen"} aria-pressed={immersive} title={immersive ? "Exit true fullscreen (Escape)" : "Enter true fullscreen"} onclick={onToggleImmersive}>
         <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></svg>
       </button>
+      {/if}
     </div>
   {/if}
   <div class="artwork-stage">
     {#if artworkMode !== "set" && detectedArtworkUrl}
       <img class="artwork-ambient detected-ambient" src={detectedArtworkUrl} alt="" aria-hidden="true" loading="lazy" decoding="async" />
     {/if}
-    <div class="hero-art" class:both-art={artworkMode === "both" && Boolean(detectedArtworkUrl)}>
+    <div class="hero-art" class:both-art={artworkMode === "both" && Boolean(detectedArtworkUrl)} class:full-artwork={showFullArtwork}>
       {#if showSetArtwork}
-        <ArtworkImage urls={[artworkUrl, track.artworkUrl, fallbackArtworkUrl]} upgradeCandidates={fullscreenArtworkUpgradeCandidates(sourceArtworkUrl ? {...track, artworkUrl:sourceArtworkUrl} : track)} ambient fit="contain" />
+        <ArtworkImage urls={[verifiedReleaseCover, artworkUrl, track.artworkUrl, fallbackArtworkUrl]} upgradeCandidates={verifiedReleaseCover ? [] : fullscreenArtworkUpgradeCandidates(sourceArtworkUrl ? {...track, artworkUrl:sourceArtworkUrl} : track)} ambient fit={showFullArtwork ? "contain" : "cover"} />
       {/if}
       {#if (artworkMode === "detected" || artworkMode === "both") && detectedArtworkUrl}
         <img class="detected-artwork" src={detectedArtworkUrl} alt="Detected track artwork" />
@@ -181,9 +227,11 @@
   .artwork-choice input{flex:0 0 auto;width:14px;height:14px;margin:0;padding:0;accent-color:var(--accent)}
   .hero-art.both-art{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:min(100%,1200px,calc(2 * var(--cover-height) + 12px));aspect-ratio:auto;gap:12px;overflow:visible;box-shadow:none;border-radius:0}.hero-art.both-art > :global(*){width:100%;min-width:0;height:auto;aspect-ratio:1;justify-self:center;border-radius:12px;overflow:hidden;object-fit:cover}
   .artist-card :global(.artist-name){max-width:100%;white-space:normal;overflow-wrap:anywhere}
-  .hero-art > img.detected-artwork{width:100%;height:100%;object-fit:contain}
-  .fullscreen-corner{position:fixed;z-index:2;top:0;right:0;padding:12px;display:grid;place-items:center}
+  .hero-art > img.detected-artwork{width:100%;height:100%;object-fit:cover}
+  .hero-art.full-artwork > img.detected-artwork{object-fit:contain}
+  .fullscreen-corner{position:fixed;z-index:2;top:0;right:0;padding:12px;display:flex;align-items:center;gap:.35rem}
   .true-fullscreen-button{display:grid;place-items:center;width:38px;height:38px;padding:0;opacity:0;transition:opacity .15s}
-  .fullscreen-corner:hover .true-fullscreen-button,.true-fullscreen-button:focus-visible{opacity:1}
+  .artwork-fit-button{opacity:0;transition:opacity .15s}
+  .fullscreen-corner:hover button,.fullscreen-corner button:focus-visible{opacity:1}
   @media (hover:none){.true-fullscreen-button{opacity:1}}
 </style>

@@ -354,10 +354,11 @@ test('store mutex sanitizer preserves global baseline waits without inventing ho
     lockCount:10,totalWaitNs:200,maxWaitNs:50,sqliteEngineBusyWait:'not_measured'}}});
   assert.deepEqual(baseline,{scope:'global_store_connection_mutex',lockCount:10,totalWaitNs:200,maxWaitNs:50,
     operations:null,holdMetricsAvailable:false,sqliteEngineBusyWait:'not_measured'});
-  const final=safeStoreMutexMetrics({diagnostics:{storeConnectionWait:{scope:'global_store_connection_mutex',
-    lockCount:2,totalWaitNs:3,maxWaitNs:2,operations:{'store.rs:21':{lockCount:2,totalWaitNs:3,maxWaitNs:2,totalHoldNs:5,maxHoldNs:4}}}}});
+  const final=safeStoreMutexMetrics({diagnostics:{storeConnectionWait:{scope:'store_connection_locks',
+    lockCount:2,totalWaitNs:3,maxWaitNs:2,operations:{'read:store.rs:21':{lockCount:2,totalWaitNs:3,maxWaitNs:2,totalHoldNs:5,maxHoldNs:4}}}}});
+  assert.equal(final.scope,'store_connection_locks');
   assert.equal(final.holdMetricsAvailable,true);
-  assert.equal(final.operations['store.rs:21'].totalHoldNs,5);
+  assert.equal(final.operations['read:store.rs:21'].totalHoldNs,5);
   assert.equal(safeStoreMutexMetrics({diagnostics:{storeConnectionWait:{scope:'other'}}}),null);
 });
 

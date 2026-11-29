@@ -288,7 +288,7 @@ export interface DownloadJob {
   outputProfile: string;
   formatId?: string | null;
 }
-export type DownloadLayout = "flat" | "artistAlbum" | "playlist";
+export type DownloadLayout = "flat" | "artistAlbum" | "playlist" | "lidarrJellyfin";
 export interface PlaylistContext {
   id: string;
   name: string;

@@ -136,6 +136,7 @@ async fn compact_discography_paginates_groups_and_editions_are_explicit() {
     assert_eq!(log.recordings.load(Ordering::SeqCst), 0);
 
     let release_group = ArtistReleaseRef {
+        identity_links: Vec::new(),
         release: ArtistRef {
             provider: "musicbrainz".into(),
             id: GROUP_ONE.into(),

@@ -30,6 +30,30 @@ describe("catalog identities", () => {
       .toEqual([["mb", "deezer"], ["slow"], ["yt"], ["live"], ["no-isrc"]]);
   });
 
+  it("keeps different same-provider artists apart when an external profile is shared", () => {
+    const profile = "https://artist.bandcamp.com";
+    const rows = [
+      { id: "one", sourceId: "musicbrainz", kind: "artist", identityLinks: [profile] },
+      { id: "two", sourceId: "musicbrainz", kind: "artist", identityLinks: [profile] },
+    ];
+    expect(groupCatalogItems(rows, searchCatalogIdentity)).toHaveLength(2);
+  });
+
+  it.each([
+    ["US-ABC-12-34567", true],
+    ["usabc1234567", true],
+    [" USABC1234567 ", true],
+    ["USA-BC1234567", false],
+    ["USABC12345678", false],
+  ])("applies recording ISRC validation to %s", (isrc, shouldGroup) => {
+    const recording = { title: "Song", artist: "Artist", durationSeconds: 180 };
+    const rows = [
+      { id: "a", kind: "track", sourceId: "musicbrainz", track: { ...recording, isrc: "USABC1234567" } },
+      { id: "b", kind: "track", sourceId: "deezer", track: { ...recording, isrc } },
+    ];
+    expect(groupCatalogItems(rows, searchCatalogIdentity)).toHaveLength(shouldGroup ? 1 : 2);
+  });
+
   it("keeps editions in a verified release group and respects provider ID namespaces", () => {
     const group = "11223344-1234-4444-8888-123412341234";
     const edition = "11223344-1234-4444-8888-123412341235";
@@ -40,6 +64,16 @@ describe("catalog identities", () => {
       { release: { provider: "discogs", id: "123" }, sourceUrl: "https://www.discogs.com/release/123" },
     ];
     expect(groupCatalogItems(rows, releaseCatalogIdentity).map(item => item.items)).toEqual([rows.slice(0, 2), [rows[2]], [rows[3]]]);
+  });
+
+  it("groups same-provider album editions only when both carry their tracklist proof", () => {
+    const rows = ["093VZZbxYt6AqQdA1ZKifR", "0123456789012345678901"].map(id => ({
+      release: { provider: "spotify", id },
+      sourceUrl: `https://open.spotify.com/album/${id}`,
+    }));
+    expect(groupCatalogItems(rows, releaseCatalogIdentity)).toHaveLength(2);
+    expect(groupCatalogItems(rows.map(row => ({ ...row, editionProofKeys: ["pair"] })), releaseCatalogIdentity)[0]?.items)
+      .toHaveLength(2);
   });
 
   it("merges exact playlist copies while keeping separate same-title objects", () => {
