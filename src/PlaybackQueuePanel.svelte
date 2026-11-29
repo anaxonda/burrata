@@ -294,15 +294,11 @@
     openMoreMenu = null;
     activeMenuKey = null;
   }
-  function toggleMoreMenu(event: MouseEvent, key: string) {
-    event.preventDefault();
-    const summary = event.currentTarget as HTMLElement;
+  function openMenu(summary: HTMLElement, key: string, trigger = summary) {
     const details = summary.closest("details");
     if (!details) return;
-    const wasOpen = activeMenuKey === key;
     closeOpenMenu();
-    if (wasOpen) return;
-    summary.focus();
+    trigger.focus({ preventScroll: true });
     const computedPlayerHeight = Number.parseFloat(getComputedStyle(summary).getPropertyValue("--player-height"));
     menuPlayerHeight = Number.isFinite(computedPlayerHeight) ? computedPlayerHeight : 90;
     const rect = summary.getBoundingClientRect();
@@ -311,18 +307,43 @@
     openMoreMenu = details;
     activeMenuKey = key;
   }
+  function toggleMoreMenu(event: MouseEvent, key: string) {
+    event.preventDefault();
+    if (activeMenuKey === key) closeOpenMenu();
+    else openMenu(event.currentTarget as HTMLElement, key);
+  }
+  function openRowMenu(event: MouseEvent | KeyboardEvent, key: string) {
+    if (event.defaultPrevented) return;
+    if (event instanceof KeyboardEvent && event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+    if (!(event.target instanceof Element) || event.target.closest("dialog")) return;
+    const row = event.currentTarget as HTMLElement;
+    const summary = row.querySelector<HTMLElement>(":scope > details.queue-more > summary");
+    if (!summary) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (activeMenuKey !== key) openMenu(summary, key, event.target.closest<HTMLElement>("button, summary") ?? summary);
+  }
   function runMenuAction(_event: MouseEvent, action: () => unknown) {
     void action();
     closeOpenMenu();
   }
   let menuRows: Track[] | null = null;
+  let menuEntryIds: string[] = [];
   let menuRevision: number | undefined;
+  let menuCurrentIndex: number | undefined;
   $effect(() => {
     const rows = tracks;
+    const entries = entryIds?.slice() ?? [];
     const revision = queueRevision;
-    if (menuRows !== null && (rows !== menuRows || revision !== menuRevision)) untrack(closeOpenMenu);
+    const index = currentIndex;
+    const entriesChanged = entries.length !== menuEntryIds.length || entries.some((id, at) => id !== menuEntryIds[at]);
+    if (menuRows !== null && (rows !== menuRows || revision !== menuRevision || index !== menuCurrentIndex || entriesChanged)) {
+      untrack(closeOpenMenu);
+    }
     menuRows = rows;
+    menuEntryIds = entries;
     menuRevision = revision;
+    menuCurrentIndex = index;
   });
   function toggleChapters(track: Track) {
     expanded = { ...expanded, [track.id]: !expanded[track.id] };
@@ -393,7 +414,8 @@
           {@const duration=playableDuration(track)}
           {@const displayVersion = trackDisplayVersion(track)}
           {#if heading}<h3 class="queue-section-heading" class:next-up={heading.kind === "next-up"} data-queue-section={heading.kind}>{heading.label}</h3>{/if}
-          <article use:observeQueueTrack={track} class:user-queued={userQueuedRows.has(index) && index > currentIndex} data-queue-origin={userQueuedRows.has(index) ? "userQueued" : "context"} class:queue-selected={selectedRows.includes(index)} ondragover={event=>{if(draggedRows.length&&!movingRows)event.preventDefault();}} ondrop={event=>{event.preventDefault();if(draggedRows.length){const rows=draggedRows;draggedRows=[];void moveSelection(rows,index-rows.filter(at=>at<index).length,undefined,!event.isTrusted,draggedRevision);}}} class:current={index === currentIndex} class:paused={index === currentIndex && paused} class:buffering={index === currentIndex && buffering} aria-current={index === currentIndex ? "true" : undefined} aria-busy={index === currentIndex && buffering ? "true" : undefined}>
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard menu shortcuts delegate from the focused row controls.) -->
+          <article oncontextmenu={event => openRowMenu(event, `queue:${index}`)} onkeydown={event => openRowMenu(event, `queue:${index}`)} use:observeQueueTrack={track} class:user-queued={userQueuedRows.has(index) && index > currentIndex} data-queue-origin={userQueuedRows.has(index) ? "userQueued" : "context"} class:queue-selected={selectedRows.includes(index)} ondragover={event=>{if(draggedRows.length&&!movingRows)event.preventDefault();}} ondrop={event=>{event.preventDefault();if(draggedRows.length){const rows=draggedRows;draggedRows=[];void moveSelection(rows,index-rows.filter(at=>at<index).length,undefined,!event.isTrusted,draggedRevision);}}} class:current={index === currentIndex} class:paused={index === currentIndex && paused} class:buffering={index === currentIndex && buffering} aria-current={index === currentIndex ? "true" : undefined} aria-busy={index === currentIndex && buffering ? "true" : undefined}>
             <button onkeydown={event=>moveSelectionKey(event,index)} class="queue-drag-select" draggable={!movingRows} aria-label={`Select queue occurrence ${index+1}: ${track.title}`} aria-pressed={selectedRows.includes(index)} title="Drag to reorder; Ctrl or Shift click to select; arrow keys move selection" onclick={event=>selectQueueRow(index,event)} ondragstart={event=>{if(movingRows){event.preventDefault();return;}draggedRevision=queueRevision;draggedRows=selectedRows.includes(index)?[...selectedRows]:[index];selectedRows=draggedRows;event.dataTransfer?.setData("text/plain","burrata-queue-row");if(event.dataTransfer)event.dataTransfer.effectAllowed="move";}} ondragend={()=>draggedRows=[]}>⠿</button>
             <button onkeydown={event=>moveSelectionKey(event,index)} class="track-select" title={`${track.title}${track.artist ? ` · ${track.artist}` : ""}`} aria-label={index === currentIndex ? `${buffering ? "Buffering" : paused ? "Paused" : "Playing"} ${track.title}` : "Play " + track.title} onclick={event => { if(event.ctrlKey||event.metaKey||event.shiftKey)selectQueueRow(index,event);else onPlay(index); }}>
               <span class="track-index">{index === currentIndex ? buffering ? "…" : paused ? "Ⅱ" : "♫" : String(index + 1).padStart(2, "0")}</span>
@@ -434,7 +456,8 @@
                 {@const range = chapterRangesByTrack[track.id]?.[chapter.id]}
                 {@const chapterCurrent = index === currentIndex && samePlaybackRange(activePlaybackTrack?.playbackRange, range)}
                 {@const chapterBuffering = chapterCurrent && buffering}
-                <div class="chapter-child" class:current={chapterCurrent} class:paused={chapterCurrent && paused} class:buffering={chapterBuffering} aria-current={chapterCurrent ? "true" : undefined} aria-busy={chapterBuffering ? "true" : undefined}>
+                <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard menu shortcuts delegate from the focused row controls.) -->
+                <div role="group" class="chapter-child" oncontextmenu={event => openRowMenu(event, `child:${index}:${chapter.id}`)} onkeydown={event => openRowMenu(event, `child:${index}:${chapter.id}`)} class:current={chapterCurrent} class:paused={chapterCurrent && paused} class:buffering={chapterBuffering} aria-current={chapterCurrent ? "true" : undefined} aria-busy={chapterBuffering ? "true" : undefined}>
                   <button class="chapter-child-play" class:active={chapterCurrent} aria-label={"Play chapter " + chapter.title} onclick={() => onPlayChapter?.(track, chapter, index)}>
                     <span>{time(chapter.startTime)}</span><strong>{chapter.title}</strong><span>{time(chapter.endTime - chapter.startTime)}</span>
                   </button>
@@ -487,7 +510,8 @@
       <section class="chapter-list" aria-label="Chapters">
         <header><div><p class="eyebrow">CURRENT AUDIO</p><h3>Chapters</h3></div></header>
         {#each chapters as chapter (chapter.id)}
-          <div class="chapter-row"><button class="chapter-play" class:active={currentChapter?.id === chapter.id} class:paused={currentChapter?.id === chapter.id && paused} class:buffering={currentChapter?.id === chapter.id && buffering} aria-label={currentChapter?.id === chapter.id ? `${buffering ? "Buffering" : paused ? "Paused" : "Playing"} chapter ${chapter.title}` : "Seek to chapter " + chapter.title} aria-current={currentChapter?.id === chapter.id ? "time" : undefined} aria-busy={currentChapter?.id === chapter.id && buffering ? "true" : undefined} onclick={() => onSeek(chapter.startTime)}>
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard menu shortcuts delegate from the focused row controls.) -->
+          <div role="group" class="chapter-row" oncontextmenu={event => openRowMenu(event, `current:${chapter.id}`)} onkeydown={event => openRowMenu(event, `current:${chapter.id}`)}><button class="chapter-play" class:active={currentChapter?.id === chapter.id} class:paused={currentChapter?.id === chapter.id && paused} class:buffering={currentChapter?.id === chapter.id && buffering} aria-label={currentChapter?.id === chapter.id ? `${buffering ? "Buffering" : paused ? "Paused" : "Playing"} chapter ${chapter.title}` : "Seek to chapter " + chapter.title} aria-current={currentChapter?.id === chapter.id ? "time" : undefined} aria-busy={currentChapter?.id === chapter.id && buffering ? "true" : undefined} onclick={() => onSeek(chapter.startTime)}>
             <span>{time(chapter.startTime)}</span><strong>{chapter.title}</strong><span class="chapter-play-icon" aria-hidden="true">{currentChapter?.id === chapter.id ? buffering ? "…" : paused ? "Ⅱ" : "♫" : "▶"}</span>
           </button><details class="queue-more chapter-more"><summary onclick={event => toggleMoreMenu(event, `current:${chapter.id}`)} aria-label={"More actions for chapter " + chapter.title} aria-haspopup="menu" aria-expanded={activeMenuKey === `current:${chapter.id}`} title="Chapter actions">⋯</summary>{#if activeMenuKey === `current:${chapter.id}`}<ActionMenu anchorRect={menuAnchor} playerHeight={menuPlayerHeight} label={"Actions for chapter " + chapter.title} title={chapter.title} role="menu" class="queue-more-menu" onClose={closeOpenMenu}>
             {#if onAddChapterToPlaylist}<button class="primary-action" onclick={(event) => runMenuAction(event, () => onAddChapterToPlaylist?.(tracks[currentIndex]!, chapter, currentIndex))}><MenuIcon name="plus"/><span>Add chapter to playlist</span></button>{/if}

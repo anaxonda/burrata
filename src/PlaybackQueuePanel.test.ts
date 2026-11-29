@@ -190,9 +190,26 @@ describe("PlaybackQueuePanel", () => {
     const onRemove = vi.fn();
     const onPlay = vi.fn();
     const target = render({ tracks: [firstOccurrence, secondOccurrence], currentIndex: 0, onAddToPlaylist, onRemove, onPlay });
+    await tick();
 
     const menus = target.querySelectorAll<HTMLDetailsElement>('.queue-list article details.queue-more');
-    menus[1]!.querySelector<HTMLDetailsElement>("summary")!.click(); await tick();
+    const selected = target.querySelectorAll<HTMLButtonElement>(".queue-drag-select")[0]!;
+    selected.click();
+    const playSecond = target.querySelectorAll<HTMLButtonElement>(".track-select")[1]!;
+    playSecond.focus();
+    const shortcut = new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true });
+    playSecond.dispatchEvent(shortcut); await tick();
+    expect(shortcut.defaultPrevented).toBe(true);
+    expect(menus[0]!.open).toBe(false);
+    const dialog = menus[1]!.querySelector("dialog")!;
+    expect(dialog).not.toBeNull();
+    dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await tick();
+    expect(document.activeElement).toBe(playSecond);
+    const contextClick = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    menus[1]!.closest("article")!.dispatchEvent(contextClick); await tick();
+    expect(contextClick.defaultPrevented).toBe(true);
+    expect(selected.getAttribute("aria-pressed")).toBe("true");
     const addAction = [...menus[1]!.querySelectorAll<HTMLButtonElement>(".queue-more-menu button")].find(button => button.textContent?.trim() === "Add to playlist")!;
     expect(addAction.classList.contains("primary-action")).toBe(true);
     expect(addAction.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
@@ -211,13 +228,27 @@ describe("PlaybackQueuePanel", () => {
     const parent = { ...track, id: "set-parent", title: "Long Set" };
     const chapter = { id: "song-1", title: "Artist — Song", startTime: 60, endTime: 180, confidence: "review" } as const;
     const onAddChapterToPlaylist = vi.fn();
-    const target = render({ tracks: [parent, parent], currentIndex: 1, chaptersByTrack: { [parent.id]: [chapter] }, onAddChapterToPlaylist });
+    const onPlayChapter = vi.fn();
+    const target = render({ tracks: [parent, parent], currentIndex: 1, chaptersByTrack: { [parent.id]: [chapter] }, onAddChapterToPlaylist, onPlayChapter });
     target.querySelector<HTMLElement>('[aria-label="More actions for Long Set"]')!.click(); await tick();
     [...target.querySelectorAll<HTMLButtonElement>(".queue-more-menu button")].find(button => button.textContent?.trim() === "Show chapters")!.click();
     await tick();
     const childActions = target.querySelectorAll<HTMLDetailsElement>('.chapter-children details.queue-more');
     expect(childActions).toHaveLength(2);
-    childActions[1]!.querySelector("summary")!.click(); await tick();
+    const playChapter = childActions[1]!.parentElement!.querySelector<HTMLButtonElement>(".chapter-child-play")!;
+    const contextKey = new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true, cancelable: true });
+    playChapter.focus();
+    playChapter.dispatchEvent(contextKey); await tick();
+    expect(contextKey.defaultPrevented).toBe(true);
+    expect(target.querySelector(".queue-list article > details.queue-more[open]")).toBeNull();
+    const menu = childActions[1]!.querySelector<HTMLDialogElement>("dialog")!;
+    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await tick();
+    expect(document.activeElement).toBe(playChapter);
+    const contextClick = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    playChapter.dispatchEvent(contextClick); await tick();
+    expect(contextClick.defaultPrevented).toBe(true);
+    expect(onPlayChapter).not.toHaveBeenCalled();
     const add = [...childActions[1]!.querySelectorAll<HTMLButtonElement>(".queue-more-menu button")].find(button => button.textContent?.trim() === "Add chapter to playlist")!;
     expect(add.classList.contains("primary-action")).toBe(true);
     expect(add.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
@@ -438,16 +469,24 @@ describe("PlaybackQueuePanel", () => {
   it("keeps chapter rows to play and More, with queue, download, and info in the menu", async () => {
     const chapter = { id: "chapter-1", title: "First Chapter", startTime: 0, endTime: 120, confidence: "high" };
     const onQueueChapter = vi.fn(), onDownloadChapter = vi.fn(), onInfoChapter = vi.fn();
+    const onSeek = vi.fn();
     const target = render({
-      chapters: [chapter], onQueueChapter, onDownloadChapter, onInfoChapter,
+      chapters: [chapter], onQueueChapter, onDownloadChapter, onInfoChapter, onSeek,
     });
     const row = target.querySelector(".chapter-row")!;
     expect(row.querySelectorAll(":scope > button")).toHaveLength(1);
     const more = row.querySelector<HTMLElement>("summary")!;
     expect(more.getAttribute("aria-label")).toBe("More actions for chapter First Chapter");
-    more.click(); await tick();
+    const chapterPlay = row.querySelector<HTMLButtonElement>("button")!;
+    const contextKey = new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true });
+    chapterPlay.dispatchEvent(contextKey); await tick();
+    expect(contextKey.defaultPrevented).toBe(true);
+    expect(onSeek).not.toHaveBeenCalled();
     [...more.closest("details")!.querySelectorAll<HTMLButtonElement>('.queue-more-menu button')].find(button => button.textContent?.trim() === "Queue chapter")!.click();
     expect(onQueueChapter).toHaveBeenCalledWith(track, chapter, 0);
+    await tick();
+    chapterPlay.click();
+    expect(onSeek).toHaveBeenCalledExactlyOnceWith(chapter.startTime);
   });
 });
 

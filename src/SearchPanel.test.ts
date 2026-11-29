@@ -115,6 +115,15 @@ describe("SearchPanel", () => {
     await settle();
     expect(document.querySelector(".catalog-alternatives")?.textContent).toContain("MusicBrainz");
     expect(document.querySelector(".catalog-alternatives")?.textContent).toContain("YouTube Music");
+    document.querySelector<HTMLButtonElement>('[aria-label="Close actions"]')!.click();
+    await settle();
+    const openArtist = firstRow.querySelector<HTMLButtonElement>(".open-result")!;
+    expect(openArtist.getAttribute("aria-keyshortcuts")).toBe("Shift+F10");
+    openArtist.focus();
+    openArtist.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }));
+    await settle();
+    expect(document.querySelector(".catalog-alternatives")?.textContent).toContain("MusicBrainz");
+    expect(document.querySelector(".catalog-alternatives")?.textContent).toContain("YouTube Music");
   });
 
   it("shows verified direct artist links while YouTube channel expansion is pending", async () => {
