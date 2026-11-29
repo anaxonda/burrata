@@ -11,6 +11,8 @@ This is a source audit. The reproduction steps define live checks for the qualif
 
 ## View inventory
 
+The table records the original audit. Since then, Library albums and the shared and Spotify discographies have adopted the compact album card. Its visible ellipsis, right-click, and keyboard shortcuts open the same actions. Composer, work, and recording rows have a shared item menu, and Library bookmarks expose note editing. The release checklist still requires live parity, focus return, and exact action-target checks in these views. [Compact album card](../src/CompactAlbumCard.svelte) · [Composers](../src/LibraryComposers.svelte) · [Bookmarks](../src/LibraryBookmarks.svelte) · [Qualification checklist](nov-todo-plan.md)
+
 | View | Current behavior and reproduction | Follow-up |
 | --- | --- | --- |
 | Search | Compare right-click and ellipsis on a track, an album, and a merged artist. Tracks converge through TrackList and carry row-specific alternate playback and queue callbacks. Nontrack results with a URL or multiple group members share a sources menu. Its keyboard shortcut is documented in markup only for album rows with a URL. | Preserve per-row track callbacks. Add album actions, resolve exact edition tracks on demand, and keep explicit alternate-edition targets. Check provider-only and merged results, including alternatives with the same provider label. [SearchPanel](../src/SearchPanel.svelte#L1997) |
