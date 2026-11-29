@@ -534,4 +534,16 @@ jobs:
           test "${#assets[@]}" = 8
           test "${#support_assets[@]}" -gt 0
           support_url="$(gh release create "support-$RELEASE_TAG" "${support_assets[@]}" --draft --prerelease --target "$RELEASE_COMMIT" --title "Burrata $RELEASE_TAG supporting downloads" --notes "Optional helper updates, matching dependency sources, licenses and acceptance evidence for Burrata $RELEASE_TAG. Source commit: $RELEASE_COMMIT. Main installers and browser companions are on the repository Releases page. This draft is not automatically published.")"
-          gh release create "$RELEASE_TAG" "${assets[@]}" --draft --prerelease --verify-tag --title "Burrata $RELEASE_TAG" --generate-notes --notes "Choose your platform's main installer or browser companion below; required runtime helpers are bundled with the installers. Optional helper updates, matching dependency sources, licenses and verification records: $support_url"
+          notes_file="$(mktemp)"
+          printf '%s\n' "Choose your platform's main installer or browser companion below; required runtime helpers are bundled with the installers. Optional helper updates, matching dependency sources, licenses and verification records: $support_url" > "$notes_file"
+          version_notes="docs/releases/${RELEASE_TAG#v}.md"
+          if [[ ! -f "$version_notes" && -f "docs/releases/$RELEASE_TAG.md" ]]; then
+            version_notes="docs/releases/$RELEASE_TAG.md"
+          fi
+          if [[ -f "$version_notes" ]]; then
+            printf '\n' >> "$notes_file"
+            sed '1{/^# /d;}' "$version_notes" >> "$notes_file"
+          else
+            printf '::warning::No version notes found at %s\n' "$version_notes"
+          fi
+          gh release create "$RELEASE_TAG" "${assets[@]}" --draft --prerelease --verify-tag --title "Burrata $RELEASE_TAG" --generate-notes --notes-file "$notes_file"
