@@ -337,7 +337,7 @@
 
   let navigationRestoreGeneration = 0;
   let navigationDestroyed = false;
-  onDestroy(() => { navigationDestroyed=true; navigationRestoreGeneration++; requestGeneration++; localArtistRequestGeneration++; });
+  onDestroy(() => { navigationDestroyed=true; navigationRestoreGeneration++; advanceRequestGeneration(); localArtistRequestGeneration++; });
   function nativeNavigationSnapshot() {
     return { controls:{query, section, catalogTrackInput, catalogTrackQuery, releaseFilter, releaseQuery, releaseProvider, releaseSort, trackQuery, trackSort, trackSortDirection, trackMinDuration, trackMaxDuration, releaseTrackQuery, releaseTrackSort, releaseTrackSortDirection, releaseTrackMinDuration, releaseTrackMaxDuration, trackAvailability, topTrackQuery, topTrackSort, topTrackDirection, topTrackMinDuration, topTrackMaxDuration, localArtistQuery, localArtistSort, localArtistDirection, localArtistMinDuration, localArtistMaxDuration, localArtistAvailability, expandedRelease, editionByGroup:{...editionByGroup}}, selectedArtist, profile, releases, tracks, collaborations, results, searchPage, searchHasMore, searchWarnings,
       localArtistTracks,localArtistTotal,localArtistSortAvailability,releaseTrackCache:{...releaseTrackCache},releaseEditionPages:{...releaseEditionPages},linkedReleasePages:{...linkedReleasePages},releaseIdentityLinks:{...releaseIdentityLinks},
@@ -357,7 +357,7 @@
     const saved=providerNavigationSnapshots.get<ReturnType<typeof nativeNavigationSnapshot>>("artist-page",key,"public-catalog");
     if(!saved)return;
     const restore=++navigationRestoreGeneration;
-    requestGeneration++;localArtistRequestGeneration++;localArtistLoading=false;busy=false;resetLinkedReleases();resetTopTracks();
+    advanceRequestGeneration();localArtistRequestGeneration++;localArtistLoading=false;busy=false;resetLinkedReleases();resetTopTracks();
     const isCurrent=()=>!navigationDestroyed&&restore===navigationRestoreGeneration;
     const guarded = async (operation:()=>Promise<unknown>) => {
       const pending=operation();
@@ -415,7 +415,7 @@
       const previousArtistKey = lastInitialArtistKey;
       lastInitialArtistKey = artistKey;
       if (!artistKey && previousArtistKey) {
-        requestGeneration++;
+        advanceRequestGeneration();
         resetTopTracks();
         selectedArtist = null; profile = null; releases = null; tracks = null; collaborations = null; resetLinkedReleases();
         const restoreQuery = artistName?.trim() || query.trim();
@@ -870,14 +870,28 @@
     return task;
   }
 
+  function advanceRequestGeneration() {
+    releaseTrackLoads.clear();
+    return ++requestGeneration;
+  }
+
   function requestReleaseTracks(release: ArtistReleaseRef, artist: ArtistRef, generation: number): Promise<Track[]> {
     const load = getReleaseTracks;
-    if (!load) return Promise.resolve([]);
+    if (!load || generation !== requestGeneration) return Promise.resolve([]);
     const key = `${generation}:${artist.provider}:${artist.id}:${release.sourceUrl}`;
     const existing = releaseTrackLoads.get(key);
     if (existing) return existing;
-    const task = Promise.resolve().then(() => load(release, artist)).finally(() => {
+    const forget = () => {
       if (releaseTrackLoads.get(key) === task) releaseTrackLoads.delete(key);
+    };
+    // Keep successful responses even when their comparison is interrupted.
+    // The caller decides when a tracklist can update the visible edition groups.
+    const task = Promise.resolve().then(() => load(release, artist)).then(tracks => {
+      if (!tracks.length) forget();
+      return tracks;
+    }, cause => {
+      forget();
+      throw cause;
     });
     releaseTrackLoads.set(key, task);
     return task;
@@ -1042,7 +1056,7 @@
   async function runSearch(openExactArtist = false) {
     const term = query.trim();
     if (!term) return;
-    const generation = ++requestGeneration;
+    const generation = advanceRequestGeneration();
     busy = true; error = ""; selectedArtist = null; profile = null; results = []; searchPage = 0; searchHasMore = false; searchWarnings = [];
     resetLinkedReleases();
     scrollRestorePending = true;
@@ -1074,7 +1088,7 @@
 
   async function openArtist(artist: ArtistSearchResult, trackSearch = "", recordRoute = true) {
     onArtistSelected?.(artist.artist, artist.name, recordRoute);
-    const generation = ++requestGeneration;
+    const generation = advanceRequestGeneration();
     busy = true; error = ""; review = null;
     resetLinkedReleases();
     loadingReleaseOrder = false;
@@ -1128,7 +1142,7 @@
 
   function backToResults() {
     onArtistSelected?.(null, query);
-    requestGeneration++;
+    advanceRequestGeneration();
     localArtistRequestGeneration++;
     localArtistLoading = false;
     busy = false;

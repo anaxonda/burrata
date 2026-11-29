@@ -999,6 +999,7 @@ describe("ArtistPage", () => {
       const attempts = new Map<string, number>();
       const getReleaseTracks = vi.fn(async (item: ArtistReleaseRef) => {
         const count = (attempts.get(item.sourceUrl) ?? 0) + 1; attempts.set(item.sourceUrl, count);
+        if (item.sourceUrl === yt[3].sourceUrl && count === 1) return [];
         if (item.sourceUrl === yt[4].sourceUrl && count === 1) throw new Error("temporary failure");
         return [1, 2].map(i => ({ id: `${item.sourceUrl}-${i}`, provider: "catalog", providerId: String(i), sourceUrl: item.sourceUrl, artist: "Big Thief", title: `Track ${i}`, durationSeconds: 180, trackNumber: i, favorite: false, provenance: { libraryAlbumSnapshot: { complete: true, total: 2 } } } as Track));
       });
@@ -1008,7 +1009,10 @@ describe("ArtistPage", () => {
       });
       await settle();
       for (let i = 0; i < 5; i++) { await vi.advanceTimersByTimeAsync(800); await settle(); }
+      expect(attempts.get(yt[3].sourceUrl)).toBe(2);
+      expect(attempts.get(mb[3].sourceUrl)).toBe(1);
       expect(attempts.get(yt[4].sourceUrl)).toBe(2);
+      expect(attempts.get(mb[4].sourceUrl)).toBe(1);
       expect(target.querySelectorAll(".release-card")).toHaveLength(5);
     } finally { vi.useRealTimers(); }
   });
@@ -1041,9 +1045,7 @@ describe("ArtistPage", () => {
       }
       await settle();
       expect(target.textContent).toContain("Requested Track");
-      // Expansion can fall back to a later peer probe after the shared requests settle.
-      for (const resolve of resolutions.values()) resolve([]);
-      await settle();
+      expect(getReleaseTracks).toHaveBeenCalledTimes(2);
     } finally { vi.useRealTimers(); }
   });
 
