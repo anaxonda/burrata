@@ -179,6 +179,8 @@ Claude’s second checkpoint review identified two hypotheses for the remaining 
 
 The isolated typed-reasons rerun of Gillian Welch's *Strange Isabella* on `2a948bf` retrieved both YouTube candidates, including the earlier candidate `YgV4FVoLId4`. The full assessment reported title, artist and runtime agreement plus `parsingIncomplete`, leaving the relationship unresolved. The two full checks failed with different gaps in resolved artist metadata and title-derived credit. The operation ultimately timed out without PCM. The matcher aggregates parsed text limits, uncertain source metadata and uncertain request credits into that one reason, so the receipt cannot yet identify the exact failing input. Preserve the verification gate. Reproduce the exact imported credit and resolved metadata shape to isolate the failing condition before choosing a general fix.
 
+The frozen archive and the actual private seed differ on the Gillian Welch row. The archive retains Discogs artist ID `255403` on its primary credit with an empty role. The healthy-cohort projection discarded the nested artist reference. Native recovery of legacy Discogs credits requires the typed, nonzero Discogs artist ID. The flattened row therefore creates uncertain request credits, one direct cause of the reported `parsingIncomplete` reason. Gillian is the only Discogs row with this credit shape in the 20-case healthy sample. Rerun with the archived credit structure before interpreting the miss as a production regression.
+
 | Request | Result on the behavior build | Recording evidence |
 | --- | --- | --- |
 | Nina Simone — Feeling Good, direct YouTube row | Played the requested `BNMKGYiJpvg` video and passed PCM and pacing checks | Direct source selection |
