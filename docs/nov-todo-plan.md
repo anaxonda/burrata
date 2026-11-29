@@ -36,6 +36,8 @@ Integration completed on `codex/integration-0.1.66` through `b527941`. The backu
 
 ## Release 0.1.66 checklist
 
+After Claude reviewed the grouped Library artist chooser, Luna 6 built the production frontend from clean `4a56446`. The build passed in 8.76 s at 743,076 KiB peak RSS with no swap in a 2 GiB scope. The sorted 45-file manifest SHA-256 is `92329d12036285bc61558365ac8d2351f0bd2a91dbf4a8750b00bb62c36bbaec`. Vite retained two dynamic-import advisories and its chunk-size warning. The native release build remains open.
+
 The full Luna 6 frontend run on the code through `3249d0c` finished with 2,022 passed and 15 failed across 182 files (233.05 s Vitest, 1,047,092 KiB peak RSS, zero swap). Ten first failures pointed to earlier album-card markup. The other five exposed Library album saved/total counts and the explicitly selected Spotify-only artist route. The focused rerun and a new whole-suite result remain separate gates.
 
 Claude checked the fixes before testing. General artist entry keeps the shared page. The explicit **Open in Spotify** menu action takes the user to the provider-specific Spotify view, preserving its album actions, artwork fallback, and Back/Forward snapshots. The shared Discography toggle remains a separate in-place control. Compact Library cards use a saved-of-total label for partial albums and a simple saved count for complete ones. The 15 named failures passed on rerun (20.63 s, 1,002,368 KiB peak RSS), and all 33 Library Browser tests passed (7.29 s, 402,364 KiB peak RSS). Both used one worker and zero swap.
