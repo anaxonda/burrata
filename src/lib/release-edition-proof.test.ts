@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { possibleReleaseEdition, sameReleaseEdition } from "./release-edition-proof";
+import { spotifyArtistReleaseCredits } from "./artist-catalog";
 import type { ArtistReleaseRef } from "./artist-types";
 import type { Track } from "./types";
 
@@ -22,6 +23,19 @@ describe("release edition proof", () => {
     expect(sameReleaseEdition(a, complete, b, complete)).toBe(true);
     expect(sameReleaseEdition(a, complete, b, tracks)).toBe(false);
     expect(sameReleaseEdition(a, complete, b, complete.map(t => ({ ...t, provenance: { libraryAlbumSnapshot: { complete: false, total: 2 } } })))).toBe(false);
+  });
+  it("uses exact ordered tracks to verify Spotify albums whose listing omits album artists", () => {
+    const musicbrainz = { ...album("musicbrainz"), title: "Los Ojos Del Cóndor", trackCount: 2 };
+    const spotifyArtist = { provider: "spotify" as const, id: "0123456789012345678901" };
+    const spotify = {
+      ...album("spotify"), title: "Los Ojos Del Cóndor", trackCount: 2,
+      credits: spotifyArtistReleaseCredits(spotifyArtist, "Hermanos Gutiérrez", [], "https://open.spotify.com/album/example"),
+    };
+    const mbTracks = tracks;
+    const spotifyTracks = tracks.map(track => ({ ...track, durationSeconds: track.durationSeconds! + 0.9, trackNumber: undefined, discNumber: undefined }));
+    expect(possibleReleaseEdition(musicbrainz, spotify)).toBe(true);
+    expect(sameReleaseEdition(musicbrainz, mbTracks, spotify, spotifyTracks)).toBe(true);
+    expect(sameReleaseEdition(musicbrainz, mbTracks, spotify, [...spotifyTracks].reverse())).toBe(false);
   });
   it("does not conflate singles, collaborators, or same-provider editions", () => {
     const a = album("musicbrainz"), b = album("spotify");

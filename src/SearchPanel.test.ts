@@ -80,6 +80,103 @@ describe("SearchPanel", () => {
     expect(rows[1]!.textContent).toContain("MusicBrainz");
   });
 
+  it("merges only the artist identity confirmed by the background MusicBrainz link lookup", async () => {
+    const mb = "00000000-0000-4000-8000-000000000031";
+    const yt = "UCbbbbbbbbbbbbbbbbbbbbbb";
+    const ytUrl = `https://music.youtube.com/channel/${yt}`;
+    const identityLookup = deferred<Record<string, string[]>>();
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify({ mode: "online", sourceId: "custom", sourceIds: ["youtube-music", "musicbrainz"], merged: true }));
+    apiCall.mockImplementation((command) => command === "catalog_search_identity_links" ? identityLookup.promise : Promise.resolve({}));
+    const target = render({
+      initialSources: undefined,
+      query: "Hermanos Gutierrez",
+      availableSources: [
+        { id: "youtube-music", name: "YouTube Music", kinds: ["artist"] },
+        { id: "musicbrainz", name: "MusicBrainz", kinds: ["artist"] },
+      ],
+      searchSource: async ({ sourceIds }: { sourceIds: string[] }) => ({ complete: true, results: sourceIds[0] === "youtube-music" ? [
+        { id: yt, kind: "artist", sourceId: "youtube-music", title: "Hermanos Gutiérrez", url: ytUrl, data: { artist: { provider: "youtube-music", id: yt } } },
+        { id: "namesake", kind: "artist", sourceId: "youtube-music", title: "Hermanos Gutiérrez", data: { artist: { provider: "youtube-music", id: "namesake" } } },
+      ] : [
+        { id: mb, kind: "artist", sourceId: "musicbrainz", title: "Hermanos Gutiérrez", url: `https://musicbrainz.org/artist/${mb}`, data: { artist: { provider: "musicbrainz", id: mb } } },
+      ] }),
+    });
+    await settle();
+
+    const results = target.querySelector('[aria-label="Merged catalogs results"]')!;
+    expect(apiCall).toHaveBeenCalledWith("catalog_search_identity_links", { artists: [{ provider: "musicbrainz", id: mb, name: "Hermanos Gutiérrez" }], expandYoutube: false });
+    expect(results.querySelectorAll("article")).toHaveLength(3);
+
+    identityLookup.resolve({ [`artist:musicbrainz:${mb}`]: [ytUrl] });
+    await settle();
+    expect(results.querySelectorAll("article")).toHaveLength(2);
+    const firstRow = results.querySelector("article")!;
+    firstRow.querySelector<HTMLButtonElement>(`[aria-label="More actions for Hermanos Gutiérrez"]`)!.click();
+    await settle();
+    expect(document.querySelector(".catalog-alternatives")?.textContent).toContain("MusicBrainz");
+    expect(document.querySelector(".catalog-alternatives")?.textContent).toContain("YouTube Music");
+  });
+
+  it("shows verified direct artist links while YouTube channel expansion is pending", async () => {
+    const mb = "00000000-0000-4000-8000-000000000033";
+    const spotify = "https://open.spotify.com/artist/1111111111111111111111";
+    const bandcamp = "https://example.bandcamp.com/";
+    const channel = "https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa";
+    const ytm = "https://music.youtube.com/channel/UCbbbbbbbbbbbbbbbbbbbbbb";
+    const expansion = deferred<Record<string, string[]>>();
+    const key = `artist:musicbrainz:${mb}`;
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify({ mode: "online", sourceId: "custom", sourceIds: ["spotify", "bandcamp", "youtube-music", "musicbrainz"], merged: true }));
+    apiCall.mockImplementation((command, args) => command !== "catalog_search_identity_links" ? Promise.resolve({})
+      : args.expandYoutube ? expansion.promise : Promise.resolve({ [key]: [spotify, bandcamp, channel] }));
+    const target = render({ initialSources: undefined, query: "Artist", availableSources: [
+      { id: "spotify", name: "Spotify", kinds: ["artist"] }, { id: "bandcamp", name: "Bandcamp", kinds: ["artist"] },
+      { id: "youtube-music", name: "YouTube Music", kinds: ["artist"] }, { id: "musicbrainz", name: "MusicBrainz", kinds: ["artist"] },
+    ], searchSource: async ({ sourceIds }: { sourceIds: string[] }) => {
+      const sourceId = sourceIds[0];
+      const row = (id: string, url: string) => ({ id, sourceId, kind: "artist", title: "Artist", url, data: { artist: { provider: sourceId, id } } });
+      return { complete: true, results: sourceId === "spotify" ? [row("sp", spotify)]
+        : sourceId === "bandcamp" ? [row("bc", bandcamp)]
+        : sourceId === "youtube-music" ? [row("yt", ytm), row("namesake", "https://music.youtube.com/channel/UCcccccccccccccccccccccc")]
+        : [row(mb, `https://musicbrainz.org/artist/${mb}`)] };
+    } });
+    await settle();
+    const results = target.querySelector('[aria-label="Merged catalogs results"]')!;
+    expect(results.querySelectorAll("article")).toHaveLength(3);
+    expect(apiCall).toHaveBeenCalledWith("catalog_search_identity_links", expect.objectContaining({ expandYoutube: true }));
+    expansion.resolve({ [key]: [spotify, bandcamp, channel, ytm] });
+    await settle();
+    expect(results.querySelectorAll("article")).toHaveLength(2);
+  });
+
+  it("applies a verified artist lookup without waiting for an unrelated slow lookup", async () => {
+    const slowMb = "00000000-0000-4000-8000-000000000031";
+    const fastMb = "00000000-0000-4000-8000-000000000032";
+    const ytUrl = "https://music.youtube.com/channel/UCbbbbbbbbbbbbbbbbbbbbbb";
+    const slow = deferred<Record<string, string[]>>();
+    const fast = deferred<Record<string, string[]>>();
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify({ mode: "online", sourceId: "custom", sourceIds: ["youtube-music", "musicbrainz"], merged: true }));
+    apiCall.mockImplementation((command, args) => command === "catalog_search_identity_links"
+      ? (args.artists[0].id === slowMb ? slow.promise : fast.promise) : Promise.resolve({}));
+    const target = render({
+      initialSources: undefined, query: "Hermanos Gutierrez",
+      availableSources: [{ id: "youtube-music", name: "YouTube Music", kinds: ["artist"] }, { id: "musicbrainz", name: "MusicBrainz", kinds: ["artist"] }],
+      searchSource: async ({ sourceIds }: { sourceIds: string[] }) => ({ complete: true, results: sourceIds[0] === "youtube-music" ? [
+        { id: "yt", kind: "artist", sourceId: "youtube-music", title: "Hermanos Gutiérrez", url: ytUrl, data: { artist: { provider: "youtube-music", id: "yt" } } },
+        { id: "namesake", kind: "artist", sourceId: "youtube-music", title: "Hermanos Gutiérrez", data: { artist: { provider: "youtube-music", id: "namesake" } } },
+      ] : [slowMb, fastMb].map(id => ({ id, kind: "artist", sourceId: "musicbrainz", title: "Hermanos Gutiérrez", url: `https://musicbrainz.org/artist/${id}`, data: { artist: { provider: "musicbrainz", id } } })) }),
+    });
+    await settle();
+    const results = target.querySelector('[aria-label="Merged catalogs results"]')!;
+    expect(apiCall.mock.calls.filter(([command]) => command === "catalog_search_identity_links")).toHaveLength(2);
+    expect(results.querySelectorAll("article")).toHaveLength(4);
+    fast.resolve({ [`artist:musicbrainz:${fastMb}`]: [ytUrl] });
+    await settle();
+    expect(results.querySelectorAll("article")).toHaveLength(3);
+    slow.resolve({});
+    await settle();
+    expect(results.querySelectorAll("article")).toHaveLength(3);
+  });
+
   it("opens a verified typed artist from an anchored Bandcamp result", async () => {
     const mb = "00000000-0000-4000-8000-000000000021";
     const yt = "UCaaaaaaaaaaaaaaaaaaaaaa";
@@ -153,6 +250,59 @@ describe("SearchPanel", () => {
     expect(document.activeElement).toBe(button);
   });
 
+  it("keeps the focused merged row id and selection when a delayed catalog bridges two track groups", async () => {
+    const mbUrl = "https://musicbrainz.org/recording/00000000-0000-4000-8000-000000000031";
+    const spotifyUrl = "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC";
+    const delayed = deferred();
+    const mbTrack = { id: "mb-song", provider: "musicbrainz", providerId: "mb-song", artist: "Artist", title: "Song", durationSeconds: 180, favorite: false, provenance: {} };
+    const spotifyTrack = { id: "spotify-song", provider: "spotify", providerId: "spotify-song", artist: "Artist", title: "Song", durationSeconds: 180, favorite: false, provenance: {} };
+    const onPlaylistTracks = vi.fn();
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify({ mode: "online", sourceId: "custom", sourceIds: ["musicbrainz", "spotify", "youtube-music"], merged: true }));
+    const target = render({ initialSources: undefined, query: "Song", onPlaylistTracks,
+      availableSources: [
+        { id: "musicbrainz", name: "MusicBrainz", kinds: ["track"] },
+        { id: "spotify", name: "Spotify", kinds: ["track"], enabled: true },
+        { id: "youtube-music", name: "YouTube Music", kinds: ["track"] },
+      ],
+      searchSource: ({ sourceIds }: { sourceIds: string[] }) => {
+        const sourceId = sourceIds[0]!;
+        if (sourceId === "youtube-music") return delayed.promise;
+        const track = sourceId === "musicbrainz" ? mbTrack : spotifyTrack;
+        return Promise.resolve({ complete: true, results: [{ id: track.id, kind: "track", sourceId, title: "Song", url: sourceId === "musicbrainz" ? mbUrl : spotifyUrl, track }] });
+      },
+    });
+    await settle();
+    const results = target.querySelector('[aria-label="Merged catalogs results"]')!;
+    await vi.waitFor(() => expect(results.querySelectorAll("article")).toHaveLength(2), { timeout: 1000 });
+    target.querySelector<HTMLButtonElement>('[aria-label="Select search tracks"]')!.click();
+    await settle();
+    const focusedRow = [...results.querySelectorAll<HTMLElement>("article")].find(row => row.textContent?.includes("Spotify"))!;
+    const checkbox = focusedRow.querySelector<HTMLInputElement>('input[aria-label="Select Song for playlist"]')!;
+    checkbox.click();
+    checkbox.focus();
+    expect(checkbox.checked).toBe(true);
+    const stableKey = focusedRow.dataset.mergedRowKey;
+    const scrollRoot = target.querySelector<HTMLElement>(".search-content")!;
+    scrollRoot.scrollTop = 120;
+
+    delayed.resolve({ complete: true, results: [{
+      id: "youtube-song", kind: "track", sourceId: "youtube-music", title: "Song",
+      identityLinks: [mbUrl, spotifyUrl],
+      track: { id: "youtube-song", provider: "youtube-music", providerId: "youtube-song", artist: "Artist", title: "Song", durationSeconds: 180, favorite: false, provenance: {} },
+    }] });
+    await settle();
+
+    await vi.waitFor(() => expect(results.querySelectorAll("article")).toHaveLength(1), { timeout: 1000 });
+    const rows = results.querySelectorAll<HTMLElement>("article");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.dataset.mergedRowKey).toBe(stableKey);
+    expect(rows[0]!.querySelector<HTMLInputElement>('input[aria-label="Select Song for playlist"]')!.checked).toBe(true);
+    expect(document.activeElement?.closest("article")).toBe(rows[0]);
+    expect(scrollRoot.scrollTop).toBe(120);
+    target.querySelector<HTMLButtonElement>(".add-search-selected")!.click();
+    expect(onPlaylistTracks).toHaveBeenCalledWith([mbTrack]);
+  });
+
   it("queues merged results in displayed order and continues from the selected video occurrence", async () => {
     const tracks = ["Truck Drivin' Man", "Act Naturally", "Together Again"].map((title, index) => ({ id: `youtube:video${index}`, provider: "youtube", providerId: `video${index}`, artist: "Buck Owens", title, favorite: false, provenance: {} }));
     storage.set("burrata.discovery.search-scope.v2", JSON.stringify({ mode: "online", sourceId: "custom", sourceIds: ["youtube-music"], merged: true }));
@@ -212,6 +362,74 @@ describe("SearchPanel", () => {
     const rows = target.querySelectorAll('[aria-label="Merged catalogs results"] article');
     expect(rows[0]?.textContent).toContain("The Strokes");
     expect(rows[0]?.textContent).not.toContain("Tribute");
+  });
+
+  it("ranks a verified artist by the best name across its sources while keeping exact namesakes separate", async () => {
+    const delayed = deferred();
+    const mbid = "00000000-0000-4000-8000-000000000051";
+    const channelId = "UCaaaaaaaaaaaaaaaaaaaaaa";
+    const channelUrl = `https://music.youtube.com/channel/${channelId}`;
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify({
+      mode: "online", sourceId: "custom", sourceIds: ["youtube-music", "musicbrainz"], merged: true,
+    }));
+    apiCall.mockResolvedValue({});
+    const target = render({
+      initialSources: undefined, query: "The Night Shift",
+      availableSources: [
+        { id: "youtube-music", name: "YouTube Music", kinds: ["artist"] },
+        { id: "musicbrainz", name: "MusicBrainz", kinds: ["artist"] },
+      ],
+      searchSource: ({ sourceIds }: { sourceIds: string[] }) => sourceIds[0] === "musicbrainz" ? delayed.promise : Promise.resolve({
+        complete: true, results: [
+          { id: "namesake", kind: "artist", sourceId: "youtube-music", title: "The Night Shift", subtitle: "Namesake",
+            data: { artist: { provider: "youtube-music", id: "namesake" } } },
+          { id: channelId, kind: "artist", sourceId: "youtube-music", title: "Night Shift Orchestra", url: channelUrl,
+            data: { artist: { provider: "youtube-music", id: channelId } } },
+          { id: "subtitle-only", kind: "artist", sourceId: "youtube-music", title: "Unrelated Artist", subtitle: "The Night Shift" },
+        ],
+      }),
+    });
+    await settle();
+    const results = target.querySelector('[aria-label="Merged catalogs results"]')!;
+    const original = [...results.querySelectorAll("article")].find(row => row.textContent?.includes("Night Shift Orchestra"));
+    expect(results.querySelector("article")?.textContent).toContain("Namesake");
+    delayed.resolve({ complete: true, results: [
+      { id: mbid, kind: "artist", sourceId: "musicbrainz", title: "The Night Shift", url: `https://musicbrainz.org/artist/${mbid}`,
+        identityLinks: [channelUrl], data: { artist: { provider: "musicbrainz", id: mbid } } },
+    ] });
+    await settle();
+    const rows = results.querySelectorAll("article");
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toBe(original);
+    expect(rows[1]?.textContent).toContain("Namesake");
+    expect(rows[2]?.textContent).toContain("Unrelated Artist");
+  });
+
+  it("breaks otherwise equal artist ties by configured source and native order, regardless of arrival", async () => {
+    const delayed = deferred();
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify({
+      mode: "online", sourceId: "custom", sourceIds: ["bandcamp", "soundcloud"], merged: true,
+    }));
+    const target = render({
+      initialSources: undefined, query: "The Lanterns",
+      availableSources: [
+        { id: "soundcloud", name: "SoundCloud", kinds: ["artist"] },
+        { id: "bandcamp", name: "Bandcamp", kinds: ["artist"] },
+      ],
+      searchSource: ({ sourceIds }: { sourceIds: string[] }) => sourceIds[0] === "bandcamp" ? delayed.promise : Promise.resolve({
+        complete: true, results: [{ id: "sc", kind: "artist", sourceId: "soundcloud", title: "The Lanterns", subtitle: "Early response" }],
+      }),
+    });
+    await settle();
+    delayed.resolve({ complete: true, results: [
+      { id: "bc-2", kind: "artist", sourceId: "bandcamp", title: "The Lanterns", subtitle: "First native result" },
+      { id: "bc-1", kind: "artist", sourceId: "bandcamp", title: "The Lanterns", subtitle: "Second native result" },
+    ] });
+    await settle();
+    const rows = target.querySelectorAll('[aria-label="Merged catalogs results"] article');
+    expect([...rows].map(row => row.querySelector(".subtitle")?.textContent)).toEqual([
+      "First native result · Bandcamp", "Second native result · Bandcamp", "Early response · SoundCloud",
+    ]);
   });
 
   it("shows merged partial results and passes verified artist alternatives to the artist page", async () => {

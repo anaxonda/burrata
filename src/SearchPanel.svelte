@@ -141,6 +141,7 @@
   let lazyArtworkActive = 0;
   let lazyArtworkScheduled = new Set<string>();
   let selectedTrackRows = $state<SearchRow[]>([]);
+  let focusedMergedMember = $state<string | null>(null);
   let searchSelectionMode = $state(false);
   let playlistImportBusy = $state<string[]>([]);
   let playlistImportDone = $state<string[]>([]);
@@ -710,7 +711,12 @@
   }
   function identity(row: SearchRow) { return `${row.sourceId}:${row.kind}:${row.id}`; }
   function toggleSelectedSearchTrack(row: SearchRow) {
-    if (selectedTrackRows.includes(row)) { selectedTrackRows = selectedTrackRows.filter(item => item !== row); return; }
+    const group = mergedMode ? mergedGroupByRow.get(identity(row)) : undefined;
+    const memberIds = new Set((group?.items ?? [row]).map(identity));
+    if (selectedTrackRows.some(item => memberIds.has(identity(item)))) {
+      selectedTrackRows = selectedTrackRows.filter(item => !memberIds.has(identity(item)));
+      return;
+    }
     const index = loadedSearchTrackRows.indexOf(row);
     const next = [...selectedTrackRows];
     const insertBefore = next.findIndex(item => { const existing = loadedSearchTrackRows.indexOf(item); return existing >= 0 && index >= 0 && existing > index; });
@@ -812,6 +818,8 @@
       prepareVisibleResults([]);
       seenSearchRows = new Set();
       mergedAnchors = new Map(); nextMergedAnchor = 0;
+      mergedRowKeysByMember = new Map();
+      focusedMergedMember = null;
       supplementalArtistLinks = {};
       supplementalReleaseLinks = {};
       catalogLinkRequests = new Set();
@@ -1096,6 +1104,23 @@
   let catalogLinkRequests = new Set<string>();
   const comparableCatalogName = (value: string) => value.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
   const nominationName = (value: string) => comparableCatalogName(value).normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const artistNameTokens = (value: string) => {
+    const name = nominationName(value);
+    return name.replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim() || name;
+  };
+  function artistQueryRelevance(row: SearchRow, term: string) {
+    if (!term) return 0;
+    const name = artistNameTokens(row.title);
+    if (name === term) return 3;
+    const withoutArticle = (value: string) => value.replace(/^the /, "");
+    if (withoutArticle(name) === withoutArticle(term)) return 2.75;
+    const data = row.data as { aliases?: unknown; sortName?: unknown } | null;
+    const knownNames = [data?.sortName, ...(Array.isArray(data?.aliases) ? data.aliases : [])];
+    if (knownNames.some(value => typeof value === "string" && artistNameTokens(value) === term)) return 2.5;
+    if (name.startsWith(`${term} `)) return 2;
+    if (` ${name} `.includes(` ${term} `)) return 1;
+    return name.startsWith(term) ? 0.5 : 0;
+  }
   function requestCatalogIdentityLinks(request: number) {
     if (!mergedMode || !desktop()) return;
     const musicBrainz = rowsBySource.musicbrainz ?? [];
@@ -1105,7 +1130,8 @@
         .map(row => `${row.kind}:${nominationName(row.title)}`)));
     const matchingCandidates = (resultKind: "artist" | "album") => musicBrainz.filter(row =>
       row.kind === resultKind && others.has(`${row.kind}:${nominationName(row.title)}`));
-    const artists = matchingCandidates("artist").flatMap(row => {
+    const artistTerm = artistNameTokens(submitted);
+    const artists = matchingCandidates("artist").sort((a, b) => artistQueryRelevance(b, artistTerm) - artistQueryRelevance(a, artistTerm)).flatMap(row => {
       const ref = rowArtist(row);
       return ref?.provider === "musicbrainz" ? [{ ...ref, name: row.title }] : [];
     }).filter(ref => !catalogLinkRequests.has(`artist:${ref.id}`)).slice(0, Math.max(0, 4 - [...catalogLinkRequests].filter(key => key.startsWith("artist:")).length));
@@ -1121,10 +1147,22 @@
           const result = await call<Record<string, string[]>>(command, args);
           if (request === generation && !navigationDestroyed && mergedMode) apply(result);
           return;
-        } catch { /* Retry a transient command failure once, only for this candidate batch. */ }
+        } catch { /* Retry a transient command failure once for this candidate. */ }
       }
     }
-    if (artists.length) void fetchLinks("catalog_search_identity_links", { artists }, result => { supplementalArtistLinks = { ...supplementalArtistLinks, ...result }; });
+    // A slow identity lookup must not hold back other verified artist groups.
+    // The four-candidate cap above also bounds the number of concurrent calls.
+    for (const artist of artists) void fetchLinks("catalog_search_identity_links", { artists: [artist], expandYoutube: false }, result => {
+      supplementalArtistLinks = { ...supplementalArtistLinks, ...result };
+      const links = result[`artist:musicbrainz:${artist.id}`] ?? [];
+      // Expansion verifies an explicit YouTube channel through the provider's
+      // artist header. Keep the already verified direct links visible while it runs.
+      if (links.some(link => /^https:\/\/(?:www\.|music\.)?youtube\.com\/channel\//i.test(link))) {
+        void fetchLinks("catalog_search_identity_links", { artists: [artist], expandYoutube: true }, expanded => {
+          supplementalArtistLinks = { ...supplementalArtistLinks, ...expanded };
+        });
+      }
+    });
     if (releases.length) void fetchLinks("catalog_search_release_links", { releases }, result => { supplementalReleaseLinks = { ...supplementalReleaseLinks, ...result }; });
   }
   function catalogIdentity(row: SearchRow) {
@@ -1159,35 +1197,83 @@
     }), catalogIdentity);
   });
   let mergedAnchors = new Map<string, number>();
+  let mergedRowKeysByMember = new Map<string, string>();
   let nextMergedAnchor = 0;
   const mergedRows = $derived.by(() => {
-    const rows = mergedGroups.map(group => {
-      const known = group.items.filter(item => mergedAnchors.has(identity(item))).sort((a, b) => mergedAnchors.get(identity(a))! - mergedAnchors.get(identity(b))!);
-      return known[0] ?? representative(group.items);
+    const representatives = new Map<string, SearchRow>();
+    const claimedKeys = new Set<string>();
+    const orderedGroups = [...mergedGroups].sort((left, right) => {
+      const leftFocused = left.items.some(item => identity(item) === focusedMergedMember);
+      const rightFocused = right.items.some(item => identity(item) === focusedMergedMember);
+      if (leftFocused !== rightFocused) return leftFocused ? -1 : 1;
+      const firstAnchor = (group: typeof left) => Math.min(...group.items.map(item => mergedAnchors.get(identity(item)) ?? Number.MAX_SAFE_INTEGER));
+      return firstAnchor(left) - firstAnchor(right);
     });
-    const query = comparableCatalogName(submitted);
-    const relevance = new Map<string, number>();
-    if (query) {
-      const normalize = (value: string) => comparableCatalogName(value).normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-      const term = normalize(submitted);
-      for (const row of rows) {
+    for (const group of orderedGroups) {
+      const known = group.items.filter(item => mergedAnchors.has(identity(item))).sort((a, b) => mergedAnchors.get(identity(a))! - mergedAnchors.get(identity(b))!);
+      const row = known[0] ?? representative(group.items);
+      const focused = group.items.find(item => identity(item) === focusedMergedMember);
+      let stableId = focused
+        ? mergedRowKeysByMember.get(identity(focused)) ?? identity(focused)
+        : known.length
+          ? mergedRowKeysByMember.get(identity(known[0]!)) ?? identity(known[0]!)
+          : identity(row);
+      if (claimedKeys.has(stableId)) {
+        stableId = identity(focused ?? row);
+        let collision = 1;
+        while (claimedKeys.has(stableId)) stableId = `${identity(row)}:merged:${collision++}`;
+      }
+      claimedKeys.add(stableId);
+      representatives.set(group.key, row);
+      for (const item of group.items) mergedRowKeysByMember.set(identity(item), stableId);
+    }
+    const term = nominationName(submitted);
+    const artistTerm = artistNameTokens(submitted);
+    const sourceOrder = new Map(activeSourceIds().map((id, index) => [id, index]));
+    const sourcePositions = new Map(Object.values(rowsBySource).flatMap(rows =>
+      rows.map((row, index) => [identity(row), index] as const)));
+    const unranked = Number.MAX_SAFE_INTEGER;
+    const ranked = mergedGroups.map(group => {
+      const row = representatives.get(group.key)!;
+      const key = identity(row);
+      if (!mergedAnchors.has(key)) mergedAnchors.set(key, nextMergedAnchor++);
+      let relevance = 0;
+      let artistEvidence = 0;
+      let source = unranked;
+      let position = unranked;
+      if (row.kind === "artist") {
+        // A row can keep its display title and key after a late identity link.
+        // Rank using every verified member so that title does not hide a better match.
+        for (const item of group.items) {
+          const match = artistQueryRelevance(item, artistTerm);
+          const itemSource = sourceOrder.get(item.sourceId) ?? unranked;
+          const itemPosition = sourcePositions.get(identity(item)) ?? unranked;
+          if (match > relevance || (match === relevance && (itemSource < source || (itemSource === source && itemPosition < position)))) {
+            relevance = match;
+            source = itemSource;
+            position = itemPosition;
+          }
+        }
+        const providers = new Set(group.items.map(item => item.sourceId));
+        artistEvidence = providers.size > 1 ? 3
+          : group.items.some(item => rowArtist(item)?.provider === "musicbrainz") ? 2
+          : group.items.some(item => rowArtist(item)) ? 1 : 0;
+      } else if (term) {
         const values = [row.title, row.subtitle ?? "", row.track?.artist ?? ""];
         const data = row.data as { aliases?: unknown } | null;
         if (Array.isArray(data?.aliases)) values.push(...data.aliases.filter((value): value is string => typeof value === "string"));
-        relevance.set(identity(row), Math.max(...values.map(value => { const name = normalize(value); return name === term ? 3 : name.startsWith(term) ? 2 : name.includes(term) ? 1 : 0; })));
+        relevance = Math.max(...values.map(value => {
+          const name = nominationName(value);
+          return name === term ? 3 : name.startsWith(term) ? 2 : name.includes(term) ? 1 : 0;
+        }));
       }
-    }
-    for (const row of rows) if (!mergedAnchors.has(identity(row))) mergedAnchors.set(identity(row), nextMergedAnchor++);
-    const groupFor = new Map(mergedGroups.flatMap(group => group.items.map(item => [identity(item), group] as const)));
-    const artistEvidence = (row: SearchRow) => {
-      if (row.kind !== "artist") return 0;
-      const items = groupFor.get(identity(row))?.items ?? [row];
-      if (new Set(items.map(item => item.sourceId)).size > 1) return 2;
-      return items.some(item => rowArtist(item)?.provider === "musicbrainz") ? 1 : 0;
-    };
-    rows.sort((a, b) => (relevance.get(identity(b)) ?? 0) - (relevance.get(identity(a)) ?? 0)
-      || artistEvidence(b) - artistEvidence(a)
-      || mergedAnchors.get(identity(a))! - mergedAnchors.get(identity(b))!);
+      return { row, relevance, artistEvidence, source, position, anchor: mergedAnchors.get(key)! };
+    });
+    const rows = ranked.sort((a, b) => b.relevance - a.relevance
+      || b.artistEvidence - a.artistEvidence
+      || a.source - b.source
+      || a.position - b.position
+      || a.anchor - b.anchor).map(item => item.row);
     if (collectedSort === "sourceOrder" && collectedDirection === "asc") return rows;
     const sortable = new Map<Track, SearchRow>(rows.flatMap(row => row.track ? [[{ ...row.track }, row]] : []));
     const sorted = sortTracks([...sortable.keys()], collectedSort, collectedDirection).map(track => sortable.get(track)!);
@@ -1196,6 +1282,15 @@
   });
   const mergedGroupByRow = $derived.by(() => new Map(mergedGroups.flatMap(group =>
     group.items.map(row => [identity(row), group] as const))));
+  function isSearchTrackSelected(row: SearchRow) {
+    if (selectedTrackRows.includes(row)) return true;
+    if (!mergedMode) return false;
+    const group = mergedGroupByRow.get(identity(row));
+    return Boolean(group?.items.some(item => selectedTrackRows.some(selected => identity(selected) === identity(item))));
+  }
+  function noteMergedFocus(row: SearchRow) {
+    if (mergedMode) focusedMergedMember = identity(row);
+  }
   function resolvePlaybackRow(row: SearchRow): SearchRow {
     const group = mergedGroupByRow.get(identity(row));
     return group ? preferredPlaybackRow(group.items) : row;
@@ -1232,7 +1327,9 @@
   function playbackDisplayTrack(current: Track | null, currentId: string, display: Track, variants: SearchRow[]): Track | null {
     return variants.some(item => item.track?.id === (current?.id || currentId)) ? display : current;
   }
-  function resultKey(row: SearchRow) { return identity(row); }
+  function resultKey(row: SearchRow) {
+    return mergedMode ? mergedRowKeysByMember.get(identity(row)) ?? identity(row) : identity(row);
+  }
   function sourceName(sourceId: string) { return sources.find(source => source.id === sourceId)?.name ?? sourceId; }
 
   const navigableSearchCards = $derived((mergedMode ? mergedRows : displayedSources.flatMap(source =>
@@ -1288,7 +1385,7 @@
     return { status: "dispatched", revision, sourceId: row.sourceId, kind: row.kind, dispatchedAtMs };
   }
   const loadedSearchTrackRows = $derived((mergedMode ? mergedRows : Object.values(displayedRowsBySource).flat()).filter(row => row.track));
-  const selectedLoadedSearchRows = $derived(loadedSearchTrackRows.filter(row => selectedTrackRows.includes(row)));
+  const selectedLoadedSearchRows = $derived(loadedSearchTrackRows.filter(isSearchTrackSelected));
   const selectedSearchTracks = $derived(selectedLoadedSearchRows
     .flatMap(row => row.track ? [row.track] : []));
   function searchPlaybackChapters(track: Track, row: SearchRow, candidate = chapterState(row)): SearchPlaybackChapters | undefined {
@@ -1897,14 +1994,14 @@
             {@const artwork = safeArtworkUrls([lazyImage, row.artworkUrl,
               ...(Array.isArray(albumArtwork) ? albumArtwork.slice(0, 6) : []),
               row.kind === "album" ? musicBrainzCover(row.url) : null])}
-            <article class="result-row" use:observeMusicBrainzArtwork={row} class:expanded={expanded[identity(row)]} oncontextmenu={track && onContext ? (event) => { event.preventDefault(); openResultActions(track, row, event); } : (event) => openAlbumSourceMenu(row, event)}>
+            <article class="result-row" data-merged-row-key={mergedMode ? resultKey(row) : undefined} onfocusin={() => noteMergedFocus(row)} use:observeMusicBrainzArtwork={row} class:expanded={expanded[identity(row)]} oncontextmenu={track && onContext ? (event) => { event.preventDefault(); openResultActions(track, row, event); } : (event) => openAlbumSourceMenu(row, event)}>
               <div class="result-main">
                 {#if !track}<div class="result-title">{#if artwork.length}<span class="search-result-art" class:portrait={["artist", "profile", "channel"].includes(row.kind)} aria-hidden="true"><ArtworkImage urls={artwork} /></span>{/if}<span class="kind-badge">{row.kind === "video" || row.kind === "set" ? "Video / set" : row.kind}</span>{#if nonTrackAction(row)}<button class="open-result" aria-label={`${nonTrackAction(row)}: ${row.title}`} title={row.title} aria-keyshortcuts={row.kind === "album" && row.url ? "Shift+F10" : undefined} onkeydown={(event) => {
                   if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) openAlbumSourceMenu(row, event);
                 }} onclick={() => openNonTrackResult(row)}><strong>{row.title}</strong><span>{nonTrackAction(row)} →</span></button>{:else}<strong class="result-row-title" title={row.title}>{row.title}</strong>{/if}{#if row.url || alternatives.length > 1}<button type="button" aria-label={`More actions for ${row.title}`} onclick={(event) => openAlbumSourceMenu(row, event)}>…</button>{/if}</div>{/if}
                 {#if !track && (row.subtitle || mergedMode)}<p class="subtitle">{#if row.kind === "album" && rowAlbum(row)?.credits.length}{#each rowAlbum(row)!.credits as credit, index}{#if index}, {/if}{#if credit.artist}<button class="artist-credit" onclick={() => onArtist(credit.artist!, credit.name)}>{credit.name}</button>{:else}<button class="artist-credit" onclick={() => void openArtistByName(credit.name)}>{credit.name}</button>{/if}{/each}{mergedMode ? ` · ${providerName}` : ""}{:else if row.kind === "album" && row.subtitle}<button class="artist-credit" onclick={() => void openArtistByName(row.subtitle!)}>{row.subtitle}</button>{mergedMode ? ` · ${providerName}` : ""}{:else}{[row.subtitle, mergedMode ? providerName : null].filter(Boolean).join(" · ")}{/if}</p>{/if}
                 {#if track}
-                  {#if onPlaylistTracks && searchSelectionMode}<label class="search-track-select"><input type="checkbox" aria-label={`Select ${track.title} for playlist`} checked={selectedTrackRows.includes(row)} onchange={() => toggleSelectedSearchTrack(row)} />Select</label>{/if}
+                  {#if onPlaylistTracks && searchSelectionMode}<label class="search-track-select"><input type="checkbox" aria-label={`Select ${track.title} for playlist`} checked={isSearchTrackSelected(row)} onchange={() => toggleSelectedSearchTrack(row)} />Select</label>{/if}
                   <div class="compact-track"><TrackList {showProviderCounts} showLibraryStatus libraryMembership={searchLibraryMembership} showUpcomingAvailability={searchMode === "online" && row.sourceId === "youtube"} tracks={[track]} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${providerName} track result`} onPlay={() => playSearchResult(track, row.sourceId, row)} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext ? (item) => onNext(queueSearchTrack(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(queueSearchTrack(item, row)) : undefined} onArtist={onArtistTrack} onAlbum={onTrackAlbum ? (item) => onTrackAlbum(item, searchMode === "library" && row.sourceId === "library") : undefined} onContext={onContext ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={() => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => [providerName, playbackRow.track?.localAvailability === "available" ? "In library" : playbackRow.sourceId !== row.sourceId ? `Play from ${sourceName(playbackRow.sourceId)}` : track.provider === "slskd" ? "Download to play" : null, track.releaseDate, track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null].filter(Boolean).join(" · ")} playingTrack={playbackDisplayTrack(playingTrack, playingTrackId, track, alternatives)} bufferingTrack={playbackDisplayTrack(bufferingTrack, bufferingTrackId, track, alternatives)} {playingTrackId} {bufferingTrackId} {paused} /></div>
                   {@const cachedChapterState = chapterState(row)}
                   {@const pendingRecordingCredits = row.sourceId === "musicbrainz" ? recordingCredits[track.providerId] : undefined}

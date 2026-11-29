@@ -243,6 +243,32 @@ describe("ArtistPage", () => {
     expect(target.querySelector('[aria-label="Artist top tracks controls"]')?.textContent).toContain("2 of 3 loaded tracks");
   });
 
+  it("defaults the shared artist Top Tracks selector to the loaded YouTube Music shelf", async () => {
+    const ref = artist("top-source-mb", "Top Source Artist");
+    const youtube = { provider: "youtube-music" as const, id: "UCaaaaaaaaaaaaaaaaaaaaaa" };
+    const spotify = { provider: "spotify" as const, id: "0123456789012345678901" };
+    const lastfm: Track = { id: "lastfm-row", provider: "lastfm", providerId: "lastfm-row", sourceUrl: "", artist: ref.name, title: "Last.fm track", favorite: false, provenance: {} };
+    const ytm: Track = { id: "ytm-row", provider: "youtube-music", providerId: "ytm-row", sourceUrl: "", artist: ref.name, title: "YouTube Music track", favorite: false, provenance: {} };
+    const spotifyTrack: Track = { id: "spotify-row", provider: "spotify", providerId: "spotify-row", sourceUrl: "", artist: ref.name, title: "Spotify track", favorite: false, provenance: {} };
+    const target = render({
+      initialArtistRef: ref.artist,
+      linkedArtistRefs: [youtube, spotify],
+      initialSection: "overview",
+      getArtistProfile: async () => ({ ...profile(ref), topTracks: [lastfm] }),
+      getArtistTopTracks: async (source: { provider: string }) => ({
+        items: source.provider === "youtube-music" ? [ytm] : [spotifyTrack],
+        nextCursor: null,
+      }),
+    });
+    await settle();
+
+    const source = target.querySelector<HTMLSelectElement>('[aria-label="Top tracks source"]')!;
+    expect(source.value).toBe("youtube-music");
+    expect([...source.options].map(option => option.textContent)).toEqual(["YouTube Music", "Spotify", "Last.fm"]);
+    expect(target.querySelector('[aria-label="Artist top tracks"]')?.textContent).toContain("YouTube Music track");
+    expect(target.querySelector('[aria-label="Artist top tracks"]')?.textContent).not.toContain("Last.fm track");
+  });
+
   it("loads artist local recordings in explicit 200-row backend pages with global sort/filter arguments", async () => {
     const ref = artist("local-page", "Exact Local Artist");
     const result = profile(ref);

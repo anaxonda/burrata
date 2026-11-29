@@ -1,4 +1,4 @@
-import type { ArtistExternalLink, ArtistProvider, ArtistRef } from "./artist-types";
+import type { ArtistCredit, ArtistExternalLink, ArtistProvider, ArtistRef } from "./artist-types";
 
 const artistPaths: Record<ArtistProvider, [origin: string, path: string]> = {
   musicbrainz: ["https://musicbrainz.org", "/artist/"],
@@ -15,6 +15,18 @@ export function artistCatalogKey(artist: ArtistRef): string {
 export function artistCatalogUrl(artist: ArtistRef): string {
   const [origin, path] = artistPaths[artist.provider];
   return origin + path + encodeURIComponent(artist.id);
+}
+
+/**
+ * Spotify's artist-album listing can omit album artists. In that case, retain
+ * the exact artist-page relation as candidate evidence; release merging still
+ * requires complete, ordered tracklist proof (including per-track artist).
+ */
+export function spotifyArtistReleaseCredits(artist: ArtistRef, artistName: string, albumArtists: readonly string[], sourceUrl: string): ArtistCredit[] {
+  const names = albumArtists.map(name => name.trim()).filter(Boolean);
+  if (names.length) return names.map(name => ({ name, role: "artist", sourceUrl }));
+  const name = artistName.trim();
+  return name ? [{ name, artist, role: "artist", creditedAs: name, joinPhrase: "", sourceUrl }] : [];
 }
 
 /** Only typed artist pages in explicit catalog relations can join a discography. */

@@ -341,6 +341,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { lyricsTiming } from "./lib/lyrics-timing.svelte";
   import { startAfterBackupHydration } from "./lib/backup-startup-gate";
   import { artistPlaybackTracks } from "./lib/artist-playback";
+  import { spotifyArtistReleaseCredits } from "./lib/artist-catalog";
   import type { ArtistRef, ArtistSearchPage, ArtistProfile, ArtistReleasePage, ArtistReleaseRef, ArtistTrackPage, ArtistCollaborationPage, ArtistLocalAssetsPage, ArtistLocalAssetsPageRequest, AlbumSearchPage, MetadataReview as MetadataReviewData, MetadataFieldKey } from "./lib/artist-types";
 
   import { isExplicitSoulseekFolderSource, isExplicitUnresolvedAudioSearchSource, resolveBatchSource, type BatchMatchAssessment } from "./lib/batch";
@@ -6111,7 +6112,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         artworkUrls: album.artworkUrl ? [album.artworkUrl] : [], releaseDate: album.releaseDate,
         year: Number(album.releaseDate?.slice(0, 4)) || null,
         primaryType: album.albumType, trackCount: album.totalTracks, tracks: [],
-        credits: album.artists.map(name => ({ name, role: "artist", sourceUrl: album.url })),
+        credits: spotifyArtistReleaseCredits(artist, page.artist.name, album.artists, album.url),
       })),
     };
     return { artist: page.artist, releases, sourceCoverage };
