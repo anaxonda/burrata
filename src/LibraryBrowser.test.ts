@@ -140,6 +140,56 @@ describe('saved library views', () => {
     expect(target.querySelectorAll('.artist-family .version-choice')).toHaveLength(2);
   });
 
+  it('opens the grouped artist source chooser from the card and its keyboard shortcut', async () => {
+    const discogs = { ...artist, id: 'artist:ref:discogs:one', provider: 'discogs', providerId: 'one' };
+    const solo = { ...artist, id: 'artist:ref:spotify:solo', providerId: 'solo', name: 'Solo Artist' };
+    const call = vi.fn(async () => ({ items: [artist, discogs, solo], total: 3 }));
+    const { target, props } = render({ call }); await settle();
+    const card = target.querySelector<HTMLElement>('.artist-family')!;
+    const chooser = card.querySelector('details')!;
+    const summary = chooser.querySelector('summary')!;
+    const discogsChoice = chooser.querySelector<HTMLButtonElement>('button[aria-label*="Discogs"]')!;
+
+    const rightClick = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    card.querySelector('strong')!.dispatchEvent(rightClick);
+    expect(rightClick.defaultPrevented).toBe(true);
+    expect(chooser.open).toBe(true);
+    expect(document.activeElement).toBe(summary);
+
+    discogsChoice.focus();
+    const openShortcut = new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true, cancelable: true });
+    discogsChoice.dispatchEvent(openShortcut);
+    expect(openShortcut.defaultPrevented).toBe(true);
+    expect(chooser.open).toBe(true);
+    expect(document.activeElement).toBe(discogsChoice);
+
+    discogsChoice.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(chooser.open).toBe(false);
+    expect(document.activeElement).toBe(summary);
+
+    const closedEscape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    summary.dispatchEvent(closedEscape);
+    expect(closedEscape.defaultPrevented).toBe(false);
+
+    for (const shortcut of [{ key: 'F10', shiftKey: true }, { key: 'ContextMenu' }]) {
+      const keydown = new KeyboardEvent('keydown', { ...shortcut, bubbles: true, cancelable: true });
+      summary.dispatchEvent(keydown);
+      expect(keydown.defaultPrevented).toBe(true);
+      expect(chooser.open).toBe(true);
+      summary.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      expect(chooser.open).toBe(false);
+    }
+    const soloClick = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    target.querySelector('button.entity-card')!.dispatchEvent(soloClick);
+    expect(soloClick.defaultPrevented).toBe(false);
+    expect(props.onNavigate).not.toHaveBeenCalled();
+
+    summary.click();
+    expect(chooser.open).toBe(true);
+    discogsChoice.click();
+    expect(props.onNavigate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ entity: discogs }));
+  });
+
   it('loads paginated saved artists and opens their library albums', async () => {
     const { target, props } = render(); await settle();
     expect(props.call).toHaveBeenCalledWith('list_library_entities', expect.objectContaining({ kind: 'artist', artistId: null, artistGrouping: 'individual', offset: 0, limit: 200 }));

@@ -243,6 +243,21 @@
     change({ artistGrouping });
   }
   function open(entry: LibraryEntity) { onNavigate({ ...initialLibraryBrowserState(), tab: browserState.tab, entity: entry, section: 'albums', entitySource: browserState.entitySource === '__saved__' ? '__saved__' : '' }); }
+
+  function handleArtistProfileChooser(event: MouseEvent | KeyboardEvent) {
+    if (event.defaultPrevented) return;
+    const close = event instanceof KeyboardEvent && event.key === 'Escape';
+    if (event instanceof KeyboardEvent && !close && event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+
+    const target = event.currentTarget as HTMLElement;
+    const chooser = target instanceof HTMLDetailsElement ? target : target.querySelector<HTMLDetailsElement>(':scope > details');
+    if (!chooser || (close && !chooser.open)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!close && chooser.open) return;
+    chooser.open = !close;
+    chooser.querySelector('summary')?.focus({ preventScroll: true });
+  }
   function trackQueryArgs(snapshot: LibraryBrowserState, limit: number, offset: number) {
     return { id: snapshot.entity!.id, familyListingId: snapshot.familyListingId, query: snapshot.query, sort: snapshot.sort, descending: snapshot.descending, availability: snapshot.availability, minDuration: parseDurationBound(snapshot.minDuration), maxDuration: parseDurationBound(snapshot.maxDuration), limit, offset,
       ...(snapshot.entitySource === '__saved__' && { savedOnly: true }) };
@@ -538,12 +553,13 @@
           {/snippet}
         </CompactAlbumCard>
       {:else if entry.kind === 'artist' && group.entries.length > 1}
-      <article class="entity-card artist-family">
+      <article class="entity-card artist-family" oncontextmenu={handleArtistProfileChooser}>
         <div class="card-art"><ArtworkImage urls={group.entries.map(profile => profile.artworkUrl)} artworkLookup={group.entries.map(entityArtworkLookup).find(Boolean)} /></div>
         <strong>{entry.name}</strong>
         <small>{countLabel(group.entries.length, 'profile')} · {countLabel(new Set(group.entries.map(profile => artistSourceLabel(profile.provider))).size, 'source')}</small>
-        <details>
-          <summary>Choose a source profile</summary>
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard shortcuts delegate from the summary and source profile buttons.) -->
+        <details onkeydown={handleArtistProfileChooser}>
+          <summary aria-keyshortcuts="Shift+F10 ContextMenu">Choose a source profile</summary>
           <div class="family-versions">
             {#each group.entries as profile (profile.id)}
               {@const label = artistSourceLabel(profile.provider)}
