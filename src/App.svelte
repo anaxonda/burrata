@@ -2634,7 +2634,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if (!token) return;
     queueUndoToken = "";
     setNotice("");
-    await nativeCommand({ action: "restore_queue", token });
+    const restored = await nativeCommand({ action: "restore_queue", token });
+    const undo = nativeSnapshot?.queueUndo;
+    if (!restored && announcedQueueUndoToken === token) {
+      announcedQueueUndoToken = "";
+      if (undo?.token === token && !notice) announceQueueUndo(undo);
+    }
   }
   async function nativeCommand(command: Parameters<NativePlaybackBridge["command"]>[0]) {
     const restoresReplacement = command.action === "restore_queue" && nativeSnapshot?.queueUndo?.token === command.token
@@ -2646,7 +2651,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     }
     try {
       await nativeBridge.command(command);
-    } catch (failure) { error = String(failure); }
+      return true;
+    } catch (failure) {
+      error = String(failure);
+      return false;
+    }
   }
   let scrollTop = $state(0),
     viewportHeight = $state(600),

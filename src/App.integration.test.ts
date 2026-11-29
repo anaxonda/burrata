@@ -3181,6 +3181,43 @@ describe("saved recording navigation", () => {
     expect(document.querySelector(".banner.notice")?.textContent ?? "").not.toContain("Replaced 6");
   });
 
+  it("offers the same queue addition Undo after a transition blocks the first attempt", async () => {
+    nativePlaybackSnapshot = makeNativeSnapshot({
+      queueUndo: { token: "addition-undo", addedCount: 2, droppedCount: 0 },
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+
+    const undoButton = () => [...document.querySelectorAll<HTMLButtonElement>(".banner.notice button")]
+      .find(button => button.textContent === "Undo");
+    const invoke = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "playback_command" &&
+          (args?.command as { action?: string } | undefined)?.action === "restore_queue") {
+        mocks.call.mockImplementation(invoke);
+        throw new Error("Wait for the current playback transition before undoing the queue change");
+      }
+      return invoke(command, args);
+    });
+    try {
+      undoButton()!.click();
+      await settle();
+      expect(undoButton()).toBeTruthy();
+      undoButton()!.click();
+      await settle();
+      const restores = mocks.call.mock.calls.filter(([command, args]) =>
+        command === "playback_command" &&
+        (args?.command as { action?: string } | undefined)?.action === "restore_queue");
+      expect(restores).toEqual(Array.from({ length: 2 }, () => [
+        "playback_command", { command: { action: "restore_queue", token: "addition-undo" } },
+      ]));
+      expect(undoButton()).toBeUndefined();
+    } finally {
+      mocks.call.mockImplementation(invoke);
+    }
+  });
+
   it("saves the radio play-on-click opt-in and keeps Open radio station as a details action", async () => {
     radioStationState = [{ id: "night", name: "Night Drive", streamUrl: "https://radio.example/live", sourceUrl: "https://radio.example", provider: "custom", isCustom: true }];
     const instance = mount(App, { target: document.body });

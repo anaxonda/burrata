@@ -803,6 +803,10 @@ fn cancel_preload_state(state: &mut State) {
         cancel.send_replace(true);
     }
     state.preload = None;
+    cancel_pending_manual_fade(state);
+}
+
+fn cancel_pending_manual_fade(state: &mut State) {
     if let Some(request) = state.manual_fade.take() {
         request.claimed.store(true, Ordering::Release);
     }
@@ -9830,6 +9834,13 @@ fn undo_queue_addition(state: &mut State, token: &str) -> Result<bool, String> {
     if undo.token != token || undo.created_at.elapsed() >= QUEUE_UNDO_TTL {
         return Err("This queue change can no longer be undone".into());
     }
+    // The output can claim the fade before its start event reaches queue state.
+    // Preserve the token and queue until that handoff finishes.
+    if state.manual_fade.as_ref().is_some_and(|request| {
+        request.claimed.swap(true, Ordering::AcqRel)
+    }) {
+        return Err("Wait for the current playback transition before undoing the queue change".into());
+    }
     let keep_current = !matches!(state.status.as_str(), "idle" | "stopped");
     let mut indices: Vec<usize> = state.entries.iter().enumerate()
         .filter_map(|(index, entry)| {
@@ -9839,6 +9850,7 @@ fn undo_queue_addition(state: &mut State, token: &str) -> Result<bool, String> {
                 && (index != state.index || !keep_current)).then_some(index)
         })
         .collect();
+    cancel_pending_manual_fade(state);
     if indices.contains(&state.index) {
         // An idle queue has no active audio to preserve.
         let removed_before = indices.partition_point(|&index| index < state.index);
@@ -15211,9 +15223,31 @@ mod tests {
             entries: state.entries[at..at + 2].iter().cloned().collect(),
         });
         insert_queue_tracks(&mut state, vec![queued("later")], "append", true);
+        let claimed = Arc::new(AtomicBool::new(false));
+        state.manual_fade = Some(PendingManualFade {
+            index: at,
+            entry: state.entries[at].clone(),
+            seconds: 5,
+            preparation: PreloadResolution::ManualSelection {
+                startup_deadline: tokio::time::Instant::now() + Duration::from_secs(20),
+                soft_deadline: tokio::time::Instant::now() + Duration::from_secs(4),
+            },
+            claimed: claimed.clone(),
+            replacement: None,
+        });
 
         assert!(undo_queue_addition(&mut state, "wrong").is_err());
+        assert!(!claimed.load(Ordering::Acquire));
+        claimed.store(true, Ordering::Release);
+        let entries = state.entries.clone();
+        assert!(undo_queue_addition(&mut state, "batch").is_err());
+        assert_eq!(state.entries, entries);
+        assert!(state.manual_fade.is_some());
+        assert!(state.queue_addition_undo.is_some());
+        claimed.store(false, Ordering::Release);
         assert!(undo_queue_addition(&mut state, "batch").unwrap());
+        assert!(claimed.load(Ordering::Acquire));
+        assert!(state.manual_fade.is_none());
         assert_eq!(queue_ids(&state), ["current", "later", "same"]);
         assert_eq!(state.position, 12.);
         assert_eq!(state.status, "playing");
