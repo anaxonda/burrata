@@ -4575,9 +4575,11 @@ async fn resolve_inner_prepared(
     attempt_limit: usize,
 ) -> Result<ResolvedSource, String> {
     let mut pass = AliasResolutionPass::default();
-    // Try the typed video alone first. The caller owns the bounded,
-    // independently verified fallback for a failed automatic catalog video.
-    if exact_youtube_music_selection(track) {
+    // A typed source must enter the serial resolver before the preferred and
+    // fallback providers can race. Only the caller can request an alternate.
+    if exact_youtube_music_selection(track)
+        || selected.is_none() && exact_bandcamp_artist_release_selection(track)
+    {
         return resolve_serial(
             store,
             acquisition,
@@ -5228,6 +5230,23 @@ pub(crate) fn exact_youtube_music_selection(track: &Track) -> bool {
         && valid_youtube_video_id(id)
         && track.id == format!("youtube:{id}")
         && track.source_url == format!("https://www.youtube.com/watch?v={id}")
+}
+
+fn exact_bandcamp_artist_release_selection(track: &Track) -> bool {
+    if track.provider != "bandcamp"
+        || track.provenance["manualFields"]["sourceUrl"] == true
+        || (track.provenance["playbackMode"] == "lookup"
+            && track.provenance["manualFields"]["playbackMode"] == true)
+    {
+        return false;
+    }
+    let linked = Candidate {
+        id: track.id.clone(),
+        provider: "bandcamp".into(),
+        url: track.source_url.clone(),
+        ..Candidate::default()
+    };
+    crate::bandcamp::requires_artist_release_proof(track, &linked)
 }
 
 pub(crate) fn source_resolution_is_pinned(
@@ -6364,14 +6383,31 @@ async fn resolve_serial(
         });
     }
 
+    let exact_bandcamp = selected.is_none() && exact_bandcamp_artist_release_selection(track);
     let pinned = exact_youtube_music_selection(track)
+        || exact_bandcamp
         || source_resolution_is_pinned(track, selected.is_some(), &settings, true);
-    let linked =
-        if alias_pass.retry || (overrides_import_url(track, &settings) && selected.is_none()) {
-            None
-        } else {
-            linked_candidate_for_resolution(track, failed, &settings, pinned)
-        };
+    let linked = if exact_bandcamp {
+        if !acquisition.bandcamp_playback_enabled() {
+            trace.event(
+                "provider_skipped",
+                "bandcamp",
+                json!({"reason":"bandcamp_playback_disabled"}),
+            );
+            return Err("Bandcamp playback is disabled".into());
+        }
+        let mut candidate = linked_candidate_with_bandcamp(track, true)
+            .ok_or("Exact Bandcamp source is unavailable")?;
+        candidate.id = track.id.clone();
+        if candidate_failed(&candidate, failed) {
+            return Err("Exact Bandcamp source is unavailable".into());
+        }
+        Some(candidate)
+    } else if alias_pass.retry || (overrides_import_url(track, &settings) && selected.is_none()) {
+        None
+    } else {
+        linked_candidate_for_resolution(track, failed, &settings, pinned)
+    };
     let cache_started = Instant::now();
     let mut verified_artist_aliases = if pinned {
         crate::artist_credit_aliases::VerifiedPlaybackArtistAliases::default()
@@ -11776,7 +11812,9 @@ fn imported_bandcamp_album_track(
 }
 
 fn overrides_import_url(track: &Track, settings: &Settings) -> bool {
-    if source_resolution_is_pinned(track, false, settings, false) {
+    if exact_bandcamp_artist_release_selection(track)
+        || source_resolution_is_pinned(track, false, settings, false)
+    {
         return false;
     }
     if track.provenance["playbackMode"].as_str() == Some("source")
@@ -22741,6 +22779,10 @@ mod incomplete_catalog_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "playback_bandcamp_exact_resolver_tests.rs"]
+mod bandcamp_exact_resolver_tests;
 
 #[cfg(test)]
 #[path = "playback_split_extraction_tests.rs"]
