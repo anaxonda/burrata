@@ -6116,6 +6116,7 @@ fn speculative_split_candidate(
     attempted_mapping_id: Option<&str>,
     pinned: bool,
     attempt_limit: usize,
+    direct_youtube_allowed: bool,
     deadline: PlaybackDeadline,
     provider: &str,
 ) -> Option<Candidate> {
@@ -6138,8 +6139,16 @@ fn speculative_split_candidate(
         1,
     )
     .pop()?;
-    split_extraction_eligible(track, &leading, settings, pinned, attempt_limit, deadline)
-        .then_some(leading)
+    split_extraction_eligible(
+        track,
+        &leading,
+        settings,
+        pinned,
+        attempt_limit,
+        direct_youtube_allowed,
+        deadline,
+    )
+    .then_some(leading)
 }
 
 /// A split read replaces the ordinary extractor run only for a searched,
@@ -6151,6 +6160,7 @@ fn split_extraction_eligible(
     settings: &Settings,
     pinned: bool,
     attempt_limit: usize,
+    direct_youtube_allowed: bool,
     deadline: PlaybackDeadline,
 ) -> bool {
     !pinned
@@ -6163,7 +6173,7 @@ fn split_extraction_eligible(
             .is_none_or(|chapters| chapters.is_empty())
         && track.playback_range.is_none()
         && track.local_path.is_none()
-        && direct_youtube_enabled()
+        && direct_youtube_allowed
         && acquisition::uses_managed_ytdlp(&settings.yt_dlp_path)
         && deadline.remaining() > Duration::from_secs(8)
         && candidate
@@ -7366,6 +7376,7 @@ async fn resolve_serial(
                     attempted_mapping_id.as_deref(),
                     pinned,
                     attempt_limit,
+                    direct_youtube_enabled(),
                     deadline,
                     &provider,
                 ) {
@@ -7746,6 +7757,7 @@ async fn resolve_serial(
                 &settings,
                 pinned,
                 attempt_limit,
+                direct_youtube_enabled(),
                 deadline,
             ) && trace.can_spend_extraction_for("youtube");
             let resolved = async {

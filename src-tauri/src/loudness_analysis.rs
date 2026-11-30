@@ -1600,26 +1600,29 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn analysis_cancellation_kills_a_running_ffmpeg_child() {
-        use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
-        let script = directory.path().join("cancelled-ffmpeg");
-        std::fs::write(&script, b"#!/bin/sh\nexec sleep 10\n").unwrap();
-        let mut permissions = std::fs::metadata(&script).unwrap().permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(&script, permissions).unwrap();
+        let ready = directory.path().join("child-ready");
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", ": > \"$1\" && exec sleep 10", "ffmpeg-fixture"])
+            .arg(&ready)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
         let cancelled = Arc::new(AtomicBool::new(false));
         let cancel_worker = cancelled.clone();
-        let script_path = script.clone();
-        let worker = thread::spawn(move || {
-            run_loudnorm_with_timeout(
-                Path::new("/dev/null"),
-                &script_path,
-                cancelled,
-                Duration::from_secs(2),
-            )
-        });
-        thread::sleep(Duration::from_millis(50));
+        let worker =
+            thread::spawn(move || run_bounded_ffmpeg(command, cancelled, Duration::from_secs(5)));
+        let readiness_deadline = Instant::now() + Duration::from_secs(2);
+        while !ready.is_file() && !worker.is_finished() && Instant::now() < readiness_deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let child_started = ready.is_file();
         cancel_worker.store(true, Ordering::Release);
-        assert_eq!(worker.join().unwrap(), Err(AnalysisError::Cancelled));
+        let result = worker.join().unwrap();
+        assert!(
+            child_started,
+            "analysis child never signalled readiness: {result:?}"
+        );
+        assert_eq!(result, Err(AnalysisError::Cancelled));
     }
 }

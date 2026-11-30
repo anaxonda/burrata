@@ -18,11 +18,13 @@ Use GitHub Actions for heavy builds. Local runs on the development host are for 
 3. **Start a non-publishing build:**
 
    ```bash
-   gh workflow run release.yml -f source_ref=<branch-or-commit> -f linux_only=true
+   gh workflow run release.yml --ref <branch> -f source_ref=<branch-or-commit> -f linux_only=true
    gh run list --workflow release.yml --limit 1     # note the run ID
+   gh run view <run-id> --json headSha --jq .headSha
    gh run watch <run-id>
    ```
 
+   - `--ref` selects the workflow definition. `source_ref` selects the source checkout. Verify that the run's `headSha` equals the pushed branch head before trusting the workflow.
    - `source_ref` must not be combined with `tag`.
    - With `linux_only=true`, only the `linux-x64` target (deb, rpm and AppImage) is built.
    - Leave `tag` empty. A tagged dispatch drafts a release.

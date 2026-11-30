@@ -410,13 +410,16 @@ fn split_eligibility_keeps_pinned_ranged_and_non_youtube_sources_on_the_ordinary
     let deadline = PlaybackDeadline::after(Duration::from_secs(20));
     let row = candidate("R7GsuqCTnQc", "Mais Que Nada", "Sergio Mendes");
     assert!(split_extraction_eligible(
-        &track, &row, &settings, false, 2, deadline
+        &track, &row, &settings, false, 2, true, deadline
     ));
     assert!(!split_extraction_eligible(
-        &track, &row, &settings, true, 2, deadline
+        &track, &row, &settings, false, 2, false, deadline
     ));
     assert!(!split_extraction_eligible(
-        &track, &row, &settings, false, 1, deadline
+        &track, &row, &settings, true, 2, true, deadline
+    ));
+    assert!(!split_extraction_eligible(
+        &track, &row, &settings, false, 1, true, deadline
     ));
     assert!(!split_extraction_eligible(
         &track,
@@ -424,6 +427,7 @@ fn split_eligibility_keeps_pinned_ranged_and_non_youtube_sources_on_the_ordinary
         &settings,
         false,
         2,
+        true,
         PlaybackDeadline::after(Duration::from_secs(5))
     ));
     let mut chaptered = row.clone();
@@ -437,7 +441,7 @@ fn split_eligibility_keeps_pinned_ranged_and_non_youtube_sources_on_the_ordinary
         suggestion_confidence: None,
     }]);
     assert!(!split_extraction_eligible(
-        &track, &chaptered, &settings, false, 2, deadline
+        &track, &chaptered, &settings, false, 2, true, deadline
     ));
     let mut ranged = track.clone();
     ranged.playback_range = Some(crate::models::PlaybackRange {
@@ -450,7 +454,7 @@ fn split_eligibility_keeps_pinned_ranged_and_non_youtube_sources_on_the_ordinary
         parent_duration_seconds: Some(160.0),
     });
     assert!(!split_extraction_eligible(
-        &ranged, &row, &settings, false, 2, deadline
+        &ranged, &row, &settings, false, 2, true, deadline
     ));
     let mut mismatched = row.clone();
     mismatched.url = "https://www.youtube.com/watch?v=aaaaaaaaaaa".into();
@@ -460,12 +464,13 @@ fn split_eligibility_keeps_pinned_ranged_and_non_youtube_sources_on_the_ordinary
         &settings,
         false,
         2,
+        true,
         deadline
     ));
     let mut custom = settings.clone();
     custom.yt_dlp_path = "/opt/custom/yt-dlp".into();
     assert!(!split_extraction_eligible(
-        &track, &row, &custom, false, 2, deadline
+        &track, &row, &custom, false, 2, true, deadline
     ));
 }
 
@@ -550,6 +555,7 @@ fn speculative_split_uses_the_row_the_ordered_loop_tries_first() {
         None,
         false,
         2,
+        true,
         deadline,
         "youtube",
     )
@@ -561,7 +567,7 @@ fn speculative_split_uses_the_row_the_ordered_loop_tries_first() {
         id: expected.clone(),
     }];
     let next = speculative_split_candidate(
-        &track, &settings, &rows, &failed, None, false, 2, deadline, "youtube",
+        &track, &settings, &rows, &failed, None, false, 2, true, deadline, "youtube",
     )
     .unwrap();
     assert_ne!(next.id, expected);
@@ -573,6 +579,7 @@ fn speculative_split_uses_the_row_the_ordered_loop_tries_first() {
         Some(&expected),
         false,
         2,
+        true,
         deadline,
         "youtube"
     )
@@ -586,6 +593,7 @@ fn speculative_split_uses_the_row_the_ordered_loop_tries_first() {
         None,
         true,
         2,
+        true,
         deadline,
         "youtube"
     )
@@ -598,6 +606,7 @@ fn speculative_split_uses_the_row_the_ordered_loop_tries_first() {
         None,
         false,
         2,
+        true,
         deadline,
         "soundcloud"
     )
@@ -612,6 +621,7 @@ fn speculative_split_uses_the_row_the_ordered_loop_tries_first() {
         None,
         false,
         2,
+        true,
         deadline,
         "youtube"
     )

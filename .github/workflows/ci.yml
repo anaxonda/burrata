@@ -67,11 +67,16 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          choco install ffmpeg --no-progress --yes
-          if ($LASTEXITCODE -notin @(0, 3010)) { throw "FFmpeg installation failed" }
+          $ffmpegPackageRoot = Join-Path $env:ChocolateyInstall 'lib/ffmpeg/tools'
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            choco install ffmpeg --no-progress --yes
+            $installExitCode = $LASTEXITCODE
+            if ($installExitCode -in @(0, 3010) -and (Test-Path $ffmpegPackageRoot -PathType Container)) { break }
+            if ($attempt -eq 3) { throw "FFmpeg installation failed or did not stage the package (exit $installExitCode)" }
+            Start-Sleep -Seconds (10 * $attempt)
+          }
           # Child cancellation must target the decoder, not Chocolatey's shim
           # process, which can keep a separate FFmpeg child and its pipes alive.
-          $ffmpegPackageRoot = Join-Path $env:ChocolateyInstall 'lib/ffmpeg/tools'
           $ffmpegExecutables = @(Get-ChildItem $ffmpegPackageRoot -Recurse -File -Filter ffmpeg.exe)
           if ($ffmpegExecutables.Count -ne 1) { throw "Expected one real FFmpeg package executable" }
           $ffmpegDirectory = $ffmpegExecutables[0].DirectoryName
