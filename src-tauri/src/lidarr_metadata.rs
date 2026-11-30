@@ -76,12 +76,15 @@ pub(crate) fn artist(value: &Value) -> Option<Value> {
 }
 
 fn relations(links: &[Value]) -> Vec<Value> {
-    links.iter().filter_map(|link| {
-        let target = link["target"].as_str()?;
-        let kind = link["type"].as_str()?;
-        (target.len() <= 2048 && kind.len() <= 128)
-            .then(|| serde_json::json!({"type":kind,"url":{"resource":target}}))
-    }).collect()
+    links
+        .iter()
+        .filter_map(|link| {
+            let target = link["target"].as_str()?;
+            let kind = link["type"].as_str()?;
+            (target.len() <= 2048 && kind.len() <= 128)
+                .then(|| serde_json::json!({"type":kind,"url":{"resource":target}}))
+        })
+        .collect()
 }
 
 fn release_cover(value: &Value, group: &str) -> Option<String> {
@@ -90,9 +93,14 @@ fn release_cover(value: &Value, group: &str) -> Option<String> {
             return None;
         }
         let mut url = reqwest::Url::parse(image["remoteUrl"].as_str()?).ok()?;
-        if url.scheme() != "https" || url.host_str() != Some("coverartarchive.org")
-            || !url.username().is_empty() || url.password().is_some()
-            || url.port().is_some() || url.query().is_some() || url.fragment().is_some() {
+        if url.scheme() != "https"
+            || url.host_str() != Some("coverartarchive.org")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
             return None;
         }
         let mut parts = url.path_segments()?;
@@ -104,9 +112,15 @@ fn release_cover(value: &Value, group: &str) -> Option<String> {
         }
         let verified = match entity {
             "release-group" if id == group => true,
-            "release" if crate::spotify_mb_crosswalk::valid_mbid(id)
-                && value["Releases"].as_array()?.iter().any(|row| row["Id"].as_str() == Some(id)) =>
-                true,
+            "release"
+                if crate::spotify_mb_crosswalk::valid_mbid(id)
+                    && value["Releases"]
+                        .as_array()?
+                        .iter()
+                        .any(|row| row["Id"].as_str() == Some(id)) =>
+            {
+                true
+            }
             _ => false,
         };
         if !verified {
@@ -237,8 +251,14 @@ mod tests {
             "images":[{"CoverType":"Cover","remoteUrl":other},{"CoverType":"Cover","remoteUrl":cover}],
         });
         let normalized = super::album(&album).unwrap();
-        assert_eq!(normalized["lidarr-cover"], cover.replace("-1200.jpg", "-250.jpg"));
-        assert_eq!(normalized["relations"][0]["url"]["resource"], "https://open.spotify.com/album/123");
+        assert_eq!(
+            normalized["lidarr-cover"],
+            cover.replace("-1200.jpg", "-250.jpg")
+        );
+        assert_eq!(
+            normalized["relations"][0]["url"]["resource"],
+            "https://open.spotify.com/album/123"
+        );
     }
 
     #[test]

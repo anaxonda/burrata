@@ -8,9 +8,6 @@
 extern "C" {}
 
 mod acoustid_verification;
-mod isrc_crosswalk;
-mod search_result_preparation;
-mod playlist_enrichment;
 pub mod acquisition;
 mod album_excerpt_audio;
 mod album_navigation;
@@ -59,6 +56,7 @@ mod import_drop;
 mod import_metadata;
 pub mod imports;
 pub mod install_integration;
+mod isrc_crosswalk;
 mod jellyfin_client;
 mod legacy_discogs_credit;
 mod lidarr_metadata;
@@ -89,9 +87,9 @@ pub mod models;
 pub mod monochrome;
 pub(crate) mod monochrome_playback;
 pub mod monochrome_resolver;
-mod musicbrainz_apple_disc;
 #[cfg(target_os = "linux")]
 pub mod mpris;
+mod musicbrainz_apple_disc;
 pub mod native_output;
 mod native_session_migration;
 pub mod observed_analysis;
@@ -109,6 +107,7 @@ pub mod playback_radio;
 pub mod playback_sources;
 pub mod playing_track_detections;
 mod playing_track_identification;
+mod playlist_enrichment;
 pub mod playlist_files;
 pub mod playlist_hierarchy;
 mod playlist_incremental;
@@ -134,6 +133,7 @@ mod recording_verification;
 pub mod remote_playlists;
 pub mod restore_work_policy;
 pub(crate) mod search_plan;
+mod search_result_preparation;
 mod shutdown_signal;
 pub mod sidebar_layout;
 pub mod slskd;
@@ -142,12 +142,12 @@ mod source_preparation;
 mod spotify_catalog_identity;
 mod spotify_mb_crosswalk;
 mod staged_recognition;
+pub mod storage;
+pub mod stream_analysis;
 mod subsonic;
 mod subsonic_cache;
 mod subsonic_client;
 mod subsonic_login;
-pub mod storage;
-pub mod stream_analysis;
 pub mod system_media;
 pub mod tools;
 pub mod track_sort_sql;
@@ -367,18 +367,35 @@ mod launch_spotify_link_tests {
     #[test]
     fn launch_arguments_accept_spotify_urls_and_uris_only() {
         assert_eq!(
-            launch_spotify_link(["--flag".to_owned(), "spotify:track:4uLU6hMCjMI75M1A2tKUQC".to_owned()]),
+            launch_spotify_link([
+                "--flag".to_owned(),
+                "spotify:track:4uLU6hMCjMI75M1A2tKUQC".to_owned()
+            ]),
             Some("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC".into())
         );
         assert_eq!(
-            spotify_link_from_arg("https://open.spotify.com/intl-de/album/4uLU6hMCjMI75M1A2tKUQC?si=abc"),
+            spotify_link_from_arg(
+                "https://open.spotify.com/intl-de/album/4uLU6hMCjMI75M1A2tKUQC?si=abc"
+            ),
             Some("https://open.spotify.com/album/4uLU6hMCjMI75M1A2tKUQC".into())
         );
-        assert_eq!(spotify_link_from_arg("http://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"), None);
-        assert_eq!(spotify_link_from_arg("https://evil.test/track/4uLU6hMCjMI75M1A2tKUQC"), None);
-        assert_eq!(spotify_link_from_arg("spotify:show:4uLU6hMCjMI75M1A2tKUQC"), None);
+        assert_eq!(
+            spotify_link_from_arg("http://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"),
+            None
+        );
+        assert_eq!(
+            spotify_link_from_arg("https://evil.test/track/4uLU6hMCjMI75M1A2tKUQC"),
+            None
+        );
+        assert_eq!(
+            spotify_link_from_arg("spotify:show:4uLU6hMCjMI75M1A2tKUQC"),
+            None
+        );
         assert_eq!(spotify_link_from_arg("spotify:track:short"), None);
-        assert_eq!(launch_spotify_link(["/home/user/music.mp3".to_owned()]), None);
+        assert_eq!(
+            launch_spotify_link(["/home/user/music.mp3".to_owned()]),
+            None
+        );
     }
 }
 
@@ -457,12 +474,19 @@ async fn refresh_subsonic(state: State<'_, AppState>) -> Result<subsonic::Status
 
 #[tauri::command]
 async fn get_jellyfin_status(state: State<'_, AppState>) -> Result<subsonic::Status> {
-    let Ok(_library_write) = state.store.try_library_write() else { return state.jellyfin.status(); };
+    let Ok(_library_write) = state.store.try_library_write() else {
+        return state.jellyfin.status();
+    };
     state.jellyfin.status_with_existing_login().await
 }
 
 #[tauri::command]
-async fn connect_jellyfin(state: State<'_, AppState>, endpoint: String, username: String, password: String) -> Result<subsonic::Status> {
+async fn connect_jellyfin(
+    state: State<'_, AppState>,
+    endpoint: String,
+    username: String,
+    password: String,
+) -> Result<subsonic::Status> {
     let _library_write = state.store.try_library_write()?;
     state.jellyfin.connect(&endpoint, &username, password).await
 }
@@ -480,18 +504,31 @@ async fn refresh_jellyfin(state: State<'_, AppState>) -> Result<subsonic::Status
 }
 
 #[tauri::command]
-async fn set_jellyfin_preferences(state: State<'_, AppState>, visible: bool, allow_fallback: bool) -> Result<subsonic::Status> {
+async fn set_jellyfin_preferences(
+    state: State<'_, AppState>,
+    visible: bool,
+    allow_fallback: bool,
+) -> Result<subsonic::Status> {
     let _library_write = state.store.try_library_write()?;
     state.jellyfin.preferences(visible, allow_fallback).await
 }
 
 #[tauri::command]
-fn browse_jellyfin(state: State<'_, AppState>, query: String, offset: usize, limit: usize, scope: Option<subsonic::BrowseScope>) -> Result<subsonic::Page> {
+fn browse_jellyfin(
+    state: State<'_, AppState>,
+    query: String,
+    offset: usize,
+    limit: usize,
+    scope: Option<subsonic::BrowseScope>,
+) -> Result<subsonic::Page> {
     state.jellyfin.page(&query, offset, limit, scope)
 }
 
 #[tauri::command]
-async fn get_jellyfin_track_artwork(state: State<'_, AppState>, track_id: String) -> Result<Option<String>> {
+async fn get_jellyfin_track_artwork(
+    state: State<'_, AppState>,
+    track_id: String,
+) -> Result<Option<String>> {
     state.jellyfin.track_artwork(&track_id).await
 }
 
@@ -506,12 +543,21 @@ async fn seed_subsonic(
         None
     } else {
         let selected = tauri::async_runtime::spawn_blocking(move || {
-            app.dialog().file()
+            app.dialog()
+                .file()
                 .add_filter("Strawberry database", &["db", "sqlite", "sqlite3"])
                 .blocking_pick_file()
-        }).await.map_err(|_| "Could not open the file picker")?;
-        let Some(selected) = selected else { return Ok(None); };
-        Some(selected.into_path().map_err(|_| "Choose a local Strawberry database")?)
+        })
+        .await
+        .map_err(|_| "Could not open the file picker")?;
+        let Some(selected) = selected else {
+            return Ok(None);
+        };
+        Some(
+            selected
+                .into_path()
+                .map_err(|_| "Choose a local Strawberry database")?,
+        )
     };
     let _library_write = state.store.try_library_write()?;
     state.subsonic.import_strawberry(path).await.map(Some)
@@ -596,11 +642,9 @@ async fn youtube_support_diagnose(
 async fn get_radio_stations(state: State<'_, AppState>) -> Result<Vec<radio::RadioStation>> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        radio::get_radio_stations_saved(&store)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || radio::get_radio_stations_saved(&store))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn search_radio_stations(
@@ -638,11 +682,9 @@ async fn edit_radio_station_url(
 async fn list_radio_playlist_targets(state: State<'_, AppState>) -> Result<Vec<Collection>> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        radio::list_radio_playlist_targets(&store)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || radio::list_radio_playlist_targets(&store))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn get_radio_playlist_option(
@@ -651,11 +693,9 @@ async fn get_radio_playlist_option(
 ) -> Result<radio::RadioPlaylistOption> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        radio::get_radio_playlist_option(&store, &station_id)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || radio::get_radio_playlist_option(&store, &station_id))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 fn set_radio_playlist_option(
@@ -798,11 +838,9 @@ async fn get_radio_metadata(station_id: String) -> Result<radio::RadioMetadata> 
 async fn get_sidebar_layout(state: State<'_, AppState>) -> Result<sidebar_layout::SidebarLayout> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        sidebar_layout::load(&store)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || sidebar_layout::load(&store))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -1089,11 +1127,9 @@ async fn choose_backup_restore_root(
 async fn get_backup_schedule(state: State<'_, AppState>) -> Result<backup_manager::BackupSchedule> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let backup_manager = state.backup_manager.clone();
-    tokio::task::spawn_blocking(move || {
-        backup_manager.get_schedule()
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || backup_manager.get_schedule())
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -1203,10 +1239,7 @@ async fn get_backup_frontend_preferences(
     let store = state.store.clone();
     let session_id = state.backup_frontend_preference_session_id.clone();
     tokio::task::spawn_blocking(move || {
-        backup_frontend_preferences::read_or_migrate(
-            &store,
-            &session_id,
-        )
+        backup_frontend_preferences::read_or_migrate(&store, &session_id)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -1222,25 +1255,22 @@ async fn ack_backup_frontend_preferences(
     let store = state.store.clone();
     let session_id = state.backup_frontend_preference_session_id.clone();
     tokio::task::spawn_blocking(move || {
-        backup_frontend_preferences::acknowledge(
-            &store,
-            &session_id,
-            &nonce,
-            &receipt_session_id,
-        )
+        backup_frontend_preferences::acknowledge(&store, &session_id, &nonce, &receipt_session_id)
     })
     .await
     .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-async fn get_backup_playback_restore(state: State<'_, AppState>) -> Result<Option<serde_json::Value>> {
+async fn get_backup_playback_restore(
+    state: State<'_, AppState>,
+) -> Result<Option<serde_json::Value>> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let session_id = state.backup_frontend_preference_session_id.clone();
     let store = state.store.clone();
     tokio::task::spawn_blocking(move || {
-        let Some(mut value) = store
-            .get_json_preference(backup_state::BACKUP_PLAYBACK_HANDOFF_KEY)?
+        let Some(mut value) =
+            store.get_json_preference(backup_state::BACKUP_PLAYBACK_HANDOFF_KEY)?
         else {
             return Ok(None);
         };
@@ -1612,11 +1642,9 @@ async fn get_playlist_preferences(
 ) -> Result<playlist_preferences::PlaylistPreferences> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        playlist_preferences::load(&store)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || playlist_preferences::load(&store))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 fn set_playlist_shortcut(
@@ -1721,11 +1749,9 @@ async fn get_radio_song_track(
 async fn get_radio_history_setting(state: State<'_, AppState>) -> Result<bool> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        playback_history::include_radio_songs_in_history(&store)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || playback_history::include_radio_songs_in_history(&store))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 fn set_radio_history_setting(state: State<'_, AppState>, enabled: bool) -> Result<()> {
@@ -1778,8 +1804,7 @@ async fn list_playback_history(
     let store = state.store.clone();
     let history = state.history.clone();
     tokio::task::spawn_blocking(move || {
-        history
-            .list_enriched(&store, limit.unwrap_or(100), offset.unwrap_or(0))
+        history.list_enriched(&store, limit.unwrap_or(100), offset.unwrap_or(0))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -1792,11 +1817,9 @@ async fn search_playback_history(
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
     let history = state.history.clone();
-    tokio::task::spawn_blocking(move || {
-        history.search(&store, options)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || history.search(&store, options))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn get_track_library_summary(
@@ -1806,11 +1829,9 @@ async fn get_track_library_summary(
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
     let history = state.history.clone();
-    tokio::task::spawn_blocking(move || {
-        history.track_library_summary(&store, &track_id)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || history.track_library_summary(&store, &track_id))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 fn clear_playback_history(state: State<'_, AppState>) -> Result<()> {
@@ -2186,14 +2207,20 @@ fn collect_artist_credentials(
             Ok(Some(value)) => Some(value),
             Ok(None) if !required => None,
             Ok(None) | Err(_) => {
-                warnings.push(format!("{label} credentials unavailable; check Connections settings."));
+                warnings.push(format!(
+                    "{label} credentials unavailable; check Connections settings."
+                ));
                 None
             }
         }
     };
     let discogs_token = credential("discogs", "Discogs", discogs_enabled, false);
     let lastfm_api_key = credential("lastfm", "Last.fm", lastfm_enabled, true);
-    artists::ArtistCredentials { discogs_token, lastfm_api_key, warnings }
+    artists::ArtistCredentials {
+        discogs_token,
+        lastfm_api_key,
+        warnings,
+    }
 }
 #[tauri::command]
 async fn search_artists(
@@ -2233,9 +2260,15 @@ async fn search_albums(
 ) -> Result<artists::AlbumSearchPage> {
     let credentials = artist_credentials(state.connections.clone()).await?;
     if candidate_only.unwrap_or(false) && page.unwrap_or(1) == 1 {
-        state.artists.search_album_candidates(&query, &credentials).await
+        state
+            .artists
+            .search_album_candidates(&query, &credentials)
+            .await
     } else {
-        state.artists.search_albums(&query, page.unwrap_or(1), &credentials).await
+        state
+            .artists
+            .search_albums(&query, page.unwrap_or(1), &credentials)
+            .await
     }
 }
 
@@ -2269,11 +2302,9 @@ async fn get_cached_track_album(
 ) -> Result<Option<album_navigation::AlbumResolution>> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        album_navigation::cached_lookup(&store, &track)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || album_navigation::cached_lookup(&store, &track))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -2342,8 +2373,14 @@ async fn verify_spotify_album_membership(
         })
         .await
 }
-async fn artist_catalog_credentials(state: &AppState, provider: &str) -> Result<artists::ArtistCredentials> {
-    if matches!(provider, youtube_music::catalog::PROVIDER | bandcamp_artist_catalog::PROVIDER) {
+async fn artist_catalog_credentials(
+    state: &AppState,
+    provider: &str,
+) -> Result<artists::ArtistCredentials> {
+    if matches!(
+        provider,
+        youtube_music::catalog::PROVIDER | bandcamp_artist_catalog::PROVIDER
+    ) {
         return Ok(artists::ArtistCredentials::default());
     }
     artist_credentials(state.connections.clone()).await
@@ -2407,9 +2444,14 @@ async fn catalog_artist_crosswalk(
 ) -> Result<Vec<artists::ArtistRef>> {
     let cached = if artist.provider == "spotify" {
         artist_alias_discovery::cached_spotify_musicbrainz_artist(&state.store, &artist.id)
-    } else { None }
-        .map(|id| artists::ArtistRef { provider: "musicbrainz".into(), id })
-        .or_else(|| catalog_artist_crosswalk::cached_musicbrainz(&state.store, &artist));
+    } else {
+        None
+    }
+    .map(|id| artists::ArtistRef {
+        provider: "musicbrainz".into(),
+        id,
+    })
+    .or_else(|| catalog_artist_crosswalk::cached_musicbrainz(&state.store, &artist));
     let mut refs = if artist.provider == "musicbrainz" {
         vec![artist.clone()]
     } else if let Some(cached) = cached {
@@ -2418,21 +2460,36 @@ async fn catalog_artist_crosswalk(
         catalog_artist_crosswalk::lookup(&state.artists, &artist, &name).await
     };
     if let Some(mb) = refs.iter().find(|item| item.provider == "musicbrainz") {
-        let mut links = state.artists.catalog_artist_identity_links(mb).await.unwrap_or_default();
+        let mut links = state
+            .artists
+            .catalog_artist_identity_links(mb)
+            .await
+            .unwrap_or_default();
         let expanded = catalog_artist_crosswalk::expand_youtube_links(&links).await;
         links.extend(expanded);
         links.sort();
         links.dedup();
         if artist.provider != "musicbrainz" {
-            if let Some(source_url) = catalog_artist_crosswalk::verified_relation_url(&artist, &links) {
-                catalog_artist_crosswalk::cache_verified_musicbrainz(&state.store, &artist, &mb.id, &source_url);
+            if let Some(source_url) =
+                catalog_artist_crosswalk::verified_relation_url(&artist, &links)
+            {
+                catalog_artist_crosswalk::cache_verified_musicbrainz(
+                    &state.store,
+                    &artist,
+                    &mb.id,
+                    &source_url,
+                );
             }
         }
         for linked in catalog_artist_crosswalk::linked_artist_refs(&links) {
-            if linked != artist && !refs.contains(&linked) { refs.push(linked); }
+            if linked != artist && !refs.contains(&linked) {
+                refs.push(linked);
+            }
         }
     }
-    if artist.provider == "musicbrainz" { refs.retain(|item| item != &artist); }
+    if artist.provider == "musicbrainz" {
+        refs.retain(|item| item != &artist);
+    }
     Ok(refs)
 }
 
@@ -2443,24 +2500,36 @@ async fn catalog_search_verified_playback_links(
 ) -> Result<Vec<Option<String>>> {
     let store = state.store.clone();
     tokio::task::spawn_blocking(move || {
-        let settings = store.playback_settings().map_err(|error| error.to_string())?;
+        let settings = store
+            .playback_settings()
+            .map_err(|error| error.to_string())?;
         let mut links = Vec::new();
         for requested in tracks.into_iter().take(64) {
             let link = (|| {
                 let video = playback_sources::exact_search_mapping(&store, &requested, &settings)?;
                 let saved = store.get_track(&requested.id).ok()??;
                 let level = settings.matching_level;
-                let requested_key = playback_sources::recognition_request_fingerprint(&requested, level)?;
-                if Some(requested_key) != playback_sources::recognition_request_fingerprint(&saved, level) { return None; }
+                let requested_key =
+                    playback_sources::recognition_request_fingerprint(&requested, level)?;
+                if Some(requested_key)
+                    != playback_sources::recognition_request_fingerprint(&saved, level)
+                {
+                    return None;
+                }
                 if saved.local_path.is_some() || saved.asset_id.is_some() {
                     return None;
                 }
-                store.playback_source_is_unambiguous(&saved.id, &video).unwrap_or(false).then_some(video)
+                store
+                    .playback_source_is_unambiguous(&saved.id, &video)
+                    .unwrap_or(false)
+                    .then_some(video)
             })();
             links.push(link);
         }
         Ok(links)
-    }).await.map_err(|error| error.to_string())?
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -2500,19 +2569,34 @@ async fn catalog_search_release_links(
     releases: Vec<CatalogReleaseLinkRequest>,
     request_id: Option<String>,
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
-    state.provider_reads.run(request_id, || async {
-        let mut result = std::collections::BTreeMap::new();
-        for request in releases.into_iter().take(4) {
-            let links = match state.artists.catalog_release_identity_links(&request.release, &request.source_url).await {
-                Ok(links) => Ok(links),
-                Err(_) => state.artists.catalog_release_identity_links(&request.release, &request.source_url).await,
-            };
-            if let Ok(links) = links {
-                result.insert(format!("{}:{}", request.release.provider, request.release.id), links);
+    state
+        .provider_reads
+        .run(request_id, || async {
+            let mut result = std::collections::BTreeMap::new();
+            for request in releases.into_iter().take(4) {
+                let links = match state
+                    .artists
+                    .catalog_release_identity_links(&request.release, &request.source_url)
+                    .await
+                {
+                    Ok(links) => Ok(links),
+                    Err(_) => {
+                        state
+                            .artists
+                            .catalog_release_identity_links(&request.release, &request.source_url)
+                            .await
+                    }
+                };
+                if let Ok(links) = links {
+                    result.insert(
+                        format!("{}:{}", request.release.provider, request.release.id),
+                        links,
+                    );
+                }
             }
-        }
-        Ok(result)
-    }).await
+            Ok(result)
+        })
+        .await
 }
 
 #[tauri::command]
@@ -2521,9 +2605,12 @@ async fn resolve_bandcamp_artist_alias(
     url: String,
     request_id: Option<String>,
 ) -> Result<artists::ArtistRef> {
-    state.provider_reads.run(request_id, || {
-        bandcamp_artist_catalog::resolve_search_alias(&state.store, &url)
-    }).await
+    state
+        .provider_reads
+        .run(request_id, || {
+            bandcamp_artist_catalog::resolve_search_alias(&state.store, &url)
+        })
+        .await
 }
 
 #[tauri::command]
@@ -2532,11 +2619,17 @@ async fn get_artist_profile(
     artist: artists::ArtistRef,
     request_id: Option<String>,
 ) -> Result<artists::ArtistProfile> {
-    state.provider_reads.run(request_id, || async {
-        state.artists.get_artist_profile(
-            &artist, &artist_catalog_credentials(&state, &artist.provider).await?,
-        ).await
-    })
+    state
+        .provider_reads
+        .run(request_id, || async {
+            state
+                .artists
+                .get_artist_profile(
+                    &artist,
+                    &artist_catalog_credentials(&state, &artist.provider).await?,
+                )
+                .await
+        })
         .await
 }
 #[tauri::command]
@@ -2561,11 +2654,18 @@ async fn get_artist_discography(
     cursor: Option<String>,
     request_id: Option<String>,
 ) -> Result<artists::ArtistReleasePage> {
-    state.provider_reads.run(request_id, || async {
-        state.artists.get_artist_discography(
-            &artist, cursor.as_deref(), &artist_catalog_credentials(&state, &artist.provider).await?,
-        ).await
-    })
+    state
+        .provider_reads
+        .run(request_id, || async {
+            state
+                .artists
+                .get_artist_discography(
+                    &artist,
+                    cursor.as_deref(),
+                    &artist_catalog_credentials(&state, &artist.provider).await?,
+                )
+                .await
+        })
         .await
 }
 #[tauri::command]
@@ -2592,21 +2692,27 @@ async fn get_release_tracks(
     artist: Option<artists::ArtistRef>,
     request_id: Option<String>,
 ) -> Result<Vec<Track>> {
-    let tracks = state.provider_reads.run(request_id, || async {
-    if release.release.provider == "bandcamp" {
-        collection_sources::get_bandcamp_release_tracks(&release.source_url, &release.release.id)
-            .await
-    } else {
-        state
-            .artists
-            .get_release_tracks_with_artist_hint(
-                &release,
-                artist.as_ref(),
-                &artist_catalog_credentials(&state, &release.release.provider).await?,
-            )
-            .await
-    }
-    }).await?;
+    let tracks = state
+        .provider_reads
+        .run(request_id, || async {
+            if release.release.provider == "bandcamp" {
+                collection_sources::get_bandcamp_release_tracks(
+                    &release.source_url,
+                    &release.release.id,
+                )
+                .await
+            } else {
+                state
+                    .artists
+                    .get_release_tracks_with_artist_hint(
+                        &release,
+                        artist.as_ref(),
+                        &artist_catalog_credentials(&state, &release.release.provider).await?,
+                    )
+                    .await
+            }
+        })
+        .await?;
     tracks
         .iter()
         .map(|track| state.store.cache_track(track))
@@ -2662,11 +2768,15 @@ async fn get_library_entity(
     include_derived: Option<bool>,
 ) -> Result<Option<storage::library::LibraryEntity>> {
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || if include_derived == Some(true) {
-        store.library_entity_status(&id)
-    } else { store.library_saved_entity_status(&id) })
-        .await
-        .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || {
+        if include_derived == Some(true) {
+            store.library_entity_status(&id)
+        } else {
+            store.library_saved_entity_status(&id)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2877,7 +2987,9 @@ async fn save_library_tracks(
 fn set_now_playing_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -> Result<bool> {
     let previous = window.is_fullscreen().map_err(|error| error.to_string())?;
     if previous != fullscreen {
-        window.set_fullscreen(fullscreen).map_err(|error| error.to_string())?;
+        window
+            .set_fullscreen(fullscreen)
+            .map_err(|error| error.to_string())?;
     }
     Ok(previous)
 }
@@ -2933,7 +3045,10 @@ async fn get_musicbrainz_recording_credits(
     state: State<'_, AppState>,
     recording_id: String,
 ) -> Result<serde_json::Value> {
-    state.artists.musicbrainz_recording_credits(&recording_id).await
+    state
+        .artists
+        .musicbrainz_recording_credits(&recording_id)
+        .await
 }
 #[tauri::command]
 async fn resolve_classical_work_composer(
@@ -2942,7 +3057,10 @@ async fn resolve_classical_work_composer(
     title: String,
     catalogue: Option<String>,
 ) -> Result<Option<String>> {
-    state.artists.resolve_classical_work_composer(&composer, &title, catalogue.as_deref()).await
+    state
+        .artists
+        .resolve_classical_work_composer(&composer, &title, catalogue.as_deref())
+        .await
 }
 #[tauri::command]
 async fn resolve_recording_metadata(
@@ -2973,11 +3091,9 @@ fn analyze_local_assets(
 async fn get_analysis_status(state: State<'_, AppState>) -> Result<Vec<serde_json::Value>> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let analysis = state.analysis.clone();
-    tokio::task::spawn_blocking(move || {
-        analysis.status()
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || analysis.status())
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -4009,21 +4125,17 @@ async fn enrich_search_result(state: State<'_, AppState>, mut track: Track) -> R
 async fn get_autotag_jobs(state: State<'_, AppState>) -> Result<Vec<autotag::AutoTagJob>> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let autotag = state.autotag.clone();
-    tokio::task::spawn_blocking(move || {
-        autotag.records()
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || autotag.records())
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn get_autotag_settings(state: State<'_, AppState>) -> Result<autotag::AutoTagSettings> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let autotag = state.autotag.clone();
-    tokio::task::spawn_blocking(move || {
-        autotag.settings()
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || autotag.settings())
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 fn save_autotag_settings(
@@ -4766,21 +4878,17 @@ async fn list_browser_imports(
 ) -> Result<Vec<browser_bridge::BrowserImportResult>> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        store.list_browser_imports()
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || store.list_browser_imports())
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn load_browser_import(state: State<'_, AppState>, id: String) -> Result<Chart> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        store.load_browser_import(&id)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || store.load_browser_import(&id))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 fn import_browser_snapshot(
@@ -4837,11 +4945,9 @@ async fn list_snapshots(
 ) -> Result<Vec<Chart>> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        store.list_snapshots(&provider_id, &url)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || store.list_snapshots(&provider_id, &url))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn get_chart_memberships(
@@ -4850,21 +4956,17 @@ async fn get_chart_memberships(
 ) -> Result<Vec<ChartMembership>> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        store.chart_memberships(&track_id)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || store.chart_memberships(&track_id))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn load_snapshot(state: State<'_, AppState>, id: String) -> Result<Chart> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        store.load_snapshot(&id)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || store.load_snapshot(&id))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn get_track_details(state: State<'_, AppState>, track: Track) -> Result<Track> {
@@ -5996,10 +6098,13 @@ mod playback_metadata_tests {
         });
         assert!(unavailable.discogs_token.is_none());
         assert!(unavailable.lastfm_api_key.is_none());
-        assert_eq!(unavailable.warnings, [
-            "Discogs credentials unavailable; check Connections settings.",
-            "Last.fm credentials unavailable; check Connections settings.",
-        ]);
+        assert_eq!(
+            unavailable.warnings,
+            [
+                "Discogs credentials unavailable; check Connections settings.",
+                "Last.fm credentials unavailable; check Connections settings.",
+            ]
+        );
 
         let public_discogs = collect_artist_credentials(true, false, |provider| {
             assert_eq!(provider, "discogs");
@@ -6197,11 +6302,9 @@ async fn list_track_prefix(
 async fn get_tracks(state: State<'_, AppState>, ids: Vec<String>) -> Result<Vec<Track>> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        store.get_tracks(&ids)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || store.get_tracks(&ids))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn identify_playing_track(
@@ -7025,7 +7128,10 @@ mod track_bookmark_key_tests {
         };
         let key = super::track_bookmark_source_key(&store, &track).unwrap();
         assert!(key.starts_with("recording:"), "{key}");
-        assert_eq!(key, super::track_bookmark_source_key(&store, &track).unwrap());
+        assert_eq!(
+            key,
+            super::track_bookmark_source_key(&store, &track).unwrap()
+        );
         let empty = crate::models::Track::default();
         assert!(super::track_bookmark_source_key(&store, &empty).is_err());
     }
@@ -7045,7 +7151,10 @@ fn track_bookmark_source_key(store: &Store, track: &models::Track) -> Result<Str
     let digest = sha2::Sha256::digest(recording.as_bytes());
     Ok(format!(
         "recording:{}",
-        digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+        digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
     ))
 }
 
@@ -7270,7 +7379,9 @@ fn update_track(
     library_artist_credits: Option<Vec<storage::library::LibraryArtistCredit>>,
 ) -> Result<Track> {
     if let Some(credits) = library_artist_credits {
-        return state.store.update_library_artist_credits(&track.id, credits);
+        return state
+            .store
+            .update_library_artist_credits(&track.id, credits);
     }
     let updated = state.store.update_track(&track)?;
     let recording = state.store.recording_id(&updated.id)?;
@@ -7297,11 +7408,9 @@ async fn list_collections(state: State<'_, AppState>) -> Result<Vec<Collection>>
 async fn list_deleted_collections(state: State<'_, AppState>) -> Result<Vec<Collection>> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        store.list_deleted_collections()
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || store.list_deleted_collections())
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 fn delete_collection(state: State<'_, AppState>, collection_id: String) -> Result<Collection> {
@@ -8331,7 +8440,10 @@ fn prepare_search_result_sources(state: State<'_, AppState>, tracks: Vec<Track>)
     if tracks.len() > 200 {
         return Err("Too many search results to prepare".into());
     }
-    Ok(search_result_preparation::schedule(state.acquisition.clone(), tracks))
+    Ok(search_result_preparation::schedule(
+        state.acquisition.clone(),
+        tracks,
+    ))
 }
 
 // Resolve and validate the next WebView track while the current track is
@@ -8512,11 +8624,9 @@ async fn control_download_watch(
 async fn list_jobs(state: State<'_, AppState>) -> Result<Vec<DownloadJob>> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        store.list_jobs()
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || store.list_jobs())
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 fn get_diagnostics(state: State<'_, AppState>) -> Vec<String> {
@@ -8615,9 +8725,16 @@ async fn get_current_youtube_transcript(
         let candidate = &snapshot["candidate"];
         track["provider"].as_str() == Some("youtube")
             && track["providerId"].as_str() == Some(video_id.as_str())
-            && crate::acquisition::youtube_video_id(track["sourceUrl"].as_str().unwrap_or_default()).as_deref() == Some(video_id.as_str())
-            && (candidate.is_null() || (candidate["provider"].as_str() == Some("youtube")
-                && crate::acquisition::youtube_video_id(candidate["url"].as_str().unwrap_or_default()).as_deref() == Some(video_id.as_str())))
+            && crate::acquisition::youtube_video_id(track["sourceUrl"].as_str().unwrap_or_default())
+                .as_deref()
+                == Some(video_id.as_str())
+            && (candidate.is_null()
+                || (candidate["provider"].as_str() == Some("youtube")
+                    && crate::acquisition::youtube_video_id(
+                        candidate["url"].as_str().unwrap_or_default(),
+                    )
+                    .as_deref()
+                        == Some(video_id.as_str())))
     };
     if !current_upload() {
         return Err("The current YouTube video changed".into());
@@ -8957,11 +9074,9 @@ async fn export_playback_diagnostics(
 async fn get_settings(state: State<'_, AppState>) -> Result<Settings> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        store.settings()
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || store.settings())
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn get_live_bpm(
@@ -9130,11 +9245,9 @@ async fn check_dependencies(state: State<'_, AppState>) -> Result<Vec<Dependency
 async fn list_track_files(state: State<'_, AppState>, track_id: String) -> Result<Vec<LocalAsset>> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        store.list_track_files(&track_id)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || store.list_track_files(&track_id))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 fn set_preferred_track_file(
@@ -9422,11 +9535,9 @@ async fn list_remote_playlist_bindings(
 ) -> Result<Vec<remote_playlists::RemotePlaylistBindingStatus>> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let remote_playlists = state.remote_playlists.clone();
-    tokio::task::spawn_blocking(move || {
-        remote_playlists.list_bindings(provider.as_deref())
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || remote_playlists.list_bindings(provider.as_deref()))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 fn import_remote_playlists(
@@ -9496,11 +9607,9 @@ async fn apply_remote_playlist_sync_preview(
 async fn list_assets(state: State<'_, AppState>) -> Result<Vec<LocalAsset>> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        store.list_assets()
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || store.list_assets())
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn preview_download_reorganization(
@@ -9525,7 +9634,10 @@ async fn apply_download_reorganization(
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
         let snapshot = playback.snapshot();
-        if matches!(snapshot["status"].as_str(), Some("playing" | "buffering" | "paused" | "resolving")) {
+        if matches!(
+            snapshot["status"].as_str(),
+            Some("playing" | "buffering" | "paused" | "resolving")
+        ) {
             return Err("Stop playback before moving a download".into());
         }
         let settings = store.settings()?;
@@ -9648,11 +9760,9 @@ async fn list_track_files_for_recordings(
 async fn count_assets(state: State<'_, AppState>) -> Result<usize> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        store.count_assets()
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || store.count_assets())
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn get_analysis_status_for_assets(
@@ -9661,24 +9771,20 @@ async fn get_analysis_status_for_assets(
 ) -> Result<Vec<serde_json::Value>> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let analysis = state.analysis.clone();
-    tokio::task::spawn_blocking(move || {
-        analysis
-            .status_for_assets(&asset_ids)
-            .map_err(Into::into)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || analysis.status_for_assets(&asset_ids).map_err(Into::into))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-async fn get_loudness_settings(state: State<'_, AppState>) -> Result<loudness_manager::LoudnessSettings> {
+async fn get_loudness_settings(
+    state: State<'_, AppState>,
+) -> Result<loudness_manager::LoudnessSettings> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let playback = state.playback.clone();
-    tokio::task::spawn_blocking(move || {
-        playback.loudness_settings()
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || playback.loudness_settings())
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -9907,11 +10013,9 @@ async fn read_analysis_cache_record(
 ) -> Result<Option<serde_json::Value>> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        store.read_analysis_cache_record(&namespace, &key)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || store.read_analysis_cache_record(&namespace, &key))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 fn write_analysis_cache_record(
@@ -10009,11 +10113,9 @@ async fn get_playlist_hierarchy(
 ) -> Result<playlist_hierarchy::PlaylistHierarchy> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        playlist_hierarchy::load(&store)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || playlist_hierarchy::load(&store))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 fn save_playlist_hierarchy(
@@ -10168,11 +10270,9 @@ async fn get_history_mirror_options(
 ) -> Result<playlist_sync::HistoryMirrorOptions> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        playlist_sync::get_history_mirror_options(&store)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || playlist_sync::get_history_mirror_options(&store))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 fn set_history_mirror_options(

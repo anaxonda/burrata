@@ -108,7 +108,12 @@ fn meta(candidate: &mut Candidate) -> &mut serde_json::Value {
 fn flexible_accepts_both_untagged_same_release_live_movements_with_extra_performer() {
     for (track, candidate) in [adagio_pair(), fuga_pair()] {
         let assessment = flexible(&track, &candidate);
-        assert_eq!(assessment.action, MatchAction::Accept, "{}: {assessment:?}", track.title);
+        assert_eq!(
+            assessment.action,
+            MatchAction::Accept,
+            "{}: {assessment:?}",
+            track.title
+        );
         assert_ne!(assessment.dimensions.version, Comparison::Conflict);
         assert_ne!(assessment.dimensions.artists, Comparison::Conflict);
         // A release date on the request must agree to be same-release evidence.
@@ -125,7 +130,11 @@ fn balanced_and_exact_do_not_change_for_the_same_release_upload() {
     for (track, candidate) in [adagio_pair(), fuga_pair()] {
         for level in [MatchLevel::Balanced, MatchLevel::Exact] {
             let assessment = assess(&track, &candidate, level, MatchStage::Resolved);
-            assert_ne!(assessment.action, MatchAction::Accept, "{level:?}: {assessment:?}");
+            assert_ne!(
+                assessment.action,
+                MatchAction::Accept,
+                "{level:?}: {assessment:?}"
+            );
         }
     }
 }
@@ -166,7 +175,11 @@ fn same_release_still_rejects_differing_tags_on_both_sides() {
         let mut upload = candidate.clone();
         upload.title = tagged.clone();
         meta(&mut upload)["track"] = json!(tagged);
-        for level in [MatchLevel::Exact, MatchLevel::Balanced, MatchLevel::Flexible] {
+        for level in [
+            MatchLevel::Exact,
+            MatchLevel::Balanced,
+            MatchLevel::Flexible,
+        ] {
             let assessment = assess_with_options(
                 &track,
                 &upload,
@@ -174,7 +187,11 @@ fn same_release_still_rejects_differing_tags_on_both_sides() {
                 MatchStage::Resolved,
                 &FlexibleMatchingOptions::default(),
             );
-            assert_ne!(assessment.action, MatchAction::Accept, "{tagged} {level:?}: {assessment:?}");
+            assert_ne!(
+                assessment.action,
+                MatchAction::Accept,
+                "{tagged} {level:?}: {assessment:?}"
+            );
         }
     }
     // A lone remix tag names a different recording even on the same release.
@@ -183,21 +200,34 @@ fn same_release_still_rejects_differing_tags_on_both_sides() {
     let mut remix = candidate.clone();
     remix.title = format!("{ADAGIO_UPLOAD} - Remix");
     meta(&mut remix)["track"] = json!(remix.title.clone());
-    assert_ne!(flexible(&untagged_request, &remix).action, MatchAction::Accept);
+    assert_ne!(
+        flexible(&untagged_request, &remix).action,
+        MatchAction::Accept
+    );
     // The mirrored one-sided case (request untagged, upload tagged Live) is the
     // same recording on the same release.
     let mut live = candidate.clone();
     live.title = ADAGIO.into();
     meta(&mut live)["track"] = json!(ADAGIO);
-    assert_eq!(flexible(&untagged_request, &live).action, MatchAction::Accept);
+    assert_eq!(
+        flexible(&untagged_request, &live).action,
+        MatchAction::Accept
+    );
 }
 
 #[test]
 fn same_release_still_rejects_a_missing_requested_performer() {
     let (track, _) = adagio_pair();
-    for artists in [&["Viggo Mangor"][..], &["Viggo Mangor", "Another Cellist"][..]] {
+    for artists in [
+        &["Viggo Mangor"][..],
+        &["Viggo Mangor", "Another Cellist"][..],
+    ] {
         let upload = topic_upload("GSj7ZYiI8cM", ADAGIO_UPLOAD, artists, 207.0);
-        for level in [MatchLevel::Exact, MatchLevel::Balanced, MatchLevel::Flexible] {
+        for level in [
+            MatchLevel::Exact,
+            MatchLevel::Balanced,
+            MatchLevel::Flexible,
+        ] {
             let assessment = assess_with_options(
                 &track,
                 &upload,
@@ -205,7 +235,11 @@ fn same_release_still_rejects_a_missing_requested_performer() {
                 MatchStage::Resolved,
                 &FlexibleMatchingOptions::default(),
             );
-            assert_ne!(assessment.action, MatchAction::Accept, "{level:?}: {assessment:?}");
+            assert_ne!(
+                assessment.action,
+                MatchAction::Accept,
+                "{level:?}: {assessment:?}"
+            );
         }
     }
 }
@@ -216,7 +250,11 @@ fn same_release_still_rejects_runtime_outside_tolerance() {
     let mut long = candidate.clone();
     long.duration_seconds = Some(230.0);
     meta(&mut long)["duration"] = json!(230.0);
-    for level in [MatchLevel::Exact, MatchLevel::Balanced, MatchLevel::Flexible] {
+    for level in [
+        MatchLevel::Exact,
+        MatchLevel::Balanced,
+        MatchLevel::Flexible,
+    ] {
         let assessment = assess_with_options(
             &track,
             &long,
@@ -224,7 +262,11 @@ fn same_release_still_rejects_runtime_outside_tolerance() {
             MatchStage::Resolved,
             &FlexibleMatchingOptions::default(),
         );
-        assert_ne!(assessment.action, MatchAction::Accept, "{level:?}: {assessment:?}");
+        assert_ne!(
+            assessment.action,
+            MatchAction::Accept,
+            "{level:?}: {assessment:?}"
+        );
     }
 }
 
@@ -252,22 +294,38 @@ fn closed_world_request_superset_is_flexible_only_and_missing_performer_still_co
         let closed = closed_world(&track);
         let accepted = flexible(&closed, &candidate);
         assert_eq!(accepted.action, MatchAction::Accept, "{accepted:?}");
-        assert_eq!(accepted.dimensions.artists, Comparison::Agree, "{accepted:?}");
+        assert_eq!(
+            accepted.dimensions.artists,
+            Comparison::Agree,
+            "{accepted:?}"
+        );
         for level in [MatchLevel::Exact, MatchLevel::Balanced] {
             let assessment = assess(&closed, &candidate, level, MatchStage::Resolved);
-            assert_ne!(assessment.action, MatchAction::Accept, "{level:?}: {assessment:?}");
+            assert_ne!(
+                assessment.action,
+                MatchAction::Accept,
+                "{level:?}: {assessment:?}"
+            );
         }
         // Without same-release evidence the closed-world superset stays a conflict.
         let mut other_album = candidate.clone();
         meta(&mut other_album)["topicAlbum"] = json!("Another Album");
         let rejected = flexible(&closed, &other_album);
         assert_ne!(rejected.action, MatchAction::Accept, "{rejected:?}");
-        assert_eq!(rejected.dimensions.artists, Comparison::Conflict, "{rejected:?}");
+        assert_eq!(
+            rejected.dimensions.artists,
+            Comparison::Conflict,
+            "{rejected:?}"
+        );
         // A missing requested performer stays a conflict on the same release.
         let missing = topic_upload("GSj7ZYiI8cM", ADAGIO_UPLOAD, &["Viggo Mangor"], 207.0);
         let assessment = flexible(&closed, &missing);
         assert_ne!(assessment.action, MatchAction::Accept, "{assessment:?}");
-        assert_eq!(assessment.dimensions.artists, Comparison::Conflict, "{assessment:?}");
+        assert_eq!(
+            assessment.dimensions.artists,
+            Comparison::Conflict,
+            "{assessment:?}"
+        );
     }
 }
 
@@ -297,10 +355,19 @@ fn descriptive_one_sided_label_on_the_same_release_is_not_a_hard_reject() {
     let track = pop_request();
     let candidate = pop_upload("Corazón (Spanish Version)", "Canciones");
     let flexible = flexible(&track, &candidate);
-    assert_eq!(flexible.dimensions.version, Comparison::Unknown, "{flexible:?}");
+    assert_eq!(
+        flexible.dimensions.version,
+        Comparison::Unknown,
+        "{flexible:?}"
+    );
     assert_eq!(flexible.action, MatchAction::Accept, "{flexible:?}");
     // Strict: no hard reject, but no acceptance on a descriptive label alone.
-    let strict = assess(&track, &candidate, MatchLevel::Balanced, MatchStage::Resolved);
+    let strict = assess(
+        &track,
+        &candidate,
+        MatchLevel::Balanced,
+        MatchStage::Resolved,
+    );
     assert_eq!(strict.dimensions.version, Comparison::Unknown, "{strict:?}");
     assert_eq!(strict.action, MatchAction::Enrich, "{strict:?}");
     // Exact keeps the conflict.
@@ -314,9 +381,17 @@ fn descriptive_one_sided_label_on_the_same_release_is_not_a_hard_reject() {
 fn descriptive_label_without_same_release_evidence_stays_rejected() {
     let track = pop_request();
     let candidate = pop_upload("Corazón (Spanish Version)", "Other Album");
-    for level in [MatchLevel::Exact, MatchLevel::Balanced, MatchLevel::Flexible] {
+    for level in [
+        MatchLevel::Exact,
+        MatchLevel::Balanced,
+        MatchLevel::Flexible,
+    ] {
         let assessment = assess(&track, &candidate, level, MatchStage::Resolved);
-        assert_eq!(assessment.action, MatchAction::Reject, "{level:?} {assessment:?}");
+        assert_eq!(
+            assessment.action,
+            MatchAction::Reject,
+            "{level:?} {assessment:?}"
+        );
     }
 }
 
@@ -335,9 +410,19 @@ fn live_remix_acoustic_and_radio_edit_labels_stay_rejected_on_the_same_release()
         ("Corazón (Remix) (Live)", false),
     ] {
         let candidate = pop_upload(label, "Canciones");
-        let strict = assess(&track, &candidate, MatchLevel::Balanced, MatchStage::Resolved);
+        let strict = assess(
+            &track,
+            &candidate,
+            MatchLevel::Balanced,
+            MatchStage::Resolved,
+        );
         assert_ne!(strict.action, MatchAction::Accept, "{label} {strict:?}");
-        let flexible = assess(&track, &candidate, MatchLevel::Flexible, MatchStage::Resolved);
+        let flexible = assess(
+            &track,
+            &candidate,
+            MatchLevel::Flexible,
+            MatchStage::Resolved,
+        );
         assert_eq!(
             flexible.action == MatchAction::Accept,
             flexible_same_release,
@@ -347,7 +432,11 @@ fn live_remix_acoustic_and_radio_edit_labels_stay_rejected_on_the_same_release()
         let other_release = pop_upload(label, "Other Album");
         for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
             let assessment = assess(&track, &other_release, level, MatchStage::Resolved);
-            assert_ne!(assessment.action, MatchAction::Accept, "{label} {level:?} {assessment:?}");
+            assert_ne!(
+                assessment.action,
+                MatchAction::Accept,
+                "{label} {level:?} {assessment:?}"
+            );
         }
     }
 }
@@ -377,21 +466,44 @@ fn version_kinds_are_order_independent_and_multi_tag() {
 #[test]
 fn youtube_music_album_position_is_album_evidence_only_when_it_agrees() {
     let track = spotify_request("4umPZJv5KmI1MZf1NvUrTO", ADAGIO, 252.);
-    let mut upload = topic_upload("pDl1Gk1qK1E", ADAGIO_UPLOAD, &["Johann Sebastian Bach"], 252.);
+    let mut upload = topic_upload(
+        "pDl1Gk1qK1E",
+        ADAGIO_UPLOAD,
+        &["Johann Sebastian Bach"],
+        252.,
+    );
     let metadata = upload.source_metadata.as_mut().unwrap();
     metadata.as_object_mut().unwrap().remove("topicAlbum");
-    metadata.as_object_mut().unwrap().remove("youtubeGeneratedAlbum");
+    metadata
+        .as_object_mut()
+        .unwrap()
+        .remove("youtubeGeneratedAlbum");
     metadata.as_object_mut().unwrap().remove("topicReleaseDate");
-    metadata.as_object_mut().unwrap().remove("youtubeGeneratedReleaseDate");
+    metadata
+        .as_object_mut()
+        .unwrap()
+        .remove("youtubeGeneratedReleaseDate");
     assert!(!fresh_same_release_evidence(&track, &upload));
     let set = |upload: &mut Candidate, key: &str, value: Value| {
         upload.source_metadata.as_mut().unwrap()[key] = value;
     };
-    set(&mut upload, "youtubeMusicAlbumPosition", json!({"album":"Bach 1001","position":1,"browseId":"MPREb_x"}));
+    set(
+        &mut upload,
+        "youtubeMusicAlbumPosition",
+        json!({"album":"Bach 1001","position":1,"browseId":"MPREb_x"}),
+    );
     assert!(fresh_same_release_evidence(&track, &upload));
-    set(&mut upload, "youtubeMusicAlbumPosition", json!({"album":"Another Album","position":1}));
+    set(
+        &mut upload,
+        "youtubeMusicAlbumPosition",
+        json!({"album":"Another Album","position":1}),
+    );
     assert!(!fresh_same_release_evidence(&track, &upload));
-    set(&mut upload, "youtubeMusicAlbumPosition", json!({"album":"Bach 1001","position":1}));
+    set(
+        &mut upload,
+        "youtubeMusicAlbumPosition",
+        json!({"album":"Bach 1001","position":1}),
+    );
     set(&mut upload, "topicAlbum", json!("Another Album"));
     assert!(!fresh_same_release_evidence(&track, &upload));
 }

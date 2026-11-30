@@ -5,7 +5,14 @@
 use super::*;
 use crate::recording_match::{assess, Comparison, MatchLevel, MatchStage};
 
-fn musicbrainz(id: &str, title: &str, artist: &str, credits: &[(&str, Option<&str>)], album: &str, duration: f64) -> Track {
+fn musicbrainz(
+    id: &str,
+    title: &str,
+    artist: &str,
+    credits: &[(&str, Option<&str>)],
+    album: &str,
+    duration: f64,
+) -> Track {
     let artists = credits
         .iter()
         .map(|(name, join)| json!({"name":name,"canonicalName":name,"joinPhrase":join,"provider":"musicbrainz","role":"artist credit"}))
@@ -43,9 +50,16 @@ fn extracted(id: &str, title: &str, uploader: &str, duration: f64) -> Candidate 
 /// request's offer and return it.
 fn offer_after_identity_failure(track: &Track, candidate: &Candidate) -> Option<PlayAnywayOffer> {
     let assessment = assess(track, candidate, MatchLevel::Balanced, MatchStage::Resolved);
-    assert_ne!(assessment.action, crate::recording_match::MatchAction::Accept, "{assessment:?}");
+    assert_ne!(
+        assessment.action,
+        crate::recording_match::MatchAction::Accept,
+        "{assessment:?}"
+    );
     // Offers are process-wide; start each case from a request without one.
-    play_anyway_offers().lock().unwrap().retain(|(id, _, _)| id != &track.id);
+    play_anyway_offers()
+        .lock()
+        .unwrap()
+        .retain(|(id, _, _)| id != &track.id);
     let trace = SourceTrace::new(None, None, None);
     trace.remember_resolved_rejection(candidate, &assessment);
     record_play_anyway_offer(track, &Err(SOURCE_IDENTITY_REJECTED.into()), &trace);
@@ -75,12 +89,26 @@ fn unclassified_caption_annotation_on_the_requested_title_is_offered() {
         "AP Alchemy",
         216.,
     );
-    let assessment = assess(&track, &lyric_video, MatchLevel::Balanced, MatchStage::Resolved);
+    let assessment = assess(
+        &track,
+        &lyric_video,
+        MatchLevel::Balanced,
+        MatchStage::Resolved,
+    );
     assert_eq!(assessment.dimensions.runtime, Comparison::Agree);
     // Unknown, not Conflict: the base title is the requested one.
-    assert_eq!(assessment.dimensions.title, Comparison::Unknown, "{assessment:?}");
-    assert!(assessment.reasons.contains(&crate::recording_match::MatchReason::UnresolvedAnnotation));
-    assert!(crate::acoustid_verification::metadata_only_blockers(&assessment), "{assessment:?}");
+    assert_eq!(
+        assessment.dimensions.title,
+        Comparison::Unknown,
+        "{assessment:?}"
+    );
+    assert!(assessment
+        .reasons
+        .contains(&crate::recording_match::MatchReason::UnresolvedAnnotation));
+    assert!(
+        crate::acoustid_verification::metadata_only_blockers(&assessment),
+        "{assessment:?}"
+    );
     let offer = offer_after_identity_failure(&track, &lyric_video).expect("Play anyway offer");
     assert_eq!(offer.candidate_id, "youtube:buq8KldGmss");
     assert_eq!(offer.url, "https://www.youtube.com/watch?v=buq8KldGmss");
@@ -115,7 +143,11 @@ fn soundtrack_cue_with_an_unclassified_caption_is_offered() {
         409.,
     );
     let assessment = assess(&track, &upload, MatchLevel::Balanced, MatchStage::Resolved);
-    assert_eq!(assessment.dimensions.title, Comparison::Unknown, "{assessment:?}");
+    assert_eq!(
+        assessment.dimensions.title,
+        Comparison::Unknown,
+        "{assessment:?}"
+    );
     assert_eq!(
         offer_after_identity_failure(&track, &upload).map(|offer| offer.candidate_id),
         Some("youtube:qISDs8M3tcM".into())
@@ -141,7 +173,10 @@ fn live_upload_of_a_studio_cover_is_never_offered() {
         288.,
     );
     let assessment = assess(&track, &live, MatchLevel::Balanced, MatchStage::Resolved);
-    assert!(!crate::acoustid_verification::metadata_only_blockers(&assessment), "{assessment:?}");
+    assert!(
+        !crate::acoustid_verification::metadata_only_blockers(&assessment),
+        "{assessment:?}"
+    );
     assert!(offer_after_identity_failure(&track, &live).is_none());
 }
 
@@ -158,11 +193,24 @@ fn unrelated_search_results_for_a_cover_are_never_offered() {
         180.16,
     );
     for (id, title, uploader, duration) in [
-        ("6ViwEisYxp0", "My favorite MASSIVE ATTACK song (cover) !", "Pietro Blanca", 195.),
-        ("RxLjCkgqBxw", "Sex Machine (James Brown) cover by Alain Chiarazzo et Jean Gomez", "Joel Red", 183.),
+        (
+            "6ViwEisYxp0",
+            "My favorite MASSIVE ATTACK song (cover) !",
+            "Pietro Blanca",
+            195.,
+        ),
+        (
+            "RxLjCkgqBxw",
+            "Sex Machine (James Brown) cover by Alain Chiarazzo et Jean Gomez",
+            "Joel Red",
+            183.,
+        ),
     ] {
         let candidate = extracted(id, title, uploader, duration);
-        assert!(offer_after_identity_failure(&track, &candidate).is_none(), "{title}");
+        assert!(
+            offer_after_identity_failure(&track, &candidate).is_none(),
+            "{title}"
+        );
     }
 }
 
@@ -196,7 +244,10 @@ fn unclassified_annotation_never_hides_a_hard_conflict() {
         216.,
     );
     let assessment = assess(&track, &remix, MatchLevel::Balanced, MatchStage::Resolved);
-    assert!(!crate::acoustid_verification::metadata_only_blockers(&assessment), "{assessment:?}");
+    assert!(
+        !crate::acoustid_verification::metadata_only_blockers(&assessment),
+        "{assessment:?}"
+    );
     assert!(offer_after_identity_failure(&track, &remix).is_none());
 }
 
@@ -225,11 +276,25 @@ fn soundcloud_near_miss_extracted_first_does_not_hide_the_youtube_offer() {
     );
     let trace = SourceTrace::new(None, None, None);
     for candidate in [&soundcloud, &youtube] {
-        let assessment = assess(&track, candidate, MatchLevel::Balanced, MatchStage::Resolved);
-        assert!(crate::acoustid_verification::metadata_only_blockers(&assessment), "{assessment:?}");
+        let assessment = assess(
+            &track,
+            candidate,
+            MatchLevel::Balanced,
+            MatchStage::Resolved,
+        );
+        assert!(
+            crate::acoustid_verification::metadata_only_blockers(&assessment),
+            "{assessment:?}"
+        );
         trace.remember_resolved_rejection(candidate, &assessment);
     }
-    assert_eq!(trace.play_anyway_candidate().unwrap().resolved.id, "youtube:buq8KldGmss");
+    assert_eq!(
+        trace.play_anyway_candidate().unwrap().resolved.id,
+        "youtube:buq8KldGmss"
+    );
     record_play_anyway_offer(&track, &Err(SOURCE_IDENTITY_REJECTED.into()), &trace);
-    assert_eq!(play_anyway_offer(&track.id).unwrap().candidate_id, "youtube:buq8KldGmss");
+    assert_eq!(
+        play_anyway_offer(&track.id).unwrap().candidate_id,
+        "youtube:buq8KldGmss"
+    );
 }

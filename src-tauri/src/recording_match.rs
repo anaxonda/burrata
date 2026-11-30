@@ -10270,19 +10270,52 @@ mod tests {
             ..off
         };
         for stage in [MatchStage::Search, MatchStage::Resolved] {
-            assert_eq!(assess_with_options(&request, &candidate, MatchLevel::Flexible, stage, &off).action, MatchAction::Reject);
-            assert_ne!(assess_with_options(&request, &candidate, MatchLevel::Flexible, stage, &on).action, MatchAction::Reject);
-            let bounded = FlexibleMatchingOptions { max_longer_by_seconds: 27, ..on };
-            assert_eq!(assess_with_options(&request, &candidate, MatchLevel::Flexible, stage, &bounded).action, MatchAction::Reject);
+            assert_eq!(
+                assess_with_options(&request, &candidate, MatchLevel::Flexible, stage, &off).action,
+                MatchAction::Reject
+            );
+            assert_ne!(
+                assess_with_options(&request, &candidate, MatchLevel::Flexible, stage, &on).action,
+                MatchAction::Reject
+            );
+            let bounded = FlexibleMatchingOptions {
+                max_longer_by_seconds: 27,
+                ..on
+            };
+            assert_eq!(
+                assess_with_options(&request, &candidate, MatchLevel::Flexible, stage, &bounded)
+                    .action,
+                MatchAction::Reject
+            );
         }
         request.version = Some("Live".into());
         candidate.title = "Song (Live)".into();
         candidate.source_metadata.as_mut().unwrap()["catalogTitle"] = json!("Song (Live)");
-        assert_eq!(assess_with_options(&request, &candidate, MatchLevel::Flexible, MatchStage::Resolved, &off).action, MatchAction::Reject);
+        assert_eq!(
+            assess_with_options(
+                &request,
+                &candidate,
+                MatchLevel::Flexible,
+                MatchStage::Resolved,
+                &off
+            )
+            .action,
+            MatchAction::Reject
+        );
         request.version = None;
         candidate.title = "Song".into();
         candidate.source_metadata.as_mut().unwrap()["catalogTitle"] = json!("Song");
-        assert_ne!(assess_with_options(&request, &candidate, MatchLevel::Flexible, MatchStage::Resolved, &off).action, MatchAction::Reject);
+        assert_ne!(
+            assess_with_options(
+                &request,
+                &candidate,
+                MatchLevel::Flexible,
+                MatchStage::Resolved,
+                &off
+            )
+            .action,
+            MatchAction::Reject
+        );
     }
 
     #[test]
@@ -12170,7 +12203,14 @@ mod video_edition_fallback_tests {
         let mut inside_bound = candidate.clone();
         inside_bound.duration_seconds = Some(175.);
         assert_eq!(
-            assess_with_options(&request, &inside_bound, MatchLevel::Flexible, MatchStage::Resolved, &policy).action,
+            assess_with_options(
+                &request,
+                &inside_bound,
+                MatchLevel::Flexible,
+                MatchStage::Resolved,
+                &policy
+            )
+            .action,
             MatchAction::Accept
         );
         // Larger differences also reject when the option or its bound disallows them.

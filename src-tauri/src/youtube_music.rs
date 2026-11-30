@@ -464,12 +464,15 @@ async fn playback_metadata_json(
         return Err("YouTube Music playback search deadline expired".into());
     }
     static CLIENT: std::sync::LazyLock<Result<Client, reqwest::Error>> =
-        std::sync::LazyLock::new(|| Client::builder()
-            .connect_timeout(PLAYBACK_SEARCH_CONNECT_TIMEOUT)
-            .user_agent("Mozilla/5.0 Burrata/0.1")
-            .redirect(reqwest::redirect::Policy::none())
-            .build());
-    let client = CLIENT.as_ref()
+        std::sync::LazyLock::new(|| {
+            Client::builder()
+                .connect_timeout(PLAYBACK_SEARCH_CONNECT_TIMEOUT)
+                .user_agent("Mozilla/5.0 Burrata/0.1")
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+        });
+    let client = CLIENT
+        .as_ref()
         .map_err(|_| "Could not initialize YouTube Music playback search".to_owned())?;
     payload["context"] = json!({
         "client": {
@@ -743,8 +746,10 @@ pub(crate) async fn exact_release_tracks(
     cancel: watch::Receiver<bool>,
     deadline: crate::playback_sources::PlaybackDeadline,
 ) -> Result<Option<(Vec<YouTubeMusicItem>, String)>, String> {
-    exact_release_tracks_with_query(album, artist, titles, position, duration, cancel, deadline, None)
-        .await
+    exact_release_tracks_with_query(
+        album, artist, titles, position, duration, cancel, deadline, None,
+    )
+    .await
 }
 
 fn album_starts_with_artist(album: &str, artist: &str) -> bool {
@@ -752,7 +757,9 @@ fn album_starts_with_artist(album: &str, artist: &str) -> bool {
     let artist = crate::matching::normalize(artist);
     !artist.is_empty()
         && (album == artist
-            || album.strip_prefix(&artist).is_some_and(|rest| rest.starts_with(' ')))
+            || album
+                .strip_prefix(&artist)
+                .is_some_and(|rest| rest.starts_with(' ')))
 }
 
 // Explicit trial queries retain the mixed-first path so they are comparable.
@@ -769,17 +776,30 @@ async fn exact_release_tracks_with_query(
     if *cancel.borrow() || deadline.remaining().is_zero() {
         return Err("YouTube Music release lookup cancelled or expired".into());
     }
-    let cache_key = query.is_none().then(|| {
-        (crate::matching::normalize(album), crate::matching::normalize_single_artist_name(artist))
-    }).filter(|(album, artist)| !album.is_empty() && !artist.is_empty());
+    let cache_key = query
+        .is_none()
+        .then(|| {
+            (
+                crate::matching::normalize(album),
+                crate::matching::normalize_single_artist_name(artist),
+            )
+        })
+        .filter(|(album, artist)| !album.is_empty() && !artist.is_empty());
     if let Some(key) = &cache_key {
         if let Ok(cache) = EXACT_RELEASE_CACHE_V1.lock() {
-            if let Some(entry) = cache.get(key).filter(|entry| entry.cached_at.elapsed() < EXACT_RELEASE_CACHE_TTL) {
-                let matching_position = position.checked_sub(1)
+            if let Some(entry) = cache
+                .get(key)
+                .filter(|entry| entry.cached_at.elapsed() < EXACT_RELEASE_CACHE_TTL)
+            {
+                let matching_position = position
+                    .checked_sub(1)
                     .and_then(|index| entry.tracks.get(index as usize))
                     .is_some_and(|item| {
-                        item.duration_seconds.is_some_and(|observed| (observed - duration).abs() <= 2.0)
-                            && titles.iter().any(|title| crate::recording_match::same_retrieval_title(title, &item.title))
+                        item.duration_seconds
+                            .is_some_and(|observed| (observed - duration).abs() <= 2.0)
+                            && titles.iter().any(|title| {
+                                crate::recording_match::same_retrieval_title(title, &item.title)
+                            })
                     });
                 if matching_position {
                     return Ok(Some((entry.tracks.clone(), entry.artist_id.clone())));
@@ -804,8 +824,14 @@ async fn exact_release_tracks_with_query(
         Default::default()
     };
     let mixed = if albums.is_empty() {
-        let body = playback_search_json(PLAYBACK_SEARCH_ENDPOINT, query, None, cancel.clone(), deadline)
-            .await?;
+        let body = playback_search_json(
+            PLAYBACK_SEARCH_ENDPOINT,
+            query,
+            None,
+            cancel.clone(),
+            deadline,
+        )
+        .await?;
         albums = matching_release_endpoints(&body, album, artist);
         Some(body)
     } else {
@@ -819,7 +845,9 @@ async fn exact_release_tracks_with_query(
         }
         0 => {
             let artist_key = crate::matching::normalize_single_artist_name(artist);
-            let songs = mixed.iter().flat_map(|body| parse_search_response(body, 40))
+            let songs = mixed
+                .iter()
+                .flat_map(|body| parse_search_response(body, 40))
                 .filter_map(|song| {
                     if !titles.iter().any(|title| {
                         crate::recording_match::same_retrieval_title(title, &song.title)
@@ -874,11 +902,17 @@ async fn exact_release_tracks_with_query(
                 // the mixed search. It only nominates a unique linked release;
                 // the caller still verifies the complete release and audio.
                 let filtered = playback_search_json(
-                    PLAYBACK_SEARCH_ENDPOINT, query, Some(catalog::SEARCH_ALBUM_PARAMS),
-                    cancel.clone(), deadline,
-                ).await?;
+                    PLAYBACK_SEARCH_ENDPOINT,
+                    query,
+                    Some(catalog::SEARCH_ALBUM_PARAMS),
+                    cancel.clone(),
+                    deadline,
+                )
+                .await?;
                 let mut found = matching_release_endpoints(&filtered, album, artist);
-                if found.len() != 1 { return Ok(None); }
+                if found.len() != 1 {
+                    return Ok(None);
+                }
                 let (browse_id, artist_id) = found.pop_first().expect("one release");
                 let tracks = read_album_tracks(&browse_id, 1).await?;
                 (browse_id, artist_id, tracks, true)
@@ -898,15 +932,22 @@ async fn exact_release_tracks_with_query(
         if let (Some(key), Ok(mut cache)) = (cache_key, EXACT_RELEASE_CACHE_V1.lock()) {
             cache.retain(|_, entry| entry.cached_at.elapsed() < EXACT_RELEASE_CACHE_TTL);
             if cache.len() >= EXACT_RELEASE_CACHE_CAPACITY {
-                if let Some(oldest) = cache.iter().min_by_key(|(_, entry)| entry.cached_at).map(|(key, _)| key.clone()) {
+                if let Some(oldest) = cache
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.cached_at)
+                    .map(|(key, _)| key.clone())
+                {
                     cache.remove(&oldest);
                 }
             }
-            cache.insert(key, CachedExactRelease {
-                cached_at: std::time::Instant::now(),
-                tracks: tracks.clone(),
-                artist_id: artist_id.clone(),
-            });
+            cache.insert(
+                key,
+                CachedExactRelease {
+                    cached_at: std::time::Instant::now(),
+                    tracks: tracks.clone(),
+                    artist_id: artist_id.clone(),
+                },
+            );
         }
     }
     Ok(Some((tracks, artist_id)))
@@ -1335,18 +1376,38 @@ mod tests {
         let artist = "Hermanos Gutiérrez";
         let album = "El Bueno Y El Malo";
         let title = "Tres Hermanos";
-        for query in [format!("{artist} {album}"), format!("{artist} {album} {title}")] {
+        for query in [
+            format!("{artist} {album}"),
+            format!("{artist} {album} {title}"),
+        ] {
             let (_sender, cancel) = tokio::sync::watch::channel(false);
             let started = std::time::Instant::now();
             let result = exact_release_tracks_with_query(
-                album, artist, [title, title], 6, 201.0, cancel,
+                album,
+                artist,
+                [title, title],
+                6,
+                201.0,
+                cancel,
                 crate::playback_sources::PlaybackDeadline::after(std::time::Duration::from_secs(8)),
                 Some(&query),
-            ).await;
+            )
+            .await;
             match result {
-                Ok(Some((tracks, _))) => eprintln!("query={query:?} elapsed_ms={} tracks={} position6={:?}", started.elapsed().as_millis(), tracks.len(), tracks.get(5).map(|track| &track.id)),
-                Ok(None) => eprintln!("query={query:?} elapsed_ms={} no_unique_release", started.elapsed().as_millis()),
-                Err(error) => eprintln!("query={query:?} elapsed_ms={} error={error:?}", started.elapsed().as_millis()),
+                Ok(Some((tracks, _))) => eprintln!(
+                    "query={query:?} elapsed_ms={} tracks={} position6={:?}",
+                    started.elapsed().as_millis(),
+                    tracks.len(),
+                    tracks.get(5).map(|track| &track.id)
+                ),
+                Ok(None) => eprintln!(
+                    "query={query:?} elapsed_ms={} no_unique_release",
+                    started.elapsed().as_millis()
+                ),
+                Err(error) => eprintln!(
+                    "query={query:?} elapsed_ms={} error={error:?}",
+                    started.elapsed().as_millis()
+                ),
             }
         }
     }
@@ -1588,7 +1649,10 @@ mod tests {
 
     #[test]
     fn prefixed_album_query_requires_full_normalized_artist_boundary() {
-        assert!(album_starts_with_artist("BLACKPINK 2021 'THE SHOW' LIVE", "Blackpink"));
+        assert!(album_starts_with_artist(
+            "BLACKPINK 2021 'THE SHOW' LIVE",
+            "Blackpink"
+        ));
         assert!(album_starts_with_artist("Led Zeppelin", "Led Zeppelin"));
         assert!(album_starts_with_artist("Artist: Album", "artist"));
         assert!(!album_starts_with_artist("Artists Album", "Artist"));
@@ -2007,9 +2071,7 @@ async fn read_album_tracks(
         return Err("Invalid YouTube Music album identity".into());
     }
     static CLIENT: std::sync::LazyLock<Result<Client, reqwest::Error>> =
-        std::sync::LazyLock::new(|| Client::builder()
-            .timeout(Duration::from_secs(8))
-            .build());
+        std::sync::LazyLock::new(|| Client::builder().timeout(Duration::from_secs(8)).build());
     let client = CLIENT.as_ref().map_err(|error| error.to_string())?;
     let mut response = client.post("https://music.youtube.com/youtubei/v1/browse")
         .json(&json!({"context":{"client":{"clientName":"WEB_REMIX","clientVersion":"1.20250101.01.00","hl":"en","gl":"US"}},"browseId":browse_id}))

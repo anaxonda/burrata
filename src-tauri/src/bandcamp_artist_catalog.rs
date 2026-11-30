@@ -29,14 +29,20 @@ pub(crate) fn nominate_search_alias(store: &Store, input: &str, band_id: u64) {
 pub(crate) async fn resolve_search_alias(store: &Store, input: &str) -> Result<ArtistRef, String> {
     let alias = custom_artist_origin(input).ok_or("Invalid Bandcamp artist alias")?;
     let alias_key = alias.origin().ascii_serialization();
-    let expected = store.get_provider_cache(NOMINATED_ALIAS_CACHE, &alias_key)?
-        .and_then(|value| value.as_u64()).filter(|id| *id > 0)
+    let expected = store
+        .get_provider_cache(NOMINATED_ALIAS_CACHE, &alias_key)?
+        .and_then(|value| value.as_u64())
+        .filter(|id| *id > 0)
         .ok_or("Bandcamp did not supply this artist alias in search")?;
-    if let Some(origin) = store.get_provider_cache(VERIFIED_ALIAS_CACHE, &alias_key)?
+    if let Some(origin) = store
+        .get_provider_cache(VERIFIED_ALIAS_CACHE, &alias_key)?
         .filter(|value| value["bandId"].as_u64() == Some(expected))
         .and_then(|value| value["origin"].as_str().and_then(native_artist_origin))
     {
-        return Ok(ArtistRef { provider: PROVIDER.into(), id: origin.origin().ascii_serialization() });
+        return Ok(ArtistRef {
+            provider: PROVIDER.into(),
+            id: origin.origin().ascii_serialization(),
+        });
     }
     let custom = read_listing(&alias).await?;
     if custom.band_id != expected {
@@ -57,13 +63,20 @@ pub(crate) async fn resolve_search_alias(store: &Store, input: &str) -> Result<A
     Ok(artist)
 }
 
-fn same_artist_alias(custom: &BandcampArtistListing, native: &BandcampArtistListing, expected: u64) -> bool {
-    custom.band_id == expected && native.band_id == expected
+fn same_artist_alias(
+    custom: &BandcampArtistListing,
+    native: &BandcampArtistListing,
+    expected: u64,
+) -> bool {
+    custom.band_id == expected
+        && native.band_id == expected
         && custom.canonical_origin.origin() == native.canonical_origin.origin()
 }
 
 async fn read_listing(origin: &url::Url) -> Result<BandcampArtistListing, String> {
-    let music_url = origin.join("music").map_err(|_| "Invalid Bandcamp music page")?;
+    let music_url = origin
+        .join("music")
+        .map_err(|_| "Invalid Bandcamp music page")?;
     let (page, html) = fetch_public_html(music_url, std::slice::from_ref(origin)).await?;
     parse_artist_listing(&page, &html)
 }
@@ -95,7 +108,11 @@ pub(crate) async fn profile(store: &Store, artist: &ArtistRef) -> Result<ArtistP
     Ok(cache_listing(store, listing, origin_id))
 }
 
-fn cache_listing(store: &Store, listing: BandcampArtistListing, origin_id: String) -> ArtistProfile {
+fn cache_listing(
+    store: &Store,
+    listing: BandcampArtistListing,
+    origin_id: String,
+) -> ArtistProfile {
     let artist_ref = ArtistRef {
         provider: PROVIDER.into(),
         id: origin_id.clone(),
@@ -230,10 +247,18 @@ mod tests {
                 artwork_url: None,
             })
             .collect();
-        let profile = cache_listing(&store, BandcampArtistListing {
-            band_id: 123, name: "Artist".into(), canonical_origin: origin.clone(),
-            is_label: false, items, incomplete: false,
-        }, origin.origin().ascii_serialization());
+        let profile = cache_listing(
+            &store,
+            BandcampArtistListing {
+                band_id: 123,
+                name: "Artist".into(),
+                canonical_origin: origin.clone(),
+                is_label: false,
+                items,
+                incomplete: false,
+            },
+            origin.origin().ascii_serialization(),
+        );
         let releases = profile.releases.items;
         assert_eq!(releases[0].release.id, "album:1");
         assert_eq!(releases[0].format.as_deref(), Some("Album"));

@@ -57,9 +57,7 @@ pub(crate) fn remember_prepared_source(
     let Ok(mut rows) = prepared_sources().lock() else {
         return;
     };
-    rows.retain(|row| {
-        row.track_id != track.id && row.prepared_at.elapsed() < PREPARED_SOURCE_TTL
-    });
+    rows.retain(|row| row.track_id != track.id && row.prepared_at.elapsed() < PREPARED_SOURCE_TTL);
     while rows.len() >= MAX_PREPARED_SOURCES {
         rows.remove(0);
     }
@@ -103,7 +101,6 @@ fn has_prepared_source(track: &Track, settings: &crate::models::Settings) -> boo
         })
     })
 }
-
 
 #[derive(Default)]
 struct State {
@@ -321,7 +318,10 @@ mod tests {
         let store = crate::storage::Store::open(&directory.path().join("library.db")).unwrap();
         let settings = store.settings().unwrap();
         let track = recording(901);
-        assert!(!has_prepared_source(&track, &settings), "e.g. after a restart");
+        assert!(
+            !has_prepared_source(&track, &settings),
+            "e.g. after a restart"
+        );
         let source = crate::playback_sources::ResolvedSource {
             origin: crate::playback_sources::ResolvedSourceOrigin::Existing,
             source: crate::native_output::AudioSource {

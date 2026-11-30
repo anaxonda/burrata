@@ -962,7 +962,14 @@ fn bounded_number(key: &str, number: &Number) -> Option<Number> {
 fn enum_values(key: &str) -> Option<&'static [&'static str]> {
     match key {
         "classicalProofGate" => Some(&[
-            "catalog_context", "source_context", "topic_channel", "release_day", "duration", "movement", "credits", "performers",
+            "catalog_context",
+            "source_context",
+            "topic_channel",
+            "release_day",
+            "duration",
+            "movement",
+            "credits",
+            "performers",
         ]),
         "urlClient" => Some(&["MWEB", "VISIONOS", "ANDROID", "WEB", "TVHTML5", "other"]),
         "youtubeClient" => Some(&["mweb", "visionos", "extractor_default", "not_youtube"]),
@@ -1075,36 +1082,84 @@ fn enum_values(key: &str) -> Option<&'static [&'static str]> {
         "role" => Some(&["head", "tail"]),
         "fingerprintOutcome" => Some(&["confirmed", "different_recording", "no_match", "skipped"]),
         "fingerprintSkip" => Some(&[
-            "ineligible", "no_key", "no_recording_identity", "unsupported_source",
-            "no_fingerprint_tool", "budget", "excerpt", "fingerprint", "rate_limited",
-            "transport", "invalid_response", "cancelled",
+            "ineligible",
+            "no_key",
+            "no_recording_identity",
+            "unsupported_source",
+            "no_fingerprint_tool",
+            "budget",
+            "excerpt",
+            "fingerprint",
+            "rate_limited",
+            "transport",
+            "invalid_response",
+            "cancelled",
         ]),
-        "crosswalkOutcome" => Some(&["found", "cached", "not_found", "inconsistent", "skipped", "failed"]),
+        "crosswalkOutcome" => Some(&[
+            "found",
+            "cached",
+            "not_found",
+            "inconsistent",
+            "skipped",
+            "failed",
+        ]),
         "releaseLookupOutcome" => Some(&[
-            "found", "ineligible", "missing_release", "artist_conflict",
-            "edition_conflict", "album_not_found", "album_request_failed",
-            "missing_track", "track_conflict", "recording_unconfirmed",
-            "recording_lookup_timeout", "timeout",
+            "found",
+            "ineligible",
+            "missing_release",
+            "artist_conflict",
+            "edition_conflict",
+            "album_not_found",
+            "album_request_failed",
+            "missing_track",
+            "track_conflict",
+            "recording_unconfirmed",
+            "recording_lookup_timeout",
+            "timeout",
         ]),
         "deezerRecoveryOutcome" => Some(&[
-            "explicit_source", "fallback_disabled", "ineligible_failure",
-            "insufficient_time", "extraction_budget",
-            "fingerprint_unavailable", "no_nomination", "nomination_not_ready", "candidate_excluded",
-            "occurrence_unconfirmed", "occurrence_conflict", "nomination_lookup_timeout",
-            "task_cancelled", "release_lookup_failed", "task_failed",
-            "unverified", "verified",
+            "explicit_source",
+            "fallback_disabled",
+            "ineligible_failure",
+            "insufficient_time",
+            "extraction_budget",
+            "fingerprint_unavailable",
+            "no_nomination",
+            "nomination_not_ready",
+            "candidate_excluded",
+            "occurrence_unconfirmed",
+            "occurrence_conflict",
+            "nomination_lookup_timeout",
+            "task_cancelled",
+            "release_lookup_failed",
+            "task_failed",
+            "unverified",
+            "verified",
         ]),
         "deezerOccurrenceCheck" => Some(&[
-            "request_ineligible", "spotify_context_missing", "spotify_metadata_conflict",
-            "spotify_runtime_conflict", "spotify_album_binding_conflict", "spotify_occurrence_missing",
-            "spotify_occurrence_conflict", "request_album_missing", "musicbrainz_release_missing",
-            "musicbrainz_release_shape_conflict", "musicbrainz_recording_not_unique",
+            "request_ineligible",
+            "spotify_context_missing",
+            "spotify_metadata_conflict",
+            "spotify_runtime_conflict",
+            "spotify_album_binding_conflict",
+            "spotify_occurrence_missing",
+            "spotify_occurrence_conflict",
+            "request_album_missing",
+            "musicbrainz_release_missing",
+            "musicbrainz_release_shape_conflict",
+            "musicbrainz_recording_not_unique",
             "musicbrainz_occurrence_conflict",
         ]),
         "releaseLookupOrigin" => Some(&["deezerNomination"]),
         "lastfmCatalogLeadOutcome" => Some(&[
-            "used", "no_lead", "conflict", "unverified", "timeout", "not_sparse",
-            "retry_failed", "insufficient_time",
+            "used",
+            "no_lead",
+            "conflict",
+            "unverified",
+            "timeout",
+            "not_sparse",
+            "retry_failed",
+            "insufficient_time",
         ]),
         "preparationKind" => Some(&["searchResult", "radioSource", "queueNext", "webviewNext"]),
         "outcome" => Some(&[
@@ -1740,11 +1795,17 @@ mod tests {
     #[test]
     fn search_result_preparation_is_kept_and_labelled() {
         let mut payload = event(0);
-        payload["nativeOperationId"] =
-            json!(format!("preparation:search-result:{}", uuid::Uuid::new_v4()));
+        payload["nativeOperationId"] = json!(format!(
+            "preparation:search-result:{}",
+            uuid::Uuid::new_v4()
+        ));
         payload["details"] = json!({"preparationKind":"searchResult","ageMs":1200,"freeText":"x"});
         let sanitized = sanitize_event(payload).unwrap();
-        assert!(sanitized.native_operation_id.as_deref().unwrap().starts_with("preparation:search-result:"));
+        assert!(sanitized
+            .native_operation_id
+            .as_deref()
+            .unwrap()
+            .starts_with("preparation:search-result:"));
         assert_eq!(sanitized.preparation_kind.as_deref(), Some("searchResult"));
         assert_eq!(sanitized.details["preparationKind"], "searchResult");
         assert_eq!(sanitized.details["ageMs"], 1200);
@@ -1753,7 +1814,10 @@ mod tests {
         assert!(foreground.preparation_kind.is_none());
         let mut forged = event(2);
         forged["nativeOperationId"] = json!("preparation:search-result:not-a-uuid");
-        assert!(sanitize_event(forged).unwrap().native_operation_id.is_none());
+        assert!(sanitize_event(forged)
+            .unwrap()
+            .native_operation_id
+            .is_none());
     }
 
     #[test]
@@ -2240,12 +2304,17 @@ mod tests {
         let mut lead = event(1);
         lead["phase"] = json!("lastfm_catalog_lead");
         lead["provider"] = json!("youtube");
-        lead["details"] = json!({"lastfmCatalogLeadOutcome":"timeout","query":"private","isrc":"USABC1234567"});
+        lead["details"] =
+            json!({"lastfmCatalogLeadOutcome":"timeout","query":"private","isrc":"USABC1234567"});
         let sanitized = sanitize_event(lead.clone()).unwrap();
         assert_eq!(sanitized.details["lastfmCatalogLeadOutcome"], "timeout");
         assert_eq!(sanitized.details.len(), 1);
         lead["details"]["lastfmCatalogLeadOutcome"] = json!("private failure");
-        assert!(sanitize_event(lead).unwrap().details.get("lastfmCatalogLeadOutcome").is_none());
+        assert!(sanitize_event(lead)
+            .unwrap()
+            .details
+            .get("lastfmCatalogLeadOutcome")
+            .is_none());
     }
 
     #[test]
@@ -2260,10 +2329,16 @@ mod tests {
         });
         let sanitized = sanitize_event(recovery.clone()).unwrap();
         assert_eq!(sanitized.phase, "deezer_occurrence_check");
-        assert_eq!(sanitized.details["deezerOccurrenceCheck"], "spotify_context_missing");
+        assert_eq!(
+            sanitized.details["deezerOccurrenceCheck"],
+            "spotify_context_missing"
+        );
         assert_eq!(sanitized.details.len(), 1);
         recovery["details"]["deezerOccurrenceCheck"] = json!("arbitrary provider response");
-        assert!(!sanitize_event(recovery).unwrap().details.contains_key("deezerOccurrenceCheck"));
+        assert!(!sanitize_event(recovery)
+            .unwrap()
+            .details
+            .contains_key("deezerOccurrenceCheck"));
     }
 
     #[test]
@@ -2272,11 +2347,23 @@ mod tests {
         recovery["phase"] = json!("deezer_release_recovery");
         recovery["provider"] = json!("deezer");
         for outcome in [
-            "explicit_source", "fallback_disabled", "ineligible_failure", "insufficient_time",
-            "extraction_budget", "fingerprint_unavailable", "no_nomination", "nomination_not_ready", "candidate_excluded",
-            "occurrence_unconfirmed", "occurrence_conflict", "nomination_lookup_timeout",
-            "task_cancelled", "release_lookup_failed", "task_failed",
-            "unverified", "verified",
+            "explicit_source",
+            "fallback_disabled",
+            "ineligible_failure",
+            "insufficient_time",
+            "extraction_budget",
+            "fingerprint_unavailable",
+            "no_nomination",
+            "nomination_not_ready",
+            "candidate_excluded",
+            "occurrence_unconfirmed",
+            "occurrence_conflict",
+            "nomination_lookup_timeout",
+            "task_cancelled",
+            "release_lookup_failed",
+            "task_failed",
+            "unverified",
+            "verified",
         ] {
             recovery["details"] = json!({"deezerRecoveryOutcome": outcome, "rawError": "private"});
             let sanitized = sanitize_event(recovery.clone()).unwrap();
@@ -2285,9 +2372,13 @@ mod tests {
             assert!(!sanitized.details.contains_key("rawError"));
         }
         recovery["details"] = json!({"deezerRecoveryOutcome": "arbitrary provider response"});
-        assert!(!sanitize_event(recovery).unwrap().details.contains_key("deezerRecoveryOutcome"));
+        assert!(!sanitize_event(recovery)
+            .unwrap()
+            .details
+            .contains_key("deezerRecoveryOutcome"));
         assert_eq!(
-            sanitize_details(json!({"releaseLookupOrigin":"deezerNomination"}))["releaseLookupOrigin"],
+            sanitize_details(json!({"releaseLookupOrigin":"deezerNomination"}))
+                ["releaseLookupOrigin"],
             "deezerNomination",
         );
     }

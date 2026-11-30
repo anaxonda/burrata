@@ -7,8 +7,8 @@
 use crate::{
     models::{Candidate, Track},
     monochrome_resolver::{
-        assess_playback_resource_with, AuthConfig, EphemeralMediaKey, RecordingRequest, ResolverClient,
-        ResolverFailure, ResolverMatchFailure, TargetQuality,
+        assess_playback_resource_with, AuthConfig, EphemeralMediaKey, RecordingRequest,
+        ResolverClient, ResolverFailure, ResolverMatchFailure, TargetQuality,
     },
     native_output::{AudioSource, CencDecryptionKey, EncryptedMp4Audio},
     playback_sources::PlaybackDeadline,

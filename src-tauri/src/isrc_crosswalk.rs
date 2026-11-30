@@ -84,7 +84,8 @@ pub(crate) fn parse(isrc: &str, body: &Value) -> Option<CrosswalkRecording> {
         artist,
         contributors,
         album: bounded_text(&body["album"]["title"]),
-        compilation: body["album"]["record_type"].as_str()
+        compilation: body["album"]["record_type"]
+            .as_str()
             .or_else(|| body["record_type"].as_str())
             .is_some_and(|kind| kind.eq_ignore_ascii_case("compilation")),
         track_position: positive_u32(&body["track_position"]),
@@ -243,14 +244,22 @@ pub(crate) async fn fetch_path(
         return Err(());
     }
     static CLIENT: std::sync::LazyLock<Result<reqwest::Client, reqwest::Error>> =
-        std::sync::LazyLock::new(|| reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent("Burrata/0.1 (public recording metadata)")
-            .build());
+        std::sync::LazyLock::new(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent("Burrata/0.1 (public recording metadata)")
+                .build()
+        });
     let client = CLIENT.as_ref().map_err(|_| ())?;
     let url = reqwest::Url::parse(&format!("{ORIGIN}{path}")).map_err(|_| ())?;
-    let mut response = client.get(url).timeout(budget).query(query).send().await.map_err(|_| ())?;
+    let mut response = client
+        .get(url)
+        .timeout(budget)
+        .query(query)
+        .send()
+        .await
+        .map_err(|_| ())?;
     if response.status() != reqwest::StatusCode::OK
         || response
             .content_length()

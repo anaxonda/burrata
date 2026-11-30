@@ -114,7 +114,11 @@ fn cases() -> Vec<(&'static str, Candidate, Value)> {
         ),
         (
             "auto-generated topic upload",
-            candidate("TopicAbc123", "Mais Que Nada", "Sergio Mendes & Brasil '66 - Topic"),
+            candidate(
+                "TopicAbc123",
+                "Mais Que Nada",
+                "Sergio Mendes & Brasil '66 - Topic",
+            ),
             metadata_only(
                 "TopicAbc123",
                 "Mais Que Nada",
@@ -125,7 +129,11 @@ fn cases() -> Vec<(&'static str, Candidate, Value)> {
         ),
         (
             "unverified caption upload",
-            candidate("CaptionAb12", "Sergio Mendes & Brasil '66 - Mais Que Nada", "oldies archive"),
+            candidate(
+                "CaptionAb12",
+                "Sergio Mendes & Brasil '66 - Mais Que Nada",
+                "oldies archive",
+            ),
             metadata_only(
                 "CaptionAb12",
                 "Sergio Mendes & Brasil '66 - Mais Que Nada",
@@ -136,7 +144,11 @@ fn cases() -> Vec<(&'static str, Candidate, Value)> {
         ),
         (
             "unverified upload whose music rows make metadata uncertain",
-            candidate("UncertAb123", "Sergio Mendes & Brasil '66 - Mais Que Nada", "oldies archive"),
+            candidate(
+                "UncertAb123",
+                "Sergio Mendes & Brasil '66 - Mais Que Nada",
+                "oldies archive",
+            ),
             metadata_only(
                 "UncertAb123",
                 "Sergio Mendes & Brasil '66 - Mais Que Nada",
@@ -147,7 +159,11 @@ fn cases() -> Vec<(&'static str, Candidate, Value)> {
         ),
         (
             "live performance named in the description",
-            candidate("LiveAbc1234", "Sergio Mendes & Brasil '66 - Mais Que Nada", "Sergio Mendes"),
+            candidate(
+                "LiveAbc1234",
+                "Sergio Mendes & Brasil '66 - Mais Que Nada",
+                "Sergio Mendes",
+            ),
             metadata_only(
                 "LiveAbc1234",
                 "Sergio Mendes & Brasil '66 - Mais Que Nada",
@@ -159,11 +175,21 @@ fn cases() -> Vec<(&'static str, Candidate, Value)> {
         (
             "different artist",
             candidate("OtherAb1234", "Jorge Ben - Mais Que Nada", "Jorge Ben"),
-            metadata_only("OtherAb1234", "Jorge Ben - Mais Que Nada", "Jorge Ben", 160.0, json!({})),
+            metadata_only(
+                "OtherAb1234",
+                "Jorge Ben - Mais Que Nada",
+                "Jorge Ben",
+                160.0,
+                json!({}),
+            ),
         ),
         (
             "different length",
-            candidate("LongerAb123", "Sergio Mendes & Brasil '66 - Mais Que Nada", "oldies archive"),
+            candidate(
+                "LongerAb123",
+                "Sergio Mendes & Brasil '66 - Mais Que Nada",
+                "oldies archive",
+            ),
             metadata_only(
                 "LongerAb123",
                 "Sergio Mendes & Brasil '66 - Mais Que Nada",
@@ -174,7 +200,11 @@ fn cases() -> Vec<(&'static str, Candidate, Value)> {
         ),
         (
             "different version",
-            candidate("RemixAb1234", "Sergio Mendes & Brasil '66 - Mais Que Nada (Club Remix)", "oldies archive"),
+            candidate(
+                "RemixAb1234",
+                "Sergio Mendes & Brasil '66 - Mais Que Nada (Club Remix)",
+                "oldies archive",
+            ),
             metadata_only(
                 "RemixAb1234",
                 "Sergio Mendes & Brasil '66 - Mais Que Nada (Club Remix)",
@@ -197,8 +227,9 @@ fn split_identity_and_verdicts_equal_the_full_extractor_response_including_rejec
     let mut rejected = Vec::new();
     for (label, candidate, metadata) in cases() {
         let id = candidate.id.strip_prefix("youtube:").unwrap();
-        let full = acquisition::preview_audio_from_metadata(&candidate, &with_selected_stream(&metadata))
-            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        let full =
+            acquisition::preview_audio_from_metadata(&candidate, &with_selected_stream(&metadata))
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
         let split = acquisition::split_youtube_preview_audio(
             &candidate,
             &metadata,
@@ -207,12 +238,19 @@ fn split_identity_and_verdicts_equal_the_full_extractor_response_including_rejec
         .unwrap_or_else(|error| panic!("{label}: {error}"));
         assert_eq!(full.source_metadata, split.source_metadata, "{label}");
         assert_eq!(full.resolved_title, split.resolved_title, "{label}");
-        assert_eq!(full.resolved_provider_id, split.resolved_provider_id, "{label}");
+        assert_eq!(
+            full.resolved_provider_id, split.resolved_provider_id,
+            "{label}"
+        );
         assert_eq!(full.duration_seconds, split.duration_seconds, "{label}");
         assert_eq!(full.chapters, split.chapters, "{label}");
         assert_eq!(split.selected_format_id.as_deref(), Some("140"), "{label}");
         assert!(!split.selected_format_has_video, "{label}");
-        for level in [MatchLevel::Exact, MatchLevel::Balanced, MatchLevel::Flexible] {
+        for level in [
+            MatchLevel::Exact,
+            MatchLevel::Balanced,
+            MatchLevel::Flexible,
+        ] {
             let mut full_candidate = candidate.clone();
             let mut split_candidate = candidate.clone();
             let full_verdict = verify_with_playback_alias_context(
@@ -238,9 +276,18 @@ fn split_identity_and_verdicts_equal_the_full_extractor_response_including_rejec
             )
             .map(VerifiedRecordingProof::diagnostic_label);
             assert_eq!(full_verdict, split_verdict, "{label} at {level:?}");
-            assert_eq!(full_candidate.source_metadata, split_candidate.source_metadata, "{label} at {level:?}");
-            assert_eq!(full_candidate.title, split_candidate.title, "{label} at {level:?}");
-            assert_eq!(full_candidate.uploader, split_candidate.uploader, "{label} at {level:?}");
+            assert_eq!(
+                full_candidate.source_metadata, split_candidate.source_metadata,
+                "{label} at {level:?}"
+            );
+            assert_eq!(
+                full_candidate.title, split_candidate.title,
+                "{label} at {level:?}"
+            );
+            assert_eq!(
+                full_candidate.uploader, split_candidate.uploader,
+                "{label} at {level:?}"
+            );
             if level == MatchLevel::Balanced {
                 if full_verdict.is_some() {
                     accepted.push(label);
@@ -250,8 +297,16 @@ fn split_identity_and_verdicts_equal_the_full_extractor_response_including_rejec
             }
         }
     }
-    for expected in ["different artist", "different length", "different version", "live performance named in the description"] {
-        assert!(rejected.contains(&expected), "{expected} must be rejected: accepted={accepted:?}");
+    for expected in [
+        "different artist",
+        "different length",
+        "different version",
+        "live performance named in the description",
+    ] {
+        assert!(
+            rejected.contains(&expected),
+            "{expected} must be rejected: accepted={accepted:?}"
+        );
     }
     assert!(
         accepted.contains(&"verified channel with music rows")
@@ -263,27 +318,72 @@ fn split_identity_and_verdicts_equal_the_full_extractor_response_including_rejec
 #[test]
 fn split_combination_rejects_any_disagreement_between_the_two_responses() {
     let candidate = candidate("R7GsuqCTnQc", "Mais Que Nada", "Sergio Mendes");
-    let metadata = metadata_only("R7GsuqCTnQc", "Mais Que Nada", "Sergio Mendes", 160.0, json!({}));
-    assert!(acquisition::split_youtube_preview_audio(&candidate, &metadata, direct_stream("R7GsuqCTnQc", 160.4)).is_ok());
+    let metadata = metadata_only(
+        "R7GsuqCTnQc",
+        "Mais Que Nada",
+        "Sergio Mendes",
+        160.0,
+        json!({}),
+    );
+    assert!(acquisition::split_youtube_preview_audio(
+        &candidate,
+        &metadata,
+        direct_stream("R7GsuqCTnQc", 160.4)
+    )
+    .is_ok());
     // Another video from either response.
-    assert!(acquisition::split_youtube_preview_audio(&candidate, &metadata, direct_stream("aaaaaaaaaaa", 160.0)).is_err());
+    assert!(acquisition::split_youtube_preview_audio(
+        &candidate,
+        &metadata,
+        direct_stream("aaaaaaaaaaa", 160.0)
+    )
+    .is_err());
     let mut other = metadata.clone();
     other["id"] = json!("aaaaaaaaaaa");
-    assert!(acquisition::split_youtube_preview_audio(&candidate, &other, direct_stream("R7GsuqCTnQc", 160.0)).is_err());
+    assert!(acquisition::split_youtube_preview_audio(
+        &candidate,
+        &other,
+        direct_stream("R7GsuqCTnQc", 160.0)
+    )
+    .is_err());
     // Duration disagreement beyond the transport rounding.
-    assert!(acquisition::split_youtube_preview_audio(&candidate, &metadata, direct_stream("R7GsuqCTnQc", 162.0)).is_err());
+    assert!(acquisition::split_youtube_preview_audio(
+        &candidate,
+        &metadata,
+        direct_stream("R7GsuqCTnQc", 162.0)
+    )
+    .is_err());
     let mut missing = metadata.clone();
     missing["duration"] = Value::Null;
-    assert!(acquisition::split_youtube_preview_audio(&candidate, &missing, direct_stream("R7GsuqCTnQc", 160.0)).is_err());
+    assert!(acquisition::split_youtube_preview_audio(
+        &candidate,
+        &missing,
+        direct_stream("R7GsuqCTnQc", 160.0)
+    )
+    .is_err());
     // Live, post-live and playlist responses keep the ordinary extractor.
-    for (key, value) in [("is_live", json!(true)), ("was_live", json!(true)), ("live_status", json!("post_live"))] {
+    for (key, value) in [
+        ("is_live", json!(true)),
+        ("was_live", json!(true)),
+        ("live_status", json!("post_live")),
+    ] {
         let mut live = metadata.clone();
         live[key] = value;
-        assert!(acquisition::split_youtube_preview_audio(&candidate, &live, direct_stream("R7GsuqCTnQc", 160.0)).is_err());
+        assert!(acquisition::split_youtube_preview_audio(
+            &candidate,
+            &live,
+            direct_stream("R7GsuqCTnQc", 160.0)
+        )
+        .is_err());
     }
     let mut playlist = metadata.clone();
     playlist["_type"] = json!("playlist");
-    assert!(acquisition::split_youtube_preview_audio(&candidate, &playlist, direct_stream("R7GsuqCTnQc", 160.0)).is_err());
+    assert!(acquisition::split_youtube_preview_audio(
+        &candidate,
+        &playlist,
+        direct_stream("R7GsuqCTnQc", 160.0)
+    )
+    .is_err());
     // Only the fixed audio-only AAC transport is accepted.
     let mut opus = direct_stream("R7GsuqCTnQc", 160.0);
     opus.selected_format_id = Some("251".into());
@@ -295,7 +395,12 @@ fn split_combination_rejects_any_disagreement_between_the_two_responses() {
     let mut soundcloud = candidate.clone();
     soundcloud.provider = "soundcloud".into();
     soundcloud.id = "soundcloud:R7GsuqCTnQc".into();
-    assert!(acquisition::split_youtube_preview_audio(&soundcloud, &metadata, direct_stream("R7GsuqCTnQc", 160.0)).is_err());
+    assert!(acquisition::split_youtube_preview_audio(
+        &soundcloud,
+        &metadata,
+        direct_stream("R7GsuqCTnQc", 160.0)
+    )
+    .is_err());
 }
 
 #[test]
@@ -304,9 +409,15 @@ fn split_eligibility_keeps_pinned_ranged_and_non_youtube_sources_on_the_ordinary
     let settings = Settings::default();
     let deadline = PlaybackDeadline::after(Duration::from_secs(20));
     let row = candidate("R7GsuqCTnQc", "Mais Que Nada", "Sergio Mendes");
-    assert!(split_extraction_eligible(&track, &row, &settings, false, 2, deadline));
-    assert!(!split_extraction_eligible(&track, &row, &settings, true, 2, deadline));
-    assert!(!split_extraction_eligible(&track, &row, &settings, false, 1, deadline));
+    assert!(split_extraction_eligible(
+        &track, &row, &settings, false, 2, deadline
+    ));
+    assert!(!split_extraction_eligible(
+        &track, &row, &settings, true, 2, deadline
+    ));
+    assert!(!split_extraction_eligible(
+        &track, &row, &settings, false, 1, deadline
+    ));
     assert!(!split_extraction_eligible(
         &track,
         &row,
@@ -325,7 +436,9 @@ fn split_eligibility_keeps_pinned_ranged_and_non_youtube_sources_on_the_ordinary
         suggested_track: None,
         suggestion_confidence: None,
     }]);
-    assert!(!split_extraction_eligible(&track, &chaptered, &settings, false, 2, deadline));
+    assert!(!split_extraction_eligible(
+        &track, &chaptered, &settings, false, 2, deadline
+    ));
     let mut ranged = track.clone();
     ranged.playback_range = Some(crate::models::PlaybackRange {
         parent_track_id: "youtube:parent".into(),
@@ -336,13 +449,24 @@ fn split_eligibility_keeps_pinned_ranged_and_non_youtube_sources_on_the_ordinary
         parent_title: "Parent".into(),
         parent_duration_seconds: Some(160.0),
     });
-    assert!(!split_extraction_eligible(&ranged, &row, &settings, false, 2, deadline));
+    assert!(!split_extraction_eligible(
+        &ranged, &row, &settings, false, 2, deadline
+    ));
     let mut mismatched = row.clone();
     mismatched.url = "https://www.youtube.com/watch?v=aaaaaaaaaaa".into();
-    assert!(!split_extraction_eligible(&track, &mismatched, &settings, false, 2, deadline));
+    assert!(!split_extraction_eligible(
+        &track,
+        &mismatched,
+        &settings,
+        false,
+        2,
+        deadline
+    ));
     let mut custom = settings.clone();
     custom.yt_dlp_path = "/opt/custom/yt-dlp".into();
-    assert!(!split_extraction_eligible(&track, &row, &custom, false, 2, deadline));
+    assert!(!split_extraction_eligible(
+        &track, &row, &custom, false, 2, deadline
+    ));
 }
 
 #[tokio::test]
@@ -360,7 +484,10 @@ async fn role_completion_wait_returns_on_completion_or_its_bound() {
         let _ = released.await;
         completion.finish_spotify_track_role_task(true);
     });
-    trace.store_spotify_track_role_task(tokio::time::Instant::now() + Duration::from_millis(1), task);
+    trace.store_spotify_track_role_task(
+        tokio::time::Instant::now() + Duration::from_millis(1),
+        task,
+    );
     assert!(trace.spotify_track_role_pending());
     // Bounded: returns at `until` while the read is still running.
     let started = tokio::time::Instant::now();
@@ -401,30 +528,92 @@ fn speculative_split_uses_the_row_the_ordered_loop_tries_first() {
         artist_alias_lookahead: false,
     };
     let first = candidate("R7GsuqCTnQc", "Mais Que Nada", "Sergio Mendes");
-    let second = candidate("CaptionAb12", "Sergio Mendes & Brasil '66 - Mais Que Nada", "oldies archive");
-    let rows = vec![(first.clone(), gate(&first)), (second.clone(), gate(&second))];
+    let second = candidate(
+        "CaptionAb12",
+        "Sergio Mendes & Brasil '66 - Mais Que Nada",
+        "oldies archive",
+    );
+    let rows = vec![
+        (first.clone(), gate(&first)),
+        (second.clone(), gate(&second)),
+    ];
     let mut ranked = rows.clone();
     ranked.sort_by_key(|(candidate, path)| {
         policy_matching::priority(&track, candidate, *path, settings.matching_level)
     });
     let expected = ranked[0].0.id.clone();
-    let chosen = speculative_split_candidate(&track, &settings, &rows, &[], None, false, 2, deadline, "youtube")
-        .unwrap();
+    let chosen = speculative_split_candidate(
+        &track,
+        &settings,
+        &rows,
+        &[],
+        None,
+        false,
+        2,
+        deadline,
+        "youtube",
+    )
+    .unwrap();
     assert_eq!(chosen.id, expected);
     // A failed row is skipped exactly as the ordered loop skips it.
     let failed = [FailedPlaybackCandidate {
         provider: "youtube".into(),
         id: expected.clone(),
     }];
-    let next = speculative_split_candidate(&track, &settings, &rows, &failed, None, false, 2, deadline, "youtube")
-        .unwrap();
+    let next = speculative_split_candidate(
+        &track, &settings, &rows, &failed, None, false, 2, deadline, "youtube",
+    )
+    .unwrap();
     assert_ne!(next.id, expected);
-    assert!(speculative_split_candidate(&track, &settings, &rows, &[], Some(&expected), false, 2, deadline, "youtube")
-        .is_some_and(|row| row.id != expected));
+    assert!(speculative_split_candidate(
+        &track,
+        &settings,
+        &rows,
+        &[],
+        Some(&expected),
+        false,
+        2,
+        deadline,
+        "youtube"
+    )
+    .is_some_and(|row| row.id != expected));
     // Pinned resolution, other providers and competing editions never speculate.
-    assert!(speculative_split_candidate(&track, &settings, &rows, &[], None, true, 2, deadline, "youtube").is_none());
-    assert!(speculative_split_candidate(&track, &settings, &rows, &[], None, false, 2, deadline, "soundcloud").is_none());
+    assert!(speculative_split_candidate(
+        &track,
+        &settings,
+        &rows,
+        &[],
+        None,
+        true,
+        2,
+        deadline,
+        "youtube"
+    )
+    .is_none());
+    assert!(speculative_split_candidate(
+        &track,
+        &settings,
+        &rows,
+        &[],
+        None,
+        false,
+        2,
+        deadline,
+        "soundcloud"
+    )
+    .is_none());
     let mut alternative = rows.clone();
     alternative[1].1.shared.relationship = crate::recording_match::MatchRelationship::Alternative;
-    assert!(speculative_split_candidate(&track, &settings, &alternative, &[], None, false, 2, deadline, "youtube").is_none());
+    assert!(speculative_split_candidate(
+        &track,
+        &settings,
+        &alternative,
+        &[],
+        None,
+        false,
+        2,
+        deadline,
+        "youtube"
+    )
+    .is_none());
 }

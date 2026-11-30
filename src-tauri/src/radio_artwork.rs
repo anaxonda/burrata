@@ -266,10 +266,7 @@ fn https_icon_url(base: &url::Url, href: &str) -> Option<url::Url> {
     .then_some(url)
 }
 
-fn discover_large_icons(
-    html: &str,
-    homepage: &url::Url,
-) -> (Vec<IconCandidate>, Option<url::Url>) {
+fn discover_large_icons(html: &str, homepage: &url::Url) -> (Vec<IconCandidate>, Option<url::Url>) {
     let document = scraper::Html::parse_document(html);
     let selector = scraper::Selector::parse("link[rel][href]").unwrap();
     let mut icons = Vec::new();
@@ -279,7 +276,10 @@ fn discover_large_icons(
         else {
             continue;
         };
-        let parts = rel.split_ascii_whitespace().map(str::to_ascii_lowercase).collect::<Vec<_>>();
+        let parts = rel
+            .split_ascii_whitespace()
+            .map(str::to_ascii_lowercase)
+            .collect::<Vec<_>>();
         if parts.iter().any(|part| part == "manifest") {
             if manifest.is_none() {
                 manifest = https_icon_url(homepage, href);
@@ -322,7 +322,10 @@ fn manifest_icons(body: &[u8], manifest_url: &url::Url) -> Vec<IconCandidate> {
                 .take(32)
                 .filter_map(|icon| {
                     let url = https_icon_url(manifest_url, icon["src"].as_str()?)?;
-                    if icon["type"].as_str().is_some_and(|kind| kind.contains("svg")) {
+                    if icon["type"]
+                        .as_str()
+                        .is_some_and(|kind| kind.contains("svg"))
+                    {
                         return None;
                     }
                     Some(IconCandidate {
@@ -344,7 +347,10 @@ fn rank_large_candidates(candidates: Vec<IconCandidate>) -> Vec<IconCandidate> {
         .into_iter()
         .filter(|candidate| seen.insert(candidate.url.to_string()))
         .collect::<Vec<_>>();
-    if unique.iter().any(|candidate| candidate.declared >= LARGE_MIN_EDGE) {
+    if unique
+        .iter()
+        .any(|candidate| candidate.declared >= LARGE_MIN_EDGE)
+    {
         unique.retain(|candidate| candidate.declared == 0 || candidate.declared >= LARGE_MIN_EDGE);
     }
     unique.sort_by(|a, b| {
@@ -529,7 +535,13 @@ async fn decode_thumbnail(bytes: &[u8]) -> Result<Vec<u8>, String> {
 
 /// Fit within `edge` x `edge`, preserving aspect ratio and never upscaling.
 async fn decode_large(bytes: &[u8], edge: u32) -> Result<Vec<u8>, String> {
-    decode_scaled(bytes, large_scale_filter(edge), MAX_LARGE_OUTPUT, Duration::from_secs(5)).await
+    decode_scaled(
+        bytes,
+        large_scale_filter(edge),
+        MAX_LARGE_OUTPUT,
+        Duration::from_secs(5),
+    )
+    .await
 }
 
 fn large_scale_filter(edge: u32) -> String {
@@ -587,7 +599,6 @@ async fn decode_scaled(
     Ok(output.stdout)
 }
 
-
 /// HTTPS form of a station homepage, then its site root.
 fn homepage_candidates(homepage: &url::Url) -> Vec<url::Url> {
     let mut secure = homepage.clone();
@@ -605,7 +616,10 @@ fn homepage_candidates(homepage: &url::Url) -> Vec<url::Url> {
 
 /// Radio Browser stores some favicon URLs with HTML-escaped ampersands.
 fn unescape_html_ampersands(value: &str) -> String {
-    value.replace("&#038;", "&").replace("&#38;", "&").replace("&amp;", "&")
+    value
+        .replace("&#038;", "&")
+        .replace("&#38;", "&")
+        .replace("&amp;", "&")
 }
 
 #[cfg(test)]
@@ -613,8 +627,17 @@ mod tests {
     #[test]
     fn station_homepages_are_tried_over_https_then_at_the_site_root() {
         let homepage = url::Url::parse("http://www.nova.fr/radionova/radio-nova").unwrap();
-        let tried: Vec<String> = super::homepage_candidates(&homepage).iter().map(|u| u.to_string()).collect();
-        assert_eq!(tried, ["https://www.nova.fr/radionova/radio-nova", "https://www.nova.fr/"]);
+        let tried: Vec<String> = super::homepage_candidates(&homepage)
+            .iter()
+            .map(|u| u.to_string())
+            .collect();
+        assert_eq!(
+            tried,
+            [
+                "https://www.nova.fr/radionova/radio-nova",
+                "https://www.nova.fr/"
+            ]
+        );
         assert_eq!(
             super::unescape_html_ampersands("https://x.test/a.png?fit=180%2c180&#038;quality=75"),
             "https://x.test/a.png?fit=180%2c180&quality=75"
@@ -687,13 +710,32 @@ mod tests {
             "declared-small icons are skipped when a 192 px+ icon exists"
         );
         let without_large = rank_large_candidates(vec![
-            IconCandidate { url: base.join("/a.png").unwrap(), declared: 32, touch: false },
-            IconCandidate { url: base.join("/unknown.png").unwrap(), declared: 0, touch: false },
-            IconCandidate { url: base.join("/t.png").unwrap(), declared: 180, touch: true },
-            IconCandidate { url: base.join("/t.png").unwrap(), declared: 180, touch: true },
+            IconCandidate {
+                url: base.join("/a.png").unwrap(),
+                declared: 32,
+                touch: false,
+            },
+            IconCandidate {
+                url: base.join("/unknown.png").unwrap(),
+                declared: 0,
+                touch: false,
+            },
+            IconCandidate {
+                url: base.join("/t.png").unwrap(),
+                declared: 180,
+                touch: true,
+            },
+            IconCandidate {
+                url: base.join("/t.png").unwrap(),
+                declared: 180,
+                touch: true,
+            },
         ]);
         assert_eq!(
-            without_large.iter().map(|c| c.url.path()).collect::<Vec<_>>(),
+            without_large
+                .iter()
+                .map(|c| c.url.path())
+                .collect::<Vec<_>>(),
             ["/t.png", "/a.png", "/unknown.png"]
         );
     }
@@ -706,7 +748,10 @@ mod tests {
             &manifest,
         );
         assert_eq!(
-            icons.iter().map(|c| (c.url.as_str(), c.declared)).collect::<Vec<_>>(),
+            icons
+                .iter()
+                .map(|c| (c.url.as_str(), c.declared))
+                .collect::<Vec<_>>(),
             [
                 ("https://cdn.station.test/app/icon-192.png", 192),
                 ("https://cdn.station.test/icon-1024.png", 1024)

@@ -39,7 +39,11 @@ fn catalogue_implied_composer_is_not_required_as_a_performer() {
         MatchLevel::Balanced,
         MatchStage::Resolved,
     );
-    assert_eq!(assessment.dimensions.artists, Comparison::Agree, "{assessment:?}");
+    assert_eq!(
+        assessment.dimensions.artists,
+        Comparison::Agree,
+        "{assessment:?}"
+    );
 
     // The composer also appears on the candidate: still only performers count.
     let assessment = assess(
@@ -48,7 +52,11 @@ fn catalogue_implied_composer_is_not_required_as_a_performer() {
         MatchLevel::Balanced,
         MatchStage::Resolved,
     );
-    assert_eq!(assessment.dimensions.artists, Comparison::Agree, "{assessment:?}");
+    assert_eq!(
+        assessment.dimensions.artists,
+        Comparison::Agree,
+        "{assessment:?}"
+    );
 }
 
 #[test]
@@ -61,7 +69,11 @@ fn catalogue_composer_removal_still_rejects_other_performers() {
             MatchLevel::Balanced,
             MatchStage::Resolved,
         );
-        assert_eq!(assessment.dimensions.artists, Comparison::Conflict, "{assessment:?}");
+        assert_eq!(
+            assessment.dimensions.artists,
+            Comparison::Conflict,
+            "{assessment:?}"
+        );
         assert_ne!(assessment.action, MatchAction::Accept);
     }
 }
@@ -75,7 +87,11 @@ fn composer_only_request_does_not_match_arbitrary_performers() {
         MatchLevel::Balanced,
         MatchStage::Resolved,
     );
-    assert_ne!(assessment.dimensions.artists, Comparison::Agree, "{assessment:?}");
+    assert_ne!(
+        assessment.dimensions.artists,
+        Comparison::Agree,
+        "{assessment:?}"
+    );
     assert_ne!(assessment.action, MatchAction::Accept);
 }
 
@@ -83,7 +99,11 @@ fn composer_only_request_does_not_match_arbitrary_performers() {
 fn composer_prefixed_catalogue_caption_agrees_with_the_requested_title() {
     // Captured Spotify request and YouTube Music Topic upload (Pollini).
     let requested = "The Well-Tempered Clavier, Book 1: Prelude No. 1 in C Major, BWV 846/1";
-    let track = request(requested, "Johann Sebastian Bach, Maurizio Pollini", 112.226);
+    let track = request(
+        requested,
+        "Johann Sebastian Bach, Maurizio Pollini",
+        112.226,
+    );
     let observed =
         "J.S. Bach: The Well-Tempered Clavier, Book 1: Prelude No. 1 in C Major, BWV 846/1";
     let assessment = assess(
@@ -92,9 +112,17 @@ fn composer_prefixed_catalogue_caption_agrees_with_the_requested_title() {
         MatchLevel::Balanced,
         MatchStage::Resolved,
     );
-    assert_eq!(assessment.dimensions.title, Comparison::Agree, "{assessment:?}");
+    assert_eq!(
+        assessment.dimensions.title,
+        Comparison::Agree,
+        "{assessment:?}"
+    );
     assert!(!assessment.reasons.contains(&MatchReason::TitleConflict));
-    assert_eq!(assessment.dimensions.artists, Comparison::Agree, "{assessment:?}");
+    assert_eq!(
+        assessment.dimensions.artists,
+        Comparison::Agree,
+        "{assessment:?}"
+    );
 
     let fugue = "J.S. Bach: The Well-Tempered Clavier, Book 1: Fugue No. 1 in C Major, BWV 846/2";
     let assessment = assess(
@@ -103,7 +131,11 @@ fn composer_prefixed_catalogue_caption_agrees_with_the_requested_title() {
         MatchLevel::Balanced,
         MatchStage::Resolved,
     );
-    assert_ne!(assessment.dimensions.title, Comparison::Agree, "{assessment:?}");
+    assert_ne!(
+        assessment.dimensions.title,
+        Comparison::Agree,
+        "{assessment:?}"
+    );
     assert_ne!(assessment.action, MatchAction::Accept);
 }
 
@@ -117,19 +149,35 @@ fn german_numbered_movement_caption_agrees_with_english_caption() {
     let observed = "Symphonie Nr.41 in C-dur KV 551 (Jupiter) - 4. Molto Allegro";
     let assessment = assess(
         &track,
-        &youtube(observed, &["Wiener Philharmoniker", "Leonard Bernstein"], 700.0),
+        &youtube(
+            observed,
+            &["Wiener Philharmoniker", "Leonard Bernstein"],
+            700.0,
+        ),
         MatchLevel::Balanced,
         MatchStage::Resolved,
     );
-    assert_eq!(assessment.dimensions.title, Comparison::Agree, "{assessment:?}");
+    assert_eq!(
+        assessment.dimensions.title,
+        Comparison::Agree,
+        "{assessment:?}"
+    );
     let other_movement = "Symphonie Nr.41 in C-dur KV 551 (Jupiter) - 3. Menuetto. Allegretto";
     let assessment = assess(
         &track,
-        &youtube(other_movement, &["Wiener Philharmoniker", "Leonard Bernstein"], 700.0),
+        &youtube(
+            other_movement,
+            &["Wiener Philharmoniker", "Leonard Bernstein"],
+            700.0,
+        ),
         MatchLevel::Balanced,
         MatchStage::Resolved,
     );
-    assert_ne!(assessment.dimensions.title, Comparison::Agree, "{assessment:?}");
+    assert_ne!(
+        assessment.dimensions.title,
+        Comparison::Agree,
+        "{assessment:?}"
+    );
 }
 
 fn topic_upload(id: &str, title: &str, uploader: &str, duration: f64) -> Candidate {
@@ -167,15 +215,36 @@ fn retest_topic_uploads_of_the_requested_recordings_agree_on_title_and_performer
         113.0,
     );
     let assessment = assess(&track, &candidate, MatchLevel::Balanced, MatchStage::Search);
-    assert_eq!(assessment.dimensions.title, Comparison::Agree, "{assessment:?}");
-    assert_eq!(assessment.dimensions.artists, Comparison::Agree, "{assessment:?}");
-    assert_eq!(assessment.dimensions.runtime, Comparison::Agree, "{assessment:?}");
+    assert_eq!(
+        assessment.dimensions.title,
+        Comparison::Agree,
+        "{assessment:?}"
+    );
+    assert_eq!(
+        assessment.dimensions.artists,
+        Comparison::Agree,
+        "{assessment:?}"
+    );
+    assert_eq!(
+        assessment.dimensions.runtime,
+        Comparison::Agree,
+        "{assessment:?}"
+    );
     let other_channel = Candidate {
         uploader: Some("Lang Lang - Topic".into()),
         ..candidate.clone()
     };
-    let assessment = assess(&track, &other_channel, MatchLevel::Balanced, MatchStage::Search);
-    assert_ne!(assessment.dimensions.artists, Comparison::Agree, "{assessment:?}");
+    let assessment = assess(
+        &track,
+        &other_channel,
+        MatchLevel::Balanced,
+        MatchStage::Search,
+    );
+    assert_ne!(
+        assessment.dimensions.artists,
+        Comparison::Agree,
+        "{assessment:?}"
+    );
 
     // Britten: youtube:0tqsTnM5jBA (English Chamber Orchestra - Topic), 637 s vs 636.4 s.
     let track = request(
@@ -191,18 +260,35 @@ fn retest_topic_uploads_of_the_requested_recordings_agree_on_title_and_performer
             637.0,
         );
         let assessment = assess(&track, &candidate, MatchLevel::Balanced, MatchStage::Search);
-        assert_eq!(assessment.dimensions.title, Comparison::Agree, "{assessment:?}");
+        assert_eq!(
+            assessment.dimensions.title,
+            Comparison::Agree,
+            "{assessment:?}"
+        );
         assert!(!assessment.reasons.contains(&MatchReason::TitleConflict));
-        assert_ne!(assessment.dimensions.artists, Comparison::Conflict, "{assessment:?}");
+        assert_ne!(
+            assessment.dimensions.artists,
+            Comparison::Conflict,
+            "{assessment:?}"
+        );
     }
     for wrong in [
         "J.S. Bach: Brandenburg Concerto No. 5 in D, BWV 1050: 3. Allegro",
         "J.S. Bach: Brandenburg Concerto No. 5 in D Major, BWV 1050a: 1. Allegro",
         "J.S. Bach: Brandenburg Concerto No. 5 in D major, BWV 1050 - 1. Allegro (Synthesized)",
     ] {
-        let candidate = topic_upload("0tqsTnM5jBA", wrong, "English Chamber Orchestra - Topic", 637.0);
+        let candidate = topic_upload(
+            "0tqsTnM5jBA",
+            wrong,
+            "English Chamber Orchestra - Topic",
+            637.0,
+        );
         let assessment = assess(&track, &candidate, MatchLevel::Balanced, MatchStage::Search);
-        assert_ne!(assessment.dimensions.title, Comparison::Agree, "{wrong}: {assessment:?}");
+        assert_ne!(
+            assessment.dimensions.title,
+            Comparison::Agree,
+            "{wrong}: {assessment:?}"
+        );
         assert_ne!(assessment.action, MatchAction::Accept, "{wrong}");
     }
 }
@@ -218,15 +304,28 @@ fn retest_arranger_upload_satisfies_the_requested_arrangement() {
     let observed = "Mendelssohn: Lieder ohne Worte VIII, Op. 102: V. Allegro vivace, MWV U194 \"The Joyous Peasant\"...";
     let candidate = topic_upload("CXmmi1cE3Uw", observed, "Andreas Ottensamer", 61.0);
     let assessment = assess(&track, &candidate, MatchLevel::Balanced, MatchStage::Search);
-    assert_eq!(assessment.dimensions.title, Comparison::Agree, "{assessment:?}");
+    assert_eq!(
+        assessment.dimensions.title,
+        Comparison::Agree,
+        "{assessment:?}"
+    );
     assert!(!assessment.reasons.contains(&MatchReason::TitleConflict));
 
     let other_uploader = Candidate {
         uploader: Some("Daniel Barenboim".into()),
         ..candidate.clone()
     };
-    let assessment = assess(&track, &other_uploader, MatchLevel::Balanced, MatchStage::Search);
-    assert_ne!(assessment.dimensions.title, Comparison::Agree, "{assessment:?}");
+    let assessment = assess(
+        &track,
+        &other_uploader,
+        MatchLevel::Balanced,
+        MatchStage::Search,
+    );
+    assert_ne!(
+        assessment.dimensions.title,
+        Comparison::Agree,
+        "{assessment:?}"
+    );
     for wrong in [
         "Mendelssohn: Lieder ohne Worte VIII, Op. 102: IV. Andante (Arr. Ottensamer for Clarinet & Strings)",
         "Mendelssohn: Lieder ohne Worte VIII, Op. 102: V. Allegro vivace, MWV U194 (Arr. Smith for Piano Trio)",
@@ -270,16 +369,34 @@ fn cross_composer_requests_agree_with_composer_prefixed_uploads() {
             MatchStage::Resolved,
         );
         if *agrees {
-            assert_eq!(assessment.dimensions.title, Comparison::Agree, "{observed}: {assessment:?}");
-            assert_ne!(assessment.dimensions.artists, Comparison::Conflict, "{observed}: {assessment:?}");
+            assert_eq!(
+                assessment.dimensions.title,
+                Comparison::Agree,
+                "{observed}: {assessment:?}"
+            );
+            assert_ne!(
+                assessment.dimensions.artists,
+                Comparison::Conflict,
+                "{observed}: {assessment:?}"
+            );
         } else {
-            assert_ne!(assessment.dimensions.title, Comparison::Agree, "{observed}: {assessment:?}");
+            assert_ne!(
+                assessment.dimensions.title,
+                Comparison::Agree,
+                "{observed}: {assessment:?}"
+            );
             assert_ne!(assessment.action, MatchAction::Accept, "{observed}");
         }
     }
 }
 
-fn musicbrainz_request(id: &str, title: &str, credits: &[&str], join: &str, duration: f64) -> Track {
+fn musicbrainz_request(
+    id: &str,
+    title: &str,
+    credits: &[&str],
+    join: &str,
+    duration: f64,
+) -> Track {
     Track {
         id: format!("musicbrainz:{id}"),
         provider: "musicbrainz".into(),
@@ -309,7 +426,14 @@ fn musicbrainz_request(id: &str, title: &str, credits: &[&str], join: &str, dura
 }
 
 /// yt-dlp full-info metadata of a "Provided to YouTube" upload.
-fn extracted(id: &str, title: &str, channel: &str, artists: &[&str], album: &str, duration: f64) -> Candidate {
+fn extracted(
+    id: &str,
+    title: &str,
+    channel: &str,
+    artists: &[&str],
+    album: &str,
+    duration: f64,
+) -> Candidate {
     Candidate {
         id: format!("youtube:{id}"),
         provider: "youtube".into(),
@@ -340,49 +464,188 @@ fn musicbrainz_classical_requests_verify_their_provided_to_youtube_uploads() {
     // because every search caption was a title conflict.
     let cases = [
         (
-            musicbrainz_request("65129a91-3272-4a8c-b995-9c55989bd86d", "Debussy: Clair de Lune", &["Earl Wild"], " & ", 272.0),
-            topic_upload("HWtNGOkK6i0", "Clair de Lune (From Suite Bergamasque)", "Earl Wild", 272.0),
-            extracted("HWtNGOkK6i0", "Clair de Lune (From Suite Bergamasque)", "Earl Wild", &["Earl Wild", "Claude Debussy"], "Reader's Digest Music: Earl Wild: Piano Classics", 272.0),
+            musicbrainz_request(
+                "65129a91-3272-4a8c-b995-9c55989bd86d",
+                "Debussy: Clair de Lune",
+                &["Earl Wild"],
+                " & ",
+                272.0,
+            ),
+            topic_upload(
+                "HWtNGOkK6i0",
+                "Clair de Lune (From Suite Bergamasque)",
+                "Earl Wild",
+                272.0,
+            ),
+            extracted(
+                "HWtNGOkK6i0",
+                "Clair de Lune (From Suite Bergamasque)",
+                "Earl Wild",
+                &["Earl Wild", "Claude Debussy"],
+                "Reader's Digest Music: Earl Wild: Piano Classics",
+                272.0,
+            ),
         ),
         (
-            musicbrainz_request("cb259f84-7653-4a58-9164-5cec748d93db", "Mozart: Eine Kleine Nachtmusik (I)", &["Academy of St Martin in the Fields", "Sir Neville Marriner"], " & ", 352.0),
-            topic_upload("F8XjdrWCDSQ", "Mozart: Eine kleine Nachtmusik, K. 525: I. Allegro", "Academy of St Martin in the Fields", 354.0),
-            extracted("F8XjdrWCDSQ", "Mozart: Eine kleine Nachtmusik, K. 525: I. Allegro", "Academy of St Martin in the Fields", &["Academy of St Martin in the Fields", "Sir Neville Marriner", "Wolfgang Amadeus Mozart"], "Essential Mozart", 353.0),
+            musicbrainz_request(
+                "cb259f84-7653-4a58-9164-5cec748d93db",
+                "Mozart: Eine Kleine Nachtmusik (I)",
+                &["Academy of St Martin in the Fields", "Sir Neville Marriner"],
+                " & ",
+                352.0,
+            ),
+            topic_upload(
+                "F8XjdrWCDSQ",
+                "Mozart: Eine kleine Nachtmusik, K. 525: I. Allegro",
+                "Academy of St Martin in the Fields",
+                354.0,
+            ),
+            extracted(
+                "F8XjdrWCDSQ",
+                "Mozart: Eine kleine Nachtmusik, K. 525: I. Allegro",
+                "Academy of St Martin in the Fields",
+                &[
+                    "Academy of St Martin in the Fields",
+                    "Sir Neville Marriner",
+                    "Wolfgang Amadeus Mozart",
+                ],
+                "Essential Mozart",
+                353.0,
+            ),
         ),
         (
-            musicbrainz_request("1725400b-a337-44f9-a65b-730c403f9f4c", "Handel: Messiah: Hallelujah", &["John Butt", "Dunedin Consort"], ": ", 238.36),
-            topic_upload("mRgDFQ5MuyE", "Messiah, Pt. 2: 45. Chorus \"Hallelujah\"", "Dunedin Consort - Topic", 243.0),
-            extracted("mRgDFQ5MuyE", "Messiah, Pt. 2: 45. Chorus \"Hallelujah\"", "Dunedin Consort - Topic", &["Dunedin Consort", "John Butt"], "Handel: Messiah", 243.0),
+            musicbrainz_request(
+                "1725400b-a337-44f9-a65b-730c403f9f4c",
+                "Handel: Messiah: Hallelujah",
+                &["John Butt", "Dunedin Consort"],
+                ": ",
+                238.36,
+            ),
+            topic_upload(
+                "mRgDFQ5MuyE",
+                "Messiah, Pt. 2: 45. Chorus \"Hallelujah\"",
+                "Dunedin Consort - Topic",
+                243.0,
+            ),
+            extracted(
+                "mRgDFQ5MuyE",
+                "Messiah, Pt. 2: 45. Chorus \"Hallelujah\"",
+                "Dunedin Consort - Topic",
+                &["Dunedin Consort", "John Butt"],
+                "Handel: Messiah",
+                243.0,
+            ),
         ),
     ];
     for (track, search, resolved) in cases {
         let assessment = assess(&track, &search, MatchLevel::Balanced, MatchStage::Search);
-        assert_eq!(assessment.dimensions.title, Comparison::Agree, "{}: {assessment:?}", track.title);
-        assert!(!assessment.reasons.contains(&MatchReason::TitleConflict), "{}", track.title);
-        assert_ne!(assessment.action, MatchAction::Reject, "{}: {assessment:?}", track.title);
-        let assessment = assess(&track, &resolved, MatchLevel::Flexible, MatchStage::Resolved);
-        assert_eq!(assessment.dimensions.title, Comparison::Agree, "{}: {assessment:?}", track.title);
-        assert_eq!(assessment.dimensions.artists, Comparison::Agree, "{}: {assessment:?}", track.title);
-        assert_eq!(assessment.action, MatchAction::Accept, "{}: {assessment:?}", track.title);
+        assert_eq!(
+            assessment.dimensions.title,
+            Comparison::Agree,
+            "{}: {assessment:?}",
+            track.title
+        );
+        assert!(
+            !assessment.reasons.contains(&MatchReason::TitleConflict),
+            "{}",
+            track.title
+        );
+        assert_ne!(
+            assessment.action,
+            MatchAction::Reject,
+            "{}: {assessment:?}",
+            track.title
+        );
+        let assessment = assess(
+            &track,
+            &resolved,
+            MatchLevel::Flexible,
+            MatchStage::Resolved,
+        );
+        assert_eq!(
+            assessment.dimensions.title,
+            Comparison::Agree,
+            "{}: {assessment:?}",
+            track.title
+        );
+        assert_eq!(
+            assessment.dimensions.artists,
+            Comparison::Agree,
+            "{}: {assessment:?}",
+            track.title
+        );
+        assert_eq!(
+            assessment.action,
+            MatchAction::Accept,
+            "{}: {assessment:?}",
+            track.title
+        );
     }
 }
 
 #[test]
 fn musicbrainz_classical_requests_still_reject_other_pieces_and_movements() {
-    let debussy = musicbrainz_request("65129a91-3272-4a8c-b995-9c55989bd86d", "Debussy: Clair de Lune", &["Earl Wild"], " & ", 272.0);
-    let mozart = musicbrainz_request("cb259f84-7653-4a58-9164-5cec748d93db", "Mozart: Eine Kleine Nachtmusik (I)", &["Academy of St Martin in the Fields", "Sir Neville Marriner"], " & ", 352.0);
-    let handel = musicbrainz_request("1725400b-a337-44f9-a65b-730c403f9f4c", "Handel: Messiah: Hallelujah", &["John Butt", "Dunedin Consort"], ": ", 238.36);
+    let debussy = musicbrainz_request(
+        "65129a91-3272-4a8c-b995-9c55989bd86d",
+        "Debussy: Clair de Lune",
+        &["Earl Wild"],
+        " & ",
+        272.0,
+    );
+    let mozart = musicbrainz_request(
+        "cb259f84-7653-4a58-9164-5cec748d93db",
+        "Mozart: Eine Kleine Nachtmusik (I)",
+        &["Academy of St Martin in the Fields", "Sir Neville Marriner"],
+        " & ",
+        352.0,
+    );
+    let handel = musicbrainz_request(
+        "1725400b-a337-44f9-a65b-730c403f9f4c",
+        "Handel: Messiah: Hallelujah",
+        &["John Butt", "Dunedin Consort"],
+        ": ",
+        238.36,
+    );
     for (track, wrong, uploader) in [
         (&debussy, "Passepied (From Suite Bergamasque)", "Earl Wild"),
-        (&mozart, "Mozart: Eine kleine Nachtmusik, K. 525: II. Romance. Andante", "Academy of St Martin in the Fields"),
-        (&mozart, "Mozart: Eine kleine Nachtmusik, K. 525: IV. Rondo. Allegro", "Academy of St Martin in the Fields"),
-        (&mozart, "Mozart: Divertimento in D, K. 136: I. Allegro", "Academy of St Martin in the Fields"),
-        (&handel, "Messiah, Pt. 2: 41. Soli and Chorus \"How Beautiful Are the Feet\"", "Dunedin Consort - Topic"),
-        (&handel, "Messiah, Pt. 1: 2. Recit \"Comfort Ye\"", "Dunedin Consort - Topic"),
+        (
+            &mozart,
+            "Mozart: Eine kleine Nachtmusik, K. 525: II. Romance. Andante",
+            "Academy of St Martin in the Fields",
+        ),
+        (
+            &mozart,
+            "Mozart: Eine kleine Nachtmusik, K. 525: IV. Rondo. Allegro",
+            "Academy of St Martin in the Fields",
+        ),
+        (
+            &mozart,
+            "Mozart: Divertimento in D, K. 136: I. Allegro",
+            "Academy of St Martin in the Fields",
+        ),
+        (
+            &handel,
+            "Messiah, Pt. 2: 41. Soli and Chorus \"How Beautiful Are the Feet\"",
+            "Dunedin Consort - Topic",
+        ),
+        (
+            &handel,
+            "Messiah, Pt. 1: 2. Recit \"Comfort Ye\"",
+            "Dunedin Consort - Topic",
+        ),
     ] {
-        let candidate = topic_upload("HWtNGOkK6i0", wrong, uploader, track.duration_seconds.unwrap());
+        let candidate = topic_upload(
+            "HWtNGOkK6i0",
+            wrong,
+            uploader,
+            track.duration_seconds.unwrap(),
+        );
         let assessment = assess(track, &candidate, MatchLevel::Balanced, MatchStage::Search);
-        assert_ne!(assessment.dimensions.title, Comparison::Agree, "{wrong}: {assessment:?}");
+        assert_ne!(
+            assessment.dimensions.title,
+            Comparison::Agree,
+            "{wrong}: {assessment:?}"
+        );
         assert_ne!(assessment.action, MatchAction::Accept, "{wrong}");
     }
 }
@@ -398,11 +661,23 @@ fn pop_titles_do_not_use_classical_caption_equivalence() {
         ("Love and Theft", "Bob Dylan", "Bob Dylan - Love Theft"),
     ] {
         let track = request(title, artist, 200.0);
-        for level in [MatchLevel::Exact, MatchLevel::Balanced, MatchLevel::Flexible] {
+        for level in [
+            MatchLevel::Exact,
+            MatchLevel::Balanced,
+            MatchLevel::Flexible,
+        ] {
             for stage in [MatchStage::Search, MatchStage::Resolved] {
                 let assessment = assess(&track, &youtube(caption, &[artist], 200.0), level, stage);
-                assert_ne!(assessment.dimensions.title, Comparison::Agree, "{title} / {caption}: {assessment:?}");
-                assert_eq!(assessment.action, MatchAction::Reject, "{title} / {caption} {level:?} {stage:?}");
+                assert_ne!(
+                    assessment.dimensions.title,
+                    Comparison::Agree,
+                    "{title} / {caption}: {assessment:?}"
+                );
+                assert_eq!(
+                    assessment.action,
+                    MatchAction::Reject,
+                    "{title} / {caption} {level:?} {stage:?}"
+                );
             }
         }
     }
@@ -417,5 +692,9 @@ fn classical_plain_captions_still_match_with_a_credited_composer() {
         MatchLevel::Balanced,
         MatchStage::Resolved,
     );
-    assert_eq!(assessment.dimensions.title, Comparison::Agree, "{assessment:?}");
+    assert_eq!(
+        assessment.dimensions.title,
+        Comparison::Agree,
+        "{assessment:?}"
+    );
 }

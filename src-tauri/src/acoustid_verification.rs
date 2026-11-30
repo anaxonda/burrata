@@ -343,10 +343,12 @@ impl LookupTransport for HttpLookup {
             return Err(());
         }
         static CLIENT: std::sync::LazyLock<Result<reqwest::Client, reqwest::Error>> =
-            std::sync::LazyLock::new(|| reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .user_agent("Burrata/0.1 (playback verification)")
-                .build());
+            std::sync::LazyLock::new(|| {
+                reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .user_agent("Burrata/0.1 (playback verification)")
+                    .build()
+            });
         let client = CLIENT.as_ref().map_err(|_| ())?;
         let duration = duration_seconds.to_string();
         let mut response = client
@@ -460,7 +462,11 @@ pub(crate) fn cached_verdict(
     lookup_cached_verdict(store, &source, &expected)
 }
 
-fn lookup_cached_verdict(store: &Store, source: &str, expected: &ExpectedRecording) -> Option<Verdict> {
+fn lookup_cached_verdict(
+    store: &Store,
+    source: &str,
+    expected: &ExpectedRecording,
+) -> Option<Verdict> {
     read_cached_verdict(store, &cache_key(source, expected), expected).or_else(|| {
         // Release rows used to have metadata-only keys. An older positive
         // still applies if it actually names this exact recording.
@@ -473,13 +479,14 @@ fn lookup_cached_verdict(store: &Store, source: &str, expected: &ExpectedRecordi
 }
 
 fn read_cached_verdict(store: &Store, key: &str, expected: &ExpectedRecording) -> Option<Verdict> {
-    let value = store
-        .retained_acoustid_verification(key)
-        .ok()
-        .flatten()?;
+    let value = store.retained_acoustid_verification(key).ok().flatten()?;
     let verdict = serde_json::from_value(value["verdict"].clone()).ok()?;
     if let Verdict::Confirmed { recording_id, .. } = &verdict {
-        if expected.recording_id.as_ref().is_some_and(|id| id != recording_id) {
+        if expected
+            .recording_id
+            .as_ref()
+            .is_some_and(|id| id != recording_id)
+        {
             return None;
         }
     }
@@ -520,8 +527,11 @@ where
         return Outcome::Skipped(SkipReason::NoRecordingIdentity);
     };
     if let Some(recording_id) = request.verified_recording_id {
-        if !valid_mbid(recording_id) || expected.recording_id.as_deref()
-            .is_some_and(|known| !known.eq_ignore_ascii_case(recording_id))
+        if !valid_mbid(recording_id)
+            || expected
+                .recording_id
+                .as_deref()
+                .is_some_and(|known| !known.eq_ignore_ascii_case(recording_id))
         {
             return Outcome::Skipped(SkipReason::NoRecordingIdentity);
         }
@@ -908,7 +918,8 @@ mod tests {
         for (id, confirmed) in [(OTHER, false), (REQUESTED, true)] {
             let limiter = tokio::sync::Mutex::new(Limiter::default());
             let transport = MockTransport::new(vec![(
-                200, json!({"status":"ok","results":[result(0.97, id, "Clair de lune")]}),
+                200,
+                json!({"status":"ok","results":[result(0.97, id, "Clair de lune")]}),
             )]);
             let outcome = verify_with(
                 Request {
@@ -925,9 +936,13 @@ mod tests {
                 |_| std::future::ready(Ok("AQAAfingerprint".into())),
                 &transport,
                 &limiter,
-            ).await;
+            )
+            .await;
             assert_eq!(outcome.confirmed().is_some(), confirmed);
-            assert!(store.retained_acoustid_verification(&key).unwrap().is_none());
+            assert!(store
+                .retained_acoustid_verification(&key)
+                .unwrap()
+                .is_none());
         }
     }
 
@@ -966,14 +981,18 @@ mod tests {
         let duplicate = json!({"status":"ok","results":[result(0.95, OTHER, "Clair de Lune")]});
         assert_eq!(
             decide(&expected, &duplicate),
-            Some(Verdict::Different { recording_ids: vec![OTHER.into()] })
+            Some(Verdict::Different {
+                recording_ids: vec![OTHER.into()]
+            })
         );
         let both = json!({"status":"ok","results":[
             result(0.99, OTHER, "Clair de Lune"),
             result(0.95, REQUESTED, "Clair de Lune"),
         ]});
-        assert!(matches!(decide(&expected, &both), Some(Verdict::Confirmed { recording_id, .. })
-            if recording_id == REQUESTED));
+        assert!(
+            matches!(decide(&expected, &both), Some(Verdict::Confirmed { recording_id, .. })
+            if recording_id == REQUESTED)
+        );
     }
 
     #[tokio::test]
@@ -998,12 +1017,20 @@ mod tests {
         let expected = ExpectedRecording::from_track(&track).unwrap();
         assert_eq!(expected.recording_id.as_deref(), Some(REQUESTED));
         let key = cache_key(&candidate().id, &expected);
-        let stale = Verdict::Confirmed { recording_id: OTHER.into(), score: 0.99 };
-        store.set_retained_acoustid_verification(&key, &json!({"verdict":stale})).unwrap();
+        let stale = Verdict::Confirmed {
+            recording_id: OTHER.into(),
+            score: 0.99,
+        };
+        store
+            .set_retained_acoustid_verification(&key, &json!({"verdict":stale}))
+            .unwrap();
         assert!(cached_verdict(&store, &track, &candidate()).is_none());
-        let transport = MockTransport::new(vec![(200, json!({"status":"ok","results":[
-            result(0.95, REQUESTED, "Clair de lune"),
-        ]}))]);
+        let transport = MockTransport::new(vec![(
+            200,
+            json!({"status":"ok","results":[
+                result(0.95, REQUESTED, "Clair de lune"),
+            ]}),
+        )]);
         assert!(matches!(
             run(&store, &track, &uncertain(), Some("test-key"), &transport, &limiter).await,
             Outcome::Verdict { verdict: Verdict::Confirmed { recording_id, .. }, cached: false }

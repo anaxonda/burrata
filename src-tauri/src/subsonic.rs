@@ -393,9 +393,8 @@ impl Service {
             self.sync_library_catalog(configuration.clone()).await?;
             let mut status = self.status()?;
             if let Some(config) = configuration {
-                status.snapshot_stale = self.with_cache(|conn| {
-                    subsonic_cache::needs_refresh(conn, &config.account())
-                })?;
+                status.snapshot_stale =
+                    self.with_cache(|conn| subsonic_cache::needs_refresh(conn, &config.account()))?;
             }
             return Ok(status);
         }

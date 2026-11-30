@@ -1005,7 +1005,10 @@ pub(crate) fn uses_managed_ytdlp(configured: &str) -> bool {
     configured.is_empty() || configured == "yt-dlp" || configured.starts_with("bundled:")
 }
 
-pub(crate) async fn youtube_caption_metadata(video_id: &str, settings: &Settings) -> Result<Value, String> {
+pub(crate) async fn youtube_caption_metadata(
+    video_id: &str,
+    settings: &Settings,
+) -> Result<Value, String> {
     let url = format!("https://www.youtube.com/watch?v={video_id}");
     if youtube_video_id(&url).as_deref() != Some(video_id) {
         return Err("Invalid YouTube video ID".into());
@@ -1014,17 +1017,25 @@ pub(crate) async fn youtube_caption_metadata(video_id: &str, settings: &Settings
     let deadline = tokio::time::Instant::now() + Duration::from_secs(14);
     let mut args = vec!["--ignore-config".into(), "--no-warnings".into()];
     let (_, mut invocation) = add_youtube_support_args(
-        &mut args, "youtube", settings, Some((deadline, cancel.clone(), None)),
-    ).await?;
+        &mut args,
+        "youtube",
+        settings,
+        Some((deadline, cancel.clone(), None)),
+    )
+    .await?;
     args.extend([
-        "--dump-single-json".into(), "--no-playlist".into(), "--skip-download".into(),
-        "--".into(), url,
+        "--dump-single-json".into(),
+        "--no-playlist".into(),
+        "--skip-download".into(),
+        "--".into(),
+        url,
     ]);
     let output = run_tool_until(settings, args, cancel, deadline, |_| {}).await?;
     if let Some(invocation) = &mut invocation {
         invocation.complete();
     }
-    let info: Value = serde_json::from_str(&output).map_err(|_| "Invalid YouTube caption metadata")?;
+    let info: Value =
+        serde_json::from_str(&output).map_err(|_| "Invalid YouTube caption metadata")?;
     if info["id"].as_str() != Some(video_id) {
         return Err("YouTube returned a different video".into());
     }
@@ -2547,7 +2558,9 @@ async fn search_provider_candidates(
     let per_provider_timeout = trace
         .as_ref()
         .and_then(|trace| trace.provider_search_timeout(provider))
-        .map_or(per_provider_timeout, |limit| limit.min(per_provider_timeout));
+        .map_or(per_provider_timeout, |limit| {
+            limit.min(per_provider_timeout)
+        });
     let alternate_titles = trace
         .as_ref()
         .map_or(&[][..], |trace| trace.verified_search_titles());
@@ -2557,14 +2570,22 @@ async fn search_provider_candidates(
         }
         let provider_deadline = tokio::time::Instant::now() + per_provider_timeout;
         let deadline = crate::playback_sources::PlaybackDeadline::at(
-            shared_deadline.map_or(provider_deadline, |shared| provider_deadline.min(shared.instant())),
+            shared_deadline.map_or(provider_deadline, |shared| {
+                provider_deadline.min(shared.instant())
+            }),
         );
         return match crate::bandcamp_fallback::discover(track, cancel, deadline).await {
-            Ok(rows) => (rows.into_iter().take(result_limit).map(|mut candidate| {
-                candidate.formats = vec![bandcamp_download_format()];
-                candidate.permission = "public_stream".into();
-                candidate
-            }).collect(), vec![]),
+            Ok(rows) => (
+                rows.into_iter()
+                    .take(result_limit)
+                    .map(|mut candidate| {
+                        candidate.formats = vec![bandcamp_download_format()];
+                        candidate.permission = "public_stream".into();
+                        candidate
+                    })
+                    .collect(),
+                vec![],
+            ),
             Err(error) => (vec![], vec![error]),
         };
     }
@@ -3001,7 +3022,8 @@ fn raw_search_track(candidate: Candidate, info: &Value) -> Track {
     if candidate.provider == "youtube" {
         if info["live_status"].as_str() == Some("is_upcoming") {
             track.provenance["youtubeUpcoming"] = Value::Bool(true);
-            track.provenance["youtubeUpcomingObservedAt"] = Value::from(chrono::Utc::now().timestamp());
+            track.provenance["youtubeUpcomingObservedAt"] =
+                Value::from(chrono::Utc::now().timestamp());
             track.duration_seconds = None;
         }
         crate::metadata_normalization::normalize_selected_track(
@@ -4792,7 +4814,9 @@ fn spotify_catalog_lookup_can_overlap(
     let provenance = &track.provenance;
     providers.len() == 1
         && providers[0] == "youtube"
-        && crate::playback_sources::spotify_role_context::request_is_unmodified_exact_spotify_track(track)
+        && crate::playback_sources::spotify_role_context::request_is_unmodified_exact_spotify_track(
+            track,
+        )
         && !crate::playback_sources::source_resolution_is_pinned(track, false, settings, true)
         && track.asset_id.is_none()
         && provenance["portablePlaybackSource"].is_null()
@@ -5672,7 +5696,13 @@ async fn extract_preview_audio_with_prepared_alternate(
     })?;
     let info: Value = serde_json::from_str(&raw)
         .map_err(|_| "yt-dlp returned invalid audio stream metadata".to_string())?;
-    let audio = preview_audio_from_metadata_scoped(candidate, &info, trace.as_ref().is_some_and(|trace| trace.exact_release_projection))?;
+    let audio = preview_audio_from_metadata_scoped(
+        candidate,
+        &info,
+        trace
+            .as_ref()
+            .is_some_and(|trace| trace.exact_release_projection),
+    )?;
     if let Some(prepared) = prepared {
         if !alternate_format && candidate.provider == "youtube" {
             if let Ok(mut slot) = prepared.lock() {
@@ -5959,7 +5989,10 @@ async fn resolve_bandcamp_preview_audio(
     Ok(bandcamp_preview(&resolved, Some(expected_content_length)))
 }
 
-fn bandcamp_preview(resolved: &crate::bandcamp::TrackAudio, expected_content_length: Option<u64>) -> PreviewAudio {
+fn bandcamp_preview(
+    resolved: &crate::bandcamp::TrackAudio,
+    expected_content_length: Option<u64>,
+) -> PreviewAudio {
     PreviewAudio {
         provider_session: None,
         url: resolved.stream_url.to_string(),
@@ -6875,11 +6908,18 @@ pub(crate) struct ExtractorIdentityFields {
     pub(crate) chapters: Option<Vec<Chapter>>,
 }
 
-pub(crate) fn extractor_identity_fields(candidate: &Candidate, info: &Value) -> ExtractorIdentityFields {
+pub(crate) fn extractor_identity_fields(
+    candidate: &Candidate,
+    info: &Value,
+) -> ExtractorIdentityFields {
     extractor_identity_fields_scoped(candidate, info, false)
 }
 
-fn extractor_identity_fields_scoped(candidate: &Candidate, info: &Value, exact_release: bool) -> ExtractorIdentityFields {
+fn extractor_identity_fields_scoped(
+    candidate: &Candidate,
+    info: &Value,
+    exact_release: bool,
+) -> ExtractorIdentityFields {
     let duration_seconds = info["duration"]
         .as_f64()
         .filter(|duration| duration.is_finite() && *duration > 0.0);
@@ -6903,7 +6943,8 @@ fn extractor_identity_fields_scoped(candidate: &Candidate, info: &Value, exact_r
     } else {
         None
     };
-    let resolved_title = source_metadata.as_ref()
+    let resolved_title = source_metadata
+        .as_ref()
         .filter(|metadata| metadata["youtubeGeneratedComposer"].is_string())
         .and_then(|metadata| metadata["track"].as_str())
         .or_else(|| info["title"].as_str())
@@ -6921,11 +6962,38 @@ fn extractor_identity_fields_scoped(candidate: &Candidate, info: &Value, exact_r
 /// the recording. A metadata-only extraction omits or changes only these.
 #[cfg(test)]
 const EXTRACTOR_FORMAT_FIELDS: &[&str] = &[
-    "url", "ext", "protocol", "acodec", "vcodec", "abr", "vbr", "tbr", "asr", "filesize",
-    "filesize_approx", "format", "format_id", "format_note", "formats", "requested_formats",
-    "requested_downloads", "http_headers", "width", "height", "resolution", "fps",
-    "audio_channels", "audio_ext", "video_ext", "container", "downloader_options", "quality",
-    "dynamic_range", "manifest_url", "fragments", "__working",
+    "url",
+    "ext",
+    "protocol",
+    "acodec",
+    "vcodec",
+    "abr",
+    "vbr",
+    "tbr",
+    "asr",
+    "filesize",
+    "filesize_approx",
+    "format",
+    "format_id",
+    "format_note",
+    "formats",
+    "requested_formats",
+    "requested_downloads",
+    "http_headers",
+    "width",
+    "height",
+    "resolution",
+    "fps",
+    "audio_channels",
+    "audio_ext",
+    "video_ext",
+    "container",
+    "downloader_options",
+    "quality",
+    "dynamic_range",
+    "manifest_url",
+    "fragments",
+    "__working",
 ];
 
 /// Combine the recording identity of a metadata-only extractor response with
@@ -6951,7 +7019,12 @@ pub(crate) fn split_youtube_preview_audio(
     {
         return Err("Source identity changed during audio resolution; select it again".into());
     }
-    if info["is_live"] == true || info["was_live"] == true || info["live_status"].as_str().is_some_and(|status| status != "not_live") {
+    if info["is_live"] == true
+        || info["was_live"] == true
+        || info["live_status"]
+            .as_str()
+            .is_some_and(|status| status != "not_live")
+    {
         return Err("Split extraction is limited to finished on-demand uploads".into());
     }
     let identity = extractor_identity_fields(candidate, info);
@@ -7156,13 +7229,16 @@ pub(crate) fn playback_music_catalog_candidate_for_search(
         .zip(candidate.duration_seconds)
         .is_some_and(|(fingerprint, duration)| {
             crate::spotify_catalog_identity::numbered_movement_caption_matches(
-                &fingerprint, &candidate.title, duration,
+                &fingerprint,
+                &candidate.title,
+                duration,
             )
         });
-    (movement || std::iter::once(&track.title)
-        .chain(alternate_titles)
-        .any(|title| crate::recording_match::same_retrieval_title(title, &candidate.title)))
-        .then_some(candidate)
+    (movement
+        || std::iter::once(&track.title)
+            .chain(alternate_titles)
+            .any(|title| crate::recording_match::same_retrieval_title(title, &candidate.title)))
+    .then_some(candidate)
 }
 
 /// Retain the narrowly useful, fresh YouTube channel identity exposed by the
@@ -7385,7 +7461,11 @@ fn resolved_extractor_identity_metadata_scoped(
     {
         return None;
     }
-    let catalog_projection = crate::youtube_recording_metadata::catalog_identity_with_exact_release(candidate, info, exact_release);
+    let catalog_projection = crate::youtube_recording_metadata::catalog_identity_with_exact_release(
+        candidate,
+        info,
+        exact_release,
+    );
     let has_catalog_projection = catalog_projection.is_some();
     let mut metadata = catalog_projection
         .or(richer)
@@ -7636,8 +7716,14 @@ fn resolved_extractor_identity_metadata_scoped(
         crate::youtube_recording_metadata::corroborated_topic_credits(candidate, info, &metadata)
     {
         metadata.insert("youtubeGeneratedAlbum".into(), serde_json::json!(album));
-        metadata.insert("youtubeGeneratedComposer".into(), serde_json::json!(composer));
-        metadata.insert("youtubeGeneratedArtistCredits".into(), serde_json::json!(credits));
+        metadata.insert(
+            "youtubeGeneratedComposer".into(),
+            serde_json::json!(composer),
+        );
+        metadata.insert(
+            "youtubeGeneratedArtistCredits".into(),
+            serde_json::json!(credits),
+        );
     }
     Some(Value::Object(metadata))
 }
@@ -7756,9 +7842,14 @@ fn validate_bandcamp_download(
     if !crate::bandcamp::playback_enabled() {
         return Err("Bandcamp playback is disabled".into());
     }
-    let id = candidate.id.strip_prefix("bandcamp:")
+    let id = candidate
+        .id
+        .strip_prefix("bandcamp:")
         .ok_or("Bandcamp download requires a track identity")?;
-    if !id.parse::<u64>().is_ok_and(|number| number > 0 && number.to_string() == id) {
+    if !id
+        .parse::<u64>()
+        .is_ok_and(|number| number > 0 && number.to_string() == id)
+    {
         return Err("Bandcamp download requires a numeric track identity".into());
     }
     let page = crate::bandcamp::validate_track_page_url(&candidate.url)?;
@@ -7787,8 +7878,11 @@ async fn fresh_bandcamp_download(
 ) -> Result<(Candidate, crate::bandcamp::TrackAudio), String> {
     validate_bandcamp_download(candidate, None, false)?;
     let resolved = crate::bandcamp::resolve_track_page_audio(
-        &candidate.url, cancel, tokio::time::Instant::now() + Duration::from_secs(20),
-    ).await?;
+        &candidate.url,
+        cancel,
+        tokio::time::Instant::now() + Duration::from_secs(20),
+    )
+    .await?;
     let inspected = bandcamp_download_candidate_from_page(candidate, &resolved)?;
     Ok((inspected, resolved))
 }
@@ -7826,8 +7920,14 @@ fn bandcamp_download_exact_identity(
     resolved: &crate::bandcamp::TrackAudio,
 ) -> Result<bool, String> {
     if crate::bandcamp::requires_exact_download_proof(track, candidate) {
-        if !crate::bandcamp::exact_direct_source_identity_matches(track, candidate, &bandcamp_preview(resolved, None)) {
-            return Err("The fresh Bandcamp page does not match the saved recording occurrence".into());
+        if !crate::bandcamp::exact_direct_source_identity_matches(
+            track,
+            candidate,
+            &bandcamp_preview(resolved, None),
+        ) {
+            return Err(
+                "The fresh Bandcamp page does not match the saved recording occurrence".into(),
+            );
         }
         return Ok(true);
     }
@@ -7846,7 +7946,8 @@ async fn transfer_verified_bandcamp_download(
     let path = match download_stream(&resolved, staging, cancel.clone()).await {
         Ok(path) => path,
         Err(BandcampStreamDownloadError::Expired) => {
-            let (fresh_candidate, fresh) = fresh_bandcamp_download(candidate, cancel.clone()).await?;
+            let (fresh_candidate, fresh) =
+                fresh_bandcamp_download(candidate, cancel.clone()).await?;
             if !bandcamp_download_exact_identity(track, &fresh_candidate, &fresh)?
                 && (fresh_candidate.source_metadata != candidate.source_metadata
                     || fresh_candidate.duration_seconds != candidate.duration_seconds)
@@ -7854,7 +7955,9 @@ async fn transfer_verified_bandcamp_download(
                 return Err("The fresh Bandcamp page changed after verification".into());
             }
             resolved = fresh;
-            download_stream(&resolved, staging, cancel.clone()).await.map_err(|error| error.to_string())?
+            download_stream(&resolved, staging, cancel.clone())
+                .await
+                .map_err(|error| error.to_string())?
         }
         Err(error) => return Err(error.to_string()),
     };
@@ -7878,7 +7981,9 @@ async fn inspect_metadata_with_cancel(
     cancel: watch::Receiver<bool>,
 ) -> Result<Candidate, String> {
     if candidate.provider == "bandcamp" {
-        return fresh_bandcamp_download(candidate, cancel).await.map(|(inspected, _)| inspected);
+        return fresh_bandcamp_download(candidate, cancel)
+            .await
+            .map(|(inspected, _)| inspected);
     }
     if candidate.provider == "monochrome" {
         crate::monochrome::validate_url(&candidate.url)?;
@@ -8391,7 +8496,10 @@ impl AcquisitionManager {
         cancel: watch::Receiver<bool>,
         deadline: crate::playback_sources::PlaybackDeadline,
     ) -> Result<Vec<Candidate>, String> {
-        if !matches!(provider, "youtube" | "soundcloud" | "monochrome" | "bandcamp") {
+        if !matches!(
+            provider,
+            "youtube" | "soundcloud" | "monochrome" | "bandcamp"
+        ) {
             return Err("Download alias search requires a supported web provider".into());
         }
         let alternate_artist = cached_download_search_alternate(&self.inner.store, track);
@@ -8440,8 +8548,10 @@ impl AcquisitionManager {
         track: &Track,
         candidates: &[Candidate],
     ) -> Result<String, &'static str> {
-        crate::artists::ArtistService::new(self.inner.store.clone()).map_err(|_| "unverified")?
-            .lastfm_catalog_retrieval_query(track, candidates).await
+        crate::artists::ArtistService::new(self.inner.store.clone())
+            .map_err(|_| "unverified")?
+            .lastfm_catalog_retrieval_query(track, candidates)
+            .await
     }
 
     /// Refresh provider metadata for one playback request without saving a library row.
@@ -8628,8 +8738,15 @@ impl AcquisitionManager {
     pub(crate) fn set_jellyfin_service(&self, service: Arc<crate::subsonic::Service>) {
         let _ = self.inner.jellyfin.set(service);
     }
-    pub(crate) fn media_server_service(&self, provider: &str) -> Option<&Arc<crate::subsonic::Service>> {
-        match provider { "subsonic" => self.inner.subsonic.get(), "jellyfin" => self.inner.jellyfin.get(), _ => None }
+    pub(crate) fn media_server_service(
+        &self,
+        provider: &str,
+    ) -> Option<&Arc<crate::subsonic::Service>> {
+        match provider {
+            "subsonic" => self.inner.subsonic.get(),
+            "jellyfin" => self.inner.jellyfin.get(),
+            _ => None,
+        }
     }
     pub fn set_autotag_manager(&self, manager: Arc<crate::autotag::AutoTagger>) {
         if let Ok(mut slot) = self.inner.autotag.lock() {
@@ -9936,7 +10053,8 @@ impl AcquisitionManager {
             .lock()
             .is_ok_and(|entries| {
                 entries.get(&key).is_some_and(|cached| {
-                    cached.cached_at.elapsed() < cached.ttl && cached.audio.provider_session_current()
+                    cached.cached_at.elapsed() < cached.ttl
+                        && cached.audio.provider_session_current()
                 })
             })
         {
@@ -9973,7 +10091,11 @@ impl AcquisitionManager {
             return Ok(None);
         };
         if let Some(reason) = self.direct_youtube_skip_reason(candidate, settings) {
-            trace.event("split_extraction_skipped", "youtube", serde_json::json!({"reason":reason}));
+            trace.event(
+                "split_extraction_skipped",
+                "youtube",
+                serde_json::json!({"reason":reason}),
+            );
             return Ok(None);
         }
         let stamp = self.playback_provider_stamp("youtube")?;
@@ -9990,8 +10112,18 @@ impl AcquisitionManager {
             .as_millis()
             .max(1) as u64;
         let (identity, direct) = tokio::join!(
-            extract_youtube_identity_info(candidate, settings, cancel.clone(), trace.clone(), deadline),
-            crate::youtube_direct_experiment::resolve_explicit_aac(&video_id, direct_budget, cancel.clone()),
+            extract_youtube_identity_info(
+                candidate,
+                settings,
+                cancel.clone(),
+                trace.clone(),
+                deadline
+            ),
+            crate::youtube_direct_experiment::resolve_explicit_aac(
+                &video_id,
+                direct_budget,
+                cancel.clone()
+            ),
         );
         let outcome = (|| {
             let info = identity.map_err(|error| ("identity", error))?;
@@ -10003,7 +10135,8 @@ impl AcquisitionManager {
                 }
                 ("direct", failure.code.to_owned())
             })?;
-            if direct.valid_until_unix_ms - chrono::Utc::now().timestamp_millis() as f64 <= 30_000.0 {
+            if direct.valid_until_unix_ms - chrono::Utc::now().timestamp_millis() as f64 <= 30_000.0
+            {
                 return Err(("direct", "expired".to_owned()));
             }
             let mut audio = direct.audio;
@@ -10025,7 +10158,9 @@ impl AcquisitionManager {
         match outcome {
             Ok(audio) if audio.provider_session_current() => Ok(Some(audio)),
             Ok(_) => Err("Audio source provider session changed during resolution".into()),
-            Err((_, error)) if error == "Cancelled" || error == "CANCELLED" => Err("Cancelled".into()),
+            Err((_, error)) if error == "Cancelled" || error == "CANCELLED" => {
+                Err("Cancelled".into())
+            }
             Err(_) => Ok(None),
         }
     }
@@ -10590,7 +10725,10 @@ impl AcquisitionManager {
             validate_bandcamp_download(
                 &request.candidate,
                 request.format_id.as_deref(),
-                request.chapter_ids.as_ref().is_some_and(|ids| !ids.is_empty()),
+                request
+                    .chapter_ids
+                    .as_ref()
+                    .is_some_and(|ids| !ids.is_empty()),
             )?;
         }
         if let Some(ids) = request.chapter_ids.as_ref().filter(|ids| !ids.is_empty()) {
@@ -11381,7 +11519,8 @@ impl AcquisitionManager {
                 job.format_id.as_deref(),
                 job.chapter_ids.as_ref().is_some_and(|ids| !ids.is_empty()),
             )?;
-            let (mut inspected, resolved) = fresh_bandcamp_download(&job.candidate, rx.clone()).await?;
+            let (mut inspected, resolved) =
+                fresh_bandcamp_download(&job.candidate, rx.clone()).await?;
             bandcamp_exact = bandcamp_download_exact_identity(&job.track, &inspected, &resolved)?;
             matching::score_candidate(&job.track, &mut inspected);
             job.candidate = inspected;
@@ -11406,7 +11545,8 @@ impl AcquisitionManager {
             ),
         );
         let explicitly_selected = explicit_download_source(&job.track, &job.candidate);
-        let needs_verification = !bandcamp_exact && !explicitly_selected
+        let needs_verification = !bandcamp_exact
+            && !explicitly_selected
             && crate::download_verification::needs_staged_verification(
                 &job.track,
                 &job.candidate,
@@ -11414,7 +11554,8 @@ impl AcquisitionManager {
                 &self.inner.store.settings()?,
                 job.chapter_ids.as_ref().is_some_and(|ids| !ids.is_empty()),
             );
-        if !bandcamp_exact && selected_assessment.action != crate::recording_match::MatchAction::Accept
+        if !bandcamp_exact
+            && selected_assessment.action != crate::recording_match::MatchAction::Accept
             && !explicitly_selected
             && !needs_verification
         {
@@ -11422,7 +11563,8 @@ impl AcquisitionManager {
                 "The selected source did not meet the automatic recording match policy".into(),
             );
         }
-        if !bandcamp_exact && explicitly_selected
+        if !bandcamp_exact
+            && explicitly_selected
             && selected_assessment.action != crate::recording_match::MatchAction::Accept
         {
             if !job.track.provenance.is_object() {
@@ -11564,8 +11706,14 @@ impl AcquisitionManager {
             .await?
         } else if let Some(resolved) = bandcamp_audio {
             let (path, bitrate) = transfer_verified_bandcamp_download(
-                &job.track, &job.candidate, resolved, &staging, settings, rx.clone(),
-            ).await?;
+                &job.track,
+                &job.candidate,
+                resolved,
+                &staging,
+                settings,
+                rx.clone(),
+            )
+            .await?;
             job.track.provenance["acquisition"]["quality"] = serde_json::json!({
                 "codec": "mp3", "bitrateKbps": bitrate, "bitrateOrigin": "stream",
             });
@@ -12907,7 +13055,12 @@ impl AcquisitionProvider for AcquisitionManager {
     ) -> Result<Vec<Candidate>, String> {
         let web_providers = provider_ids
             .iter()
-            .filter(|id| matches!(id.as_str(), "youtube" | "soundcloud" | "monochrome" | "bandcamp"))
+            .filter(|id| {
+                matches!(
+                    id.as_str(),
+                    "youtube" | "soundcloud" | "monochrome" | "bandcamp"
+                )
+            })
             .cloned()
             .collect::<Vec<_>>();
         let wants_slskd = provider_ids.iter().any(|id| id == "slskd");
@@ -13137,10 +13290,15 @@ mod tests {
             stream_url: "https://t4.bcbits.com/stream/0123456789abcdef0123456789abcdef/mp3-128/42?token=fixture".parse().unwrap(),
             stream_addresses: vec![],
         };
-        assert_eq!(bandcamp_download_exact_identity(&track, &candidate, &resolved).unwrap(), true);
+        assert_eq!(
+            bandcamp_download_exact_identity(&track, &candidate, &resolved).unwrap(),
+            true
+        );
         let inspected = bandcamp_download_candidate_from_page(&candidate, &resolved).unwrap();
         let stored = serde_json::to_string(&inspected).unwrap();
-        assert!(stored.contains(page) && !stored.contains("token=") && !stored.contains("/stream/"));
+        assert!(
+            stored.contains(page) && !stored.contains("token=") && !stored.contains("/stream/")
+        );
         let mut malformed = track.clone();
         malformed.provenance["bandcampArtistRelease"] = Value::Null;
         assert!(bandcamp_download_exact_identity(&malformed, &candidate, &resolved).is_err());
@@ -15403,7 +15561,9 @@ mod tests {
         let track = crate::spotify_catalog_identity::test_fixtures::two_performer_track();
         let providers = ["youtube".to_owned()];
         let settings = Settings::default();
-        assert!(spotify_catalog_lookup_can_overlap(&track, &providers, &settings));
+        assert!(spotify_catalog_lookup_can_overlap(
+            &track, &providers, &settings
+        ));
         for overlay in [
             serde_json::json!({"manualFields":{"title":true}}),
             serde_json::json!({"explicitSourceLock":true}),
@@ -15415,9 +15575,15 @@ mod tests {
                 .as_object_mut()
                 .unwrap()
                 .extend(overlay.as_object().unwrap().clone());
-            assert!(!spotify_catalog_lookup_can_overlap(&excluded, &providers, &settings));
+            assert!(!spotify_catalog_lookup_can_overlap(
+                &excluded, &providers, &settings
+            ));
         }
-        assert!(!spotify_catalog_lookup_can_overlap(&track, &["soundcloud".into()], &settings));
+        assert!(!spotify_catalog_lookup_can_overlap(
+            &track,
+            &["soundcloud".into()],
+            &settings
+        ));
     }
 
     #[tokio::test]
@@ -16983,7 +17149,7 @@ mod tests {
 
     #[test]
     fn official_generated_remix_roles_from_full_extractor_respect_flat_credit_evidence() {
-        use crate::recording_match::{MatchAction, MatchLevel, MatchStage, assess};
+        use crate::recording_match::{assess, MatchAction, MatchLevel, MatchStage};
 
         let id = "RJaQjFrqvXQ";
         let title = "Plástico (Bugz In The Attic Remix)";
@@ -22488,7 +22654,13 @@ echo "$result"
 
     #[tokio::test]
     async fn preview_access_rejects_a_denied_tail_even_when_the_head_works() {
-        use axum::{extract::Path, http::{HeaderMap, StatusCode}, response::IntoResponse, routing::get, Router};
+        use axum::{
+            extract::Path,
+            http::{HeaderMap, StatusCode},
+            response::IntoResponse,
+            routing::get,
+            Router,
+        };
         use std::sync::{
             atomic::{AtomicUsize, Ordering},
             Arc,
@@ -22497,35 +22669,59 @@ echo "$result"
         const STREAM_BYTES: u64 = 2 * 1024 * 1024;
         let denied_tails = Arc::new(AtomicUsize::new(0));
         let observed_denials = denied_tails.clone();
-        let router = Router::new().route("/{url_state}", get(
-            move |Path(url_state): Path<String>, headers: HeaderMap| async move {
-                let start = match headers.get("range").and_then(|value| value.to_str().ok()) {
-                    Some("bytes=0-1023") => 0,
-                    Some("bytes=2096128-2097151") => STREAM_BYTES - 1024,
-                    other => panic!("Unexpected playback probe range {other:?}"),
-                };
-                if url_state == "stale" && start != 0 {
-                    observed_denials.fetch_add(1, Ordering::Relaxed);
-                    return (StatusCode::FORBIDDEN, "expired stream access").into_response();
-                }
-                (StatusCode::PARTIAL_CONTENT, [
-                    ("content-type", "audio/mp4".to_owned()),
-                    ("content-range", format!("bytes {start}-{}/{STREAM_BYTES}", start + 1023)),
-                ], vec![b'a'; 1024]).into_response()
-            },
-        ));
+        let router = Router::new().route(
+            "/{url_state}",
+            get(
+                move |Path(url_state): Path<String>, headers: HeaderMap| async move {
+                    let start = match headers.get("range").and_then(|value| value.to_str().ok()) {
+                        Some("bytes=0-1023") => 0,
+                        Some("bytes=2096128-2097151") => STREAM_BYTES - 1024,
+                        other => panic!("Unexpected playback probe range {other:?}"),
+                    };
+                    if url_state == "stale" && start != 0 {
+                        observed_denials.fetch_add(1, Ordering::Relaxed);
+                        return (StatusCode::FORBIDDEN, "expired stream access").into_response();
+                    }
+                    (
+                        StatusCode::PARTIAL_CONTENT,
+                        [
+                            ("content-type", "audio/mp4".to_owned()),
+                            (
+                                "content-range",
+                                format!("bytes {start}-{}/{STREAM_BYTES}", start + 1023),
+                            ),
+                        ],
+                        vec![b'a'; 1024],
+                    )
+                        .into_response()
+                },
+            ),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(4)).build().unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(4))
+            .build()
+            .unwrap();
         let (_cancel, mut cancellation) = watch::channel(false);
         let stale = url::Url::parse(&format!("http://{address}/stale")).unwrap();
-        let result = verify_preview_audio_access(&client, &stale, &[], Some(STREAM_BYTES), &mut cancellation).await;
+        let result = verify_preview_audio_access(
+            &client,
+            &stale,
+            &[],
+            Some(STREAM_BYTES),
+            &mut cancellation,
+        )
+        .await;
         assert!(result.unwrap_err().contains("HTTP 403"));
         assert_eq!(denied_tails.load(Ordering::Relaxed), 2);
 
         let fresh = url::Url::parse(&format!("http://{address}/fresh")).unwrap();
-        verify_preview_audio_access(&client, &fresh, &[], Some(STREAM_BYTES), &mut cancellation).await.unwrap();
+        verify_preview_audio_access(&client, &fresh, &[], Some(STREAM_BYTES), &mut cancellation)
+            .await
+            .unwrap();
         server.abort();
     }
 
@@ -23521,7 +23717,10 @@ echo "$result"
 
         let short_startup = PlaybackDeadline::after(Duration::from_secs(5));
         let retry_probe = monochrome_playback_probe_deadline(short_startup);
-        assert_eq!(short_startup.instant() - retry_probe, Duration::from_secs(4));
+        assert_eq!(
+            short_startup.instant() - retry_probe,
+            Duration::from_secs(4)
+        );
         let (_cancel_tx, cancel) = watch::channel(false);
         let failure = traced_monochrome_probe(
             None,

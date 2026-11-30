@@ -401,7 +401,8 @@ pub(crate) struct SourceTrace {
     other_failed_sources: std::sync::Arc<std::sync::Mutex<Vec<FailedPlaybackCandidate>>>,
     provider_attempts:
         std::sync::Arc<std::sync::Mutex<Vec<crate::playback_failure::ProviderAttemptSummary>>>,
-    youtube_startup: Option<Arc<std::sync::Mutex<crate::playback_failure::YouTubeMusicStartupEvidence>>>,
+    youtube_startup:
+        Option<Arc<std::sync::Mutex<crate::playback_failure::YouTubeMusicStartupEvidence>>>,
     source_rescue: std::sync::Arc<std::sync::Mutex<(Option<String>, bool)>>,
     fresh_exact_catalog_track: std::sync::Arc<std::sync::Mutex<Option<Track>>>,
     lastfm_catalog_leads: Arc<std::sync::Mutex<Vec<Candidate>>>,
@@ -736,14 +737,23 @@ impl SourceTrace {
         if !crate::artists::lastfm_top_track_metadata_available(track) {
             return;
         }
-        let Ok(mut leads) = self.lastfm_catalog_leads.lock() else { return };
+        let Ok(mut leads) = self.lastfm_catalog_leads.lock() else {
+            return;
+        };
         for candidate in candidates.iter().filter(|candidate| {
-            candidate.provider == "youtube" && candidate.source_metadata.as_ref()
-                .is_some_and(|metadata| metadata["playbackMusicCatalogCandidate"] == true)
+            candidate.provider == "youtube"
+                && candidate
+                    .source_metadata
+                    .as_ref()
+                    .is_some_and(|metadata| metadata["playbackMusicCatalogCandidate"] == true)
         }) {
             // Nine distinct leads signal that the bounded nomination set overflowed.
-            if leads.len() >= 9 { return; }
-            if !leads.iter().any(|lead| lead.id == candidate.id && lead.source_metadata == candidate.source_metadata) {
+            if leads.len() >= 9 {
+                return;
+            }
+            if !leads.iter().any(|lead| {
+                lead.id == candidate.id && lead.source_metadata == candidate.source_metadata
+            }) {
                 leads.push(candidate.clone());
             }
         }
@@ -1164,9 +1174,7 @@ impl SourceTrace {
     }
     pub(crate) fn payload(&self, phase: &'static str, provider: &str, details: Value) -> Value {
         let provider = match provider {
-            "youtube" | "soundcloud" | "monochrome" | "bandcamp" | "spotify" | "deezer" => {
-                provider
-            }
+            "youtube" | "soundcloud" | "monochrome" | "bandcamp" | "spotify" | "deezer" => provider,
             _ => "other",
         };
         let phase = if crate::playback_diagnostics::phase_is_allowed(phase) {
@@ -1466,10 +1474,17 @@ fn remembered_for_request(
     remembered_candidate(track, mapping).filter(|candidate| !candidate_failed(candidate, failed))
 }
 
-pub(crate) fn exact_search_mapping(store: &Store, track: &Track, settings: &Settings) -> Option<String> {
+pub(crate) fn exact_search_mapping(
+    store: &Store,
+    track: &Track,
+    settings: &Settings,
+) -> Option<String> {
     let level = settings.matching_level;
-    let fingerprint =
-        policy_matching::request_fingerprint_with_options(track, level, settings.flexible_matching)?;
+    let fingerprint = policy_matching::request_fingerprint_with_options(
+        track,
+        level,
+        settings.flexible_matching,
+    )?;
     let mapping = store
         .verified_playback_source(&track.id, &fingerprint, "youtube")
         .ok()
@@ -1786,7 +1801,9 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
         std::sync::Arc<std::sync::Mutex<Vec<crate::playback_failure::ProviderAttemptSummary>>>,
     >,
     failed_sources: Option<std::sync::Arc<std::sync::Mutex<Vec<FailedPlaybackCandidate>>>>,
-    youtube_startup: Option<Arc<std::sync::Mutex<crate::playback_failure::YouTubeMusicStartupEvidence>>>,
+    youtube_startup: Option<
+        Arc<std::sync::Mutex<crate::playback_failure::YouTubeMusicStartupEvidence>>,
+    >,
 ) -> Result<ResolvedSource, String> {
     if (native_operation_id
         .as_deref()
@@ -1838,7 +1855,11 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
         _ = wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
         result = resolve_inner(store, acquisition, track, selected, cancel.clone(), &trace, failed, deadline, attempt_limit, bypass_local) => result,
     };
-    if let Some(evidence) = trace.youtube_startup.as_ref().and_then(|evidence| evidence.lock().ok()) {
+    if let Some(evidence) = trace
+        .youtube_startup
+        .as_ref()
+        .and_then(|evidence| evidence.lock().ok())
+    {
         let mut evidence = evidence;
         evidence.deadline_elapsed |= deadline.remaining().is_zero();
     }
@@ -2558,42 +2579,67 @@ async fn resolve_media_server(
 // user selection remains pinned; automatic album rows must not hide fresh
 // evidence that their video is another performance or mix.
 fn youtube_music_automatic_version_conflict(
-    track: &Track, selected: bool, fresh_title: Option<&str>,
+    track: &Track,
+    selected: bool,
+    fresh_title: Option<&str>,
 ) -> bool {
-    if selected || !exact_youtube_music_selection(track)
+    if selected
+        || !exact_youtube_music_selection(track)
         || track.provenance["albumBrowseId"].as_str().is_none()
         || !catalog_source_replaceable(track)
-    { return false; }
-    let Some(fresh_title) = fresh_title else { return false; };
+    {
+        return false;
+    }
+    let Some(fresh_title) = fresh_title else {
+        return false;
+    };
     let keys = |text: &str| {
         let parsed = crate::recording_identity::parse_recording_text(text);
-        parsed.semantic_versions().filter_map(|label| {
-            let c = crate::recording_identity::version_categories(label);
-            (c.performance || c.mix || c.cover).then(|| crate::recording_identity::canonical_version_key(label))
-        }).collect::<std::collections::BTreeSet<_>>()
+        parsed
+            .semantic_versions()
+            .filter_map(|label| {
+                let c = crate::recording_identity::version_categories(label);
+                (c.performance || c.mix || c.cover)
+                    .then(|| crate::recording_identity::canonical_version_key(label))
+            })
+            .collect::<std::collections::BTreeSet<_>>()
     };
     let mut expected = keys(&track.title);
     if let Some(version) = track.version.as_deref() {
         expected.extend(keys(&format!("Track ({version})")));
     }
-    let has_performance = expected.iter().any(|key|
-        crate::recording_identity::version_categories(key).performance
-    );
-    if !has_performance && track.album.as_deref().is_some_and(|album|
-        crate::matching::normalize(album).split_whitespace().last() == Some("live")) {
+    let has_performance = expected
+        .iter()
+        .any(|key| crate::recording_identity::version_categories(key).performance);
+    if !has_performance
+        && track.album.as_deref().is_some_and(|album| {
+            crate::matching::normalize(album).split_whitespace().last() == Some("live")
+        })
+    {
         expected.insert("live".into());
     }
     let observed = keys(fresh_title);
     observed.iter().any(|actual| {
         let category = crate::recording_identity::version_categories(actual);
-        let same_category: Vec<_> = expected.iter().filter(|known| {
-            let c = crate::recording_identity::version_categories(known);
-            (category.performance && c.performance) || (category.mix && c.mix) || (category.cover && c.cover)
-        }).collect();
-        if same_category.is_empty() { return true; }
+        let same_category: Vec<_> = expected
+            .iter()
+            .filter(|known| {
+                let c = crate::recording_identity::version_categories(known);
+                (category.performance && c.performance)
+                    || (category.mix && c.mix)
+                    || (category.cover && c.cover)
+            })
+            .collect();
+        if same_category.is_empty() {
+            return true;
+        }
         // A generic live label lacks venue/date information, so it cannot
         // contradict a more specific live observation by itself.
-        if category.performance && (actual == "live" || same_category.iter().any(|key| key.as_str() == "live")) { return false; }
+        if category.performance
+            && (actual == "live" || same_category.iter().any(|key| key.as_str() == "live"))
+        {
+            return false;
+        }
         !same_category.iter().any(|key| *key == actual)
     })
 }
@@ -2601,19 +2647,36 @@ fn youtube_music_automatic_version_conflict(
 fn youtube_music_flexible_fallback_enabled(settings: &Settings) -> bool {
     let options = settings.flexible_matching;
     settings.matching_level == crate::recording_match::MatchLevel::Flexible
-        && (options.allow_other_performances || options.allow_other_mixes
-            || options.allow_other_releases || options.allow_other_artists)
+        && (options.allow_other_performances
+            || options.allow_other_mixes
+            || options.allow_other_releases
+            || options.allow_other_artists)
 }
 
 fn youtube_music_verified_policy_alternative(source: &ResolvedSource, settings: &Settings) -> bool {
     use crate::recording_match::MatchAssessment;
-    let Some(metadata) = source.candidate.as_ref().and_then(|candidate| candidate.source_metadata.as_ref()) else { return false; };
-    let Ok(assessment) = serde_json::from_value::<MatchAssessment>(metadata["matching"]["assessment"].clone()) else { return false; };
+    let Some(metadata) = source
+        .candidate
+        .as_ref()
+        .and_then(|candidate| candidate.source_metadata.as_ref())
+    else {
+        return false;
+    };
+    let Ok(assessment) =
+        serde_json::from_value::<MatchAssessment>(metadata["matching"]["assessment"].clone())
+    else {
+        return false;
+    };
     youtube_music_policy_assessment_allowed(&assessment, settings)
 }
 
-fn youtube_music_policy_assessment_allowed(assessment: &crate::recording_match::MatchAssessment, settings: &Settings) -> bool {
-    use crate::recording_match::{AlternativeKind, Comparison, MatchAction, MatchRelationship, ProofStrength};
+fn youtube_music_policy_assessment_allowed(
+    assessment: &crate::recording_match::MatchAssessment,
+    settings: &Settings,
+) -> bool {
+    use crate::recording_match::{
+        AlternativeKind, Comparison, MatchAction, MatchRelationship, ProofStrength,
+    };
     let options = settings.flexible_matching;
     let enabled = match assessment.alternative_kind {
         Some(AlternativeKind::Performance) => options.allow_other_performances,
@@ -2622,7 +2685,8 @@ fn youtube_music_policy_assessment_allowed(assessment: &crate::recording_match::
         Some(AlternativeKind::OtherArtist) => options.allow_other_artists,
         None => false,
     };
-    youtube_music_flexible_fallback_enabled(settings) && enabled
+    youtube_music_flexible_fallback_enabled(settings)
+        && enabled
         && assessment.relationship == MatchRelationship::Alternative
         && assessment.action == MatchAction::Accept
         && assessment.proof_strength != ProofStrength::MetadataOnly
@@ -2634,9 +2698,12 @@ fn youtube_music_fallback_error(error: &str) -> bool {
     use crate::playback_failure::{classify, FailureCategory};
     matches!(
         classify(error).category,
-        FailureCategory::SourceAccess | FailureCategory::SourceUnavailable
-            | FailureCategory::SourcePrivate | FailureCategory::SourceDeleted
-            | FailureCategory::UnsupportedAudio | FailureCategory::Timeout
+        FailureCategory::SourceAccess
+            | FailureCategory::SourceUnavailable
+            | FailureCategory::SourcePrivate
+            | FailureCategory::SourceDeleted
+            | FailureCategory::UnsupportedAudio
+            | FailureCategory::Timeout
     ) || error == SOURCE_IDENTITY_REJECTED
 }
 
@@ -3394,8 +3461,11 @@ fn refreshed_candidate_exclusions(
 }
 
 fn lastfm_catalog_lead_deadline(deadline: PlaybackDeadline) -> Option<tokio::time::Instant> {
-    (deadline.remaining() > Duration::from_secs(7))
-        .then(|| deadline.cap(Duration::from_secs(4)).min(deadline.instant() - Duration::from_secs(4)))
+    (deadline.remaining() > Duration::from_secs(7)).then(|| {
+        deadline
+            .cap(Duration::from_secs(4))
+            .min(deadline.instant() - Duration::from_secs(4))
+    })
 }
 
 const DEEZER_RECOVERY_DECODE_RESERVE: Duration = Duration::from_millis(1500);
@@ -3405,7 +3475,9 @@ const DEEZER_RECOVERY_MIN_REMAINING: Duration = Duration::from_millis(7500);
 fn deezer_recovery_extraction_deadline(deadline: PlaybackDeadline) -> Option<PlaybackDeadline> {
     (deadline.remaining() >= DEEZER_RECOVERY_MIN_REMAINING).then(|| {
         PlaybackDeadline::at(deadline.cap(DEEZER_RECOVERY_EXTRACTION_BUDGET).min(
-            deadline.instant() - DEEZER_RECOVERY_DECODE_RESERVE - crate::acoustid_verification::TOTAL_BUDGET,
+            deadline.instant()
+                - DEEZER_RECOVERY_DECODE_RESERVE
+                - crate::acoustid_verification::TOTAL_BUDGET,
         ))
     })
 }
@@ -3416,14 +3488,24 @@ fn deezer_nomination_request(track: &Track, settings: &Settings) -> bool {
         && track.asset_id.is_none()
         && track.playback_range.is_none()
         && settings.streaming_fallback_enabled
-        && settings.streaming_fallback_sources.iter().any(|source| source == "youtube")
+        && settings
+            .streaming_fallback_sources
+            .iter()
+            .any(|source| source == "youtube")
         && !source_resolution_is_pinned(track, false, settings, true)
         && crate::isrc_crosswalk::request_isrc(track).is_none()
-        && track.album.as_deref().is_some_and(|album| !album.trim().is_empty())
-        && track.duration_seconds.is_some_and(|seconds| seconds.is_finite() && seconds > 30.0)
+        && track
+            .album
+            .as_deref()
+            .is_some_and(|album| !album.trim().is_empty())
+        && track
+            .duration_seconds
+            .is_some_and(|seconds| seconds.is_finite() && seconds > 30.0)
 }
 
-struct DeezerReleaseNominationTask(tokio::task::JoinHandle<Result<(ExactYoutubeRelease, String), &'static str>>);
+struct DeezerReleaseNominationTask(
+    tokio::task::JoinHandle<Result<(ExactYoutubeRelease, String), &'static str>>,
+);
 
 impl Drop for DeezerReleaseNominationTask {
     fn drop(&mut self) {
@@ -3449,25 +3531,46 @@ fn start_deezer_release_nomination(
             // The exact Spotify occurrence must predate the Deezer lead.
             // An AcoustID metadata match alone cannot identify the requested release.
             let reject_occurrence = |check: &'static str| {
-                trace.event("deezer_occurrence_check", "deezer", json!({"deezerOccurrenceCheck": check}));
+                trace.event(
+                    "deezer_occurrence_check",
+                    "deezer",
+                    json!({"deezerOccurrenceCheck": check}),
+                );
                 "recording_unconfirmed"
             };
             let store = acquisition.alias_store();
-            let occurrence = crate::artist_credit_aliases::check_cached_spotify_recording_occurrence(
-                &store, &track,
-            ).map_err(reject_occurrence)?;
-            let album = track.album.as_deref().ok_or_else(|| reject_occurrence("request_album_missing"))?;
-            let release = store.get_provider_cache("artists.release-tracks.musicbrainz", &occurrence.musicbrainz_release_id)
-                .ok().flatten().ok_or_else(|| reject_occurrence("musicbrainz_release_missing"))?;
-            let rows = musicbrainz_release_rows(&release, &occurrence.musicbrainz_release_id, album)
-                .ok_or_else(|| reject_occurrence("musicbrainz_release_shape_conflict"))?;
-            let (index, row) = unique_musicbrainz_occurrence(rows, &occurrence.musicbrainz_recording_id)
-                .ok_or_else(|| reject_occurrence("musicbrainz_recording_not_unique"))?;
+            let occurrence =
+                crate::artist_credit_aliases::check_cached_spotify_recording_occurrence(
+                    &store, &track,
+                )
+                .map_err(reject_occurrence)?;
+            let album = track
+                .album
+                .as_deref()
+                .ok_or_else(|| reject_occurrence("request_album_missing"))?;
+            let release = store
+                .get_provider_cache(
+                    "artists.release-tracks.musicbrainz",
+                    &occurrence.musicbrainz_release_id,
+                )
+                .ok()
+                .flatten()
+                .ok_or_else(|| reject_occurrence("musicbrainz_release_missing"))?;
+            let rows =
+                musicbrainz_release_rows(&release, &occurrence.musicbrainz_release_id, album)
+                    .ok_or_else(|| reject_occurrence("musicbrainz_release_shape_conflict"))?;
+            let (index, row) =
+                unique_musicbrainz_occurrence(rows, &occurrence.musicbrainz_recording_id)
+                    .ok_or_else(|| reject_occurrence("musicbrainz_recording_not_unique"))?;
             if row["id"].as_str() != Some(occurrence.musicbrainz_track_id.as_str())
                 || occurrence.medium_position != 1
                 || occurrence.medium_track_position as usize != index + 1
-                || occurrence.spotify_duration_ms.zip(track.duration_seconds)
-                    .is_none_or(|(expected, duration)| (expected as f64 / 1000.0 - duration).abs() > 2.0)
+                || occurrence
+                    .spotify_duration_ms
+                    .zip(track.duration_seconds)
+                    .is_none_or(|(expected, duration)| {
+                        (expected as f64 / 1000.0 - duration).abs() > 2.0
+                    })
             {
                 return Err(reject_occurrence("musicbrainz_occurrence_conflict"));
             }
@@ -3475,7 +3578,10 @@ fn start_deezer_release_nomination(
             let recording = tokio::time::timeout_at(
                 until,
                 crate::discovery::find_deezer_release_recording(&track, until),
-            ).await.map_err(|_| "nomination_lookup_timeout")?.ok_or("no_nomination")?;
+            )
+            .await
+            .map_err(|_| "nomination_lookup_timeout")?
+            .ok_or("no_nomination")?;
             if recording.track_position != Some(occurrence.medium_track_position) {
                 return Err("occurrence_conflict");
             }
@@ -3483,8 +3589,17 @@ fn start_deezer_release_nomination(
             let lookup_deadline = PlaybackDeadline::at(deadline.cap(Duration::from_millis(2500)));
             let release = tokio::time::timeout_at(
                 lookup_deadline.instant(),
-                ExactYoutubeRelease::find(store, &track, &recording, true, cancel.clone(), lookup_deadline),
-            ).await.unwrap_or(Err("timeout"));
+                ExactYoutubeRelease::find(
+                    store,
+                    &track,
+                    &recording,
+                    true,
+                    cancel.clone(),
+                    lookup_deadline,
+                ),
+            )
+            .await
+            .unwrap_or(Err("timeout"));
             trace.event("isrc_release_lookup", "youtube", json!({
                 "releaseLookupOutcome":release.as_ref().map_or_else(|reason| *reason, |_| "found"),
                 "releaseLookupOrigin":"deezerNomination",
@@ -3502,15 +3617,24 @@ fn start_deezer_release_nomination(
 
 fn deezer_recovery_fingerprint_confirmed(source: &ResolvedSource, recording_id: &str) -> bool {
     crate::subsonic::verified_alternate(source)
-        && source.candidate.as_ref().and_then(|candidate| candidate.source_metadata.as_ref())
+        && source
+            .candidate
+            .as_ref()
+            .and_then(|candidate| candidate.source_metadata.as_ref())
             .is_some_and(|metadata| {
                 metadata["matching"]["assessment"]["proofStrength"] == "audioFingerprint"
-                    && metadata["audioFingerprint"]["recordingId"].as_str()
+                    && metadata["audioFingerprint"]["recordingId"]
+                        .as_str()
                         .is_some_and(|observed| observed.eq_ignore_ascii_case(recording_id))
             })
 }
 
-fn should_refresh_incomplete_catalog(track: &Track, selected: bool, settings: &Settings, store: Option<&Store>) -> bool {
+fn should_refresh_incomplete_catalog(
+    track: &Track,
+    selected: bool,
+    settings: &Settings,
+    store: Option<&Store>,
+) -> bool {
     matches!(
         track.provider.as_str(),
         "beatport" | "traxsource" | "lastfm"
@@ -3518,9 +3642,13 @@ fn should_refresh_incomplete_catalog(track: &Track, selected: bool, settings: &S
         && (track.duration_seconds.is_none()
             || (track.provider == "lastfm"
                 && crate::isrc_crosswalk::request_isrc(track).is_none()
-                && !store.is_some_and(|store| crate::artists::lastfm_artist_proof_matches(
-                    store, track, &track.provenance["playbackLastfmMusicBrainzProof"],
-                ))))
+                && !store.is_some_and(|store| {
+                    crate::artists::lastfm_artist_proof_matches(
+                        store,
+                        track,
+                        &track.provenance["playbackLastfmMusicBrainzProof"],
+                    )
+                })))
         && track.provenance["manualFields"]["durationSeconds"] != true
         && track.local_path.is_none()
         && track.asset_id.is_none()
@@ -3529,8 +3657,8 @@ fn should_refresh_incomplete_catalog(track: &Track, selected: bool, settings: &S
 }
 
 fn late_catalog_refresh_allowed(early_attempted: bool, track: &Track) -> bool {
-    !early_attempted || (track.provider == "lastfm"
-        && crate::isrc_crosswalk::request_isrc(track).is_none())
+    !early_attempted
+        || (track.provider == "lastfm" && crate::isrc_crosswalk::request_isrc(track).is_none())
 }
 
 async fn refresh_incomplete_catalog<F, Fut>(
@@ -3572,14 +3700,18 @@ where
         .flatten()
         .or_else(|| partial.borrow().clone())
         .filter(|fresh| {
-            fresh.duration_seconds
+            fresh
+                .duration_seconds
                 .or_else(|| {
                     let proof = &fresh.provenance["playbackLastfmMusicBrainzProof"];
-                    store.filter(|store| crate::artists::lastfm_artist_proof_matches(store, &track, proof))?;
+                    store.filter(|store| {
+                        crate::artists::lastfm_artist_proof_matches(store, &track, proof)
+                    })?;
                     proof["durationSeconds"].as_f64()
                 })
                 .is_some_and(|d| d.is_finite() && (1.0..=86_400.0).contains(&d))
-                || (fresh.provider == "lastfm" && fresh.provenance["playbackLastfmCandidates"].is_object())
+                || (fresh.provider == "lastfm"
+                    && fresh.provenance["playbackLastfmCandidates"].is_object())
         })
         .and_then(|fresh| refreshed_request_track(&track, &fresh, store))
         .unwrap_or(track))
@@ -3600,7 +3732,11 @@ fn supports_catalog_playback_refresh(track: &Track) -> bool {
 /// Exact provider identity permits correcting stale catalog fields only within
 /// this request. Recording/version conflicts veto the refresh; manual edits and
 /// all library identifiers stay on the original row.
-fn refreshed_request_track(original: &Track, fresh: &Track, store: Option<&Store>) -> Option<Track> {
+fn refreshed_request_track(
+    original: &Track,
+    fresh: &Track,
+    store: Option<&Store>,
+) -> Option<Track> {
     if original.provider != fresh.provider
         || original.provider_id != fresh.provider_id
         || original.provider_id.is_empty()
@@ -3689,29 +3825,49 @@ fn refreshed_request_track(original: &Track, fresh: &Track, store: Option<&Store
     // recording identity. Last.fm's own associations remain discovery hints.
     if original.provider == "lastfm" {
         let proof = &fresh.provenance["playbackLastfmMusicBrainzProof"];
-        if store.is_some_and(|store| crate::artists::lastfm_artist_proof_matches(store, original, proof)) {
-            if let Some(recording) = proof["recordingMbid"].as_str().filter(|id|
-                uuid::Uuid::parse_str(id).is_ok() && old.recording_id.as_deref().is_none_or(|known| known == *id))
-            {
+        if store.is_some_and(|store| {
+            crate::artists::lastfm_artist_proof_matches(store, original, proof)
+        }) {
+            if let Some(recording) = proof["recordingMbid"].as_str().filter(|id| {
+                uuid::Uuid::parse_str(id).is_ok()
+                    && old.recording_id.as_deref().is_none_or(|known| known == *id)
+            }) {
                 result.provenance["recordingId"] = json!(recording);
                 result.provenance["playbackLastfmMusicBrainzProof"] = proof.clone();
-                if manual["isrc"] != true && proof["isrcAuthority"] == "musicbrainz-exact-recording" {
-                    if let Some(code) = proof["isrc"].as_str().and_then(crate::recording_identity::normalize_isrc) {
-                        let existing_codes = original.provenance["catalog"]["isrcs"].as_array().into_iter().flatten()
-                            .filter_map(Value::as_str).filter_map(crate::recording_identity::normalize_isrc)
-                            .chain(old.isrc.clone()).collect::<std::collections::BTreeSet<_>>();
-                        if original.isrc.as_deref().is_none_or(|value|
-                            crate::recording_identity::normalize_isrc(value).as_deref() == Some(code.as_str()))
-                            && (existing_codes.is_empty() || (existing_codes.len() == 1 && existing_codes.contains(&code))) {
+                if manual["isrc"] != true && proof["isrcAuthority"] == "musicbrainz-exact-recording"
+                {
+                    if let Some(code) = proof["isrc"]
+                        .as_str()
+                        .and_then(crate::recording_identity::normalize_isrc)
+                    {
+                        let existing_codes = original.provenance["catalog"]["isrcs"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .filter_map(crate::recording_identity::normalize_isrc)
+                            .chain(old.isrc.clone())
+                            .collect::<std::collections::BTreeSet<_>>();
+                        if original.isrc.as_deref().is_none_or(|value| {
+                            crate::recording_identity::normalize_isrc(value).as_deref()
+                                == Some(code.as_str())
+                        }) && (existing_codes.is_empty()
+                            || (existing_codes.len() == 1 && existing_codes.contains(&code)))
+                        {
                             result.isrc = Some(code);
                         }
                     }
                 }
                 if result.album.is_none() && manual["album"] != true {
-                    result.album = proof["album"].as_str().filter(|album| !album.is_empty()).map(str::to_owned);
+                    result.album = proof["album"]
+                        .as_str()
+                        .filter(|album| !album.is_empty())
+                        .map(str::to_owned);
                 }
                 if result.duration_seconds.is_none() && manual["durationSeconds"] != true {
-                    result.duration_seconds = proof["durationSeconds"].as_f64().filter(|duration| (1.0..=86_400.0).contains(duration));
+                    result.duration_seconds = proof["durationSeconds"]
+                        .as_f64()
+                        .filter(|duration| (1.0..=86_400.0).contains(duration));
                 }
                 if result.provenance["artistCredits"].is_null() && manual["artist"] != true {
                     if let Some(credits) = proof["artistCredit"].as_array() {
@@ -4423,9 +4579,19 @@ async fn resolve_inner_prepared(
     // independently verified fallback for a failed automatic catalog video.
     if exact_youtube_music_selection(track) {
         return resolve_serial(
-            store, acquisition, track, selected, cancel, settings, trace,
-            failed, deadline, attempt_limit, &pass,
-        ).await;
+            store,
+            acquisition,
+            track,
+            selected,
+            cancel,
+            settings,
+            trace,
+            failed,
+            deadline,
+            attempt_limit,
+            &pass,
+        )
+        .await;
     }
     let pinned = source_resolution_is_pinned(track, selected.is_some(), &settings, true);
     let alias_preparation_skip_reason = catalog_alias_preparation_skip_reason(
@@ -5039,10 +5205,17 @@ fn note_youtube_music_verified_alternate(
     track: &Track,
     alternate: &Result<ResolvedSource, String>,
 ) {
-    if alternate.as_ref().ok().and_then(|source| source.candidate.as_ref())
+    if alternate
+        .as_ref()
+        .ok()
+        .and_then(|source| source.candidate.as_ref())
         .is_some_and(|candidate| candidate.id != track.id)
     {
-        if let Some(mut evidence) = trace.youtube_startup.as_ref().and_then(|item| item.lock().ok()) {
+        if let Some(mut evidence) = trace
+            .youtube_startup
+            .as_ref()
+            .and_then(|item| item.lock().ok())
+        {
             evidence.verified_alternate = true;
         }
     }
@@ -6848,12 +7021,27 @@ async fn resolve_serial(
                     let settings = settings.clone();
                     let cancel = cancel.clone();
                     let search_trace = trace.clone().with_event_provider(&provider);
-                    trace.event("search_start", &provider, json!({"overlapsReleaseLookup":true}));
-                    parallel_search = Some((Instant::now(), OrdinarySearchTask(tokio::spawn(async move {
-                        acquisition.prefetch_playback_candidates_cancelled_traced(
-                            &track, &artists, &[provider], &settings, cancel, deadline, search_trace,
-                        ).await
-                    }))));
+                    trace.event(
+                        "search_start",
+                        &provider,
+                        json!({"overlapsReleaseLookup":true}),
+                    );
+                    parallel_search = Some((
+                        Instant::now(),
+                        OrdinarySearchTask(tokio::spawn(async move {
+                            acquisition
+                                .prefetch_playback_candidates_cancelled_traced(
+                                    &track,
+                                    &artists,
+                                    &[provider],
+                                    &settings,
+                                    cancel,
+                                    deadline,
+                                    search_trace,
+                                )
+                                .await
+                        })),
+                    ));
                 }
                 let start = Instant::now();
                 let lookup_deadline =
@@ -6919,10 +7107,13 @@ async fn resolve_serial(
             && !alias_pass.retry
             && (!global_attempt_cap || total_candidate_attempts < attempt_limit)
         {
-            let provider_search_started = parallel_search.as_ref().map_or_else(|| {
-                trace.event("search_start", &provider, json!({}));
-                Instant::now()
-            }, |(started, _)| *started);
+            let provider_search_started = parallel_search.as_ref().map_or_else(
+                || {
+                    trace.event("search_start", &provider, json!({}));
+                    Instant::now()
+                },
+                |(started, _)| *started,
+            );
             if provider == "youtube" {
                 if let Some(support) = crate::youtube_support::global() {
                     let search_cancel = cancel.clone();
@@ -6952,7 +7143,8 @@ async fn resolve_serial(
                 );
             #[cfg(feature = "playback-early-candidate-experiment")]
             let search_result = if let Some((_, search)) = parallel_search.as_mut() {
-                (&mut search.0).await
+                (&mut search.0)
+                    .await
                     .unwrap_or_else(|_| Err("Parallel YouTube search stopped".into()))
                     .map(|found| (found, None::<()>))
             } else if recover_failed_audio_candidate {
@@ -7007,7 +7199,8 @@ async fn resolve_serial(
             };
             #[cfg(not(feature = "playback-early-candidate-experiment"))]
             let search_result = if let Some((_, search)) = parallel_search.as_mut() {
-                (&mut search.0).await
+                (&mut search.0)
+                    .await
                     .unwrap_or_else(|_| Err("Parallel YouTube search stopped".into()))
                     .map(|found| (found, None::<()>))
             } else if recover_failed_audio_candidate {
@@ -7497,7 +7690,11 @@ async fn resolve_serial(
                 )
                 .await?
                 {
-                    if youtube_music_automatic_version_conflict(track, selected_candidate_present, audio.resolved_title.as_deref()) {
+                    if youtube_music_automatic_version_conflict(
+                        track,
+                        selected_candidate_present,
+                        audio.resolved_title.as_deref(),
+                    ) {
                         return Err(SOURCE_IDENTITY_REJECTED.into());
                     }
                     let quality = preview_audio_quality(&audio);
@@ -7876,7 +8073,9 @@ async fn resolve_serial(
                         track,
                         &candidate,
                         &audio,
-                        proof.as_ref().filter(|_| !pinned && !trace.release_recovery_nomination),
+                        proof
+                            .as_ref()
+                            .filter(|_| !pinned && !trace.release_recovery_nomination),
                         mapping_fingerprint.as_deref(),
                         Some(&settings),
                     );
@@ -7964,7 +8163,11 @@ async fn resolve_serial(
                         .await
                     {
                         Ok(audio) => {
-                            if youtube_music_automatic_version_conflict(track, selected_candidate_present, audio.resolved_title.as_deref()) {
+                            if youtube_music_automatic_version_conflict(
+                                track,
+                                selected_candidate_present,
+                                audio.resolved_title.as_deref(),
+                            ) {
                                 return Err(SOURCE_IDENTITY_REJECTED.into());
                             }
                             if pinned
@@ -8033,7 +8236,8 @@ async fn resolve_serial(
                                 track,
                                 &candidate,
                                 &audio,
-                                Some(&proof).filter(|_| !pinned && !trace.release_recovery_nomination),
+                                Some(&proof)
+                                    .filter(|_| !pinned && !trace.release_recovery_nomination),
                                 mapping_fingerprint.as_deref(),
                                 Some(&settings),
                             );
@@ -8287,7 +8491,11 @@ fn verify_with_playback_alias_context_traced(
     }
     if required && crate::bandcamp::requires_artist_release_proof(track, candidate) {
         if let Some(trace) = trace {
-            trace.event("bandcamp_artist_release_proof_rejected", "bandcamp", json!({}));
+            trace.event(
+                "bandcamp_artist_release_proof_rejected",
+                "bandcamp",
+                json!({}),
+            );
         }
         return None;
     }
@@ -8307,8 +8515,11 @@ fn verify_with_playback_alias_context_traced(
         options,
         trace,
     );
-    if required && proof.is_some() && exact_youtube_music_selection(track)
-        && candidate.provider == "youtube" && candidate.id == track.id
+    if required
+        && proof.is_some()
+        && exact_youtube_music_selection(track)
+        && candidate.provider == "youtube"
+        && candidate.id == track.id
     {
         if let Some(mut evidence) = trace
             .and_then(|trace| trace.youtube_startup.as_ref())
@@ -10534,9 +10745,18 @@ async fn try_verified_candidate(
     let proof = match proof {
         _ if trace.release_recovery_nomination => {
             audio_fingerprint_rescue(
-                acquisition, store, track, &mut candidate, &audio, settings, trace,
-                deadline, cancel.clone(), true,
-            ).await
+                acquisition,
+                store,
+                track,
+                &mut candidate,
+                &audio,
+                settings,
+                trace,
+                deadline,
+                cancel.clone(),
+                true,
+            )
+            .await
         }
         Some(proof) => Some(proof),
         None if exact_release.is_none() => {
@@ -10566,9 +10786,15 @@ async fn try_verified_candidate(
         return Err("Verified source identity mismatch".into());
     }
     let audio = if trace.release_recovery_nomination {
-        acquisition.validate_playback_audio_uncached_traced(
-            &candidate, audio, cancel.clone(), trace.clone(), deadline,
-        ).await?
+        acquisition
+            .validate_playback_audio_uncached_traced(
+                &candidate,
+                audio,
+                cancel.clone(),
+                trace.clone(),
+                deadline,
+            )
+            .await?
     } else {
         validate_or_recover_denied_source(
             acquisition,
@@ -10591,7 +10817,9 @@ async fn try_verified_candidate(
         track,
         &candidate,
         &audio,
-        proof.as_ref().filter(|_| !trace.release_recovery_nomination),
+        proof
+            .as_ref()
+            .filter(|_| !trace.release_recovery_nomination),
         fingerprint,
         Some(settings),
     );
@@ -10642,26 +10870,49 @@ pub(crate) async fn warm_following_release_metadata(
     track: &Track,
     cancel: watch::Receiver<bool>,
 ) {
-    let Ok(settings) = store.playback_settings() else { return };
-    if *cancel.borrow() || exact_youtube_music_selection(track)
+    let Ok(settings) = store.playback_settings() else {
+        return;
+    };
+    if *cancel.borrow()
+        || exact_youtube_music_selection(track)
         || source_resolution_is_pinned(track, false, &settings, true)
     {
         return;
     }
-    let Some(isrc) = crate::isrc_crosswalk::request_isrc(track) else { return };
+    let Some(isrc) = crate::isrc_crosswalk::request_isrc(track) else {
+        return;
+    };
     let deadline = PlaybackDeadline::after(Duration::from_secs(4));
     let work = async {
         let lookup = match crate::isrc_crosswalk::cached(store, &isrc) {
             Some(cached) => Some(cached),
             None => crate::isrc_crosswalk::lookup(
-                store, &isrc, deadline.cap(crate::isrc_crosswalk::FOREGROUND_BUDGET),
-            ).await.ok(),
+                store,
+                &isrc,
+                deadline.cap(crate::isrc_crosswalk::FOREGROUND_BUDGET),
+            )
+            .await
+            .ok(),
         };
         let youtube_enabled = settings.preferred_streaming_source == "youtube"
             || (settings.streaming_fallback_enabled
-                && settings.streaming_fallback_sources.iter().any(|source| source == "youtube"));
-        if let Some(recording) = lookup.and_then(crate::isrc_crosswalk::Lookup::recording).filter(|_| youtube_enabled) {
-            let _ = ExactYoutubeRelease::find(store.clone(), track, &recording, false, cancel.clone(), deadline).await;
+                && settings
+                    .streaming_fallback_sources
+                    .iter()
+                    .any(|source| source == "youtube"));
+        if let Some(recording) = lookup
+            .and_then(crate::isrc_crosswalk::Lookup::recording)
+            .filter(|_| youtube_enabled)
+        {
+            let _ = ExactYoutubeRelease::find(
+                store.clone(),
+                track,
+                &recording,
+                false,
+                cancel.clone(),
+                deadline,
+            )
+            .await;
         }
     };
     tokio::select! {
@@ -10685,8 +10936,9 @@ impl ExactYoutubeRelease {
                 .as_array()
                 .is_some_and(|chapters| !chapters.is_empty())
             || !recording.consistent_with(track)
-            || (!release_nomination && crate::isrc_crosswalk::request_isrc(track).as_deref()
-                != Some(recording.isrc.as_str()))
+            || (!release_nomination
+                && crate::isrc_crosswalk::request_isrc(track).as_deref()
+                    != Some(recording.isrc.as_str()))
             || [
                 "title",
                 "artist",
@@ -10724,8 +10976,8 @@ impl ExactYoutubeRelease {
             if release_nomination || !alternate_isrc_release_eligible(track, recording, album) {
                 return Err("edition_conflict");
             }
-            let service = crate::artists::ArtistService::new(store)
-                .map_err(|_| "recording_unconfirmed")?;
+            let service =
+                crate::artists::ArtistService::new(store).map_err(|_| "recording_unconfirmed")?;
             let uniqueness_deadline = deadline
                 .instant()
                 .checked_sub(Duration::from_secs(1))
@@ -10909,12 +11161,18 @@ impl ExactYoutubeRelease {
             .iter()
             .filter_map(|field| meta[*field].as_str())
             .all(|version| release_version_compatible(version, &edition));
-        let title_agrees = audio.resolved_title.as_deref()
+        let title_agrees = audio
+            .resolved_title
+            .as_deref()
             .is_some_and(|title| title_key(title) == title_key(&item.title));
         let official_live_suffix = self.isrc.is_some()
             && meta["artistCreditSource"] == "youtubeMusicCatalogVerifiedAlbum"
             && audio.resolved_title.as_deref().is_some_and(|title| {
-                crate::youtube_recording_metadata::exact_release_title_matches(&item.title, title, &self.album)
+                crate::youtube_recording_metadata::exact_release_title_matches(
+                    &item.title,
+                    title,
+                    &self.album,
+                )
             });
         candidate.provider == "youtube"
             && candidate.id.strip_prefix("youtube:") == Some(item.id.as_str())
@@ -10972,8 +11230,9 @@ impl ExactYoutubeRelease {
 }
 
 fn crosswalk_album_compatible(track: &Track, album: &str) -> bool {
-    track.album.as_deref().is_none_or(|requested|
-        crate::matching::normalize(requested) == crate::matching::normalize(album))
+    track.album.as_deref().is_none_or(|requested| {
+        crate::matching::normalize(requested) == crate::matching::normalize(album)
+    })
 }
 
 fn alternate_isrc_release_eligible(
@@ -10990,9 +11249,9 @@ fn alternate_isrc_release_eligible(
         || catalog["verified"] != true
         || catalog["recordingId"].as_str() != Some(track.provider_id.as_str())
         || track.id != format!("musicbrainz:{}", track.provider_id)
-        || !track.duration_seconds.is_some_and(|seconds| {
-            (seconds - f64::from(recording.duration_seconds)).abs() <= 2.0
-        })
+        || !track
+            .duration_seconds
+            .is_some_and(|seconds| (seconds - f64::from(recording.duration_seconds)).abs() <= 2.0)
     {
         return false;
     }
@@ -17286,7 +17545,8 @@ mod tests {
     #[test]
     fn automatic_youtube_music_album_rejects_fresh_conflicting_performance() {
         let mut track = Track {
-            id: "youtube:-NBS1lI3U4E".into(), provider: "youtube".into(),
+            id: "youtube:-NBS1lI3U4E".into(),
+            provider: "youtube".into(),
             provider_id: "-NBS1lI3U4E".into(),
             source_url: "https://www.youtube.com/watch?v=-NBS1lI3U4E".into(),
             title: "Tres Hermanos (feat. Dan Auerbach)".into(),
@@ -17294,69 +17554,146 @@ mod tests {
             provenance: json!({"catalogProvider":"youtube-music", "albumBrowseId":"MPREb_test"}),
             ..Track::default()
         };
-        assert!(youtube_music_automatic_version_conflict(&track, false, Some("Tres Hermanos (En Vivo en Los Angeles)")));
-        assert!(!youtube_music_automatic_version_conflict(&track, false, Some("Tres Hermanos (feat. Dan Auerbach)")));
-        assert!(!youtube_music_automatic_version_conflict(&track, true, Some("Tres Hermanos (En Vivo en Los Angeles)")));
+        assert!(youtube_music_automatic_version_conflict(
+            &track,
+            false,
+            Some("Tres Hermanos (En Vivo en Los Angeles)")
+        ));
+        assert!(!youtube_music_automatic_version_conflict(
+            &track,
+            false,
+            Some("Tres Hermanos (feat. Dan Auerbach)")
+        ));
+        assert!(!youtube_music_automatic_version_conflict(
+            &track,
+            true,
+            Some("Tres Hermanos (En Vivo en Los Angeles)")
+        ));
         track.provenance["userSelectedSource"] = json!(true);
-        assert!(!youtube_music_automatic_version_conflict(&track, false, Some("Tres Hermanos (En Vivo en Los Angeles)")));
+        assert!(!youtube_music_automatic_version_conflict(
+            &track,
+            false,
+            Some("Tres Hermanos (En Vivo en Los Angeles)")
+        ));
         track.provenance["userSelectedSource"] = json!(false);
         track.album = Some("2021 THE SHOW LIVE".into());
-        assert!(!youtube_music_automatic_version_conflict(&track, false, Some("Tres Hermanos (Live)")));
+        assert!(!youtube_music_automatic_version_conflict(
+            &track,
+            false,
+            Some("Tres Hermanos (Live)")
+        ));
         track.album = Some("Live at Wembley".into());
         track.title = "Tres Hermanos (Live at Wembley)".into();
-        assert!(youtube_music_automatic_version_conflict(&track, false, Some("Hermanos Gutiérrez - Tres Hermanos (Live at Tokyo)")));
-        assert!(!youtube_music_automatic_version_conflict(&track, false, Some("Hermanos Gutiérrez - Tres Hermanos (Live)")));
+        assert!(youtube_music_automatic_version_conflict(
+            &track,
+            false,
+            Some("Hermanos Gutiérrez - Tres Hermanos (Live at Tokyo)")
+        ));
+        assert!(!youtube_music_automatic_version_conflict(
+            &track,
+            false,
+            Some("Hermanos Gutiérrez - Tres Hermanos (Live)")
+        ));
         assert!(youtube_music_fallback_error(SOURCE_IDENTITY_REJECTED));
     }
 
     #[test]
     fn youtube_music_policy_alternatives_require_opt_in_and_recording_proof() {
-        use crate::recording_match::{AlternativeKind, Comparison, MatchAction, MatchAssessment, MatchDimensions, MatchRelationship, ProofStrength};
+        use crate::recording_match::{
+            AlternativeKind, Comparison, MatchAction, MatchAssessment, MatchDimensions,
+            MatchRelationship, ProofStrength,
+        };
         let mut assessment = MatchAssessment {
-            relationship: MatchRelationship::Alternative, action: MatchAction::Accept,
-            alternative_kind: Some(AlternativeKind::Performance), reasons: vec![],
-            proof_strength: ProofStrength::RecordingIdentifier, evidence: None,
-            dimensions: MatchDimensions { title: Comparison::Agree, artists: Comparison::Agree,
-                guests: Comparison::Unknown, version: Comparison::Conflict, runtime: Comparison::Agree,
-                isrc: Comparison::Unknown, work: Comparison::Unknown },
+            relationship: MatchRelationship::Alternative,
+            action: MatchAction::Accept,
+            alternative_kind: Some(AlternativeKind::Performance),
+            reasons: vec![],
+            proof_strength: ProofStrength::RecordingIdentifier,
+            evidence: None,
+            dimensions: MatchDimensions {
+                title: Comparison::Agree,
+                artists: Comparison::Agree,
+                guests: Comparison::Unknown,
+                version: Comparison::Conflict,
+                runtime: Comparison::Agree,
+                isrc: Comparison::Unknown,
+                work: Comparison::Unknown,
+            },
         };
         let mut settings = Settings::default();
         settings.matching_level = crate::recording_match::MatchLevel::Flexible;
-        assert!(!youtube_music_policy_assessment_allowed(&assessment, &settings));
+        assert!(!youtube_music_policy_assessment_allowed(
+            &assessment,
+            &settings
+        ));
         settings.flexible_matching.allow_other_performances = true;
-        assert!(youtube_music_policy_assessment_allowed(&assessment, &settings));
+        assert!(youtube_music_policy_assessment_allowed(
+            &assessment,
+            &settings
+        ));
         assessment.proof_strength = ProofStrength::MetadataOnly;
-        assert!(!youtube_music_policy_assessment_allowed(&assessment, &settings));
+        assert!(!youtube_music_policy_assessment_allowed(
+            &assessment,
+            &settings
+        ));
         assessment.proof_strength = ProofStrength::RecordingIdentifier;
         settings.matching_level = crate::recording_match::MatchLevel::Balanced;
-        assert!(!youtube_music_policy_assessment_allowed(&assessment, &settings));
+        assert!(!youtube_music_policy_assessment_allowed(
+            &assessment,
+            &settings
+        ));
     }
 
     #[test]
     fn lastfm_isrc_overlay_preserves_manual_and_conflicting_values() {
         let artist = "01234567-89ab-cdef-0123-456789abcdef";
         let recording = "11234567-89ab-cdef-0123-456789abcdef";
-        let original = Track { provider:"lastfm".into(), provider_id:"row".into(),
-            title:"Song".into(), artist:"Artist".into(),
-            provenance:json!({"artistRef":{"provider":"musicbrainz","id":artist}}), ..Track::default() };
+        let original = Track {
+            provider: "lastfm".into(),
+            provider_id: "row".into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            provenance: json!({"artistRef":{"provider":"musicbrainz","id":artist}}),
+            ..Track::default()
+        };
         let mut fresh = original.clone();
         fresh.provenance["playbackLastfmMusicBrainzProof"] = json!({"provider":"musicbrainz","verified":true,
             "artistMbid":artist,"recordingMbid":recording,"isrc":"USC4R2218190",
             "isrcAuthority":"musicbrainz-exact-recording", "album":"El Bueno Y El Malo", "durationSeconds":201.0});
         let store = Store::open(std::path::Path::new(":memory:")).unwrap();
-        crate::artists::cache_lastfm_recording_proof(&store, &original, &fresh.provenance["playbackLastfmMusicBrainzProof"]).unwrap();
+        crate::artists::cache_lastfm_recording_proof(
+            &store,
+            &original,
+            &fresh.provenance["playbackLastfmMusicBrainzProof"],
+        )
+        .unwrap();
         let enriched = refreshed_request_track(&original, &fresh, Some(&store)).unwrap();
-        assert_eq!(crate::isrc_crosswalk::request_isrc(&enriched).as_deref(), Some("USC4R2218190"));
+        assert_eq!(
+            crate::isrc_crosswalk::request_isrc(&enriched).as_deref(),
+            Some("USC4R2218190")
+        );
         assert!(crosswalk_album_compatible(&enriched, "El Bueno Y El Malo"));
-        assert!(!crosswalk_album_compatible(&enriched, "En Vivo en Los Angeles"));
+        assert!(!crosswalk_album_compatible(
+            &enriched,
+            "En Vivo en Los Angeles"
+        ));
         assert_eq!(original.album, None);
         assert_eq!(original.isrc, None);
         let mut manual = original.clone();
         manual.provenance["manualFields"] = json!({"isrc":true});
-        assert!(refreshed_request_track(&manual, &fresh, Some(&store)).unwrap().isrc.is_none());
+        assert!(refreshed_request_track(&manual, &fresh, Some(&store))
+            .unwrap()
+            .isrc
+            .is_none());
         let mut conflict = original.clone();
         conflict.isrc = Some("USABC1234567".into());
-        assert_eq!(refreshed_request_track(&conflict, &fresh, Some(&store)).unwrap().isrc.as_deref(), Some("USABC1234567"));
+        assert_eq!(
+            refreshed_request_track(&conflict, &fresh, Some(&store))
+                .unwrap()
+                .isrc
+                .as_deref(),
+            Some("USABC1234567")
+        );
     }
 
     #[test]
@@ -17364,9 +17701,14 @@ mod tests {
         let artist = "e9aed5e5-ed35-4244-872e-194862290295";
         let recording = "510eaf7a-2c68-4e06-8154-108e88ed0b17";
         let spotify_id = "0123456789012345678901";
-        let original = Track { provider:"lastfm".into(), provider_id:"row".into(),
-            title:"Song".into(), artist:"Artist".into(),
-            provenance:json!({"artistRef":{"provider":"spotify","id":spotify_id}}), ..Track::default() };
+        let original = Track {
+            provider: "lastfm".into(),
+            provider_id: "row".into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            provenance: json!({"artistRef":{"provider":"spotify","id":spotify_id}}),
+            ..Track::default()
+        };
         let mut fresh = original.clone();
         fresh.provenance["playbackLastfmMusicBrainzProof"] = json!({
             "provider":"musicbrainz","verified":true,"artistMbid":artist,"recordingMbid":recording,
@@ -17381,7 +17723,9 @@ mod tests {
         let forged = refreshed_request_track(&original, &fresh, Some(&store)).unwrap();
         assert!(forged.isrc.is_none());
         assert!(forged.provenance["recordingId"].is_null());
-        assert!(!crate::artists::lastfm_artist_proof_matches(&store, &fresh, proof));
+        assert!(!crate::artists::lastfm_artist_proof_matches(
+            &store, &fresh, proof
+        ));
         let mut incoming = fresh.clone();
         incoming.isrc = Some("US-C4R-22-18190".into());
         incoming.provenance["recordingId"] = json!(recording);
@@ -17390,28 +17734,51 @@ mod tests {
         assert!(incoming.provenance["recordingId"].is_null());
         crate::catalog_artist_crosswalk::cache_verified_musicbrainz(
             &store,
-            &crate::artists::ArtistRef { provider: "spotify".into(), id: spotify_id.into() },
+            &crate::artists::ArtistRef {
+                provider: "spotify".into(),
+                id: spotify_id.into(),
+            },
             artist,
             proof["artistIdentity"]["relationshipUrl"].as_str().unwrap(),
         );
-        assert!(!crate::artists::lastfm_artist_proof_matches(&store, &fresh, proof));
+        assert!(!crate::artists::lastfm_artist_proof_matches(
+            &store, &fresh, proof
+        ));
         crate::artists::cache_lastfm_recording_proof(&store, &original, proof).unwrap();
         let enriched = refreshed_request_track(&original, &fresh, Some(&store)).unwrap();
         assert_eq!(enriched.isrc.as_deref(), Some("USC4R2218190"));
         assert_eq!(enriched.album.as_deref(), Some("Album"));
-        assert_eq!(enriched.provenance["artistRef"], original.provenance["artistRef"]);
+        assert_eq!(
+            enriched.provenance["artistRef"],
+            original.provenance["artistRef"]
+        );
 
         let serialized = serde_json::to_string(&enriched).unwrap();
         assert!(serialized.contains("\"durationSeconds\":201.0"));
-        let round_trip: Track = serde_json::from_str(&serialized.replace("\"durationSeconds\":201.0", "\"durationSeconds\":201")).unwrap();
+        let round_trip: Track = serde_json::from_str(
+            &serialized.replace("\"durationSeconds\":201.0", "\"durationSeconds\":201"),
+        )
+        .unwrap();
         let round_trip_proof = &round_trip.provenance["playbackLastfmMusicBrainzProof"];
-        assert!(crate::artists::lastfm_artist_proof_matches(&store, &round_trip, round_trip_proof));
+        assert!(crate::artists::lastfm_artist_proof_matches(
+            &store,
+            &round_trip,
+            round_trip_proof
+        ));
         let mut edit = round_trip.clone();
         edit.version = Some("Live".into());
-        assert!(!crate::artists::lastfm_artist_proof_matches(&store, &edit, round_trip_proof));
+        assert!(!crate::artists::lastfm_artist_proof_matches(
+            &store,
+            &edit,
+            round_trip_proof
+        ));
         let mut tampered = round_trip_proof.clone();
         tampered["durationSeconds"] = json!(201.001);
-        assert!(!crate::artists::lastfm_artist_proof_matches(&store, &round_trip, &tampered));
+        assert!(!crate::artists::lastfm_artist_proof_matches(
+            &store,
+            &round_trip,
+            &tampered
+        ));
 
         fresh.provenance["playbackLastfmMusicBrainzProof"]["artistIdentity"]["relationshipUrl"] =
             json!("https://open.spotify.com/artist/1123456789012345678901");
@@ -19717,12 +20084,22 @@ mod tests {
         assert_eq!(exact_search_mapping(&store, &track, &search_settings), None);
         let search_fingerprint = policy_matching::request_fingerprint(&track, level).unwrap();
         remember_verified_source(
-            &store, &track, &candidate, &audio, Some(&proof), Some(&search_fingerprint), None,
+            &store,
+            &track,
+            &candidate,
+            &audio,
+            Some(&proof),
+            Some(&search_fingerprint),
+            None,
         );
         let expected_video = (restored.source_metadata.as_ref().unwrap()["matching"]["assessment"]
-            ["relationship"] == "exact")
+            ["relationship"]
+            == "exact")
             .then(|| "uZGRATckoBM".to_owned());
-        assert_eq!(exact_search_mapping(&store, &track, &search_settings), expected_video);
+        assert_eq!(
+            exact_search_mapping(&store, &track, &search_settings),
+            expected_video
+        );
 
         let mut other_level = restored.clone();
         policy_matching::restore_evidence(
@@ -22063,8 +22440,12 @@ mod incomplete_catalog_tests {
     fn legacy_catalog_refresh_excludes_downloads_locks_edits_and_other_mixes() {
         let settings = Settings::default();
         let track = request();
-        assert!(should_refresh_incomplete_catalog(&track, false, &settings, None));
-        assert!(!should_refresh_incomplete_catalog(&track, true, &settings, None));
+        assert!(should_refresh_incomplete_catalog(
+            &track, false, &settings, None
+        ));
+        assert!(!should_refresh_incomplete_catalog(
+            &track, true, &settings, None
+        ));
         for variant in 0..6 {
             let mut changed = track.clone();
             match variant {
@@ -22095,12 +22476,18 @@ mod incomplete_catalog_tests {
             ..Default::default()
         };
         let settings = Settings::default();
-        assert!(should_refresh_incomplete_catalog(&track, false, &settings, None));
+        assert!(should_refresh_incomplete_catalog(
+            &track, false, &settings, None
+        ));
         track.isrc = Some("USC4R2218190".into());
-        assert!(!should_refresh_incomplete_catalog(&track, false, &settings, None));
+        assert!(!should_refresh_incomplete_catalog(
+            &track, false, &settings, None
+        ));
         track.isrc = None;
         track.provenance["manualFields"] = json!({"durationSeconds":true});
-        assert!(!should_refresh_incomplete_catalog(&track, false, &settings, None));
+        assert!(!should_refresh_incomplete_catalog(
+            &track, false, &settings, None
+        ));
     }
 
     #[tokio::test]
@@ -22112,7 +22499,8 @@ mod incomplete_catalog_tests {
         let refreshed = refresh_incomplete_catalog(
             track.clone(),
             cancel,
-            PlaybackDeadline::after(Duration::from_secs(5)), None,
+            PlaybackDeadline::after(Duration::from_secs(5)),
+            None,
             |mut fresh, _| async move {
                 fresh.duration_seconds = Some(286.0605);
                 Ok(Some(fresh))
@@ -22134,7 +22522,8 @@ mod incomplete_catalog_tests {
             let refreshed = refresh_incomplete_catalog(
                 track.clone(),
                 cancel,
-                PlaybackDeadline::after(Duration::from_secs(5)), None,
+                PlaybackDeadline::after(Duration::from_secs(5)),
+                None,
                 |mut fresh, _| async move {
                     fresh.duration_seconds = Some(286.);
                     match variant {
@@ -22162,7 +22551,8 @@ mod incomplete_catalog_tests {
         let result = refresh_incomplete_catalog(
             request(),
             cancel,
-            PlaybackDeadline::after(Duration::from_secs(1)), None,
+            PlaybackDeadline::after(Duration::from_secs(1)),
+            None,
             |_, _| async { panic!("must not fetch after cancel") },
         )
         .await;
@@ -22173,7 +22563,8 @@ mod incomplete_catalog_tests {
         let result = refresh_incomplete_catalog(
             track.clone(),
             cancel,
-            PlaybackDeadline::after(Duration::ZERO), None,
+            PlaybackDeadline::after(Duration::ZERO),
+            None,
             |_, _| async { panic!("must not fetch after deadline") },
         )
         .await
@@ -22183,7 +22574,8 @@ mod incomplete_catalog_tests {
         let result = refresh_incomplete_catalog(
             track,
             cancel,
-            PlaybackDeadline::after(Duration::from_secs(1)), None,
+            PlaybackDeadline::after(Duration::from_secs(1)),
+            None,
             |_, _| async move {
                 stop.send_replace(true);
                 Ok(Some(request()))
@@ -22201,7 +22593,8 @@ mod incomplete_catalog_tests {
             let result = refresh_incomplete_catalog(
                 original.clone(),
                 cancel,
-                PlaybackDeadline::after(Duration::from_millis(600)), None,
+                PlaybackDeadline::after(Duration::from_millis(600)),
+                None,
                 |_, _| async move {
                     if timeout {
                         std::future::pending::<()>().await;
@@ -22222,14 +22615,23 @@ mod incomplete_catalog_tests {
     fn deezer_recovery_keeps_one_slot_and_reserves_fingerprint_and_decode_time() {
         let deadline = PlaybackDeadline::after(Duration::from_secs(9));
         let extraction = deezer_recovery_extraction_deadline(deadline).unwrap();
-        assert!(extraction.instant() <= deadline.instant()
-            - crate::acoustid_verification::TOTAL_BUDGET - DEEZER_RECOVERY_DECODE_RESERVE);
-        assert!(deezer_recovery_extraction_deadline(PlaybackDeadline::after(Duration::from_secs(7))).is_none());
+        assert!(
+            extraction.instant()
+                <= deadline.instant()
+                    - crate::acoustid_verification::TOTAL_BUDGET
+                    - DEEZER_RECOVERY_DECODE_RESERVE
+        );
+        assert!(
+            deezer_recovery_extraction_deadline(PlaybackDeadline::after(Duration::from_secs(7)))
+                .is_none()
+        );
 
         let trace = SourceTrace::new(None, None, None);
         assert!(trace.try_spend_extraction_for("soundcloud"));
         *trace.source_rescue.lock().unwrap() = (Some("soundcloud".into()), false);
-        let mut recovery = trace.clone().with_extraction_ceiling(trace.extraction_attempts_used() + 1);
+        let mut recovery = trace
+            .clone()
+            .with_extraction_ceiling(trace.extraction_attempts_used() + 1);
         recovery.release_recovery_nomination = true;
         assert!(recovery.try_spend_extraction_for("youtube"));
         assert!(!recovery.try_spend_extraction_for("youtube"));
@@ -22240,9 +22642,13 @@ mod incomplete_catalog_tests {
     fn deezer_nomination_requires_a_complete_unpinned_spotify_request() {
         let settings = Settings::default();
         let mut track = Track {
-            provider: "spotify".into(), provider_id: "6ZR3Ufqt9MXnuVwV5whB3N".into(),
-            title: "Track".into(), artist: "Artist".into(), album: Some("Album".into()),
-            duration_seconds: Some(310.0), ..Track::default()
+            provider: "spotify".into(),
+            provider_id: "6ZR3Ufqt9MXnuVwV5whB3N".into(),
+            title: "Track".into(),
+            artist: "Artist".into(),
+            album: Some("Album".into()),
+            duration_seconds: Some(310.0),
+            ..Track::default()
         };
         assert!(deezer_nomination_request(&track, &settings));
         track.isrc = Some("USABC1234567".into());
@@ -22257,7 +22663,9 @@ mod incomplete_catalog_tests {
 
     #[test]
     fn lastfm_catalog_lead_budget_uses_only_time_left_after_normal_refresh() {
-        assert!(lastfm_catalog_lead_deadline(PlaybackDeadline::after(Duration::from_secs(7))).is_none());
+        assert!(
+            lastfm_catalog_lead_deadline(PlaybackDeadline::after(Duration::from_secs(7))).is_none()
+        );
         let deadline = PlaybackDeadline::after(Duration::from_secs(9));
         let until = lastfm_catalog_lead_deadline(deadline).unwrap();
         assert!(until <= deadline.instant() - Duration::from_secs(4));
@@ -22270,23 +22678,33 @@ mod incomplete_catalog_tests {
         let original = Track {
             provider: "lastfm".into(),
             provider_id: format!("{artist}:tres hermanos"),
-            title: "Tres Hermanos".into(), artist: "Hermanos Gutiérrez".into(),
+            title: "Tres Hermanos".into(),
+            artist: "Hermanos Gutiérrez".into(),
             provenance: json!({"source":"Last.fm top tracks","provider":"lastfm",
                 "artistRef":{"provider":"musicbrainz","id":artist}}),
             ..Default::default()
         };
         let (_stop, cancel) = watch::channel(false);
         let refreshed = refresh_incomplete_catalog(
-            original.clone(), cancel, PlaybackDeadline::after(Duration::from_millis(600)), None,
+            original.clone(),
+            cancel,
+            PlaybackDeadline::after(Duration::from_millis(600)),
+            None,
             |mut fresh, progress| async move {
                 fresh.duration_seconds = Some(201.0);
-                fresh.provenance["playbackLastfmCandidates"] = json!({"album":"El Bueno Y El Malo","verified":false});
+                fresh.provenance["playbackLastfmCandidates"] =
+                    json!({"album":"El Bueno Y El Malo","verified":false});
                 progress.send_replace(Some(fresh));
                 std::future::pending::<Result<Option<Track>, String>>().await
             },
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
         assert_eq!(refreshed.duration_seconds, Some(201.0));
-        assert_eq!(refreshed.provenance["playbackLastfmCandidates"]["album"], "El Bueno Y El Malo");
+        assert_eq!(
+            refreshed.provenance["playbackLastfmCandidates"]["album"],
+            "El Bueno Y El Malo"
+        );
         assert!(refreshed.isrc.is_none());
         assert!(late_catalog_refresh_allowed(true, &refreshed));
         assert!(original.duration_seconds.is_none());
@@ -22392,19 +22810,38 @@ mod play_anyway_tests {
         let mut source = ResolvedSource {
             origin: ResolvedSourceOrigin::Existing,
             source: AudioSource {
-                input: String::new(), ffmpeg: std::path::PathBuf::new(), headers: vec![],
-                decoder_hint: None, cenc: None,
+                input: String::new(),
+                ffmpeg: std::path::PathBuf::new(),
+                headers: vec![],
+                decoder_hint: None,
+                cenc: None,
             },
             candidate: Some(candidate),
             quality: Value::Null,
             station: None,
             duration: None,
         };
-        assert!(!deezer_recovery_fingerprint_confirmed(&source, &track.provider_id));
-        let metadata = source.candidate.as_mut().unwrap().source_metadata.as_mut().unwrap();
-        metadata["matching"]["assessment"]["proofStrength"] = json!(ProofStrength::AudioFingerprint);
-        assert!(!deezer_recovery_fingerprint_confirmed(&source, "00000000-0000-4000-8000-000000000021"));
-        assert!(deezer_recovery_fingerprint_confirmed(&source, &track.provider_id));
+        assert!(!deezer_recovery_fingerprint_confirmed(
+            &source,
+            &track.provider_id
+        ));
+        let metadata = source
+            .candidate
+            .as_mut()
+            .unwrap()
+            .source_metadata
+            .as_mut()
+            .unwrap();
+        metadata["matching"]["assessment"]["proofStrength"] =
+            json!(ProofStrength::AudioFingerprint);
+        assert!(!deezer_recovery_fingerprint_confirmed(
+            &source,
+            "00000000-0000-4000-8000-000000000021"
+        ));
+        assert!(deezer_recovery_fingerprint_confirmed(
+            &source,
+            &track.provider_id
+        ));
     }
 
     #[test]
@@ -22715,18 +23152,30 @@ mod play_anyway_tests {
         track.provenance["catalog"]["verified"] = json!(true);
 
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("alternate-release.sqlite")).unwrap());
-        store.set_provider_cache(
-            "playback.musicbrainz-isrc.v1", &recording.isrc, &json!({"recordings":[
-                {"id":recording_id}, {"id":"00000000-0000-4000-8000-000000000022"}
-            ]}), 60,
-        ).unwrap();
+        let store =
+            Arc::new(Store::open(&directory.path().join("alternate-release.sqlite")).unwrap());
+        store
+            .set_provider_cache(
+                "playback.musicbrainz-isrc.v1",
+                &recording.isrc,
+                &json!({"recordings":[
+                    {"id":recording_id}, {"id":"00000000-0000-4000-8000-000000000022"}
+                ]}),
+                60,
+            )
+            .unwrap();
         let (_cancel, receiver) = watch::channel(false);
-        for (nomination, expected) in [(true, "edition_conflict"), (false, "recording_unconfirmed")] {
+        for (nomination, expected) in [(true, "edition_conflict"), (false, "recording_unconfirmed")]
+        {
             let outcome = ExactYoutubeRelease::find(
-                store.clone(), &track, &recording, nomination, receiver.clone(),
+                store.clone(),
+                &track,
+                &recording,
+                nomination,
+                receiver.clone(),
                 PlaybackDeadline::after(Duration::from_secs(2)),
-            ).await;
+            )
+            .await;
             assert_eq!(outcome.err(), Some(expected));
         }
     }
@@ -22736,7 +23185,10 @@ mod play_anyway_tests {
         let mut track = request();
         track.album = Some("El Bueno Y El Malo".into());
         assert!(crosswalk_album_compatible(&track, "El bueno y el malo"));
-        assert!(!crosswalk_album_compatible(&track, "En Vivo en Los Angeles"));
+        assert!(!crosswalk_album_compatible(
+            &track,
+            "En Vivo en Los Angeles"
+        ));
         track.album = None;
         assert!(crosswalk_album_compatible(&track, "El Bueno Y El Malo"));
         track.version = Some("Live, 2021-01-31: The Show".into());
@@ -22753,11 +23205,23 @@ mod play_anyway_tests {
             "The Show 2021 Acoustic"
         ));
         track.version = Some("Rough Trade B-side".into());
-        assert!(release_supports_requested_version(&track, "Song Rough Trade B-side Album"));
-        assert!(!release_supports_requested_version(&track, "Song Other B-side Album"));
+        assert!(release_supports_requested_version(
+            &track,
+            "Song Rough Trade B-side Album"
+        ));
+        assert!(!release_supports_requested_version(
+            &track,
+            "Song Other B-side Album"
+        ));
         track.version = Some("Tiësto Remix".into());
-        assert!(release_supports_requested_version(&track, "Song Tiësto Remix Album"));
-        assert!(!release_supports_requested_version(&track, "Song Other Remix Album"));
+        assert!(release_supports_requested_version(
+            &track,
+            "Song Tiësto Remix Album"
+        ));
+        assert!(!release_supports_requested_version(
+            &track,
+            "Song Other Remix Album"
+        ));
         track.version = Some("Japanese Version".into());
         assert!(!release_supports_requested_version(
             &track,
@@ -22781,7 +23245,9 @@ mod play_anyway_tests {
             ..Settings::default()
         };
         assert!(exact_youtube_music_selection(&track));
-        assert!(!source_resolution_is_pinned(&track, false, &settings, false));
+        assert!(!source_resolution_is_pinned(
+            &track, false, &settings, false
+        ));
         let candidate = linked_candidate_for_resolution(&track, &[], &settings, true).unwrap();
         assert_eq!(
             direct_youtube_explicit_id(&track, &candidate, 2),
@@ -22859,14 +23325,30 @@ mod play_anyway_tests {
             assessment: uncertain(agreeing(), vec![MatchReason::TitleAgrees]),
         };
         let proof = policy_matching::accept_with_audio_fingerprint(
-            &track, &mut candidate, rejection, level, None,
-            "3ccbf96f-4885-4e94-a2a3-70d423e4e0ec", 0.97,
+            &track,
+            &mut candidate,
+            rejection,
+            level,
+            None,
+            "3ccbf96f-4885-4e94-a2a3-70d423e4e0ec",
+            0.97,
         );
         assert!(proof.is_some());
-        assert!(store.get_matching_evidence(
-            &track.id, &request_fingerprint, "youtube", source_id, policy_matching::VERSION, level,
-        ).unwrap().is_none());
-        assert!(store.verified_playback_source(&track.id, &request_fingerprint, "youtube").unwrap().is_none());
+        assert!(store
+            .get_matching_evidence(
+                &track.id,
+                &request_fingerprint,
+                "youtube",
+                source_id,
+                policy_matching::VERSION,
+                level,
+            )
+            .unwrap()
+            .is_none());
+        assert!(store
+            .verified_playback_source(&track.id, &request_fingerprint, "youtube")
+            .unwrap()
+            .is_none());
     }
 
     #[test]

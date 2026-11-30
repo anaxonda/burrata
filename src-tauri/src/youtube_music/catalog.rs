@@ -572,7 +572,9 @@ fn song_shelf(body: &Value) -> Option<&Value> {
     .find(|shelf| {
         matches!(
             text(&shelf["title"])
-                .or_else(|| text(&shelf["header"]["musicCarouselShelfBasicHeaderRenderer"]["title"]))
+                .or_else(|| text(
+                    &shelf["header"]["musicCarouselShelfBasicHeaderRenderer"]["title"]
+                ))
                 .as_deref(),
             Some("Songs" | "Top songs")
         )
@@ -634,7 +636,9 @@ pub(crate) async fn artist_top_tracks(
     }
     if let Some(cursor) = cursor {
         if cursor.starts_with("ytmt1:") {
-            return Err("YouTube Music top tracks page expired. Reload the artist to start again.".into());
+            return Err(
+                "YouTube Music top tracks page expired. Reload the artist to start again.".into(),
+            );
         }
         if !cursor.starts_with("ytmt2:")
             || cursor.len() != 70
@@ -645,9 +649,11 @@ pub(crate) async fn artist_top_tracks(
     }
     let key = format!("{}:{}", artist.id, cursor.unwrap_or("first"));
     if let Some(page) = load::<ArtistTrackPage>(store, TOP_TRACK_PAGE_CACHE, &key) {
-        if page.next_cursor.as_deref().is_none_or(|next| {
-            load::<TopTrackSeed>(store, TOP_TRACK_SEED_CACHE, next).is_some()
-        }) {
+        if page
+            .next_cursor
+            .as_deref()
+            .is_none_or(|next| load::<TopTrackSeed>(store, TOP_TRACK_SEED_CACHE, next).is_some())
+        {
             return Ok(page);
         }
     }
@@ -694,7 +700,8 @@ pub(crate) async fn artist_top_tracks(
                 }
             }
         }
-        seed.continuation = container.and_then(|container| next_token(container, seed.continuation.as_ref()));
+        seed.continuation =
+            container.and_then(|container| next_token(container, seed.continuation.as_ref()));
         seed.pages += 1;
         (seed, items)
     } else {
@@ -1293,7 +1300,10 @@ mod tests {
             }}
         ]});
         let shelf = song_shelf(&body).unwrap();
-        assert_eq!(top_track_endpoint(shelf), Some(("songs".into(), Some("opaque".into()))));
+        assert_eq!(
+            top_track_endpoint(shelf),
+            Some(("songs".into(), Some("opaque".into())))
+        );
         assert_eq!(shelf_rows(shelf).count(), 2);
     }
 

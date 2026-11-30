@@ -406,12 +406,23 @@ fn embed_acoustid_application_key() {
     let key = std::env::var("BURRATA_ACOUSTID_CLIENT_KEY")
         .ok()
         .or_else(|| {
-            std::fs::read_to_string("../env")
-                .ok()
-                .and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned))
+            std::fs::read_to_string("../env").ok().and_then(|text| {
+                text.lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .map(str::to_owned)
+            })
         })
-        .map(|value| value.trim().trim_start_matches("BURRATA_ACOUSTID_CLIENT_KEY=").trim().to_owned())
-        .filter(|value| (6..=64).contains(&value.len()) && value.chars().all(|c| c.is_ascii_alphanumeric()));
+        .map(|value| {
+            value
+                .trim()
+                .trim_start_matches("BURRATA_ACOUSTID_CLIENT_KEY=")
+                .trim()
+                .to_owned()
+        })
+        .filter(|value| {
+            (6..=64).contains(&value.len()) && value.chars().all(|c| c.is_ascii_alphanumeric())
+        });
     if let Some(key) = key {
         println!("cargo:rustc-env=BURRATA_BUILTIN_ACOUSTID_KEY={key}");
     }

@@ -92,9 +92,15 @@ pub(crate) fn needs(track: &Track) -> Option<Needs> {
         duration: track.duration_seconds.is_none()
             && track.local_path.is_none()
             && !manual(track, "durationSeconds"),
-        isrc: track.isrc.as_deref().is_none_or(|isrc| isrc.trim().is_empty())
+        isrc: track
+            .isrc
+            .as_deref()
+            .is_none_or(|isrc| isrc.trim().is_empty())
             && !manual(track, "isrc"),
-        album: track.album.as_deref().is_none_or(|album| album.trim().is_empty())
+        album: track
+            .album
+            .as_deref()
+            .is_none_or(|album| album.trim().is_empty())
             && !manual(track, "album"),
         credits: !credits_present && !manual(track, "artist") && !manual(track, "artistCredits"),
     };
@@ -131,11 +137,18 @@ pub(crate) enum Outcome {
 }
 
 fn title_key(value: &str) -> String {
-    crate::matching::normalize(&crate::matching::normalize_title_ignoring_intraword_apostrophes(value))
+    crate::matching::normalize(
+        &crate::matching::normalize_title_ignoring_intraword_apostrophes(value),
+    )
 }
 
 fn requested_title_key(track: &Track) -> String {
-    match track.version.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+    match track
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
         Some(version) => title_key(&format!("{} ({version})", track.title)),
         None => title_key(&track.title),
     }
@@ -202,11 +215,13 @@ pub(crate) fn pick_exact(
         .iter()
         .take(MAX_CANDIDATES)
         .filter(|candidate| title_key(&candidate.title) == title && artist_agrees(track, candidate))
-        .filter(|candidate| match (saved_runtime, candidate.duration_seconds) {
-            (Some(saved), Some(observed)) => runtime_agrees(saved, observed),
-            (Some(_), None) => false,
-            (None, _) => true,
-        })
+        .filter(
+            |candidate| match (saved_runtime, candidate.duration_seconds) {
+                (Some(saved), Some(observed)) => runtime_agrees(saved, observed),
+                (Some(_), None) => false,
+                (None, _) => true,
+            },
+        )
         .collect::<Vec<_>>();
     let Some(first) = exact.first() else {
         return Outcome::NotFound;
@@ -225,11 +240,18 @@ pub(crate) fn pick_exact(
         let mut values = exact.iter().filter_map(|candidate| value(candidate));
         let first = values.next()?;
         let first_key = key(&first);
-        (exact.iter().all(|candidate| value(candidate).is_some_and(|other| key(&other) == first_key)))
-            .then_some(first)
+        (exact
+            .iter()
+            .all(|candidate| value(candidate).is_some_and(|other| key(&other) == first_key)))
+        .then_some(first)
     };
     let isrc = agreed(
-        |candidate| candidate.isrc.as_deref().and_then(crate::recording_identity::normalize_isrc),
+        |candidate| {
+            candidate
+                .isrc
+                .as_deref()
+                .and_then(crate::recording_identity::normalize_isrc)
+        },
         str::to_owned,
     );
     let album = agreed(|candidate| candidate.album.clone(), title_key);
@@ -382,7 +404,10 @@ pub(crate) fn scope_tracks(store: &Store) -> Vec<Track> {
     let mut seen = std::collections::HashSet::new();
     let mut tracks = Vec::new();
     for id in store.user_created_playlist_ids().unwrap_or_default() {
-        for track in store.list_tracks("collection", Some(&id)).unwrap_or_default() {
+        for track in store
+            .list_tracks("collection", Some(&id))
+            .unwrap_or_default()
+        {
             if seen.insert(track.id.clone()) {
                 tracks.push(track);
             }
@@ -467,7 +492,10 @@ fn allowed(store: &Store) -> bool {
 
 /// The next unprocessed track that still needs enrichment.
 fn next_pending(store: &Store) -> Option<Track> {
-    let failed = transient_failures().lock().map(|rows| rows.clone()).unwrap_or_default();
+    let failed = transient_failures()
+        .lock()
+        .map(|rows| rows.clone())
+        .unwrap_or_default();
     scope_tracks(store).into_iter().find(|track| {
         !failed.contains(&track.id) && needs(track).is_some() && remembered(store, track).is_none()
     })
@@ -492,10 +520,12 @@ pub(crate) fn start(acquisition: Arc<AcquisitionManager>) {
             let store = acquisition.alias_store();
             let next = {
                 let store = store.clone();
-                tokio::task::spawn_blocking(move || allowed(&store).then(|| next_pending(&store)).flatten())
-                    .await
-                    .ok()
-                    .flatten()
+                tokio::task::spawn_blocking(move || {
+                    allowed(&store).then(|| next_pending(&store)).flatten()
+                })
+                .await
+                .ok()
+                .flatten()
             };
             let Some(track) = next else {
                 let _ = tokio::time::timeout(RESCAN_INTERVAL, notify().notified()).await;
@@ -661,10 +691,11 @@ impl EnrichmentSource for DeezerSearch {
             {
                 let returned = detail["id"].as_u64().map(|value| value.to_string());
                 if returned.as_deref() == Some(id) {
-                    found.fields.isrc = found
-                        .fields
-                        .isrc
-                        .or_else(|| detail["isrc"].as_str().and_then(crate::recording_identity::normalize_isrc));
+                    found.fields.isrc = found.fields.isrc.or_else(|| {
+                        detail["isrc"]
+                            .as_str()
+                            .and_then(crate::recording_identity::normalize_isrc)
+                    });
                     let credits = detail["contributors"]
                         .as_array()
                         .into_iter()
@@ -674,7 +705,8 @@ impl EnrichmentSource for DeezerSearch {
                         .filter_map(|row| bounded(&row["name"]).map(|name| (name, None)))
                         .collect::<Vec<_>>();
                     if found.fields.artist_credits.is_empty() {
-                        found.fields.artist_credits = credit_rows(track, &credits).unwrap_or_default();
+                        found.fields.artist_credits =
+                            credit_rows(track, &credits).unwrap_or_default();
                     }
                 }
             }
@@ -730,8 +762,12 @@ pub(crate) fn parse_musicbrainz_search(body: &Value) -> Vec<CatalogCandidate> {
                     .as_u64()
                     .filter(|value| (1_000..=21_600_000).contains(value))
                     .map(|value| value as f64 / 1000.),
-                isrc: (isrcs.len() == 1).then(|| isrcs.into_iter().next()).flatten(),
-                album: (releases.len() == 1).then(|| releases.into_values().next()).flatten(),
+                isrc: (isrcs.len() == 1)
+                    .then(|| isrcs.into_iter().next())
+                    .flatten(),
+                album: (releases.len() == 1)
+                    .then(|| releases.into_values().next())
+                    .flatten(),
             })
         })
         .collect()
@@ -761,7 +797,11 @@ impl EnrichmentSource for MusicBrainzSearch {
         )
         .await
         .map_err(|_| ())?;
-        Ok(pick_exact(track, self.name(), &parse_musicbrainz_search(&body)))
+        Ok(pick_exact(
+            track,
+            self.name(),
+            &parse_musicbrainz_search(&body),
+        ))
     }
 }
 
@@ -780,7 +820,10 @@ mod tests {
             id: format!("import:{}", title.to_lowercase().replace(' ', "-")),
             provider: "import".into(),
             provider_id: title.to_lowercase().replace(' ', "-"),
-            source_url: format!("https://example.test/{}", title.to_lowercase().replace(' ', "-")),
+            source_url: format!(
+                "https://example.test/{}",
+                title.to_lowercase().replace(' ', "-")
+            ),
             title: title.into(),
             artist: artist.into(),
             provenance: json!({}),
@@ -798,7 +841,11 @@ mod tests {
         }
     }
 
-    struct Fixed(&'static str, Result<Outcome, ()>, std::sync::Arc<std::sync::atomic::AtomicUsize>);
+    struct Fixed(
+        &'static str,
+        Result<Outcome, ()>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    );
 
     #[async_trait::async_trait]
     impl EnrichmentSource for Fixed {
@@ -811,14 +858,23 @@ mod tests {
         }
     }
 
-    fn source(name: &'static str, outcome: Result<Outcome, ()>) -> (Arc<dyn EnrichmentSource>, Arc<std::sync::atomic::AtomicUsize>) {
+    fn source(
+        name: &'static str,
+        outcome: Result<Outcome, ()>,
+    ) -> (
+        Arc<dyn EnrichmentSource>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         (Arc::new(Fixed(name, outcome, calls.clone())), calls)
     }
 
     fn create_playlist(store: &Store, name: &str, tracks: &[Track]) -> String {
         let collection = store.create_collection(name).unwrap();
-        let saved = tracks.iter().map(|track| store.save_track(track).unwrap()).collect::<Vec<_>>();
+        let saved = tracks
+            .iter()
+            .map(|track| store.save_track(track).unwrap())
+            .collect::<Vec<_>>();
         store.add_to_collection(&collection.id, &saved).unwrap();
         collection.id
     }
@@ -826,27 +882,57 @@ mod tests {
     #[test]
     fn exact_match_requires_title_artist_and_runtime_and_rejects_disagreement() {
         let mut track = row("Teardrop", "Massive Attack");
-        let found = pick_exact(&track, "deezerSearch", &[
-            candidate("deezer:1", "Teardrop (Live)", "Massive Attack", 330.),
-            candidate("deezer:2", "Teardrop", "Elizabeth Fraser", 330.),
-            CatalogCandidate { album: Some("Mezzanine".into()), isrc: Some("GBAAA9800322".into()), ..candidate("deezer:3", "Teardrop", "Massive Attack", 330.) },
-        ]);
-        let Outcome::Found(found) = found else { panic!("{found:?}") };
+        let found = pick_exact(
+            &track,
+            "deezerSearch",
+            &[
+                candidate("deezer:1", "Teardrop (Live)", "Massive Attack", 330.),
+                candidate("deezer:2", "Teardrop", "Elizabeth Fraser", 330.),
+                CatalogCandidate {
+                    album: Some("Mezzanine".into()),
+                    isrc: Some("GBAAA9800322".into()),
+                    ..candidate("deezer:3", "Teardrop", "Massive Attack", 330.)
+                },
+            ],
+        );
+        let Outcome::Found(found) = found else {
+            panic!("{found:?}")
+        };
         assert_eq!(found.matched_id, "deezer:3");
         assert_eq!(found.fields.duration_seconds, Some(330.));
         assert_eq!(found.fields.isrc.as_deref(), Some("GBAAA9800322"));
         assert_eq!(found.fields.album.as_deref(), Some("Mezzanine"));
         // Two exact rows with different runtimes are ambiguous.
-        assert_eq!(pick_exact(&track, "deezerSearch", &[
-            candidate("deezer:4", "Teardrop", "Massive Attack", 330.),
-            candidate("deezer:5", "Teardrop", "Massive Attack", 410.),
-        ]), Outcome::Ambiguous);
+        assert_eq!(
+            pick_exact(
+                &track,
+                "deezerSearch",
+                &[
+                    candidate("deezer:4", "Teardrop", "Massive Attack", 330.),
+                    candidate("deezer:5", "Teardrop", "Massive Attack", 410.),
+                ]
+            ),
+            Outcome::Ambiguous
+        );
         // A saved runtime must agree.
         track.duration_seconds = Some(200.);
-        assert_eq!(pick_exact(&track, "deezerSearch", &[candidate("deezer:6", "Teardrop", "Massive Attack", 330.)]), Outcome::NotFound);
+        assert_eq!(
+            pick_exact(
+                &track,
+                "deezerSearch",
+                &[candidate("deezer:6", "Teardrop", "Massive Attack", 330.)]
+            ),
+            Outcome::NotFound
+        );
         // Agreeing runtimes keep the match but the saved runtime is not replaced.
         track.duration_seconds = Some(331.);
-        let Outcome::Found(found) = pick_exact(&track, "deezerSearch", &[candidate("deezer:7", "Teardrop", "Massive Attack", 330.)]) else { panic!() };
+        let Outcome::Found(found) = pick_exact(
+            &track,
+            "deezerSearch",
+            &[candidate("deezer:7", "Teardrop", "Massive Attack", 330.)],
+        ) else {
+            panic!()
+        };
         assert_eq!(found.fields.duration_seconds, None);
         assert!(found.confidence > 0.9);
     }
@@ -861,13 +947,24 @@ mod tests {
         let candidates = parse_musicbrainz_search(&body);
         assert_eq!(candidates[0].artist, "Manu Chao & Radio Bemba");
         let track = row("Clandestino", "Manu Chao & Radio Bemba");
-        let Outcome::Found(found) = pick_exact(&track, "musicbrainzSearch", &candidates) else { panic!() };
+        let Outcome::Found(found) = pick_exact(&track, "musicbrainzSearch", &candidates) else {
+            panic!()
+        };
         assert_eq!(found.fields.artist_credits.len(), 2);
         assert_eq!(found.fields.artist_credits[0]["joinPhrase"], " & ");
         assert_eq!(found.fields.duration_seconds, Some(148.));
         // The same recording does not match a different saved artist.
-        assert_eq!(pick_exact(&row("Clandestino", "Manu Chao"), "musicbrainzSearch", &candidates), Outcome::NotFound);
-        let deezer = parse_deezer_search(&json!({"data":[{"id":3135556,"title":"Clandestino","duration":148,"artist":{"name":"Manu Chao"},"album":{"title":"Clandestino"}}]}));
+        assert_eq!(
+            pick_exact(
+                &row("Clandestino", "Manu Chao"),
+                "musicbrainzSearch",
+                &candidates
+            ),
+            Outcome::NotFound
+        );
+        let deezer = parse_deezer_search(
+            &json!({"data":[{"id":3135556,"title":"Clandestino","duration":148,"artist":{"name":"Manu Chao"},"album":{"title":"Clandestino"}}]}),
+        );
         assert_eq!(deezer[0].id, "deezer:3135556");
         assert_eq!(deezer[0].duration_seconds, Some(148.));
     }
@@ -879,26 +976,47 @@ mod tests {
         create_playlist(&store, "Mine", std::slice::from_ref(&track));
         let saved = store.get_track(&track.id).unwrap().unwrap();
         assert!(needs(&saved).is_some());
-        let (deezer, _) = source("deezerSearch", Ok(Outcome::Found(Found {
-            source: "deezerSearch", confidence: 0.85, matched_id: "deezer:1".into(),
-            fields: EnrichmentFields {
-                duration_seconds: Some(275.), isrc: Some("FR6V80300017".into()), album: Some("Miss Perfumado".into()),
-                artist_credits: vec![json!({"name":"Cesária Évora","role":"artist credit","provenance":"playlistEnrichment"})],
-            },
-        })));
-        assert_eq!(enrich_track(&store, &saved, &[deezer]).await, TrackOutcome::Filled);
+        let (deezer, _) = source(
+            "deezerSearch",
+            Ok(Outcome::Found(Found {
+                source: "deezerSearch",
+                confidence: 0.85,
+                matched_id: "deezer:1".into(),
+                fields: EnrichmentFields {
+                    duration_seconds: Some(275.),
+                    isrc: Some("FR6V80300017".into()),
+                    album: Some("Miss Perfumado".into()),
+                    artist_credits: vec![
+                        json!({"name":"Cesária Évora","role":"artist credit","provenance":"playlistEnrichment"}),
+                    ],
+                },
+            })),
+        );
+        assert_eq!(
+            enrich_track(&store, &saved, &[deezer]).await,
+            TrackOutcome::Filled
+        );
         let enriched = store.get_track(&track.id).unwrap().unwrap();
         assert_eq!(enriched.duration_seconds, Some(275.));
         assert_eq!(enriched.isrc.as_deref(), Some("FR6V80300017"));
         assert_eq!(enriched.album.as_deref(), Some("Miss Perfumado"));
-        assert_eq!(enriched.provenance["artistCredits"][0]["name"], "Cesária Évora");
+        assert_eq!(
+            enriched.provenance["artistCredits"][0]["name"],
+            "Cesária Évora"
+        );
         let record = &enriched.provenance["playlistEnrichment"];
         assert_eq!(record["source"], "deezerSearch");
         assert_eq!(record["confidence"], 0.85);
-        assert_eq!(record["fields"], json!(["durationSeconds", "isrc", "album", "artistCredits"]));
+        assert_eq!(
+            record["fields"],
+            json!(["durationSeconds", "isrc", "album", "artistCredits"])
+        );
         assert!(needs(&enriched).is_none());
         let progress = progress(&store);
-        assert_eq!((progress.done, progress.remaining, progress.skipped), (1, 0, 0));
+        assert_eq!(
+            (progress.done, progress.remaining, progress.skipped),
+            (1, 0, 0)
+        );
     }
 
     #[tokio::test]
@@ -914,10 +1032,14 @@ mod tests {
         store.update_track(&edited).unwrap();
         let saved = store.get_track(&track.id).unwrap().unwrap();
         let found = EnrichmentFields {
-            duration_seconds: Some(200.), isrc: Some("FRZ039800212".into()), album: Some("Other Album".into()),
+            duration_seconds: Some(200.),
+            isrc: Some("FRZ039800212".into()),
+            album: Some("Other Album".into()),
             artist_credits: vec![json!({"name":"Manu Chao","role":"artist credit"})],
         };
-        let written = store.apply_playlist_enrichment(&saved.id, &found, &json!({"source":"test"})).unwrap();
+        let written = store
+            .apply_playlist_enrichment(&saved.id, &found, &json!({"source":"test"}))
+            .unwrap();
         assert_eq!(written, vec!["artistCredits"]);
         let after = store.get_track(&track.id).unwrap().unwrap();
         assert_eq!(after.duration_seconds, Some(158.));
@@ -934,21 +1056,33 @@ mod tests {
         let (first, first_calls) = source("catalogIdentity", Ok(Outcome::NotFound));
         let (second, second_calls) = source("deezerSearch", Ok(Outcome::Ambiguous));
         let (third, _) = source("musicbrainzSearch", Ok(Outcome::NotFound));
-        assert_eq!(enrich_track(&store, &saved, &[first, second, third]).await, TrackOutcome::Ambiguous);
+        assert_eq!(
+            enrich_track(&store, &saved, &[first, second, third]).await,
+            TrackOutcome::Ambiguous
+        );
         assert_eq!(first_calls.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert_eq!(second_calls.load(std::sync::atomic::Ordering::Relaxed), 1);
         let after = store.get_track(&track.id).unwrap().unwrap();
         assert!(after.duration_seconds.is_none());
         assert!(after.provenance["playlistEnrichment"].is_null());
         let progress = progress(&store);
-        assert_eq!((progress.done, progress.remaining, progress.skipped), (0, 0, 1));
-        assert!(next_pending(&store).is_none(), "a skipped track is not retried this month");
+        assert_eq!(
+            (progress.done, progress.remaining, progress.skipped),
+            (0, 0, 1)
+        );
+        assert!(
+            next_pending(&store).is_none(),
+            "a skipped track is not retried this month"
+        );
         // A transient failure is not remembered.
         let other = row("Bamboleo", "Gipsy Kings");
         create_playlist(&store, "Second", std::slice::from_ref(&other));
         let saved = store.get_track(&other.id).unwrap().unwrap();
         let (failing, _) = source("deezerSearch", Err(()));
-        assert_eq!(enrich_track(&store, &saved, &[failing]).await, TrackOutcome::Failed);
+        assert_eq!(
+            enrich_track(&store, &saved, &[failing]).await,
+            TrackOutcome::Failed
+        );
         assert_eq!(next_pending(&store).map(|track| track.id), Some(other.id));
     }
 
@@ -967,9 +1101,14 @@ mod tests {
                 &json!({"bindings":[{"id":"b1","provider":"spotify","localCollectionId":bound}]}),
             )
             .unwrap();
-        store.insert_test_browser_import_payload(&json!({"collectionId": chart})).unwrap();
+        store
+            .insert_test_browser_import_payload(&json!({"collectionId": chart}))
+            .unwrap();
         assert_eq!(store.user_created_playlist_ids().unwrap(), vec![own]);
-        let ids = scope_tracks(&store).into_iter().map(|track| track.id).collect::<Vec<_>>();
+        let ids = scope_tracks(&store)
+            .into_iter()
+            .map(|track| track.id)
+            .collect::<Vec<_>>();
         assert_eq!(ids, vec![mine.id]);
         assert_eq!(progress(&store).remaining, 1);
     }

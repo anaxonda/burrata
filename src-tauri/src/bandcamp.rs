@@ -46,7 +46,10 @@ pub(crate) fn is_original_browser_track_link(track: &Track) -> bool {
     if track.provider != "bandcamp"
         || provenance["browserImport"] != true
         || provenance["captureProvider"] != "bandcamp"
-        || !matches!(provenance["sourceKind"].as_str(), Some("album" | "playlist" | "collection"))
+        || !matches!(
+            provenance["sourceKind"].as_str(),
+            Some("album" | "playlist" | "collection")
+        )
         || provenance["playbackMode"] != "lookup"
         || ["playbackMode", "sourceUrl", "durationSeconds", "album"]
             .iter()
@@ -133,7 +136,8 @@ fn artist_release_source(track: &Track, candidate: &Candidate) -> Option<ArtistR
     if track.provider != "bandcamp" || !exact_source_request_fields_match(track, candidate) {
         return None;
     }
-    track.duration_seconds
+    track
+        .duration_seconds
         .filter(|duration| (1.0..=86_400.0).contains(duration))?;
     let source: ArtistReleaseSource =
         serde_json::from_value(track.provenance.get("bandcampArtistRelease")?.clone()).ok()?;
@@ -141,21 +145,27 @@ fn artist_release_source(track: &Track, candidate: &Candidate) -> Option<ArtistR
     canonical_numeric_id(&source.release_id)?;
     let page = validate_track_page_url(&track.source_url).ok()?;
     let release_matches = match source.kind {
-        ArtistReleaseKind::Album => validate_album_page_url(&source.release_url).ok().is_some_and(
-            |album| album.as_str() == source.release_url && page.origin() == album.origin(),
-        ),
-        ArtistReleaseKind::Track => source.release_id == source.track_id && page.as_str() == source.release_url,
+        ArtistReleaseKind::Album => validate_album_page_url(&source.release_url)
+            .ok()
+            .is_some_and(|album| {
+                album.as_str() == source.release_url && page.origin() == album.origin()
+            }),
+        ArtistReleaseKind::Track => {
+            source.release_id == source.track_id && page.as_str() == source.release_url
+        }
     };
     (source.track_id == track.provider_id && release_matches).then_some(source)
 }
 
 pub(crate) fn needs_fresh_exact_source(track: &Track, candidate: &Candidate) -> bool {
-    is_exact_direct_source_request(track, candidate) || artist_release_source(track, candidate).is_some()
+    is_exact_direct_source_request(track, candidate)
+        || artist_release_source(track, candidate).is_some()
 }
 
 pub(crate) fn requires_exact_download_proof(track: &Track, candidate: &Candidate) -> bool {
     needs_fresh_exact_source(track, candidate)
-        || track.provider == "bandcamp" && candidate.provider == "bandcamp"
+        || track.provider == "bandcamp"
+            && candidate.provider == "bandcamp"
             && (track.id == candidate.id || track.source_url == candidate.url)
             && track.provenance.get("bandcampArtistRelease").is_some()
 }
@@ -195,16 +205,23 @@ pub(crate) fn exact_direct_source_identity_matches(
     };
     if let Some(release) = release {
         let release_verified = match release.kind {
-            ArtistReleaseKind::Album => metadata["albumId"].as_u64() == canonical_numeric_id(&release.release_id)
-                && metadata["albumUrl"].as_str()
-                    .and_then(|raw| validate_album_page_url(raw).ok())
-                    .zip(validate_album_page_url(&release.release_url).ok())
-                    .is_some_and(|(fresh, saved)| fresh.origin() == saved.origin()),
-            ArtistReleaseKind::Track => audio.resolved_provider_id.as_deref() == Some(release.release_id.as_str()),
+            ArtistReleaseKind::Album => {
+                metadata["albumId"].as_u64() == canonical_numeric_id(&release.release_id)
+                    && metadata["albumUrl"]
+                        .as_str()
+                        .and_then(|raw| validate_album_page_url(raw).ok())
+                        .zip(validate_album_page_url(&release.release_url).ok())
+                        .is_some_and(|(fresh, saved)| fresh.origin() == saved.origin())
+            }
+            ArtistReleaseKind::Track => {
+                audio.resolved_provider_id.as_deref() == Some(release.release_id.as_str())
+            }
         };
         if !release_verified
             || metadata["bandId"].as_u64() != canonical_numeric_id(&release.band_id)
-            || track.duration_seconds.is_none_or(|expected| (duration - expected).abs() > 1.0)
+            || track
+                .duration_seconds
+                .is_none_or(|expected| (duration - expected).abs() > 1.0)
         {
             return false;
         }
@@ -240,7 +257,9 @@ pub(crate) fn page_band_id(html: &str) -> Option<u64> {
     if markers.next().is_some() {
         return None;
     }
-    serde_json::from_str::<Value>(data).ok()?["id"].as_u64().filter(|id| *id > 0)
+    serde_json::from_str::<Value>(data).ok()?["id"]
+        .as_u64()
+        .filter(|id| *id > 0)
 }
 
 fn has_explicit_source_intent(track: &Track) -> bool {
@@ -724,23 +743,36 @@ mod tests {
         metadata["albumId"] = 456.into();
         metadata["albumUrl"] = "https://lucassanttana.bandcamp.com/album/record".into();
         assert!(!is_exact_direct_source_request(&track, &candidate));
-        assert!(exact_direct_source_identity_matches(&track, &candidate, &audio));
+        assert!(exact_direct_source_identity_matches(
+            &track, &candidate, &audio
+        ));
 
         for (field, wrong) in [
             ("bandId", serde_json::json!(124)),
             ("albumId", serde_json::json!(457)),
-            ("albumUrl", serde_json::json!("https://other.bandcamp.com/album/record")),
+            (
+                "albumUrl",
+                serde_json::json!("https://other.bandcamp.com/album/record"),
+            ),
         ] {
             let mut mismatched = audio.clone();
             mismatched.source_metadata.as_mut().unwrap()[field] = wrong;
-            assert!(!exact_direct_source_identity_matches(&track, &candidate, &mismatched));
+            assert!(!exact_direct_source_identity_matches(
+                &track,
+                &candidate,
+                &mismatched
+            ));
         }
         audio.source_metadata.as_mut().unwrap()["albumUrl"] =
             "https://lucassanttana.bandcamp.com/album/renamed-record".into();
         audio.duration_seconds = Some(198.75);
-        assert!(exact_direct_source_identity_matches(&track, &candidate, &audio));
+        assert!(exact_direct_source_identity_matches(
+            &track, &candidate, &audio
+        ));
         audio.duration_seconds = Some(198.76);
-        assert!(!exact_direct_source_identity_matches(&track, &candidate, &audio));
+        assert!(!exact_direct_source_identity_matches(
+            &track, &candidate, &audio
+        ));
     }
 
     #[test]
@@ -758,9 +790,13 @@ mod tests {
             }
         });
         audio.source_metadata.as_mut().unwrap()["bandId"] = 123.into();
-        assert!(exact_direct_source_identity_matches(&track, &candidate, &audio));
+        assert!(exact_direct_source_identity_matches(
+            &track, &candidate, &audio
+        ));
         track.provenance["bandcampArtistRelease"]["releaseId"] = "2065435072".into();
-        assert!(!exact_direct_source_identity_matches(&track, &candidate, &audio));
+        assert!(!exact_direct_source_identity_matches(
+            &track, &candidate, &audio
+        ));
     }
 
     #[test]

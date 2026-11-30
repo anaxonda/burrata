@@ -117,7 +117,10 @@ impl Store {
             ))
             .map_err(err)?;
         let rows = statement
-            .query_map(params![source_key, MAX_BOOKMARKS_PER_SOURCE], bookmark_from_row)
+            .query_map(
+                params![source_key, MAX_BOOKMARKS_PER_SOURCE],
+                bookmark_from_row,
+            )
             .map_err(err)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(err)?;
@@ -231,7 +234,8 @@ impl Store {
         let offset = offset as i64;
         let query = query.map(str::trim).filter(|value| !value.is_empty());
         let pattern = query.map(|value| like_pattern(&value.chars().take(200).collect::<String>()));
-        let filter = "(?1 IS NULL OR lower(name) LIKE ?1 ESCAPE '\\' OR lower(note) LIKE ?1 ESCAPE '\\'
+        let filter =
+            "(?1 IS NULL OR lower(name) LIKE ?1 ESCAPE '\\' OR lower(note) LIKE ?1 ESCAPE '\\'
             OR lower(coalesce(json_extract(track_snapshot,'$.title'),'')) LIKE ?1 ESCAPE '\\'
             OR lower(coalesce(json_extract(track_snapshot,'$.artist'),'')) LIKE ?1 ESCAPE '\\')";
         let conn = self.lock_connection()?;
@@ -309,10 +313,18 @@ mod tests {
             .create_track_bookmark("key-b", None, &track("Other"), 10.0, Some("Drop"))
             .unwrap();
         let listed = store.list_track_bookmarks("key-a").unwrap();
-        assert_eq!(listed.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["Intro", "Bookmark 2:05"]);
+        assert_eq!(
+            listed.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(),
+            ["Intro", "Bookmark 2:05"]
+        );
 
-        let updated = store.update_track_bookmark(&first.id, "Chorus", "great part").unwrap();
-        assert_eq!((updated.name.as_str(), updated.note.as_str()), ("Chorus", "great part"));
+        let updated = store
+            .update_track_bookmark(&first.id, "Chorus", "great part")
+            .unwrap();
+        assert_eq!(
+            (updated.name.as_str(), updated.note.as_str()),
+            ("Chorus", "great part")
+        );
         assert!(store.update_track_bookmark(&first.id, "   ", "x").is_err());
 
         assert!(store.delete_track_bookmark(&first.id).unwrap());
@@ -323,29 +335,53 @@ mod tests {
     #[test]
     fn rejects_invalid_positions() {
         let (_dir, store) = store();
-        assert!(store.create_track_bookmark("k", None, &track("A"), -1.0, None).is_err());
-        assert!(store.create_track_bookmark("k", None, &track("A"), f64::INFINITY, None).is_err());
-        assert!(store.create_track_bookmark("k", None, &track("A"), 9999.0, None).is_err());
-        assert!(store.create_track_bookmark("", None, &track("A"), 1.0, None).is_err());
+        assert!(store
+            .create_track_bookmark("k", None, &track("A"), -1.0, None)
+            .is_err());
+        assert!(store
+            .create_track_bookmark("k", None, &track("A"), f64::INFINITY, None)
+            .is_err());
+        assert!(store
+            .create_track_bookmark("k", None, &track("A"), 9999.0, None)
+            .is_err());
+        assert!(store
+            .create_track_bookmark("", None, &track("A"), 1.0, None)
+            .is_err());
     }
 
     #[test]
     fn library_listing_filters_and_pages() {
         let (_dir, store) = store();
-        store.create_track_bookmark("k1", None, &track("Sunrise"), 1.0, Some("Start")).unwrap();
-        let second = store.create_track_bookmark("k1", None, &track("Sunrise"), 2.0, Some("Peak")).unwrap();
-        store.update_track_bookmark(&second.id, "Peak", "100% energy_drop").unwrap();
-        store.create_track_bookmark("k2", None, &track("Night"), 3.0, Some("End")).unwrap();
+        store
+            .create_track_bookmark("k1", None, &track("Sunrise"), 1.0, Some("Start"))
+            .unwrap();
+        let second = store
+            .create_track_bookmark("k1", None, &track("Sunrise"), 2.0, Some("Peak"))
+            .unwrap();
+        store
+            .update_track_bookmark(&second.id, "Peak", "100% energy_drop")
+            .unwrap();
+        store
+            .create_track_bookmark("k2", None, &track("Night"), 3.0, Some("End"))
+            .unwrap();
 
         let all = store.list_all_track_bookmarks(None, 50, 0).unwrap();
         assert_eq!(all.total, 3);
-        let by_title = store.list_all_track_bookmarks(Some("sunrise"), 50, 0).unwrap();
+        let by_title = store
+            .list_all_track_bookmarks(Some("sunrise"), 50, 0)
+            .unwrap();
         assert_eq!(by_title.total, 2);
         let by_note = store.list_all_track_bookmarks(Some("100%"), 50, 0).unwrap();
         assert_eq!(by_note.items.len(), 1);
         assert_eq!(by_note.items[0].id, second.id);
         // LIKE wildcards in the query are literal.
-        assert_eq!(store.list_all_track_bookmarks(Some("_"), 50, 0).unwrap().total, 1);
+        assert_eq!(
+            store
+                .list_all_track_bookmarks(Some("_"), 50, 0)
+                .unwrap()
+                .total,
+            1
+        );
         let page = store.list_all_track_bookmarks(None, 2, 2).unwrap();
         assert_eq!((page.total, page.items.len()), (3, 1));
     }

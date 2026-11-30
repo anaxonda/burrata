@@ -470,7 +470,9 @@ fn parse_ui_navigation_request(arguments: &Value) -> Result<UiNavigationTarget, 
                 return Ok(UiNavigationTarget::LibraryTab(tab.to_owned()));
             }
         }
-        return Err(ToolError::bad("A supported libraryTab requires only view=library"));
+        return Err(ToolError::bad(
+            "A supported libraryTab requires only view=library",
+        ));
     }
     if object.len() != 1 {
         return Err(ToolError::bad("UI navigation accepts exactly one target"));
@@ -609,7 +611,8 @@ fn sanitize_classical_page(value: &Value) -> Option<Value> {
             .take(MAX_CLASSICAL_PAGE_WORKS)
             .filter_map(|work| {
                 let work = work.as_object()?;
-                let mut row = json!({"key": text(work.get("key")?)?, "title": text(work.get("title")?)?});
+                let mut row =
+                    json!({"key": text(work.get("key")?)?, "title": text(work.get("title")?)?});
                 if let Some(catalogue) = work.get("catalogue").and_then(library_classical_text) {
                     row["catalogue"] = json!(catalogue);
                 }
@@ -647,7 +650,9 @@ fn parse_catalog_release_identity(value: &Value, is_release: bool) -> Result<Art
             .is_ok_and(|parsed| parsed > 0 && parsed.to_string() == id),
         "bandcamp" if is_release => id.split_once(':').is_some_and(|(kind, raw)| {
             matches!(kind, "album" | "track")
-                && raw.parse::<u64>().is_ok_and(|parsed| parsed > 0 && parsed.to_string() == raw)
+                && raw
+                    .parse::<u64>()
+                    .is_ok_and(|parsed| parsed > 0 && parsed.to_string() == raw)
         }),
         "bandcamp" => crate::bandcamp_artist_http::native_artist_origin(id)
             .is_some_and(|url| url.origin().ascii_serialization() == id),
@@ -2937,7 +2942,11 @@ fn parse_search_control_arguments(action: &str, arguments: &Value) -> Result<Val
             payload["enabled"] = json!(enabled);
         }
         "play" | "open_card" => {
-            let token_key = if action == "play" { "occurrenceToken" } else { "cardToken" };
+            let token_key = if action == "play" {
+                "occurrenceToken"
+            } else {
+                "cardToken"
+            };
             let revision = object
                 .get("revision")
                 .and_then(Value::as_str)
@@ -2974,9 +2983,13 @@ fn search_control_completion_expired(
 ) -> bool {
     let status = result.get("status").and_then(Value::as_str).unwrap_or("");
     let acted_at_ms = match (action, status) {
-        ("inspect" | "inspect_cards", "ready") => result.get("observedAtMs").and_then(Value::as_u64),
+        ("inspect" | "inspect_cards", "ready") => {
+            result.get("observedAtMs").and_then(Value::as_u64)
+        }
         ("set_continue", "complete") => result.get("appliedAtMs").and_then(Value::as_u64),
-        ("play" | "open_card", "dispatched") => result.get("dispatchedAtMs").and_then(Value::as_u64),
+        ("play" | "open_card", "dispatched") => {
+            result.get("dispatchedAtMs").and_then(Value::as_u64)
+        }
         _ => None,
     };
     if matches!(
@@ -3114,9 +3127,13 @@ fn sanitize_search_control_result(action: &str, result: &Value) -> Result<Value,
                 for value in sources {
                     let id = value
                         .as_str()
-                        .filter(|id| !matches!(*id, "all" | "merged") && SEARCH_UI_SOURCE_IDS.contains(id))
+                        .filter(|id| {
+                            !matches!(*id, "all" | "merged") && SEARCH_UI_SOURCE_IDS.contains(id)
+                        })
                         .ok_or("invalid unavailable source")?;
-                    if (!matches!(source, "all" | "merged") && id != source) || unavailable.contains(&id) {
+                    if (!matches!(source, "all" | "merged") && id != source)
+                        || unavailable.contains(&id)
+                    {
                         return Err("invalid unavailable source".into());
                     }
                     unavailable.push(id);
@@ -3149,7 +3166,8 @@ fn sanitize_search_control_result(action: &str, result: &Value) -> Result<Value,
                     .as_str()
                     .filter(|v| v.len() <= 300)
                     .ok_or_else(|| "invalid title".to_string())?;
-                safe_cards.push(json!({"cardToken":token,"sourceId":source,"kind":kind,"title":title}));
+                safe_cards
+                    .push(json!({"cardToken":token,"sourceId":source,"kind":kind,"title":title}));
             }
             let mut response = json!({
                 "status":"ready","revision":revision,"total":total,"offset":offset,
@@ -3161,41 +3179,72 @@ fn sanitize_search_control_result(action: &str, result: &Value) -> Result<Value,
                         .as_u64()
                         .filter(|v| *v <= 1_000_000)
                         .ok_or_else(|| "invalid group total".to_string())?;
-                    let groups = groups.as_array()
-                        .filter(|v| v.len() <= 40 && v.len() as u64 <= group_total.saturating_sub(offset))
+                    let groups = groups
+                        .as_array()
+                        .filter(|v| {
+                            v.len() <= 40 && v.len() as u64 <= group_total.saturating_sub(offset)
+                        })
                         .ok_or_else(|| "invalid groups".to_string())?;
-                    let read_label = |value: &Value, limit| value.as_str()
-                        .filter(|v| v.len() <= limit)
-                        .map(str::to_owned)
-                        .ok_or_else(|| "invalid group label".to_string());
+                    let read_label = |value: &Value, limit| {
+                        value
+                            .as_str()
+                            .filter(|v| v.len() <= limit)
+                            .map(str::to_owned)
+                            .ok_or_else(|| "invalid group label".to_string())
+                    };
                     let mut safe_groups = Vec::with_capacity(groups.len());
                     for group in groups {
-                        let kind = group["kind"].as_str()
-                            .filter(|kind| matches!(*kind, "track" | "artist" | "album" | "video" | "set" | "playlist" | "profile" | "channel"))
+                        let kind = group["kind"]
+                            .as_str()
+                            .filter(|kind| {
+                                matches!(
+                                    *kind,
+                                    "track"
+                                        | "artist"
+                                        | "album"
+                                        | "video"
+                                        | "set"
+                                        | "playlist"
+                                        | "profile"
+                                        | "channel"
+                                )
+                            })
                             .ok_or_else(|| "invalid group kind".to_string())?;
-                        let count = group["memberCount"].as_u64()
+                        let count = group["memberCount"]
+                            .as_u64()
                             .filter(|count| (1..=1_000_000).contains(count))
                             .ok_or_else(|| "invalid group member count".to_string())?;
-                        let members = group["members"].as_array()
+                        let members = group["members"]
+                            .as_array()
                             .filter(|members| members.len() as u64 == count.min(24))
                             .ok_or_else(|| "invalid group members".to_string())?;
                         let mut safe_members = Vec::with_capacity(members.len());
                         for member in members {
-                            let source = member["sourceId"].as_str()
-                                .filter(|source| (SEARCH_UI_SOURCE_IDS.contains(source) || matches!(*source, "beatport" | "traxsource")) && !matches!(*source, "all" | "merged"))
+                            let source = member["sourceId"]
+                                .as_str()
+                                .filter(|source| {
+                                    (SEARCH_UI_SOURCE_IDS.contains(source)
+                                        || matches!(*source, "beatport" | "traxsource"))
+                                        && !matches!(*source, "all" | "merged")
+                                })
                                 .ok_or_else(|| "invalid member source".to_string())?;
-                            safe_members.push(json!({"sourceId":source,"title":read_label(&member["title"], 160)?,
-                                "subtitle":read_label(&member["subtitle"], 160)?}));
+                            safe_members.push(
+                                json!({"sourceId":source,"title":read_label(&member["title"], 160)?,
+                                "subtitle":read_label(&member["subtitle"], 160)?}),
+                            );
                         }
-                        safe_groups.push(json!({"kind":kind,"title":read_label(&group["title"], 300)?,
-                            "memberCount":count,"members":safe_members}));
+                        safe_groups.push(
+                            json!({"kind":kind,"title":read_label(&group["title"], 300)?,
+                            "memberCount":count,"members":safe_members}),
+                        );
                     }
                     Ok((group_total, safe_groups))
                 })();
                 match validated {
                     Ok((group_total, groups)) => {
                         response["groupTotal"] = json!(group_total);
-                        response["groupsHaveMore"] = json!(offset + (groups.len() as u64) < group_total);
+                        response["groupsHaveMore"] =
+                            json!(offset + (groups.len() as u64) < group_total);
                         response["groups"] = json!(groups);
                     }
                     Err(_) => response["groupsError"] = json!("invalid_group_membership"),
@@ -3837,9 +3886,9 @@ fn sanitize_startup_timings(value: &Value) -> Option<Value> {
     for (key, value) in object.iter().take(64) {
         let valid_key = !key.is_empty()
             && key.len() <= 64
-            && key
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':'));
+            && key.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':')
+            });
         let Some(ms) = value.as_f64() else { continue };
         if valid_key && ms.is_finite() && (0.0..=3_600_000.0).contains(&ms) {
             safe.insert(key.clone(), json!(ms.round()));
@@ -4031,7 +4080,12 @@ impl AutomationService {
         if let Ok(settings) = self.store.settings() {
             insert_automation_matching_level(&mut status, &settings);
         }
-        if let Some(timings) = self.startup_timings.lock().ok().and_then(|value| value.clone()) {
+        if let Some(timings) = self
+            .startup_timings
+            .lock()
+            .ok()
+            .and_then(|value| value.clone())
+        {
             if let Some(object) = status.as_object_mut() {
                 object.insert("startupTimings".into(), timings);
             }
@@ -6203,9 +6257,11 @@ impl AutomationService {
             }
             "get_playlist_enrichment_status" => {
                 let store = self.store.clone();
-                json!(tokio::task::spawn_blocking(move || crate::playlist_enrichment::status(&store))
-                    .await
-                    .map_err(|e| ToolError::failed(e.to_string()))?)
+                json!(
+                    tokio::task::spawn_blocking(move || crate::playlist_enrichment::status(&store))
+                        .await
+                        .map_err(|e| ToolError::failed(e.to_string()))?
+                )
             }
             "set_playlist_enrichment_enabled" => {
                 let enabled = a
@@ -6929,7 +6985,9 @@ impl AutomationService {
                 }
                 json!({"items":found.into_iter().map(safe_track).collect::<Vec<_>>(),"warnings":warnings,"pages":pages,"partial":pages.iter().any(|page|!page.complete)})
             }
-            "search_artists" => search_artist_payload(&self.artists, self.connections.clone(), &a).await?,
+            "search_artists" => {
+                search_artist_payload(&self.artists, self.connections.clone(), &a).await?
+            }
             "get_artist_discography" => {
                 let artist = artist_arg(&a)?;
                 let cursor = cursor_arg(&a)?;
@@ -6946,7 +7004,12 @@ impl AutomationService {
                 let cursor = cursor_arg(&a)?;
                 let found = self
                     .artists
-                    .get_release_editions(&release, &artist, cursor, &self.artist_credentials().await?)
+                    .get_release_editions(
+                        &release,
+                        &artist,
+                        cursor,
+                        &self.artist_credentials().await?,
+                    )
                     .await
                     .map_err(ToolError::failed)?;
                 json!(found)
@@ -6955,10 +7018,17 @@ impl AutomationService {
                 let artist = artist_arg(&a)?;
                 let release = release_arg(&a)?;
                 let tracks = if release.release.provider == "bandcamp" {
-                    crate::collection_sources::get_bandcamp_release_tracks(&release.source_url, &release.release.id).await
+                    crate::collection_sources::get_bandcamp_release_tracks(
+                        &release.source_url,
+                        &release.release.id,
+                    )
+                    .await
                 } else {
-                    self.artists.get_release_tracks(&release, &artist, &self.artist_credentials().await?).await
-                }.map_err(ToolError::failed)?;
+                    self.artists
+                        .get_release_tracks(&release, &artist, &self.artist_credentials().await?)
+                        .await
+                }
+                .map_err(ToolError::failed)?;
                 let mut saved = Vec::with_capacity(tracks.len());
                 for track in tracks {
                     let track = self.store.cache_track(&track).map_err(ToolError::failed)?;
@@ -7427,16 +7497,31 @@ impl AutomationService {
                 require_no_arguments(&a, name)?;
                 let manager = crate::youtube_support::global()
                     .ok_or_else(|| ToolError::failed("YouTube support is not initialized"))?;
-                serde_json::to_value(manager.status().await).map_err(|error| ToolError::failed(error.to_string()))?
+                serde_json::to_value(manager.status().await)
+                    .map_err(|error| ToolError::failed(error.to_string()))?
             }
             "check_youtube_support_update" => {
                 let manager = crate::youtube_support::global()
                     .ok_or_else(|| ToolError::failed("YouTube support is not initialized"))?;
-                let check = match a.get("channel").and_then(Value::as_str).unwrap_or("recommended") {
+                let check = match a
+                    .get("channel")
+                    .and_then(Value::as_str)
+                    .unwrap_or("recommended")
+                {
                     "recommended" => manager.check_recommended_update().await,
-                    "stable" => manager.check_stable_update().await.map_err(ToolError::failed)?,
-                    "nightly" => manager.check_advanced_update().await.map_err(ToolError::failed)?,
-                    _ => return Err(ToolError::bad("channel must be recommended, stable or nightly")),
+                    "stable" => manager
+                        .check_stable_update()
+                        .await
+                        .map_err(ToolError::failed)?,
+                    "nightly" => manager
+                        .check_advanced_update()
+                        .await
+                        .map_err(ToolError::failed)?,
+                    _ => {
+                        return Err(ToolError::bad(
+                            "channel must be recommended, stable or nightly",
+                        ))
+                    }
                 };
                 serde_json::to_value(check).map_err(|error| ToolError::failed(error.to_string()))?
             }
@@ -7451,11 +7536,20 @@ impl AutomationService {
                     .iter()
                     .any(|job| !matches!(job.state.as_str(), "completed" | "failed" | "cancelled"))
                 {
-                    return Err(ToolError::failed("Finish or cancel active downloads before changing YouTube support"));
+                    return Err(ToolError::failed(
+                        "Finish or cancel active downloads before changing YouTube support",
+                    ));
                 }
-                let channel = a.get("channel").and_then(Value::as_str).unwrap_or("recommended");
+                let channel = a
+                    .get("channel")
+                    .and_then(Value::as_str)
+                    .unwrap_or("recommended");
                 let managed = crate::acquisition::uses_managed_ytdlp(
-                    &self.store.settings().map_err(ToolError::failed)?.yt_dlp_path,
+                    &self
+                        .store
+                        .settings()
+                        .map_err(ToolError::failed)?
+                        .yt_dlp_path,
                 );
                 let status = match channel {
                     "recommended" => manager.update_recommended().await,
@@ -7464,24 +7558,41 @@ impl AutomationService {
                     }
                     "stable" => manager.update_stable(|_| {}).await,
                     "nightly" => manager.update_advanced(|_| {}).await,
-                    _ => return Err(ToolError::bad("channel must be recommended, stable or nightly")),
+                    _ => {
+                        return Err(ToolError::bad(
+                            "channel must be recommended, stable or nightly",
+                        ))
+                    }
                 }
                 .map_err(ToolError::failed)?;
                 let _ = self.app.emit("youtube-support-changed", ());
-                serde_json::to_value(status).map_err(|error| ToolError::failed(error.to_string()))?
+                serde_json::to_value(status)
+                    .map_err(|error| ToolError::failed(error.to_string()))?
             }
             "create_track_bookmark" => {
                 // Same keying as the seek-bar context menu, for automated checks.
-                let track_id = a.get("trackId").and_then(Value::as_str).ok_or_else(|| ToolError::bad("trackId is required"))?;
-                let position = a.get("positionSeconds").and_then(Value::as_f64).ok_or_else(|| ToolError::bad("positionSeconds is required"))?;
+                let track_id = a
+                    .get("trackId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ToolError::bad("trackId is required"))?;
+                let position = a
+                    .get("positionSeconds")
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| ToolError::bad("positionSeconds is required"))?;
                 let name = a.get("name").and_then(Value::as_str);
-                let track = self.store.get_track(track_id).map_err(ToolError::failed)?.ok_or_else(|| ToolError::bad("Track not found"))?;
-                let key = crate::track_bookmark_source_key(&self.store, &track).map_err(ToolError::failed)?;
+                let track = self
+                    .store
+                    .get_track(track_id)
+                    .map_err(ToolError::failed)?
+                    .ok_or_else(|| ToolError::bad("Track not found"))?;
+                let key = crate::track_bookmark_source_key(&self.store, &track)
+                    .map_err(ToolError::failed)?;
                 let bookmark = self
                     .store
                     .create_track_bookmark(&key, Some(track.id.as_str()), &track, position, name)
                     .map_err(ToolError::failed)?;
-                serde_json::to_value(bookmark).map_err(|error| ToolError::failed(error.to_string()))?
+                serde_json::to_value(bookmark)
+                    .map_err(|error| ToolError::failed(error.to_string()))?
             }
             "list_library_entities" => {
                 let kind = a.get("kind").and_then(Value::as_str).unwrap_or("artist");
@@ -8511,7 +8622,11 @@ fn queue_undo_token(arguments: &Value) -> Result<String, ToolError> {
         .get("token")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|token| !token.is_empty() && token.len() <= 64 && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .filter(|token| {
+            !token.is_empty()
+                && token.len() <= 64
+                && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
         .map(str::to_owned)
         .ok_or_else(|| ToolError::bad("token must be the queueUndo.token from playback_state"))
 }
@@ -8706,7 +8821,9 @@ pub(super) async fn search_artist_payload(
 ) -> Result<Value, ToolError> {
     let query = str_arg(arguments, "query", 120)?;
     let page = usize_arg(arguments, "page", 200)?.map(|page| page as u32);
-    let credentials = crate::artist_credentials(connections).await.map_err(ToolError::failed)?;
+    let credentials = crate::artist_credentials(connections)
+        .await
+        .map_err(ToolError::failed)?;
     let found = crate::search_artist_request(artists, &credentials, &query, page, None)
         .await
         .map_err(ToolError::failed)?;
@@ -8720,10 +8837,13 @@ fn artist_arg(a: &Value) -> Result<ArtistRef, ToolError> {
         .ok_or_else(|| ToolError::bad("artist is required"))?;
     let artist: ArtistRef =
         serde_json::from_value(value).map_err(|e| ToolError::bad(e.to_string()))?;
-    if !matches!(artist.provider.as_str(), "musicbrainz" | "discogs" | "youtube-music" | "bandcamp")
-        || artist.id.is_empty()
+    if !matches!(
+        artist.provider.as_str(),
+        "musicbrainz" | "discogs" | "youtube-music" | "bandcamp"
+    ) || artist.id.is_empty()
         || artist.id.len() > 128
-        || (artist.provider == "bandcamp" && crate::bandcamp_artist_http::native_artist_origin(&artist.id).is_none())
+        || (artist.provider == "bandcamp"
+            && crate::bandcamp_artist_http::native_artist_origin(&artist.id).is_none())
     {
         return Err(ToolError::bad(
             "artist must contain a supported provider and ID",
@@ -8738,8 +8858,10 @@ fn release_arg(a: &Value) -> Result<ArtistReleaseRef, ToolError> {
         .ok_or_else(|| ToolError::bad("release is required"))?;
     let release: ArtistReleaseRef =
         serde_json::from_value(value).map_err(|e| ToolError::bad(e.to_string()))?;
-    if !matches!(release.release.provider.as_str(), "musicbrainz" | "discogs" | "youtube-music" | "bandcamp")
-        || release.release.id.is_empty()
+    if !matches!(
+        release.release.provider.as_str(),
+        "musicbrainz" | "discogs" | "youtube-music" | "bandcamp"
+    ) || release.release.id.is_empty()
         || release.release.id.len() > 128
         || release.title.trim().is_empty()
         || release.title.chars().count() > 500
@@ -9694,8 +9816,16 @@ mod tests {
             "catalogArtist":{"provider":"bandcamp","id":"https://artist.bandcamp.com"},
             "catalogRelease":{"provider":"bandcamp","id":"album:42"}
         });
-        assert_eq!(parse_ui_navigation_request(&arguments).unwrap().kind(), "catalog_release");
-        for id in ["42", "album:042", "release:42", "track:18446744073709551616"] {
+        assert_eq!(
+            parse_ui_navigation_request(&arguments).unwrap().kind(),
+            "catalog_release"
+        );
+        for id in [
+            "42",
+            "album:042",
+            "release:42",
+            "track:18446744073709551616",
+        ] {
             arguments["catalogRelease"]["id"] = json!(id);
             assert!(parse_ui_navigation_request(&arguments).is_err());
         }
@@ -9763,10 +9893,12 @@ mod tests {
         let (_, bandcamp_request) = prepare_release_download_request(&bandcamp_args).unwrap();
         assert_eq!(bandcamp_request["sourceProviderId"], "bandcamp");
         assert!(register_release_download_operation(&mut registry, &id, bandcamp_request).is_err());
-        assert!(start["inputSchema"]["properties"]["sourceProviderId"]["enum"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("bandcamp")));
+        assert!(
+            start["inputSchema"]["properties"]["sourceProviderId"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("bandcamp"))
+        );
         for invalid in [json!("spotify"), json!(null), json!(true)] {
             soulseek_args["sourceProviderId"] = invalid;
             assert!(prepare_release_download_request(&soulseek_args).is_err());
@@ -9923,7 +10055,10 @@ mod tests {
             "/private/path": 2, "negative": -1, "text": "secret", "huge": 1e12
         }))
         .unwrap();
-        assert_eq!(safe, json!({"shell.interactive": 812.0, "ipc.slow.list_tracks_page": 40.0}));
+        assert_eq!(
+            safe,
+            json!({"shell.interactive": 812.0, "ipc.slow.list_tracks_page": 40.0})
+        );
         assert!(sanitize_startup_timings(&json!([1, 2])).is_none());
         assert!(sanitize_startup_timings(&json!({"text": "secret"})).is_none());
     }
@@ -9940,7 +10075,12 @@ mod tests {
         failed_source["unavailableSourceIds"] = json!(["youtube"]);
         let inspected = sanitize_search_control_result("inspect", &failed_source).unwrap();
         assert_eq!(inspected["unavailableSourceIds"], json!(["youtube"]));
-        for invalid in [json!(["youtube", "youtube"]), json!(["spotify"]), json!(["all"]), json!(["internal error"])] {
+        for invalid in [
+            json!(["youtube", "youtube"]),
+            json!(["spotify"]),
+            json!(["all"]),
+            json!(["internal error"]),
+        ] {
             failed_source["unavailableSourceIds"] = invalid;
             assert!(sanitize_search_control_result("inspect", &failed_source).is_err());
         }
@@ -9998,12 +10138,17 @@ mod tests {
         assert_eq!(tool_scope("inspect_search_cards"), Some("read"));
         assert_eq!(tool_scope("open_search_card"), Some("control"));
         assert_eq!(
-            parse_search_control_arguments("inspect_cards", &json!({"offset":1,"limit":200})).unwrap(),
+            parse_search_control_arguments("inspect_cards", &json!({"offset":1,"limit":200}))
+                .unwrap(),
             json!({"action":"inspect_cards","offset":1,"limit":200})
         );
         assert!(parse_search_control_arguments("inspect_cards", &json!({"limit":201})).is_err());
         assert_eq!(
-            parse_search_control_arguments("open_card", &json!({"revision":revision,"cardToken":token})).unwrap(),
+            parse_search_control_arguments(
+                "open_card",
+                &json!({"revision":revision,"cardToken":token})
+            )
+            .unwrap(),
             json!({"action":"open_card","revision":revision,"cardToken":token})
         );
         for invalid in [
@@ -10024,12 +10169,21 @@ mod tests {
             json!({"status":"ready","revision":revision,"total":2,"offset":0,"hasMore":true,
                 "cards":[{"cardToken":token,"sourceId":"youtube","kind":"channel","title":"Station"}]})
         );
-        for (field, value) in [("title", json!("x".repeat(301))), ("sourceId", json!("spotify")), ("kind", json!("profile"))] {
+        for (field, value) in [
+            ("title", json!("x".repeat(301))),
+            ("sourceId", json!("spotify")),
+            ("kind", json!("profile")),
+        ] {
             let mut invalid = inspection.clone();
             invalid["cards"][0][field] = value;
             assert!(sanitize_search_control_result("inspect_cards", &invalid).is_err());
         }
-        assert!(!search_control_completion_expired("inspect_cards", &inspection, 100, 101));
+        assert!(!search_control_completion_expired(
+            "inspect_cards",
+            &inspection,
+            100,
+            101
+        ));
         let mut merged = inspection.clone();
         merged["groupTotal"] = json!(1);
         merged["groups"] = json!([{
@@ -10041,7 +10195,9 @@ mod tests {
         }]);
         let checked = sanitize_search_control_result("inspect_cards", &merged).unwrap();
         assert_eq!(checked["groupsHaveMore"], false);
-        assert!(checked["groups"][0]["members"][0].get("privateId").is_none());
+        assert!(checked["groups"][0]["members"][0]
+            .get("privateId")
+            .is_none());
         merged["groups"][0]["members"][1]["sourceId"] = json!("merged");
         let degraded = sanitize_search_control_result("inspect_cards", &merged).unwrap();
         assert_eq!(degraded["groupsError"], "invalid_group_membership");
@@ -10052,7 +10208,12 @@ mod tests {
             sanitize_search_control_result("open_card", &dispatch).unwrap(),
             json!({"status":"dispatched","revision":revision,"sourceId":"spotify","kind":"playlist"})
         );
-        assert!(search_control_completion_expired("open_card", &dispatch, 100, 101));
+        assert!(search_control_completion_expired(
+            "open_card",
+            &dispatch,
+            100,
+            101
+        ));
         assert!(sanitize_search_control_result("play", &inspection).is_err());
     }
 
@@ -11258,31 +11419,63 @@ mod tests {
 
     #[test]
     fn navigation_can_open_only_known_library_tabs() {
-        let target = parse_ui_navigation_request(&json!({"view":"library","libraryTab":"artists"})).unwrap();
-        assert_eq!(target.payload(), json!({"kind":"view","view":"library","libraryTab":"artists"}));
+        let target =
+            parse_ui_navigation_request(&json!({"view":"library","libraryTab":"artists"})).unwrap();
+        assert_eq!(
+            target.payload(),
+            json!({"kind":"view","view":"library","libraryTab":"artists"})
+        );
         let receipt = sanitize_ui_navigation_completion(&target, "library", "complete").unwrap();
         assert_eq!(receipt["libraryTab"], "artists");
         assert_eq!(receipt["completionScope"], "route_transition");
-        assert!(parse_ui_navigation_request(&json!({"view":"downloads","libraryTab":"artists"})).is_err());
-        assert!(parse_ui_navigation_request(&json!({"view":"library","libraryTab":"playlists"})).is_err());
-        assert!(parse_ui_navigation_request(&json!({"view":"library","libraryTab":"artists","collectionId":"another"})).is_err());
+        assert!(
+            parse_ui_navigation_request(&json!({"view":"downloads","libraryTab":"artists"}))
+                .is_err()
+        );
+        assert!(
+            parse_ui_navigation_request(&json!({"view":"library","libraryTab":"playlists"}))
+                .is_err()
+        );
+        assert!(parse_ui_navigation_request(
+            &json!({"view":"library","libraryTab":"artists","collectionId":"another"})
+        )
+        .is_err());
         // Composers is the visible name of the internal "works" tab.
-        for (requested, internal) in [("composers", "works"), ("works", "works"), ("bookmarks", "bookmarks")] {
-            let target = parse_ui_navigation_request(&json!({"view":"library","libraryTab":requested})).unwrap();
+        for (requested, internal) in [
+            ("composers", "works"),
+            ("works", "works"),
+            ("bookmarks", "bookmarks"),
+        ] {
+            let target =
+                parse_ui_navigation_request(&json!({"view":"library","libraryTab":requested}))
+                    .unwrap();
             assert_eq!(target.payload()["libraryTab"], internal);
-            assert_eq!(sanitize_ui_navigation_completion(&target, "library", "complete").unwrap()["libraryTab"], internal);
+            assert_eq!(
+                sanitize_ui_navigation_completion(&target, "library", "complete").unwrap()
+                    ["libraryTab"],
+                internal
+            );
         }
     }
 
     #[test]
     fn navigation_opens_composer_and_work_pages_like_the_composers_tab() {
         let key = parse_ui_navigation_request(&json!({"view":"library","libraryTab":"composers","composerKey":"mb:24f1766e-9635-4d58-a4d4-9413f9f98a4c"})).unwrap();
-        assert_eq!(key.payload(), json!({"kind":"view","view":"library","libraryTab":"works","composerKey":"mb:24f1766e-9635-4d58-a4d4-9413f9f98a4c"}));
-        let name = parse_ui_navigation_request(&json!({"composerName":"Johann Sebastian Bach"})).unwrap();
+        assert_eq!(
+            key.payload(),
+            json!({"kind":"view","view":"library","libraryTab":"works","composerKey":"mb:24f1766e-9635-4d58-a4d4-9413f9f98a4c"})
+        );
+        let name =
+            parse_ui_navigation_request(&json!({"composerName":"Johann Sebastian Bach"})).unwrap();
         assert_eq!(name.payload()["composerName"], "Johann Sebastian Bach");
         assert_eq!(name.ack_key(), "library");
-        let work = parse_ui_navigation_request(&json!({"view":"library","workKey":"title:bach|bwv 1007"})).unwrap();
-        assert_eq!(work.payload(), json!({"kind":"view","view":"library","libraryTab":"works","workKey":"title:bach|bwv 1007"}));
+        let work =
+            parse_ui_navigation_request(&json!({"view":"library","workKey":"title:bach|bwv 1007"}))
+                .unwrap();
+        assert_eq!(
+            work.payload(),
+            json!({"kind":"view","view":"library","libraryTab":"works","workKey":"title:bach|bwv 1007"})
+        );
         for invalid in [
             json!({"composerKey":"a","workKey":"b"}),
             json!({"view":"settings","composerKey":"a"}),
@@ -11297,7 +11490,10 @@ mod tests {
         // A complete composer page reports identities a caller can follow.
         let page = sanitize_classical_page(&json!({"composer":{"key":"k","name":"Bach"},
             "works":[{"key":"w1","title":"Cello Suite No. 1","catalogue":"BWV 1007"},{"key":"","title":"dropped"}],"work":null})).unwrap();
-        assert_eq!(page, json!({"composer":{"key":"k","name":"Bach"},"works":[{"key":"w1","title":"Cello Suite No. 1","catalogue":"BWV 1007"}],"worksTruncated":false}));
+        assert_eq!(
+            page,
+            json!({"composer":{"key":"k","name":"Bach"},"works":[{"key":"w1","title":"Cello Suite No. 1","catalogue":"BWV 1007"}],"worksTruncated":false})
+        );
         assert!(sanitize_classical_page(&json!({"works":[]})).is_none());
     }
 
@@ -11320,12 +11516,20 @@ mod tests {
             .map(|(target, category)| ((*target).to_owned(), (*category).to_owned()))
             .collect::<Vec<_>>();
         assert_eq!(backend, frontend);
-        let target = parse_ui_navigation_request(&json!({"view":"settings","settingsTarget":"library-catalog-filter-setting"})).unwrap();
-        assert_eq!(target.payload(), json!({"kind":"view","view":"settings","settingsCategory":"library","settingsTarget":"library-catalog-filter-setting"}));
+        let target = parse_ui_navigation_request(
+            &json!({"view":"settings","settingsTarget":"library-catalog-filter-setting"}),
+        )
+        .unwrap();
+        assert_eq!(
+            target.payload(),
+            json!({"kind":"view","view":"settings","settingsCategory":"library","settingsTarget":"library-catalog-filter-setting"})
+        );
         let receipt = sanitize_ui_navigation_completion(&target, "settings", "complete").unwrap();
         assert_eq!(receipt["settingsTarget"], "library-catalog-filter-setting");
         assert_eq!(receipt["settingsCategory"], "library");
-        assert!(parse_ui_navigation_request(&json!({"settingsTarget":"acoustid-connection"})).is_ok());
+        assert!(
+            parse_ui_navigation_request(&json!({"settingsTarget":"acoustid-connection"})).is_ok()
+        );
         assert!(parse_ui_navigation_request(&json!({"view":"settings","settingsCategory":"connections","settingsTarget":"acoustid-connection"})).is_ok());
         for invalid in [
             json!({"view":"settings","settingsCategory":"playback","settingsTarget":"acoustid-connection"}),
@@ -11335,26 +11539,61 @@ mod tests {
         ] {
             assert!(parse_ui_navigation_request(&invalid).is_err(), "{invalid}");
         }
-        let tool = tool_definitions().into_iter().find(|tool| tool["name"] == "navigate_ui").unwrap();
-        assert_eq!(tool["inputSchema"]["properties"]["settingsTarget"]["enum"].as_array().unwrap().len(), UI_SETTINGS_SEARCH_TARGETS.len());
+        let tool = tool_definitions()
+            .into_iter()
+            .find(|tool| tool["name"] == "navigate_ui")
+            .unwrap();
+        assert_eq!(
+            tool["inputSchema"]["properties"]["settingsTarget"]["enum"]
+                .as_array()
+                .unwrap()
+                .len(),
+            UI_SETTINGS_SEARCH_TARGETS.len()
+        );
     }
 
     #[test]
     fn queue_tracks_are_user_queued_unless_context_and_undo_is_a_control_tool() {
         assert_eq!(queue_origin(&json!({})).unwrap(), "userQueued");
-        assert_eq!(queue_origin(&json!({"origin":"userQueued"})).unwrap(), "userQueued");
-        assert_eq!(queue_origin(&json!({"origin":"context"})).unwrap(), "context");
-        assert_eq!(queue_origin(&json!({"origin":"radio"})).unwrap_err().code, "INVALID_ARGUMENT");
-        assert_eq!(queue_undo_token(&json!({"token":"3f1c2a6e-1b2c-4d5e-8f90-a1b2c3d4e5f6"})).unwrap(), "3f1c2a6e-1b2c-4d5e-8f90-a1b2c3d4e5f6");
-        for invalid in [json!({}), json!({"token":""}), json!({"token":"a/b"}), json!({"token":"x".repeat(65)})] {
+        assert_eq!(
+            queue_origin(&json!({"origin":"userQueued"})).unwrap(),
+            "userQueued"
+        );
+        assert_eq!(
+            queue_origin(&json!({"origin":"context"})).unwrap(),
+            "context"
+        );
+        assert_eq!(
+            queue_origin(&json!({"origin":"radio"})).unwrap_err().code,
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            queue_undo_token(&json!({"token":"3f1c2a6e-1b2c-4d5e-8f90-a1b2c3d4e5f6"})).unwrap(),
+            "3f1c2a6e-1b2c-4d5e-8f90-a1b2c3d4e5f6"
+        );
+        for invalid in [
+            json!({}),
+            json!({"token":""}),
+            json!({"token":"a/b"}),
+            json!({"token":"x".repeat(65)}),
+        ] {
             assert!(queue_undo_token(&invalid).is_err(), "{invalid}");
         }
         assert_eq!(tool_scope("restore_queue"), Some("control"));
         let tools = tool_definitions();
-        let restore = tools.iter().find(|tool| tool["name"] == "restore_queue").unwrap();
+        let restore = tools
+            .iter()
+            .find(|tool| tool["name"] == "restore_queue")
+            .unwrap();
         assert_eq!(restore["inputSchema"]["required"], json!(["token"]));
-        let queue = tools.iter().find(|tool| tool["name"] == "queue_tracks").unwrap();
-        assert_eq!(queue["inputSchema"]["properties"]["origin"]["enum"], json!(["userQueued", "context"]));
+        let queue = tools
+            .iter()
+            .find(|tool| tool["name"] == "queue_tracks")
+            .unwrap();
+        assert_eq!(
+            queue["inputSchema"]["properties"]["origin"]["enum"],
+            json!(["userQueued", "context"])
+        );
     }
 
     #[test]
@@ -11416,9 +11655,21 @@ mod tests {
     #[test]
     fn bandcamp_artist_tools_accept_a_native_artist_origin_and_reject_unverified_origins() {
         let artist = json!({"provider":"bandcamp","id":"https://artist.bandcamp.com"});
-        assert_eq!(artist_arg(&json!({"artist":artist.clone()})).unwrap().provider, "bandcamp");
-        assert!(parse_ui_navigation_request(&json!({"catalogArtist":artist,"catalogArtistSection":"releases"})).is_ok());
-        for id in ["https://daily.bandcamp.com", "https://artist.example.org", "https://artist.bandcamp.com/album/release"] {
+        assert_eq!(
+            artist_arg(&json!({"artist":artist.clone()}))
+                .unwrap()
+                .provider,
+            "bandcamp"
+        );
+        assert!(parse_ui_navigation_request(
+            &json!({"catalogArtist":artist,"catalogArtistSection":"releases"})
+        )
+        .is_ok());
+        for id in [
+            "https://daily.bandcamp.com",
+            "https://artist.example.org",
+            "https://artist.bandcamp.com/album/release",
+        ] {
             let invalid = json!({"provider":"bandcamp","id":id});
             assert!(artist_arg(&json!({"artist":invalid.clone()})).is_err());
             assert!(parse_ui_navigation_request(&json!({"catalogArtist":invalid})).is_err());
@@ -12673,11 +12924,20 @@ mod tests {
         assert_eq!(tool_scope("list_track_files"), Some("read"));
         assert_eq!(tool_scope("set_preferred_track_file"), Some("control"));
         assert_eq!(tool_scope("choose_play_anyway_source"), Some("manage"));
-        assert_eq!(tool_scope("clear_user_chosen_playback_source"), Some("manage"));
+        assert_eq!(
+            tool_scope("clear_user_chosen_playback_source"),
+            Some("manage")
+        );
         let tools = tool_definitions();
-        let choose = tools.iter().find(|tool| tool["name"] == "choose_play_anyway_source").unwrap();
+        let choose = tools
+            .iter()
+            .find(|tool| tool["name"] == "choose_play_anyway_source")
+            .unwrap();
         assert_eq!(choose["scope"], "manage");
-        assert_eq!(choose["inputSchema"]["required"], json!(["trackId", "candidateId"]));
+        assert_eq!(
+            choose["inputSchema"]["required"],
+            json!(["trackId", "candidateId"])
+        );
         for name in [
             "search_playback_history",
             "list_playback_history",

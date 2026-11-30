@@ -155,10 +155,11 @@ pub(super) fn accepts_with_aliases(
     if matches!(
         request.provider.as_str(),
         "local" | "radio" | "soundcloud" | "import"
-    ) || (!exact_youtube_music && (
-        request.provider == "youtube"
-            || crate::playback_sources::source_resolution_is_pinned(request, false, settings, false)
-    ))
+    ) || (!exact_youtube_music
+        && (request.provider == "youtube"
+            || crate::playback_sources::source_resolution_is_pinned(
+                request, false, settings, false,
+            )))
         || request.provenance.get("portablePlaybackSource").is_some()
         || request.playback_range.is_some()
         || asset.track.playback_range.is_some()
@@ -182,7 +183,9 @@ pub(super) fn accepts_with_aliases(
             && crate::acquisition::validate_source_url(&candidate.url, "youtube").is_ok()
             && crate::acquisition::youtube_video_id(&candidate.url).as_deref()
                 == Some(request.provider_id.as_str())
-            && request.duration_seconds.zip(asset.duration_seconds)
+            && request
+                .duration_seconds
+                .zip(asset.duration_seconds)
                 .is_some_and(|(expected, actual)| (expected - actual).abs() <= 2.0);
     }
     let exact_accept = |assessment: crate::recording_match::MatchAssessment| {

@@ -4197,8 +4197,11 @@ mod tests {
         );
 
         crate::artists::write_verified_spotify_recording_sidecar(
-            &store, &spotify_occurrence_fixture(), 1,
-        ).unwrap();
+            &store,
+            &spotify_occurrence_fixture(),
+            1,
+        )
+        .unwrap();
         assert!(check_cached_spotify_recording_occurrence(&store, &source).is_ok());
     }
 

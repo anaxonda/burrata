@@ -1194,7 +1194,11 @@ impl DiscoveryService {
                     } else {
                         if item.kind == "artist" {
                             if let Some(id) = item.data["providerId"].as_u64() {
-                                crate::bandcamp_artist_catalog::nominate_search_alias(&self.store, &item.url, id);
+                                crate::bandcamp_artist_catalog::nominate_search_alias(
+                                    &self.store,
+                                    &item.url,
+                                    id,
+                                );
                             }
                         }
                         out.results.push(bandcamp_result(source_id, item));

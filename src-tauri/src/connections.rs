@@ -312,7 +312,10 @@ impl ConnectionManager {
     }
 
     fn invalidate_credential_errors(&self, username: Option<&'static str>) {
-        let mut cache = self.credential_errors.lock().unwrap_or_else(|error| error.into_inner());
+        let mut cache = self
+            .credential_errors
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         for state in cache.iter_mut().filter_map(|(name, state)| {
             (username.is_none() || username == Some(*name)).then_some(state)
         }) {
@@ -335,7 +338,10 @@ impl ConnectionManager {
             return Ok(None);
         }
         let generation = {
-            let mut cache = self.credential_errors.lock().unwrap_or_else(|error| error.into_inner());
+            let mut cache = self
+                .credential_errors
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             let state = cache.entry(username).or_default();
             if refresh {
                 state.generation = state.generation.wrapping_add(1);
@@ -352,10 +358,15 @@ impl ConnectionManager {
         let result = self.keyring.get(username).map_err(|error| {
             format!("Cannot read {provider} credential from the system keyring: {error}")
         });
-        let mut cache = self.credential_errors.lock().unwrap_or_else(|error| error.into_inner());
+        let mut cache = self
+            .credential_errors
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let state = cache.entry(username).or_default();
         if state.generation == generation {
-            state.failure = result.as_ref().err()
+            state.failure = result
+                .as_ref()
+                .err()
                 .map(|error| (Instant::now() + self.credential_error_ttl, error.clone()));
         }
         result
@@ -797,7 +808,10 @@ mod tests {
         assert_eq!(manager.credential("discogs").unwrap(), None);
         assert_eq!(keyring.reads.load(SeqCst), 5);
         manager.set_credential("lastfm", "fixture", false).unwrap();
-        assert_eq!(manager.credential("lastfm").unwrap().as_deref(), Some("fixture"));
+        assert_eq!(
+            manager.credential("lastfm").unwrap().as_deref(),
+            Some("fixture")
+        );
 
         manager.credential_error_ttl = Duration::ZERO;
         keyring.failed.store(true, SeqCst);
@@ -845,39 +859,56 @@ mod tests {
             std::thread::spawn(move || manager.credential("discogs"))
         };
         started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        manager.set_credential("discogs", "replacement", false).unwrap();
+        manager
+            .set_credential("discogs", "replacement", false)
+            .unwrap();
         finish.send(()).unwrap();
         assert!(reader.join().unwrap().is_err());
-        assert_eq!(manager.credential("discogs").unwrap().as_deref(), Some("replacement"));
+        assert_eq!(
+            manager.credential("discogs").unwrap().as_deref(),
+            Some("replacement")
+        );
     }
 
     #[tokio::test]
     async fn automation_artist_search_returns_musicbrainz_results_and_keyring_warning() {
         let root = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(&root.path().join("library.sqlite")).unwrap());
-        store.set_provider_cache(
-            "artists.search.musicbrainz",
-            "fixture artist:1:25",
-            &serde_json::json!({"count":1,"artists":[{
-                "id":"2ff49515-1701-4bac-a53a-04345893f3f3","name":"Fixture Artist","score":100
-            }]}),
-            60,
-        ).unwrap();
+        store
+            .set_provider_cache(
+                "artists.search.musicbrainz",
+                "fixture artist:1:25",
+                &serde_json::json!({"count":1,"artists":[{
+                    "id":"2ff49515-1701-4bac-a53a-04345893f3f3","name":"Fixture Artist","score":100
+                }]}),
+                60,
+            )
+            .unwrap();
         let settings = ConnectionSettings {
             discogs_enabled: true,
             lastfm_enabled: false,
             ..ConnectionSettings::default()
         };
-        store.set_json_preference(SETTINGS_KEY, &serde_json::to_value(settings).unwrap()).unwrap();
+        store
+            .set_json_preference(SETTINGS_KEY, &serde_json::to_value(settings).unwrap())
+            .unwrap();
         let artists = crate::artists::ArtistService::new(store.clone()).unwrap();
-        let manager = Arc::new(ConnectionManager::with_keyring(store, Arc::new(FailingKeyring)));
+        let manager = Arc::new(ConnectionManager::with_keyring(
+            store,
+            Arc::new(FailingKeyring),
+        ));
         let result = crate::automation::search_artist_payload(
-            &artists, manager, &serde_json::json!({"query":"Fixture Artist"}),
-        ).await.unwrap();
+            &artists,
+            manager,
+            &serde_json::json!({"query":"Fixture Artist"}),
+        )
+        .await
+        .unwrap();
         assert_eq!(result["results"][0]["name"], "Fixture Artist");
-        assert_eq!(result["warnings"], serde_json::json!([
-            "Discogs credentials unavailable; check Connections settings."
-        ]));
+        assert_eq!(
+            result["warnings"],
+            serde_json::json!(["Discogs credentials unavailable; check Connections settings."])
+        );
     }
 
     #[test]
@@ -1203,9 +1234,18 @@ pub fn builtin_acoustid_key() -> Option<String> {
 mod acoustid_key_tests {
     #[test]
     fn user_key_overrides_the_built_in_application_key() {
-        assert_eq!(super::effective_acoustid_key(Some(" userkey123 ")).as_deref(), Some("userkey123"));
+        assert_eq!(
+            super::effective_acoustid_key(Some(" userkey123 ")).as_deref(),
+            Some("userkey123")
+        );
         // Blank user keys fall back to whatever the build embedded (possibly none).
-        assert_eq!(super::effective_acoustid_key(Some("  ")), super::builtin_acoustid_key());
-        assert_eq!(super::effective_acoustid_key(None), super::builtin_acoustid_key());
+        assert_eq!(
+            super::effective_acoustid_key(Some("  ")),
+            super::builtin_acoustid_key()
+        );
+        assert_eq!(
+            super::effective_acoustid_key(None),
+            super::builtin_acoustid_key()
+        );
     }
 }

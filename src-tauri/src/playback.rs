@@ -3975,7 +3975,8 @@ impl PlaybackService {
             let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             let message =
                 deadline_failure_for_active_operation(&state, generation, expected_seek_epoch);
-            let diagnostic = message.is_some()
+            let diagnostic = message
+                .is_some()
                 .then(|| state.native_decoder_diagnostic.take())
                 .flatten();
             (message, diagnostic)
@@ -4302,8 +4303,7 @@ impl PlaybackService {
                         s.loudness_queue_contexts.clear();
                         replace_queued_tracks(s, tracks, preserve);
                         s.user_queued_entries.clear();
-                        s.queue_context_name =
-                            queue_context_name(command.get("contextName"));
+                        s.queue_context_name = queue_context_name(command.get("contextName"));
                         s.queue_undo = None;
                         s.queue_addition_undo = None;
                         0
@@ -4780,25 +4780,23 @@ impl PlaybackService {
                     self.cancel();
                     let mut position = 0.;
                     let mut restored = Ok(());
-                    self.change(|s| {
-                        match restore_queue_undo(s, token) {
-                            Ok(saved) => {
-                                position = saved;
-                                begin_operation(
-                                    s,
-                                    operation_id.as_deref(),
-                                    "startup",
-                                    operation_received_at,
-                                    client_started_at_ms,
-                                    click_to_ipc_ms,
-                                    command_bytes,
-                                );
-                                s.queued_intent_epoch = s.queued_intent_epoch.wrapping_add(1);
-                                s.queued_operation_id = None;
-                                s.failed_occurrence_ids.clear();
-                            }
-                            Err(error) => restored = Err(error),
+                    self.change(|s| match restore_queue_undo(s, token) {
+                        Ok(saved) => {
+                            position = saved;
+                            begin_operation(
+                                s,
+                                operation_id.as_deref(),
+                                "startup",
+                                operation_received_at,
+                                client_started_at_ms,
+                                click_to_ipc_ms,
+                                command_bytes,
+                            );
+                            s.queued_intent_epoch = s.queued_intent_epoch.wrapping_add(1);
+                            s.queued_operation_id = None;
+                            s.failed_occurrence_ids.clear();
                         }
+                        Err(error) => restored = Err(error),
                     });
                     restored?;
                     self.start(None, position, false);
@@ -5571,7 +5569,9 @@ impl PlaybackService {
         // The source resolver binds reviewed online identities after validating
         // local assets, so downloaded recordings never need an online lookup.
         let provider_attempts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let youtube_music_startup = Arc::new(Mutex::new(crate::playback_failure::YouTubeMusicStartupEvidence::default()));
+        let youtube_music_startup = Arc::new(Mutex::new(
+            crate::playback_failure::YouTubeMusicStartupEvidence::default(),
+        ));
         let failed_sources = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let excluded = {
             let state = self.inner.state.lock().unwrap();
@@ -5805,9 +5805,9 @@ impl PlaybackService {
         } else if let Some(next) = self.failed_track_skip(g, message) {
             let failure = {
                 let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-                state
-                    .track()
-                    .map(|track| source_failure_snapshot(track, startup_failure_message(&state, message)))
+                state.track().map(|track| {
+                    source_failure_snapshot(track, startup_failure_message(&state, message))
+                })
             };
             self.cancel();
             self.change(|s| {
@@ -5888,7 +5888,9 @@ impl PlaybackService {
         s.natural_queue_end = false;
         let display_error = startup_failure_message(&s, error);
         s.message = clean_error(display_error);
-        s.last_source_failure = s.track().map(|track| source_failure_snapshot(track, display_error));
+        s.last_source_failure = s
+            .track()
+            .map(|track| source_failure_snapshot(track, display_error));
         s.revision += 1;
         drop(s);
         self.publish();
@@ -6702,7 +6704,10 @@ impl PlaybackService {
                 let store = service.inner.store.clone();
                 let cancel = cancel.clone();
                 tauri::async_runtime::spawn(async move {
-                    crate::playback_sources::warm_following_release_metadata(&store, &following, cancel).await;
+                    crate::playback_sources::warm_following_release_metadata(
+                        &store, &following, cancel,
+                    )
+                    .await;
                 });
             }
             trace.event(
@@ -7986,29 +7991,29 @@ impl PlaybackService {
                 json!({"action":if action=="play"{"play"}else{"queue"},"tracks":tracks,"mode":mode.unwrap_or_else(||"append".into()),"index":0})
             }
             (action, _) => match action {
-            "resume" | "play" => json!({"action":"resume"}),
-            "pause" | "stop" | "next" | "previous" => json!({"action":action}),
-            "seek" => json!({"action":"seek","position":position.ok_or("Position missing")?}),
-            "volume" => json!({"action":"volume","volume":volume.ok_or("Volume missing")?}),
-            "shuffle" => json!({"action":"shuffle","enabled":mode.as_deref()==Some("true")}),
-            "repeat" => json!({"action":"repeat","mode":mode.unwrap_or_else(||"off".into())}),
-            "openUri" => {
-                let raw = mode.ok_or("Source URL missing")?;
-                crate::acquisition::validate_source_url(&raw, "direct")?;
-                let track = Track {
-                    id: format!("uri:{}", uuid::Uuid::new_v4()),
-                    provider: if raw.contains("soundcloud.com") {
-                        "soundcloud".into()
-                    } else {
-                        "youtube".into()
-                    },
-                    source_url: raw.clone(),
-                    title: raw,
-                    ..Default::default()
-                };
-                json!({"action":"play","tracks":[track],"index":0})
-            }
-            _ => return Err("Unsupported playback action".into()),
+                "resume" | "play" => json!({"action":"resume"}),
+                "pause" | "stop" | "next" | "previous" => json!({"action":action}),
+                "seek" => json!({"action":"seek","position":position.ok_or("Position missing")?}),
+                "volume" => json!({"action":"volume","volume":volume.ok_or("Volume missing")?}),
+                "shuffle" => json!({"action":"shuffle","enabled":mode.as_deref()==Some("true")}),
+                "repeat" => json!({"action":"repeat","mode":mode.unwrap_or_else(||"off".into())}),
+                "openUri" => {
+                    let raw = mode.ok_or("Source URL missing")?;
+                    crate::acquisition::validate_source_url(&raw, "direct")?;
+                    let track = Track {
+                        id: format!("uri:{}", uuid::Uuid::new_v4()),
+                        provider: if raw.contains("soundcloud.com") {
+                            "soundcloud".into()
+                        } else {
+                            "youtube".into()
+                        },
+                        source_url: raw.clone(),
+                        title: raw,
+                        ..Default::default()
+                    };
+                    json!({"action":"play","tracks":[track],"index":0})
+                }
+                _ => return Err("Unsupported playback action".into()),
             },
         };
         let should_wait = matches!(action, "play" | "resume" | "next" | "previous" | "openUri");
@@ -8750,7 +8755,9 @@ fn incomplete_provider_search(state: &State) -> bool {
             attempt.phase == ProviderAttemptPhase::Search
                 && matches!(
                     attempt.category,
-                    FailureCategory::Timeout | FailureCategory::Network | FailureCategory::RateLimited
+                    FailureCategory::Timeout
+                        | FailureCategory::Network
+                        | FailureCategory::RateLimited
                 )
         })
 }
@@ -8783,10 +8790,12 @@ fn startup_rescue_exclusions(
                 && id.len() <= 512
                 && !id.chars().any(char::is_control)
         })
-        .map(|(provider, id)| crate::playback_sources::FailedPlaybackCandidate {
-            provider: provider.clone(),
-            id: id.clone(),
-        })
+        .map(
+            |(provider, id)| crate::playback_sources::FailedPlaybackCandidate {
+                provider: provider.clone(),
+                id: id.clone(),
+            },
+        )
         .collect()
 }
 
@@ -9424,13 +9433,15 @@ fn note_startup_source_ready(state: &mut State, ready_at: Instant) {
     // startup timeline. A new operation still has its own independent clock.
     if state.first_audio_ms.is_none() {
         state.source_ready_ms = Some(
-            ready_at.saturating_duration_since(state.request_started).as_millis() as u64,
+            ready_at
+                .saturating_duration_since(state.request_started)
+                .as_millis() as u64,
         );
     }
     if state.operation_first_audio_ms.is_none() {
-        state.operation_source_ready_ms = state.operation_received_at.map(|received_at| {
-            ready_at.saturating_duration_since(received_at).as_millis() as u64
-        });
+        state.operation_source_ready_ms = state
+            .operation_received_at
+            .map(|received_at| ready_at.saturating_duration_since(received_at).as_millis() as u64);
     }
 }
 
@@ -9459,7 +9470,8 @@ fn startup_failure_message<'a>(state: &State, error: &'a str) -> &'a str {
     if state.first_audio_ms.is_some() {
         return error;
     }
-    state.youtube_music_startup
+    state
+        .youtube_music_startup
         .terminal_message(error, Instant::now() >= restart_deadline(state))
         .unwrap_or(error)
 }
@@ -9856,24 +9868,37 @@ fn replaced_queue_undo(
 
 /// Remove remaining occurrences of the last explicit batch without restarting playback.
 fn undo_queue_addition(state: &mut State, token: &str) -> Result<bool, String> {
-    let Some(undo) = state.queue_addition_undo.as_ref() else { return Ok(false) };
+    let Some(undo) = state.queue_addition_undo.as_ref() else {
+        return Ok(false);
+    };
     if undo.token != token || undo.created_at.elapsed() >= QUEUE_UNDO_TTL {
         return Err("This queue change can no longer be undone".into());
     }
     // The output can claim the fade before its start event reaches queue state.
     // Preserve the token and queue until that handoff finishes.
-    if state.manual_fade.as_ref().is_some_and(|request| {
-        request.claimed.swap(true, Ordering::AcqRel)
-    }) {
-        return Err("Wait for the current playback transition before undoing the queue change".into());
+    if state
+        .manual_fade
+        .as_ref()
+        .is_some_and(|request| request.claimed.swap(true, Ordering::AcqRel))
+    {
+        return Err(
+            "Wait for the current playback transition before undoing the queue change".into(),
+        );
     }
     let keep_current = !matches!(state.status.as_str(), "idle" | "stopped");
-    let mut indices: Vec<usize> = state.entries.iter().enumerate()
+    let mut indices: Vec<usize> = state
+        .entries
+        .iter()
+        .enumerate()
         .filter_map(|(index, entry)| {
-            let in_crossfade = state.crossfade_transition.as_ref()
+            let in_crossfade = state
+                .crossfade_transition
+                .as_ref()
                 .is_some_and(|fade| entry == &fade.from_entry || entry == &fade.to_entry);
-            (undo.entries.contains(entry) && !in_crossfade
-                && (index != state.index || !keep_current)).then_some(index)
+            (undo.entries.contains(entry)
+                && !in_crossfade
+                && (index != state.index || !keep_current))
+                .then_some(index)
         })
         .collect();
     cancel_pending_manual_fade(state);
@@ -9909,7 +9934,10 @@ fn check_queue_replacement_undo(state: &State, token: &str) -> Result<(), String
 /// Restore the replaced queue at its previous occurrence and position.
 fn restore_queue_undo(state: &mut State, token: &str) -> Result<f64, String> {
     check_queue_replacement_undo(state, token)?;
-    let undo = state.queue_undo.take().ok_or("There is no queue change to undo")?;
+    let undo = state
+        .queue_undo
+        .take()
+        .ok_or("There is no queue change to undo")?;
     state.queue = undo.queue;
     state.entries = undo.entries;
     state.unshuffled_entries = undo.unshuffled_entries.filter(|_| state.shuffle);
@@ -9926,7 +9954,12 @@ fn restore_queue_undo(state: &mut State, token: &str) -> Result<f64, String> {
 }
 
 /// Insert queue additions; returns the first inserted position.
-fn insert_queue_tracks(state: &mut State, tracks: Vec<Track>, mode: &str, user_queued: bool) -> usize {
+fn insert_queue_tracks(
+    state: &mut State,
+    tracks: Vec<Track>,
+    mode: &str,
+    user_queued: bool,
+) -> usize {
     let at = if user_queued {
         user_queued_insertion_index(state, mode)
     } else if mode == "next" && !state.queue.is_empty() {
@@ -9944,7 +9977,12 @@ fn insert_queue_tracks(state: &mut State, tracks: Vec<Track>, mode: &str, user_q
         state.entries.insert(at + offset, entry);
     }
     let mid_queue = at + count < state.queue.len();
-    remember_shuffle_insertions(state, at, count, mode == "next" || (user_queued && mid_queue));
+    remember_shuffle_insertions(
+        state,
+        at,
+        count,
+        mode == "next" || (user_queued && mid_queue),
+    );
     at
 }
 
@@ -14227,19 +14265,31 @@ mod tests {
             deadline_failure_for_active_operation(&state, 7, None),
             Some(crate::playback_failure::STARTUP_BUFFERING_TIMEOUT)
         );
-        assert_eq!(deadline_failure_for_active_operation(&state, 6, Some(3)), None);
-        assert_eq!(deadline_failure_for_active_operation(&state, 7, Some(2)), None);
+        assert_eq!(
+            deadline_failure_for_active_operation(&state, 6, Some(3)),
+            None
+        );
+        assert_eq!(
+            deadline_failure_for_active_operation(&state, 7, Some(2)),
+            None
+        );
         state.status = "resolving".into();
         assert_eq!(
             deadline_failure_for_active_operation(&state, 7, None),
             Some("Playback startup timed out")
         );
         state.status = "paused".into();
-        assert_eq!(deadline_failure_for_active_operation(&state, 7, Some(3)), None);
+        assert_eq!(
+            deadline_failure_for_active_operation(&state, 7, Some(3)),
+            None
+        );
         state.status = "buffering".into();
         let (cancel, _) = watch::channel(true);
         state.cancel = Some(cancel);
-        assert_eq!(deadline_failure_for_active_operation(&state, 7, Some(3)), None);
+        assert_eq!(
+            deadline_failure_for_active_operation(&state, 7, Some(3)),
+            None
+        );
     }
 
     #[test]
@@ -15229,7 +15279,10 @@ mod tests {
     }
 
     fn queued(id: &str) -> Track {
-        Track { id: id.into(), ..Track::default() }
+        Track {
+            id: id.into(),
+            ..Track::default()
+        }
     }
 
     fn queue_ids(state: &State) -> Vec<&str> {
@@ -15239,10 +15292,20 @@ mod tests {
     #[test]
     fn undo_queue_batch_uses_occurrences_and_preserves_current_playback() {
         let mut state = State::default();
-        insert_queue_tracks(&mut state, vec![queued("current"), queued("same")], "append", false);
+        insert_queue_tracks(
+            &mut state,
+            vec![queued("current"), queued("same")],
+            "append",
+            false,
+        );
         state.status = "playing".into();
         state.position = 12.;
-        let at = insert_queue_tracks(&mut state, vec![queued("same"), queued("added")], "next", true);
+        let at = insert_queue_tracks(
+            &mut state,
+            vec![queued("same"), queued("added")],
+            "next",
+            true,
+        );
         state.queue_addition_undo = Some(QueueAdditionUndo {
             token: "batch".into(),
             created_at: Instant::now(),
@@ -15286,7 +15349,8 @@ mod tests {
 
     #[test]
     fn expired_queue_addition_undo_leaves_active_playback_unchanged() {
-        let Some(created_at) = Instant::now().checked_sub(QUEUE_UNDO_TTL + Duration::from_secs(1)) else {
+        let Some(created_at) = Instant::now().checked_sub(QUEUE_UNDO_TTL + Duration::from_secs(1))
+        else {
             // Some platform clocks cannot represent an instant before boot.
             return;
         };
@@ -15294,7 +15358,12 @@ mod tests {
         insert_queue_tracks(&mut state, vec![queued("current")], "append", false);
         state.status = "playing".into();
         state.position = 12.;
-        let at = insert_queue_tracks(&mut state, vec![queued("added"), queued("next")], "append", true);
+        let at = insert_queue_tracks(
+            &mut state,
+            vec![queued("added"), queued("next")],
+            "append",
+            true,
+        );
         state.queue_addition_undo = Some(QueueAdditionUndo {
             token: "expired".into(),
             created_at,
@@ -15330,7 +15399,12 @@ mod tests {
     #[test]
     fn undo_queue_batch_keeps_the_next_surviving_idle_selection() {
         let mut state = State::default();
-        insert_queue_tracks(&mut state, vec![queued("one"), queued("two"), queued("a"), queued("b")], "append", false);
+        insert_queue_tracks(
+            &mut state,
+            vec![queued("one"), queued("two"), queued("a"), queued("b")],
+            "append",
+            false,
+        );
         state.index = 1;
         state.queue_addition_undo = Some(QueueAdditionUndo {
             token: "batch".into(),
@@ -15346,7 +15420,11 @@ mod tests {
     #[test]
     fn starting_a_list_keeps_unplayed_user_queued_tracks_next_up() {
         let mut state = State::default();
-        replace_play_queue(&mut state, vec![queued("a1"), queued("a2"), queued("a3")], 0);
+        replace_play_queue(
+            &mut state,
+            vec![queued("a1"), queued("a2"), queued("a3")],
+            0,
+        );
         // "Play next" goes to the top of Next up; "Add to queue" after it.
         insert_queue_tracks(&mut state, vec![queued("x")], "append", true);
         insert_queue_tracks(&mut state, vec![queued("y")], "append", true);
@@ -15356,8 +15434,14 @@ mod tests {
         assert_eq!(queue_ids(&state), ["a1", "w", "x", "y", "a2", "a3", "c"]);
         // The paged snapshot automation reads names Next up on its page.
         let page = state.snapshot_page(true, 0, 3);
-        assert_eq!(page["queueUserQueuedEntryIds"], json!([state.entries[1], state.entries[2]]));
-        assert_eq!(state.snapshot_page(true, 4, 3)["queueUserQueuedEntryIds"], json!([]));
+        assert_eq!(
+            page["queueUserQueuedEntryIds"],
+            json!([state.entries[1], state.entries[2]])
+        );
+        assert_eq!(
+            state.snapshot_page(true, 4, 3)["queueUserQueuedEntryIds"],
+            json!([])
+        );
         let kept_entry = state.entries[2].clone();
         state.status = "playing".into();
         // Start track 2 of another list: its context replaces A only.
@@ -15371,7 +15455,10 @@ mod tests {
         .activate(&mut state, 1, None, false);
         assert_eq!(queue_ids(&state), ["b1", "b2", "w", "x", "y", "b3"]);
         assert_eq!(state.index, 1);
-        assert_eq!(state.entries[3], kept_entry, "kept occurrences keep their identity");
+        assert_eq!(
+            state.entries[3], kept_entry,
+            "kept occurrences keep their identity"
+        );
         assert_eq!(
             state.user_queued_entry_ids().len(),
             3,
@@ -15379,7 +15466,13 @@ mod tests {
         );
         assert_eq!(state.queue_context_name.as_deref(), Some("Road trip"));
         let snapshot = state.snapshot(true, true);
-        assert_eq!(snapshot["queueUserQueuedEntryIds"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            snapshot["queueUserQueuedEntryIds"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
         assert_eq!(snapshot["queueContextName"], "Road trip");
         // Fewer than five upcoming context occurrences were dropped: no Undo.
         assert!(snapshot["queueUndo"].is_null());
@@ -15398,7 +15491,10 @@ mod tests {
         state.queue_context_name = Some("Album A".into());
         state.status = "playing".into();
         state.position = 42.5;
-        let before_tracks = queue_ids(&state).into_iter().map(str::to_owned).collect::<Vec<_>>();
+        let before_tracks = queue_ids(&state)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
         let before_entries = state.entries.clone();
         let before_user = state.user_queued_entries.clone();
         // a2..a7 (6 occurrences) are dropped; the queued x is kept.
@@ -15417,14 +15513,20 @@ mod tests {
         let token = snapshot["queueUndo"]["token"].as_str().unwrap().to_owned();
         assert!(restore_queue_undo(&mut state, "wrong").is_err());
         assert_eq!(restore_queue_undo(&mut state, &token).unwrap(), 42.5);
-        assert_eq!(queue_ids(&state), before_tracks.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(
+            queue_ids(&state),
+            before_tracks.iter().map(String::as_str).collect::<Vec<_>>()
+        );
         assert_eq!(state.entries, before_entries);
         assert_eq!(state.user_queued_entries, before_user);
         assert_eq!(state.index, 1);
         assert_eq!(state.position, 42.5);
         assert_eq!(state.queue_context_name.as_deref(), Some("Album A"));
         assert!(state.snapshot(true, false)["queueUndo"].is_null());
-        assert!(restore_queue_undo(&mut state, &token).is_err(), "undo is single-use");
+        assert!(
+            restore_queue_undo(&mut state, &token).is_err(),
+            "undo is single-use"
+        );
     }
 
     #[test]
@@ -15444,7 +15546,10 @@ mod tests {
         assert_eq!(restored.queue_context_name.as_deref(), Some("Liked Songs"));
         // A stored queue without origins (older versions) is all context.
         let mut legacy_queue = queue.clone();
-        legacy_queue.as_object_mut().unwrap().remove("userQueuedEntryIds");
+        legacy_queue
+            .as_object_mut()
+            .unwrap()
+            .remove("userQueuedEntryIds");
         legacy_queue.as_object_mut().unwrap().remove("contextName");
         let mut legacy = session;
         merge_persisted_queue(&mut legacy, &legacy_queue).unwrap();
@@ -16042,36 +16147,72 @@ mod reliability_policy_tests {
             "Audio source access was denied; refresh or choose another source",
             "Monochrome audio transport timeout failed",
         ] {
-            assert!(can_rescue_startup_source(&state, &settings, message, trigger), "{message}");
+            assert!(
+                can_rescue_startup_source(&state, &settings, message, trigger),
+                "{message}"
+            );
         }
-        for message in ["Cancelled", "Audio source storage operation failed", "Audio output device failed"] {
-            assert!(!can_rescue_startup_source(&state, &settings, message, trigger), "{message}");
+        for message in [
+            "Cancelled",
+            "Audio source storage operation failed",
+            "Audio output device failed",
+        ] {
+            assert!(
+                !can_rescue_startup_source(&state, &settings, message, trigger),
+                "{message}"
+            );
         }
         // A completed recording verdict is final unless a provider search was cut short.
         let rejected = crate::playback_sources::SOURCE_NO_RESULTS;
-        assert!(!can_rescue_startup_source(&state, &settings, rejected, trigger));
+        assert!(!can_rescue_startup_source(
+            &state, &settings, rejected, trigger
+        ));
         state.failure_attempt_generation = Some(state.generation);
-        state.failure_provider_attempts.push(crate::playback_failure::ProviderAttemptSummary {
-            provider: crate::playback_failure::PlaybackProvider::Soundcloud,
-            phase: crate::playback_failure::ProviderAttemptPhase::Search,
-            stage: crate::playback_failure::FailureStage::Resolver,
-            category: crate::playback_failure::FailureCategory::Timeout,
-            retryable: true,
-            observed_elapsed_ms: 8026,
-            phase_elapsed_ms: Some(8005),
-            http_status: None,
-        });
-        assert!(can_rescue_startup_source(&state, &settings, rejected, trigger));
+        state
+            .failure_provider_attempts
+            .push(crate::playback_failure::ProviderAttemptSummary {
+                provider: crate::playback_failure::PlaybackProvider::Soundcloud,
+                phase: crate::playback_failure::ProviderAttemptPhase::Search,
+                stage: crate::playback_failure::FailureStage::Resolver,
+                category: crate::playback_failure::FailureCategory::Timeout,
+                retryable: true,
+                observed_elapsed_ms: 8026,
+                phase_elapsed_ms: Some(8005),
+                http_status: None,
+            });
+        assert!(can_rescue_startup_source(
+            &state, &settings, rejected, trigger
+        ));
         // Not after first audio, not for pinned sources, and only once.
-        assert!(!can_rescue_startup_source(&state, &settings, "Playback startup timed out", RecoveryTrigger::OutputFailed));
+        assert!(!can_rescue_startup_source(
+            &state,
+            &settings,
+            "Playback startup timed out",
+            RecoveryTrigger::OutputFailed
+        ));
         state.explicit_source = true;
-        assert!(!can_rescue_startup_source(&state, &settings, "Playback startup timed out", trigger));
+        assert!(!can_rescue_startup_source(
+            &state,
+            &settings,
+            "Playback startup timed out",
+            trigger
+        ));
         state.explicit_source = false;
         state.first_audio_ms = Some(10);
-        assert!(!can_rescue_startup_source(&state, &settings, "Playback startup timed out", trigger));
+        assert!(!can_rescue_startup_source(
+            &state,
+            &settings,
+            "Playback startup timed out",
+            trigger
+        ));
         state.first_audio_ms = None;
         state.startup_source_rescue = true;
-        assert!(!can_rescue_startup_source(&state, &settings, "Playback startup timed out", trigger));
+        assert!(!can_rescue_startup_source(
+            &state,
+            &settings,
+            "Playback startup timed out",
+            trigger
+        ));
 
         for id in ["youtube:a", "soundcloud:b", "youtube:c", "soundcloud:b"] {
             let (provider, _) = id.split_once(':').unwrap();
@@ -16096,7 +16237,9 @@ mod reliability_policy_tests {
         };
         assert!(explicit_youtube_video(&concert));
         assert!(!recovery_can_replace_source(2, false, &concert, &settings));
-        assert!(!recovery_should_replace_source(2, false, &concert, &settings, true, 0));
+        assert!(!recovery_should_replace_source(
+            2, false, &concert, &settings, true, 0
+        ));
         assert!(!recurring_stall_requires_terminal_failure(
             RecurringStallDecision::ReplaceSource,
             &concert,
@@ -16105,10 +16248,22 @@ mod reliability_policy_tests {
             false,
             false,
         ));
-        assert_eq!(explicit_youtube_recovery_backoff(1, &concert), Duration::ZERO);
-        assert_eq!(explicit_youtube_recovery_backoff(2, &concert), Duration::from_secs(1));
-        assert_eq!(explicit_youtube_recovery_backoff(3, &concert), Duration::from_secs(2));
-        assert_eq!(explicit_youtube_recovery_backoff(9, &concert), Duration::from_secs(4));
+        assert_eq!(
+            explicit_youtube_recovery_backoff(1, &concert),
+            Duration::ZERO
+        );
+        assert_eq!(
+            explicit_youtube_recovery_backoff(2, &concert),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            explicit_youtube_recovery_backoff(3, &concert),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            explicit_youtube_recovery_backoff(9, &concert),
+            Duration::from_secs(4)
+        );
 
         let mut state = State::default();
         state.queue = vec![concert.clone()];
@@ -16121,20 +16276,29 @@ mod reliability_policy_tests {
         let stall = "Native HTTP audio stream ended before the recording finished";
         for attempt in 0..EXPLICIT_YOUTUBE_MAX_RECOVERY_ATTEMPTS {
             state.recovery = attempt;
-            assert!(can_retry_failed_stream_at_stage(&state, stall, true), "{attempt}");
+            assert!(
+                can_retry_failed_stream_at_stage(&state, stall, true),
+                "{attempt}"
+            );
         }
         state.recovery = EXPLICIT_YOUTUBE_MAX_RECOVERY_ATTEMPTS;
         assert!(!can_retry_failed_stream_at_stage(&state, stall, true));
         // Before first audio and for other tracks the shared limit applies.
         state.first_audio_ms = None;
-        assert_eq!(max_recovery_attempts(&state), crate::playback_policy::MAX_RECOVERY_ATTEMPTS);
+        assert_eq!(
+            max_recovery_attempts(&state),
+            crate::playback_policy::MAX_RECOVERY_ATTEMPTS
+        );
         let search_result = Track {
             id: "spotify:abc".into(),
             provider: "spotify".into(),
             ..Track::default()
         };
         assert!(!explicit_youtube_video(&search_result));
-        assert_eq!(explicit_youtube_recovery_backoff(3, &search_result), Duration::ZERO);
+        assert_eq!(
+            explicit_youtube_recovery_backoff(3, &search_result),
+            Duration::ZERO
+        );
     }
     #[test]
     fn recovery_replaces_only_automatic_unpinned_sources_after_a_refresh() {

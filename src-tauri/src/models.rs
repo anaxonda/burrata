@@ -504,7 +504,10 @@ pub struct Settings {
     pub search_suggestions_enabled: bool,
     #[serde(default)]
     pub show_library_catalog_filter: bool,
-    #[serde(default = "default_true", deserialize_with = "deserialize_default_true")]
+    #[serde(
+        default = "default_true",
+        deserialize_with = "deserialize_default_true"
+    )]
     pub group_unspecified_release_types: bool,
     pub yt_dlp_path: String,
     pub ffmpeg_path: String,
@@ -625,14 +628,30 @@ fn unspecified_release_grouping_defaults_on_and_preserves_off() {
     value["groupUnspecifiedReleaseTypes"] = false.into();
     let settings = serde_json::from_value::<Settings>(value.clone()).unwrap();
     assert!(!settings.group_unspecified_release_types);
-    assert_eq!(serde_json::to_value(settings).unwrap()["groupUnspecifiedReleaseTypes"], false);
+    assert_eq!(
+        serde_json::to_value(settings).unwrap()["groupUnspecifiedReleaseTypes"],
+        false
+    );
     value["groupUnspecifiedReleaseTypes"] = "future-mode".into();
-    assert!(serde_json::from_value::<Settings>(value.clone()).unwrap().group_unspecified_release_types);
-    value.as_object_mut().unwrap().remove("groupUnspecifiedReleaseTypes");
-    assert!(serde_json::from_value::<Settings>(value).unwrap().group_unspecified_release_types);
+    assert!(
+        serde_json::from_value::<Settings>(value.clone())
+            .unwrap()
+            .group_unspecified_release_types
+    );
+    value
+        .as_object_mut()
+        .unwrap()
+        .remove("groupUnspecifiedReleaseTypes");
+    assert!(
+        serde_json::from_value::<Settings>(value)
+            .unwrap()
+            .group_unspecified_release_types
+    );
 }
 
-fn deserialize_default_true<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+fn deserialize_default_true<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<bool, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(value.as_bool().unwrap_or(true))
 }
@@ -661,14 +680,20 @@ fn default_download_fallbacks() -> Vec<String> {
 fn bandcamp_defaults_to_last_download_fallback_and_preserves_saved_overrides() {
     let settings = Settings::default();
     assert_eq!(
-        settings.download_fallback_sources.last().map(String::as_str),
+        settings
+            .download_fallback_sources
+            .last()
+            .map(String::as_str),
         Some("bandcamp")
     );
     assert!(!settings.download_fallback_enabled);
     assert!(!settings.download_fallback_allow_lossy);
 
     let mut saved = serde_json::to_value(&settings).unwrap();
-    saved.as_object_mut().unwrap().remove("downloadFallbackSources");
+    saved
+        .as_object_mut()
+        .unwrap()
+        .remove("downloadFallbackSources");
     let legacy = serde_json::from_value::<Settings>(saved.clone()).unwrap();
     assert_eq!(
         legacy.download_fallback_sources,

@@ -3,7 +3,9 @@ use crate::browser_bridge::{
 };
 use crate::models::*;
 use icu_normalizer::ComposingNormalizerBorrowed;
-use rusqlite::{functions::FunctionFlags, params, Connection, OpenFlags, OptionalExtension, Transaction};
+use rusqlite::{
+    functions::FunctionFlags, params, Connection, OpenFlags, OptionalExtension, Transaction,
+};
 use std::{
     collections::{BTreeMap, HashMap},
     ops::{Deref, DerefMut},
@@ -400,27 +402,43 @@ fn download_move_records(
     old_path: &str,
     new_path: &str,
 ) -> Result<(LocalAsset, Option<DownloadJob>)> {
-    let raw: String = conn.query_row(
-        "SELECT payload FROM local_assets WHERE id=?1 AND hash=?2 AND path IN (?3,?4)",
-        params![asset_id, hash, old_path, new_path],
-        |row| row.get(0),
-    ).optional().map_err(err)?.ok_or("The download changed after preview")?;
+    let raw: String = conn
+        .query_row(
+            "SELECT payload FROM local_assets WHERE id=?1 AND hash=?2 AND path IN (?3,?4)",
+            params![asset_id, hash, old_path, new_path],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(err)?
+        .ok_or("The download changed after preview")?;
     let asset: LocalAsset = decode(raw)?;
     let job_id = asset.track.provenance["publicationJobId"]
-        .as_str().ok_or("The asset is not a managed download")?;
-    let occupied: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM local_assets WHERE path=?1 AND id<>?2)",
-        params![new_path, asset_id],
-        |row| row.get(0),
-    ).map_err(err)?;
+        .as_str()
+        .ok_or("The asset is not a managed download")?;
+    let occupied: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_assets WHERE path=?1 AND id<>?2)",
+            params![new_path, asset_id],
+            |row| row.get(0),
+        )
+        .map_err(err)?;
     if occupied {
         return Err("Another asset already owns the destination".into());
     }
-    let job = conn.query_row(
-        "SELECT payload FROM download_jobs WHERE id=?1",
-        [job_id], |row| row.get::<_, String>(0),
-    ).optional().map_err(err)?.map(decode::<DownloadJob>).transpose()?;
-    if job.as_ref().is_some_and(|job| download_move_job_is_active(&job.state)) {
+    let job = conn
+        .query_row(
+            "SELECT payload FROM download_jobs WHERE id=?1",
+            [job_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(err)?
+        .map(decode::<DownloadJob>)
+        .transpose()?;
+    if job
+        .as_ref()
+        .is_some_and(|job| download_move_job_is_active(&job.state))
+    {
         return Err("The download job still owns the source file".into());
     }
     Ok((asset, job))
@@ -1443,13 +1461,23 @@ impl Store {
         crate::playlist_incremental::install(&conn)?;
         // An in-memory database has no shared filename. If a filesystem
         // cannot open WAL readers, keep using the primary connection there.
-        let read_connections = conn.path().filter(|path| !path.is_empty()).map(|path| {
-            (0..2).filter_map(|_| {
-                let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-                reader.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=5000;").ok()?;
-                Some(Mutex::new(reader))
-            }).collect()
-        }).unwrap_or_default();
+        let read_connections = conn
+            .path()
+            .filter(|path| !path.is_empty())
+            .map(|path| {
+                (0..2)
+                    .filter_map(|_| {
+                        let reader =
+                            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                                .ok()?;
+                        reader
+                            .execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=5000;")
+                            .ok()?;
+                        Some(Mutex::new(reader))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let store = Self {
             playback_settings: std::sync::RwLock::new(None),
             playlist_incremental: Mutex::new(crate::playlist_incremental::Cache::default()),
@@ -1595,18 +1623,39 @@ impl Store {
         if self.read_connections.is_empty() {
             return self.lock_connection();
         }
-        let metrics = self.connection_metrics_enabled.then_some(&self.connection_wait_metrics);
-        let operation = metrics.map(|_| {
-            let caller = std::panic::Location::caller();
-            format!("read:{}:{}", caller.file().rsplit('/').next().unwrap_or(caller.file()), caller.line())
-        }).unwrap_or_default();
-        let first = self.next_reader.fetch_add(1, Ordering::Relaxed) as usize % self.read_connections.len();
+        let metrics = self
+            .connection_metrics_enabled
+            .then_some(&self.connection_wait_metrics);
+        let operation = metrics
+            .map(|_| {
+                let caller = std::panic::Location::caller();
+                format!(
+                    "read:{}:{}",
+                    caller.file().rsplit('/').next().unwrap_or(caller.file()),
+                    caller.line()
+                )
+            })
+            .unwrap_or_default();
+        let first =
+            self.next_reader.fetch_add(1, Ordering::Relaxed) as usize % self.read_connections.len();
         let started = Instant::now();
-        let guard = self.read_connections.iter().cycle().skip(first).take(self.read_connections.len())
+        let guard = self
+            .read_connections
+            .iter()
+            .cycle()
+            .skip(first)
+            .take(self.read_connections.len())
             .find_map(|reader| reader.try_lock().ok())
-            .unwrap_or_else(|| self.read_connections[first].lock().unwrap_or_else(|error| error.into_inner()));
+            .unwrap_or_else(|| {
+                self.read_connections[first]
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+            });
         if let Some(metrics) = metrics {
-            metrics.record_wait(&operation, started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+            metrics.record_wait(
+                &operation,
+                started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+            );
         }
         Ok(MeasuredConnectionGuard {
             guard,
@@ -2927,7 +2976,11 @@ impl Store {
 
     /// Refuse a Search join when the same locator has been saved against
     /// different recordings, even if the other listing is not in this page.
-    pub(crate) fn playback_source_is_unambiguous(&self, track_id: &str, provider_id: &str) -> Result<bool> {
+    pub(crate) fn playback_source_is_unambiguous(
+        &self,
+        track_id: &str,
+        provider_id: &str,
+    ) -> Result<bool> {
         let conn = self.lock_connection()?;
         conn.query_row(
             "SELECT COALESCE(COUNT(DISTINCT v.recording_id)=1 AND MIN(v.recording_id)=(
@@ -2935,8 +2988,10 @@ impl Store {
              ), 0)
              FROM verified_playback_sources v
              WHERE v.provider='youtube' AND v.provider_id=?2 AND v.expires_at>?3",
-            params![track_id, provider_id, chrono::Utc::now().to_rfc3339()], |row| row.get(0),
-        ).map_err(err)
+            params![track_id, provider_id, chrono::Utc::now().to_rfc3339()],
+            |row| row.get(0),
+        )
+        .map_err(err)
     }
 
     /// Returns a private digest of the verified mapping, regardless of its
@@ -6201,8 +6256,11 @@ impl Store {
         old_path: &str,
         new_path: &str,
     ) -> std::result::Result<(), DownloadMoveCommitError> {
-        let mut conn = self.lock_connection().map_err(DownloadMoveCommitError::Uncertain)?;
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        let mut conn = self
+            .lock_connection()
+            .map_err(DownloadMoveCommitError::Uncertain)?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| DownloadMoveCommitError::Uncertain(err(error)))?;
         let updates = (|| -> Result<()> {
             let (mut asset, job) = download_move_records(&tx, asset_id, hash, old_path, new_path)?;
@@ -6211,7 +6269,8 @@ impl Store {
             tx.execute(
                 "UPDATE local_assets SET path=?1,payload=?2 WHERE id=?3 AND hash=?4",
                 params![new_path, encode(&asset)?, asset_id, hash],
-            ).map_err(err)?;
+            )
+            .map_err(err)?;
             if let Some(mut job) = job {
                 if job.output_path.as_deref() == Some(old_path) {
                     job.output_path = Some(new_path.to_owned());
@@ -6219,8 +6278,11 @@ impl Store {
                 if job.track.local_path.as_deref() == Some(old_path) {
                     job.track.local_path = Some(new_path.to_owned());
                 }
-                tx.execute("UPDATE download_jobs SET payload=?1 WHERE id=?2", params![encode(&job)?, job.id])
-                    .map_err(err)?;
+                tx.execute(
+                    "UPDATE download_jobs SET payload=?1 WHERE id=?2",
+                    params![encode(&job)?, job.id],
+                )
+                .map_err(err)?;
             }
             tx.execute(
                 "UPDATE track_bookmarks
@@ -6236,10 +6298,13 @@ impl Store {
         if let Err(error) = updates {
             return match tx.rollback() {
                 Ok(()) => Err(DownloadMoveCommitError::Rejected(error)),
-                Err(rollback) => Err(DownloadMoveCommitError::Uncertain(format!("{error}; cannot verify rollback: {rollback}"))),
+                Err(rollback) => Err(DownloadMoveCommitError::Uncertain(format!(
+                    "{error}; cannot verify rollback: {rollback}"
+                ))),
             };
         }
-        tx.commit().map_err(|error| DownloadMoveCommitError::Uncertain(err(error)))
+        tx.commit()
+            .map_err(|error| DownloadMoveCommitError::Uncertain(err(error)))
     }
     /// A filesystem freshness observation must not add the asset's recording
     /// to the Library. Update only the still-matching asset and keep its tags.
@@ -16386,16 +16451,28 @@ mod tests {
         let fingerprint = "a".repeat(64);
         let video = "4-XSYttqtls";
         let url = format!("https://www.youtube.com/watch?v={video}");
-        store.save_verified_playback_source(&first.id, &fingerprint, "youtube", video, &url).unwrap();
-        assert!(store.playback_source_is_unambiguous(&first.id, video).unwrap());
-        assert!(!store.playback_source_is_unambiguous(&second.id, video).unwrap());
-        store.save_verified_playback_source(&second.id, &fingerprint, "youtube", video, &url).unwrap();
-        assert!(!store.playback_source_is_unambiguous(&first.id, video).unwrap());
+        store
+            .save_verified_playback_source(&first.id, &fingerprint, "youtube", video, &url)
+            .unwrap();
+        assert!(store
+            .playback_source_is_unambiguous(&first.id, video)
+            .unwrap());
+        assert!(!store
+            .playback_source_is_unambiguous(&second.id, video)
+            .unwrap());
+        store
+            .save_verified_playback_source(&second.id, &fingerprint, "youtube", video, &url)
+            .unwrap();
+        assert!(!store
+            .playback_source_is_unambiguous(&first.id, video)
+            .unwrap());
         store.connection.lock().unwrap().execute(
             "UPDATE verified_playback_sources SET expires_at='2000-01-01T00:00:00+00:00' WHERE recording_id=(SELECT recording_id FROM catalog_listings WHERE id=?1)",
             [&second.id],
         ).unwrap();
-        assert!(store.playback_source_is_unambiguous(&first.id, video).unwrap());
+        assert!(store
+            .playback_source_is_unambiguous(&first.id, video)
+            .unwrap());
     }
 
     #[test]
@@ -19175,8 +19252,14 @@ mod tests {
             ..Track::default()
         };
         store.save_track(&request).unwrap();
-        assert_eq!(store.get_track(&request.id).unwrap().unwrap().id, request.id);
-        assert_eq!(store.get_library_track(&request.id).unwrap().unwrap().id, request.id);
+        assert_eq!(
+            store.get_track(&request.id).unwrap().unwrap().id,
+            request.id
+        );
+        assert_eq!(
+            store.get_library_track(&request.id).unwrap().unwrap().id,
+            request.id
+        );
     }
 
     #[test]
@@ -19184,13 +19267,17 @@ mod tests {
         let (_dir, store) = db();
         assert_eq!(store.read_connections.len(), 2);
         let payload = serde_json::json!({"value":"committed"});
-        store.set_provider_cache("reader-test", "key", &payload, 60).unwrap();
+        store
+            .set_provider_cache("reader-test", "key", &payload, 60)
+            .unwrap();
         let writer = store.lock_connection().unwrap();
         writer.execute_batch("BEGIN IMMEDIATE").unwrap();
-        writer.execute(
-            "UPDATE provider_cache SET payload='null' WHERE namespace='reader-test'",
-            [],
-        ).unwrap();
+        writer
+            .execute(
+                "UPDATE provider_cache SET payload='null' WHERE namespace='reader-test'",
+                [],
+            )
+            .unwrap();
         let seen = std::thread::scope(|scope| {
             let (send, receive) = std::sync::mpsc::channel();
             let store = &store;
@@ -19202,7 +19289,11 @@ mod tests {
             drop(writer);
             seen
         });
-        assert_eq!(seen.expect("read pool should bypass the writer guard").unwrap(), Some(payload));
+        assert_eq!(
+            seen.expect("read pool should bypass the writer guard")
+                .unwrap(),
+            Some(payload)
+        );
     }
 
     #[test]

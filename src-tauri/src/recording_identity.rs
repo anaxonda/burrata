@@ -1479,10 +1479,9 @@ mod tests {
             input: String,
             expected: Option<String>,
         }
-        let cases: Vec<Case> = serde_json::from_str(include_str!(
-            "../../docs/fixtures/isrc-normalization.json"
-        ))
-        .unwrap();
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../docs/fixtures/isrc-normalization.json"))
+                .unwrap();
         for Case { input, expected } in cases {
             assert_eq!(normalize_isrc(&input), expected, "{input:?}");
         }

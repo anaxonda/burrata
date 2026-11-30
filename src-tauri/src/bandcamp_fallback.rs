@@ -167,14 +167,18 @@ async fn body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, 
 }
 fn client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: std::sync::LazyLock<Result<reqwest::Client, reqwest::Error>> =
-        std::sync::LazyLock::new(|| reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent("Burrata/0.1 (public recording playback)")
-            .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(8))
-            .build());
-    CLIENT.as_ref().map_err(|_| "Could not initialize Bandcamp fallback".into())
+        std::sync::LazyLock::new(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent("Burrata/0.1 (public recording playback)")
+                .connect_timeout(Duration::from_secs(3))
+                .timeout(Duration::from_secs(8))
+                .build()
+        });
+    CLIENT
+        .as_ref()
+        .map_err(|_| "Could not initialize Bandcamp fallback".into())
 }
 
 fn search_rows(track: &Track, raw: &Value) -> Vec<Candidate> {
@@ -1803,8 +1807,10 @@ mod tests {
         let (_stop, cancel) = watch::channel(false);
         let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let captured = events.clone();
-        let trace = SourceTrace::new(None, None, None)
-            .with_test_sink(std::sync::Arc::new(move |event| captured.lock().unwrap().push(event)));
+        let trace =
+            SourceTrace::new(None, None, None).with_test_sink(std::sync::Arc::new(move |event| {
+                captured.lock().unwrap().push(event)
+            }));
         let first = resolve(
             &store,
             &acquisition,

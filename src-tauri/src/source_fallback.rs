@@ -35,7 +35,10 @@ pub fn validate(settings: &Settings) -> Result<(), String> {
             &settings.streaming_fallback_sources,
             STREAMING_FALLBACK_PROVIDERS,
         ),
-        (&settings.download_fallback_sources, DOWNLOAD_SOURCE_PROVIDERS),
+        (
+            &settings.download_fallback_sources,
+            DOWNLOAD_SOURCE_PROVIDERS,
+        ),
     ] {
         if sources.len() > allowed.len()
             || sources.iter().any(|s| !allowed.contains(&s.as_str()))
@@ -1888,7 +1891,12 @@ mod tests {
         job.track.id = job.candidate.id.clone();
         job.track.provider = "bandcamp".into();
         job.track.provenance = serde_json::json!({"bandcampArtistRelease": {"trackId": "42"}});
-        assert!(!may_switch(&job, "Fresh occurrence conflict", &settings, false));
+        assert!(!may_switch(
+            &job,
+            "Fresh occurrence conflict",
+            &settings,
+            false
+        ));
         job.track.provenance = serde_json::json!({});
         assert!(may_switch(&job, "Source unavailable", &settings, false));
     }

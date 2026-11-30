@@ -4,8 +4,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) const SOULSEEK_DOWNLOAD_REQUIRED: &str =
     "Download this Soulseek file before playing it.";
 pub(crate) const YOUTUBE_PREMIERE_PENDING: &str = "This YouTube premiere has not started yet.";
-pub(crate) const STARTUP_BUFFERING_TIMEOUT: &str =
-    "Audio startup timed out while buffering.";
+pub(crate) const STARTUP_BUFFERING_TIMEOUT: &str = "Audio startup timed out while buffering.";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -78,15 +77,27 @@ impl YouTubeMusicStartupEvidence {
     }
 
     /// Presentation only. Retry and queue policy must still use the original error.
-    pub(crate) fn terminal_message(self, reason: &str, deadline_elapsed: bool) -> Option<&'static str> {
+    pub(crate) fn terminal_message(
+        self,
+        reason: &str,
+        deadline_elapsed: bool,
+    ) -> Option<&'static str> {
         use FailureCategory::*;
         if !self.attempted {
             return None;
         }
         let category = classify(reason).category;
-        if !matches!(category, Timeout | Network | RateLimited | SourceAccess | SourceUnavailable
-            | SourcePrivate | SourceDeleted | NoMatch)
-        {
+        if !matches!(
+            category,
+            Timeout
+                | Network
+                | RateLimited
+                | SourceAccess
+                | SourceUnavailable
+                | SourcePrivate
+                | SourceDeleted
+                | NoMatch
+        ) {
             return None;
         }
         if self.deadline_elapsed || deadline_elapsed || category == Timeout {
@@ -98,7 +109,8 @@ impl YouTubeMusicStartupEvidence {
                 "YouTube Music playback timed out before a recording could be verified."
             });
         }
-        self.exact_failed.then_some("Burrata could not stream the selected YouTube Music upload.")
+        self.exact_failed
+            .then_some("Burrata could not stream the selected YouTube Music upload.")
     }
 }
 
@@ -499,7 +511,13 @@ pub fn should_skip_recording(value: &PlaybackFailure) -> bool {
 /// Raw extractor failures describe one source attempt, never resolver exhaustion.
 pub fn classify_extractor_failure(reason: &str) -> PlaybackFailure {
     if youtube_premiere_pending(&reason.to_ascii_lowercase()) {
-        return failure(FailureCategory::SourceUnavailable, FailureStage::Extraction, FailureScope::Source, false, None);
+        return failure(
+            FailureCategory::SourceUnavailable,
+            FailureStage::Extraction,
+            FailureScope::Source,
+            false,
+            None,
+        );
     }
     let mut value = classify(reason);
     if matches!(
@@ -525,7 +543,9 @@ fn youtube_premiere_pending(message: &str) -> bool {
             .and_then(|(_, description)| description.split_once(": "))
             .is_some_and(|(video_id, reason)| {
                 video_id.len() == 11
-                    && video_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+                    && video_id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
                     && (reason.starts_with("premieres in ") || reason.starts_with("premieres on "))
             })
     })
@@ -653,7 +673,17 @@ pub fn safe_extractor_error(raw: &str) -> String {
     let value = classify_extractor_failure(raw);
     use FailureCategory::*;
     if extractor_challenge_failed(raw)
-        && !matches!(value.category, Cancelled | Timeout | Network | RateLimited | Storage | Output | SourcePrivate | SourceDeleted)
+        && !matches!(
+            value.category,
+            Cancelled
+                | Timeout
+                | Network
+                | RateLimited
+                | Storage
+                | Output
+                | SourcePrivate
+                | SourceDeleted
+        )
     {
         return YOUTUBE_SUPPORT_OUTDATED.to_owned();
     }
@@ -668,7 +698,10 @@ pub fn safe_extractor_error(raw: &str) -> String {
         SourceAccess => "Audio source access was denied; refresh or choose another source",
         SourcePrivate => "Audio source is private; choose another source",
         SourceDeleted => "Audio source was removed; choose another source",
-        SourceUnavailable if raw.trim() == YOUTUBE_PREMIERE_PENDING || extractor_diagnostic_reason(raw) == "premiere_pending" => {
+        SourceUnavailable
+            if raw.trim() == YOUTUBE_PREMIERE_PENDING
+                || extractor_diagnostic_reason(raw) == "premiere_pending" =>
+        {
             YOUTUBE_PREMIERE_PENDING
         }
         SourceUnavailable => "Audio source is unavailable; choose another source",
@@ -713,25 +746,58 @@ mod tests {
     #[test]
     fn exact_youtube_music_startup_distinguishes_same_video_from_verified_alternate() {
         let no_results = "No audio results were returned by the available providers. Open the catalog source or choose another source.";
-        assert_eq!(YouTubeMusicStartupEvidence::default().terminal_message(no_results, true), None);
-        let mut evidence = YouTubeMusicStartupEvidence { attempted: true, exact_failed: true, ..Default::default() };
-        assert_eq!(evidence.terminal_message(no_results, false), Some("Burrata could not stream the selected YouTube Music upload."));
-        assert!(evidence.terminal_message(no_results, true).unwrap().contains("before a recording could be verified"));
+        assert_eq!(
+            YouTubeMusicStartupEvidence::default().terminal_message(no_results, true),
+            None
+        );
+        let mut evidence = YouTubeMusicStartupEvidence {
+            attempted: true,
+            exact_failed: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            evidence.terminal_message(no_results, false),
+            Some("Burrata could not stream the selected YouTube Music upload.")
+        );
+        assert!(evidence
+            .terminal_message(no_results, true)
+            .unwrap()
+            .contains("before a recording could be verified"));
         evidence.verified_candidate = true;
-        assert!(!evidence.terminal_message(no_results, true).unwrap().contains("alternate"));
-        evidence.include(YouTubeMusicStartupEvidence { verified_alternate: true, ..Default::default() });
-        assert!(evidence.terminal_message(no_results, true).unwrap().contains("verified alternate timed out"));
+        assert!(!evidence
+            .terminal_message(no_results, true)
+            .unwrap()
+            .contains("alternate"));
+        evidence.include(YouTubeMusicStartupEvidence {
+            verified_alternate: true,
+            ..Default::default()
+        });
+        assert!(evidence
+            .terminal_message(no_results, true)
+            .unwrap()
+            .contains("verified alternate timed out"));
         assert_eq!(evidence.terminal_message("Cancelled", true), None);
-        assert_eq!(evidence.terminal_message("The resolved audio source identity does not match this recording", true), None);
+        assert_eq!(
+            evidence.terminal_message(
+                "The resolved audio source identity does not match this recording",
+                true
+            ),
+            None
+        );
     }
 
     #[test]
     fn challenge_solving_failure_suggests_updating_youtube_support() {
         let raw = "WARNING: [youtube] _l1DbqVacBc: Signature solving failed: Some formats may be missing. Ensure you have a supported JavaScript runtime and challenge solver script distribution installed.\nERROR: unable to download video data: HTTP Error 403: Forbidden";
-        assert_eq!(super::safe_extractor_error(raw), super::YOUTUBE_SUPPORT_OUTDATED);
+        assert_eq!(
+            super::safe_extractor_error(raw),
+            super::YOUTUBE_SUPPORT_OUTDATED
+        );
         // Without challenge markers a 403 keeps the ordinary access message.
         assert_ne!(
-            super::safe_extractor_error("ERROR: unable to download video data: HTTP Error 403: Forbidden"),
+            super::safe_extractor_error(
+                "ERROR: unable to download video data: HTTP Error 403: Forbidden"
+            ),
             super::YOUTUBE_SUPPORT_OUTDATED
         );
     }
@@ -739,9 +805,18 @@ mod tests {
     #[test]
     fn monochrome_audio_transport_failures_are_source_scoped() {
         for (message, category) in [
-            ("Monochrome audio transport timeout failed", FailureCategory::Timeout),
-            ("Monochrome audio transport connect failed", FailureCategory::Network),
-            ("Monochrome audio transport body failed", FailureCategory::Network),
+            (
+                "Monochrome audio transport timeout failed",
+                FailureCategory::Timeout,
+            ),
+            (
+                "Monochrome audio transport connect failed",
+                FailureCategory::Network,
+            ),
+            (
+                "Monochrome audio transport body failed",
+                FailureCategory::Network,
+            ),
         ] {
             let value = classify(message);
             assert_eq!(value.category, category, "{message}");
@@ -769,7 +844,10 @@ mod tests {
         let safe = safe_extractor_error(raw);
         assert_eq!(safe, YOUTUBE_PREMIERE_PENDING);
         assert_eq!(classify(&safe), failure);
-        assert_ne!(extractor_diagnostic_reason("Track title: Premieres in 3 days"), "premiere_pending");
+        assert_ne!(
+            extractor_diagnostic_reason("Track title: Premieres in 3 days"),
+            "premiere_pending"
+        );
     }
 
     #[test]

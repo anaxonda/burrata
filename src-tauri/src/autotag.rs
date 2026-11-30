@@ -1379,7 +1379,10 @@ impl AutoTagger {
         else {
             return Ok(vec![]);
         };
-        let page = self.artists.search_albums_for("discogs", album, 1, credentials).await?;
+        let page = self
+            .artists
+            .search_albums_for("discogs", album, 1, credentials)
+            .await?;
         let mut candidates = Vec::new();
         for release in page
             .items

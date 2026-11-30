@@ -145,9 +145,19 @@ fn single_edit_credit_spelling_needs_an_agreeing_isrc() {
     };
     let caption = "Eran Hersh, Aycond, NOTHANKYOU - Sambei (Extended Mix)";
     // Without an identifier the misspelled credit is not proof.
-    for level in [MatchLevel::Exact, MatchLevel::Balanced, MatchLevel::Flexible] {
+    for level in [
+        MatchLevel::Exact,
+        MatchLevel::Balanced,
+        MatchLevel::Flexible,
+    ] {
         assert_ne!(
-            assess(&request, &candidate(caption, MatchStage::Resolved, None), level, MatchStage::Resolved).action,
+            assess(
+                &request,
+                &candidate(caption, MatchStage::Resolved, None),
+                level,
+                MatchStage::Resolved
+            )
+            .action,
             MatchAction::Accept,
             "{level:?}"
         );
@@ -161,21 +171,43 @@ fn single_edit_credit_spelling_needs_an_agreeing_isrc() {
             level,
             MatchStage::Resolved,
         );
-        assert_eq!(accepted.dimensions.artists, Comparison::Agree, "{accepted:?}");
-        assert_eq!(accepted.action, MatchAction::Accept, "{level:?} {accepted:?}");
+        assert_eq!(
+            accepted.dimensions.artists,
+            Comparison::Agree,
+            "{accepted:?}"
+        );
+        assert_eq!(
+            accepted.action,
+            MatchAction::Accept,
+            "{level:?} {accepted:?}"
+        );
     }
     // Negatives: a different ISRC, a two-edit name, or a different short name.
     for (caption, isrc) in [
         (caption, "GBKQU2400002"),
-        ("Eran Hersh, Aycond, NOTHANKYOUUUU - Sambei (Extended Mix)", "GBKQU2400001"),
-        ("Eran Hersh, Aycond, THANKYOU - Sambei (Extended Mix)", "GBKQU2400001"),
-        ("Eran Hersh, Aycond, Someone Else - Sambei (Extended Mix)", "GBKQU2400001"),
+        (
+            "Eran Hersh, Aycond, NOTHANKYOUUUU - Sambei (Extended Mix)",
+            "GBKQU2400001",
+        ),
+        (
+            "Eran Hersh, Aycond, THANKYOU - Sambei (Extended Mix)",
+            "GBKQU2400001",
+        ),
+        (
+            "Eran Hersh, Aycond, Someone Else - Sambei (Extended Mix)",
+            "GBKQU2400001",
+        ),
     ] {
         for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
             assert_ne!(
-                assess(&identified, &candidate(caption, MatchStage::Resolved, Some(isrc)), level, MatchStage::Resolved)
-                    .dimensions
-                    .artists,
+                assess(
+                    &identified,
+                    &candidate(caption, MatchStage::Resolved, Some(isrc)),
+                    level,
+                    MatchStage::Resolved
+                )
+                .dimensions
+                .artists,
                 Comparison::Agree,
                 "{caption} {isrc} {level:?}"
             );
@@ -1863,14 +1895,18 @@ fn captured_mulemba_xangola_requires_verified_presenter_and_full_lineup() {
     ));
     for (title, uploader) in [
         (caption.to_owned(), "Fan Upload"),
-        (caption.replace("ft. Lura", "ft. Other Artist"), "Africanism"),
+        (
+            caption.replace("ft. Lura", "ft. Other Artist"),
+            "Africanism",
+        ),
         (caption.replace(" & Bonga", ""), "Africanism"),
         (caption.replace("(Visualizer)", "(Live)"), "Africanism"),
     ] {
         let mut conflicting = youtube_mix("QjO0K8wWfWg", &title, 227.0, MatchStage::Search);
         conflicting.uploader = Some(uploader.into());
         assert!(!crate::recording_match::youtube_presenter_inspection_hint(
-            &request, &conflicting
+            &request,
+            &conflicting
         ));
     }
     let resolved = |caption: &str, duration: f64| {

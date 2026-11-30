@@ -979,13 +979,20 @@ mod tests {
             }
         };
         // The caller's decision (user level, Flexible options, aliases) is final.
-        let accepted =
-            assess_playback_resource_with(&resolver_requested_track(), &response, shared(MatchAction::Accept))
-                .expect("caller accepted");
+        let accepted = assess_playback_resource_with(
+            &resolver_requested_track(),
+            &response,
+            shared(MatchAction::Accept),
+        )
+        .expect("caller accepted");
         assert_eq!(accepted.candidate.id, "monochrome:B0HCDL81N4");
         assert_eq!(
-            assess_playback_resource_with(&resolver_requested_track(), &response, shared(MatchAction::Enrich))
-                .unwrap_err(),
+            assess_playback_resource_with(
+                &resolver_requested_track(),
+                &response,
+                shared(MatchAction::Enrich)
+            )
+            .unwrap_err(),
             ResolverMatchFailure::MatchRejected
         );
         // Identity guards still run first: the caller cannot accept a
