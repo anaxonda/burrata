@@ -5,11 +5,17 @@ const ts = require("typescript");
 
 const app = fs.readFileSync("src/App.svelte", "utf8").split('<script lang="ts">')[1].split("</script>")[0];
 const ast = ts.createSourceFile("app.ts", app, ts.ScriptTarget.Latest, true);
-const names = ["startPreview", "startPreviewInner", "sameNativePlaybackTrack", "sameNativePlaybackQueue", "nativeQueueSelectIdentity", "playQueueIndex", "playArtistTrack", "rememberQueueCandidate", "inspectQueueChapters", "sourceIsAuthoritative", "cancelPendingArtistPlayback", "cancelNaturalQueueRadioContinuation", "artistPlaybackMatchKey"];
+const names = ["startPreview", "startPreviewInner", "sameNativePlaybackTrack", "sameNativePlaybackQueue", "nativeQueueSelectIdentity", "playQueueIndex", "playArtistTrack", "rememberQueueCandidate", "inspectQueueChapters", "sourceIsAuthoritative", "cancelPendingArtistPlayback", "cancelNaturalQueueRadioContinuation", "artistPlaybackMatchKey", "playbackContextNameFor"];
 const functions = ast.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text));
 assert.equal(functions.length, names.length, "all playback functions were extracted from App.svelte");
 const lock = fs.readFileSync("src/lib/source-lock.ts", "utf8").replace(/^import .*;$/gm, "").replace(/export /g, "");
-const javascript = ts.transpileModule(`${lock}\n${functions.map(node => node.getText(ast)).join("\n")}`, {
+const albumNavigation = ts.createSourceFile("album-navigation.ts", fs.readFileSync("src/lib/album-navigation.ts", "utf8"), ts.ScriptTarget.Latest, true);
+const albumHelpers = albumNavigation.statements.filter(node =>
+  ts.isFunctionDeclaration(node) && ["record", "exactYouTubeMusicTrack"].includes(node.name?.text));
+assert.equal(albumHelpers.length, 2, "the production YouTube Music classifier and its helper were extracted");
+const javascript = ts.transpileModule([
+  lock, ...albumHelpers.map(node => node.getText(albumNavigation).replace(/^export /, "")), ...functions.map(node => node.getText(ast)),
+].join("\n"), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
 }).outputText;
 
@@ -27,7 +33,7 @@ function context() {
     resolvingPlayback: false, pendingPlaybackTrack: null, lastRequestedPlaybackTrack: null,
     playbackOperationTrace: () => ({}), playbackRunGeneration: 0,
     cancelRadioIdentification: () => {}, autoTimer: undefined, setAutomationPlaybackOwner: () => {},
-    systemPausedTrack: false, queueTracks: [], view: "search", historyItems: [], sorted: [],
+    systemPausedTrack: false, queueTracks: [], view: "search", historyItems: [], sorted: [], activeWorkspaceLabel: "Search",
     queueCandidates: {}, audioSearchTrackIds: new Set(), settings: {}, candidateForQueue: () => null,
     importedAudioCandidate: track => track.provenance?.audioCandidate,
     nativeCommand: async command => commands.push(command), call: async () => {},

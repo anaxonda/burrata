@@ -7842,6 +7842,15 @@ fn validate_bandcamp_download(
     if !crate::bandcamp::playback_enabled() {
         return Err("Bandcamp playback is disabled".into());
     }
+    validate_bandcamp_download_request(candidate, format, chapters)
+}
+
+/// Validate a Bandcamp download request independently of the runtime switch.
+fn validate_bandcamp_download_request(
+    candidate: &Candidate,
+    format: Option<&str>,
+    chapters: bool,
+) -> Result<(), String> {
     let id = candidate
         .id
         .strip_prefix("bandcamp:")
@@ -13241,11 +13250,13 @@ mod tests {
             url: "https://artist.bandcamp.com/track/song".into(),
             ..Candidate::default()
         };
-        assert!(validate_bandcamp_download(&candidate, Some("mp3-128"), false).is_ok());
-        assert!(validate_bandcamp_download(&candidate, Some("flac"), false).is_err());
-        assert!(validate_bandcamp_download(&candidate, None, true).is_err());
+        // The runtime switch is ambient process state (release CI disables
+        // Bandcamp), so the request rules are tested without it.
+        assert!(validate_bandcamp_download_request(&candidate, Some("mp3-128"), false).is_ok());
+        assert!(validate_bandcamp_download_request(&candidate, Some("flac"), false).is_err());
+        assert!(validate_bandcamp_download_request(&candidate, None, true).is_err());
         candidate.url.push_str("?opaque=private");
-        assert!(validate_bandcamp_download(&candidate, None, false).is_err());
+        assert!(validate_bandcamp_download_request(&candidate, None, false).is_err());
         let format = bandcamp_download_format();
         assert_eq!(format.bitrate, Some(128.0));
         assert!(!format.lossless);

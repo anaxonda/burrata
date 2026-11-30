@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 const ENTRYPOINTS = new Set(['library_row', 'search_result', 'spotify_artist_track', 'spotify_album_track']);
 const ROUTES = new Set(['library', 'favorites', 'history', 'downloads', 'settings', 'radio']);
-const SEARCH_SOURCES = new Set(['all', 'library', 'musicbrainz', 'discogs', 'youtube', 'soundcloud', 'bandcamp', 'soulseek', 'monochrome', 'spotify']);
+const SEARCH_SOURCES = new Set(['all', 'library', 'merged', 'musicbrainz', 'discogs', 'youtube', 'youtube-music', 'soundcloud', 'bandcamp', 'soulseek', 'monochrome', 'spotify', 'deezer', 'itunes']);
 const SEARCH_KINDS = new Set(['all', 'tracks', 'artists', 'albums', 'videos', 'playlists', 'profiles', 'channels']);
 const SAFE_ID = /^[A-Za-z0-9._:-]{1,100}$/;
 const VERIFIED_PRIVATE_TARGET = Symbol('verified-private-target');
