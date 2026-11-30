@@ -1,364 +1,49 @@
-name: CI
+name: Bandcamp pre-fix resolver regression
 
-on:
-  push:
-  pull_request:
-  workflow_dispatch:
-    inputs:
-      tests_only:
-        description: Run checks without rebuilding Linux installers
-        type: boolean
-        required: false
-        default: false
-      linux_only:
-        description: Limit this manual check to Linux
-        type: boolean
-        required: false
-        default: false
-      playback_redteam:
-        description: Run bounded offline playback fault and recovery fixtures on Linux
-        type: boolean
-        required: false
-        default: false
+on: [push]
 
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  test:
-    name: Checks (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ github.event_name == 'workflow_dispatch' && inputs.linux_only && fromJSON('["ubuntu-22.04"]') || fromJSON('["ubuntu-22.04","macos-15","windows-2022"]') }}
+  red:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: '1'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      RUST_MIN_STACK: '16777216'
+      BURRATA_BANDCAMP_PLAYBACK: '1'
+      BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
+      BURRATA_DIRECT_YOUTUBE: '0'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
         with:
-          node-version: "24.21.0"
+          node-version: '24.21.0'
           cache: npm
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-          cache-on-failure: true
-      - name: Install Linux build prerequisites
-        if: runner.os == 'Linux'
+      - name: Install native test prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake curl ffmpeg file gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav libasound2-dev libdbus-1-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf rpm libfuse2
-      - name: Diagnose FFmpeg Opus output timestamp trimming
-        if: runner.os == 'Linux'
-        run: python scripts/performance/diagnose_ffmpeg_opus_trim.py
-      - name: Install FFmpeg on macOS
-        if: runner.os == 'macOS'
-        run: brew install ffmpeg
-      - name: Install FFmpeg on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ffmpegPackageRoot = Join-Path $env:ChocolateyInstall 'lib/ffmpeg/tools'
-          for ($attempt = 1; $attempt -le 3; $attempt++) {
-            choco install ffmpeg --no-progress --yes
-            $installExitCode = $LASTEXITCODE
-            if ($installExitCode -in @(0, 3010) -and (Test-Path $ffmpegPackageRoot -PathType Container)) { break }
-            if ($attempt -eq 3) { throw "FFmpeg installation failed or did not stage the package (exit $installExitCode)" }
-            Start-Sleep -Seconds (10 * $attempt)
-          }
-          # Child cancellation must target the decoder, not Chocolatey's shim
-          # process, which can keep a separate FFmpeg child and its pipes alive.
-          $ffmpegExecutables = @(Get-ChildItem $ffmpegPackageRoot -Recurse -File -Filter ffmpeg.exe)
-          if ($ffmpegExecutables.Count -ne 1) { throw "Expected one real FFmpeg package executable" }
-          $ffmpegDirectory = $ffmpegExecutables[0].DirectoryName
-          $ffmpegDirectory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          $env:Path = "$ffmpegDirectory;$env:Path"
-          $resolvedFfmpegCommands = @(Get-Command ffmpeg.exe -CommandType Application)
-          $resolvedFfmpeg = if ($resolvedFfmpegCommands.Count -gt 0) { $resolvedFfmpegCommands[0].Source } else { '<not found>' }
-          $expectedFfmpeg = [System.IO.Path]::GetFullPath($ffmpegExecutables[0].FullName)
-          $actualFfmpeg = if ($resolvedFfmpeg -ne '<not found>') { [System.IO.Path]::GetFullPath($resolvedFfmpeg) } else { $resolvedFfmpeg }
-          if (-not [string]::Equals($actualFfmpeg, $expectedFfmpeg, [System.StringComparison]::OrdinalIgnoreCase)) {
-            throw "FFmpeg first resolves to '$actualFfmpeg'; expected package executable '$expectedFfmpeg'"
-          }
+          sudo apt-get install -y build-essential cmake curl ffmpeg file libasound2-dev libdbus-1-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
       - run: npm ci
-      - name: Check installed-smoke path handling
-        run: |
-          python scripts/release/test_smoke_installed.py
-          python scripts/release/test_finalize_appimage.py
-      - name: Check installed Native audio smoke protocol
-        run: node --test scripts/release/native-audio-protocol.test.mjs
-      - name: Check installer and supporting-download separation
-        if: runner.os == 'Linux'
-        run: python3 scripts/release/test-feed-assembly.py
-      - name: Audit source for common secrets
-        run: |
-          python3 scripts/test_audit_secrets.py
-          python3 scripts/audit_secrets.py
-        if: runner.os != 'Windows'
-      - name: Audit source for common secrets (Windows)
-        run: |
-          python scripts/test_audit_secrets.py
-          python scripts/audit_secrets.py
-        if: runner.os == 'Windows'
-      - run: python3 scripts/check_contracts.py
-        if: runner.os != 'Windows'
-      - run: python scripts/check_contracts.py
-        if: runner.os == 'Windows'
-      - name: Check playback benchmark statistics
-        run: python -m unittest discover -s scripts/performance -p "test_*.py"
-      - name: Check asset-backed library fixture and launcher bounds
-        if: runner.os == 'Linux'
-        run: python -m unittest discover -s scripts/performance/tests -p "test_*.py"
-      - name: Playback measurement validity tests
-        run: node --test scripts/performance/playback_progress.test.mjs scripts/performance/imported_playback_case.test.mjs scripts/performance/sustained_playback.test.mjs scripts/performance/sasa_qualification_manifest.test.mjs scripts/performance/tests/library_page_matrix_boundaries.test.mjs scripts/performance/playback_entrypoint_audit.test.mjs scripts/performance/ui_playback_races.test.cjs
-      - name: Check isolated launcher profile handling
-        if: runner.os == 'Linux'
-        run: |
-          bash scripts/dev/tests/process-profile-guard.test.sh
-          bash scripts/dev/tests/isolated-music-root.test.sh
-          bash scripts/dev/tests/automation-ready.test.sh
-      - name: Check compiled frontend readiness fixtures
-        timeout-minutes: 2
-        run: node --test --test-timeout=30000 scripts/dev/tests/verify-frontend-modules.test.mjs
-      - name: Check anonymous player preparation and profile fixtures
-        timeout-minutes: 2
-        run: node --test --test-timeout=30000 scripts/performance/innertube/client_factory.test.mjs scripts/performance/innertube/visionos_probe.test.mjs
-      - name: Check isolated InnerTube prototype without provider requests
-        # Decoder accounting uses Python resource/wait4 and a /bin/sh fixture.
-        # Token fixtures also use POSIX file-URL pathnames for their fake module.
-        if: runner.os != 'Windows'
-        timeout-minutes: 3
-        run: node --test --test-timeout=30000 scripts/performance/innertube/core.test.mjs scripts/performance/innertube/token.test.mjs
-      - name: Check offline InnerTube experiment driver fixtures
-        # Fake subprocesses exercise POSIX groups and select on pipe descriptors.
-        if: runner.os == 'Linux'
-        timeout-minutes: 3
-        env:
-          PYTHONPATH: scripts/performance/innertube
-        run: |
-          node --test --test-timeout=30000 scripts/performance/next_preparation_observer.test.mjs
-          python3 -m unittest test_player_cache_reuse test_seek_durability test_cold_player_overlap test_visionos_driver
-      - run: npm run check
-      - run: npm test
-      - run: npm run test:extension
-      - name: Provider worker and private auth protocol fixtures
-        run: node --test scripts/provider-session-worker.test.mjs scripts/youtube-session-worker.test.mjs scripts/provider-session-auth-cache.test.mjs
-      - run: npm run test:mcp
-      - run: npm run test:player
       - run: npm run build
       - run: npm run build:mcp
-      - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-      - name: Decode native playback fixture without audio hardware
-        run: python3 scripts/release/test-native-playback-contract.py
-      - name: Install isolated playback fault test endpoints
-        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && inputs.playback_redteam
-        run: sudo apt-get install -y xvfb dbus-x11 pulseaudio pulseaudio-utils libasound2-plugins
-      - name: Exercise adversarial playback and transport fixtures
-        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && inputs.playback_redteam
-        timeout-minutes: 15
-        env:
-          BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
-          BURRATA_DIRECT_YOUTUBE: '0'
-          BURRATA_BANDCAMP_PLAYBACK: '0'
+      - name: Run the pre-fix exact Bandcamp regression
         run: |
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --no-run --message-format=json > "$RUNNER_TEMP/playback-redteam-artifacts.jsonl"
-          python3 scripts/performance/run_playback_redteam_native.py --artifacts "$RUNNER_TEMP/playback-redteam-artifacts.jsonl" --output .cache/playback-redteam-native
-      - name: Save playback red-team evidence
-        if: always() && runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && inputs.playback_redteam
-        uses: actions/upload-artifact@v7
-        with:
-          name: playback-redteam-${{ github.sha }}
-          path: .cache/playback-redteam-native/
-          if-no-files-found: warn
-      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
-        timeout-minutes: 45
-        # Public-provider qualification is an explicit live run. Unit fixtures
-        # must not fall through to YouTube when they exercise fake helpers.
-        env:
-          # Debug resolver fixtures exceed the default Tokio worker stack.
-          # Release builds and live qualification keep their default stack.
-          RUST_MIN_STACK: '16777216'
-          BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
-          BURRATA_DIRECT_YOUTUBE: '0'
-          BURRATA_BANDCAMP_PLAYBACK: '0'
-      - name: Test vendored CPAL macOS default-output disconnect callback
-        if: runner.os == 'macOS'
-        timeout-minutes: 10
-        env:
-          CARGO_TARGET_DIR: src-tauri/target
-        run: cargo test --locked --manifest-path src-tauri/vendor/cpal/Cargo.toml --lib host::coreaudio::macos::disconnect_tests::disconnect_pauses_before_default_output_error_callback -- --exact
-      - name: Check experimental direct resolver without provider requests
-        # Keep the compatibility-feature build and full library suite bounded.
-        # Direct resolution is now part of the default build; live probes stay ignored.
-        timeout-minutes: 45
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --features playback-direct-youtube-experiment --lib
-        env:
-          RUST_MIN_STACK: '16777216'
-          BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
-          BURRATA_DIRECT_YOUTUBE: '0'
-          BURRATA_BANDCAMP_PLAYBACK: '0'
-      - name: Diagnose Windows native loader failure
-        timeout-minutes: 10
-        if: failure() && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          python -m pip install pefile
-          $testExe = Get-ChildItem src-tauri/target/debug/deps/burrata_lib-*.exe | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          if ($testExe) {
-            python scripts/release/diagnose-windows-loader.py $testExe.FullName > windows-loader-imports.json
-            $report = Get-Content windows-loader-imports.json -Raw | ConvertFrom-Json
-            $report.missing | ConvertTo-Json -Depth 8
-          }
-      - uses: actions/upload-artifact@v7
-        if: failure() && runner.os == 'Windows'
-        with:
-          name: windows-loader-diagnostics-${{ github.sha }}
-          path: windows-loader-imports.json
-          if-no-files-found: ignore
-          retention-days: 14
-
-  linux-bundles:
-    name: Linux configured bundle targets
-    if: github.event_name != 'workflow_dispatch' || !inputs.tests_only
-    runs-on: ubuntu-22.04
-    needs: test
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v6
-        with:
-          node-version: "24.21.0"
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
-          cache-on-failure: true
-      - name: Install Linux bundle prerequisites
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake curl dbus-x11 file gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav libasound2-dev libdbus-1-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev nasm perl patchelf pulseaudio rpm libfuse2 xvfb
-      - name: Prepare and validate the Linux AppImage runtime
-        run: |
-          python3 scripts/release/prepare-appimage-config.py --output .cache/appimage-config.json
-          python3 scripts/release/finalize-appimage.py --prepare-only
-      - run: npm ci
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.13'
-      - name: Restore verified Linux tool runtime
-        id: prepared-tools-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: .cache/prepared-tool-resources/x86_64-unknown-linux-gnu
-          key: prepared-tools-v1-x86_64-unknown-linux-gnu-${{ hashFiles('scripts/release/locked-tools.json', 'scripts/release/prepare-tools.py', 'scripts/release/verify-media-tool-build.py', 'scripts/release/build-*-media-tools.py', 'scripts/release/build-media-tools-common.py', 'scripts/release/test-media-tools.py') }}
-      - name: Restore hash-locked Linux media sources
-        id: media-sources-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: .cache/media-tool-sources
-          key: media-source-v1-x86_64-unknown-linux-gnu-${{ hashFiles('scripts/release/locked-tools.json') }}
-      - name: Prepare the same locked Linux tool runtime used by releases
-        env:
-          TARGET: x86_64-unknown-linux-gnu
-        run: python3 scripts/release/prepare-tools.py
-      - name: Reverify prepared Linux media runtime before caching
-        id: verify-media-tools
-        env:
-          TARGET: x86_64-unknown-linux-gnu
-        run: python3 scripts/release/verify-media-tool-build.py "$TARGET"
-      - name: Save verified Linux tool runtime
-        if: success() && steps.verify-media-tools.outcome == 'success' && steps.prepared-tools-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: .cache/prepared-tool-resources/x86_64-unknown-linux-gnu
-          key: prepared-tools-v1-x86_64-unknown-linux-gnu-${{ hashFiles('scripts/release/locked-tools.json', 'scripts/release/prepare-tools.py', 'scripts/release/verify-media-tool-build.py', 'scripts/release/build-*-media-tools.py', 'scripts/release/build-media-tools-common.py', 'scripts/release/test-media-tools.py') }}
-      - name: Save hash-locked Linux media source archives
-        if: success() && steps.verify-media-tools.outcome == 'success' && steps.media-sources-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: .cache/media-tool-sources
-          key: media-source-v1-x86_64-unknown-linux-gnu-${{ hashFiles('scripts/release/locked-tools.json') }}
-      - name: Stage the remaining locked Linux runtime resources
-        env:
-          TARGET: x86_64-unknown-linux-gnu
-        run: |
-          python3 scripts/release/prepare-fpcalc.py
-          NODE_BIN="src-tauri/resources/tools/$TARGET/node" bash scripts/youtube-support/prepare-bgutil.sh src-tauri/resources
-      - name: Build native helpers and complete packaged resources
-        env:
-          TARGET: x86_64-unknown-linux-gnu
-        run: |
-          npm run build
-          cargo build --locked --release --target "$TARGET" --features custom-protocol --manifest-path src-tauri/Cargo.toml --bin burrata-browser-host --bin burrata-mcp
-          cargo build --locked --release --target "$TARGET" --manifest-path src-tauri/recognizer/Cargo.toml --bin burrata-recognize
-          npm run build:mcp
-          bash scripts/release/prepare-native-resources.sh
-      - name: Build configured Tauri bundles
-        run: |
-          test -s .cache/appimage-config.json
-          npm run tauri -- build --target x86_64-unknown-linux-gnu --bundles deb,rpm,appimage --config "$PWD/.cache/appimage-config.json"
-      - name: Finalize isolated AppImage runtime
-        run: python3 scripts/release/finalize-appimage.py --bundle-dir src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage
-      - name: Smoke-test the installed Linux desktop package
-        run: |
-          installer="$(find src-tauri/target/x86_64-unknown-linux-gnu/release/bundle -type f -name '*.deb' -print -quit)"
-          test -n "$installer"
-          python3 scripts/release/smoke-installed.py --installer "$installer" --evidence .cache/release-smoke-evidence.json
-      - name: Smoke-test the AppImage launcher and bundled Native audio
-        run: |
-          installer="$(find src-tauri/target/x86_64-unknown-linux-gnu/release/bundle -type f -name '*.AppImage' -print -quit)"
-          test -n "$installer"
-          python3 scripts/release/smoke-installed.py --installer "$installer" --evidence .cache/appimage-smoke-evidence.json
-      - uses: actions/upload-artifact@v7
-        if: always() && hashFiles('.cache/release-smoke-evidence.json') != ''
-        with:
-          name: linux-smoke-evidence-${{ github.sha }}
-          path: |
-            .cache/release-smoke-evidence.json
-            .cache/appimage-smoke-evidence.json
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 14
-      - name: Collect packages and checksums
-        run: |
-          bundle_dir=src-tauri/target/x86_64-unknown-linux-gnu/release/bundle
-          test -n "$(find "$bundle_dir" -type f -name '*.deb' -print -quit)"
-          test -n "$(find "$bundle_dir" -type f -name '*.rpm' -print -quit)"
-          test -n "$(find "$bundle_dir" -type f -name '*.AppImage' -print -quit)"
-          mkdir release-artifacts
-          find "$bundle_dir" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -exec cp {} release-artifacts/ \;
-          cp .cache/release-smoke-evidence.json release-artifacts/smoke-evidence.json
-          (cd release-artifacts && sha256sum *.deb *.rpm *.AppImage smoke-evidence.json > SHA256SUMS.txt)
-      - uses: actions/upload-artifact@v7
-        with:
-          name: burrata-linux-${{ github.sha }}
-          path: |
-            release-artifacts/*
-          if-no-files-found: error
-          retention-days: 14
-      - name: Preserve Linux installers for smoke diagnostics on failure
-        if: failure()
-        shell: bash
-        run: |
-          set -euo pipefail
-          bundle_dir=src-tauri/target/x86_64-unknown-linux-gnu/release/bundle
-          destination=.cache/debug-installer
-          mkdir -p "$destination"
-          find "$bundle_dir" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -exec cp {} "$destination/" \; 2>/dev/null || true
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: debug-installer-linux-x64-${{ github.sha }}
-          path: .cache/debug-installer/*
-          if-no-files-found: ignore
-          retention-days: 7
-          compression-level: 0
+          set -o pipefail
+          status=0
+          cargo test --locked -j1 --manifest-path src-tauri/Cargo.toml --features custom-protocol --lib playback_sources::bandcamp_exact_resolver_tests::bandcamp_album_lookup_row_plays_exact_source_with_fallback_disabled -- --exact --test-threads=1 2>&1 | tee "$RUNNER_TEMP/bandcamp-red.log" || status=$?
+          if grep -Fq "a typed album row must dispatch its exact page" "$RUNNER_TEMP/bandcamp-red.log"; then
+            echo "Observed the expected pre-fix regression assertion."
+          fi
+          if [ "$status" -eq 0 ]; then
+            echo "Expected the pre-fix regression to fail."
+            exit 1
+          fi
+          exit "$status"

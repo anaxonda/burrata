@@ -22743,6 +22743,10 @@ mod incomplete_catalog_tests {
 }
 
 #[cfg(test)]
+#[path = "playback_bandcamp_exact_resolver_tests.rs"]
+mod bandcamp_exact_resolver_tests;
+
+#[cfg(test)]
 #[path = "playback_split_extraction_tests.rs"]
 mod split_extraction_tests;
 
