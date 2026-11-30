@@ -1195,6 +1195,8 @@ fn enum_values(key: &str) -> Option<&'static [&'static str]> {
             "no_artist_identity_block",
             "catalog_duration_enriched",
             "implicit_first_candidate",
+            "ordered_fallback_ineligible",
+            "bandcamp_playback_disabled",
             "bandcamp_preferred",
             "insufficient_deadline",
             "pinned_source",
@@ -1438,6 +1440,7 @@ pub(crate) fn phase_is_allowed(value: &str) -> bool {
     matches!(
         value,
         "resolution_start"
+            | "provider_skipped"
             | "audio_fingerprint_verification"
             | "musicbrainz_release_lookup"
             | "user_chosen_source"

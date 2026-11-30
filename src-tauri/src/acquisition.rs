@@ -8145,6 +8145,8 @@ pub struct AcquisitionManager {
     inner: Arc<Inner>,
     #[cfg(test)]
     recovery_fixture: Option<Arc<RecoveryAcquisitionFixture>>,
+    #[cfg(test)]
+    bandcamp_playback_override: Option<bool>,
 }
 
 // Per-manager I/O boundary fixture: recovery orchestration and verification stay real.
@@ -8367,6 +8369,20 @@ impl AcquisitionManager {
         self
     }
 
+    pub(crate) fn bandcamp_playback_enabled(&self) -> bool {
+        #[cfg(test)]
+        if let Some(enabled) = self.bandcamp_playback_override {
+            return enabled;
+        }
+        crate::bandcamp::playback_enabled()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_bandcamp_playback_for_test(mut self, enabled: bool) -> Self {
+        self.bandcamp_playback_override = Some(enabled);
+        self
+    }
+
     fn with_optional_app(
         app: Option<tauri::AppHandle>,
         store: Arc<Store>,
@@ -8375,6 +8391,8 @@ impl AcquisitionManager {
         Self {
             #[cfg(test)]
             recovery_fixture: None,
+            #[cfg(test)]
+            bandcamp_playback_override: None,
             inner: Arc::new(Inner {
                 app,
                 store,
