@@ -346,6 +346,8 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 5
         env:
+          # This debug resolver test needs the same worker stack as the suite above.
+          RUST_MIN_STACK: '16777216'
           BURRATA_BANDCAMP_PLAYBACK: '1'
           BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
           BURRATA_DIRECT_YOUTUBE: '0'
