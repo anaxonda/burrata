@@ -663,6 +663,18 @@ impl YouTubeSupportManager {
     /// include `--extractor-args youtubepot-bgutilhttp:base_url=...` and the
     /// trusted plugin package search root for yt-dlp invocations.
     pub async fn ensure_provider(&self) -> Result<String, String> {
+        self.ensure_provider_with_probe_gate(|_| std::future::ready(Ok(())))
+            .await
+    }
+
+    async fn ensure_provider_with_probe_gate<F, Fut>(
+        &self,
+        before_probe: F,
+    ) -> Result<String, String>
+    where
+        F: Fn(bool) -> Fut,
+        Fut: std::future::Future<Output = Result<(), String>>,
+    {
         self.ensure_helper_admission()?;
         if !self.provider_assets_ready() {
             return Err("BgUtils provider is unavailable. Install/package the matching 2.0.2 plugin, server build and bundled Node runtime.".into());
@@ -678,6 +690,7 @@ impl YouTubeSupportManager {
         for attempt in 1..=HELPER_PROBE_ATTEMPTS {
             let (port, generation) = helper;
             let url = format!("http://{HELPER_HOST}:{port}");
+            before_probe(retried).await?;
             let ready = match client.get(format!("{url}/ping")).send().await {
                 Ok(response) if response.status().is_success() => response
                     .json::<Value>()
@@ -2699,10 +2712,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(json.dumps({'version': '2.0.2'}).encode())
 
 with http.server.HTTPServer(address, Handler) as server:
+    pathlib.Path(__file__).with_name('helper-ready').touch()
     server.serve_forever()
 "#,
         );
-        let ready = manager.ensure_provider().await.unwrap();
+        let ready_file = dir.path().join("helper-ready");
+        let ready_file = ready_file.as_path();
+        let ready = manager
+            .ensure_provider_with_probe_gate(move |retried| async move {
+                if retried {
+                    tokio::time::timeout(Duration::from_secs(10), async {
+                        while !ready_file.is_file() {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    })
+                    .await
+                    .map_err(|_| {
+                        "Replacement BgUtils fixture did not signal a successful bind".to_owned()
+                    })?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
         let launches = fs::read_to_string(dir.path().join("launches")).unwrap();
         let ports: Vec<_> = launches.lines().collect();
         assert_eq!(ports.len(), 2);

@@ -123,4 +123,10 @@ The single parallel benchmark (run 46566225693, `d5b6527`) used Rust 1.100.1 and
 
 Keep dependency opt-level 1. Combined warm time fell 38.7% and combined cold time fell 16.7%, with peak RSS 0.3% lower. Cold compilation alone was 12.65 s slower. The first suite measurement includes any compilation Cargo performed after `--no-run`. Test line tables increased both totals.
 
-Both mold variants linked with mold 3.0.0, as confirmed by the executable comment section. The benchmark guard expected the older `Linker: mold` prefix and stopped those jobs after compilation, before they could produce comparable receipts. Keep the existing linker on the strength of the complete measurements. The release profile is unchanged.
+Both mold variants linked with mold 3.0.0, as confirmed by the executable comment section. The benchmark guard expected the older `Linker: mold` prefix and stopped those jobs after compilation, before they could produce comparable receipts. Mold was not pursued because Rust already defaults to LLD on this runner and the expected additional gain is low. The release profile is unchanged.
+
+The Phase 4 winner push (run 46568636902, `9a20d4d`) passed in 19m 10s of Linux Checks versus 9m 14s for Phase 3a. The Rust cache restored a fallback key with no full match. The native suite took 9m 58s, including an 8m 21s compile, and the compatibility check took 4m 53s. The decode assertion passed in under one second and the library count remained 3,412 passed and 76 ignored. The Phase 5 push will show the warmed CI path.
+
+## Phase 5 fixture changes
+
+The 0.1.66 release-run flakes are addressed by test readiness signals. The native HTTP fixture starts its range accept deadline once the seek begins and explicitly closes the withheld-handshake channel. The BgUtils retry fixture signals its replacement bind before the HTTP probe. The loudness cancellation test already waits for child readiness before cancelling. The Linux gate checks all three in the normal suite with no retry overrides.

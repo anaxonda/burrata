@@ -887,34 +887,39 @@ mod tests {
         let (range_seen, pending_range) = tokio::sync::oneshot::channel();
         let (origin_finished, mut origin_result) = tokio::sync::oneshot::channel();
         let (release, released) = std::sync::mpsc::channel();
+        let (seek_started, wait_for_seek) = std::sync::mpsc::channel();
         let origin = thread::spawn(move || {
             let origin_ok = (|| {
-                let accept_until = |listener: &TcpListener,
-                                    released: &std::sync::mpsc::Receiver<()>|
-                 -> std::io::Result<Option<TcpStream>> {
-                    let deadline = Instant::now() + Duration::from_secs(10);
-                    loop {
-                        match released.try_recv() {
-                            Ok(()) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                                return Ok(None);
+                let accept_until =
+                    |listener: &TcpListener, request: &str| -> std::io::Result<Option<TcpStream>> {
+                        let deadline = Instant::now() + Duration::from_secs(10);
+                        loop {
+                            match released.try_recv() {
+                                Ok(()) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                    return Ok(None);
+                                }
+                                Err(std::sync::mpsc::TryRecvError::Empty) => {}
                             }
-                            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                            match listener.accept() {
+                                Ok((socket, _)) => {
+                                    socket.set_nonblocking(false)?;
+                                    return Ok(Some(socket));
+                                }
+                                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                                    if Instant::now() >= deadline {
+                                        return Err(std::io::Error::new(
+                                            std::io::ErrorKind::TimedOut,
+                                            format!(
+                                                "fixture timed out accepting the {request} request"
+                                            ),
+                                        ));
+                                    }
+                                    thread::sleep(Duration::from_millis(5));
+                                }
+                                Err(error) => return Err(error),
+                            }
                         }
-                        match listener.accept() {
-                            Ok((socket, _)) => {
-                                socket.set_nonblocking(false)?;
-                                return Ok(Some(socket));
-                            }
-                            Err(error)
-                                if error.kind() == std::io::ErrorKind::WouldBlock
-                                    && Instant::now() < deadline =>
-                            {
-                                thread::sleep(Duration::from_millis(5));
-                            }
-                            Err(error) => return Err(error),
-                        }
-                    }
-                };
+                    };
                 let read_request = |socket: &mut std::net::TcpStream| {
                     socket
                         .set_read_timeout(Some(Duration::from_secs(3)))
@@ -928,13 +933,16 @@ mod tests {
                     }
                     String::from_utf8(request).unwrap()
                 };
-                let mut initial = accept_until(&listener, &released)
+                let mut initial = accept_until(&listener, "initial")
                     .unwrap()
                     .expect("origin released before initial request");
                 read_request(&mut initial);
                 initial.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 65536\r\nAccept-Ranges: bytes\r\nETag: \"recording-v1\"\r\nConnection: keep-alive\r\n\r\n0123456789abcdef").unwrap();
                 initial.flush().unwrap();
-                let Some(mut ranged) = accept_until(&listener, &released).unwrap() else {
+                if wait_for_seek.recv_timeout(Duration::from_secs(10)).is_err() {
+                    return false;
+                }
+                let Some(mut ranged) = accept_until(&listener, "uncached range").unwrap() else {
                     return false;
                 };
                 let request = read_request(&mut ranged).to_ascii_lowercase();
@@ -944,7 +952,9 @@ mod tests {
                 );
                 assert!(request.contains("if-range: \"recording-v1\"\r\n"));
                 request_received.send(()).unwrap();
-                if !withhold_handshake {
+                if withhold_handshake {
+                    drop(range_seen);
+                } else {
                     range_seen.send(()).unwrap();
                 }
                 // Deliberately send no range response headers. Release is cleanup,
@@ -1012,6 +1022,9 @@ mod tests {
                 if &prefix != b"01234567" {
                     return Err(std::io::Error::other("initial response bytes mismatch"));
                 }
+                seek_started
+                    .send(())
+                    .map_err(|_| std::io::Error::other("fixture stopped before the seek"))?;
                 reader.seek(SeekFrom::Start(32768))
             });
             let _ = seek_done.send(result);
@@ -1027,16 +1040,9 @@ mod tests {
             let _ = join_origin_bounded(&mut origin_result, &mut origin_thread).await;
             panic!("decoder did not issue its uncached range request within 10 seconds");
         }
-        let handshake_observed = tokio::time::timeout(
-            if withhold_handshake {
-                Duration::from_millis(100)
-            } else {
-                Duration::from_secs(10)
-            },
-            pending_range,
-        )
-        .await
-        .is_ok_and(|result| result.is_ok());
+        let handshake_observed = tokio::time::timeout(Duration::from_secs(10), pending_range)
+            .await
+            .is_ok_and(|result| result.is_ok());
         if !handshake_observed {
             // This is the same cleanup path used for a real missing handshake:
             // cancel the reader, release the origin, and bound both joins.
