@@ -1236,10 +1236,18 @@ mod tests {
         let claimed_existing = new_root.join("claimed.flac");
         std::fs::write(&claimed_existing, claimed_bytes).unwrap();
         let claimed_hash = crate::hash_path(&claimed_existing).unwrap();
+        #[cfg(unix)]
+        let registered_claim = {
+            let aliased_root = dir.path().join("MovedMusicAlias");
+            std::os::unix::fs::symlink(&new_root, &aliased_root).unwrap();
+            aliased_root.join("claimed.flac")
+        };
+        #[cfg(not(unix))]
+        let registered_claim = claimed_existing.clone();
         save_real_file_asset(
             &store,
             "owner",
-            &claimed_existing,
+            &registered_claim,
             claimed_bytes,
             &claimed_hash,
             None,

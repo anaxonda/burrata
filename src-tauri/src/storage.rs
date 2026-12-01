@@ -154,22 +154,70 @@ pub(crate) fn expand_playlist_snapshot_refs(
 }
 
 #[derive(Default)]
-pub(crate) struct RegisteredAssetPaths(std::collections::HashMap<String, Vec<(String, String)>>);
+pub(crate) struct RegisteredAssetPaths {
+    by_path: std::collections::HashMap<String, Vec<(String, String)>>,
+    #[cfg(unix)]
+    by_name: std::collections::HashMap<std::ffi::OsString, std::collections::HashSet<String>>,
+}
+
+#[cfg(unix)]
+fn asset_claim_filename(path: &str) -> Option<std::ffi::OsString> {
+    let name = Path::new(path).file_name()?;
+    #[cfg(target_os = "macos")]
+    return Some(name.to_string_lossy().to_lowercase().into());
+    #[cfg(not(target_os = "macos"))]
+    return Some(name.to_os_string());
+}
 
 impl RegisteredAssetPaths {
     fn insert(&mut self, path: &str, asset_id: String, recording_id: String) {
-        self.0
-            .entry(crate::library_files::asset_path_key(path).into_owned())
+        let key = crate::library_files::asset_path_key(path).into_owned();
+        #[cfg(unix)]
+        if let Some(name) = asset_claim_filename(path) {
+            self.by_name.entry(name).or_default().insert(key.clone());
+        }
+        self.by_path
+            .entry(key)
             .or_default()
             .push((asset_id, recording_id));
     }
 
-    pub(crate) fn other_recording(&self, path: &str, asset_id: &str) -> Option<&str> {
-        self.0
-            .get(crate::library_files::asset_path_key(path).as_ref())?
+    fn owner_of_key(&self, key: &str, asset_id: &str) -> Option<&str> {
+        self.by_path
+            .get(key)?
             .iter()
             .find(|(id, _)| id != asset_id)
             .map(|(_, recording_id)| recording_id.as_str())
+    }
+
+    pub(crate) fn other_recording(&self, path: &str, asset_id: &str) -> Option<&str> {
+        let key = crate::library_files::asset_path_key(path);
+        if let Some(owner) = self.owner_of_key(&key, asset_id) {
+            return Some(owner);
+        }
+        #[cfg(unix)]
+        {
+            // Resolve aliases only for matching filenames. This covers a moved
+            // root spelled through a symlink without statting the entire library.
+            let aliases = self.by_name.get(&asset_claim_filename(path)?)?;
+            let mut canonical = None;
+            for alias in aliases
+                .iter()
+                .filter(|alias| alias.as_str() != key.as_ref())
+            {
+                let Some(owner) = self.owner_of_key(alias, asset_id) else {
+                    continue;
+                };
+                let resolved = match &canonical {
+                    Some(resolved) => resolved,
+                    None => canonical.insert(std::fs::canonicalize(path).ok()?),
+                };
+                if std::fs::canonicalize(alias).ok().as_ref() == Some(resolved) {
+                    return Some(owner);
+                }
+            }
+        }
+        None
     }
 
     fn assert_unclaimed(&self, path: &str, asset_id: &str, recording_id: &str) -> Result<()> {
@@ -178,7 +226,7 @@ impl RegisteredAssetPaths {
 
     fn replace(&mut self, old_path: &str, new_path: &str, asset_id: &str, recording_id: &str) {
         if let Some(owners) = self
-            .0
+            .by_path
             .get_mut(crate::library_files::asset_path_key(old_path).as_ref())
         {
             owners.retain(|(id, _)| id != asset_id);
