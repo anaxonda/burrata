@@ -25,10 +25,18 @@ on:
         description: Run only native tests matching this name substring on Linux
         type: string
         default: ''
+      test_all_targets:
+        description: Include binary and integration targets in focused Cargo tests
+        type: boolean
+        default: false
       vitest_files:
         description: Optional space-separated Vitest file paths for a focused run
         type: string
         default: ''
+      profile_benchmark:
+        description: Run the temporary Linux profile benchmark on ci-speed
+        type: boolean
+        default: false
       playback_redteam:
         description: Run bounded offline playback fault and recovery fixtures on Linux
         type: boolean
@@ -43,17 +51,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  profile-benchmark:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ci-speed' && inputs.profile_benchmark
+    uses: ./.github/workflows/ci-bench.yml
+
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
-    if: github.event_name != 'schedule' || github.ref == 'refs/heads/main'
+    if: (github.event_name != 'schedule' || github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ci-speed' && inputs.profile_benchmark)
     permissions:
       contents: read
       pull-requests: read
     outputs:
       native: ${{ steps.paths.outcome == 'skipped' || steps.paths.outputs.native == 'true' }}
       extension: ${{ steps.paths.outputs.extension }}
-      full: ${{ github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release' || startsWith(github.ref, 'refs/heads/release/') || github.ref_type == 'tag')) || (github.event_name == 'workflow_dispatch' && inputs.full_matrix && !inputs.test_filter) }}
+      full: ${{ github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release' || startsWith(github.ref, 'refs/heads/release/') || github.ref_type == 'tag')) || (github.event_name == 'workflow_dispatch' && inputs.full_matrix && !inputs.test_filter && !inputs.vitest_files) }}
     steps:
       - uses: actions/checkout@v7
         if: github.event_name == 'push' && github.ref_type == 'branch'
@@ -121,27 +133,30 @@ jobs:
         with:
           python-version: "3.12"
       - name: Verify extension version against latest release tag
-        if: ${{ !inputs.test_filter }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files }}
         run: |
           python scripts/release/test_extension_version_guard.py
           python scripts/release/extension_version_guard.py
       - uses: dtolnay/rust-toolchain@stable
+        if: ${{ inputs.test_filter || !inputs.vitest_files }}
         with:
           components: rustfmt
       - uses: mozilla-actions/sccache-action@v0.0.9
+        if: ${{ inputs.test_filter || !inputs.vitest_files }}
       - uses: Swatinem/rust-cache@v2
+        if: ${{ inputs.test_filter || !inputs.vitest_files }}
         with:
           workspaces: src-tauri -> target
           shared-key: "ci-test-${{ runner.os }}-${{ runner.arch }}"
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci-speed' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/codex/integration-') || startsWith(github.ref, 'refs/tags/') }}
           cache-on-failure: true
       - name: Install Linux build prerequisites
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && (inputs.test_filter || !inputs.vitest_files)
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake curl ffmpeg file gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav libasound2-dev libdbus-1-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf rpm libfuse2
       - name: Diagnose FFmpeg Opus output timestamp trimming
-        if: ${{ !inputs.test_filter && runner.os == 'Linux' }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Linux' }}
         run: python scripts/performance/diagnose_ffmpeg_opus_trim.py
       - name: Install FFmpeg on macOS
         if: runner.os == 'macOS'
@@ -174,62 +189,62 @@ jobs:
           }
       - run: npm ci
       - name: Check installed-smoke path handling
-        if: ${{ !inputs.test_filter }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files }}
         run: |
           python scripts/release/test_smoke_installed.py
           python scripts/release/test_finalize_appimage.py
       - name: Check installed Native audio smoke protocol
-        if: ${{ !inputs.test_filter }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files }}
         run: node --test scripts/release/native-audio-protocol.test.mjs
       - name: Check installer and supporting-download separation
-        if: ${{ !inputs.test_filter && runner.os == 'Linux' }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Linux' }}
         run: python3 scripts/release/test-feed-assembly.py
       - name: Audit source for common secrets
         run: |
           python3 scripts/test_audit_secrets.py
           python3 scripts/audit_secrets.py
-        if: ${{ !inputs.test_filter && runner.os != 'Windows' }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os != 'Windows' }}
       - name: Audit source for common secrets (Windows)
         run: |
           python scripts/test_audit_secrets.py
           python scripts/audit_secrets.py
-        if: ${{ !inputs.test_filter && runner.os == 'Windows' }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Windows' }}
       - run: python3 scripts/check_contracts.py
-        if: ${{ !inputs.test_filter && runner.os != 'Windows' }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os != 'Windows' }}
       - run: python scripts/check_contracts.py
-        if: ${{ !inputs.test_filter && runner.os == 'Windows' }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Windows' }}
       - name: Check playback benchmark statistics
-        if: ${{ !inputs.test_filter }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files }}
         run: python -m unittest discover -s scripts/performance -p "test_*.py"
       - name: Check asset-backed library fixture and launcher bounds
-        if: ${{ !inputs.test_filter && runner.os == 'Linux' }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Linux' }}
         run: python -m unittest discover -s scripts/performance/tests -p "test_*.py"
       - name: Playback measurement validity tests
-        if: ${{ !inputs.test_filter }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files }}
         run: node --test scripts/performance/playback_progress.test.mjs scripts/performance/imported_playback_case.test.mjs scripts/performance/sustained_playback.test.mjs scripts/performance/sasa_qualification_manifest.test.mjs scripts/performance/tests/library_page_matrix_boundaries.test.mjs scripts/performance/playback_entrypoint_audit.test.mjs scripts/performance/ui_playback_races.test.cjs
       - name: Check isolated launcher profile handling
-        if: ${{ !inputs.test_filter && runner.os == 'Linux' }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Linux' }}
         run: |
           bash scripts/dev/tests/process-profile-guard.test.sh
           bash scripts/dev/tests/isolated-music-root.test.sh
           bash scripts/dev/tests/automation-ready.test.sh
       - name: Check compiled frontend readiness fixtures
-        if: ${{ !inputs.test_filter }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files }}
         timeout-minutes: 2
         run: node --test --test-timeout=30000 scripts/dev/tests/verify-frontend-modules.test.mjs
       - name: Check anonymous player preparation and profile fixtures
-        if: ${{ !inputs.test_filter }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files }}
         timeout-minutes: 2
         run: node --test --test-timeout=30000 scripts/performance/innertube/client_factory.test.mjs scripts/performance/innertube/visionos_probe.test.mjs
       - name: Check isolated InnerTube prototype without provider requests
         # Decoder accounting uses Python resource/wait4 and a /bin/sh fixture.
         # Token fixtures also use POSIX file-URL pathnames for their fake module.
-        if: ${{ !inputs.test_filter && runner.os != 'Windows' }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os != 'Windows' }}
         timeout-minutes: 3
         run: node --test --test-timeout=30000 scripts/performance/innertube/core.test.mjs scripts/performance/innertube/token.test.mjs
       - name: Check offline InnerTube experiment driver fixtures
         # Fake subprocesses exercise POSIX groups and select on pipe descriptors.
-        if: ${{ !inputs.test_filter && runner.os == 'Linux' }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Linux' }}
         timeout-minutes: 3
         env:
           PYTHONPATH: scripts/performance/innertube
@@ -237,27 +252,29 @@ jobs:
           node --test --test-timeout=30000 scripts/performance/next_preparation_observer.test.mjs
           python3 -m unittest test_player_cache_reuse test_seek_durability test_cold_player_overlap test_visionos_driver
       - run: npm run check
-        if: ${{ !inputs.test_filter }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files }}
       - run: npm test
-        if: ${{ !inputs.test_filter }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files }}
       - run: npm run test:extension
-        if: ${{ !inputs.test_filter }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files }}
       - name: Provider worker and private auth protocol fixtures
-        if: ${{ !inputs.test_filter }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files }}
         run: node --test scripts/provider-session-worker.test.mjs scripts/youtube-session-worker.test.mjs scripts/provider-session-auth-cache.test.mjs
       - run: npm run test:mcp
-        if: ${{ !inputs.test_filter }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files }}
       - run: npm run test:player
-        if: ${{ !inputs.test_filter }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files }}
       - run: npm run build
+        if: ${{ inputs.test_filter || !inputs.vitest_files }}
       - run: npm run build:mcp
+        if: ${{ inputs.test_filter || !inputs.vitest_files }}
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-        if: ${{ !inputs.test_filter }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files }}
       - name: Install isolated playback fault test endpoints
-        if: ${{ !inputs.test_filter && runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && inputs.playback_redteam }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && inputs.playback_redteam }}
         run: sudo apt-get install -y xvfb dbus-x11 pulseaudio pulseaudio-utils libasound2-plugins
       - name: Exercise adversarial playback and transport fixtures
-        if: ${{ !inputs.test_filter && runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && inputs.playback_redteam }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && inputs.playback_redteam }}
         timeout-minutes: 15
         env:
           BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
@@ -267,7 +284,7 @@ jobs:
           cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --no-run --message-format=json > "$RUNNER_TEMP/playback-redteam-artifacts.jsonl"
           python3 scripts/performance/run_playback_redteam_native.py --artifacts "$RUNNER_TEMP/playback-redteam-artifacts.jsonl" --output .cache/playback-redteam-native
       - name: Save playback red-team evidence
-        if: ${{ !inputs.test_filter && always() && runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && inputs.playback_redteam }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && always() && runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && inputs.playback_redteam }}
         uses: actions/upload-artifact@v7
         with:
           name: playback-redteam-${{ github.sha }}
@@ -279,6 +296,7 @@ jobs:
         shell: bash
         env:
           TEST_FILTER: ${{ inputs.test_filter }}
+          TEST_ALL_TARGETS: ${{ inputs.test_all_targets }}
           RUST_MIN_STACK: '16777216'
           BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
           BURRATA_DIRECT_YOUTUBE: '0'
@@ -288,9 +306,11 @@ jobs:
             echo "Use a test-name substring as test_filter." >&2
             exit 1
           fi
-          cargo test --locked --manifest-path src-tauri/Cargo.toml "$TEST_FILTER"
+          targets=(--lib)
+          if [[ "$TEST_ALL_TARGETS" == true ]]; then targets=(); fi
+          cargo test --locked --manifest-path src-tauri/Cargo.toml "${targets[@]}" "$TEST_FILTER"
       - name: Run requested Vitest files
-        if: inputs.test_filter && inputs.vitest_files
+        if: inputs.vitest_files
         shell: bash
         env:
           VITEST_FILES: ${{ inputs.vitest_files }}
@@ -306,7 +326,7 @@ jobs:
           done
           npm test -- "${files[@]}"
       - name: Run native test suite with the decode fixture
-        if: ${{ !inputs.test_filter }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files }}
         id: native_suite
         timeout-minutes: 45
         shell: bash
@@ -340,18 +360,18 @@ jobs:
           fi
           python scripts/release/test-native-playback-contract.py --assert-suite-output "$fixture_dir/suite.log"
       - name: Test vendored CPAL macOS default-output disconnect callback
-        if: ${{ !inputs.test_filter && runner.os == 'macOS' }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'macOS' }}
         timeout-minutes: 10
         env:
           CARGO_TARGET_DIR: src-tauri/target
         run: cargo test --locked --manifest-path src-tauri/vendor/cpal/Cargo.toml --lib host::coreaudio::macos::disconnect_tests::disconnect_pauses_before_default_output_error_callback -- --exact
       - name: Check experimental direct resolver compatibility feature
-        if: ${{ !inputs.test_filter }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files }}
         # Keep the compatibility-feature flag compiling without duplicating the test suite.
         timeout-minutes: 15
         run: cargo check --locked --manifest-path src-tauri/Cargo.toml --features playback-direct-youtube-experiment --lib
       - name: Show sccache stats
-        if: always()
+        if: always() && (inputs.test_filter || !inputs.vitest_files)
         run: sccache --show-stats
       - name: Diagnose Windows native loader failure
         timeout-minutes: 10

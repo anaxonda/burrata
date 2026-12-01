@@ -51,6 +51,8 @@ Current facts:
 - **Acceptance:** the documented flow shows that every test still runs before a tag, and a dry-run release dispatch (`linux_only`) passes.
 
 ## Phase 4: cheaper dev/test builds (dev/test profiles only)
+- Measure baseline, mold, dependency opt-level 1, test line tables, and mold plus dependency opt-level 1 in one parallel Linux benchmark. Each job measures cold compilation, a full suite, recompilation after a source touch, and a second full suite.
+- On `ci-speed` only, dispatch `ci.yml` with `profile_benchmark=true` to call the temporary `ci-bench.yml` workflow. Use the benchmark dispatch as the sole trigger for its SHA. Remove the benchmark workflow, caller, and helper before the merge request.
 - Linux Checks linker candidate: use `rui314/setup-mold@v1` in CI and verify the linker stamp with `readelf -p .comment`. Measure it in the parallel Phase 4 benchmark after Phase 3a.
 - `[profile.dev]` and `[profile.test]`: `debug = "line-tables-only"`. Keep backtrace usefulness.
 - `[profile.dev.package."*"] opt-level = 1`, for dependencies only. Measure the test runtime effect; ffmpeg and decoding tests may speed up.

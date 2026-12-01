@@ -41,9 +41,9 @@ Use GitHub Actions for heavy builds. Local runs on the development host are for 
 
 ## CI coverage and triggers
 
-- Ordinary branch code pushes run Linux Checks. Main and release branch code pushes, code pull requests, and tag pushes run Linux, macOS, Windows, and Linux bundles. The nightly schedule runs that full coverage on main regardless of path changes. The release workflow keeps its existing checks.
+- Ordinary branch code pushes run Linux Checks. Main and release branch code pushes, code pull requests, and tag pushes run Linux, macOS, Windows, and Linux bundles. The nightly schedule runs that full coverage on main regardless of path changes. Integration branch pushes (`codex/integration-*`) use Linux Checks. Before tagging, run `ci.yml` with `full_matrix=true` on the release SHA and verify the full result. The tagged release workflow keeps its existing checks.
 - On branch pushes and pull requests, changes confined to `docs/**` and Markdown files skip test jobs. Changes confined to the extension and documentation run the extension tests and version guard. Other changes select the normal coverage for the event.
-- Manual runs default to Linux Checks. Set `full_matrix=true` for all platforms and Linux bundles. `linux_only` limits the platform matrix and `tests_only` omits bundles. Set `test_filter` to run matching native tests on Linux, optionally with space-separated paths in `vitest_files`. A focused result does not replace full coverage before merge or release.
+- Manual runs default to Linux Checks. Set `full_matrix=true` for all platforms and Linux bundles. `linux_only` limits the platform matrix and `tests_only` omits bundles. Set `test_filter` to run matching library tests on Linux. Set `test_all_targets=true` to include binary and integration targets. Set `vitest_files` to run a space-separated list of frontend test files on its own or alongside a native filter. A focused result does not replace full coverage before merge or release.
 - Use one trigger per SHA. If a push triggers `ci.yml`, use that run and verify its `headSha`. Use a manual dispatch when intentionally selecting different coverage. New runs supersede older runs of the same event on the same ref. Pushes and dispatches have separate concurrency groups.
 
 ## CI caching
