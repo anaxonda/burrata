@@ -16964,18 +16964,21 @@ mod tests {
         asset.duration_seconds = Some(306.9);
         store.save_asset(&asset).unwrap();
 
+        let verification_store = &store;
         resolve_after_local_preflight(&store, &track, false, |prepared| async move {
             assert_eq!(prepared.duration_seconds, Some(306.9));
             assert_eq!(prepared.provenance["durationSource"], "asset");
             assert!(prepared.local_path.is_none());
             let candidate_id = "424242";
             let source_title = "Mi Gente (Extended Mix)";
-            let mut candidate = Candidate {
+            let artist_metadata = json!({"provider":"soundcloud","uploader":"UNIBÄL","track":source_title,"artist":"UNIBÄL"});
+            let candidate = Candidate {
                 provider: "soundcloud".into(),
                 id: format!("soundcloud:{candidate_id}"),
                 url: "https://soundcloud.com/cekuji/mi-gente-extended-mix".into(),
                 title: source_title.into(),
                 uploader: Some("UNIBÄL".into()),
+                source_metadata: Some(artist_metadata.clone()),
                 ..Candidate::default()
             };
             let audio = acquisition::PreviewAudio {
@@ -16983,7 +16986,7 @@ mod tests {
                 mime_type: "audio/mpeg".into(),
                 codec: None, bitrate_kbps: None,
                 duration_seconds: Some(306.9),
-                source_metadata: Some(json!({"provider":"soundcloud","uploader":"UNIBÄL","track":"Mi Gente (Extended Mix)","artist":"UNIBÄL"})),
+                source_metadata: Some(artist_metadata),
                 resolved_title: Some(source_title.into()),
                 resolved_provider_id: Some(candidate_id.into()),
                 chapters: None,
@@ -16993,14 +16996,32 @@ mod tests {
                 provider_session: None,
                 headers: vec![],
             };
+            let settings = Settings::default();
+            let aliases = crate::artist_credit_aliases::cached_verified_playback_artist_aliases(
+                verification_store,
+                &prepared,
+            );
+            let verify = |track: &Track, audio: &acquisition::PreviewAudio| {
+                verify_with_playback_alias_context_traced(
+                    track,
+                    &aliases,
+                    &mut candidate.clone(),
+                    audio,
+                    true,
+                    settings.matching_level,
+                    verification_store,
+                    settings.flexible_matching,
+                    None,
+                )
+            };
             let mut wrong = audio.clone();
             wrong.resolved_title = Some("Mi Gente (Radio Edit)".into());
             wrong.source_metadata.as_mut().unwrap()["track"] = json!("Mi Gente (Radio Edit)");
-            assert!(verify_resolved_identity(&prepared, &mut candidate.clone(), &wrong, true).is_none());
+            assert!(verify(&prepared, &wrong).is_none());
             let mut without_duration = prepared.clone();
             without_duration.duration_seconds = None;
-            assert!(verify_resolved_identity(&without_duration, &mut candidate.clone(), &audio, true).is_none());
-            assert!(verify_resolved_identity(&prepared, &mut candidate, &audio, true).is_some());
+            assert!(verify(&without_duration, &audio).is_none());
+            assert!(verify(&prepared, &audio).is_some());
             Ok(())
         }).await.unwrap();
     }
