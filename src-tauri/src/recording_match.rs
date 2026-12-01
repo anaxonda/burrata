@@ -13243,6 +13243,71 @@ mod local_verified_credit_override_tests {
         let flex_default = assess(&track, &live_2025, MatchLevel::Flexible, MatchStage::Search);
         assert_eq!(flex_default.action, MatchAction::Reject, "{flex_default:?}");
     }
+
+    #[test]
+    fn session_and_set_requested_titles_with_matching_candidate_have_no_conflict() {
+        for (artist, title, candidate_title, duration) in [
+            (
+                "Gia Fu",
+                "Salsa Clasica (vinyl session)",
+                "Gia Fu - Salsa Clasica (vinyl session)",
+                215.0,
+            ),
+            (
+                "Gia Fu",
+                "Sunset Grooves (Live Session)",
+                "Gia Fu - Sunset Grooves (Live Session)",
+                240.0,
+            ),
+            (
+                "Fred again..",
+                "Turn on the Lights again.. (ft. Future) [Live from Boiler Room]",
+                "Fred again.. x Swedish House Mafia - Turn on the Lights again.. (ft. Future) [Live from Boiler Room]",
+                268.0,
+            ),
+        ] {
+            let request = Track {
+                artist: artist.into(),
+                title: title.into(),
+                duration_seconds: Some(duration),
+                ..Track::default()
+            };
+            let candidate = Candidate {
+                id: "youtube:session0001".into(),
+                provider: "youtube".into(),
+                title: candidate_title.into(),
+                uploader: Some(artist.into()),
+                duration_seconds: Some(duration),
+                source_metadata: Some(json!({
+                    "provider": "youtube",
+                    "artist": artist,
+                    "channel": artist,
+                })),
+                ..Candidate::default()
+            };
+            for level in [MatchLevel::Exact, MatchLevel::Balanced, MatchLevel::Flexible] {
+                for stage in [MatchStage::Search, MatchStage::Resolved] {
+                    let assessed = assess(&request, &candidate, level, stage);
+                    assert_ne!(
+                        assessed.dimensions.version,
+                        Comparison::Conflict,
+                        "{title} @ {level:?} {stage:?}: {assessed:?}"
+                    );
+                    assert!(
+                        !assessed.reasons.contains(&MatchReason::VersionConflict),
+                        "{title} @ {level:?} {stage:?}: {assessed:?}"
+                    );
+                    assert_ne!(
+                        assessed.action,
+                        MatchAction::Reject,
+                        "{title} @ {level:?} {stage:?}: {assessed:?}"
+                    );
+                }
+            }
+            assert!(!(!request_has_version_marker(&request)
+                && candidate_has_version_marker(&request, &candidate)));
+        }
+    }
 }
 
 #[cfg(test)]

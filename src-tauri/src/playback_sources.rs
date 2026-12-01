@@ -25417,5 +25417,219 @@ mod prepared_search_result_tests {
             assert_eq!(gate_events[1]["details"]["outcome"], "completed");
             assert_eq!(gate_events[1]["details"]["attemptCount"], 1);
         }
+
+        #[tokio::test]
+        async fn s8_local_first_and_chosen_source_still_win_over_stronger_stream_candidate() {
+            // Confirm priority() also ranks stronger PolicyProbable Topic ahead of Inspect.
+            let base_track = spotify_track(
+                "5w2s8LocalChosen0001",
+                "Cécile Corbel",
+                "Bel ami",
+                "Les chansons de Sophie",
+                228.0,
+            );
+            let chosen_weak =
+                youtube_candidate("chosenweak1", "Bel ami", "Random Channel", 234.0, false);
+            let strong_topic = youtube_candidate(
+                "sgmPxoES4r8",
+                "Bel ami",
+                "Cécile Corbel - Topic",
+                229.0,
+                true,
+            );
+
+            // 1. Valid local asset wins before any stream discovery or extraction.
+            let directory = tempfile::tempdir().unwrap();
+            let store = Arc::new(Store::open(&directory.path().join("local-wins.sqlite")).unwrap());
+            let trace = SourceTrace::new(None, None, None);
+            let inspect_gate = policy_matching::evaluate_with_trace_and_options(
+                &base_track,
+                &[],
+                &[],
+                None,
+                &chosen_weak,
+                crate::recording_match::MatchLevel::Balanced,
+                &store,
+                Default::default(),
+                &trace,
+            );
+            let probable_gate = policy_matching::evaluate_with_trace_and_options(
+                &base_track,
+                &[],
+                &[],
+                None,
+                &strong_topic,
+                crate::recording_match::MatchLevel::Balanced,
+                &store,
+                Default::default(),
+                &trace,
+            );
+            assert!(
+                policy_matching::priority(
+                    &base_track,
+                    &strong_topic,
+                    probable_gate,
+                    crate::recording_match::MatchLevel::Balanced,
+                ) < policy_matching::priority(
+                    &base_track,
+                    &chosen_weak,
+                    inspect_gate,
+                    crate::recording_match::MatchLevel::Balanced,
+                )
+            );
+            let mut settings = store.settings().unwrap();
+            settings.preferred_streaming_source = "youtube".into();
+            settings.streaming_fallback_enabled = false;
+            store.save_settings(&settings).unwrap();
+            store.save_track(&base_track).unwrap();
+            let audio_path = directory.path().join("bel-ami.flac");
+            std::fs::write(&audio_path, b"local-flac-data").unwrap();
+            let mut asset_track = base_track.clone();
+            asset_track.duration_seconds = Some(228.0);
+            store
+                .save_asset(&crate::models::LocalAsset {
+                    id: "asset-local-s8".into(),
+                    recording_id: base_track.id.clone(),
+                    path: audio_path.to_string_lossy().into_owned(),
+                    hash: "hash-asset-local-s8".into(),
+                    source_codec: "flac".into(),
+                    final_codec: "flac".into(),
+                    source_bitrate: None,
+                    final_bitrate: None,
+                    sample_rate: Some(48_000),
+                    channels: Some(2),
+                    bit_depth: Some(24),
+                    duration_seconds: Some(228.0),
+                    size_bytes: Some(15),
+                    bitrate_origin: Some("stream".into()),
+                    processing: "managed copy".into(),
+                    track: asset_track,
+                })
+                .unwrap();
+            let hydrated = store.get_track(&base_track.id).unwrap().unwrap();
+            let deadline = PlaybackDeadline::after(Duration::from_secs(20));
+            let local_fixture = Arc::new(acquisition::RecoveryAcquisitionFixture {
+                audio: acquisition::PreviewAudio {
+                    url: "https://fixture.invalid/should-not-run.webm".into(),
+                    mime_type: "audio/webm".into(),
+                    codec: None,
+                    bitrate_kbps: None,
+                    duration_seconds: Some(229.0),
+                    source_metadata: Some(json!({
+                        "provider": "youtube",
+                        "artist": "Cécile Corbel",
+                        "channel": "Cécile Corbel - Topic",
+                        "is_topic": true,
+                    })),
+                    resolved_title: Some("Bel ami".into()),
+                    resolved_provider_id: Some("sgmPxoES4r8".into()),
+                    chapters: None,
+                    selected_format_id: None,
+                    selected_format_has_video: false,
+                    expected_content_length: None,
+                    provider_session: None,
+                    headers: vec![],
+                },
+                roles: None,
+                request: hydrated.clone(),
+                deadline: deadline.instant(),
+                allow_earlier_deadline: true,
+                role_reads: Default::default(),
+                extractions: Default::default(),
+                validations: Default::default(),
+                hold_extraction: false,
+                extraction_started: Default::default(),
+            });
+            let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
+            let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
+                .with_recovery_fixture_for_test(local_fixture.clone());
+            let trace = SourceTrace::new(None, None, None);
+            let (_tx, cancel) = watch::channel(false);
+            let local_resolved = Box::pin(resolve_inner(
+                &store,
+                &manager,
+                &hydrated,
+                None,
+                cancel.clone(),
+                &trace,
+                &[],
+                deadline,
+                2,
+                false,
+            ))
+            .await
+            .expect("saved local copy must win over streaming candidates");
+            assert_eq!(
+                local_resolved.source.input,
+                audio_path.to_string_lossy().as_ref()
+            );
+            assert!(local_resolved.candidate.is_none());
+            assert_eq!(local_fixture.extractions.load(Ordering::SeqCst), 0);
+
+            // 2. Explicitly chosen weaker source wins over stronger Topic stream candidate.
+            let chosen_dir = tempfile::tempdir().unwrap();
+            let chosen_store =
+                Arc::new(Store::open(&chosen_dir.path().join("chosen-wins.sqlite")).unwrap());
+            let mut chosen_settings = chosen_store.settings().unwrap();
+            chosen_settings.preferred_streaming_source = "youtube".into();
+            chosen_settings.streaming_fallback_enabled = false;
+            chosen_store.save_settings(&chosen_settings).unwrap();
+            let chosen_deadline = PlaybackDeadline::after(Duration::from_secs(20));
+            let chosen_fixture = Arc::new(acquisition::RecoveryAcquisitionFixture {
+                audio: acquisition::PreviewAudio {
+                    url: "https://fixture.invalid/chosen.webm".into(),
+                    mime_type: "audio/webm".into(),
+                    codec: None,
+                    bitrate_kbps: None,
+                    duration_seconds: Some(234.0),
+                    source_metadata: Some(json!({
+                        "provider": "youtube",
+                        "artist": "Cécile Corbel",
+                        "channel": "Random Channel",
+                    })),
+                    resolved_title: Some("Bel ami".into()),
+                    resolved_provider_id: Some("chosenweak1".into()),
+                    chapters: None,
+                    selected_format_id: None,
+                    selected_format_has_video: false,
+                    expected_content_length: None,
+                    provider_session: None,
+                    headers: vec![],
+                },
+                roles: None,
+                request: base_track.clone(),
+                deadline: chosen_deadline.instant(),
+                allow_earlier_deadline: true,
+                role_reads: Default::default(),
+                extractions: Default::default(),
+                validations: Default::default(),
+                hold_extraction: false,
+                extraction_started: Default::default(),
+            });
+            let chosen_conns = Arc::new(crate::connections::ConnectionManager::new(
+                chosen_store.clone(),
+            ));
+            let chosen_manager =
+                AcquisitionManager::new_for_playback_test(chosen_store.clone(), chosen_conns)
+                    .with_recovery_fixture_for_test(chosen_fixture.clone());
+            let chosen_trace = SourceTrace::new(None, None, None);
+            let chosen_resolved = Box::pin(resolve_inner(
+                &chosen_store,
+                &chosen_manager,
+                &base_track,
+                Some(chosen_weak.clone()),
+                cancel,
+                &chosen_trace,
+                &[],
+                chosen_deadline,
+                2,
+                false,
+            ))
+            .await
+            .expect("explicitly chosen source must win and extract once");
+            assert_eq!(chosen_resolved.candidate.unwrap().id, "youtube:chosenweak1");
+            assert_eq!(chosen_fixture.extractions.load(Ordering::SeqCst), 1);
+            assert_eq!(chosen_fixture.validations.load(Ordering::SeqCst), 1);
+        }
     }
 }
