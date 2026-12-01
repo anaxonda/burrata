@@ -260,6 +260,7 @@ const COMMANDS: &[&str] = &[
     "start_organize_downloads",
     "get_organize_downloads",
     "cancel_organize_downloads",
+    "redownload_legacy_chapters",
     "get_asset_by_id",
     "list_assets_for_paths",
     "list_assets_by_ids",

@@ -110,6 +110,7 @@
     "allow-start-organize-downloads",
     "allow-get-organize-downloads",
     "allow-cancel-organize-downloads",
+    "allow-redownload-legacy-chapters",
     "allow-get-asset-by-id",
     "allow-list-assets-for-paths",
     "allow-list-assets-by-ids",

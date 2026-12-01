@@ -12713,7 +12713,7 @@ fn recorded_acquisition_candidate(
     (!candidate_failed(&candidate, failed)).then_some(candidate)
 }
 
-fn linked_candidate_from_url(
+pub(crate) fn linked_candidate_from_url(
     track: &Track,
     raw: &str,
     bandcamp_enabled: bool,

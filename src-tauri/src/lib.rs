@@ -60,6 +60,7 @@ pub mod imports;
 pub mod install_integration;
 mod isrc_crosswalk;
 mod jellyfin_client;
+mod legacy_chapter_playlist;
 mod legacy_discogs_credit;
 pub mod library_files;
 mod lidarr_metadata;
@@ -11480,6 +11481,7 @@ pub fn run() {
             media::organize::start_organize_downloads,
             media::organize::get_organize_downloads,
             media::organize::cancel_organize_downloads,
+            legacy_chapter_playlist::redownload_legacy_chapters,
             get_asset_by_id,
             list_assets_for_paths,
             list_assets_by_ids,

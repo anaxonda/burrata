@@ -3383,6 +3383,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   const currentCollection = $derived(
     collections.find((c) => c.id === collectionId),
   );
+  const legacyChapterPlaylist = $derived(Boolean(currentCollection
+    && /^.+ — Chapters \([a-f0-9]{8}\)$/i.test(currentCollection.name)));
   const playlistHeroArtwork = $derived(playlistHeroVisible
     ? safeArtworkUrls([...new Set(tracks.slice(0, 16).map(track => track.artworkUrl))], 4)
     : []);
@@ -8206,6 +8208,24 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       setNotice("Removed all occurrences of this recording from the playlist.");
     });
   }
+  async function redownloadLegacyChapters() {
+    if (!legacyChapterPlaylist || !collectionId) return;
+    const target = collectionId;
+    await run(async () => {
+      const receipt = await call<{ queuedChapters: number; skipped: number; issues: string[] }>(
+        "redownload_legacy_chapters", { collectionId: target },
+      );
+      if (!receipt.queuedChapters && !receipt.skipped) {
+        setNotice("No missing chapters in this playlist.");
+        return;
+      }
+      const skip = receipt.skipped ? ` ${receipt.skipped} skipped.` : "";
+      const issue = receipt.issues[0] ? ` ${receipt.issues[0]}` : "";
+      setNotice(`Queued ${receipt.queuedChapters} ${receipt.queuedChapters === 1 ? "chapter" : "chapters"}.${skip}${issue}`);
+      if (receipt.queuedChapters) await refreshJobs();
+    });
+  }
+
   async function deletePlaylist(target = currentCollection) {
     if (!target) return;
     await run(async () => {
@@ -10036,6 +10056,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
                 <button disabled={Boolean(busy) || batchRunning} onclick={() => void previewAbsentDownloads()}>Re-download all not on disk</button>
               {/if}
             {/if}
+          {/if}
+          {#if legacyChapterPlaylist && desktop()}
+            <button disabled={Boolean(busy)} onclick={() => void redownloadLegacyChapters()}>Re-download missing chapters</button>
+            <button disabled={Boolean(busy)} onclick={() => void deletePlaylist()}>Remove playlist</button>
           {/if}
           {@const savedCount = currentCollection?.trackCount ?? 0}
           <button class="primary" aria-label={`Play all ${savedCount} saved tracks in playlist order, ignoring filters`} title="Plays every saved playlist track in saved order, including tracks hidden by filters" disabled={!collectionId || savedCount === 0 || playlistPlaybackAction !== null} aria-busy={playlistPlaybackAction === "play"} onclick={() => void playCurrentPlaylist("play")}>{playlistPlaybackAction === "play" ? "Starting…" : "▶ Play full playlist"}</button>
