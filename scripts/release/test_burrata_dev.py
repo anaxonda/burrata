@@ -132,6 +132,7 @@ class BurrataDevTests(unittest.TestCase):
                     DEV.acquire_check_lock(waiting, 0)
             (root / "src-tauri").mkdir()
             (root / "src-tauri" / "Cargo.toml").touch()
+            (root / "src-tauri" / "resources").mkdir()
             with patch.object(DEV, "available_memory_mib", return_value=6144), patch.object(
                 DEV.shutil, "disk_usage", side_effect=[SimpleNamespace(free=3 * DEV.GIB), SimpleNamespace(free=2 * DEV.GIB - 1)]
             ), patch.object(DEV.subprocess, "Popen") as cargo, patch.object(DEV, "stop_check") as stop:
@@ -154,6 +155,25 @@ error: could not compile burrata
         self.assertEqual(list(DEV.cargo_error_blocks(log.splitlines(True))), [
             "error[E0425]: missing value\n   --> src/lib.rs:20:3\n    = help: insert it",
             "error: could not compile burrata",
+        ])
+
+    def test_check_keeps_build_stderr_and_hides_environment_directives(self):
+        log = """error: failed to run custom build command for burrata
+
+Caused by:
+  process exited with status 101
+  --- stdout
+  cargo:rustc-env=SECRET=hidden
+  --- stderr
+  thread 'main' panicked at build.rs:468:6:
+  Tauri build configuration failed: resource is missing
+"""
+        # Cargo indents build-script sections in its rendered error block.
+        self.assertEqual(list(DEV.cargo_error_blocks(log.splitlines(True))), [
+            "error: failed to run custom build command for burrata\n\nCaused by:\n"
+            "  process exited with status 101\n  --- stderr\n"
+            "  thread 'main' panicked at build.rs:468:6:\n"
+            "  Tauri build configuration failed: resource is missing"
         ])
 
 

@@ -235,17 +235,36 @@ def check_invocation(worktree, shared_repo, memory_mib):
 
 def cargo_error_blocks(lines):
     block = []
+    ignore_build_stdout = False
+    build_stderr = False
     for raw in lines:
         line = raw.rstrip("\n")
+        if block and line.strip() == "--- stdout":
+            # Build stdout can include Cargo environment directives. The error
+            # reason and its source location come from stderr.
+            ignore_build_stdout = True
+            continue
+        if block and line.strip() == "--- stderr":
+            ignore_build_stdout = False
+            build_stderr = True
+            block.append(line)
+            continue
+        if ignore_build_stdout:
+            continue
         if CARGO_ERROR.match(line):
             if block:
-                yield "\n".join(block)
+                yield "\n".join(block).rstrip()
             block = [line]
-        elif block and (line.startswith((" ", "\t", "help:", "note:")) or line == ""):
+            build_stderr = False
+        elif block and (
+            line.startswith((" ", "\t", "help:", "note:")) or line in ("", "Caused by:")
+            or (build_stderr and not line.startswith("warning:"))
+        ):
             block.append(line)
         elif block:
             yield "\n".join(block).rstrip()
             block = []
+            build_stderr = False
     if block:
         yield "\n".join(block).rstrip()
 
@@ -278,6 +297,8 @@ def run_cargo_check(worktree, shared_repo):
             print(f"Cargo check skipped: {CHECK_SKIP}.")
             return 3
 
+        if not (worktree / "src-tauri" / "resources").is_dir():
+            raise TaskError("stage the generated src-tauri/resources before checking this worktree")
         argv, environment = check_invocation(worktree, shared_repo, memory_mib)
         directory = Path(environment["TMPDIR"])
         directory.mkdir(parents=True, exist_ok=True)
@@ -356,7 +377,8 @@ def main(argv=None):
         print("Cargo check failed: interrupted.")
         return 1
     except (TaskError, OSError, ValueError, KeyError) as error:
-        print(f"burrata-dev: {error}", file=sys.stderr)
+        label = "Cargo check failed" if args.action == "check" else "burrata-dev"
+        print(f"{label}: {error}", file=sys.stderr)
         return 1
     return 0
 
