@@ -17039,8 +17039,10 @@ mod tests {
         let (_dir, store) = db();
         let mut lastfm_track = track("library-origin-lastfm", "Track A");
         lastfm_track.provider = "lastfm".into();
+        lastfm_track.id = format!("lastfm:{}", lastfm_track.provider_id);
         let mut import_track = track("library-origin-import", "Track B");
         import_track.provider = "import".into();
+        import_track.id = format!("import:{}", import_track.provider_id);
         store.save_track(&lastfm_track).unwrap();
         store.save_track(&import_track).unwrap();
 
