@@ -6434,6 +6434,28 @@ async fn list_tracks(
     .map_err(|error| error.to_string())?
 }
 #[tauri::command]
+async fn check_downloads_page(
+    state: State<'_, AppState>,
+    track_ids: Vec<String>,
+) -> Result<Vec<storage::downloads_playlist::DownloadPageAvailability>> {
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || store.check_downloads_page(&track_ids))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn remove_missing_downloads(
+    state: State<'_, AppState>,
+    track_id: Option<String>,
+) -> Result<usize> {
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || store.remove_missing_downloads(track_id.as_deref()))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn list_tracks_page(
     state: State<'_, AppState>,
     view: String,
@@ -11380,7 +11402,7 @@ pub fn run() {
             cancel_playback_resolution,
             list_tracks,
             list_favorite_track_ids,
-            list_tracks_page,
+            list_tracks_page,check_downloads_page, remove_missing_downloads,
             list_local_album_matches, set_local_album_match, get_library_entity, get_library_track_membership, get_playlist_artwork, list_library_entities, list_library_albums_for_track, list_library_entity_tracks, save_library_artist, save_library_album, remove_library_entity_save,
             list_track_prefix,
             get_tracks,

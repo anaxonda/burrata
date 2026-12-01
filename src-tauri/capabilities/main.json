@@ -16,6 +16,8 @@
     "allow-list-favorite-track-ids",
     "allow-list-tracks",
     "allow-list-tracks-page",
+    "allow-check-downloads-page",
+    "allow-remove-missing-downloads",
     "allow-list-track-prefix",
     "allow-get-tracks",
     "allow-identify-playing-track",

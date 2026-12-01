@@ -105,6 +105,8 @@ const COMMANDS: &[&str] = &[
     "detect_playing_track_segment",
     "cancel_playing_track_identification",
     "list_tracks_page",
+    "check_downloads_page",
+    "remove_missing_downloads",
     "list_track_prefix",
     "get_tracks",
     "get_mpv_status",

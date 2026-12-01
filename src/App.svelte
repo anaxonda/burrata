@@ -4715,6 +4715,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     contexts.set(activeContext, { tracks, selected, filter, sort, descending, scroll: table?.scrollTop ?? 0 });
   }
   async function navigate(next: View, recordRoute = true, cacheCurrent = true) {
+    downloadsRedownloadConfirmation = null;
     cancelAlbumLookup();
     if (recordRoute && (next !== view || !["library", "favorites", "history", "downloads", "settings"].includes(next))) rememberRoute();
     if (next !== "search") clearSearchPanelInstance();
@@ -8104,8 +8105,85 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       throw failure;
     } finally { playlistReordering = false; }
   }
+  let lastDownloadsPageCheckAt = -Infinity;
+  let downloadsPageCheckRunning = false;
+
+  async function recheckVisibleDownloads() {
+    if (!desktop() || document.visibilityState === "hidden" || view !== "collections"
+        || collectionId !== DOWNLOADS_PLAYLIST_ID || localPageLoading || downloadsPageCheckRunning) return;
+    const now = performance.now();
+    if (now - lastDownloadsPageCheckAt < 30_000) return;
+    const ids = [...new Set(visibleTracks.slice(0, 200).map(track => track.id))];
+    if (!ids.length) return;
+    lastDownloadsPageCheckAt = now;
+    downloadsPageCheckRunning = true;
+    const request = localPageRequest;
+    try {
+      const values = await call<{ trackId: string; localAvailability: "available" | "missing"; assetId: string; localPath: string | null }[]>("check_downloads_page", { trackIds: ids });
+      if (!Array.isArray(values) || request !== localPageRequest || view !== "collections"
+          || collectionId !== DOWNLOADS_PLAYLIST_ID || document.visibilityState === "hidden") return;
+      const byId = new Map(values.map(value => [value.trackId, value]));
+      let changed = false;
+      const updated = tracks.map(track => {
+        const availability = byId.get(track.id);
+        if (!availability || (track.localAvailability === availability.localAvailability
+            && track.assetId === availability.assetId && (track.localPath ?? null) === availability.localPath)) return track;
+        changed = true;
+        const { trackId: _id, ...fields } = availability;
+        return { ...track, ...fields };
+      });
+      if (changed) tracks = updated;
+    } catch {
+      // A background check can fail on a disconnected filesystem. Keep the last known page.
+    } finally {
+      downloadsPageCheckRunning = false;
+    }
+  }
+
+  async function removeMissingDownloads(trackId?: string) {
+    const context = activeContext;
+    await run(async () => {
+      const removed = await call<number>("remove_missing_downloads", { trackId: trackId ?? null });
+      await refreshCollections();
+      if (activeContext === context && collectionId === DOWNLOADS_PLAYLIST_ID) {
+        requestLocalPrefixRefresh(undefined, true);
+      }
+      setNotice(removed === 0 ? "No confirmed missing downloads were removed."
+        : `Removed ${removed} missing ${removed === 1 ? "recording" : "recordings"} from Downloads.`);
+    });
+  }
+
+  let downloadsRedownloadConfirmation = $state<{ context: string; items: Track[] } | null>(null);
+
+  async function previewAbsentDownloads() {
+    const context = activeContext;
+    downloadsRedownloadConfirmation = null;
+    await run(async () => {
+      const saved = await call<Track[]>("list_tracks", { view: "collections", collectionId: DOWNLOADS_PLAYLIST_ID });
+      if (activeContext !== context || collectionId !== DOWNLOADS_PLAYLIST_ID) return;
+      const items = [...new Map(saved.filter(track => track.localAvailability === "missing")
+        .map(track => [track.id, track])).values()];
+      if (!items.length) {
+        setNotice("No missing registered files in this playlist.");
+        return;
+      }
+      downloadsRedownloadConfirmation = { context, items };
+    });
+  }
+
+  async function confirmAbsentDownloads() {
+    const pending = downloadsRedownloadConfirmation;
+    downloadsRedownloadConfirmation = null;
+    if (!pending || pending.context !== activeContext || collectionId !== DOWNLOADS_PLAYLIST_ID) return;
+    await queueSelected(pending.items, undefined, undefined, savedPlaylistContext(DOWNLOADS_PLAYLIST_ID));
+  }
+
   async function removePlaylistRecordingOccurrences(track: Track) {
     if (view !== "collections" || !collectionId) return;
+    if (collectionId === DOWNLOADS_PLAYLIST_ID && track.localAvailability === "missing") {
+      await removeMissingDownloads(track.id);
+      return;
+    }
     const targetId = collectionId, targetContext = activeContext;
     await run(async () => {
       const editedId = await call<string | null>("remove_from_collection", { collectionId: targetId, trackIds: [track.id] }) || targetId;
@@ -8567,6 +8645,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       }
     });
     const automationTimer = setInterval(() => { void queuedPlaybackOutbox.flush();  }, 1000);
+    const recheckDownloads = () => { if (!disposed) void recheckVisibleDownloads(); };
+    const downloadsAvailabilityTimer = setInterval(recheckDownloads, 30_000);
+    window.addEventListener("focus", recheckDownloads);
+    document.addEventListener("visibilitychange", recheckDownloads);
     const syncTimer = setInterval(() => {
       if (desktop()) void runPeriodicPlaylistSyncFallback(
         () => call<boolean>("playlist_watcher_running"),
@@ -9035,7 +9117,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       });
       register<null>("library-entities-refreshed", () => window.dispatchEvent(new Event("library-entities-refreshed")));
       register<Track>("library-updated", (updated) => { window.dispatchEvent(new Event("library-changed")); detailAssetRevision++; void handleLibraryUpdated(updated); });
-      register<string>("asset-facts-updated",()=>{invalidateLegacyArtistAssets();detailAssetRevision++;void refreshCurrentAssetFiles();});
+      register<string>("asset-facts-updated",()=>{invalidateLegacyArtistAssets();detailAssetRevision++;void refreshCurrentAssetFiles();recheckDownloads();});
       register<{ok: boolean; status?: {warnings: string[]; pausedMirrors: string[]; sources: {collectionId?: string | null}[]}; error?: string; watcherWarnings?: string[]}>("playlist-sync", (event) => {
         if (event.status) mirrorStatus = [...event.status.warnings, ...(event.watcherWarnings ?? [])].join(" · ");
         else if (event.error) mirrorStatus = event.error;
@@ -9145,6 +9227,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
 
       disposed = true;
       window.removeEventListener("focus", refreshOpenSearchSources);
+      window.removeEventListener("focus", recheckDownloads);
+      document.removeEventListener("visibilitychange", recheckDownloads);
+      clearInterval(downloadsAvailabilityTimer);
       queueUiController?.abort();
       artworkDisplayActive = false; artworkDisplayCache.clear(); artworkDisplayUrls = {};
       if (desktop()) void call("set_automation_frontend_ready", {ready:false}).catch(()=>{});
@@ -9936,7 +10021,18 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           {#if showCreatePlaylist}<input bind:value={newCollection} placeholder="New playlist name" aria-label="New playlist name" /><button disabled={!newCollection.trim()} onclick={() => void createCollection().then(() => (showCreatePlaylist = false))}>Create</button>{/if}
 
         {:else if view === "collections"}
-          {#if collectionId===DOWNLOADS_PLAYLIST_ID}<button aria-label="Open download activity" onclick={()=>{openPlayerPanel("downloads");void refreshJobs();}}>Download activity</button>{/if}
+          {#if collectionId === DOWNLOADS_PLAYLIST_ID}
+            <button aria-label="Open download activity" onclick={()=>{openPlayerPanel("downloads");void refreshJobs();}}>Download activity</button>
+            {#if desktop()}
+              <button disabled={Boolean(busy)} onclick={() => void removeMissingDownloads()}>Remove missing</button>
+              {#if downloadsRedownloadConfirmation}
+                <button disabled={Boolean(busy) || batchRunning} onclick={() => void confirmAbsentDownloads()}>Confirm re-download ({downloadsRedownloadConfirmation.items.length})</button>
+                <button onclick={() => downloadsRedownloadConfirmation = null}>Cancel re-download</button>
+              {:else}
+                <button disabled={Boolean(busy) || batchRunning} onclick={() => void previewAbsentDownloads()}>Re-download all not on disk</button>
+              {/if}
+            {/if}
+          {/if}
           {@const savedCount = currentCollection?.trackCount ?? 0}
           <button class="primary" aria-label={`Play all ${savedCount} saved tracks in playlist order, ignoring filters`} title="Plays every saved playlist track in saved order, including tracks hidden by filters" disabled={!collectionId || savedCount === 0 || playlistPlaybackAction !== null} aria-busy={playlistPlaybackAction === "play"} onclick={() => void playCurrentPlaylist("play")}>{playlistPlaybackAction === "play" ? "Starting…" : "▶ Play full playlist"}</button>
           <span class="playlist-action-scope">All {savedCount} saved tracks · filters ignored</span>
@@ -10148,8 +10244,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             {#if !sorted.length}<div class="empty">
                 <span>♫</span>
                 <h2>
-                  {tracks.length
-                    ? "No matching recordings"
+                  {view === "collections" && collectionId && (appliedFilter.trim() || localFilter !== "all" || durationMinimum || durationMaximum)
+                    ? "No tracks match the current filters"
+                    : tracks.length
+                      ? "No matching recordings"
                     : view === "charts"
                       ? "Find your next record"
                       : view === "collections"

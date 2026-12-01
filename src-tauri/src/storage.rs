@@ -22,6 +22,8 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 pub(crate) mod artist_links;
 #[path = "storage_bookmarks.rs"]
 pub mod bookmarks;
+#[path = "storage_downloads_playlist.rs"]
+pub(crate) mod downloads_playlist;
 #[path = "storage_library.rs"]
 pub mod library;
 #[path = "storage_local_albums.rs"]
@@ -5663,6 +5665,7 @@ impl Store {
         let tx = conn.transaction().map_err(err)?;
         ensure_downloads_collection_row(&tx)?;
         add_downloads_track(&tx, &asset.track)?;
+        downloads_playlist::append_ordered_download(&tx, &asset.track.id)?;
         tx.commit().map_err(err)?;
         self.active_collection(&conn, DOWNLOADS_COLLECTION_ID)
     }
@@ -5685,6 +5688,7 @@ impl Store {
                 for (_, track) in &present {
                     add_downloads_track(&tx, track)?;
                 }
+                downloads_playlist::reconcile_ordered_downloads(&tx)?;
                 tx.commit().map_err(err)?;
                 added += present.len();
             }
@@ -5692,6 +5696,14 @@ impl Store {
                 break;
             };
             before_rowid = Some(next_before_rowid);
+        }
+        if added == 0 {
+            let mut conn = self.lock_connection()?;
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(err)?;
+            downloads_playlist::reconcile_ordered_downloads(&tx)?;
+            tx.commit().map_err(err)?;
         }
         Ok(added)
     }
