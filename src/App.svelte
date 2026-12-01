@@ -7757,12 +7757,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
 
   async function applyPendingBackupFrontendPreferences(): Promise<boolean> {
     if (!desktop()) return true;
-    const pendingPlayback = call<PendingBackupPlaybackRestore | null>("get_backup_playback_restore");
+    const pendingPlayback = timeStartupStep("hydration.playbackRead", () =>
+      call<PendingBackupPlaybackRestore | null>("get_backup_playback_restore"));
     // Read both independent handoffs together. Apply preferences first and keep
     // the playback read handled even when preference hydration fails.
     void pendingPlayback.catch(() => {});
     try {
-      await hydrateBackupFrontendPreferences();
+      await timeStartupStep("hydration.preferences", hydrateBackupFrontendPreferences);
     } catch (failure) {
       // Keep the native pending envelope so the next startup can retry.
       backupHydrationError = String(failure);
@@ -7770,12 +7771,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       return false;
     }
     try {
-      await applyPendingBackupPlaybackRestore(
+      await pendingPlayback;
+      await timeStartupStep("hydration.playbackApply", () => applyPendingBackupPlaybackRestore(
         () => pendingPlayback,
         localStorage,
         (nonce, receiptSessionId) => call<BackupPlaybackRestoreAck>("ack_backup_playback_restore", { nonce, receiptSessionId }),
         values => values.forEach((value, key) => backupStartupStorageOverrides.set(key, value)),
-      );
+      ));
       return true;
     } catch (failure) {
       backupHydrationError = String(failure);
@@ -8691,14 +8693,18 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     };
     const retryPlayback = () => { void restorePlayback(); };
     if (desktop()) { retryPlaybackStartup = retryPlayback; retryPlayback(); }
+    const deferred = (task: () => void) => afterStartup(() => { if (!disposed) task(); });
     if (playingTrack) void cacheCover(playingTrack);
-    if(desktop())void call<{setupComplete:boolean;musicDirectory?:string|null}>("get_release_setup").then(status=>{const musicDirectory=status?.musicDirectory===undefined?settings.musicDirectory:status.musicDirectory;if(status&&!status.setupComplete&&!musicDirectory)showReleaseSetup=true;}).catch(()=>{});
-    void ensureLoudnessSettings();
+    if (desktop()) deferred(() => {
+      void call<{ setupComplete: boolean; musicDirectory?: string | null }>("get_release_setup").then(status => {
+        const musicDirectory = status?.musicDirectory === undefined ? settings.musicDirectory : status.musicDirectory;
+        if (!disposed && status && !status.setupComplete && !musicDirectory) showReleaseSetup = true;
+      }).catch(() => {});
+    });
+    deferred(() => { void ensureLoudnessSettings(); });
 
     void call<typeof sidebarLayout>("get_sidebar_layout").then(layout=>{if(layout?.sections&&layout?.assignments)sidebarLayout=layout;}).catch(()=>{});
     void call<PlaylistPreferences>("get_playlist_preferences").then(value=>{playlistPreferences=value;return refreshFavorites();}).catch(()=>{});
-    // Not shown by the initial library view: read once the shell is interactive.
-    const deferred = (task: () => void) => afterStartup(() => { if (!disposed) task(); });
     deferred(() => {
       void call<boolean>("get_radio_history_setting").then(value=>includeRadioHistory=value).catch(()=>{});
       void call<RadioStation[]>("get_radio_stations").then(stations=>{radioStations=stations??[];}).catch(()=>{});
@@ -9325,6 +9331,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       };
   }
   onMount(() => {
+    startupMark("shell.mounted");
     let canceled = false;
     let cleanup: (() => void) | undefined;
     let attempt = 0;
@@ -9592,7 +9599,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
 <div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - 280}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
   {#if !showFullNowPlaying}<a class="skip-navigation" href="#main-content">Skip to main content</a>{/if}
-  <LibrarySidebar inert={showFullNowPlaying} {call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarLayout.showAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
+  <LibrarySidebar inert={showFullNowPlaying} call={startupPending && !startupError ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarLayout.showAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
     selectedFolder={view === "directory-browser" ? directoryLocation : null} rootsRevision={directoryRootsRevision} onSelectFolder={browseFolder} onRootsChanged={() => directoryRootsRevision++}
     onNavigate={(next) => { if (next === "library") { if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState()); if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all"); } else if (view !== next) void navigate(next as View); }}

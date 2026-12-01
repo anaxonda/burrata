@@ -1786,7 +1786,7 @@ describe("selected playback restore startup gate", () => {
     for(const command of ["get_sidebar_layout","get_playlist_preferences","get_settings","list_collections"]) {
       expect(commands().indexOf(command)).toBeGreaterThan(migrateAt);
     }
-    const deferred=["get_radio_stations","get_radio_history_setting","get_diagnostics","get_automation_status","get_connections","list_remote_playlist_bindings","list_browser_imports","playlist_watcher_running","remote_playlist_connection_status"];
+    const deferred=["get_release_setup","list_directory_browser_roots","get_loudness_settings","get_radio_stations","get_radio_history_setting","get_diagnostics","get_automation_status","get_connections","list_remote_playlist_bindings","list_browser_imports","playlist_watcher_running","remote_playlist_connection_status"];
     for(const command of deferred) expect(commands()).not.toContain(command);
     releaseMigration();await settle();
     expect(document.querySelector<HTMLElement>(".app-shell")?.inert).toBe(false);
