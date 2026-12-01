@@ -48,6 +48,8 @@ const COMMANDS: &[&str] = &[
     "apply_remote_playlist_sync_preview",
     "get_release_setup",
     "complete_release_setup",
+    "check_library_files",
+    "pick_directory",
     "set_radio_recognition",
     "get_radio_recognition",
     "choose_music_directory",

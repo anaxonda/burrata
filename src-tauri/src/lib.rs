@@ -61,6 +61,7 @@ pub mod install_integration;
 mod isrc_crosswalk;
 mod jellyfin_client;
 mod legacy_discogs_credit;
+pub mod library_files;
 mod lidarr_metadata;
 #[cfg(target_os = "linux")]
 pub mod linux_webview_output;
@@ -269,6 +270,49 @@ fn set_radio_recognition(state: State<'_, AppState>, enabled: bool) -> Result<()
         .store
         .set_json_preference("radioRecognitionEnabled.v1", &serde_json::json!(enabled))
 }
+#[tauri::command]
+async fn check_library_files(
+    state: State<'_, AppState>,
+) -> Result<library_files::LibraryFilesCheckReport> {
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || {
+        let settings = store.settings()?;
+        library_files::check_library_files_for_store(&store, &settings)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn pick_directory(app: tauri::AppHandle, title: Option<String>) -> Result<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let picker = app.clone();
+    let heading = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("Choose folder")
+        .to_owned();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        picker
+            .dialog()
+            .file()
+            .set_title(&heading)
+            .blocking_pick_folder()
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(|error| error.to_string())?;
+    let directory = path
+        .to_str()
+        .ok_or("Folder path is not valid UTF-8")?
+        .to_owned();
+    Ok(Some(directory))
+}
+
 #[tauri::command]
 async fn choose_music_directory(
     app: tauri::AppHandle,
@@ -11179,7 +11223,7 @@ pub fn run() {
             apply_backup_settings,
             list_track_files,list_track_info_files,locate_missing_track_file,remove_missing_track_file_record,set_preferred_track_file,set_remote_playlist_write_sync_enabled,remote_playlist_connection_status,connect_remote_playlist_provider,disconnect_remote_playlist_provider,list_remote_playlists,browse_remote_playlist,browse_youtube_channel_videos,browse_remote_artist,browse_remote_artist_tracks,browse_remote_album_tracks,browse_spotify_track,prepare_spotify_recording_crosswalk,search_remote_playlists,cancel_remote_read,repair_spotify_durations_public,cancel_public_spotify_duration_repair,public_spotify_duration_repair_running,list_remote_playlist_bindings,import_remote_playlists,get_remote_playlist_import_job,cancel_remote_playlist_import,refresh_remote_playlist_binding,get_remote_playlist_sync_preview,search_remote_playlist_writeback_candidates,apply_remote_playlist_sync_preview,get_managed_provider_session_status,start_managed_provider_login,start_managed_provider_background,stop_managed_provider_session,confirm_managed_provider_account,create_verification_playlist,create_youtube_handoff_pairing_code,
             inspect_backup, consume_import_drop, create_backup, estimate_backup, get_backup_job, get_active_backup_job, cancel_backup_job, restore_backup, get_restore_work_policy, review_restored_automatic_work, choose_backup_restore_root, get_backup_schedule, set_backup_schedule, choose_backup_schedule_destination, get_backup_frontend_preferences, ack_backup_frontend_preferences, get_backup_playback_restore, ack_backup_playback_restore,
-            get_release_setup, complete_release_setup, get_radio_recognition, set_radio_recognition, choose_music_directory,
+            get_release_setup, complete_release_setup, check_library_files, pick_directory, get_radio_recognition, set_radio_recognition, choose_music_directory,
             migrate_native_playback, get_playback_snapshot, playback_command,
             get_browser_install_status, register_browser_host, unregister_browser_host,
             get_subsonic_status, connect_subsonic, disconnect_subsonic, set_subsonic_preferences,

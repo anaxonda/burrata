@@ -410,6 +410,8 @@
     "allow-start-selected-asset-analysis",
     "allow-start-selected-stream-analysis",
     "allow-start-stream-media-analysis",
+    "allow-check-library-files",
+    "allow-pick-directory",
     "allow-resolve-portable-playback-candidate"
   ]
 }

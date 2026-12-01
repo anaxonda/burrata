@@ -805,6 +805,8 @@ fn bool_key(key: &str) -> bool {
             | "lossless"
             | "candidateArtistMetadataPresent"
             | "resolvedArtistMetadataPresent"
+            | "configuredRootMissing"
+            | "budgetExhausted"
             | "candidateTitleArtistCreditPresent"
             | "resolvedTitleArtistCreditPresent"
             | "resolvedIdentityMetadataUncertain"
@@ -882,6 +884,10 @@ fn number_key(key: &str) -> bool {
             | "rejectedCount"
             | "observedElapsedMs"
             | "responseCount"
+            | "rootsChecked"
+            | "flaggedRoots"
+            | "sampledCount"
+            | "missingCount"
             | "fileCount"
             | "candidateCount"
             | "eligible"
@@ -1608,6 +1614,7 @@ pub(crate) fn phase_is_allowed(value: &str) -> bool {
             | "provider_helper_ready_end"
             | "full_identity_check"
             | "exact_selection_length_mismatch"
+            | "library_root_self_check"
             | "resolved_recording_assessment"
             | "dns_source_start"
             | "dns_source_end"
@@ -2194,6 +2201,31 @@ mod tests {
         )
         .get("extractorReason")
         .is_none());
+    }
+
+    #[test]
+    fn library_root_self_check_events_retain_only_counts() {
+        let mut check_payload = event(2);
+        check_payload["phase"] = json!("library_root_self_check");
+        check_payload["details"] = json!({
+            "rootsChecked": 2,
+            "flaggedRoots": 1,
+            "sampledCount": 200,
+            "missingCount": 65,
+            "configuredRootMissing": false,
+            "budgetExhausted": true,
+            "root": "/home/private/Music/dj",
+            "path": "/home/private/Music/dj/song.flac",
+        });
+        let check_event = sanitize_event(check_payload).expect("self-check counts preserved");
+        assert_eq!(check_event.details["rootsChecked"], 2);
+        assert_eq!(check_event.details["flaggedRoots"], 1);
+        assert_eq!(check_event.details["sampledCount"], 200);
+        assert_eq!(check_event.details["missingCount"], 65);
+        assert_eq!(check_event.details["configuredRootMissing"], false);
+        assert_eq!(check_event.details["budgetExhausted"], true);
+        assert!(check_event.details.get("root").is_none());
+        assert!(check_event.details.get("path").is_none());
     }
 
     #[test]

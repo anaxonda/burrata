@@ -4122,7 +4122,7 @@ impl Store {
         };
         #[cfg(test)]
         let local_presence_started = profile_enabled.then(std::time::Instant::now);
-        if availability.is_some_and(|value| matches!(value, "local" | "not-local"))
+        if availability.is_some_and(|value| matches!(value, "local" | "not-local" | "missing"))
             || provider == Some("local")
         {
             let mut stmt = conn
@@ -4339,6 +4339,10 @@ impl Store {
                 }
                 "not-local" => {
                     "NOT (EXISTS(SELECT 1 FROM page_local_recordings a WHERE a.recording_id=r.id) OR EXISTS(SELECT 1 FROM page_local_matches a WHERE a.listing_id=l.id))"
+                        .into()
+                }
+                "missing" => {
+                    "EXISTS(SELECT 1 FROM local_assets a WHERE a.recording_id=r.id) AND NOT (EXISTS(SELECT 1 FROM page_local_recordings a WHERE a.recording_id=r.id) OR EXISTS(SELECT 1 FROM page_local_matches a WHERE a.listing_id=l.id))"
                         .into()
                 }
                 _ => "1=0".into(),
@@ -7680,6 +7684,60 @@ impl Store {
             .map_err(err)?
             .collect::<std::result::Result<Vec<String>, _>>()
             .map_err(err)?;
+        Ok(paths)
+    }
+
+    /// Collect up to `per_root_limit` paths under `configured_root` plus up to
+    /// `general_limit` recent paths across other roots for startup self-check.
+    pub fn list_asset_paths_sample(
+        &self,
+        configured_root: Option<&str>,
+        per_root_limit: usize,
+        general_limit: usize,
+    ) -> Result<Vec<String>> {
+        let conn = self.lock_connection()?;
+        let mut paths = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        if let Some(root) = configured_root.map(str::trim).filter(|s| !s.is_empty()) {
+            let escaped = root
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let pattern = format!("{escaped}%");
+            let mut stmt = conn
+                .prepare("SELECT path FROM local_assets WHERE path LIKE ?1 ESCAPE '\\' ORDER BY rowid DESC LIMIT ?2")
+                .map_err(err)?;
+            let rows = stmt
+                .query_map(
+                    rusqlite::params![pattern, (per_root_limit.clamp(1, 500) * 2) as i64],
+                    |row| row.get::<_, String>(0),
+                )
+                .map_err(err)?;
+            let root_path = Path::new(root);
+            for row in rows {
+                let path = row.map_err(err)?;
+                if Path::new(&path).starts_with(root_path) && seen.insert(path.clone()) {
+                    paths.push(path);
+                    if paths.len() >= per_root_limit {
+                        break;
+                    }
+                }
+            }
+        }
+        let mut stmt = conn
+            .prepare("SELECT path FROM local_assets ORDER BY rowid DESC LIMIT ?1")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([general_limit.clamp(1, 5000) as i64], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(err)?;
+        for row in rows {
+            let path = row.map_err(err)?;
+            if seen.insert(path.clone()) {
+                paths.push(path);
+            }
+        }
         Ok(paths)
     }
 

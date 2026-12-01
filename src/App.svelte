@@ -13,6 +13,7 @@
   const loadLibraryBrowser = () => import("./LibraryBrowser.svelte").then(module => module.default);
   const loadSubsonicLibrary = () => import("./SubsonicLibrary.svelte").then(module => module.default);
   import { initialLibraryBrowserState, LIBRARY_ORIGIN_OPTIONS, normalizeLibraryTrackProviderFilter, releaseLibraryEntity, saveCompleteLibraryAlbum, completeLibraryAlbumTrackCount, matchesLibraryCopySource, type LibraryBrowserState, type LibraryEntity } from "./lib/library";
+  import { filePresence } from "./lib/library-availability";
   import { serverLibraryEntityId } from "./lib/subsonic";
   let libraryBrowser = $state<LibraryBrowserState>(initialLibraryBrowserState());
   const mediaServerScope = $derived(libraryBrowser.tab === "subsonic" ?
@@ -356,6 +357,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PlaybackQueuePanel from "./PlaybackQueuePanel.svelte";
   import DownloadActivity from "./DownloadActivity.svelte";
   import DownloadReorganizationPreview from "./DownloadReorganizationPreview.svelte";
+  import MissingRootBanner from "./MissingRootBanner.svelte";
   import VirtualResults from "./VirtualResults.svelte";
   import { downloadStateLabel, downloadSourceLabel, downloadPeer, downloadTitle, downloadTransferDetail } from "./lib/download-display";
   import LibrarySidebar from "./LibrarySidebar.svelte";
@@ -510,7 +512,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     selected = $state<Track | null>(null),
     filter = $state(""),
     appliedFilter = $state(""),
-    localFilter = $state("all" as "all" | "local" | "not-local"),
+    localFilter = $state("all" as "all" | "local" | "not-local" | "missing"),
     query = $state(""),
     sort = $state("rank"),
     descending = $state(false);
@@ -1993,7 +1995,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let spotifyArtistSearchFallback = $state<SpotifyArtistSearchFallback | null>(null);
   let artistScroll = $state(0);
   let artistSection = $state<"overview" | "releases" | "tracks" | "collaborations" | "local">("overview");
-  type Route = { radioStationId?: string; settingsCategory?: SettingsCategory; libraryBrowser?: LibraryBrowserState; searchReleaseSnapshotKey?:string|null; searchNavigationSnapshotKey?:string|null; nativeArtistSnapshotKey?:string|null; spotifyNavigationSnapshotKey?:string|null; directorySnapshot?: DirectoryBrowserSnapshot; directoryLocation?: {rootId:string;relativePath:string}|null; view: View; collectionId: string; provider: string; genreUrl: string; query: string; filter: string; localFilter: "all" | "local" | "not-local"; sort: string; descending: boolean; librarySource: string; searchCategory: string; searchMode: typeof searchMode; importId?: string; artistName: string; artistRef: ArtistRef | null; linkedArtistRefs?: readonly ArtistRef[]; artistProviderOnly?: boolean; artistTrack: Track | null; artistSection: typeof artistSection; artistScroll: number; loadedTrackCount?:number; durationMinimum?:string; durationMaximum?:string; spotifyArtistId?:string; spotifyAlbumId?:string; spotifyArtistSearchFallback?: SpotifyArtistSearchFallback | null; remoteOwner?:string; remotePlaylistUrl?:string; chartId?: string; historyQuery?: string; historyProvider?: string; historyStationId?: string; historyFrom?: string; historyTo?: string; historyOrder?: string; historySortField?: TrackSortField; historySortDirection?: SortDirection; historyMinDuration?: string; historyMaxDuration?: string; historyDownloadAvailability?: "all" | "downloaded" | "not-downloaded"; historyLoadedCount?: number; historyScroll?: number; historyFocusedSessionId?: string | null; focusedPlaylistRowKey?: string | null; selected: Track | null; scroll: number };
+  type Route = { radioStationId?: string; settingsCategory?: SettingsCategory; libraryBrowser?: LibraryBrowserState; searchReleaseSnapshotKey?:string|null; searchNavigationSnapshotKey?:string|null; nativeArtistSnapshotKey?:string|null; spotifyNavigationSnapshotKey?:string|null; directorySnapshot?: DirectoryBrowserSnapshot; directoryLocation?: {rootId:string;relativePath:string}|null; view: View; collectionId: string; provider: string; genreUrl: string; query: string; filter: string; localFilter: "all" | "local" | "not-local" | "missing"; sort: string; descending: boolean; librarySource: string; searchCategory: string; searchMode: typeof searchMode; importId?: string; artistName: string; artistRef: ArtistRef | null; linkedArtistRefs?: readonly ArtistRef[]; artistProviderOnly?: boolean; artistTrack: Track | null; artistSection: typeof artistSection; artistScroll: number; loadedTrackCount?:number; durationMinimum?:string; durationMaximum?:string; spotifyArtistId?:string; spotifyAlbumId?:string; spotifyArtistSearchFallback?: SpotifyArtistSearchFallback | null; remoteOwner?:string; remotePlaylistUrl?:string; chartId?: string; historyQuery?: string; historyProvider?: string; historyStationId?: string; historyFrom?: string; historyTo?: string; historyOrder?: string; historySortField?: TrackSortField; historySortDirection?: SortDirection; historyMinDuration?: string; historyMaxDuration?: string; historyDownloadAvailability?: "all" | "downloaded" | "not-downloaded"; historyLoadedCount?: number; historyScroll?: number; historyFocusedSessionId?: string | null; focusedPlaylistRowKey?: string | null; selected: Track | null; scroll: number };
   type WorkspaceTabState = {
     route: Route;
     back: Route[];
@@ -3325,9 +3327,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if (["library","favorites","collections"].includes(view)) return tracks;
     const q = filter.toLowerCase();
     const list = filterTracks(tracks, {minDurationSeconds:parseDurationBound(durationMinimum)??undefined,maxDurationSeconds:parseDurationBound(durationMaximum)??undefined}).filter((t) => {
-      const availability = (t as Track & { localAvailability?: string }).localAvailability;
-      const isLocal = availability ? availability === "available" : Boolean(t.localPath);
-      const matchesLocal = localFilter === "all" || (localFilter === "local" ? isLocal : !isLocal);
+      const presence = filePresence(t);
+      const isLocal = presence === "present" || (presence === "unverified" && Boolean(t.localPath));
+      const matchesLocal = localFilter === "all"
+        || (localFilter === "local" ? isLocal : localFilter === "missing" ? presence === "missing" : !isLocal);
       const matchesSource = view !== "library" || librarySource === "all" || (librarySource === "local" ? isLocal : librarySource === "personal" ? true : matchesLibraryCopySource(t.provider, librarySource));
       return matchesLocal && matchesSource && `${t.artist} ${t.title} ${t.album ?? ""} ${t.version ?? ""} ${t.label ?? ""} ${t.genre ?? ""}`
         .toLowerCase().includes(q);
@@ -5630,6 +5633,45 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       await call("remove_missing_track_file_record", { trackId: track.id, assetId });
       await syncTrackFilesAfterChange(track);
     });
+  }
+
+  type LibraryRootCheck = {
+    root: string;
+    isConfiguredRoot: boolean;
+    rootMissing: boolean;
+    sampledCount: number;
+    missingCount: number;
+    missingRatio: number;
+    triggered: boolean;
+  };
+  type LibraryFilesCheckReport = {
+    configuredMusicRoot: string | null;
+    configuredRootMissing: boolean;
+    roots: LibraryRootCheck[];
+    flaggedRoot: LibraryRootCheck | null;
+  };
+  let missingLibraryRoot = $state<LibraryRootCheck | null>(null);
+  async function locateMovedLibraryFolder() {
+    const flagged = missingLibraryRoot;
+    if (!flagged) return;
+    await run(async () => {
+      const picked = await call<string | null>("pick_directory", {
+        title: `Locate moved folder for ${flagged.root}`,
+      });
+      if (!picked) return;
+      setNotice(`Selected moved folder ${picked} for ${flagged.root}.`);
+    });
+  }
+  async function showMissingLibraryFiles() {
+    librarySource = "all";
+    updateLibraryBrowser({
+      ...initialLibraryBrowserState(),
+      tab: "tracks",
+    });
+    if (view !== "library") {
+      await navigate("library", false);
+    }
+    localFilter = "missing";
   }
 
   $effect(() => {
@@ -8413,7 +8455,16 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     deferred(() => {
       void call<boolean>("get_radio_history_setting").then(value=>includeRadioHistory=value).catch(()=>{});
       void call<RadioStation[]>("get_radio_stations").then(stations=>{radioStations=stations??[];}).catch(()=>{});
-      if (desktop()) void refreshSearchSources();
+      if (desktop()) {
+        void refreshSearchSources();
+        void call<LibraryFilesCheckReport | null>("check_library_files")
+          .then(report => {
+            if (!disposed && report?.flaggedRoot?.triggered) {
+              missingLibraryRoot = report.flaggedRoot;
+            }
+          })
+          .catch(() => {});
+      }
     });
     const automationTimer = setInterval(() => { void queuedPlaybackOutbox.flush();  }, 1000);
     const syncTimer = setInterval(() => {
@@ -9200,7 +9251,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
 {/if}
 {#snippet notifications(fullscreen: boolean)}
   {@const floatingNotice = notice && !queueUndoInPanel}
-  {#if error || playbackQueueSaveError || floatingNotice || deletedPlaylist || showPlaybackError}
+  {#if error || playbackQueueSaveError || floatingNotice || deletedPlaylist || showPlaybackError || missingLibraryRoot}
     <section class="notification-stack" class:fullscreen aria-label="Notifications">
       {#if error || playbackQueueSaveError}
         <div class="banner error" role="alert">
@@ -9250,6 +9301,15 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           <button onclick={() => void undoDeletePlaylist()}>Undo deletion</button>
           <button class="notification-close" aria-label="Dismiss deleted playlist notice" onclick={() => (deletedPlaylist = null)}>×</button>
         </div>
+      {/if}
+      {#if missingLibraryRoot}
+        <MissingRootBanner
+          root={missingLibraryRoot.root}
+          busy={busy > 0}
+          onLocate={locateMovedLibraryFolder}
+          onShowMissing={() => void showMissingLibraryFiles()}
+          onDismiss={() => (missingLibraryRoot = null)}
+        />
       {/if}
     </section>
   {/if}
@@ -9874,6 +9934,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
                 <option value="all">All recordings</option>
                 <option value="local">On this device</option>
                 <option value="not-local">Not on this device</option>
+                <option value="missing">Missing files</option>
               </select>
             </label>
 
@@ -9890,6 +9951,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
                 <option value="all">All recordings</option>
                 <option value="local">On this device</option>
                 <option value="not-local">Not on this device</option>
+                <option value="missing">Missing files</option>
               </select>
             </label>
               <TrackDurationFilter bind:minDuration={durationMinimum} bind:maxDuration={durationMaximum} minLabel="Minimum duration" maxLabel="Maximum duration" />
