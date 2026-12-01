@@ -10273,15 +10273,6 @@ async fn call_tool(
             ),
         );
     };
-    if !scope.allows(tool_scope(&call.name)) {
-        return (
-            StatusCode::OK,
-            Json(
-                json!({"content":[{"type":"text","text":"This credential can only call read-scoped tools"}],
-            "structuredContent":{"error":{"code":"TOKEN_SCOPE_DENIED","message":"This credential can only call read-scoped tools"}},"isError":true}),
-            ),
-        );
-    }
     let call = match call {
         Ok(Json(call)) => call,
         Err(rejection) => {
@@ -10291,6 +10282,18 @@ async fn call_tool(
             )
         }
     };
+    if !scope.allows(tool_scope(&call.name)) {
+        return (
+            StatusCode::OK,
+            Json(
+                ToolError {
+                    code: "TOKEN_SCOPE_DENIED",
+                    message: "This credential can only call read-scoped tools".into(),
+                }
+                .response(Some(&call.name)),
+            ),
+        );
+    }
     let name = call.name.clone();
     let started = std::time::Instant::now();
     let response = match s.execute(&name, call.arguments).await {
