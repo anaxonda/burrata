@@ -84,6 +84,8 @@ The optimized build's thin-LTO peak is about 8–10 GB, including swap headroom.
 
 ## Local resource rules (when you must build or test locally)
 
+- **Free space:** keep `/home` at 4 GB free or more. `burrata-dev check` skips below 3 GB, and the watchdog stops builds at 2 GB. When space runs low, clear rebuildable build outputs and caches and finished project working files first; see `docs/orchestration.md` §9 for the order and for what needs the user's permission.
+
 - Run one heavy job at a time, and never run a native build at the same time as another native build or a full Vitest run.
 - Use `CARGO_BUILD_JOBS=1` (or `-j1`) and `CARGO_INCREMENTAL=0`. For Vitest, use `--maxWorkers=1`.
 - Run inside a memory-capped scope sized from the measured `MemAvailable` minus about 1 GiB. Set `MemoryHigh` about 0.5 GiB lower. Allow bounded swap (`MemorySwapMax`) only when it is needed to complete, and record `MemoryPeak`.

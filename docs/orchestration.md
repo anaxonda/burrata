@@ -111,7 +111,13 @@ The user's signed-in Burrata instance may be used for testing, under these rules
 - Never read the private `app.log` or raw PCM.
 - Keep the user's identity and personal details out of commits, docs, logs and external requests.
 - Put evidence in `.cache/evidence`, not `/tmp` (which is RAM-backed and small).
-- Disk is nearly full: delete only rebuildable artifacts without asking, and ask before deleting evidence or user data.
+- **Disk is nearly full. Keep `/home` free space at 4 GB or more.** Local checks skip below 3 GB, and builds stop at 2 GB. When space runs low, **clear it proactively without asking**, in this order:
+  1. stale build outputs in the shared `src-tauri/target/`: built binaries (`debug/burrata`, `debug/burrata-heldout-matching`, `debug/corpus`), `debug/resources`, `tmp/*`, and any `release/` output. Keep `debug/deps` and `debug/build`, which are the warm check cache. Delete them only as a last resort, because that forces a cold rebuild;
+  2. package and build caches: `npm cache clean --force`, `~/.cache/go-build`, and stray per-worktree `target/` dirs;
+  3. finished or old project working files in `.cache/`: old release and candidate folders, extracted AppImage payloads, downloaded CI artifacts (installers you can re-download), temp snapshot worktrees (`.cache/codex-check-*`), old test or probe folders;
+  4. worktrees whose branches have merged: `git worktree remove`.
+  
+  **Ask first** before deleting **user data or evidence:** profile backups (`.cache/local-upgrade-*-backup`, keeping at least the newest), qualification evidence that a release still depends on, `~/.codex/sessions`, or anything outside the project and build caches. Never delete files an agent is using right now: check for running `cargo`/`rustc` processes and their `TMPDIR` first.
 
 ## 10. Where things are
 
