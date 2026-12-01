@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Require a new companion version when its release-tagged source changes."""
+import argparse
 import json
 import re
 import subprocess
@@ -18,7 +19,14 @@ def version(value):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--release-tag', help='Compare this checked-out release against its predecessor')
+    args = parser.parse_args()
     tags = git('tag', '--merged', 'HEAD', '--list', 'v[0-9]*', '--sort=-version:refname').splitlines()
+    if args.release_tag:
+        if args.release_tag not in tags or git('rev-parse', f'refs/tags/{args.release_tag}^{{commit}}').strip() != git('rev-parse', 'HEAD').strip():
+            raise ValueError('release tag must point at the checked-out source')
+        tags = tags[tags.index(args.release_tag) + 1:]
     if not tags:
         raise ValueError('no reachable release tag; fetch complete history and tags')
     tag = tags[0]

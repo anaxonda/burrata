@@ -171,6 +171,19 @@ class WorkflowSourceTests(unittest.TestCase):
             'target': 'x86_64-unknown-linux-gnu', 'os': 'ubuntu-22.04',
             'bundles': 'deb,rpm,appimage', 'label': 'linux-x64'}]})
 
+    def test_schedule_only_qualifies_main_linux_without_publishing(self):
+        result, output = self.validate(event='schedule', linux_only=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output['tag'], 'build-' + self.main_commit)
+        self.assertEqual(output['publish_draft'], 'false')
+        self.assertEqual(output['linux_only'], 'true')
+        self.assertEqual([row['label'] for row in json.loads(output['build_matrix'])['include']],
+                         ['linux-x64'])
+        self.assert_rejected(event='schedule', head=self.source_commit, linux_only=True)
+        self.assert_rejected(event='schedule', linux_only=True, tag='v1.2.3')
+        self.assert_rejected(event='schedule', linux_only=True, extensions=True)
+        self.assert_rejected(event='schedule', linux_only=False)
+
     def test_linux_only_cannot_trigger_tag_extension_or_push_qualification(self):
         self.assert_rejected(tag='v1.2.3', linux_only=True)
         self.assert_rejected(extensions=True, linux_only=True)
