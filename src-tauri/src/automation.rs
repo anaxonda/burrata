@@ -6936,7 +6936,16 @@ impl AutomationService {
                     ));
                 }
                 let provider = optional_str_arg(&a, "provider", 80)?;
-                let offset = usize_arg(&a, "offset", 1_000_000)?.unwrap_or(0);
+                let offset = usize_arg(&a, "offset", 1_000_000)?;
+                let cursor = if projected {
+                    usize_arg(&a, "cursor", 1_000_000)?
+                } else {
+                    None
+                };
+                if cursor.is_some() && offset.is_some() {
+                    return Err(ToolError::bad("Use cursor or offset, not both"));
+                }
+                let offset = cursor.or(offset).unwrap_or(0);
                 let limit = usize_arg(&a, "limit", 200)?.unwrap_or(50).max(1);
                 let fields = projected.then(|| query_track_fields(&a)).transpose()?;
                 let owned = if projected {
@@ -6972,14 +6981,11 @@ impl AutomationService {
                         )
                         .map_err(ToolError::failed)?
                 };
-                let items: Vec<_> = if let Some(fields) = fields {
-                    rows.into_iter()
-                        .map(|track| project_query_track(track, &fields))
-                        .collect()
+                if let Some(fields) = fields {
+                    bounded_query_track_page(rows, &fields, total, offset, limit)?
                 } else {
-                    rows.into_iter().map(safe_track).collect()
-                };
-                json!({"items":items,"total":total,"offset":offset,"limit":limit,"hasMore":offset.saturating_add(limit)<total})
+                    json!({"items":rows.into_iter().map(safe_track).collect::<Vec<_>>(),"total":total,"offset":offset,"limit":limit,"hasMore":offset.saturating_add(limit)<total})
+                }
             }
             name if playback_history_tool(name) == Some(PlaybackHistoryTool::Search) => {
                 let options = playback_history_search_options(&a)?;
@@ -9793,6 +9799,24 @@ fn assess_download_source_with_saved_settings(
         .map_err(ToolError::failed)
 }
 
+const QUERY_TRACK_PAGE_BYTES: usize = 256 * 1024;
+const PRIVATE_QUERY_TRACK_FIELDS: &[&str] = &["localPath", "provenance"];
+
+fn query_track_scope(scope: AutomationCredentialScope, arguments: &Value) -> Result<(), ToolError> {
+    let fields = query_track_fields(arguments)?;
+    if scope == AutomationCredentialScope::ReadOnly
+        && fields
+            .iter()
+            .any(|field| PRIVATE_QUERY_TRACK_FIELDS.contains(field))
+    {
+        return Err(ToolError {
+            code: "TOKEN_SCOPE_DENIED",
+            message: "localPath and provenance require full automation credentials".into(),
+        });
+    }
+    Ok(())
+}
+
 const QUERY_TRACK_FIELDS: &[&str] = &[
     "id",
     "title",
@@ -9811,6 +9835,8 @@ const QUERY_TRACK_FIELDS: &[&str] = &[
     "disposition",
     "localAvailability",
     "owned",
+    "localPath",
+    "provenance",
 ];
 const DEFAULT_QUERY_TRACK_FIELDS: &[&str] = &[
     "id",
@@ -9885,12 +9911,75 @@ fn project_query_track(track: Track, fields: &[&str]) -> Value {
                 "disposition" => json!(track.disposition),
                 "localAvailability" => json!(track.local_availability),
                 "owned" => json!(track.local_availability == "available"),
+                "localPath" => json!(track.local_path),
+                "provenance" => query_track_provenance(&track),
                 _ => Value::Null,
             };
             (field.to_owned(), value)
         })
         .collect();
     Value::Object(values)
+}
+
+fn query_track_provenance(track: &Track) -> Value {
+    fn bounded_text(value: &Value) -> Option<&str> {
+        value
+            .as_str()
+            .filter(|text| !text.is_empty() && text.len() <= 512)
+    }
+
+    let catalog = &track.provenance["catalog"];
+    let catalog_refs = [
+        "provider",
+        "providerId",
+        "trackId",
+        "recordingId",
+        "releaseId",
+        "releaseGroupId",
+        "artistId",
+    ]
+    .into_iter()
+    .filter_map(|key| bounded_text(&catalog[key]).map(|value| (key.to_owned(), json!(value))))
+    .collect::<serde_json::Map<_, _>>();
+    json!({
+        "sourceProvider": track.provider,
+        "sourceId": track.provider_id,
+        "acquisitionProvider": bounded_text(&track.provenance["acquisition"]["provider"]),
+        "catalogRefs": catalog_refs,
+    })
+}
+
+fn bounded_query_track_page(
+    rows: Vec<Track>,
+    fields: &[&str],
+    total: usize,
+    offset: usize,
+    limit: usize,
+) -> Result<Value, ToolError> {
+    let mut bytes = 256; // Envelope, bounded counters and array delimiters.
+    let mut items = Vec::new();
+    for track in rows {
+        let item = project_query_track(track, fields);
+        let item_bytes = serde_json::to_vec(&item)
+            .map_err(|error| ToolError::failed(error.to_string()))?
+            .len();
+        if bytes + item_bytes + 1 > QUERY_TRACK_PAGE_BYTES {
+            if items.is_empty() {
+                return Err(ToolError {
+                    code: "RESPONSE_TOO_LARGE",
+                    message: "One track exceeds the page budget. Request fewer fields.".into(),
+                });
+            }
+            break;
+        }
+        bytes += item_bytes + 1;
+        items.push(item);
+    }
+    let next = offset.saturating_add(items.len());
+    let has_more = !items.is_empty() && next < total;
+    Ok(
+        json!({"items":items,"total":total,"offset":offset,"limit":limit,"hasMore":has_more,"nextCursor":(has_more && next <= 1_000_000).then_some(next)}),
+    )
 }
 
 fn safe_track(track: Track) -> Value {
@@ -10425,6 +10514,11 @@ async fn call_tool(
             ),
         );
     }
+    if call.name == "query_tracks" {
+        if let Err(error) = query_track_scope(scope, &call.arguments) {
+            return (StatusCode::OK, Json(error.response(Some(&call.name))));
+        }
+    }
     let name = call.name.clone();
     let started = std::time::Instant::now();
     let response = match s.execute(&name, call.arguments).await {
@@ -10625,6 +10719,8 @@ fn tool_definitions() -> Vec<Value> {
     input_schema["required"]=json!([]);
     input_schema["properties"]["view"]["default"]=json!("library");
     input_schema["properties"]["fields"]=json!({"type":"array","minItems":1,"maxItems":QUERY_TRACK_FIELDS.len(),"uniqueItems":true,"items":{"type":"string","enum":QUERY_TRACK_FIELDS}});
+    input_schema["properties"]["cursor"]=json!({"type":"integer","minimum":0,"maximum":1000000,"description":"Resume at nextCursor instead of specifying offset"});
+    input_schema["properties"]["fields"]["description"]=json!("localPath and provenance require full automation credentials and are excluded by default.");
     input_schema["properties"]["owned"]=json!({"type":"boolean","description":"Whether the listing has a playable local copy, under the library matching policy"});
  }
  if name=="explain_playback_failure" { input_schema["oneOf"]=json!([{"required":["operationId"]},{"required":["historyEntryId"]}]); }
@@ -12284,8 +12380,8 @@ mod tests {
         for fields in [
             json!([]),
             json!(["title", "title"]),
-            json!(["provenance"]),
-            json!(["localPath"]),
+            json!(["unknown"]),
+            json!(["providerPayload"]),
             json!([42]),
         ] {
             assert!(
@@ -12324,6 +12420,38 @@ mod tests {
         assert_eq!(
             query_track_availability(Some("local"), Some(false)),
             (Some("local"), true)
+        );
+    }
+
+    #[test]
+    fn query_tracks_gates_private_fields_and_returns_a_size_bounded_cursor() {
+        let argument = json!({"fields":["id","localPath","provenance"]});
+        let scope = |scope| query_track_scope(scope, &argument);
+        assert_eq!(
+            scope(AutomationCredentialScope::ReadOnly).unwrap_err().code,
+            "TOKEN_SCOPE_DENIED"
+        );
+        assert!(scope(AutomationCredentialScope::Full).is_ok());
+        let fixture = Track {
+            id: "track".into(),
+            provider: "spotify".into(),
+            provider_id: "abc".into(),
+            local_path: Some("p".repeat(2_048)),
+            provenance: json!({"acquisition":{"provider":"youtube","url":"secret"},"catalog":{"provider":"musicbrainz","recordingId":"mbid","raw":"secret"},"raw":"secret"}),
+            ..Track::default()
+        };
+        let fields = query_track_fields(&argument).unwrap();
+        let page = bounded_query_track_page(vec![fixture; 200], &fields, 200, 0, 200).unwrap();
+        let items = page["items"].as_array().unwrap();
+        assert!(items.len() < 200);
+        assert_eq!(page["nextCursor"], items.len());
+        assert!(serde_json::to_vec(&page).unwrap().len() <= QUERY_TRACK_PAGE_BYTES);
+        assert_eq!(
+            items[0]["provenance"],
+            json!({
+                "sourceProvider":"spotify","sourceId":"abc","acquisitionProvider":"youtube",
+                "catalogRefs":{"provider":"musicbrainz","recordingId":"mbid"},
+            })
         );
     }
 
