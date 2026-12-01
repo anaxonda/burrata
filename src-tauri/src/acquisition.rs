@@ -8158,6 +8158,7 @@ pub(crate) struct RecoveryAcquisitionFixture {
         Option<crate::playback_sources::spotify_role_context::SpotifyTrackRoleContext>,
     pub(crate) request: Track,
     pub(crate) deadline: tokio::time::Instant,
+    pub(crate) allow_earlier_deadline: bool,
     pub(crate) role_reads: AtomicU64,
     pub(crate) extractions: AtomicU64,
     pub(crate) validations: AtomicU64,
@@ -10284,7 +10285,10 @@ impl AcquisitionManager {
         }
         #[cfg(test)]
         if let Some(fixture) = &self.recovery_fixture {
-            assert_eq!(deadline.instant(), fixture.deadline);
+            assert!(
+                deadline.instant() == fixture.deadline
+                    || fixture.allow_earlier_deadline && deadline.instant() < fixture.deadline
+            );
             fixture.extractions.fetch_add(1, Ordering::SeqCst);
             fixture.extraction_started.notify_one();
             if fixture.hold_extraction {
@@ -10377,7 +10381,10 @@ impl AcquisitionManager {
         }
         #[cfg(test)]
         if let Some(fixture) = &self.recovery_fixture {
-            assert_eq!(deadline.instant(), fixture.deadline);
+            assert!(
+                deadline.instant() == fixture.deadline
+                    || fixture.allow_earlier_deadline && deadline.instant() < fixture.deadline
+            );
             fixture.validations.fetch_add(1, Ordering::SeqCst);
             return Ok(audio);
         }

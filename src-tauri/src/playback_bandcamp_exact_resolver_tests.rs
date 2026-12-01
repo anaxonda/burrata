@@ -100,6 +100,7 @@ impl Fixture {
             roles: None,
             request: track.clone(),
             deadline: deadline.instant(),
+            allow_earlier_deadline: false,
             role_reads: Default::default(),
             extractions: Default::default(),
             validations: Default::default(),

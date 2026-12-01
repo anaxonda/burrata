@@ -3122,9 +3122,7 @@ async fn resolve_inner(
                 ).filter(|candidate| trace.can_spend_extraction_for(&candidate.provider)) {
                     let mut attempt_trace = effective_trace.clone();
                     attempt_trace.recorded_acquisition_attempt = true;
-                    let attempt_deadline = PlaybackDeadline::at(
-                        deadline.instant() - std::cmp::min(Duration::from_secs(4), deadline.remaining() / 2),
-                    );
+                    let attempt_deadline = recorded_acquisition_deadline(deadline);
                     let pass = AliasResolutionPass::default();
                     let result = within_shared_deadline(attempt_deadline, Box::pin(resolve_serial(
                         store, acquisition, &effective_track, Some(candidate.clone()),
@@ -12441,6 +12439,12 @@ fn linked_candidate_with_bandcamp(track: &Track, bandcamp_enabled: bool) -> Opti
     linked_candidate_from_url(track, raw, bandcamp_enabled)
 }
 
+fn recorded_acquisition_deadline(deadline: PlaybackDeadline) -> PlaybackDeadline {
+    let now = tokio::time::Instant::now();
+    let remaining = deadline.instant().saturating_duration_since(now);
+    PlaybackDeadline::at(now + (remaining / 3).min(Duration::from_secs(6)))
+}
+
 fn recorded_acquisition_candidate(
     track: &Track,
     failed: &[FailedPlaybackCandidate],
@@ -17169,7 +17173,7 @@ mod tests {
         assert!(recorded_acquisition_candidate(&wrong_locator, &[], true).is_none());
 
         let deadline = PlaybackDeadline::after(Duration::from_secs(20));
-        let first_deadline = PlaybackDeadline::at(deadline.instant() - Duration::from_secs(4));
+        let first_deadline = recorded_acquisition_deadline(deadline);
         let mut fixture = Arc::new(acquisition::RecoveryAcquisitionFixture {
             audio: acquisition::PreviewAudio {
                 url: "https://fixture.invalid/audio".into(),
@@ -17189,7 +17193,8 @@ mod tests {
             },
             roles: None,
             request: track,
-            deadline: first_deadline.instant(),
+            deadline: deadline.instant(),
+            allow_earlier_deadline: true,
             role_reads: Default::default(),
             extractions: Default::default(),
             validations: Default::default(),
@@ -17254,6 +17259,90 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(fixture.extractions.load(Ordering::SeqCst), 2);
         assert_eq!(fixture.validations.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn hung_recorded_source_leaves_time_for_verified_fallback() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("s4-fallback.sqlite")).unwrap();
+        let track = Track {
+            id: "import:mi-gente".into(),
+            provider: "import".into(),
+            provider_id: "mi-gente".into(),
+            artist: "UNIBÄL".into(),
+            title: "Mi Gente (Extended Mix)".into(),
+            version: Some("Extended Mix".into()),
+            duration_seconds: Some(306.9),
+            ..Track::default()
+        };
+        let metadata = json!({"provider":"soundcloud","uploader":"UNIBÄL",
+            "track":track.title,"artist":"UNIBÄL"});
+        let mut candidate = Candidate {
+            id: "soundcloud:424242".into(),
+            provider: "soundcloud".into(),
+            url: "https://soundcloud.com/cekuji/mi-gente-extended-mix".into(),
+            title: track.title.clone(),
+            source_metadata: Some(metadata.clone()),
+            ..Candidate::default()
+        };
+        let audio = acquisition::PreviewAudio {
+            url: "https://fixture.invalid/audio".into(),
+            mime_type: "audio/mpeg".into(),
+            codec: None,
+            bitrate_kbps: None,
+            duration_seconds: track.duration_seconds,
+            source_metadata: Some(metadata),
+            resolved_title: Some(track.title.clone()),
+            resolved_provider_id: Some("424242".into()),
+            chapters: None,
+            selected_format_id: None,
+            selected_format_has_video: false,
+            expected_content_length: None,
+            provider_session: None,
+            headers: vec![],
+        };
+        let settings = Settings::default();
+        let aliases = crate::artist_credit_aliases::VerifiedPlaybackArtistAliases::default();
+
+        let long_start = tokio::time::Instant::now();
+        let long_deadline = PlaybackDeadline::at(long_start + Duration::from_secs(30));
+        let capped = recorded_acquisition_deadline(long_deadline);
+        assert!(capped.instant() >= long_start + Duration::from_secs(6));
+        assert!(capped.remaining() <= Duration::from_secs(6));
+
+        let budget = Duration::from_millis(900);
+        let start = tokio::time::Instant::now();
+        let deadline = PlaybackDeadline::at(start + budget);
+        let first_deadline = recorded_acquisition_deadline(deadline);
+        assert!(first_deadline.remaining() <= budget / 3);
+        let result: Result<(), String> =
+            within_shared_deadline(first_deadline, Box::pin(std::future::pending())).await;
+        let error = result.unwrap_err();
+        assert_eq!(error, PLAYBACK_DEADLINE_MESSAGE);
+        assert!(!implicit_link_error_is_terminal(&error, deadline));
+
+        // This fallback takes longer than the recorded source's entire slot,
+        // and still has time to pass the live recording policy.
+        let proof = within_shared_deadline(
+            deadline,
+            Box::pin(async {
+                tokio::time::sleep_until(start + budget * 3 / 4).await;
+                verify_with_playback_alias_context_traced(
+                    &track,
+                    &aliases,
+                    &mut candidate,
+                    &audio,
+                    true,
+                    settings.matching_level,
+                    &store,
+                    settings.flexible_matching,
+                    None,
+                )
+                .ok_or_else(|| SOURCE_IDENTITY_REJECTED.to_owned())
+            }),
+        )
+        .await;
+        assert!(proof.is_ok());
     }
 
     #[test]
@@ -22717,6 +22806,7 @@ mod spotify_role_recovery_regression_tests {
                 roles: roles.then_some(context),
                 request: track.clone(),
                 deadline: deadline.instant(),
+                allow_earlier_deadline: false,
                 role_reads: Default::default(),
                 extractions: Default::default(),
                 validations: Default::default(),
