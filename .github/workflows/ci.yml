@@ -144,14 +144,28 @@ jobs:
         if: ${{ inputs.test_filter || !inputs.vitest_files }}
         with:
           workspaces: src-tauri -> target
-          shared-key: "ci-test-${{ runner.os }}-${{ runner.arch }}"
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/codex/integration-') || startsWith(github.ref, 'refs/tags/') }}
+          shared-key: "ci-test-${{ runner.os }}-${{ runner.arch }}${{ runner.os == 'Linux' && '-mold' || '' }}"
+          save-if: ${{ github.ref == 'refs/heads/codex-release-hardening' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/codex/integration-') || startsWith(github.ref, 'refs/tags/') }}
           cache-on-failure: true
       - name: Install Linux build prerequisites
         if: runner.os == 'Linux' && (inputs.test_filter || !inputs.vitest_files)
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake curl ffmpeg file gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav libasound2-dev libdbus-1-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf rpm libfuse2
+      - name: Select and verify mold for Linux native tests
+        if: runner.os == 'Linux' && (inputs.test_filter || !inputs.vitest_files)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y mold
+          linker_dir="$RUNNER_TEMP/burrata-mold"
+          mkdir -p "$linker_dir"
+          # GCC 11 recognizes bfd but not mold as a -fuse-ld value.
+          # Its -B search directory supplies our actual linker for that name.
+          ln -s "$(command -v mold)" "$linker_dir/ld.bfd"
+          printf 'fn main() {}\n' | rustc -C "link-arg=-B$linker_dir/" -C link-arg=-fuse-ld=bfd -o "$linker_dir/probe" -
+          readelf -p .comment "$linker_dir/probe" | grep -i mold
+          printf 'RUSTFLAGS=-C link-arg=-B%s/ -C link-arg=-fuse-ld=bfd\n' "$linker_dir" >> "$GITHUB_ENV"
       - name: Diagnose FFmpeg Opus output timestamp trimming
         if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Linux' }}
         run: python scripts/performance/diagnose_ffmpeg_opus_trim.py
@@ -254,7 +268,7 @@ jobs:
       - run: npm run check
         if: ${{ !inputs.test_filter && !inputs.vitest_files }}
       - run: npm test
-        if: ${{ !inputs.test_filter && !inputs.vitest_files }}
+        if: ${{ runner.os != 'Linux' && !inputs.test_filter && !inputs.vitest_files }}
       - run: npm run test:extension
         if: ${{ !inputs.test_filter && !inputs.vitest_files }}
       - name: Provider worker and private auth protocol fixtures
@@ -366,7 +380,7 @@ jobs:
           CARGO_TARGET_DIR: src-tauri/target
         run: cargo test --locked --manifest-path src-tauri/vendor/cpal/Cargo.toml --lib host::coreaudio::macos::disconnect_tests::disconnect_pauses_before_default_output_error_callback -- --exact
       - name: Check experimental direct resolver compatibility feature
-        if: needs.changes.outputs.full == 'true'
+        if: runner.os != 'Linux' && needs.changes.outputs.full == 'true'
         # Keep the compatibility-feature flag compiling without duplicating the test suite.
         timeout-minutes: 15
         run: cargo check --locked --manifest-path src-tauri/Cargo.toml --features playback-direct-youtube-experiment --lib
@@ -393,11 +407,63 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  linux-frontend-tests:
+    name: Frontend tests (ubuntu-22.04)
+    needs: changes
+    if: needs.changes.outputs.native == 'true' && !inputs.test_filter && !inputs.vitest_files && !inputs.live_only
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24.21.0"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: linux-frontend-tests-npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: linux-frontend-tests-npm-${{ runner.os }}-${{ runner.arch }}-
+      - run: npm ci
+      - run: npm test
+
+  linux-direct-compat:
+    name: Direct resolver compatibility (ubuntu-22.04)
+    needs: changes
+    if: needs.changes.outputs.native == 'true' && needs.changes.outputs.full == 'true' && !inputs.live_only
+    runs-on: ubuntu-22.04
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24.21.0"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          shared-key: "ci-direct-compat-${{ runner.os }}-${{ runner.arch }}"
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/codex/integration-') || startsWith(github.ref, 'refs/tags/') }}
+          cache-on-failure: true
+      - name: Install Linux Rust build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake curl ffmpeg file gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav libasound2-dev libdbus-1-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf rpm libfuse2
+      - run: npm ci
+      - run: npm run build
+      - run: npm run build:mcp
+      - name: Check experimental direct resolver compatibility feature
+        timeout-minutes: 15
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml --features playback-direct-youtube-experiment --lib
+
   linux-bundles:
     name: Linux configured bundle targets
-    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.live_only && !inputs.tests_only && needs.changes.result == 'success') || (needs.changes.outputs.full == 'true' && !inputs.tests_only && needs.changes.result == 'success' && needs.test.result == 'success')) }}
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.live_only && !inputs.tests_only && needs.changes.result == 'success') || (needs.changes.outputs.full == 'true' && !inputs.tests_only && needs.changes.result == 'success' && needs.test.result == 'success' && needs.linux-frontend-tests.result == 'success' && needs.linux-direct-compat.result == 'success')) }}
     runs-on: ubuntu-22.04
-    needs: [changes, test]
+    needs: [changes, test, linux-frontend-tests, linux-direct-compat]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6

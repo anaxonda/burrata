@@ -33,8 +33,8 @@ class ExtensionVersionGuardTest(unittest.TestCase):
                               ('manifest.chromium.json', chromium or firefox)]:
             (self.root / 'extension' / name).write_text(json.dumps({'version': version}))
 
-    def check_guard(self):
-        return subprocess.run([sys.executable, str(SCRIPT)], cwd=self.root,
+    def check_guard(self, *args):
+        return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=self.root,
                               capture_output=True, text=True)
 
     def test_unchanged_payload_passes(self):
@@ -52,6 +52,18 @@ class ExtensionVersionGuardTest(unittest.TestCase):
         self.assertNotEqual(self.check_guard().returncode, 0)
         self.versions('0.2.21', '0.2.20')
         self.assertNotEqual(self.check_guard().returncode, 0)
+
+    def test_current_release_tag_does_not_hide_unbumped_payload(self):
+        (self.root / 'extension' / 'parsers.js').write_text('new\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'new payload with unchanged extension version')
+        self.git('tag', 'v0.1.66')
+        self.assertEqual(self.check_guard().returncode, 0)
+        rejected = self.check_guard('--release-tag', 'v0.1.66')
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn('extension changed since v0.1.65', rejected.stderr)
+        self.versions('0.2.21')
+        self.assertEqual(self.check_guard('--release-tag', 'v0.1.66').returncode, 0)
 
     def test_missing_baseline_fails_closed(self):
         self.git('tag', '-d', 'v0.1.65')

@@ -3,6 +3,8 @@ name: Tagged desktop prerelease
 on:
   push:
     tags: ['v*']
+  schedule:
+    - cron: '43 11 * * 2'
   workflow_dispatch:
     inputs:
       tag:
@@ -16,7 +18,7 @@ on:
         required: false
         default: ''
       linux_only:
-        description: Qualify only Linux desktop installers; non-publishing dispatch only
+        description: Qualify only Linux desktop installers without publishing
         type: boolean
         required: false
         default: false
@@ -36,6 +38,7 @@ permissions:
 
 jobs:
   prepare:
+    if: github.event_name != 'schedule' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
@@ -58,7 +61,7 @@ jobs:
           REQUESTED_SOURCE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.source_ref || '' }}
           WORKFLOW_EVENT: ${{ github.event_name }}
           EXTENSIONS_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.extensions_only || false }}
-          LINUX_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.linux_only || false }}
+          LINUX_ONLY: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.linux_only) || false }}
         run: |
           set -euo pipefail
           head_commit="$(git rev-parse HEAD)"
@@ -70,8 +73,12 @@ jobs:
             fi
           fi
           [[ "$LINUX_ONLY" == true || "$LINUX_ONLY" == false ]]
+          if [[ "$WORKFLOW_EVENT" == schedule ]]; then
+            [[ "$LINUX_ONLY" == true && "$EXTENSIONS_ONLY" == false ]]
+            [[ -z "$REQUESTED_TAG" && -z "$REQUESTED_SOURCE_REF" ]]
+          fi
           if [[ "$LINUX_ONLY" == true ]]; then
-            test "$WORKFLOW_EVENT" = workflow_dispatch
+            [[ "$WORKFLOW_EVENT" == workflow_dispatch || "$WORKFLOW_EVENT" == schedule ]]
             if [[ -n "$REQUESTED_TAG" || "$EXTENSIONS_ONLY" == true ]]; then
               echo "linux_only cannot be combined with a release tag or extensions_only" >&2
               exit 1
@@ -94,7 +101,7 @@ jobs:
             fi
           fi
           if [[ -z "$REQUESTED_TAG" ]]; then
-            test "$WORKFLOW_EVENT" = workflow_dispatch
+            [[ "$WORKFLOW_EVENT" == workflow_dispatch || "$WORKFLOW_EVENT" == schedule ]]
             if [[ -n "$REQUESTED_SOURCE_REF" ]]; then
               source_commit="$(git rev-parse --verify --end-of-options "$REQUESTED_SOURCE_REF^{commit}")"
               test "$head_commit" = "$source_commit"
@@ -122,6 +129,16 @@ jobs:
           echo "linux_only=$LINUX_ONLY" >> "$GITHUB_OUTPUT"
           echo "build_matrix=$build_matrix" >> "$GITHUB_OUTPUT"
 
+
+      - name: Verify extension version before building
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.publish_draft == 'true' && steps.meta.outputs.tag || '' }}
+        run: |
+          python3 scripts/release/test_extension_version_guard.py
+          args=()
+          if [[ -n "$RELEASE_TAG" ]]; then args+=(--release-tag "$RELEASE_TAG"); fi
+          python3 scripts/release/extension_version_guard.py "${args[@]}"
 
       - uses: dtolnay/rust-toolchain@stable
         if: steps.meta.outputs.extensions_only != 'true'
