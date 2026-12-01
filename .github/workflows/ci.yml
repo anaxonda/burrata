@@ -220,8 +220,11 @@ jobs:
           python scripts/test_audit_secrets.py
           python scripts/audit_secrets.py
         if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Windows' }}
+      - name: Run Linux contracts and record runtime
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Linux' }}
+        run: python3 scripts/release/check_ci_runtime.py contracts -- python3 scripts/check_contracts.py
       - run: python3 scripts/check_contracts.py
-        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os != 'Windows' }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'macOS' }}
       - run: python scripts/check_contracts.py
         if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Windows' }}
       - name: Check playback matching before desktop builds
@@ -423,7 +426,11 @@ jobs:
           key: linux-frontend-tests-npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
           restore-keys: linux-frontend-tests-npm-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci
-      - run: npm test
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Run Linux frontend tests and record runtime
+        run: python3 scripts/release/check_ci_runtime.py frontend -- npm test
 
   linux-direct-compat:
     name: Direct resolver compatibility (ubuntu-22.04)

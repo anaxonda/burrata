@@ -1,0 +1,9 @@
+{
+  "platform": "ubuntu-22.04",
+  "allowedGrowth": 0.3,
+  "runs": [46707316950, 46711925317, 46711101027],
+  "samplesSeconds": {
+    "contracts": [0.179, 0.171, 0.169],
+    "frontend": [95.340, 92.658, 92.653]
+  }
+}
