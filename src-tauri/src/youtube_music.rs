@@ -139,6 +139,25 @@ fn video_id(v: &Value) -> Option<String> {
         .trim();
     valid_video_id(id).then(|| id.to_owned())
 }
+fn album_audio_track_id(row: &Value) -> Option<&str> {
+    [
+        "/navigationEndpoint/watchEndpoint",
+        "/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint",
+        "/flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text/runs/0/navigationEndpoint/watchEndpoint",
+    ]
+    .into_iter()
+    .filter_map(|path| row.pointer(path))
+    .filter_map(|endpoint| {
+        let id = endpoint["videoId"].as_str().filter(|id| valid_video_id(id))?;
+        (endpoint.pointer("/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType")
+            .and_then(Value::as_str) == Some("MUSIC_VIDEO_TYPE_ATV")).then_some(id)
+    })
+    .try_fold(None, |found, id| {
+        if found.is_none_or(|previous| previous == id) { Some(Some(id)) } else { None }
+    })
+    .flatten()
+}
+
 fn labels(v: &Value) -> Vec<String> {
     let source = if v.is_string() {
         vec![v.clone()]
@@ -1645,6 +1664,20 @@ mod tests {
         missing["musicShelfRenderer"]["contents"][1] = json!({"unavailable":true});
         assert!(complete_album_shelf(&missing).is_none());
         assert!(complete_album_shelf(&json!([body.clone(), body])).is_none());
+    }
+
+    #[test]
+    fn playback_album_counterpart_requires_an_explicit_audio_endpoint() {
+        let row = json!({"musicResponsiveListItemRenderer":{
+            "videoId":"kCaRsCZSlXQ","title":{"simpleText":"De Tu Casa a la Mía"},
+            "fixedColumns":[{"musicResponsiveListItemFixedColumnRenderer":{"text":{"runs":[{"text":"3:55"}]}}}],
+            "navigationEndpoint":{"watchEndpoint":{
+                "videoId":"rpCswezRrLs",
+                "watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_ATV"}}
+            }}
+        }});
+        let item = &row["musicResponsiveListItemRenderer"];
+        assert_eq!(album_audio_track_id(item), Some("rpCswezRrLs"));
     }
 
     #[test]

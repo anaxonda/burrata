@@ -397,6 +397,7 @@ pub(crate) struct SourceTrace {
     extraction_ceiling: usize,
     original_playlist_youtube_link: Option<OriginalPlaylistYoutubeLink>,
     recorded_acquisition_attempt: bool,
+    exact_album_audio_counterpart_attempt: bool,
     attempted_sources: std::sync::Arc<std::sync::Mutex<Vec<FailedPlaybackCandidate>>>,
     identity_rejected_sources: std::sync::Arc<std::sync::Mutex<Vec<FailedPlaybackCandidate>>>,
     other_failed_sources: std::sync::Arc<std::sync::Mutex<Vec<FailedPlaybackCandidate>>>,
@@ -482,6 +483,7 @@ impl SourceTrace {
             extraction_ceiling: ORDINARY_EXTRACTION_LIMIT,
             original_playlist_youtube_link: None,
             recorded_acquisition_attempt: false,
+            exact_album_audio_counterpart_attempt: false,
             attempted_sources: Default::default(),
             identity_rejected_sources: Default::default(),
             other_failed_sources: Default::default(),
@@ -2231,6 +2233,9 @@ pub(crate) async fn resolve_candidate_fresh_until(
             if verify_with_playback_alias_context_traced(track, &aliases, &mut candidate, &audio, requires_identity_check, settings.matching_level, store, settings.flexible_matching, Some(&trace)).is_none() {
                 return Err("The refreshed audio source identity does not match this recording".into());
             }
+            if pinned {
+                record_exact_album_length_mismatch(&trace, track, &candidate, &audio);
+            }
             let audio = acquisition.validate_playback_audio_traced(
                 &candidate, audio, cancel.clone(), trace.clone(), deadline,
             ).await?;
@@ -2253,7 +2258,7 @@ pub(crate) async fn resolve_candidate_fresh_until(
 
                     cenc: None,
                 },
-                quality: preview_audio_quality(&audio),
+                quality: resolved_audio_quality(track, &candidate, &audio),
                 candidate: Some(candidate), station: None, duration,
             })
         } => result,
@@ -3150,6 +3155,41 @@ async fn resolve_inner(
             if exact_youtube_music {
                 if let Some(mut evidence) = trace.youtube_startup.as_ref().and_then(|item| item.lock().ok()) {
                     evidence.attempted = true;
+                }
+            }
+            if effective_track.local_path.is_none()
+                && effective_track.duration_seconds.is_some_and(|seconds| seconds.is_finite() && seconds > 0.0)
+                && selected.as_ref().is_none_or(|candidate| {
+                    exact_youtube_music_album_candidate(&effective_track, candidate)
+                })
+                && deadline.remaining() > Duration::from_secs(3)
+                && trace.can_spend_extraction_for("youtube")
+                && attempt_limit > 1
+                && trace.extraction_attempts_used() == 0
+            {
+                if let Some(counterpart) = cached_exact_album_audio_counterpart(store, &effective_track) {
+                    let pass = AliasResolutionPass::default();
+                    let mut counterpart_trace = effective_trace.clone();
+                    counterpart_trace.exact_album_audio_counterpart_attempt = true;
+                    let opportunity = PlaybackDeadline::at(
+                        deadline.cap((deadline.remaining() / 3).min(Duration::from_secs(6))),
+                    );
+                    let attempt = within_shared_deadline(opportunity, Box::pin(resolve_serial(
+                        store, acquisition, &counterpart, None, cancel.clone(), settings.clone(),
+                        &counterpart_trace, failed, opportunity, 1, &pass,
+                    ))).await;
+                    if let Ok(source) = attempt {
+                        if source.candidate.as_ref().is_some_and(|candidate| candidate.id == counterpart.id)
+                        {
+                            if let Some(mut evidence) = trace.youtube_startup.as_ref().and_then(|item| item.lock().ok()) {
+                                evidence.verified_candidate = true;
+                            }
+                            return Ok(source);
+                        }
+                    }
+                    if *cancel.borrow() {
+                        return Err("Cancelled".into());
+                    }
                 }
             }
             let youtube_alternate = selected.is_none()
@@ -5310,6 +5350,121 @@ pub(crate) fn exact_youtube_music_selection(track: &Track) -> bool {
         && track.source_url == format!("https://www.youtube.com/watch?v={id}")
 }
 
+const EXACT_ALBUM_LENGTH_TOLERANCE_SECONDS: f64 = 2.0;
+
+fn exact_youtube_music_album_id(track: &Track) -> Option<&str> {
+    exact_youtube_music_selection(track)
+        .then(|| track.provenance["albumBrowseId"].as_str())
+        .flatten()
+        .filter(|id| crate::youtube_music::valid_playback_album_id(id))
+}
+
+fn exact_youtube_music_album_candidate(track: &Track, candidate: &Candidate) -> bool {
+    exact_youtube_music_album_id(track).is_some()
+        && candidate.provider == "youtube"
+        && candidate.id == track.id
+        && acquisition::validate_source_url(&candidate.url, "youtube").is_ok()
+        && acquisition::youtube_video_id(&candidate.url).as_deref()
+            == Some(track.provider_id.as_str())
+}
+
+fn album_audio_length_matches(catalog: f64, fresh: f64) -> bool {
+    fresh.is_finite()
+        && fresh > 0.0
+        && (fresh - catalog).abs() <= EXACT_ALBUM_LENGTH_TOLERANCE_SECONDS
+}
+
+fn exact_album_length_mismatch(
+    track: &Track,
+    candidate: &Candidate,
+    audio: &acquisition::PreviewAudio,
+) -> Option<(f64, f64)> {
+    if !exact_youtube_music_album_candidate(track, candidate)
+        || !fresh_candidate_audio_identity_matches(track, candidate, audio)
+    {
+        return None;
+    }
+    let (catalog, fresh) = track.duration_seconds.zip(audio.duration_seconds)?;
+    (catalog.is_finite()
+        && catalog > 0.0
+        && fresh.is_finite()
+        && fresh > 0.0
+        && (catalog - fresh).abs() > EXACT_ALBUM_LENGTH_TOLERANCE_SECONDS)
+        .then_some((catalog, fresh))
+}
+
+fn record_exact_album_length_mismatch(
+    trace: &SourceTrace,
+    track: &Track,
+    candidate: &Candidate,
+    audio: &acquisition::PreviewAudio,
+) {
+    if let Some((catalog, fresh)) = exact_album_length_mismatch(track, candidate, audio) {
+        trace.event(
+            "exact_selection_length_mismatch",
+            "youtube",
+            json!({"catalogDuration":catalog,"resolvedDuration":fresh}),
+        );
+    }
+}
+
+fn resolved_audio_quality(
+    track: &Track,
+    candidate: &Candidate,
+    audio: &acquisition::PreviewAudio,
+) -> Value {
+    let mut quality = preview_audio_quality(audio);
+    if let Some((_, fresh)) = exact_album_length_mismatch(track, candidate, audio) {
+        quality["musicVideoDurationSeconds"] = json!(fresh);
+    }
+    quality
+}
+
+fn cached_exact_album_audio_counterpart(store: &Store, track: &Track) -> Option<Track> {
+    let album_id = exact_youtube_music_album_id(track)?;
+    if track.provenance["albumAudioVideoId"].as_str() == Some(track.provider_id.as_str()) {
+        return None;
+    }
+    let rows = crate::youtube_music::catalog::cached_release_tracks(store, album_id)?;
+    exact_album_audio_counterpart(track, &rows)
+}
+
+fn exact_album_audio_counterpart(track: &Track, rows: &[Track]) -> Option<Track> {
+    let catalog = track
+        .duration_seconds
+        .filter(|duration| duration.is_finite() && *duration > 0.0)?;
+    let artist = crate::source_fallback::normalize_artist_credit(&track.artist);
+    let title = crate::matching::normalize(&track.title);
+    if title.is_empty() || artist.is_empty() {
+        return None;
+    }
+    let mut matches = rows.iter().filter_map(|row| {
+        let id = row.provenance["albumAudioVideoId"].as_str()?;
+        (valid_youtube_video_id(id)
+            && id != track.provider_id
+            && row
+                .duration_seconds
+                .is_some_and(|duration| album_audio_length_matches(catalog, duration))
+            && crate::matching::normalize(&row.title) == title
+            && crate::source_fallback::normalize_artist_credit(&row.artist) == artist
+            && track
+                .isrc
+                .as_deref()
+                .zip(row.isrc.as_deref())
+                .is_none_or(|(requested, found)| requested.eq_ignore_ascii_case(found)))
+        .then_some(id)
+    });
+    let id = matches.next()?;
+    if matches.any(|other| other != id) {
+        return None;
+    }
+    let mut request = track.clone();
+    request.id = format!("youtube:{id}");
+    request.provider_id = id.to_owned();
+    request.source_url = format!("https://www.youtube.com/watch?v={id}");
+    Some(request)
+}
+
 fn exact_bandcamp_artist_release_selection(track: &Track) -> bool {
     if track.provider != "bandcamp"
         || track.provenance["manualFields"]["sourceUrl"] == true
@@ -5701,6 +5856,9 @@ fn explicit_youtube_metadata_matches(
     let Some(fresh_title) = audio.resolved_title.as_deref() else {
         return false;
     };
+    if pinned && exact_youtube_music_album_candidate(track, candidate) {
+        return fresh_duration.is_finite() && fresh_duration > 0.0;
+    }
     let exact_selection = pinned && direct_youtube_explicit_id(track, candidate, 2).is_some();
     match track.duration_seconds {
         // An exact upload already has independent duration evidence. Its
@@ -5907,6 +6065,9 @@ where
         }
         if !explicit_youtube_metadata_matches(track, candidate, &audio, pinned) {
             return Err("Direct source identity rejected".to_owned());
+        }
+        if pinned {
+            record_exact_album_length_mismatch(trace, track, candidate, &audio);
         }
         let audio = validate(audio, cancel.clone(), trace.clone(), opportunity).await?;
         // The parser caps this at both URL expiry and the player response TTL.
@@ -7832,7 +7993,7 @@ async fn resolve_serial(
                     ) {
                         return Err(SOURCE_IDENTITY_REJECTED.into());
                     }
-                    let quality = preview_audio_quality(&audio);
+                    let quality = resolved_audio_quality(track, &candidate, &audio);
                     let duration = audio.duration_seconds;
                     candidate.source_metadata = None;
                     if let Some(title) = audio.resolved_title.as_ref() {
@@ -7953,6 +8114,15 @@ async fn resolve_serial(
                         .await?
                 };
                     let mut audio = audio;
+                    if trace.exact_album_audio_counterpart_attempt {
+                        if !track.duration_seconds.zip(audio.duration_seconds)
+                            .is_some_and(|(catalog, fresh)| album_audio_length_matches(catalog, fresh))
+                        {
+                            return Err(SOURCE_IDENTITY_REJECTED.into());
+                        }
+                    } else if pinned {
+                        record_exact_album_length_mismatch(trace, track, &candidate, &audio);
+                    }
                     if youtube_music_automatic_version_conflict(track, selected_candidate_present, audio.resolved_title.as_deref()) {
                         return Err(SOURCE_IDENTITY_REJECTED.into());
                     }
@@ -8219,7 +8389,7 @@ async fn resolve_serial(
                         .duration_seconds
                         .or(candidate.duration_seconds)
                         .filter(|value| value.is_finite() && *value >= 0.);
-                    let quality = preview_audio_quality(&audio);
+                    let quality = resolved_audio_quality(track, &candidate, &audio);
                     return Ok(ResolvedSource {
                         origin: ResolvedSourceOrigin::Existing,
                         source: AudioSource {
@@ -8299,6 +8469,11 @@ async fn resolve_serial(
                         .await
                     {
                         Ok(audio) => {
+                            if pinned {
+                                record_exact_album_length_mismatch(
+                                    trace, track, &candidate, &audio,
+                                );
+                            }
                             if youtube_music_automatic_version_conflict(
                                 track,
                                 selected_candidate_present,
@@ -8381,7 +8556,7 @@ async fn resolve_serial(
                                 .duration_seconds
                                 .or(candidate.duration_seconds)
                                 .filter(|value| value.is_finite() && *value >= 0.);
-                            let quality = preview_audio_quality(&audio);
+                            let quality = resolved_audio_quality(track, &candidate, &audio);
                             return Ok(ResolvedSource {
                                 origin: ResolvedSourceOrigin::Existing,
                                 source: AudioSource {
@@ -13573,6 +13748,202 @@ mod tests {
             &audio,
             true
         ));
+    }
+
+    #[tokio::test]
+    async fn exact_youtube_music_album_video_plays_at_its_real_length() {
+        let id = "kCaRsCZSlXQ";
+        let track = Track {
+            id: format!("youtube:{id}"),
+            provider: "youtube".into(),
+            provider_id: id.into(),
+            source_url: format!("https://www.youtube.com/watch?v={id}"),
+            artist: "Uxía, Javier Ruibal".into(),
+            title: "De Tu Casa a la Mía".into(),
+            duration_seconds: Some(235.0),
+            provenance: json!({"catalogProvider":"youtube-music","albumBrowseId":"MPREb_fixture"}),
+            ..Track::default()
+        };
+        let candidate = linked_candidate(&track).unwrap();
+        let audio = acquisition::PreviewAudio {
+            url: "https://fixture.invalid/audio".into(),
+            mime_type: "audio/webm".into(),
+            codec: Some("opus".into()),
+            bitrate_kbps: None,
+            duration_seconds: Some(274.0),
+            source_metadata: Some(json!({"provider":"youtube","artist":"Uxía, Javier Ruibal"})),
+            resolved_title: Some("UXÍA & JAVIER RUIBAL – De tu casa a la mÍa".into()),
+            resolved_provider_id: Some(id.into()),
+            chapters: None,
+            selected_format_id: None,
+            selected_format_has_video: false,
+            expected_content_length: None,
+            provider_session: None,
+            headers: vec![],
+        };
+        assert!(explicit_youtube_metadata_matches(
+            &track, &candidate, &audio, true
+        ));
+        assert!(!explicit_youtube_metadata_matches(
+            &track, &candidate, &audio, false
+        ));
+        let mut ordinary = track.clone();
+        ordinary.provenance = json!({});
+        assert!(!explicit_youtube_metadata_matches(
+            &ordinary, &candidate, &audio, true
+        ));
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&directory.path().join("exact-album.sqlite")).unwrap());
+        let settings = Settings::default();
+        let aliases = crate::artist_credit_aliases::VerifiedPlaybackArtistAliases::default();
+        assert!(verify_with_playback_alias_context_traced(
+            &ordinary,
+            &aliases,
+            &mut candidate.clone(),
+            &audio,
+            true,
+            settings.matching_level,
+            &store,
+            settings.flexible_matching,
+            None,
+        )
+        .is_none());
+
+        let counterpart_id = "rpCswezRrLs";
+        for (fresh, cached, known_audio, expected_id, expected_label) in [
+            (274.0, false, false, id, Some(json!(274.0))),
+            (235.0, true, true, id, Some(Value::Null)),
+            (237.0, true, false, counterpart_id, Some(Value::Null)),
+            (237.1, true, false, id, None),
+        ] {
+            let mut track = track.clone();
+            if cached {
+                let mut row = track.clone();
+                row.provenance["albumAudioVideoId"] = json!(counterpart_id);
+                store
+                    .set_provider_cache(
+                        "youtube-music.release-tracks.v1",
+                        "MPREb_fixture",
+                        &json!([row]),
+                        60,
+                    )
+                    .unwrap();
+            }
+            if known_audio {
+                track.provenance["albumAudioVideoId"] = json!(id);
+            }
+            let deadline = PlaybackDeadline::after(Duration::from_secs(5));
+            let fixture = Arc::new(acquisition::RecoveryAcquisitionFixture {
+                audio: acquisition::PreviewAudio {
+                    duration_seconds: Some(fresh),
+                    resolved_provider_id: Some(expected_id.into()),
+                    ..audio.clone()
+                },
+                roles: None,
+                request: track.clone(),
+                deadline: deadline.instant(),
+                allow_earlier_deadline: true,
+                role_reads: Default::default(),
+                extractions: Default::default(),
+                validations: Default::default(),
+                hold_extraction: false,
+                extraction_started: Default::default(),
+            });
+            let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
+            let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
+                .with_recovery_fixture_for_test(fixture.clone());
+            let (_tx, cancel) = watch::channel(false);
+            let mut trace = SourceTrace::new(None, None, None);
+            let resolved = if expected_label.is_some() {
+                Box::pin(resolve_inner(
+                    &store,
+                    &manager,
+                    &track,
+                    None,
+                    cancel,
+                    &trace,
+                    &[],
+                    deadline,
+                    2,
+                    false,
+                ))
+                .await
+            } else {
+                trace.exact_album_audio_counterpart_attempt = true;
+                let pass = AliasResolutionPass::default();
+                Box::pin(resolve_serial(
+                    &store,
+                    &manager,
+                    &track,
+                    None,
+                    cancel,
+                    settings.clone(),
+                    &trace,
+                    &[],
+                    deadline,
+                    1,
+                    &pass,
+                ))
+                .await
+            };
+            let Some(label) = expected_label else {
+                assert!(resolved.is_err());
+                assert_eq!(
+                    fixture
+                        .validations
+                        .load(std::sync::atomic::Ordering::SeqCst),
+                    0
+                );
+                continue;
+            };
+            let resolved = resolved.unwrap();
+            assert_eq!(resolved.duration, Some(fresh));
+            assert_eq!(resolved.quality["musicVideoDurationSeconds"], label);
+            assert_eq!(
+                resolved.candidate.unwrap().id,
+                format!("youtube:{expected_id}")
+            );
+            assert_eq!(
+                trace.attempted_sources.lock().unwrap()[0].id,
+                format!("youtube:{expected_id}")
+            );
+        }
+    }
+
+    #[test]
+    fn exact_album_prefers_only_a_unique_matching_audio_counterpart_within_two_seconds() {
+        let track = Track {
+            provider_id: "kCaRsCZSlXQ".into(),
+            title: "De Tu Casa a la Mía".into(),
+            artist: "Uxía, Javier Ruibal".into(),
+            duration_seconds: Some(235.0),
+            ..Track::default()
+        };
+        let row = |id: &str, title: &str, artist: &str, duration| Track {
+            title: title.into(),
+            artist: artist.into(),
+            duration_seconds: Some(duration),
+            provenance: json!({"albumAudioVideoId": id}),
+            ..Track::default()
+        };
+        let audio = row("rpCswezRrLs", &track.title, "Uxía & Javier Ruibal", 237.0);
+        let too_long = row("xAJxfiF_0-w", &track.title, "Uxía, Javier Ruibal", 237.1);
+        let namesake = row("H35xiJcS8RY", &track.title, "Other artist", 235.0);
+        let live = row(
+            "QK8mJJJvaes",
+            "De Tu Casa a la Mía (Live)",
+            "Uxía, Javier Ruibal",
+            235.0,
+        );
+        assert_eq!(
+            exact_album_audio_counterpart(&track, &[too_long, namesake, live, audio.clone()],)
+                .unwrap()
+                .provider_id,
+            "rpCswezRrLs"
+        );
+        let ambiguous = row("aqz-KE-bpKQ", &track.title, "Uxía, Javier Ruibal", 235.0);
+        assert!(exact_album_audio_counterpart(&track, &[audio, ambiguous]).is_none());
     }
 
     #[test]

@@ -37,6 +37,7 @@ import { trackSource } from "./lib/source-link";
   let {
     track,
     candidate,
+    musicVideoVersion,
     artworkDisplayUrl,
     onArtworkError,
     onClose,
@@ -92,6 +93,7 @@ import { trackSource } from "./lib/source-link";
   }: {
     track: Track;
     candidate?: Candidate | null;
+    musicVideoVersion?: string;
     artworkDisplayUrl?: string;
     onArtworkError?: (track: Track, failedUrl: string) => void;
     onClose: () => void;
@@ -409,6 +411,7 @@ import { trackSource } from "./lib/source-link";
         <h2 title={track.title}>{activeChapter || classical?.movement || track.title}</h2>
         {#if !activeChapter && classical?.movement && classical.workTitle}<p class="track-version">{classical.workTitle}</p>{/if}
         {#if !activeChapter && displayVersion}<p class="track-version">{displayVersion}</p>{/if}
+        {#if musicVideoVersion}<p class="track-version">{musicVideoVersion}</p>{/if}
       {#if track.artist}<button class="artist-link" onclick={onArtist}>{track.artist}</button>{:else}<p class="unknown-artist">Artist unknown</p>{/if}
         {#if displayAlbum(track.album)}{#if onAlbum}<button class="album album-link" onclick={onAlbum}>{displayAlbum(track.album)}</button>{:else}<p class="album">{displayAlbum(track.album)}</p>{/if}{/if}
       {#if activeChapter}<p class="chapter"><span>From</span><strong>{track.playbackRange?.parentTitle || track.title}</strong></p>{/if}

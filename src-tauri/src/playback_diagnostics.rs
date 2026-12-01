@@ -1544,6 +1544,7 @@ pub(crate) fn phase_is_allowed(value: &str) -> bool {
             | "provider_prepare_end"
             | "provider_helper_ready_end"
             | "full_identity_check"
+            | "exact_selection_length_mismatch"
             | "resolved_recording_assessment"
             | "dns_source_start"
             | "dns_source_end"

@@ -726,3 +726,9 @@ describe("PlayingInfo detected source points", () => {
     expect(onSeek).toHaveBeenCalledWith(106);
   });
 });
+
+it("shows the selected music video runtime", async () => {
+  const target = render({ ...radioTrack, provider: "youtube", provenance: {}, title: "De Tu Casa a la Mía" }, { musicVideoVersion: "music video version · 4:34" });
+  await settle();
+  expect(target.querySelector(".track-version")?.textContent).toBe("music video version · 4:34");
+});

@@ -10229,6 +10229,14 @@ impl AcquisitionManager {
         deadline: crate::playback_sources::PlaybackDeadline,
         prepared: Option<Arc<Mutex<Option<PreviewAudio>>>>,
     ) -> Result<PreviewAudio, String> {
+        #[cfg(test)]
+        if self.recovery_fixture.is_some() {
+            return self
+                .extract_playback_audio_fresh_or_prepared_traced(
+                    candidate, settings, cancel, false, trace, deadline, None,
+                )
+                .await;
+        }
         let stamp = self.playback_provider_stamp(&candidate.provider)?;
         let trace = trace.with_event_provider(&candidate.provider);
         let key = preview_audio_cache_key(candidate, settings, false);

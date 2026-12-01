@@ -15,7 +15,8 @@
   import { shortArtistCredit, youtubeFeaturedArtist } from "./lib/track-display";
   import { fullscreenArtworkUpgradeCandidates, verifiedReleaseCoverUrls } from "./lib/fullscreen-artwork";
   import type { ArtistProfile, ArtistRef } from "./lib/artist-types";
-  let { fallbackArtworkUrl = null, showFullArtwork = false, onShowFullArtworkChange, track, setTrack = track, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onFavorite }: {
+  let { musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, onShowFullArtworkChange, track, setTrack = track, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onFavorite }: {
+    musicVideoVersion?: string;
     fallbackArtworkUrl?: string | null;
     track: Track; setTrack?: Track; contextLookupConfigured?: boolean; contextLookupRevision?: number; nextTrack?: Track | null; title: string; artworkUrl?: string | null; sourceArtworkUrl?: string | null; bottom?: number; context?: string;
     showFullArtwork?: boolean; onShowFullArtworkChange?: (show: boolean) => void;
@@ -137,6 +138,7 @@
     {/if}
     <div class="recording">
       <h1>{title}</h1>
+      {#if musicVideoVersion}<p class="album-caption">{musicVideoVersion}</p>{/if}
       {#if track.artist.trim()}{@const shownArtist = shortArtistCredit(track.artist)}<button class="artist-link" title={shownArtist.truncated ? shownArtist.full : undefined} onclick={onArtist}>{shownArtist.text}</button>
       {:else if featuredArtist}<button class="artist-link" title="Featured artist from the video title" onclick={onArtist}>{featuredArtist}</button>
       {:else}<p class="artist-caption">Artist unknown</p>{/if}

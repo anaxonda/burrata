@@ -1074,7 +1074,10 @@ fn append_tracks(
         .take(MAX_TRACKS.saturating_sub(*rows_observed))
     {
         *rows_observed += 1;
-        if let Some(track) = track(row, None, Some(release), Some(*rows_observed as u32)) {
+        if let Some(mut track) = track(row, None, Some(release), Some(*rows_observed as u32)) {
+            if let Some(id) = super::album_audio_track_id(row) {
+                track.provenance["albumAudioVideoId"] = json!(id);
+            }
             tracks.push(track);
         }
     }

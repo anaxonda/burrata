@@ -177,3 +177,9 @@ it("dismisses the artwork menu before Escape exits Now Playing",async()=>{
  trigger.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}));
  expect(props.onClose).toHaveBeenCalledOnce();
 });
+
+it("shows the selected music video runtime", async () => {
+  setup({ musicVideoVersion: "music video version · 4:34" });
+  await tick();
+  expect(document.body.textContent).toContain("music video version · 4:34");
+});
