@@ -1,7 +1,8 @@
 //! Read-only reuse of registered files across catalog listings. The recording
 //! graph is never merged: each request is checked against the current policy.
 use super::*;
-use crate::recording_match::{MatchAction, MatchRelationship, MatchStage};
+use crate::ownership::{Decision, Evidence, RecordingQuery};
+use crate::recording_match::{Comparison, MatchAction, MatchLevel, MatchRelationship, MatchStage};
 const CANDIDATE_LIMIT: usize = 64;
 const LISTING_LIMIT: usize = 256;
 
@@ -415,4 +416,309 @@ pub(super) fn populate_available(conn: &Connection, settings: &Settings) -> Resu
         }
     }
     Ok(())
+}
+
+// Parse the stored metadata once per batch. Only the bounded matching rows
+// bring full payloads into Rust. A capped request is ambiguous even if one
+// visible row proves ownership: the omitted rows might contain another copy.
+const OWNERSHIP_SQL: &str = r#"
+WITH asset_keys AS MATERIALIZED (
+    SELECT a.rowid AS asset_row,
+        local_recording_title_key(COALESCE(json_extract(r.manual_metadata,'$.title'),
+            json_extract(a.payload,'$.track.title'))) AS title,
+        artist_match_key(COALESCE(json_extract(r.manual_metadata,'$.artist'),
+            json_extract(a.payload,'$.track.artist'))) AS artist,
+        CAST(json_extract(a.payload,'$.durationSeconds') AS REAL) AS duration,
+        upper(replace(trim(COALESCE(
+            json_extract(a.payload,'$.track.provenance.audioCandidate.sourceMetadata.isrc'),
+            json_extract(a.payload,'$.track.isrc')
+        )), '-', '')) AS isrc,
+        CASE WHEN json_extract(a.payload,'$.track.provenance.catalog.verified') = 1
+             AND json_extract(a.payload,'$.track.provenance.catalog.provider') = 'musicbrainz'
+             THEN lower(json_extract(a.payload,'$.track.provenance.catalog.recordingId'))
+             WHEN json_extract(a.payload,'$.track.provider') = 'musicbrainz'
+             THEN lower(json_extract(a.payload,'$.track.providerId'))
+        END AS mbid,
+        json_extract(a.payload,'$.track.provider') AS provider,
+        json_extract(a.payload,'$.track.providerId') AS provider_id
+    FROM local_assets a JOIN recordings r ON r.id = a.recording_id
+    WHERE length(a.payload) <= 262144 AND json_valid(a.payload)
+), candidates AS MATERIALIZED (
+    SELECT request.key AS request_index, (
+        SELECT json_group_array(asset_row) FROM (
+            SELECT k.asset_row FROM asset_keys k
+            WHERE (k.title = json_extract(request.value,'$.title')
+                AND k.artist = json_extract(request.value,'$.artist')
+                AND k.duration BETWEEN json_extract(request.value,'$.minDuration')
+                                   AND json_extract(request.value,'$.maxDuration'))
+                OR k.isrc = json_extract(request.value,'$.isrc')
+                OR k.mbid IN (SELECT value FROM json_each(request.value,'$.recordingMbids'))
+                OR (k.provider, k.provider_id) IN (
+                    SELECT json_extract(value,'$.provider'), json_extract(value,'$.id')
+                    FROM json_each(request.value,'$.providerRefs'))
+            LIMIT ?2
+        )
+    ) AS asset_rows
+    FROM json_each(?1) request
+)
+SELECT c.request_index, json_array_length(c.asset_rows), a.id, a.path, a.payload,
+    r.favorite, r.disposition, r.manual_metadata
+FROM candidates c
+JOIN json_each(CASE WHEN json_array_length(c.asset_rows) = ?2
+    THEN '[null]' ELSE c.asset_rows END) hit
+LEFT JOIN local_assets a ON a.rowid = hit.value
+LEFT JOIN recordings r ON r.id = a.recording_id
+"#;
+
+impl Store {
+    pub(crate) fn ownership_decisions(&self, queries: &[RecordingQuery]) -> Result<Vec<Decision>> {
+        let mut decisions = vec![Decision::NotOwned; queries.len()];
+        if queries.is_empty() {
+            return Ok(decisions);
+        }
+        let keys: Vec<_> = queries
+            .iter()
+            .map(|query| {
+                let track = &query.track;
+                let duration = track.duration_seconds.map(runtime_window);
+                serde_json::json!({
+                    "title": title_key(&track.title),
+                    "artist": normalize_artist_name(&track.artist),
+                    "minDuration": duration.map(|bounds| bounds.0),
+                    "maxDuration": duration.map(|bounds| bounds.1),
+                    "isrc": track.isrc,
+                    "recordingMbids": query.recording_mbids,
+                    "providerRefs": query.provider_refs,
+                })
+            })
+            .collect();
+        let conn = self.lock_connection()?;
+        let mut statement = conn.prepare_cached(OWNERSHIP_SQL).map_err(err)?;
+        let mut rows = statement
+            .query(params![
+                serde_json::to_string(&keys).map_err(err)?,
+                (CANDIDATE_LIMIT + 1) as i64
+            ])
+            .map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
+            let index: usize = row.get(0).map_err(err)?;
+            let count: usize = row.get(1).map_err(err)?;
+            let decision = &mut decisions[index];
+            if count > CANDIDATE_LIMIT {
+                *decision = Decision::Ambiguous;
+            }
+            if *decision == Decision::Ambiguous {
+                continue;
+            }
+            let path: String = row.get(3).map_err(err)?;
+            if !Path::new(&path).is_file() {
+                continue;
+            }
+            let mut asset: LocalAsset = decode(row.get(4).map_err(err)?)?;
+            let values: RecordingHydration = (
+                row.get(5).map_err(err)?,
+                row.get(6).map_err(err)?,
+                row.get(7).map_err(err)?,
+            );
+            asset.track = apply_hydration_metadata(asset.track, values)?.0;
+            if let Some(evidence) = ownership_evidence(&queries[index], &asset) {
+                *decision = match decision {
+                    Decision::NotOwned => Decision::Owned {
+                        evidence,
+                        local_asset_id: row.get(2).map_err(err)?,
+                    },
+                    _ => Decision::Ambiguous,
+                };
+            }
+        }
+        Ok(decisions)
+    }
+}
+
+fn ownership_evidence(query: &RecordingQuery, asset: &LocalAsset) -> Option<Evidence> {
+    let local = &asset.track;
+    if local.playback_range.is_some()
+        || local.provider == "chapter"
+        || local.provenance["automaticExcerpt"].is_object()
+        || local.provenance["chapter"].is_object()
+    {
+        return None;
+    }
+    let candidate = candidate(asset)?;
+    if candidate
+        .source_metadata
+        .as_ref()
+        .is_some_and(|metadata| metadata["isPreview"] == true)
+    {
+        return None;
+    }
+    let assessment = crate::recording_match::assess_with_options(
+        &query.track,
+        &candidate,
+        MatchLevel::Exact,
+        MatchStage::Resolved,
+        &Default::default(),
+    );
+    let dimensions = assessment.dimensions;
+    let local_isrc = candidate
+        .source_metadata
+        .as_ref()
+        .and_then(|metadata| metadata["isrc"].as_str())
+        .and_then(crate::recording_identity::normalize_isrc);
+    let compared_isrc = query.track.isrc.as_ref().zip(local_isrc.as_ref());
+    let catalog = &local.provenance["catalog"];
+    let local_mbid = if catalog["provider"] == "musicbrainz" && catalog["verified"] == true {
+        catalog["recordingId"].as_str()
+    } else if local.provider == "musicbrainz" {
+        Some(local.provider_id.as_str())
+    } else {
+        None
+    }
+    .filter(|id| crate::spotify_mb_crosswalk::valid_mbid(id));
+    let mbid_matches = local_mbid.is_some_and(|id| {
+        query
+            .recording_mbids
+            .iter()
+            .any(|requested| requested.eq_ignore_ascii_case(id))
+    });
+    if dimensions.runtime == Comparison::Conflict
+        || dimensions.artists == Comparison::Conflict
+        || dimensions.version == Comparison::Conflict
+        || compared_isrc.is_some_and(|(requested, actual)| requested != actual)
+        || (local_mbid.is_some() && !query.recording_mbids.is_empty() && !mbid_matches)
+    {
+        return None;
+    }
+    if compared_isrc.is_some_and(|(requested, actual)| requested == actual) {
+        return Some(Evidence::Isrc);
+    }
+    if mbid_matches {
+        return Some(Evidence::Mbid);
+    }
+    if dimensions.title != Comparison::Agree
+        || dimensions.artists != Comparison::Agree
+        || dimensions.runtime != Comparison::Agree
+        || assessment.action != MatchAction::Accept
+        || assessment.relationship != MatchRelationship::Exact
+    {
+        return None;
+    }
+    if query
+        .provider_refs
+        .iter()
+        .any(|reference| reference.provider == local.provider && reference.id == local.provider_id)
+    {
+        return Some(Evidence::VerifiedAlias);
+    }
+    Some(Evidence::ExactPolicy)
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+
+    fn request(duration: f64, artist: &str, isrc: Option<&str>) -> RecordingQuery {
+        RecordingQuery {
+            track: Track {
+                id: "spotify:track:catalog".into(),
+                title: "Example Recording".into(),
+                artist: artist.into(),
+                provider: "spotify".into(),
+                provider_id: "catalog".into(),
+                duration_seconds: Some(duration),
+                isrc: isrc.map(str::to_owned),
+                ..Track::default()
+            },
+            recording_mbids: Vec::new(),
+            provider_refs: Vec::new(),
+        }
+    }
+
+    fn add_copy(store: &Store, directory: &Path, id: &str) -> std::path::PathBuf {
+        let path = directory.join(format!("{id}.flac"));
+        std::fs::write(&path, b"registered fixture").unwrap();
+        store
+            .save_asset(&LocalAsset {
+                id: id.into(),
+                recording_id: "bandcamp:download".into(),
+                path: path.to_string_lossy().into_owned(),
+                hash: id.into(),
+                source_codec: "flac".into(),
+                final_codec: "flac".into(),
+                source_bitrate: None,
+                final_bitrate: None,
+                sample_rate: None,
+                channels: None,
+                bit_depth: None,
+                duration_seconds: Some(180.0),
+                size_bytes: None,
+                bitrate_origin: None,
+                processing: "copied".into(),
+                track: Track {
+                    id: "bandcamp:download".into(),
+                    provider: "bandcamp".into(),
+                    provider_id: "download".into(),
+                    isrc: Some("US-ABC-24-12345".into()),
+                    ..request(180.0, "Example Artist", None).track
+                },
+            })
+            .unwrap();
+        path
+    }
+
+    #[test]
+    fn ownership_batch_checks_cross_provider_identifiers_editions_and_namesakes() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        add_copy(&store, directory.path(), "copy");
+        let decisions = store
+            .ownership_decisions(&[
+                request(180.0, "Example Artist", Some("USABC2412345")),
+                request(181.0, "Example Artist", None),
+                request(202.0, "Example Artist", Some("USABC2412345")),
+                request(180.0, "Another Artist", None),
+            ])
+            .unwrap();
+        assert_eq!(
+            decisions,
+            vec![
+                Decision::Owned {
+                    evidence: Evidence::Isrc,
+                    local_asset_id: "copy".into()
+                },
+                Decision::Owned {
+                    evidence: Evidence::ExactPolicy,
+                    local_asset_id: "copy".into()
+                },
+                Decision::NotOwned,
+                Decision::NotOwned,
+            ]
+        );
+    }
+
+    #[test]
+    fn ownership_batch_distinguishes_multiple_present_copies_from_deleted_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        let first = add_copy(&store, directory.path(), "first");
+        let second = add_copy(&store, directory.path(), "second");
+        let queries = [request(180.0, "Example Artist", Some("USABC2412345"))];
+        assert_eq!(
+            store.ownership_decisions(&queries).unwrap(),
+            [Decision::Ambiguous]
+        );
+        std::fs::remove_file(first).unwrap();
+        assert_eq!(
+            store.ownership_decisions(&queries).unwrap(),
+            [Decision::Owned {
+                evidence: Evidence::Isrc,
+                local_asset_id: "second".into(),
+            }]
+        );
+        std::fs::remove_file(second).unwrap();
+        assert_eq!(
+            store.ownership_decisions(&queries).unwrap(),
+            [Decision::NotOwned]
+        );
+    }
 }

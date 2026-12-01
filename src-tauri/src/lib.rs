@@ -98,6 +98,7 @@ pub mod observed_analysis;
 mod opus_decoder_capability;
 #[cfg(feature = "experimental-opus")]
 mod opus_experiment;
+mod ownership;
 pub mod pcm_tap;
 pub mod playback;
 pub mod playback_diagnostics;
@@ -11221,6 +11222,8 @@ pub fn run() {
             get_playing_track_detections,
             get_saved_track_detections,
             list_track_bookmarks,
+            ownership::local_ownership,
+            ownership::filter_owned_for_download,
             create_track_bookmark,
             update_track_bookmark,
             delete_track_bookmark,
