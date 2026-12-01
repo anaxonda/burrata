@@ -2739,7 +2739,9 @@ with server:
                     tokio::time::timeout(Duration::from_secs(10), async {
                         while !ready_file.is_file() {
                             if let Ok(code) = fs::read_to_string(bind_error) {
-                                return Err(format!("Replacement BgUtils fixture bind failed: {code}"));
+                                return Err(format!(
+                                    "Replacement BgUtils fixture bind failed: {code}"
+                                ));
                             }
                             tokio::time::sleep(Duration::from_millis(10)).await;
                         }
