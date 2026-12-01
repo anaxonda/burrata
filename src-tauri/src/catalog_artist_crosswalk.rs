@@ -181,15 +181,40 @@ pub(crate) fn verified_relation_url(artist: &ArtistRef, links: &[String]) -> Opt
     (matches.len() == 1).then(|| matches[0].clone())
 }
 
+enum FallbackLookupOutcome {
+    Linked(ArtistRef, String),
+    ExhaustedEmpty,
+    RetryableOrAmbiguous,
+}
+
 /// Returns an unambiguous MusicBrainz artist only when its own URL relations
-/// identify `artist`. Primary exact path uses `/ws/2/url?resource=...&inc=artist-rels`
-/// with restricted relation types; a 404 is negative-cached 24h while 429/503/timeouts
-/// remain retryable.
+/// identify `artist`. Order: `/ws/2/url?resource=...&inc=artist-rels` (with
+/// restricted relation types) -> link-verified name-search fallback (including
+/// `expand_youtube_links` for YouTube Music) -> none (24 h negative cache only
+/// when `/ws/2/url` returned 404 and the fallback cleanly found nothing).
 pub(crate) async fn lookup(
     service: &ArtistService,
     artist: &ArtistRef,
     name: &str,
 ) -> Vec<ArtistRef> {
+    lookup_with_youtube_expander(service, artist, name, |links| {
+        Box::pin(expand_youtube_links(links))
+    })
+    .await
+}
+
+pub(crate) async fn lookup_with_youtube_expander<'a, F>(
+    service: &'a ArtistService,
+    artist: &'a ArtistRef,
+    name: &'a str,
+    expand_youtube: F,
+) -> Vec<ArtistRef>
+where
+    F: Fn(
+            &'a [String],
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send + 'a>>
+        + Copy,
+{
     let Some(canonical_id) = canonical_provider_id(artist) else {
         return vec![];
     };
@@ -197,18 +222,14 @@ pub(crate) async fn lookup(
         return vec![cached];
     }
     let cache_key = format!("{}:{canonical_id}", artist.provider);
-    let unlinked_cached = service
+    if service
         .store()
         .get_provider_cache(UNLINKED_URL_CACHE, &cache_key)
         .ok()
         .flatten()
-        .is_some();
-    if unlinked_cached {
-        return if artist.provider == "discogs" {
-            lookup_by_name_fallback(service, artist, name).await
-        } else {
-            vec![]
-        };
+        .is_some()
+    {
+        return vec![];
     }
 
     let allowed = allowed_relation_types(&artist.provider);
@@ -251,28 +272,41 @@ pub(crate) async fn lookup(
         }
     }
 
-    if all_not_found {
-        let _ = service.store().set_provider_cache(
-            UNLINKED_URL_CACHE,
-            &cache_key,
-            &serde_json::json!({ "unlinked": true }),
-            UNLINKED_URL_CACHE_TTL_SECONDS,
-        );
-        if artist.provider == "discogs" {
-            return lookup_by_name_fallback(service, artist, name).await;
+    match lookup_by_name_fallback_with_expander(service, artist, name, expand_youtube).await {
+        FallbackLookupOutcome::Linked(candidate, relation_url) => {
+            cache_verified_musicbrainz(service.store(), artist, &candidate.id, &relation_url);
+            vec![candidate]
         }
+        FallbackLookupOutcome::ExhaustedEmpty => {
+            if all_not_found {
+                let _ = service.store().set_provider_cache(
+                    UNLINKED_URL_CACHE,
+                    &cache_key,
+                    &serde_json::json!({ "unlinked": true }),
+                    UNLINKED_URL_CACHE_TTL_SECONDS,
+                );
+            }
+            vec![]
+        }
+        FallbackLookupOutcome::RetryableOrAmbiguous => vec![],
     }
-    vec![]
 }
 
-async fn lookup_by_name_fallback(
-    service: &ArtistService,
-    artist: &ArtistRef,
-    name: &str,
-) -> Vec<ArtistRef> {
+async fn lookup_by_name_fallback_with_expander<'a, F>(
+    service: &'a ArtistService,
+    artist: &'a ArtistRef,
+    name: &'a str,
+    expand_youtube: F,
+) -> FallbackLookupOutcome
+where
+    F: Fn(
+            &'a [String],
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send + 'a>>
+        + Copy,
+{
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 120 {
-        return vec![];
+        return FallbackLookupOutcome::RetryableOrAmbiguous;
     }
     let Ok(Ok(page)) = tokio::time::timeout(
         Duration::from_secs(4),
@@ -280,34 +314,50 @@ async fn lookup_by_name_fallback(
     )
     .await
     else {
-        return vec![];
+        return FallbackLookupOutcome::RetryableOrAmbiguous;
     };
     let checks = stream::iter(page.results.into_iter().map(|row| async move {
         let candidate = row.artist;
         let links = service.catalog_artist_identity_links(&candidate).await?;
-        Ok::<_, String>(
-            links
+        let direct = links
+            .iter()
+            .find(|link| matches_artist_link(artist, link))
+            .cloned();
+        let matched_url = if let Some(url) = direct {
+            Some(url)
+        } else if artist.provider == "youtube-music" {
+            let expanded = expand_youtube(&links).await;
+            expanded
                 .iter()
-                .any(|link| matches_artist_link(artist, link))
-                .then_some(candidate),
-        )
+                .find(|link| matches_artist_link(artist, link))
+                .cloned()
+        } else {
+            None
+        };
+        Ok::<_, String>(matched_url.map(|url| (candidate, url)))
     }))
     .buffer_unordered(4)
     .collect::<Vec<_>>();
     // Do not accept a partial result: another candidate might prove ambiguity.
     let Ok(matches) = tokio::time::timeout(Duration::from_secs(12), checks).await else {
-        return vec![];
+        return FallbackLookupOutcome::RetryableOrAmbiguous;
     };
     let Ok(matches) = matches.into_iter().collect::<Result<Vec<_>, _>>() else {
-        return vec![];
+        return FallbackLookupOutcome::RetryableOrAmbiguous;
     };
-    let mut matches: Vec<_> = matches.into_iter().flatten().collect();
-    matches.sort_by(|a, b| a.id.cmp(&b.id));
-    matches.dedup_by(|a, b| a.id == b.id && a.provider == b.provider);
-    if matches.len() == 1 {
-        matches
-    } else {
-        vec![]
+    let mut distinct = std::collections::BTreeMap::<String, (ArtistRef, String)>::new();
+    for (candidate, url) in matches.into_iter().flatten() {
+        distinct
+            .entry(candidate.id.clone())
+            .or_insert((candidate, url));
+    }
+    match distinct.len() {
+        0 => FallbackLookupOutcome::ExhaustedEmpty,
+        1 => {
+            let (_, (candidate, url)) = distinct.into_iter().next().expect("one candidate");
+            FallbackLookupOutcome::Linked(candidate, url)
+        }
+        _ => FallbackLookupOutcome::RetryableOrAmbiguous,
     }
 }
 
@@ -375,10 +425,49 @@ pub(crate) fn linked_artist_refs(links: &[String]) -> Vec<ArtistRef> {
     refs
 }
 
-/// Expand only explicit, typed MusicBrainz YouTube channel relations through
-/// the provider's own artist header. Other URLs and names are never probes.
+fn extract_youtube_channel_id_from_html(body: &str) -> Option<String> {
+    const NEEDLES: &[&str] = &[
+        "https://www.youtube.com/channel/",
+        r#""externalId":""#,
+        r#""channelId":""#,
+    ];
+    for needle in NEEDLES {
+        let Some(start) = body.find(needle) else {
+            continue;
+        };
+        let rest = &body[start + needle.len()..];
+        let candidate: String = rest.chars().take(24).collect();
+        if crate::youtube_music::catalog::valid_artist_id(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+async fn resolve_youtube_handle_or_user_channel(url: &str) -> Option<String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .connect_timeout(Duration::from_secs(3))
+        .user_agent("Mozilla/5.0 Burrata/0.1")
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    let response = client.get(url).send().await.ok()?.error_for_status().ok()?;
+    if response.content_length().is_some_and(|n| n > 2_000_000) {
+        return None;
+    }
+    let bytes = response.bytes().await.ok()?;
+    if bytes.len() > 2_000_000 {
+        return None;
+    }
+    extract_youtube_channel_id_from_html(&String::from_utf8_lossy(&bytes))
+}
+
+/// Expand only explicit, typed MusicBrainz YouTube channel, @handle, or /user/
+/// relations through the provider's own artist header. Other URLs and names are never probes.
 pub(crate) async fn expand_youtube_links(links: &[String]) -> Vec<String> {
     let mut channels = std::collections::BTreeSet::new();
+    let mut handle_urls = std::collections::BTreeSet::new();
     for link in links {
         let Ok(url) = Url::parse(link) else { continue };
         if url.scheme() != "https"
@@ -392,12 +481,53 @@ pub(crate) async fn expand_youtube_links(links: &[String]) -> Vec<String> {
         {
             continue;
         }
-        let Some(id) = url.path().trim_end_matches('/').strip_prefix("/channel/") else {
+        let path = url.path().trim_end_matches('/');
+        if let Some(id) = path.strip_prefix("/channel/") {
+            if crate::youtube_music::catalog::valid_artist_id(id) {
+                channels.insert(id.to_owned());
+            }
             continue;
-        };
-        if crate::youtube_music::catalog::valid_artist_id(id) {
-            channels.insert(id.to_owned());
         }
+        if matches!(url.host_str(), Some("youtube.com" | "www.youtube.com")) {
+            let parts: Vec<_> = path.split('/').collect();
+            match parts.as_slice() {
+                ["", handle]
+                    if handle.starts_with('@')
+                        && handle.len() > 1
+                        && handle.len() <= 101
+                        && handle.bytes().skip(1).all(|b| {
+                            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+                        }) =>
+                {
+                    handle_urls.insert(format!("https://www.youtube.com/{handle}"));
+                }
+                ["", "user", user]
+                    if !user.is_empty()
+                        && user.len() <= 100
+                        && user.bytes().all(|b| {
+                            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+                        }) =>
+                {
+                    handle_urls.insert(format!("https://www.youtube.com/user/{user}"));
+                }
+                _ => {}
+            }
+        }
+    }
+    let resolved_handles = stream::iter(
+        handle_urls
+            .into_iter()
+            .map(|url| async move { resolve_youtube_handle_or_user_channel(&url).await }),
+    )
+    .buffer_unordered(2)
+    .collect::<Vec<_>>();
+    for channel in tokio::time::timeout(Duration::from_millis(2500), resolved_handles)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+    {
+        channels.insert(channel);
     }
     let tasks = stream::iter(channels.into_iter().map(|id| async move {
         youtube_music_from_channel(&id)
@@ -619,7 +749,7 @@ mod tests {
                     }]
                 }),
             ),
-            // 2. Ignored relation type -> empty
+            // 2. Ignored relation type -> falls back to link-verified name search (empty)
             (
                 200,
                 serde_json::json!({
@@ -631,6 +761,7 @@ mod tests {
                     }]
                 }),
             ),
+            (200, serde_json::json!({"artists": []})),
             // 3. Multi-MBID ambiguous -> empty
             (
                 200,
@@ -642,9 +773,10 @@ mod tests {
                     ]
                 }),
             ),
-            // 4. 404 -> unlinked negative-cached 24h (next call skips HTTP)
+            // 4. 404 + empty fallback -> unlinked negative-cached 24h (next call skips HTTP)
             (404, serde_json::json!({"error": "Not Found"})),
-            // 5. 503 x3 (retried by send_json_with_status) -> uncached retryable, then 200 succeeds
+            (200, serde_json::json!({"artists": []})),
+            // 5. 503 x3 on /ws/2/url -> uncached retryable, then 200 succeeds
             (503, serde_json::json!({"error": "Busy"})),
             (503, serde_json::json!({"error": "Busy"})),
             (503, serde_json::json!({"error": "Busy"})),
@@ -671,6 +803,32 @@ mod tests {
                 serde_json::json!({
                     "resource": yt_channel,
                     "relations": [{ "type": "youtube", "target-type": "artist", "artist": { "id": mbid_b, "name": "YT Artist" } }]
+                }),
+            ),
+            // 8. YTM /ws/2/url 404 x2 -> fallback artist search -> artist url-rels has @handle -> expanded -> linked
+            (404, serde_json::json!({"error": "Not Found"})),
+            (404, serde_json::json!({"error": "Not Found"})),
+            (
+                200,
+                serde_json::json!({"artists": [{ "id": mbid_a, "name": "Handle Artist" }]}),
+            ),
+            (
+                200,
+                serde_json::json!({
+                    "id": mbid_a,
+                    "relations": [{ "url": { "resource": "https://www.youtube.com/@HandleArtist" } }]
+                }),
+            ),
+            // 9. /ws/2/url 404 + fallback 503 -> does NOT write 24h negative cache; next retry hits HTTP again
+            (404, serde_json::json!({"error": "Not Found"})),
+            (503, serde_json::json!({"error": "Busy"})),
+            (503, serde_json::json!({"error": "Busy"})),
+            (503, serde_json::json!({"error": "Busy"})),
+            (
+                200,
+                serde_json::json!({
+                    "resource": "https://open.spotify.com/artist/6666666666666666666666",
+                    "relations": [{ "type": "free streaming", "target-type": "artist", "artist": { "id": mbid_b, "name": "Fallback Retry" } }]
                 }),
             ),
         ]);
@@ -718,16 +876,16 @@ mod tests {
         };
         assert!(lookup(&service, &multi, "Ambiguous").await.is_empty());
 
-        // 4. 404 negative cache (1 request, then 0 on repeat)
+        // 4. 404 + empty fallback -> negative cached (2 requests, then 0 on repeat)
         let missing = ArtistRef {
             provider: "spotify".into(),
             id: "4444444444444444444444".into(),
         };
         let hits_before_404 = hits.load(Ordering::SeqCst);
         assert!(lookup(&service, &missing, "Missing").await.is_empty());
-        assert_eq!(hits.load(Ordering::SeqCst), hits_before_404 + 1);
+        assert_eq!(hits.load(Ordering::SeqCst), hits_before_404 + 2);
         assert!(lookup(&service, &missing, "Missing").await.is_empty());
-        assert_eq!(hits.load(Ordering::SeqCst), hits_before_404 + 1);
+        assert_eq!(hits.load(Ordering::SeqCst), hits_before_404 + 2);
 
         // 5. 503 uncached retryable, followed by 200 success
         let retry = ArtistRef {
@@ -767,6 +925,64 @@ mod tests {
                 provider: "musicbrainz".into(),
                 id: mbid_b.into()
             }]
+        );
+
+        // 8. YTM link-verified name fallback expands https://www.youtube.com/@HandleArtist to the YTM channel
+        let ytm_handle = ArtistRef {
+            provider: "youtube-music".into(),
+            id: "UC9876543210987654321098".into(),
+        };
+        let resolved_via_handle =
+            lookup_with_youtube_expander(&service, &ytm_handle, "Handle Artist", |links| {
+                let expanded = links
+                    .iter()
+                    .any(|link| link == "https://www.youtube.com/@HandleArtist")
+                    .then(|| {
+                        "https://music.youtube.com/channel/UC9876543210987654321098".to_owned()
+                    })
+                    .into_iter()
+                    .collect();
+                Box::pin(async move { expanded })
+            })
+            .await;
+        assert_eq!(
+            resolved_via_handle,
+            vec![ArtistRef {
+                provider: "musicbrainz".into(),
+                id: mbid_a.into()
+            }]
+        );
+        let hits_after_handle = hits.load(Ordering::SeqCst);
+        assert_eq!(
+            lookup(&service, &ytm_handle, "Handle Artist").await,
+            vec![ArtistRef {
+                provider: "musicbrainz".into(),
+                id: mbid_a.into()
+            }]
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), hits_after_handle);
+
+        // 9. /ws/2/url 404 + fallback 503 does not negative-cache
+        let fallback_retry = ArtistRef {
+            provider: "spotify".into(),
+            id: "6666666666666666666666".into(),
+        };
+        assert!(lookup(&service, &fallback_retry, "Fallback Retry")
+            .await
+            .is_empty());
+        assert_eq!(
+            lookup(&service, &fallback_retry, "Fallback Retry").await,
+            vec![ArtistRef {
+                provider: "musicbrainz".into(),
+                id: mbid_b.into()
+            }]
+        );
+
+        assert_eq!(
+            extract_youtube_channel_id_from_html(
+                r#"<html><link rel="canonical" href="https://www.youtube.com/channel/UC9876543210987654321098"></html>"#
+            ).as_deref(),
+            Some("UC9876543210987654321098")
         );
 
         server.abort();

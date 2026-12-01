@@ -7518,6 +7518,20 @@ fn catalog_artist_identity_url(resource: &str) -> Option<String> {
         ("open.spotify.com", ["", "artist", id]) if valid_spotify_id(id) => {}
         ("music.youtube.com" | "youtube.com" | "www.youtube.com", ["", "channel", id])
             if crate::youtube_music::catalog::valid_artist_id(id) => {}
+        ("youtube.com" | "www.youtube.com", ["", handle])
+            if handle.starts_with('@')
+                && handle.len() > 1
+                && handle.len() <= 101
+                && handle
+                    .bytes()
+                    .skip(1)
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) => {}
+        ("youtube.com" | "www.youtube.com", ["", "user", user])
+            if !user.is_empty()
+                && user.len() <= 100
+                && user
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) => {}
         ("listen.tidal.com" | "tidal.com", ["", "artist", id] | ["", "browse", "artist", id])
             if id.parse::<u64>().is_ok_and(|id| id > 0) => {}
         ("www.discogs.com" | "discogs.com", ["", "artist", id])
