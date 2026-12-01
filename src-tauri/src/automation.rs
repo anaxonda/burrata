@@ -4131,7 +4131,7 @@ impl AutomationService {
             ).map_err(|error| error.to_string())?;
             Ok((downloads, analyses))
         }).map_err(ToolError::failed)?;
-        Ok(compact_app_status(
+        let mut summary = compact_app_status(
             &state,
             accounts
                 .as_ref()
@@ -4141,7 +4141,11 @@ impl AutomationService {
                 .is_some_and(|status| status.youtube_account_id.is_some()),
             downloads,
             analyses,
-        ))
+        );
+        if let Some(phases) = crate::startup_phases::snapshot() {
+            summary["startupPhasesMs"] = json!(phases);
+        }
+        Ok(summary)
     }
 
     pub fn update_playback_state(&self, state: Value) -> Value {

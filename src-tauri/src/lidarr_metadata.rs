@@ -1,9 +1,12 @@
 //! Bounded access to Lidarr's MusicBrainz-derived metadata service.
 use serde_json::Value;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio::sync::Semaphore;
 
 const BASE: &str = "https://api.lidarr.audio/api/v0.4/";
 const MAX_BODY: usize = 2 * 1024 * 1024;
+const REQUEST_BUDGET: Duration = Duration::from_millis(1500);
+static REQUEST_SLOTS: Semaphore = Semaphore::const_new(4);
 
 pub(crate) async fn get(
     client: &reqwest::Client,
@@ -26,7 +29,12 @@ pub(crate) async fn get_at(
     for (key, value) in query {
         url.query_pairs_mut().append_pair(key, value);
     }
-    tokio::time::timeout(Duration::from_millis(1500), async {
+    let started = Instant::now();
+    let result = tokio::time::timeout(REQUEST_BUDGET, async {
+        let _slot = REQUEST_SLOTS
+            .acquire()
+            .await
+            .map_err(|_| "Lidarr unavailable")?;
         crate::diagnostic_metrics::record_http_send_attempt();
         let mut response = client
             .get(url)
@@ -56,7 +64,16 @@ pub(crate) async fn get_at(
         serde_json::from_slice(&body).map_err(|_| "Invalid Lidarr response".to_owned())
     })
     .await
-    .map_err(|_| "Lidarr timed out".to_owned())?
+    .map_err(|_| "Lidarr timed out".to_owned())
+    .and_then(|result| result);
+    if std::env::var_os("BURRATA_PERF_TRACE").is_some() {
+        eprintln!(
+            "[perf] lidarr.request elapsed_ms={} ok={}",
+            started.elapsed().as_millis(),
+            result.is_ok()
+        );
+    }
+    result
 }
 
 /// Convert only fields with an equivalent MusicBrainz meaning. Never trim identity text.

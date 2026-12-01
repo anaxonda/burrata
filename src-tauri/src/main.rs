@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 fn main() {
+    burrata_lib::mark_process_start();
     if std::env::args().any(|arg| arg == "--mcp") {
         if let Err(error) = burrata_lib::install_integration::mcp_launcher_main() {
             eprintln!("Burrata MCP: {error}");

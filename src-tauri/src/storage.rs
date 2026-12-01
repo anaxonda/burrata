@@ -1029,6 +1029,13 @@ impl Store {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_observed(path, |_| {})
+    }
+
+    pub(crate) fn open_observed(
+        path: &Path,
+        mut mark: impl FnMut(crate::startup_phases::Phase),
+    ) -> Result<Self> {
         let conn = Connection::open(path).map_err(err)?;
         crate::track_sort_text::register_sqlite(&conn)?;
         crate::track_sort_sql::register_availability_aggregate(&conn).map_err(err)?;
@@ -1049,6 +1056,7 @@ impl Store {
             "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;",
         )
         .map_err(err)?;
+        mark(crate::startup_phases::Phase::StorageOpen);
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(err)?;
@@ -1300,6 +1308,7 @@ impl Store {
         }
         server_library::initialize(&conn)?;
         bookmarks::initialize(&conn)?;
+        mark(crate::startup_phases::Phase::Migrations);
         backfill_asset_durations(&conn)?;
         // Cache budget checks and LRU eviction intentionally exclude library
         // rows. This partial covering index keeps those writes from scanning
