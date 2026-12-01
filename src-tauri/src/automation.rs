@@ -1295,7 +1295,48 @@ pub(super) struct ToolError {
     code: &'static str,
     message: String,
 }
+#[derive(Serialize)]
+struct AutomationErrorPayload<'a> {
+    code: &'static str,
+    message: &'a str,
+    retryable: bool,
+    details: Value,
+}
+
 impl ToolError {
+    fn payload(&self, tool: Option<&str>) -> AutomationErrorPayload<'_> {
+        let scope = tool.and_then(tool_scope);
+        let retryable = match self.code {
+            "FRONTEND_NOT_READY" | "RATE_LIMITED" => true,
+            // A timed-out mutation can already have been accepted. Only a read
+            // timeout is safe for an agent to retry without reconciliation.
+            "TIMEOUT" => scope == Some("read"),
+            "BUSY" => true,
+            _ => false,
+        };
+        let mut details = json!({});
+        if let Some(tool) = tool.filter(|_| scope.is_some()) {
+            details["tool"] = json!(tool);
+        }
+        if self.code == "STALE_QUEUE_UI" {
+            details["requiresRefresh"] = json!(true);
+        }
+        AutomationErrorPayload {
+            code: self.code,
+            message: &self.message,
+            retryable,
+            details,
+        }
+    }
+
+    fn response(&self, tool: Option<&str>) -> Value {
+        json!({
+            "content": [{"type":"text","text":self.message}],
+            "structuredContent": {"error":self.payload(tool)},
+            "isError":true
+        })
+    }
+
     fn bad(s: impl Into<String>) -> Self {
         Self {
             code: "INVALID_ARGUMENT",
@@ -9518,9 +9559,10 @@ async fn list_tools(
     if !authorized(&headers, &token) {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(
-                json!({"error":{"code":"UNAUTHORIZED","message":"Invalid local automation credentials"}}),
-            ),
+            Json(json!({"error":ToolError {
+                code: "UNAUTHORIZED",
+                message: "Invalid local automation credentials".into(),
+            }.payload(None)})),
         );
     }
     (StatusCode::OK, Json(json!({"tools":tool_definitions()})))
@@ -9528,17 +9570,30 @@ async fn list_tools(
 async fn call_tool(
     State(s): State<Arc<AutomationService>>,
     headers: HeaderMap,
-    Json(call): Json<ToolCall>,
+    call: Result<Json<ToolCall>, axum::extract::rejection::JsonRejection>,
 ) -> impl IntoResponse {
     let token = s.token.lock().map(|t| t.clone()).unwrap_or_default();
     if !authorized(&headers, &token) {
         return (
             StatusCode::UNAUTHORIZED,
             Json(
-                json!({"content":[{"type":"text","text":"Unauthorized"}],"structuredContent":{"error":{"code":"UNAUTHORIZED"}},"isError":true}),
+                ToolError {
+                    code: "UNAUTHORIZED",
+                    message: "Unauthorized".into(),
+                }
+                .response(None),
             ),
         );
     }
+    let call = match call {
+        Ok(Json(call)) => call,
+        Err(rejection) => {
+            return (
+                rejection.status(),
+                Json(ToolError::bad(rejection.body_text()).response(None)),
+            )
+        }
+    };
     let name = call.name.clone();
     let started = std::time::Instant::now();
     let response = match s.execute(&name, call.arguments).await {
@@ -9556,7 +9611,7 @@ async fn call_tool(
         }
         Err(e) => {
             s.log(&name, e.code, started.elapsed().as_millis());
-            json!({"content":[{"type":"text","text":e.message}],"structuredContent":{"error":{"code":e.code,"message":e.message}},"isError":true})
+            e.response(Some(&name))
         }
     };
     (StatusCode::OK, Json(response))
@@ -10046,6 +10101,45 @@ mod tests {
             assert!(status.get("settings").is_none());
             assert!(status.get("credentials").is_none());
         }
+    }
+
+    #[test]
+    fn automation_errors_keep_messages_and_expose_stable_retry_contract() {
+        let timeout = ToolError {
+            code: "TIMEOUT",
+            message: "Request timed out".into(),
+        };
+        let read = timeout.response(Some("get_app_status"));
+        assert_eq!(
+            read,
+            json!({
+                "content":[{"type":"text","text":"Request timed out"}],
+                "structuredContent":{"error":{
+                    "code":"TIMEOUT","message":"Request timed out","retryable":true,
+                    "details":{"tool":"get_app_status"}
+                }},
+                "isError":true
+            })
+        );
+        let mutation = timeout.response(Some("create_playlist"));
+        assert_eq!(mutation["structuredContent"]["error"]["retryable"], false);
+        let bad = ToolError::bad("invalid wire arguments").response(Some("supplied name"));
+        assert_eq!(
+            bad["structuredContent"]["error"],
+            json!({
+                "code":"INVALID_ARGUMENT","message":"invalid wire arguments","retryable":false,"details":{}
+            })
+        );
+        let stale = ToolError {
+            code: "STALE_QUEUE_UI",
+            message: "refresh and retry".into(),
+        }
+        .response(None);
+        assert_eq!(
+            stale["structuredContent"]["error"]["details"],
+            json!({"requiresRefresh":true})
+        );
+        assert_eq!(stale["structuredContent"]["error"]["retryable"], false);
     }
 
     #[test]
