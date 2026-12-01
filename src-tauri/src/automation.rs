@@ -4170,11 +4170,7 @@ impl AutomationService {
             ).map_err(|error| error.to_string())?;
             Ok((downloads, analyses))
         }).map_err(ToolError::failed)?;
-<<<<<<< HEAD
-        Ok(compact_app_status(
-=======
         let mut summary = compact_app_status(
->>>>>>> 402b984
             &state,
             accounts
                 .as_ref()
@@ -4184,15 +4180,11 @@ impl AutomationService {
                 .is_some_and(|status| status.youtube_account_id.is_some()),
             downloads,
             analyses,
-<<<<<<< HEAD
-        ))
-=======
         );
         if let Some(phases) = crate::startup_phases::snapshot() {
             summary["startupPhasesMs"] = json!(phases);
         }
         Ok(summary)
->>>>>>> 402b984
     }
 
     pub fn update_playback_state(&self, state: Value) -> Value {
@@ -7007,7 +6999,6 @@ impl AutomationService {
                     .collect::<std::result::Result<Vec<_>, _>>()?;
                 json!(result)
             }
-<<<<<<< HEAD
             "wait_for" => {
                 let request = parse_wait_request(a)?;
                 wait_for_observation(request.timeout_ms, || {
@@ -7019,8 +7010,6 @@ impl AutomationService {
                 require_no_arguments(&a, name)?;
                 self.capabilities().await?
             }
-=======
->>>>>>> 402b984
             "get_app_status" => {
                 if app_status_summary_requested(&a)? {
                     self.status_summary()?
@@ -8586,7 +8575,6 @@ fn playback_failure_guidance(
     (Some(message), action)
 }
 
-<<<<<<< HEAD
 #[derive(Debug, serde::Deserialize)]
 #[serde(
     tag = "type",
@@ -8671,8 +8659,6 @@ async fn wait_for_observation(
     }
 }
 
-=======
->>>>>>> 402b984
 fn require_no_arguments(arguments: &Value, tool_name: &str) -> Result<(), ToolError> {
     if arguments
         .as_object()
@@ -10388,11 +10374,7 @@ fn tool_definitions() -> Vec<Value> {
  ("return_youtube_login_to_music","After completing Google sign-in, return the owned YouTube window to Music; requires the Google sign-in origin and a valid YouTube authentication cookie", "control"),
  ("start_managed_provider_background","Enable the confirmed provider session without reopening login", "control"),
  ("stop_managed_provider_session","Stop provider jobs and close the owned login window", "control"),
-<<<<<<< HEAD
  ("search_library","Search local library", "read"),("list_tracks_page","Read one filtered and sorted page from a saved library view", "read"),("get_track","Get a library track", "read"),("library_stats","Get library counts", "read"),("list_playlists","List playlists and browser snapshot versions", "read"),("get_playlist","Get playlist tracks and browser versions", "read"),("search_tracks","Search catalog providers", "read"),("search_artists","Search artists", "read"),("get_artist_discography","Get paginated artist discography", "read"),("get_release_editions","Get editions of an artist release", "read"),("get_release_tracks","Get ordered tracks for an artist release", "read"),("get_artist_tracks","Get paginated recordings for an artist", "read"),("get_artist_collaborations","Get paginated artist relationships", "read"),("get_artist_profile","Get public artist profile and saved top tracks", "read"),("wait_for","Wait for an observed playback, operation, download, or analysis condition without changing app state","read"),("get_capabilities","Get agent protocol versions, read-safe feature availability, and tool scopes","read"),("get_app_status","Get application and playback status. Use detail=summary for a compact response.", "read"),("capture_main_ui","Capture only the main Burrata UI as a bounded PNG, without desktop capture or focus changes", "read"),("inspect_playback_layout","Inspect visible player UI geometry and report layout overlaps; read-only, returns no playback metadata", "read"),("inspect_native_output","Inspect consumed PCM statistics for the explicitly enabled synthetic installed-artifact fixture", "read"),("get_live_bpm","Read the opt-in approximate tempo estimate from the latest native playback PCM window; returns null when disabled or unavailable and never edits track metadata", "read"),("resize_app_window","Resize the main application in logical pixels", "control"),("get_song_radio","Get bounded YouTube autoplay Mix recommendations for a track; does not alter playback", "read"),("search_playback_history","Search recent playback history", "read"),("list_playback_history","List recent playback history", "read"),("get_playback_history_entry","Get a playback history entry by session ID", "read"),
-=======
- ("search_library","Search local library", "read"),("list_tracks_page","Read one filtered and sorted page from a saved library view", "read"),("get_track","Get a library track", "read"),("library_stats","Get library counts", "read"),("list_playlists","List playlists and browser snapshot versions", "read"),("get_playlist","Get playlist tracks and browser versions", "read"),("search_tracks","Search catalog providers", "read"),("search_artists","Search artists", "read"),("get_artist_discography","Get paginated artist discography", "read"),("get_release_editions","Get editions of an artist release", "read"),("get_release_tracks","Get ordered tracks for an artist release", "read"),("get_artist_tracks","Get paginated recordings for an artist", "read"),("get_artist_collaborations","Get paginated artist relationships", "read"),("get_artist_profile","Get public artist profile and saved top tracks", "read"),("get_app_status","Get application and playback status. Use detail=summary for a compact response.", "read"),("capture_main_ui","Capture only the main Burrata UI as a bounded PNG, without desktop capture or focus changes", "read"),("inspect_playback_layout","Inspect visible player UI geometry and report layout overlaps; read-only, returns no playback metadata", "read"),("inspect_native_output","Inspect consumed PCM statistics for the explicitly enabled synthetic installed-artifact fixture", "read"),("get_live_bpm","Read the opt-in approximate tempo estimate from the latest native playback PCM window; returns null when disabled or unavailable and never edits track metadata", "read"),("resize_app_window","Resize the main application in logical pixels", "control"),("get_song_radio","Get bounded YouTube autoplay Mix recommendations for a track; does not alter playback", "read"),("search_playback_history","Search recent playback history", "read"),("list_playback_history","List recent playback history", "read"),("get_playback_history_entry","Get a playback history entry by session ID", "read"),
->>>>>>> 402b984
  ("discover_music","Search selected music sources with independent result pages", "read"),("poll_music_search","Poll a Soulseek discovery search", "read"),("inspect_source_chapters","Inspect source chapters and register stable chapter tracks", "read"),("get_autotag_status","Get paginated autotag review jobs", "read"),("retry_autotag","Retry an autotag job", "manage"),("repair_download_source_tags","Fill missing tags from the exact completed download source; local-only, no recognition or catalog lookup, identity remains unverified", "manage"),("review_autotag_candidate","Select a catalog candidate for autotag review", "manage"),("apply_autotag_review","Apply approved autotag fields", "manage"),("play_chapter","Play a registered chapter track", "control"),
  ("inspect_spotify_artist_page","Inspect fixed Spotify artist-list guard counts and enums without content or identifiers", "read"),
  ("inspect_spotify_profile_page","Inspect one bounded Spotify profile page or full-profile summary; returns ordered playlist-ID hashes and counts only", "read"),
@@ -10484,15 +10466,12 @@ fn tool_definitions() -> Vec<Value> {
  "inspect_native_output"|"get_live_bpm"|"get_acquisition_preferences"=>(json!({}),json!([])),
  "get_app_status"=>(json!({"detail":{"type":"string","enum":["summary","full"],"default":"full"}}),json!([])),
  "explain_playback_failure"=>(json!({"operationId":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"historyEntryId":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$","description":"Exact recent failed queue occurrence ID"}}),json!([])),
-<<<<<<< HEAD
  "wait_for"=>(json!({"condition":{"oneOf":[
      {"type":"object","properties":{"type":{"const":"playbackState"},"state":{"enum":["playing","paused","stopped"]}},"required":["type","state"],"additionalProperties":false},
      {"type":"object","properties":{"type":{"const":"operationTerminal"},"operationId":{"type":"string","format":"uuid"}},"required":["type","operationId"],"additionalProperties":false},
      {"type":"object","properties":{"type":{"const":"downloadJob"},"jobId":{"type":"string","format":"uuid"}},"required":["type","jobId"],"additionalProperties":false},
      {"type":"object","properties":{"type":{"const":"analysisIdle"}},"required":["type"],"additionalProperties":false}
  ]},"timeoutMs":{"type":"integer","minimum":0,"maximum":60000}}),json!(["condition","timeoutMs"])),
-=======
->>>>>>> 402b984
  "get_playback_diagnostics_report"=>(json!({"operationId":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0,"maximum":2000,"description":"Offset from the newest event in the current buffer"},"includeDetails":{"type":"boolean"}}),json!([])),
  "set_live_bpm_enabled"=>(json!({"enabled":{"type":"boolean"}}),json!(["enabled"])),
  "get_youtube_support_status"=>(json!({}),json!([])),
@@ -10509,13 +10488,10 @@ fn tool_definitions() -> Vec<Value> {
  "retry_download"|"cancel_download"=>(json!({"jobId":{"type":"string"}}),json!(["jobId"])),"download_jobs"|"analysis_status"=>(json!({"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!([])),"export_mixxx_playlist"=>(json!({"playlistId":{"type":"string"}}),json!(["playlistId"])),"analyze_library"=>(json!({"assetIds":{"type":"array","items":{"type":"string"}},"force":{"type":"boolean"}}),json!([])),_ => (json!({}),json!([]))};
  let mut input_schema=json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
  if name=="explain_playback_failure" { input_schema["oneOf"]=json!([{"required":["operationId"]},{"required":["historyEntryId"]}]); }
-<<<<<<< HEAD
  if matches!(name, "set_download_layout" | "add_tracks_to_playlist" | "create_playlist" | "retry_download") {
     input_schema["properties"]["dryRun"]=json!({"type":"boolean","default":false,"description":"Return the planned change without applying it"});
  }
 
-=======
->>>>>>> 402b984
  if name=="search_radio_stations" { input_schema["properties"]["query"]["maxLength"]=json!(100); input_schema["anyOf"]=json!([{"required":["query"]},{"required":["country"]},{"required":["tag"]}]); }
  if name=="interact_queue_ui" { let index=json!({"type":"integer","minimum":0,"maximum":199});input_schema=json!({"type":"object","oneOf":[
  {"type":"object","properties":{"action":{"const":"select"},"index":index,"modifier":{"enum":["none","ctrl","shift"]}},"required":["action","index","modifier"],"additionalProperties":false},
@@ -10704,7 +10680,6 @@ mod tests {
         assert_eq!(tool_scope("explain_playback_failure"), Some("read"));
     }
 
-<<<<<<< HEAD
     #[test]
     fn wait_requests_are_bounded_and_use_public_playback_conditions() {
         for condition in [
@@ -10779,8 +10754,6 @@ mod tests {
         );
     }
 
-=======
->>>>>>> 402b984
     fn release_download_arguments() -> Value {
         json!({
             "operationId":"123e4567-e89b-42d3-a456-426614174000",
