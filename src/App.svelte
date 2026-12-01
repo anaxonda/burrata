@@ -357,6 +357,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PlaybackQueuePanel from "./PlaybackQueuePanel.svelte";
   import DownloadActivity from "./DownloadActivity.svelte";
   import DownloadReorganizationPreview from "./DownloadReorganizationPreview.svelte";
+  import PlaybackDisplayChoices from "./PlaybackDisplayChoices.svelte";
+  import { PLAYBACK_DISPLAY_KEY, defaultPlaybackDisplay, displayPlaybackText, readPlaybackDisplay, type PlaybackDisplayPreference } from "./lib/playback-display";
   import MissingRootBanner from "./MissingRootBanner.svelte";
   import RelocateAssetsDialog, { type RelocateAssetsPreview } from "./RelocateAssetsDialog.svelte";
   import VirtualResults from "./VirtualResults.svelte";
@@ -1522,12 +1524,37 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let radioIdentifyAbort: AbortController | null = null;
   let radioIdentifyCaptureId: string | null = null;
   let playingTrackDetectionView = $state<PlayingTrackDetectionView | null>(null);
-  let detectedArtworkMode = $state<"set" | "detected" | "both">("detected");
-  let fullscreenArtworkMode = $state<"set" | "detected" | "both">("set");
+  let playbackDisplayOverride = $state<PlaybackDisplayPreference | null>(null);
+  const playbackDisplay = $derived.by(() => playbackDisplayOverride ?? defaultPlaybackDisplay(activeDisplayDetectionEnabled));
+  let playbackDisplayMenu = $state<HTMLDetailsElement>();
+  let playbackDisplayAnchor = $state<number | null>(null);
+  function setPlaybackDisplay(change: Partial<PlaybackDisplayPreference>) {
+    const next = { ...playbackDisplay, ...change };
+    playbackDisplayOverride = next;
+    try { localStorage.setItem(PLAYBACK_DISPLAY_KEY, JSON.stringify(next)); }
+    catch { /* Display choices are optional when browser storage is unavailable. */ }
+  }
+  function selectPlaybarDisplay(change: Partial<PlaybackDisplayPreference>) {
+    setPlaybackDisplay(change);
+    if (playbackDisplayMenu) {
+      playbackDisplayMenu.open = false;
+      playbackDisplayMenu.querySelector<HTMLElement>("summary")?.focus();
+    }
+  }
+  function openPlaybarDisplay(event: MouseEvent) {
+    if (!playbackDisplayMenu || !(event.target instanceof Element) || !event.target.closest(".mini-art")) return;
+    event.preventDefault();
+    playbackDisplayAnchor = Math.max(8, Math.min(event.clientX, window.innerWidth - 252));
+    playbackDisplayMenu.open = true;
+    void tick().then(() => playbackDisplayMenu?.querySelector<HTMLElement>(".dropdown-option")?.focus());
+  }
   const fullscreenArtworkFitKey = "burrata.fullscreen-artwork-fit";
   let showFullArtwork = $state(false);
   onMount(() => {
-    try { showFullArtwork = localStorage.getItem(fullscreenArtworkFitKey) === "contain"; }
+    try {
+      playbackDisplayOverride = readPlaybackDisplay(localStorage);
+      showFullArtwork = localStorage.getItem(fullscreenArtworkFitKey) === "contain";
+    }
     catch { /* Optional display preference. */ }
   });
   function changeFullscreenArtworkFit(show: boolean) {
@@ -2029,7 +2056,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     duration = $state(0),
     volume = $state(0.8),
     table = $state<HTMLDivElement>();
-  const activeDetectedArtwork = $derived(playingTrackDetectionView?.enabled && samePlayingTrackDetectionOwner(playingTrackDetectionOwner, currentPlayingTrackDetectionOwner()) ? activeDetectedTrack(playingTrackDetectionView.observations, currentDetectionPositionSeconds())?.artworkUrl ?? null : null);
+  const activeDisplayDetectionEnabled = $derived(playingTrackDetectionView?.enabled === true
+    && samePlayingTrackDetectionOwner(playingTrackDetectionOwner, currentPlayingTrackDetectionOwner()));
+  const activeDisplayDetection = $derived(activeDisplayDetectionEnabled && playingTrackDetectionView
+    ? activeDetectedTrack(playingTrackDetectionView.observations, currentDetectionPositionSeconds())
+    : null);
+  const activeDetectedArtwork = $derived(activeDisplayDetection?.artworkUrl ?? null);
   type LoudnessSettingsValue = {
     mode: "off" | "track" | "album";
     targetLufs: number;
@@ -4577,6 +4609,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     || (activeRecordingMatch?.assessment.dimensions?.artists === "agree" ? playingTrack?.artist : null)
     || "Alternative performer");
   const identifiedPlayingChapter = $derived(playingTrack && !playingTrack.playbackRange && playingCandidate && nativeCanonicalChapter ? identifiedChapterTrack(playingTrack,playingCandidate,nativeCanonicalChapter) : null);
+  const segmentDisplayArtwork = $derived(activeDetectedArtwork ?? (identifiedPlayingChapter
+    ? safeArtworkUrls([nativeCanonicalChapter?.suggestedTrack?.artworkUrl], 1)[0] ?? null
+    : null));
   const playingTitle = $derived(identifiedPlayingChapter?.title ?? playingTrack?.title ?? preview?.title ?? "Nothing playing");
   const playbackActionTrack = $derived.by(()=>{const track=currentRadioSong ?? identifiedPlayingChapter ?? playingTrack;return track?{...track,favorite:isFavorite(track)}:null;});
   const expandedPlayingTrack = $derived.by(() => {
@@ -4592,11 +4627,19 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       trackNumber:null,trackTotal:null,discNumber:null,discTotal:null,durationSeconds:source?.durationSeconds ?? null,
       artworkUrl: source?.artworkUrl || (sameSongAndArtists ? track.artworkUrl : null), provenance: {}};
   });
-  const playerArtistLine = $derived.by(() => {
-    const value = activeRecordingMatch?.assessment.relationship === "alternative" ? alternativePlayingArtist : playingTrack?.playbackRange?.parentTitle ?? identifiedPlayingChapter?.artist ?? (activeChapter ? `Chapter: ${activeChapter.title}` : playingTrack?.artist) ?? (playingTrack ? "Artist unknown" : "Select a recording");
-    const isCredit = activeRecordingMatch?.assessment.relationship === "alternative" || (!playingTrack?.playbackRange?.parentTitle && !activeChapter) || Boolean(identifiedPlayingChapter?.artist);
-    return isCredit && value ? shortArtistCredit(value) : { text: value ?? "", full: value ?? "", truncated: false, hidden: 0 };
+  const showSetTitleChoice = $derived.by(() => Boolean(playingTrack && !playingTrack.playbackRange && !playingRadioStation
+    && (activeChapter || currentSourceChapters.some(chapter => !isPlaceholderChapterTitle(chapter.title)) || activeDisplayDetection)));
+  const playerDisplayText = $derived.by(() => {
+    const alternative = activeRecordingMatch?.assessment.relationship === "alternative";
+    const full = {
+      title: alternative ? activeRecordingMatch.resolvedRecording.title
+        : playingTrack?.title ?? preview?.title ?? "Nothing playing",
+      artist: alternative ? alternativePlayingArtist : (playingTrack?.artist || (playingTrack ? "Artist unknown" : "Select a recording")),
+    };
+    return displayPlaybackText(playbackDisplay.title, full, showSetTitleChoice, activeDisplayDetection,
+      identifiedPlayingChapter ?? (activeChapter ? { title: activeChapter.title } : null));
   });
+  const playerArtistLine = $derived(shortArtistCredit(playerDisplayText.artist));
   function seekChapter(start: number) { void seekPlayer(playingTrack ? chapterRelativePosition(playingTrack,start) : start); }
 
   // Seek-bar bookmarks for the playing source. The backend derives the
@@ -10744,12 +10787,16 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   {#if seekBookmarkRequest}<SeekBookmarkMenu request={seekBookmarkRequest} {playerHeight} onAdd={addPlayingBookmark} onSeek={(value) => void seekPlayer(value)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => seekBookmarkRequest = null} />{/if}
   {#if infoSearchTarget}<TrackInfoSearch track={infoSearchTarget.track} candidate={infoSearchTarget.candidate} chapterTitle={infoSearchTarget.chapterTitle} onClose={() => (infoSearchTarget=null)} onCatalogSearch={openCatalogInfoSearch} onWebSearch={openWebInfoSearch} onOpenSource={openInfoSource} />{/if}
   {#if showFullNowPlaying && playingTrack}
-    <NowPlayingView {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={playingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? playingTrack} lyricsTrack={currentLyricsTrack ?? playingTrack} absolutePosition={position} loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()})} chooseLyrics={(scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId})} saveLyrics={async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;}} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={changeLyricsTranslationLanguage} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={translateCurrentTrackLyrics} syncLyrics={playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,playbackQueue.entryIds[queueIndex]??null])} title={activeRecordingMatch?.assessment.relationship === "alternative" ? activeRecordingMatch.resolvedRecording.title : playingTitle}
-      artworkUrl={radioStationCover ?? artworkDisplayUrls[(expandedPlayingTrack ?? playingTrack).artworkUrl ?? ""]} fallbackArtworkUrl={playingFallbackCover} sourceArtworkUrl={originalArtworkSource((expandedPlayingTrack ?? playingTrack).artworkUrl)} detectedArtworkUrl={activeDetectedArtwork} artworkMode={fullscreenArtworkMode} onArtworkModeChange={(mode)=>fullscreenArtworkMode=mode} bottom={immersedNowPlaying ? 0 : playerHeight}
+    <NowPlayingView {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={playingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? playingTrack} lyricsTrack={currentLyricsTrack ?? playingTrack} absolutePosition={position} loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()})} chooseLyrics={(scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId})} saveLyrics={async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;}} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={changeLyricsTranslationLanguage} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={translateCurrentTrackLyrics} syncLyrics={playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,playbackQueue.entryIds[queueIndex]??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
+      titleMode={playbackDisplay.title} onTitleModeChange={showSetTitleChoice ? title => setPlaybackDisplay({ title }) : undefined}
+      artworkUrl={radioStationCover ?? artworkDisplayUrls[playingTrack.artworkUrl ?? ""]} fallbackArtworkUrl={playingFallbackCover} sourceArtworkUrl={originalArtworkSource(playingTrack.artworkUrl)} detectedArtworkUrl={segmentDisplayArtwork} artworkMode={playbackDisplay.artwork} onArtworkModeChange={artwork => setPlaybackDisplay({ artwork })} bottom={immersedNowPlaying ? 0 : playerHeight}
       immersive={immersedNowPlaying} onToggleImmersive={() => void toggleImmersiveNowPlaying()}
       panelOpen={showQueue || showPlayingInfo} nextTrack={queueTracks[queueIndex + 1] ?? (repeatMode === "all" ? queueTracks[0] : null) ?? null} context={playingRadioStationName || "Now playing"}
       loadRecording={recordingInformation.load} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {showFullNowPlaying=false;void discoverArtistRef(artist);}} onClose={() => { if (immersedNowPlaying) void toggleImmersiveNowPlaying(); else showFullNowPlaying = false; }}
-      onArtist={() => { showFullNowPlaying = false; const track = expandedPlayingTrack ?? playingTrack!; void discoverArtist(activeRecordingMatch?.assessment.relationship === "alternative" ? {...track,provider:"unknown",providerId:""} : track, { resolveFromRecording: true }); }}
+      onArtist={() => { showFullNowPlaying = false; const track = showSetTitleChoice && playbackDisplay.title === "full" ? playingTrack! : expandedPlayingTrack ?? playingTrack!;
+        const displayArtist = showSetTitleChoice ? playerDisplayText.artist : track.artist;
+        const unbound = displayArtist !== track.artist || activeRecordingMatch?.assessment.relationship === "alternative";
+        void discoverArtist(unbound ? {...track,artist:displayArtist,provider:"unknown",providerId:""} : track, { resolveFromRecording: true }); }}
       onAlbum={activeRecordingMatch?.assessment.relationship !== "alternative" && trackAlbumTarget(playbackActionTrack ?? playingTrack) ? () => { showFullNowPlaying = false; void openTrackAlbum(playbackActionTrack ?? playingTrack!, { allowExternal: false }); } : undefined}
       onQueue={() => openPlayerPanel("queue")} onFavorite={() => void favorite(playbackActionTrack ?? playingTrack!)} />
   {/if}
@@ -10760,17 +10807,17 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   {/if}
   <footer id="burrata-playback-controls" class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:compact={settings.compactPlaybackBar === true} class:radio-live={liveRadioPlayback} bind:offsetHeight={playerHeight}>
     <div class="now-playing">
-      <button class="now-playing-open click-info" aria-label="Show playing track information" disabled={!playingTrack} onclick={() => { infoTrack = null; openPlayerPanel("info"); }}>
+      <button class="now-playing-open click-info" aria-label="Show playing track information" disabled={!playingTrack} oncontextmenu={openPlaybarDisplay} onclick={() => { infoTrack = null; openPlayerPanel("info"); }}>
       <div class="mini-art">
-        {#if activeDetectedArtwork && detectedArtworkMode === "detected"}<img src={activeDetectedArtwork} alt="Detected track artwork" />{:else if playingTrack?.artworkUrl && (artworkDisplayUrls[playingTrack.artworkUrl] || !failedArtwork[playingTrack.artworkUrl])}{@const artworkSource = playingTrack.artworkUrl}{#key artworkSource}<img
+        {#if segmentDisplayArtwork && playbackDisplay.artwork !== "set"}<img src={segmentDisplayArtwork} alt="Detected track artwork" />{:else if playingTrack?.artworkUrl && (artworkDisplayUrls[playingTrack.artworkUrl] || !failedArtwork[playingTrack.artworkUrl])}{@const artworkSource = playingTrack.artworkUrl}{#key artworkSource}<img
           src={artworkDisplayUrls[artworkSource] ?? artworkSource}
           onerror={(event) => { if (event.currentTarget instanceof HTMLImageElement && event.currentTarget.isConnected && playingTrack && !event.currentTarget.src.startsWith("data:")) void recoverDisplayArtwork(playingTrack, artworkSource); }}
           alt=""
         />{/key}{:else if playingFallbackCover}<img src={playingFallbackCover} alt="" />{:else}♫{/if}
       </div>
       <div class="player-track-copy">
-        <strong class="player-track-title">{activeRecordingMatch?.assessment.relationship === "alternative" ? activeRecordingMatch.resolvedRecording.title : playingTitle}</strong>
-        <small class="player-track-artist" title={playerArtistLine.truncated ? playerArtistLine.full : undefined}>{playerArtistLine.text}</small>
+        <strong class="player-track-title">{playerDisplayText.title}</strong>
+        <small class="player-track-artist" title={playerArtistLine.truncated ? playerArtistLine.full : undefined}>{playerArtistLine.text}{#if playbackDisplay.title === "full" && showSetTitleChoice && activeChapter}<span class="player-chapter-caption"> · Chapter: {activeChapter.title}</span>{/if}</small>
         {#if musicVideoVersion}<small class="player-source">{musicVideoVersion}</small>{/if}
         <AlternativeSourceNotice matching={activeRecordingMatch} requestedTitle={activeRecordingMatch?.requestedRecording?.title ?? playingTrack?.title} requestedArtist={activeRecordingMatch?.requestedRecording?.artist ?? playingTrack?.artist} />
         <small class="player-status" role={liveRadioPlayback ? undefined : "status"} title={previewStatus}>
@@ -10820,13 +10867,19 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     </div>
 
     <div class="player-right">
-      {#if activeDetectedArtwork}<details class="player-artwork-menu" use:dismissDetails>
-        <summary class="dropdown-trigger" aria-label="Playbar artwork options" title="Artwork display">▧</summary>
-        <div class="player-artwork-options dropdown-menu" role="group" aria-label="Playbar artwork">
-          <button class="dropdown-option" type="button" aria-pressed={detectedArtworkMode === "set"} onclick={(event)=>{detectedArtworkMode="set";event.currentTarget.closest("details")?.removeAttribute("open");}}>Set artwork</button>
-          <button class="dropdown-option" type="button" aria-pressed={detectedArtworkMode === "detected"} onclick={(event)=>{detectedArtworkMode="detected";event.currentTarget.closest("details")?.removeAttribute("open");}}>Detected track artwork</button>
-        </div>
-      </details>{/if}
+      {#if showSetTitleChoice || segmentDisplayArtwork}
+        <details class="player-artwork-menu" use:dismissDetails bind:this={playbackDisplayMenu}>
+          <summary class="dropdown-trigger" aria-label="Playbar display options" title="Title and artwork display" onclick={() => playbackDisplayAnchor = null}>▧</summary>
+          <div class="player-artwork-options dropdown-menu" class:cover-context={playbackDisplayAnchor !== null}
+            style:--display-menu-left={playbackDisplayAnchor === null ? undefined : `${playbackDisplayAnchor}px`}
+            style:--display-menu-bottom={`${playerHeight + 8}px`}
+            role="group" aria-label="Playbar display">
+            <PlaybackDisplayChoices titleMode={playbackDisplay.title} artworkMode={playbackDisplay.artwork === "both" ? "detected" : playbackDisplay.artwork}
+              onTitleModeChange={showSetTitleChoice ? title => selectPlaybarDisplay({ title }) : undefined}
+              onArtworkModeChange={segmentDisplayArtwork ? artwork => selectPlaybarDisplay({ artwork }) : undefined} />
+          </div>
+        </details>
+      {/if}
       {#if !liveRadioPlayback}<button aria-label={completeStreamWaveformVisible ? "Waveform seek bar, full verified stream waveform" : "Waveform seek bar"} title={`${waveformEnabled ? "Disable" : "Enable"} waveform seek bar${waveformRouteUpgradeStatus ? ` · ${waveformRouteUpgradeStatus}` : playbackWaveformReason ? ` · ${playbackWaveformReason}` : ""}`} aria-pressed={waveformEnabled} disabled={!playingTrack} onclick={toggleWaveformSeek}>〰</button>{/if}
       <button aria-label="Full-screen Now Playing" title={showFullNowPlaying ? "Exit full-screen Now Playing (Escape)" : "Full-screen Now Playing"} aria-pressed={showFullNowPlaying} disabled={!playingTrack} onclick={() => { const open = !showFullNowPlaying; openPlayerPanel(null); showFullNowPlaying = open; }}>⤢</button>
       <button class="player-heart" aria-label={playbackActionTrack?.favorite?"Remove playing track from favorites":"Add playing track to favorites"} aria-pressed={playbackActionTrack?.favorite??false} disabled={!playbackActionTrack || Boolean(liveRadioPlayback&&!currentRadioSong)} title={playbackActionTrack?.favorite ? "Remove playing track from favorites" : "Add playing track to favorites"} onclick={()=>{const track=playbackActionTrack;if(track)void favorite(track);}}><HeartIcon filled={playbackActionTrack?.favorite ?? false} /></button>

@@ -190,7 +190,7 @@ let configuredPlayRadioOnClick = false;
 let identifyPlayingTrackResult: { trackId: string; title?: string | null; artist?: string | null; note?: string } = { trackId: savedTrack.id, title: "Saved Recording", artist: "Visible Artist" };
 let holdNativeIdentify = false;
 let finishNativeIdentify: ((value: typeof identifyPlayingTrackResult) => void) | undefined;
-let playingTrackDetectionMock: { resourceKey:string; enabled: boolean; observations: { title:string; artist:string; detectedAtSeconds:number; capturedStartSeconds:number; capturedEndSeconds:number; observedAt:string }[] } = { resourceKey:"a".repeat(64), enabled:false, observations:[] };
+let playingTrackDetectionMock: import("./lib/playing-track-detection").PlayingTrackDetectionView = { resourceKey:"a".repeat(64), enabled:false, observations:[] };
 let savedTrackDetectionMock: typeof playingTrackDetectionMock = { resourceKey:"b".repeat(64), enabled:true, observations:[] };
 let holdPlayingTrackDetection = false;
 let finishPlayingTrackDetection: ((value: typeof playingTrackDetectionMock) => void) | undefined;
@@ -10917,6 +10917,58 @@ describe("native playback frontend", () => {
     await settle();
     expect(document.querySelector(".player-track-title")?.textContent).toContain("Gotta Be Cool");
     expect(document.querySelector(".player-track-artist")?.textContent).toContain(title.startsWith("<") ? "Rafael, Luch" : `Chapter: ${title}`);
+  });
+
+  it("starts with Current display for a source with an existing detection opt-in", async () => {
+    const track = { ...savedTrack, title: "Full set", artist: "Set performer" };
+    const artwork = "https://example.test/detected-cover.jpg";
+    playingTrackDetectionMock = { resourceKey: "e".repeat(64), enabled: true, observations: [{
+      title: "Previously detected song", artist: "Detected artist", detectedAtSeconds: 0,
+      capturedStartSeconds: 0, capturedEndSeconds: 12, observedAt: "2026-12-01T00:00:00Z", artworkUrl: artwork,
+    }] };
+    holdPlayingTrackDetection = true;
+    mountNative(makeNativeSnapshot({ revision: 4, generation: 9, status: "playing",
+      track, trackId: track.id, queue: [track], currentIndex: 0, paused: false, position: 48,
+      duration: 400, candidate: youtubeCandidate(track),
+    }));
+    await settle();
+    expect(document.querySelector(".player-track-title")?.textContent).toBe("Previously detected song");
+    expect(document.querySelector(".player-track-artist")?.textContent).toBe("Detected artist");
+    expect(document.querySelector(".mini-art img")?.getAttribute("src")).toBe(artwork);
+    expect(localStorage.getItem("burrata.playback-display.v1")).toBeNull();
+  });
+
+  it("opens the same display menu from the playbar cover and shares the title choice with Now Playing", async () => {
+    const track = { ...savedTrack, title: "Full set", artist: "Performer" };
+    const chapter = { id: "segment", title: "First chapter", startTime: 0, endTime: 200, confidence: "source_metadata_unverified" };
+    const candidate = { ...youtubeCandidate(track), chapters: [chapter] };
+    mountNative(makeNativeSnapshot({ revision: 4, generation: 9, status: "playing",
+      track, trackId: track.id, queue: [track], currentIndex: 0, paused: false, position: 48, duration: 400,
+      candidate, chapter: { title: chapter.title, startSeconds: 0, endSeconds: 200 },
+    }));
+    await settle();
+    expect(document.querySelector(".player-track-title")?.textContent).toBe("Full set");
+    mocks.call.mockClear();
+    document.querySelector(".mini-art")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    await settle();
+    const menu = document.querySelector<HTMLDetailsElement>(".player-artwork-menu")!;
+    expect(menu.open).toBe(true);
+    const choose = (root: ParentNode, text: string) =>
+      [...root.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === text)!.click();
+    choose(menu, "Current chapter or detected track");
+    await settle();
+    expect(document.querySelector(".player-track-title")?.textContent).toBe(chapter.title);
+    expect(JSON.parse(localStorage.getItem("burrata.playback-display.v1")!).title).toBe("current");
+
+    document.querySelector<HTMLButtonElement>('[aria-label="Full-screen Now Playing"]')!.click();
+    await settle();
+    const fullscreen = document.querySelector<HTMLElement>(".now-playing-view")!;
+    expect(fullscreen.querySelector("h1")?.textContent).toBe(chapter.title);
+    choose(fullscreen, "Full video or set");
+    await settle();
+    expect(fullscreen.querySelector("h1")?.textContent).toBe("Full set");
+    expect(document.querySelector(".player-track-title")?.textContent).toBe("Full set");
+    expect(mocks.call.mock.calls.some(([command]) => command === "playback_command")).toBe(false);
   });
 
   it("shows chapters inspected in Search during native playback of the same queue entry", async () => {
