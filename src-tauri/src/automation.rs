@@ -6857,8 +6857,13 @@ impl AutomationService {
                     .map_err(ToolError::failed)?;
                 json!({"items":rows.into_iter().map(safe_track).collect::<Vec<_>>(),"total":total,"offset":offset,"limit":limit,"hasMore":offset.saturating_add(limit)<total})
             }
-            "list_tracks_page" => {
-                let view = str_arg(&a, "view", 20)?;
+            "list_tracks_page" | "query_tracks" => {
+                let projected = name == "query_tracks";
+                let view = if projected {
+                    optional_str_arg(&a, "view", 20)?.unwrap_or_else(|| "library".into())
+                } else {
+                    str_arg(&a, "view", 20)?
+                };
                 let store_view = match view.as_str() {
                     "library" | "favorites" | "shortlist" => view.as_str(),
                     "collection" | "collections" => "collection",
@@ -6933,23 +6938,48 @@ impl AutomationService {
                 let provider = optional_str_arg(&a, "provider", 80)?;
                 let offset = usize_arg(&a, "offset", 1_000_000)?.unwrap_or(0);
                 let limit = usize_arg(&a, "limit", 200)?.unwrap_or(50).max(1);
-                let (rows, total) = self
-                    .store
-                    .list_tracks_page_exact_cached(
-                        store_view,
-                        collection_id.as_deref(),
-                        limit,
-                        offset,
-                        query.as_deref(),
-                        sort_field.as_deref(),
-                        direction.as_deref(),
-                        min_duration,
-                        max_duration,
-                        availability.as_deref(),
-                        provider.as_deref(),
-                    )
-                    .map_err(ToolError::failed)?;
-                json!({"items":rows.into_iter().map(safe_track).collect::<Vec<_>>(),"total":total,"offset":offset,"limit":limit,"hasMore":offset.saturating_add(limit)<total})
+                let fields = projected.then(|| query_track_fields(&a)).transpose()?;
+                let owned = if projected {
+                    match a.get("owned") {
+                        None => None,
+                        Some(value) => Some(
+                            value
+                                .as_bool()
+                                .ok_or_else(|| ToolError::bad("owned must be a boolean"))?,
+                        ),
+                    }
+                } else {
+                    None
+                };
+                let (availability, no_matches) =
+                    query_track_availability(availability.as_deref(), owned);
+                let (rows, total) = if no_matches {
+                    (Vec::new(), 0)
+                } else {
+                    self.store
+                        .list_tracks_page_exact_cached(
+                            store_view,
+                            collection_id.as_deref(),
+                            limit,
+                            offset,
+                            query.as_deref(),
+                            sort_field.as_deref(),
+                            direction.as_deref(),
+                            min_duration,
+                            max_duration,
+                            availability,
+                            provider.as_deref(),
+                        )
+                        .map_err(ToolError::failed)?
+                };
+                let items: Vec<_> = if let Some(fields) = fields {
+                    rows.into_iter()
+                        .map(|track| project_query_track(track, &fields))
+                        .collect()
+                } else {
+                    rows.into_iter().map(safe_track).collect()
+                };
+                json!({"items":items,"total":total,"offset":offset,"limit":limit,"hasMore":offset.saturating_add(limit)<total})
             }
             name if playback_history_tool(name) == Some(PlaybackHistoryTool::Search) => {
                 let options = playback_history_search_options(&a)?;
@@ -9114,6 +9144,7 @@ fn tool_scope(name: &str) -> Option<&'static str> {
         "apply_collection_import" => "manage",
         "search_library"
         | "list_tracks_page"
+        | "query_tracks"
         | "get_track"
         | "library_stats"
         | "list_playlists"
@@ -9762,6 +9793,106 @@ fn assess_download_source_with_saved_settings(
         .map_err(ToolError::failed)
 }
 
+const QUERY_TRACK_FIELDS: &[&str] = &[
+    "id",
+    "title",
+    "artist",
+    "album",
+    "albumArtist",
+    "provider",
+    "providerId",
+    "durationSeconds",
+    "releaseDate",
+    "dateAdded",
+    "isrc",
+    "bpm",
+    "key",
+    "favorite",
+    "disposition",
+    "localAvailability",
+    "owned",
+];
+const DEFAULT_QUERY_TRACK_FIELDS: &[&str] = &[
+    "id",
+    "title",
+    "artist",
+    "album",
+    "provider",
+    "durationSeconds",
+    "localAvailability",
+    "owned",
+];
+
+fn query_track_fields(arguments: &Value) -> Result<Vec<&str>, ToolError> {
+    let Some(fields) = arguments.get("fields") else {
+        return Ok(DEFAULT_QUERY_TRACK_FIELDS.to_vec());
+    };
+    let Some(fields) = fields
+        .as_array()
+        .filter(|fields| !fields.is_empty() && fields.len() <= QUERY_TRACK_FIELDS.len())
+    else {
+        return Err(ToolError::bad(
+            "fields must be a nonempty list of supported track fields",
+        ));
+    };
+    let mut selected = Vec::with_capacity(fields.len());
+    for field in fields {
+        let name = field
+            .as_str()
+            .filter(|name| QUERY_TRACK_FIELDS.contains(name))
+            .ok_or_else(|| ToolError::bad("Unsupported track field"))?;
+        if selected.contains(&name) {
+            return Err(ToolError::bad("fields must be unique"));
+        }
+        selected.push(name);
+    }
+    Ok(selected)
+}
+
+fn query_track_availability(
+    availability: Option<&str>,
+    owned: Option<bool>,
+) -> (Option<&str>, bool) {
+    match (availability, owned) {
+        (Some("local"), Some(false)) | (Some("missing" | "not-local"), Some(true)) => {
+            (availability, true)
+        }
+        (None | Some("all"), Some(true)) => (Some("local"), false),
+        (None | Some("all"), Some(false)) => (Some("not-local"), false),
+        _ => (availability, false),
+    }
+}
+
+fn project_query_track(track: Track, fields: &[&str]) -> Value {
+    let values = fields
+        .iter()
+        .map(|&field| {
+            let value = match field {
+                "id" => json!(track.id),
+                "title" => json!(track.title),
+                "artist" => json!(track.artist),
+                "album" => json!(track.album),
+                "albumArtist" => json!(track.album_artist),
+                "provider" => json!(track.provider),
+                "providerId" => json!(track.provider_id),
+                "durationSeconds" => json!(track.duration_seconds),
+                "releaseDate" => json!(track.release_date),
+                "dateAdded" => json!(track.date_added.as_ref().and_then(Value::as_str)),
+                "isrc" => json!(track.isrc),
+                "bpm" => json!(track.bpm),
+                "key" => json!(track.key),
+                "favorite" => json!(track.favorite),
+                "disposition" => json!(track.disposition),
+                "localAvailability" => json!(track.local_availability),
+                "owned" => json!(track.local_availability == "available"),
+                _ => Value::Null,
+            };
+            (field.to_owned(), value)
+        })
+        .collect();
+    Value::Object(values)
+}
+
 fn safe_track(track: Track) -> Value {
     let mut value = serde_json::to_value(track).unwrap_or_else(|_| json!({}));
     strip_file_fields(&mut value);
@@ -10377,7 +10508,7 @@ fn tool_definitions() -> Vec<Value> {
  ("return_youtube_login_to_music","After completing Google sign-in, return the owned YouTube window to Music; requires the Google sign-in origin and a valid YouTube authentication cookie", "control"),
  ("start_managed_provider_background","Enable the confirmed provider session without reopening login", "control"),
  ("stop_managed_provider_session","Stop provider jobs and close the owned login window", "control"),
- ("search_library","Search local library", "read"),("list_tracks_page","Read one filtered and sorted page from a saved library view", "read"),("get_track","Get a library track", "read"),("library_stats","Get library counts", "read"),("list_playlists","List playlists and browser snapshot versions", "read"),("get_playlist","Get playlist tracks and browser versions", "read"),("search_tracks","Search catalog providers", "read"),("search_artists","Search artists", "read"),("get_artist_discography","Get paginated artist discography", "read"),("get_release_editions","Get editions of an artist release", "read"),("get_release_tracks","Get ordered tracks for an artist release", "read"),("get_artist_tracks","Get paginated recordings for an artist", "read"),("get_artist_collaborations","Get paginated artist relationships", "read"),("get_artist_profile","Get public artist profile and saved top tracks", "read"),("wait_for","Wait for an observed playback, operation, download, or analysis condition without changing app state","read"),("get_capabilities","Get agent protocol versions, read-safe feature availability, and tool scopes","read"),("get_app_status","Get application and playback status. Use detail=summary for a compact response.", "read"),("capture_main_ui","Capture only the main Burrata UI as a bounded PNG, without desktop capture or focus changes", "read"),("inspect_playback_layout","Inspect visible player UI geometry and report layout overlaps; read-only, returns no playback metadata", "read"),("inspect_native_output","Inspect consumed PCM statistics for the explicitly enabled synthetic installed-artifact fixture", "read"),("get_live_bpm","Read the opt-in approximate tempo estimate from the latest native playback PCM window; returns null when disabled or unavailable and never edits track metadata", "read"),("resize_app_window","Resize the main application in logical pixels", "control"),("get_song_radio","Get bounded YouTube autoplay Mix recommendations for a track; does not alter playback", "read"),("search_playback_history","Search recent playback history", "read"),("list_playback_history","List recent playback history", "read"),("get_playback_history_entry","Get a playback history entry by session ID", "read"),
+ ("search_library","Search local library", "read"),("list_tracks_page","Read one filtered and sorted page from a saved library view", "read"),("query_tracks","Query a saved library view with a compact field projection, sorting and local ownership filters", "read"),("get_track","Get a library track", "read"),("library_stats","Get library counts", "read"),("list_playlists","List playlists and browser snapshot versions", "read"),("get_playlist","Get playlist tracks and browser versions", "read"),("search_tracks","Search catalog providers", "read"),("search_artists","Search artists", "read"),("get_artist_discography","Get paginated artist discography", "read"),("get_release_editions","Get editions of an artist release", "read"),("get_release_tracks","Get ordered tracks for an artist release", "read"),("get_artist_tracks","Get paginated recordings for an artist", "read"),("get_artist_collaborations","Get paginated artist relationships", "read"),("get_artist_profile","Get public artist profile and saved top tracks", "read"),("wait_for","Wait for an observed playback, operation, download, or analysis condition without changing app state","read"),("get_capabilities","Get agent protocol versions, read-safe feature availability, and tool scopes","read"),("get_app_status","Get application and playback status. Use detail=summary for a compact response.", "read"),("capture_main_ui","Capture only the main Burrata UI as a bounded PNG, without desktop capture or focus changes", "read"),("inspect_playback_layout","Inspect visible player UI geometry and report layout overlaps; read-only, returns no playback metadata", "read"),("inspect_native_output","Inspect consumed PCM statistics for the explicitly enabled synthetic installed-artifact fixture", "read"),("get_live_bpm","Read the opt-in approximate tempo estimate from the latest native playback PCM window; returns null when disabled or unavailable and never edits track metadata", "read"),("resize_app_window","Resize the main application in logical pixels", "control"),("get_song_radio","Get bounded YouTube autoplay Mix recommendations for a track; does not alter playback", "read"),("search_playback_history","Search recent playback history", "read"),("list_playback_history","List recent playback history", "read"),("get_playback_history_entry","Get a playback history entry by session ID", "read"),
  ("discover_music","Search selected music sources with independent result pages", "read"),("poll_music_search","Poll a Soulseek discovery search", "read"),("inspect_source_chapters","Inspect source chapters and register stable chapter tracks", "read"),("get_autotag_status","Get paginated autotag review jobs", "read"),("retry_autotag","Retry an autotag job", "manage"),("repair_download_source_tags","Fill missing tags from the exact completed download source; local-only, no recognition or catalog lookup, identity remains unverified", "manage"),("review_autotag_candidate","Select a catalog candidate for autotag review", "manage"),("apply_autotag_review","Apply approved autotag fields", "manage"),("play_chapter","Play a registered chapter track", "control"),
  ("inspect_spotify_artist_page","Inspect fixed Spotify artist-list guard counts and enums without content or identifiers", "read"),
  ("inspect_spotify_profile_page","Inspect one bounded Spotify profile page or full-profile summary; returns ordered playlist-ID hashes and counts only", "read"),
@@ -10459,7 +10590,7 @@ fn tool_definitions() -> Vec<Value> {
  "get_catalog_release_download_status"=>(json!({"operationId":{"type":"string","format":"uuid","minLength":36,"maxLength":36}}),json!(["operationId"])),
  "repair_spotify_durations_public"|"cancel_public_spotify_duration_repair"|"public_spotify_duration_repair_running"=>(json!({}),json!([])),
  "search_library"=>(json!({"query":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!(["query"])),
- "list_tracks_page"=>(json!({"view":{"type":"string","enum":["library","favorites","shortlist","collections"]},"collectionId":{"type":"string","maxLength":256},"query":{"type":"string","maxLength":500},"sortField":{"type":"string","enum":["sourceOrder","rank","title","artist","album","duration","durationSeconds","releaseDate","dateAdded","bpm","key","plays","views"]},"direction":{"type":"string","enum":["asc","desc"]},"minDurationSeconds":{"type":"integer","minimum":0,"maximum":4294967295u64},"maxDurationSeconds":{"type":"integer","minimum":0,"maximum":4294967295u64},"availability":{"type":"string","enum":["all","local","not-local","missing"]},"provider":{"type":"string","maxLength":80},"offset":{"type":"integer","minimum":0,"maximum":1000000},"limit":{"type":"integer","minimum":1,"maximum":200}}),json!(["view"])),
+ "list_tracks_page"|"query_tracks"=>(json!({"view":{"type":"string","enum":["library","favorites","shortlist","collections"]},"collectionId":{"type":"string","maxLength":256},"query":{"type":"string","maxLength":500},"sortField":{"type":"string","enum":["sourceOrder","rank","title","artist","album","duration","durationSeconds","releaseDate","dateAdded","bpm","key","plays","views"]},"direction":{"type":"string","enum":["asc","desc"]},"minDurationSeconds":{"type":"integer","minimum":0,"maximum":4294967295u64},"maxDurationSeconds":{"type":"integer","minimum":0,"maximum":4294967295u64},"availability":{"type":"string","enum":["all","local","not-local","missing"]},"provider":{"type":"string","maxLength":80},"offset":{"type":"integer","minimum":0,"maximum":1000000},"limit":{"type":"integer","minimum":1,"maximum":200}}),json!(["view"])),
  "search_playback_history"|"list_playback_history"=>(json!({"availability":{"type":"string","enum":["all","downloaded","not-downloaded"]},"query":{"type":"string","maxLength":300},"provider":{"type":"string","maxLength":120,"description":"Exact playback provider filter. Use radio for radio songs or non-radio to exclude them."},"stationId":{"type":"string","maxLength":120,"description":"Filter radio playback history to one station"},"from":{"type":"string","maxLength":64,"description":"Inclusive lower bound as YYYY-MM-DD or RFC3339"},"to":{"type":"string","maxLength":64,"description":"Inclusive upper bound as YYYY-MM-DD or RFC3339"},"sort":{"type":"string","enum":["newest","oldest"]},"sortField":{"type":"string","enum":["title","artist","album","duration","releaseDate","dateAdded","sourceOrder","bpm","key","plays","views"]},"direction":{"type":"string","enum":["asc","desc"]},"minDurationSeconds":{"type":"number","minimum":0},"maxDurationSeconds":{"type":"number","minimum":0},"offset":{"type":"integer","minimum":0,"maximum":1000000},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!([])),
  "get_playback_history_entry"=>(json!({"sessionId":{"type":"string","minLength":1,"maxLength":300}}),json!(["sessionId"])),
  "get_track"=>(json!({"trackId":{"type":"string"}}),json!(["trackId"])),"list_playlists"=>(json!({"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!([])),"get_playlist"=>(json!({"playlistId":{"type":"string"},"snapshotId":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!(["playlistId"])),
@@ -10490,6 +10621,12 @@ fn tool_definitions() -> Vec<Value> {
  "search_audio_sources"=>(json!({"trackId":{"type":"string"},"query":{"type":"string"},"providers":{"type":"array","items":{"type":"string","enum":["youtube","soundcloud","monochrome","bandcamp"]}}}),json!(["providers"])),"inspect_audio_source"=>(json!({"trackId":{"type":"string"},"candidate":{"type":"object"}}),json!(["trackId","candidate"])),"assess_download_source"=>(json!({"trackId":{"type":"string","minLength":1,"maxLength":300},"candidate":{"type":"object","description":"Explicit provider candidate; track identity is loaded from the saved library entry"}}),json!(["trackId","candidate"])),"browse_soulseek_directory"=>(json!({"username":{"type":"string","minLength":1,"maxLength":128},"directory":{"type":"string","minLength":1,"maxLength":2048}}),json!(["username","directory"])),"set_playback_diagnostics_enabled"=>(json!({"enabled":{"type":"boolean"}}),json!(["enabled"])),"start_slskd_search"=>(json!({"query":{"type":"string"}}),json!(["query"])),"get_slskd_search"|"cancel_slskd_search"=>(json!({"searchId":{"type":"string"}}),json!(["searchId"])),"download_candidate"=>(json!({"trackId":{"type":"string"},"candidate":{"type":"object"},"formatId":{"type":"string"},"outputProfile":{"type":"string","enum":["source","mp3"]},"chapterIds":{"type":"array","items":{"type":"string"}},"playlistContext":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":300},"name":{"type":"string","minLength":1,"maxLength":160}},"required":["id","name"],"additionalProperties":false},"disposition":{"type":"object","properties":{"mode":{"type":"string","enum":["keep","replace"]},"targetAssetId":{"type":"string"},"expectedHash":{"type":"string"}},"required":["mode"],"additionalProperties":false},"idempotencyKey":{"type":"string"}}),json!(["trackId","candidate"])),
  "retry_download"|"cancel_download"=>(json!({"jobId":{"type":"string"}}),json!(["jobId"])),"download_jobs"|"analysis_status"=>(json!({"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!([])),"export_mixxx_playlist"=>(json!({"playlistId":{"type":"string"}}),json!(["playlistId"])),"analyze_library"=>(json!({"assetIds":{"type":"array","items":{"type":"string"}},"force":{"type":"boolean"}}),json!([])),_ => (json!({}),json!([]))};
  let mut input_schema=json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
+ if name=="query_tracks" {
+    input_schema["required"]=json!([]);
+    input_schema["properties"]["view"]["default"]=json!("library");
+    input_schema["properties"]["fields"]=json!({"type":"array","minItems":1,"maxItems":QUERY_TRACK_FIELDS.len(),"uniqueItems":true,"items":{"type":"string","enum":QUERY_TRACK_FIELDS}});
+    input_schema["properties"]["owned"]=json!({"type":"boolean","description":"Whether the listing has a playable local copy, under the library matching policy"});
+ }
  if name=="explain_playback_failure" { input_schema["oneOf"]=json!([{"required":["operationId"]},{"required":["historyEntryId"]}]); }
  if matches!(name, "set_download_layout" | "add_tracks_to_playlist" | "create_playlist" | "retry_download") {
     input_schema["properties"]["dryRun"]=json!({"type":"boolean","default":false,"description":"Return the planned change without applying it"});
@@ -12125,6 +12262,69 @@ mod tests {
                 "accepted {arguments}"
             );
         }
+    }
+
+    #[test]
+    fn query_tracks_projects_only_requested_safe_fields_and_intersects_ownership() {
+        let tool = tool_definitions()
+            .into_iter()
+            .find(|tool| tool["name"] == "query_tracks")
+            .unwrap();
+        assert_eq!(tool_scope("query_tracks"), Some("read"));
+        assert_eq!(tool["inputSchema"]["required"], json!([]));
+        assert_eq!(tool["inputSchema"]["properties"]["limit"]["maximum"], 200);
+        assert_eq!(
+            tool["inputSchema"]["properties"]["fields"]["items"]["enum"],
+            json!(QUERY_TRACK_FIELDS)
+        );
+        assert_eq!(
+            query_track_fields(&json!({})).unwrap(),
+            DEFAULT_QUERY_TRACK_FIELDS
+        );
+        for fields in [
+            json!([]),
+            json!(["title", "title"]),
+            json!(["provenance"]),
+            json!(["localPath"]),
+            json!([42]),
+        ] {
+            assert!(
+                query_track_fields(&json!({"fields":fields})).is_err(),
+                "{fields}"
+            );
+        }
+        let args = json!({"fields":["title","owned","dateAdded"]});
+        let track = Track {
+            title: "Test track".into(),
+            local_availability: "available".into(),
+            local_path: Some("/private/track.flac".into()),
+            date_added: Some(json!({"localPath":"/private/track.flac"})),
+            ..Track::default()
+        };
+        assert_eq!(
+            project_query_track(track, &query_track_fields(&args).unwrap()),
+            json!({"title":"Test track","owned":true,"dateAdded":null}),
+        );
+        assert_eq!(
+            query_track_availability(None, Some(true)),
+            (Some("local"), false)
+        );
+        assert_eq!(
+            query_track_availability(Some("all"), Some(false)),
+            (Some("not-local"), false)
+        );
+        assert_eq!(
+            query_track_availability(Some("missing"), Some(false)),
+            (Some("missing"), false)
+        );
+        assert_eq!(
+            query_track_availability(Some("missing"), Some(true)),
+            (Some("missing"), true)
+        );
+        assert_eq!(
+            query_track_availability(Some("local"), Some(false)),
+            (Some("local"), true)
+        );
     }
 
     #[test]
