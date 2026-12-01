@@ -3,6 +3,7 @@
 // Tauri embeds its manifest in binaries, but not the library unit-test runner.
 // Use the same generated resource so Windows selects Common Controls v6 before
 // resolving TaskDialogIndirect. This does not affect production library builds.
+// Phase 1b warm-cache verification benchmark trigger (no functional change).
 #[cfg(all(test, target_os = "windows", target_env = "msvc"))]
 #[link(name = "resource", kind = "static", modifiers = "-bundle")]
 extern "C" {}
