@@ -526,6 +526,26 @@ fn parse_ui_navigation_request(arguments: &Value) -> Result<UiNavigationTarget, 
     }
     Err(ToolError::bad("UI navigation target is invalid"))
 }
+fn sanitize_navigation_timings(timings: &Value) -> Option<Value> {
+    let object = timings.as_object().filter(|object| object.len() == 3)?;
+    let clock_mark = |key| {
+        object
+            .get(key)?
+            .as_f64()
+            .filter(|value| value.is_finite() && (0.0..=9_007_199_254_740_991.0).contains(value))
+    };
+    let route_start = clock_mark("routeStartMs")?;
+    let first_content = clock_mark("firstContentMs")?;
+    let settled = clock_mark("settledMs")?;
+    (route_start <= first_content && first_content <= settled).then(|| {
+        json!({
+            "routeStartMs": route_start,
+            "firstContentMs": first_content,
+            "settledMs": settled,
+        })
+    })
+}
+
 fn sanitize_ui_navigation_completion(
     expected: &UiNavigationTarget,
     destination: &str,
@@ -4726,6 +4746,7 @@ impl AutomationService {
         track_count: Option<usize>,
         collection_revision: Option<&str>,
         classical_page: Option<&Value>,
+        navigation_timings: Option<&Value>,
     ) {
         let pending = self
             .ui_navigation_pending
@@ -4780,6 +4801,13 @@ impl AutomationService {
                             .ok_or_else(|| {
                                 "Composer page completion omitted the opened composer".to_string()
                             })?;
+                    }
+                    if status == "complete" {
+                        if let Some(timings) =
+                            navigation_timings.and_then(sanitize_navigation_timings)
+                        {
+                            result["navigationTimings"] = timings;
+                        }
                     }
                     Ok(result)
                 });
@@ -12667,6 +12695,26 @@ mod tests {
             queue["inputSchema"]["properties"]["origin"]["enum"],
             json!(["userQueued", "context"])
         );
+    }
+
+    #[test]
+    fn navigation_completion_accepts_only_three_ordered_clock_marks() {
+        let timings = json!({
+            "routeStartMs": 82_000.25,
+            "firstContentMs": 82_024.75,
+            "settledMs": 82_024.75,
+        });
+        assert_eq!(sanitize_navigation_timings(&timings), Some(timings.clone()));
+        for malformed in [
+            json!({"routeStartMs":0,"firstContentMs":2,"settledMs":1}),
+            json!({"routeStartMs":-1,"firstContentMs":2,"settledMs":3}),
+            json!({"routeStartMs":0,"settledMs":3}),
+            json!({"routeStartMs":0,"firstContentMs":"2","settledMs":3}),
+            json!({"routeStartMs":0,"firstContentMs":2,"settledMs":3,"routeTitle":"private"}),
+            json!({"routeStartMs":0,"firstContentMs":2,"settledMs":1e30}),
+        ] {
+            assert!(sanitize_navigation_timings(&malformed).is_none());
+        }
     }
 
     #[test]

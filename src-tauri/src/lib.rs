@@ -4655,6 +4655,7 @@ fn automation_ui_navigation_complete(
     track_count: Option<usize>,
     collection_revision: Option<String>,
     classical_page: Option<serde_json::Value>,
+    navigation_timings: Option<serde_json::Value>,
 ) {
     state.automation.complete_ui_navigation_request(
         &request_id,
@@ -4664,6 +4665,7 @@ fn automation_ui_navigation_complete(
         track_count,
         collection_revision.as_deref(),
         classical_page.as_ref(),
+        navigation_timings.as_ref(),
     );
 }
 
