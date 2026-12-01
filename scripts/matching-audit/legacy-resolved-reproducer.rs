@@ -7,7 +7,7 @@ mod legacy_discogs_credit;
 mod matching;
 #[path = "../../src-tauri/src/models.rs"]
 mod models;
-#[path = "src/playback_diagnostics.rs"]
+#[path = "../standalone_playback_diagnostics.rs"]
 mod playback_diagnostics;
 #[path = "../../src-tauri/src/recording_filename.rs"]
 mod recording_filename;
