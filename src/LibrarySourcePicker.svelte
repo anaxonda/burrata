@@ -13,8 +13,8 @@
     ...(servers.jellyfin ? [{ id: "jellyfin", label: "Jellyfin" }] : []),
     ...(servers.subsonic ? [{ id: "subsonic", label: "Subsonic" }] : []),
   ]);
-  const selected = $derived(value === "all" || value === "" ? options.map(option => option.id)
-    : value === "__saved__" ? ["saved"] : value.split(",").filter(id => options.some(option => option.id === id)));
+  const explicit = $derived(value === "__saved__" ? ["saved"] : value.split(",").filter(id => options.some(option => option.id === id)));
+  const selected = $derived(value === "none" ? [] : explicit.length ? explicit : options.map(option => option.id));
   const caption = $derived(selected.length === 0 ? "No sources"
     : selected.length === 1 ? (options.find(option => option.id === selected[0])?.label ?? "Local library")
     : selected.length === options.length ? "All sources"

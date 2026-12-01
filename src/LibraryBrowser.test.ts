@@ -236,7 +236,7 @@ describe('saved library views', () => {
     });
     const initialState: LibraryBrowserState = {
       ...initialLibraryBrowserState(), tab: 'artists', artistLayout: 'list', query: 'Nipsey',
-      entitySource: 'discogs', entitySort: 'tracks', entityDescending: true, loadedCount: 400, scroll: 80,
+      entityAddedFrom: 'discogs', entitySort: 'tracks', entityDescending: true, loadedCount: 400, scroll: 80,
     };
     const state = writable(initialState);
     const onNavigate = vi.fn((next: LibraryBrowserState) => state.set(next));
@@ -250,7 +250,7 @@ describe('saved library views', () => {
     await settle();
 
     expect(call).toHaveBeenLastCalledWith('list_library_entities', expect.objectContaining({
-      kind: 'artist', artistGrouping: 'credited', query: 'Nipsey', source: 'discogs',
+      kind: 'artist', artistGrouping: 'credited', query: 'Nipsey', source: null, addedFrom: 'discogs',
       sort: 'tracks', descending: true, limit: 200, offset: 0,
     }));
     expect(model.current).toMatchObject({ artistLayout: 'list', loadedCount: 200, scroll: 0 });
