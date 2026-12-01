@@ -2,7 +2,7 @@
 //! Names only find candidates; they never establish identity.
 use crate::artists::{ArtistCredentials, ArtistRef, ArtistService};
 use futures_util::{stream, StreamExt};
-use std::time::Duration;
+use std::{future::Future, time::Duration};
 use url::Url;
 
 const CROSSWALK_CACHE: &str = "artists.catalog-identity.provider-mbid.v1";
@@ -192,28 +192,27 @@ enum FallbackLookupOutcome {
 /// restricted relation types) -> link-verified name-search fallback (including
 /// `expand_youtube_links` for YouTube Music) -> none (24 h negative cache only
 /// when `/ws/2/url` returned 404 and the fallback cleanly found nothing).
+/// A URL response rejected by the relation verifier ends the lookup.
 pub(crate) async fn lookup(
     service: &ArtistService,
     artist: &ArtistRef,
     name: &str,
 ) -> Vec<ArtistRef> {
-    lookup_with_youtube_expander(service, artist, name, |links| {
-        Box::pin(expand_youtube_links(links))
+    lookup_with_youtube_expander(service, artist, name, |links| async move {
+        expand_youtube_links(&links).await
     })
     .await
 }
 
-pub(crate) async fn lookup_with_youtube_expander<'a, F>(
-    service: &'a ArtistService,
-    artist: &'a ArtistRef,
-    name: &'a str,
+pub(crate) async fn lookup_with_youtube_expander<F, Fut>(
+    service: &ArtistService,
+    artist: &ArtistRef,
+    name: &str,
     expand_youtube: F,
 ) -> Vec<ArtistRef>
 where
-    F: Fn(
-            &'a [String],
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send + 'a>>
-        + Copy,
+    F: Fn(Vec<String>) -> Fut + Copy,
+    Fut: Future<Output = Vec<String>> + Send,
 {
     let Some(canonical_id) = canonical_provider_id(artist) else {
         return vec![];
@@ -292,17 +291,15 @@ where
     }
 }
 
-async fn lookup_by_name_fallback_with_expander<'a, F>(
-    service: &'a ArtistService,
-    artist: &'a ArtistRef,
-    name: &'a str,
+async fn lookup_by_name_fallback_with_expander<F, Fut>(
+    service: &ArtistService,
+    artist: &ArtistRef,
+    name: &str,
     expand_youtube: F,
 ) -> FallbackLookupOutcome
 where
-    F: Fn(
-            &'a [String],
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send + 'a>>
-        + Copy,
+    F: Fn(Vec<String>) -> Fut + Copy,
+    Fut: Future<Output = Vec<String>> + Send,
 {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 120 {
@@ -326,7 +323,7 @@ where
         let matched_url = if let Some(url) = direct {
             Some(url)
         } else if artist.provider == "youtube-music" {
-            let expanded = expand_youtube(&links).await;
+            let expanded = expand_youtube(links).await;
             expanded
                 .iter()
                 .find(|link| matches_artist_link(artist, link))
@@ -942,7 +939,7 @@ mod tests {
                     })
                     .into_iter()
                     .collect();
-                Box::pin(async move { expanded })
+                async move { expanded }
             })
             .await;
         assert_eq!(

@@ -1,7 +1,7 @@
 //! Demand-driven raw evidence acquisition. All playback identity gates remain in
 //! artist_credit_aliases; search results are locators, never identity proof.
 use crate::{artist_credit_aliases as aliases, models::Track, Store};
-use reqwest::Client;
+use reqwest::{Client, Url};
 use serde_json::{json, Value};
 use sha2::Digest;
 use std::{collections::BTreeSet, sync::OnceLock, time::Duration};
