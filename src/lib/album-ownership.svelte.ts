@@ -9,7 +9,7 @@ interface AlbumOwnershipInput {
   partial?: boolean;
 }
 
-export function albumOwnershipCounts(albums: () => readonly AlbumOwnershipInput[]) {
+export function albumOwnershipCounts(albums: () => readonly AlbumOwnershipInput[], throttleMs = 0) {
   const cache = createOwnershipCache(call);
   const empty = new Set<string>();
   let snapshots = $state<Record<string, { label?: string; ids: ReadonlySet<string> }>>({});
@@ -27,8 +27,7 @@ export function albumOwnershipCounts(albums: () => readonly AlbumOwnershipInput[
     void revision;
     const loaded = albums().filter(item => item.tracks.length);
     let active = true;
-    if (!loaded.length) snapshots = {};
-    else void cache.read(loaded.flatMap(item => item.tracks)).then(decisions => {
+    const check = () => void cache.read(loaded.flatMap(item => item.tracks)).then(decisions => {
       if (!active) return;
       let offset = 0;
       const counts: typeof snapshots = {};
@@ -44,7 +43,11 @@ export function albumOwnershipCounts(albums: () => readonly AlbumOwnershipInput[
       }
       snapshots = counts;
     });
-    return () => { active = false; };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (!loaded.length) snapshots = {};
+    else if (throttleMs) timer = setTimeout(check, throttleMs);
+    else check();
+    return () => { active = false; clearTimeout(timer); };
   });
   return { label: (key: string) => snapshots[key]?.label, ids: (key: string) => snapshots[key]?.ids ?? empty };
 }

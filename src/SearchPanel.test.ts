@@ -312,6 +312,44 @@ describe("SearchPanel", () => {
     expect(apiCall.mock.calls.filter(([command]) => command === "local_ownership")).toHaveLength(1);
   });
 
+  it("waits for visible album cards and coalesces their ownership reads", async () => {
+    const observed = new Map<Element, IntersectionObserverCallback>();
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(element: Element) { observed.set(element, this.callback); }
+      unobserve(element: Element) { observed.delete(element); }
+      disconnect() {}
+    });
+    try {
+      const release = {
+        release: { provider: "musicbrainz", id: "release" },
+        title: "Visible Album",
+        sourceUrl: "https://musicbrainz.org/release/release",
+        trackCount: 1,
+        tracks: [{ title: "One", sourceUrl: "https://musicbrainz.org/recording/00000000-0000-4000-8000-000000000021" }],
+        credits: [],
+      };
+      apiCall.mockImplementation(async command => command === "local_ownership"
+        ? [{ kind: "track", status: "owned", localAssetId: "local", copies: 1 }] : {});
+      const target = render({
+        query: "Album", initialSources: ["musicbrainz"],
+        availableSources: [{ id: "musicbrainz", name: "MusicBrainz", kinds: ["album"] }],
+        searchSource: async () => ({ complete: true, results: [{ id: "release", kind: "album", sourceId: "musicbrainz", title: release.title, data: release }] }),
+      });
+      await settle();
+      const card = target.querySelector("article.result-row")!;
+      const readCount = () => apiCall.mock.calls.filter(([command]) => command === "local_ownership").length;
+      expect(card).not.toBeNull();
+      expect(readCount()).toBe(0);
+      observed.get(card)!([{ target: card, isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+      expect(readCount()).toBe(0);
+      await vi.waitFor(() => expect(card.textContent).toContain("1 of 1 owned"));
+      expect(readCount()).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("retries a failed matched catalog-link batch only once", async () => {
     storage.set("burrata.discovery.search-scope.v2", JSON.stringify({ mode: "online", sourceId: "custom", sourceIds: ["musicbrainz", "youtube-music"], merged: true }));
     apiCall.mockImplementation((command) => command === "catalog_search_identity_links" ? Promise.reject(new Error("temporary")) : Promise.resolve({}));

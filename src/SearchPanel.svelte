@@ -2,6 +2,7 @@
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   import { onDestroy, onMount, tick, untrack } from "svelte";
+  import { createOwnershipVisibility, observeOwnershipCard } from "./lib/ownership-visibility.svelte";
   import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
   import { createOwnershipCache, ownedTrackIds, readOwnedLocalCopies, releaseRecordingIdentities } from "./lib/local-ownership";
   import type { ArtistRef, ArtistReleaseRef, ArtistSearchResult } from "./lib/artist-types";
@@ -1398,13 +1399,14 @@
     const group = mergedGroupByRow.get(identity(row));
     return group ? preferredPlaybackRow(group.items) : row;
   }
+  const ownershipVisibility = createOwnershipVisibility();
   const albumOwnership = albumOwnershipCounts(() => displayedSources.flatMap(source =>
     (rowsBySource[source.id] ?? []).flatMap(row => {
       const release = row.kind === "album" ? rowAlbum(row) : null;
-      if (!release) return [];
+      if (!release || !ownershipVisibility.has(release.sourceUrl)) return [];
       const tracks = releaseRecordingIdentities(release);
       return tracks.length ? [{ key: release.sourceUrl, tracks, total: release.trackCount }] : [];
-    })));
+    })), 150);
   const searchOwnership = createOwnershipCache(call);
   let searchLibraryMembership = $state<Set<string>>(new Set());
   let ownedLocalCopies = $state<Track[]>([]);
@@ -2191,7 +2193,8 @@
             {@const artwork = safeArtworkUrls([lazyImage, row.artworkUrl,
               ...(Array.isArray(albumArtwork) ? albumArtwork.slice(0, 6) : []),
               row.kind === "album" ? musicBrainzCover(row.url) : null])}
-            <article class="result-row" data-merged-row-key={mergedMode ? resultKey(row) : undefined} onfocusin={() => noteMergedFocus(row)} use:observeMusicBrainzArtwork={row} class:expanded={expanded[identity(row)]} oncontextmenu={track && onContext ? (event) => { event.preventDefault(); openResultActions(track, row, event); } : (event) => openAlbumSourceMenu(row, event)}>
+            {@const ownershipRelease = row.kind === "album" ? rowAlbum(row) : null}
+            <article class="result-row" use:observeOwnershipCard={ownershipRelease ? { key: ownershipRelease.sourceUrl, observe: ownershipVisibility.observe } : undefined} data-merged-row-key={mergedMode ? resultKey(row) : undefined} onfocusin={() => noteMergedFocus(row)} use:observeMusicBrainzArtwork={row} class:expanded={expanded[identity(row)]} oncontextmenu={track && onContext ? (event) => { event.preventDefault(); openResultActions(track, row, event); } : (event) => openAlbumSourceMenu(row, event)}>
               <div class="result-main">
                 {#if !track}<div class="result-title">{#if artwork.length}<span class="search-result-art" class:portrait={["artist", "profile", "channel"].includes(row.kind)} aria-hidden="true"><ArtworkImage urls={artwork} /></span>{/if}<span class="kind-badge">{row.kind === "video" || row.kind === "set" ? "Video / set" : row.kind}</span>{#if nonTrackAction(row)}<button class="open-result" aria-label={`${nonTrackAction(row)}: ${row.title}`} title={row.title} aria-keyshortcuts={hasSourceMenu(row) ? "Shift+F10" : undefined} onkeydown={(event) => {
                   if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) openAlbumSourceMenu(row, event);

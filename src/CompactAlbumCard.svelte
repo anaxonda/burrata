@@ -1,12 +1,13 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
+  import { observeOwnershipCard, type OwnershipVisibilityTarget } from "./lib/ownership-visibility.svelte";
   import { dismissDetails } from "./lib/dismiss-details";
   import type { ArtworkLookup } from "./lib/visible-artwork";
 
   let {
     title, artist, artwork, artworkLookup, layout, expanded, loading = false, playDisabled = false, playLabel = "Play album", playAccessibleName,
-    class: className = "", metadata, menu, tracks, status, onPlay, onTracks, onTitle, onArtist,
+    class: className = "", ownershipVisibility, metadata, menu, tracks, status, onPlay, onTracks, onTitle, onArtist,
   }: {
     title: string;
     artist: string;
@@ -19,6 +20,7 @@
     playLabel?: string;
     playAccessibleName?: string;
     class?: string;
+    ownershipVisibility?: OwnershipVisibilityTarget;
     metadata?: Snippet;
     menu: Snippet;
     tracks: Snippet;
@@ -63,7 +65,7 @@
 </script>
 
 <article class={`compact-album-card ${className}`} class:grid={layout === "grid"} class:expanded
-  aria-busy={loading} oncontextmenu={openMenu}>
+  aria-busy={loading} use:observeOwnershipCard={ownershipVisibility} oncontextmenu={openMenu}>
   <div class="album-head">
     <div class="card-art" aria-hidden="true"><ArtworkImage urls={artwork} {artworkLookup} /></div>
     <div class="album-copy release-info">

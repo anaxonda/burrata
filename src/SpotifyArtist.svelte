@@ -361,7 +361,7 @@
     ...albums.flatMap(album => loadedOwnershipAlbums[album.id] ? [{ key: album.id, tracks: loadedOwnershipAlbums[album.id], total: album.totalTracks }] : []),
     ...(albumPage && !loadedOwnershipAlbums[albumPage.album.id]
       ? [{ key: albumPage.album.id, tracks, total: albumPage.album.totalTracks, partial: !albumTracksComplete }] : []),
-  ]);
+  ], 150);
 
   async function showInlineAlbum(album: Album) {
     clearInlineAlbum();

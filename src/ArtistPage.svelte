@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { createOwnershipVisibility } from "./lib/ownership-visibility.svelte";
   import { releaseRecordingIdentities } from "./lib/local-ownership";
   import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
   import ListGridToggle from "./ListGridToggle.svelte";
@@ -279,10 +280,13 @@
   let releaseEditionErrors = $state<Record<string, string>>({});
   let loadingRelease = $state<Record<string, boolean>>({});
   let albumSaveState = $state<Record<string, { status: "saving" | "saved" | "error"; message: string }>>({});
-  const ownership = albumOwnershipCounts(() => section === "releases" ? [...combinedReleaseItems, ...Object.values(releaseEditionPages).flatMap(page => page.items)].flatMap(release => {
-    const loaded = releaseTrackCache[release.sourceUrl] ?? releaseRecordingIdentities(release);
-    return loaded.length ? [{ key: release.sourceUrl, tracks: loaded, total: release.trackCount }] : [];
-  }) : []);
+  const ownershipVisibility = createOwnershipVisibility();
+  const ownership = albumOwnershipCounts(() => section === "releases"
+    ? dedupeReleases([...combinedReleaseItems, ...Object.values(releaseEditionPages).flatMap(page => page.items)]).flatMap(release => {
+      if (!ownershipVisibility.has(release.sourceUrl) && expandedEditionUrl !== release.sourceUrl) return [];
+      const loaded = releaseTrackCache[release.sourceUrl] ?? releaseRecordingIdentities(release);
+      return loaded.length ? [{ key: release.sourceUrl, tracks: loaded, total: release.trackCount }] : [];
+    }) : [], 150);
   let albumActionState = $state<Record<string, { busy: boolean; message: string }>>({});
   let releaseLoadErrors = $state<Record<string, string>>({});
   type ReleaseTrackLoad = {
@@ -1776,7 +1780,7 @@
           ? release.releaseDate ?? loadedReleaseTracks.find(track => track.provider === "bandcamp" && /^\d{4}-\d{2}-\d{2}$/.test(track.releaseDate ?? ""))?.releaseDate ?? release.year
           : release.year}
         {@const artworkSources = [...(artworkTrack ? trackArtworkSources(artworkTrack) : []), ...(release.artworkUrls ?? []), musicBrainzCover(release.sourceUrl)]}
-        <CompactAlbumCard class="release-card" layout={discographyLayout} title={release.title}
+        <CompactAlbumCard class="release-card" ownershipVisibility={{ key: release.sourceUrl, observe: ownershipVisibility.observe }} layout={discographyLayout} title={release.title}
           artist={release.credits.map((credit, index) => credit.name + (index < release.credits.length - 1 ? credit.joinPhrase || ", " : "")).join("") || selectedArtist.name}
           artwork={artworkSources} expanded={expandedRelease === group.key} loading={Boolean(loadingRelease[release.sourceUrl])}
           playDisabled={!getReleaseTracks || !onPlayTrack || !canUseReleasePlayback(release)} onPlay={() => void playRelease(release)}
@@ -1812,7 +1816,7 @@
               {/if}
             {/if}
             {#if !ownership.label(release.sourceUrl) && !releaseTrackCache[release.sourceUrl] && getReleaseTracks}
-              <button class="secondary" type="button" disabled={loadingRelease[release.sourceUrl]} onclick={() => void loadReleaseTracks(release)}>Check ownership</button>
+              <button class="secondary" type="button" disabled={loadingRelease[release.sourceUrl]} onclick={() => { ownershipVisibility.mark(release.sourceUrl); void loadReleaseTracks(release); }}>Check ownership</button>
             {/if}
             {#if onQueueTracks}
               <button class="secondary" aria-label={`Play album ${release.title} next`} onclick={() => void queueRelease(release, "next")} disabled={!getReleaseTracks || loadingRelease[release.sourceUrl] || !canUseReleasePlayback(release)}>Play next</button>
