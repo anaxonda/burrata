@@ -12,7 +12,7 @@
   import { hasExplicitSourceLock } from "./lib/source-lock";
   const loadLibraryBrowser = () => import("./LibraryBrowser.svelte").then(module => module.default);
   const loadSubsonicLibrary = () => import("./SubsonicLibrary.svelte").then(module => module.default);
-  import { initialLibraryBrowserState, LIBRARY_ORIGIN_OPTIONS, releaseLibraryEntity, saveCompleteLibraryAlbum, completeLibraryAlbumTrackCount, matchesLibraryCopySource, type LibraryBrowserState, type LibraryEntity } from "./lib/library";
+  import { initialLibraryBrowserState, LIBRARY_ORIGIN_OPTIONS, normalizeLibraryTrackProviderFilter, releaseLibraryEntity, saveCompleteLibraryAlbum, completeLibraryAlbumTrackCount, matchesLibraryCopySource, type LibraryBrowserState, type LibraryEntity } from "./lib/library";
   import { serverLibraryEntityId } from "./lib/subsonic";
   let libraryBrowser = $state<LibraryBrowserState>(initialLibraryBrowserState());
   const mediaServerScope = $derived(libraryBrowser.tab === "subsonic" ?
@@ -2935,7 +2935,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       if (localPrefixRefreshHandled < localPrefixRefreshRevision) void drainLocalPrefixRefreshes();
     }
   }
-  function localPageOptions() { return {view,collectionId:view==="collections"?collectionId:null,query:appliedFilter,sortField:sort==="rank"?"sourceOrder":sort==="durationSeconds"?"duration":sort,direction:descending?"desc":"asc",minDurationSeconds:parseDurationBound(durationMinimum),maxDurationSeconds:parseDurationBound(durationMaximum),availability:localFilter,provider:view==="library"?librarySource:"all",...(view==="library"&&settings.showLibraryCatalogFilter===true&&libraryAddedFrom?{addedFrom:libraryAddedFrom}:{})}; }
+  function localPageOptions() { return {view,collectionId:view==="collections"?collectionId:null,query:appliedFilter,sortField:sort==="rank"?"sourceOrder":sort==="durationSeconds"?"duration":sort,direction:descending?"desc":"asc",minDurationSeconds:parseDurationBound(durationMinimum),maxDurationSeconds:parseDurationBound(durationMaximum),availability:localFilter,provider:view==="library"?normalizeLibraryTrackProviderFilter(librarySource):"all",...(view==="library"&&settings.showLibraryCatalogFilter===true&&libraryAddedFrom?{addedFrom:libraryAddedFrom}:{})}; }
   // Tests drive the filter synchronously; the pause only matters for real typing.
   const LIBRARY_FILTER_DEBOUNCE_MS = import.meta.env.MODE === "test" ? 0 : 220;
   let legacyArtistAssetsCache: LocalAsset[] | null = null;

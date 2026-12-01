@@ -49,6 +49,9 @@ describe("library availability & origin helpers", () => {
     expect(matchesLibraryCopySource("jellyfin", "saved")).toBe(false);
     expect(matchesLibraryCopySource("spotify", "saved")).toBe(true);
     expect(matchesLibraryCopySource("subsonic", "saved,subsonic")).toBe(true);
+    expect(matchesLibraryCopySource("spotify", "musicbrainz")).toBe(true);
+    expect(matchesLibraryCopySource("jellyfin", "musicbrainz")).toBe(true);
+    expect(matchesLibraryCopySource("spotify", "none")).toBe(false);
     expect(libraryOriginLabel("import")).toBe("Browser import");
     expect(libraryOriginLabel("lastfm")).toBe("Last.fm");
     expect(libraryOriginLabel("beatport")).toBe("Beatport");

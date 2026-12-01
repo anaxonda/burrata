@@ -2118,11 +2118,14 @@ impl Store {
             album_match
         };
         let saved_members = "FROM library_entity_tracks t JOIN catalog_listings l ON l.id=t.listing_id WHERE t.entity_id=e.id AND l.in_library=1";
-        let source = source.filter(|value| !value.trim().is_empty());
+        let source = source
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .filter(|value| {
+                *value == "__saved__"
+                    || server_library::SourceSelection::for_library_source(value).is_some()
+            });
         let selection = source.and_then(server_library::SourceSelection::for_library_source);
-        let uses_location = source.is_none() || source == Some("__saved__") || selection.is_some();
-        let added_from = if uses_location { added_from } else { source };
-        let source = if uses_location { source } else { None };
         let source_condition = if let Some(selection) = selection {
             let mut conditions = vec!["0".to_owned()];
             if selection.saved {
@@ -3249,17 +3252,18 @@ mod tests {
             .iter()
             .any(|track| track.id == legacy.id));
         let combinations = store
-            .list_library_entities_filtered(
+            .list_library_entities_by_source(
                 "artist",
                 None,
                 "Nipsey",
-                Some("spotify"),
+                None,
                 None,
                 "name",
                 false,
                 1,
                 0,
                 ArtistGrouping::Credited,
+                Some("spotify"),
             )
             .unwrap();
         assert_eq!(combinations.total, 1);
@@ -4003,17 +4007,18 @@ mod tests {
         assert_eq!(albums.items[0].track_count, 1);
         assert_eq!(
             store
-                .list_library_entities_filtered(
+                .list_library_entities_by_source(
                     "album",
                     None,
                     "",
-                    Some("__metadata__"),
+                    None,
                     None,
                     "name",
                     false,
                     200,
                     0,
                     ArtistGrouping::Individual,
+                    Some("__metadata__"),
                 )
                 .unwrap()
                 .total,
@@ -4289,17 +4294,37 @@ mod tests {
         );
         assert_eq!(
             store
-                .list_library_entities_filtered(
+                .list_library_entities_by_source(
                     "album",
                     None,
                     "",
-                    Some("spotify"),
+                    Some("musicbrainz"),
                     Some("1998"),
                     "year",
                     false,
                     200,
                     0,
                     ArtistGrouping::Individual,
+                    None,
+                )
+                .unwrap()
+                .total,
+            2
+        );
+        assert_eq!(
+            store
+                .list_library_entities_by_source(
+                    "album",
+                    None,
+                    "",
+                    None,
+                    Some("1998"),
+                    "year",
+                    false,
+                    200,
+                    0,
+                    ArtistGrouping::Individual,
+                    Some("spotify"),
                 )
                 .unwrap()
                 .total,

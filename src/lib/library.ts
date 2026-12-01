@@ -125,10 +125,37 @@ export async function saveCompleteLibraryAlbum(
 }
 
 
+const LIBRARY_COPY_LOCATIONS = new Set(["saved", "jellyfin", "subsonic"]);
+
+/**
+ * Normalize a Library "Sources" value into copy-location IDs (`null` for all
+ * locations, `[]` for `"none"`, or recognized location IDs). Unrecognized legacy
+ * origin values (`"musicbrainz"`, `"discogs"`, etc.) map to `null` (all locations).
+ */
+export function libraryCopySourceSelection(selection: string): string[] | null {
+  const trimmed = selection.trim();
+  if (!trimmed || trimmed === "all" || trimmed === "personal") return null;
+  if (trimmed === "none") return [];
+  if (trimmed === "__saved__") return ["saved"];
+  const parts = trimmed.split(",");
+  if (!parts.every(part => LIBRARY_COPY_LOCATIONS.has(part))) return null;
+  return [...new Set(parts)];
+}
+
+export function normalizeLibraryTrackProviderFilter(selection: string): string {
+  const trimmed = selection.trim();
+  if (trimmed === "local") return "local";
+  const selected = libraryCopySourceSelection(trimmed);
+  if (selected === null) return "all";
+  if (selected.length === 0) return "none";
+  return selected.join(",");
+}
+
 export function matchesLibraryCopySource(provider: string | undefined, selection: string): boolean {
-  if (!selection || selection === "all") return true;
+  const allowed = libraryCopySourceSelection(selection);
+  if (allowed === null) return true;
   const source = provider === "jellyfin" || provider === "subsonic" ? provider : "saved";
-  return (selection === "__saved__" ? "saved" : selection).split(",").includes(source);
+  return allowed.includes(source);
 }
 
 export const LIBRARY_ORIGIN_OPTIONS: ReadonlyArray<{ id: string; label: string }> = [

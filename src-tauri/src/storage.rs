@@ -3902,8 +3902,19 @@ impl Store {
         let conn = self.lock_connection()?;
         #[cfg(test)]
         let lock_wait_micros = lock_started.map_or(0, |started| started.elapsed().as_micros());
+        let provider = if view == "library" {
+            provider
+                .map(str::trim)
+                .filter(|value| !value.is_empty() && *value != "all")
+                .filter(|value| {
+                    matches!(*value, "local" | "personal")
+                        || server_library::SourceSelection::for_library_source(value).is_some()
+                })
+        } else {
+            provider
+        };
         let include_server_catalog = matches!(view, "library" | "works")
-            && !matches!(provider, Some("personal" | "saved"))
+            && !matches!(provider, Some("personal" | "saved" | "__saved__"))
             && server_library::has_visible_catalog(&conn)?;
         let needs_effective_metadata = query.is_some_and(|value| !value.trim().is_empty())
             || min_duration_seconds.is_some()
@@ -4369,7 +4380,7 @@ impl Store {
                 conditions.push(format!("({track_origin} IS NULL OR {track_origin}='')"));
             } else {
                 conditions.push(format!("{track_origin}=unicode_lower(?)"));
-                values.push(origin.into());
+                values.push(origin.to_owned().into());
             }
         }
         let where_sql = conditions.join(" AND ");
@@ -13968,7 +13979,7 @@ mod tests {
         for (query, min, max, availability, provider, expected) in [
             (Some("Unique override"), None, None, None, None, 1),
             (None, Some(80), Some(100), None, None, 1),
-            (None, None, None, None, Some("manual-provider"), 1),
+            (None, None, None, None, Some("musicbrainz"), 2),
             (None, None, None, Some("local"), None, 0),
             (None, None, None, Some("not-local"), None, 2),
             (None, None, None, None, Some("local"), 0),
@@ -14029,6 +14040,24 @@ mod tests {
                 );
             }
         }
+        let (manual_page, manual_total, manual_fields) = store
+            .list_tracks_page_with_availability(
+                "favorites",
+                None,
+                20,
+                0,
+                None,
+                Some("sourceOrder"),
+                Some("asc"),
+                None,
+                None,
+                None,
+                Some("manual-provider"),
+            )
+            .unwrap();
+        assert_eq!(manual_total, 1);
+        assert_eq!(manual_page[0].id, edited.id);
+        assert_eq!(manual_fields.unwrap().get("bpm"), Some(&false));
     }
 
     // Candidate indexes exist only on this ignored benchmark's disposable Store.
@@ -17052,6 +17081,25 @@ mod tests {
             .unwrap();
         assert_eq!(filtered_total, 1);
         assert_eq!(filtered[0].id, lastfm_track.id);
+
+        let (legacy_all, legacy_total, _, _) = store
+            .list_tracks_page_with_sort_state_and_origin(
+                "library",
+                None,
+                50,
+                0,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("musicbrainz"),
+                None,
+            )
+            .unwrap();
+        assert_eq!(legacy_total, 2);
+        assert_eq!(legacy_all.len(), 2);
     }
 
     #[test]
