@@ -147,3 +147,7 @@ The native suite was 16% faster on the warmed profile. The compatibility check a
 The full tier reuses its verified Linux bundle for a 15-minute live job. Interactive startup, local PCM, and local Queue Undo C gate the job. Provider cases and remote Queue Undo A are informational. The job writes only sanitized receipts with commit, run and executable SHA-256.
 
 Full-matrix run 46573033300 passed Linux and Windows Checks. macOS reported 3,363 library tests passed, 69 ignored, and one failure. The replacement BgUtils fixture never signaled a successful bind. Because bundling depends on the matrix, the Linux bundle and installed qualification jobs were skipped. The fixture now reports the bind errno and allows a brief retry for an occupied ephemeral port. CI still needs to verify this hypothesis.
+
+Run 46578566329 again passed Linux and Windows. macOS repeated the readiness timeout without recording a socket error, so the bind-contention hypothesis remains unproven. The exit-and-retry test now synchronizes on the first child's actual exit and serves the replacement endpoint from the Rust test runtime. The separate helper test still covers a real child serving its own endpoint.
+
+The cause of the macOS fixture timeout is unexplained. macOS release builds' installed smoke checks the real helper. The remaining child-served fixture now reports stderr and exit status on failure. If it starts flaking on macOS, investigate production helper readiness on that platform.

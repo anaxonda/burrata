@@ -2672,9 +2672,30 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let manager = helper_test_manager(
             dir.path(),
-            "import http.server, sys\nport = int(sys.argv[2])\nclass Handler(http.server.BaseHTTPRequestHandler):\n def do_GET(self):\n  if self.path != '/ping':\n   self.send_error(404); return\n  self.send_response(200); self.end_headers(); self.wfile.write(b'{\"version\":\"2.0.2\"}')\n def log_message(self, *args):\n  pass\nhttp.server.HTTPServer(('127.0.0.1', port), Handler).handle_request()\n",
+            "import http.server, sys\nport = int(sys.argv[2])\nclass Handler(http.server.BaseHTTPRequestHandler):\n def do_GET(self):\n  if self.path != '/ping':\n   self.send_error(404); return\n  self.send_response(200); self.end_headers(); self.wfile.write(b'{\"version\":\"2.0.2\"}')\n def log_message(self, *args):\n  pass\nwith http.server.HTTPServer(('127.0.0.1', port), Handler) as server:\n server.timeout = 6\n server.handle_timeout = lambda: sys.exit(3)\n server.handle_request()\n",
         );
-        let ready = manager.ensure_provider().await.unwrap();
+        fs::write(
+            dir.path().join("fake-node"),
+            r#"#!/bin/sh
+folder="${0%/*}"
+python3 "$@" 2>"$folder/helper-stderr"
+status=$?
+printf '%s\n' "$status" >"$folder/helper-exit"
+exit "$status"
+"#,
+        )
+        .unwrap();
+        let ready = match manager.ensure_provider().await {
+            Ok(url) => url,
+            Err(error) => {
+                let stderr = fs::read_to_string(dir.path().join("helper-stderr"))
+                    .unwrap_or_else(|_| "(unavailable)".into());
+                let status = fs::read_to_string(dir.path().join("helper-exit"))
+                    .unwrap_or_else(|_| "(still running or unavailable)".into());
+                manager.shutdown().await.unwrap();
+                panic!("Child-served BgUtils fixture failed: {error}; exit: {status}; stderr: {stderr}");
+            }
+        };
         assert!(ready.starts_with("http://127.0.0.1:"));
         assert!(!ready.contains('?'));
         manager.shutdown().await.unwrap();
@@ -2683,80 +2704,78 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn readiness_uses_ipv4_and_retries_one_failed_bind() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
         let dir = tempfile::tempdir().unwrap();
-        let manager = helper_test_manager(
-            dir.path(),
-            r#"
-import errno, http.server, json, pathlib, sys, time
-
-assert sys.argv[1] == '--port'
-assert sys.argv[3:] == ['--host', '127.0.0.1']
-address = (sys.argv[4], int(sys.argv[2]))
-launch_log = pathlib.Path(__file__).with_name('launches')
-first_launch = not launch_log.exists()
-with launch_log.open('a') as output:
-    print(address[1], file=output)
-
-# The real helper exits with code 1 after a failed bind. Exercise that
-# contract directly instead of relying on a probe to end the first child.
-if first_launch:
-    sys.exit(1)
-
-class Handler(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        if self.path != '/ping':
-            self.send_error(404)
-            return
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(json.dumps({'version': '2.0.2'}).encode())
-
-# The manager releases its ephemeral-port reservation before spawning.
-# A concurrent local socket can briefly acquire that port on the CI runner.
-deadline = time.monotonic() + 3
-while True:
-    try:
-        server = http.server.HTTPServer(address, Handler)
-        break
-    except OSError as error:
-        if error.errno != errno.EADDRINUSE or time.monotonic() >= deadline:
-            pathlib.Path(__file__).with_name('helper-bind-error').write_text(str(error.errno))
-            raise
-        time.sleep(0.025)
-
-with server:
-    pathlib.Path(__file__).with_name('helper-ready').touch()
-    server.serve_forever()
+        let manager = helper_test_manager(dir.path(), "");
+        fs::write(
+            dir.path().join("fake-node"),
+            r#"#!/bin/sh
+[ "$2" = "--port" ] && [ "$4" = "--host" ] && [ "$5" = "127.0.0.1" ] || exit 2
+launches="${0%/*}/launches"
+first=0
+[ -f "$launches" ] || first=1
+printf '%s\n' "$3" >> "$launches" || exit 2
+[ "$first" -ne 1 ] || exit 1
+exec sleep 60
 "#,
-        );
-        let ready_file = dir.path().join("helper-ready");
-        let ready_file = ready_file.as_path();
-        let bind_error = dir.path().join("helper-bind-error");
-        let bind_error = bind_error.as_path();
+        )
+        .unwrap();
+
         let ready = manager
-            .ensure_provider_with_probe_gate(move |retried| async move {
-                if retried {
-                    tokio::time::timeout(Duration::from_secs(10), async {
-                        while !ready_file.is_file() {
-                            if let Ok(code) = fs::read_to_string(bind_error) {
-                                return Err(format!(
-                                    "Replacement BgUtils fixture bind failed: {code}"
-                                ));
-                            }
-                            tokio::time::sleep(Duration::from_millis(10)).await;
+            .ensure_provider_with_probe_gate(|retried| {
+                let manager = &manager;
+                async move {
+                    if !retried {
+                        // Synchronize on the actual first child exit. The
+                        // manager still observes exit 1 and spawns its replacement.
+                        let mut helper = manager.helper.lock().await;
+                        let child = helper.as_mut().ok_or("First BgUtils fixture child was absent")?;
+                        let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
+                            .await.map_err(|_| "First BgUtils fixture child did not exit")?
+                            .map_err(|error| error.to_string())?;
+                        if status.code() != Some(1) {
+                            return Err(format!("First BgUtils fixture child exited with {status}"));
                         }
-                        Ok(())
-                    })
-                    .await
-                    .map_err(|_| {
-                        "Replacement BgUtils fixture did not signal a successful bind".to_owned()
-                    })??;
+                        return Ok(());
+                    }
+
+                    // Let the test runtime own the replacement listener so its
+                    // bind and readiness cannot be lost behind child stderr.
+                    let port = manager.helper_port.load(Ordering::Relaxed) as u16;
+                    let listener = tokio::net::TcpListener::bind((HELPER_HOST, port))
+                        .await.map_err(|error| format!("Could not bind replacement BgUtils fixture: {error}"))?;
+                    tokio::spawn(async move {
+                        let (mut stream, _) = listener.accept().await.unwrap();
+                        let mut request = Vec::new();
+                        while !request.ends_with(b"\r\n\r\n") && request.len() < 8192 {
+                            request.push(stream.read_u8().await.unwrap());
+                        }
+                        assert!(request.starts_with(b"GET /ping HTTP/1.1\r\n"));
+                        let body = r#"{"version":"2.0.2"}"#;
+                        let reply = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        stream.write_all(reply.as_bytes()).await.unwrap();
+                    });
+                    Ok(())
                 }
-                Ok(())
             })
             .await
             .unwrap();
-        let launches = fs::read_to_string(dir.path().join("launches")).unwrap();
+        let launch_log = dir.path().join("launches");
+        let launches = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let launches = fs::read_to_string(&launch_log).unwrap();
+                if launches.lines().count() >= 2 {
+                    break launches;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("Replacement BgUtils fixture did not record its IPv4 arguments");
         let ports: Vec<_> = launches.lines().collect();
         assert_eq!(ports.len(), 2);
         assert_eq!(ready, format!("http://127.0.0.1:{}", ports[1]));
