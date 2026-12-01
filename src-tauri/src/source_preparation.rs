@@ -302,7 +302,7 @@ pub(crate) fn schedule_saved(acquisition: Arc<AcquisitionManager>) {
         .and_then(|v| v.as_u64())
         .unwrap_or(0)
         .min(1_000_000) as usize;
-    if let Ok((tracks, total)) = store.list_tracks_page_with_sort_state_and_origin(
+    if let Ok((tracks, total, _, _)) = store.list_tracks_page_with_sort_state_and_origin(
         "library",
         None,
         100,
