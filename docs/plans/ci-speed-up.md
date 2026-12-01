@@ -44,15 +44,14 @@ Current facts:
 - **Acceptance:** the test wall-clock on Linux is about 1–2 min per shard, and every test is accounted for. Compare test counts with a plain `cargo test --list`; any mismatch blocks the phase.
 
 ## Phase 3: tiered workflows
-- **`ci.yml` on push/PR:** Linux only, with format, clippy (if used), the build, sharded tests, the npm suites and the extension version guard. Add path filters: `extension/**`-only changes run the extension tests, and `docs/**`-only changes skip the native work. **Target: 10–15 min.**
-- **New `nightly.yml`:** schedule plus `workflow_dispatch`. The full Linux, macOS and Windows matrix and the installer smoke tests, with results pinned to the SHA.
+- **Phase 3a:** ordinary branch pushes run Linux Checks. Main, release, and pull request code changes keep the full matrix and Linux bundles. Path filters skip the native work for documentation-only changes and route extension-only changes to the extension tests and version guard. A focused manual run can select a native test-name substring and optionally Vitest files. Nightly runs full coverage on main. **Target: 10–12 min for Linux Checks.**
 - **Pre-release gate:** `release.yml` packages from a SHA that has a green nightly or full-matrix run. Prefer verifying that run's status by SHA over re-running the whole suite.
   - If you keep a reduced test step in `release.yml`, justify it.
   - Keep the Windows `defer_windows_audio_output` dispatch input as it is.
 - **Acceptance:** the documented flow shows that every test still runs before a tag, and a dry-run release dispatch (`linux_only`) passes.
 
 ## Phase 4: cheaper dev/test builds (dev/test profiles only)
-- Linux: the mold linker (`-C link-arg=-fuse-ld=mold` via `.cargo/config.toml`, scoped to the CI target), installed in CI.
+- Linux Checks linker candidate: use `rui314/setup-mold@v1` in CI and verify the linker stamp with `readelf -p .comment`. Measure it in the parallel Phase 4 benchmark after Phase 3a.
 - `[profile.dev]` and `[profile.test]`: `debug = "line-tables-only"`. Keep backtrace usefulness.
 - `[profile.dev.package."*"] opt-level = 1`, for dependencies only. Measure the test runtime effect; ffmpeg and decoding tests may speed up.
 - macOS: `split-debuginfo = "unpacked"` for dev/test.
@@ -99,6 +98,8 @@ Ask Claude for the merge decision once Phases 1–5 are green, so the user can a
 | Phase 1b warm (46560722312) | 743 s | 286 s | 140 s | 80 s |
 
 The warm run fully restored the rust-cache entry. sccache reported 35 compile requests, with 3 hits and 5 misses. The Linux diagnostic run (46562748922, `d1a1f5e`) passed, but the decode invocation compiled Burrata again for 121 s. Both test invocations reported the same library test executable path. Cargo's fingerprint INFO logging supplied no dirty reason.
+
+Both Linux runs 46560722312 and 46562748922 reported 3,488 library tests: 3,412 passed, 76 ignored, zero failed or filtered. Each also reported three passing integration tests and one passing binary test. The library figures count different outcomes from the same suite.
 
 ### Decode rebuild hypothesis
 

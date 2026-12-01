@@ -7,7 +7,7 @@ Use GitHub Actions for heavy builds. Local runs on the development host are for 
 | Work | Where |
 |---|---|
 | Optimized release builds and installers | **CI**: `release.yml`, non-publishing `workflow_dispatch` |
-| Full native test suite (`cargo test`) and full frontend suite | **CI**: `ci.yml` on push. Locally only for a focused filter, or when CI isn't available |
+| Full native test suite (`cargo test`) and full frontend suite | **CI**: `ci.yml` for code pushes and pull requests, and nightly on main. Locally only for a focused filter, or when CI isn't available |
 | Focused unit or regression tests while developing | Local, serialized, within the resource rules below |
 | Live playback qualification (private audio sink, PCM receipts, UI checks) | Local, against the **CI-built artifact** |
 
@@ -38,6 +38,13 @@ Use GitHub Actions for heavy builds. Local runs on the development host are for 
    Record the commit, the run ID and each file's SHA-256 in the plan. The binary hash is the identity that every live-qualification receipt must carry.
 5. **Run live qualification locally** on the downloaded build: the isolated-profile, private-sink harness under `.cache` and `/tmp`, as described in `docs/nov-todo-plan.md`. Don't rebuild locally to test the same commit.
 6. **Full tests:** rely on the `ci.yml` run for the same commit. Record its run ID and result alongside the build.
+
+## CI coverage and triggers
+
+- Ordinary branch code pushes run Linux Checks. Main and release branch code pushes, code pull requests, and tag pushes run Linux, macOS, Windows, and Linux bundles. The nightly schedule runs that full coverage on main regardless of path changes. The release workflow keeps its existing checks.
+- On branch pushes and pull requests, changes confined to `docs/**` and Markdown files skip test jobs. Changes confined to the extension and documentation run the extension tests and version guard. Other changes select the normal coverage for the event.
+- Manual runs default to Linux Checks. Set `full_matrix=true` for all platforms and Linux bundles. `linux_only` limits the platform matrix and `tests_only` omits bundles. Set `test_filter` to run matching native tests on Linux, optionally with space-separated paths in `vitest_files`. A focused result does not replace full coverage before merge or release.
+- Use one trigger per SHA. If a push triggers `ci.yml`, use that run and verify its `headSha`. Use a manual dispatch when intentionally selecting different coverage. New runs supersede older runs of the same event on the same ref. Pushes and dispatches have separate concurrency groups.
 
 ## CI caching
 
