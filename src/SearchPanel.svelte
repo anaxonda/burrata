@@ -58,7 +58,7 @@
   ];
   let {
     query: initialQuery = "", navigationSnapshotKey = null, initialSources, availableSources, sourceCapabilities = {}, searchSource, enrichSource, enrichTrack, searchPreset, startupReadStorage,
-    onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onPlaylistTracks, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
+    onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onPlaylistTracks, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, federatedArtistSuggestions, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
     onPlayChapter = () => {}, onQueueChapter = () => {}, onDownloadChapter = () => {}, onInfoChapter = () => {}, onInspectedChapters,
     playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false, showProviderCounts = true,
     automationSearch = null, automationSearchCancelled = null, onAutomationSearchComplete = () => {},
@@ -69,7 +69,7 @@
     searchSource?: (request: { query: string; sourceIds: string[]; kinds: string[]; cursor?: string | null; limit: number; exactVideoUrl?: boolean }) => Promise<SearchPage>;
     enrichSource?: (url: string) => Promise<Candidate>;
     enrichTrack?: (track: Track) => Promise<Track>;
-    onArtist?: (artist: ArtistRef, name?: string, linkedArtistRefs?: readonly ArtistRef[], artworkUrl?: string | null) => void; searchArtists?: (query: string) => Promise<ArtistSearchResult[]>; searchSuggestionsEnabled?: boolean; onArtistTrack?: (track: Track) => void; onAlbum?: (album: ArtistReleaseRef) => void; onSearchAlbumYouTube?: (title: string, artist?: string | null) => void; onDownloadAlbum?: (release: ArtistReleaseRef) => void | Promise<void>; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => void; onTrackAlbum?: (track: Track, fromLibrary?: boolean) => void | Promise<void>;
+    onArtist?: (artist: ArtistRef, name?: string, linkedArtistRefs?: readonly ArtistRef[], artworkUrl?: string | null) => void; searchArtists?: (query: string) => Promise<ArtistSearchResult[]>; federatedArtistSuggestions?: (query: string, signal: AbortSignal, publish: (rows: readonly FederatedArtistSuggestion[]) => void) => Promise<void>; searchSuggestionsEnabled?: boolean; onArtistTrack?: (track: Track) => void; onAlbum?: (album: ArtistReleaseRef) => void; onSearchAlbumYouTube?: (title: string, artist?: string | null) => void; onDownloadAlbum?: (release: ArtistReleaseRef) => void | Promise<void>; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => void; onTrackAlbum?: (track: Track, fromLibrary?: boolean) => void | Promise<void>;
     loadArtistProfile?: (artist: ArtistRef) => Promise<{ imageUrl?: string | null }>;
     onRemoteResult?: (row: SearchRow) => void;
     onOpenBandcampPlaylist?: (url: string) => void;
@@ -130,7 +130,9 @@
   let searchHistory = $state<SearchHistoryEntry[]>([]);
   let searchHistoryOpen = $state(false);
   let searchHistoryIndex = $state(-1);
-  let artistSuggestions = $state<ArtistSearchResult[]>([]);
+  import { mergeArtistSuggestions, type FederatedArtistSuggestion } from "./lib/federated-artist-suggestions";
+  let artistSuggestions = $state<FederatedArtistSuggestion[]>([]);
+  let artistSuggestionController: AbortController | undefined;
   let artistSuggestionIndex = $state(-1);
   let artistSuggestionTimer: ReturnType<typeof setTimeout> | undefined;
   let artistSuggestionRequest = 0;
@@ -278,6 +280,8 @@
   let searchInputFocused = false;
   function cancelArtistSuggestions() {
     clearTimeout(artistSuggestionTimer);
+    artistSuggestionController?.abort();
+    artistSuggestionController = undefined;
     artistSuggestionRequest++;
     artistSuggestions = [];
     artistSuggestionIndex = -1;
@@ -286,22 +290,28 @@
     cancelArtistSuggestions();
     const lookup = searchArtists;
     const term = query.trim();
-    if (!artistSuggestionsAvailable || !lookup || !searchInputFocused || term.length < 2 ||
+    if (!artistSuggestionsAvailable || (!lookup && !federatedArtistSuggestions) || !searchInputFocused || term.length < 2 ||
         [...term].length > 120 || /^(?:[a-z][a-z\d+.-]*:\S|www\.|\S+\.[a-z]{2,}\/)/i.test(term)) return;
     const request = artistSuggestionRequest;
     artistSuggestionTimer = setTimeout(async () => {
+      const controller = new AbortController();
+      artistSuggestionController = controller;
+      const publish = (rows: readonly FederatedArtistSuggestion[]) => {
+        if (!controller.signal.aborted && request === artistSuggestionRequest && text.trim() === term && artistSuggestionsAvailable)
+          artistSuggestions = mergeArtistSuggestions(artistSuggestions, rows);
+      };
       try {
-        const results = await lookup(term);
-        if (request === artistSuggestionRequest && text.trim() === term && artistSuggestionsAvailable)
-          artistSuggestions = results.slice(0, 6);
+        if (federatedArtistSuggestions) await federatedArtistSuggestions(term, controller.signal, publish);
+        else if (lookup) publish((await lookup(term)).slice(0, 6));
       } catch {
         // Suggestions can fail without interrupting an explicit search.
       }
     }, 300);
   }
-  function chooseArtistSuggestion(result: ArtistSearchResult) {
+  function chooseArtistSuggestion(result: FederatedArtistSuggestion) {
     cancelArtistSuggestions();
-    onArtist(result.artist);
+    if (result.verifiedLinks?.length) onArtist(result.artist, result.name, result.verifiedLinks);
+    else onArtist(result.artist);
   }
   function updateSearchInput(event: Event & { currentTarget: HTMLInputElement }) {
     text = event.currentTarget.value;
@@ -635,7 +645,7 @@
   let pickerMaxHeight = $state(300);
   const sourcePickerId = $props.id();
   const selectedSourceIds = $derived(activeSourceIds());
-  const artistSuggestionsAvailable = $derived(searchSuggestionsEnabled && !!searchArtists && searchMode === "online" && selectedSourceIds.length > 0);
+  const artistSuggestionsAvailable = $derived(searchSuggestionsEnabled && !!(searchArtists || federatedArtistSuggestions) && searchMode === "online" && selectedSourceIds.length > 0);
   $effect(() => {
     if (!artistSuggestionsAvailable) cancelArtistSuggestions();
   });

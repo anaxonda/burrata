@@ -38,7 +38,9 @@ mod bandcamp_artist_http;
 mod bandcamp_artist_listing;
 mod bandcamp_fallback;
 pub mod browser_bridge;
+mod catalog_artist_corroboration;
 mod catalog_artist_crosswalk;
+mod catalog_artist_navigation;
 mod classical_movement_title;
 mod collection_imports;
 pub mod collection_sources;
@@ -2436,6 +2438,36 @@ async fn cached_spotify_artist_ref(
     .await
     .map_err(|error| error.to_string())
 }
+#[tauri::command]
+async fn catalog_artist_suggestions(
+    state: State<'_, AppState>,
+    provider: String,
+    query: String,
+    request_id: Option<String>,
+) -> Result<Vec<catalog_artist_navigation::Suggestion>> {
+    state
+        .provider_reads
+        .run(request_id, || {
+            catalog_artist_navigation::suggestions(&state, &provider, &query)
+        })
+        .await
+}
+
+#[tauri::command]
+async fn catalog_artist_corroborate(
+    state: State<'_, AppState>,
+    seed: catalog_artist_navigation::Seed,
+    provider: String,
+    request_id: Option<String>,
+) -> Result<catalog_artist_corroboration::Resolution> {
+    state
+        .provider_reads
+        .run(request_id, || {
+            catalog_artist_navigation::resolve(&state, seed, provider)
+        })
+        .await
+}
+
 #[tauri::command]
 async fn catalog_artist_crosswalk(
     state: State<'_, AppState>,
@@ -11018,7 +11050,7 @@ pub fn run() {
             get_radio_metadata,
             get_sidebar_layout,
             save_sidebar_layout,
-            list_search_sources, register_chapter_track, search_source, catalog_artist_crosswalk, catalog_search_identity_links, catalog_search_release_links, catalog_search_verified_playback_links, poll_search_source, inspect_youtube_source, enrich_search_result, get_autotag_jobs, get_autotag_settings, save_autotag_settings, retry_autotag, repair_download_source_tags, review_autotag_candidate, apply_autotag_review, apply_recognition_review,
+            list_search_sources, register_chapter_track, search_source, catalog_artist_crosswalk, catalog_artist_corroborate, catalog_artist_suggestions, catalog_search_identity_links, catalog_search_release_links, catalog_search_verified_playback_links, poll_search_source, inspect_youtube_source, enrich_search_result, get_autotag_jobs, get_autotag_settings, save_autotag_settings, retry_autotag, repair_download_source_tags, review_autotag_candidate, apply_autotag_review, apply_recognition_review,
             get_browser_status, get_automation_status, set_automation_permissions, automation_playback_state, automation_playback_complete, automation_queued_playback_accept, automation_queued_playback_update, automation_queued_playback_status, automation_identify_complete, set_automation_frontend_ready, automation_layout_complete, automation_search_ui_complete, automation_search_controls_complete, automation_player_panel_complete, automation_ui_navigation_complete,
             request_browser_import,
             import_collection_url,

@@ -3424,6 +3424,31 @@ impl ArtistService {
         ))
     }
 
+    pub(crate) async fn navigation_musicbrainz_releases(
+        &self,
+        artist: &ArtistRef,
+    ) -> Result<Vec<ArtistReleaseRef>, String> {
+        validate_artist_ref(artist)?;
+        self.fetch_musicbrainz_releases(&artist.id, 0, artist)
+            .await
+            .map(|(items, _, _, _)| items)
+    }
+
+    pub(crate) async fn navigation_discogs_releases(
+        &self,
+        artist: &ArtistRef,
+        credentials: &ArtistCredentials,
+    ) -> Result<Vec<ArtistReleaseRef>, String> {
+        validate_artist_ref(artist)?;
+        let token = credentials
+            .discogs_token
+            .as_deref()
+            .ok_or("Discogs is unavailable")?;
+        self.fetch_discogs_releases(&artist.id, 1, token, false)
+            .await
+            .map(|(items, _)| items)
+    }
+
     async fn fetch_discogs_releases(
         &self,
         discogs_id: &str,

@@ -1,3 +1,4 @@
+import { completeCatalogTracklistCount } from "./catalog-tracklist";
 import type { Track } from './types';
 import type { SubsonicScope } from './subsonic';
 import type { ArtistReleaseRef } from './artist-types';
@@ -109,22 +110,12 @@ export function releaseLibraryEntity(release: ArtistReleaseRef, artist = ''): Li
     artworkUrl: release.artworkUrls?.[0], releaseDate: release.releaseDate ?? (release.year ? String(release.year) : null), totalTracks: release.trackCount,
     explicitlySaved: false, trackCount: 0, albumCount: 0 };
 }
-export function completeLibraryAlbumTrackCount(tracks: Track[], reportedCount?: number | null): number | null {
-  if (!tracks.length) return null;
-  const snapshots = tracks.map(track => {
-    const provenance = track.provenance && typeof track.provenance === 'object' ? track.provenance as Record<string, unknown> : {};
-    return provenance.libraryAlbumSnapshot as { complete?: boolean; total?: number } | null | undefined;
-  });
-  if (snapshots.some(Boolean)) {
-    return snapshots.every(snapshot => snapshot?.complete === true && snapshot.total === tracks.length) ? tracks.length : null;
-  }
-  return Number.isInteger(reportedCount) && reportedCount === tracks.length ? tracks.length : null;
-}
+export { completeCatalogTracklistCount as completeLibraryAlbumTrackCount } from "./catalog-tracklist";
 export async function saveCompleteLibraryAlbum(
   call: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>,
   entry: LibraryEntity, tracks: Track[], expectedCount: number | null | undefined,
 ): Promise<void> {
-  const total = completeLibraryAlbumTrackCount(tracks, expectedCount);
+  const total = completeCatalogTracklistCount(tracks, expectedCount);
   if (total === null) {
     throw new Error('The complete album tracklist is required. Retry loading the album or save loaded tracks instead.');
   }

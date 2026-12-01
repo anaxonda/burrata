@@ -352,7 +352,7 @@ fn parse_release(
         catalog_number: None,
         format: None,
         primary_type: kind,
-        track_count: None,
+        track_count: declared_track_count(subtitle).and_then(|count| count.try_into().ok()),
         tracks: Vec::new(),
         artwork_urls: image.into_iter().collect(),
         source_url: release_url(id),
@@ -1051,14 +1051,15 @@ fn shelf_rows(shelf: &Value) -> impl Iterator<Item = &Value> {
 }
 
 fn album_track_count(header: &Value) -> Option<usize> {
-    header["secondSubtitle"]["runs"]
-        .as_array()?
-        .iter()
-        .find_map(|run| {
-            let mut words = run["text"].as_str()?.split_whitespace();
-            let count = words.next()?.parse().ok()?;
-            matches!(words.next()?, "song" | "songs" | "track" | "tracks").then_some(count)
-        })
+    declared_track_count(&header["secondSubtitle"])
+}
+
+fn declared_track_count(subtitle: &Value) -> Option<usize> {
+    subtitle["runs"].as_array()?.iter().find_map(|run| {
+        let mut words = run["text"].as_str()?.split_whitespace();
+        let count = words.next()?.parse().ok()?;
+        matches!(words.next()?, "song" | "songs" | "track" | "tracks").then_some(count)
+    })
 }
 
 fn append_tracks(
@@ -1078,6 +1079,12 @@ fn append_tracks(
         }
     }
     rows.next().is_some()
+}
+
+pub(crate) fn cached_release_tracks(store: &Store, id: &str) -> Option<Vec<Track>> {
+    valid_playback_album_id(id)
+        .then(|| load(store, RELEASE_CACHE, id))
+        .flatten()
 }
 
 pub(crate) async fn release_tracks(

@@ -5,6 +5,8 @@
   import HeartIcon from "./HeartIcon.svelte";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
   import { dismissDetails } from "./lib/dismiss-details";
+  import { createArtistSuggestionSearch, type ArtistSuggestionSource, type FederatedArtistSuggestion } from "./lib/federated-artist-suggestions";
+  import { identityProviders, type ArtistCorroboration, type ArtistCorroborationSeed } from "./lib/artist-corroboration";
   import { ProviderReadCancellation } from "./lib/provider-read-cancellation";
 
   import { hasExplicitSourceLock } from "./lib/source-lock";
@@ -346,7 +348,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { startAfterBackupHydration } from "./lib/backup-startup-gate";
   import { artistPlaybackTracks } from "./lib/artist-playback";
   import { bandcampReleaseArtist, nativeBandcampArtist, spotifyArtistReleaseCredits } from "./lib/artist-catalog";
-  import type { ArtistRef, ArtistSearchPage, ArtistProfile, ArtistReleasePage, ArtistReleaseRef, ArtistTrackPage, ArtistCollaborationPage, ArtistLocalAssetsPage, ArtistLocalAssetsPageRequest, AlbumSearchPage, MetadataReview as MetadataReviewData, MetadataFieldKey } from "./lib/artist-types";
+  import type { ArtistProvider, ArtistRef, ArtistSearchPage, ArtistProfile, ArtistReleasePage, ArtistReleaseRef, ArtistTrackPage, ArtistCollaborationPage, ArtistLocalAssetsPage, ArtistLocalAssetsPageRequest, AlbumSearchPage, MetadataReview as MetadataReviewData, MetadataFieldKey } from "./lib/artist-types";
 
   import { isExplicitSoulseekFolderSource, isExplicitUnresolvedAudioSearchSource, resolveBatchSource, type BatchMatchAssessment } from "./lib/batch";
   import { invertSelection } from "./lib/selection";
@@ -6210,6 +6212,26 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
   const bandcampArtistReads = new ProviderReadCancellation((command, args) => call(command, args ?? {}));
   const artistReleaseReads = new ProviderReadCancellation(call);
+  const artistNavigationReads = new ProviderReadCancellation(call);
+  const runArtistSuggestions = createArtistSuggestionSearch();
+  async function federatedArtistSuggestions(query: string, signal: AbortSignal, publish: (rows: readonly FederatedArtistSuggestion[]) => void) {
+    const available = new Set(availableSources.filter(source => source.enabled && source.kinds?.includes("artist")).map(source => source.id));
+    const source = (provider: ArtistProvider, scope: string): ArtistSuggestionSource => ({
+      provider, scope,
+      lookup: (query, signal) => artistNavigationReads.read("catalog_artist_suggestions", { provider, query }, signal),
+    });
+    const publicSources = identityProviders.filter(provider => provider !== "spotify"
+      && (provider === "musicbrainz" || available.has(provider))).map(provider => source(provider, "public"));
+    await Promise.all([
+      runArtistSuggestions(query, publicSources, signal, (_, rows) => publish(rows)),
+      (async () => {
+        if (!available.has("spotify") || signal.aborted) return;
+        const session = await call<{ running: boolean; spotifyAccountId?: string | null }>("get_managed_provider_session_status").catch(() => null);
+        if (!session?.running || !session.spotifyAccountId || signal.aborted) return;
+        await runArtistSuggestions(query, [source("spotify", session.spotifyAccountId)], signal, (_, rows) => publish(rows));
+      })(),
+    ]);
+  }
   async function getArtistProfile(artist: ArtistRef): Promise<ArtistProfile> {
     if (artist.provider === "spotify") {
       const page = await spotifyCatalogArtist(artist);
@@ -8946,6 +8968,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     onTrackAlbum: (track: Track) => void openTrackAlbum(track), showSearchResultsButton: false,
     playingTrack, bufferingTrack: loadingPlaybackTrack, paused,
     activeTrack: activeArtistTrack, artistName: activeArtistName, initialArtistRef: activeArtistRef, linkedArtistRefs, artistProviderOnly,
+    corroborateArtist: desktop() ? (seed: ArtistCorroborationSeed, provider: ArtistProvider, signal: AbortSignal) =>
+      artistNavigationReads.read<ArtistCorroboration>("catalog_artist_corroborate", { seed, provider }, signal) : undefined,
     bandcampTrackOrigin: artistBandcampOrigin && artistBandcampOrigin.trackId === activeArtistTrack?.id ? artistBandcampOrigin : null,
     onRetrySpotifyArtist: activeArtistTrack?.id === spotifyArtistRetryTrackId ? () => {
       if (activeArtistTrack) void discoverArtist(activeArtistTrack);
@@ -8968,7 +8992,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     getArtistCollaborations, resolveRecordingMetadata, onApplyMetadata: applyArtistMetadata,
     onPlayTrack: playArtistTrack, onAddAlbumToPlaylist: addAlbumToPlaylist, onSaveAlbumToLibrary: saveReleaseToLibrary, onSaveLoadedTracks: saveTracksToLibrary,
     onBrowseArtistProvider: browseArtistProvider,
-    artistSearchProviders: availableSources.filter(source => source.kinds?.includes("artist")),
+    artistSearchProviders: availableSources.filter(source => source.enabled && source.kinds?.includes("artist")),
     onOpenArtistProvider: (artist: ArtistRef, name: string) => void discoverArtistRef(artist, artistSection === "releases" || artistSection === "tracks" ? artistSection : "overview", [], name, true),
     onShowMergedArtist: () => {
       if (!artistProviderOnly) return;
@@ -8990,6 +9014,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     searchSuggestionsEnabled: settings.searchSuggestionsEnabled !== false,
     startupReadStorage: backupStartupReadStorage,
     searchArtists: (value: string) => searchArtists(value, 1, 6).then(page => page.results),
+    federatedArtistSuggestions: desktop() ? federatedArtistSuggestions : undefined,
     loadArtistProfile: loadArtistProfileArtwork,
     onTrackAlbum: (track: Track, fromLibrary?: boolean) => void openTrackAlbum(track),
     navigationSnapshotKey: searchNavigationSnapshotKey,

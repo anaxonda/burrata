@@ -24,10 +24,11 @@
   import { filterConflictingReleaseEditionPairs, possibleReleaseEdition, releaseEditionBucket, releaseEditionCandidatePairs, releaseEditionProof } from "./lib/release-edition-proof";
   import { isTrackDownloaded, filterTracks, parseDurationBound, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
   import type {
-    ArtistPageProps, ArtistRef, ArtistSearchResult, ArtistProfile, ArtistReleaseRef,
+    ArtistPageProps, ArtistProvider, ArtistRef, ArtistSearchResult, ArtistProfile, ArtistReleaseRef,
     ArtistReleasePage, ArtistTrackPage, ArtistCollaborationPage, ArtistSourceCoverage, MetadataReview,
     ArtistLocalAssetsPageRequest, ArtistLocalAssetsPage, MetadataFieldKey,
   } from "./lib/artist-types";
+  import { artistCorroborationSeed, corroborationMatchesRoute, identityProviders, type ArtistCorroboration } from "./lib/artist-corroboration";
   import { onMount, onDestroy, tick, untrack } from "svelte";
   import { providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
 
@@ -37,6 +38,7 @@
     initialArtistRef = null,
     bandcampTrackOrigin = null,
     onRetrySpotifyArtist,
+    corroborateArtist,
     linkedArtistRefs = [],
     artistProviderOnly = false,
     initialSection = "overview",
@@ -293,20 +295,58 @@
   let lastInitialArtistKey = $state<string | null>(null);
   let lastInitialArtistName = $state("");
 
-  const supplementalArtists = $derived.by(() => {
+  let artistCorroboration = $state<Partial<Record<ArtistProvider, ArtistCorroboration>>>({});
+  const tierOneArtists = $derived.by(() => {
     if (!selectedArtist || artistProviderOnly || bandcampLabel) return [];
     const primary = selectedArtist.artist;
     if (primary.provider === "bandcamp" && !profile) return [];
-    const artists = new Map<string, ArtistRef>();
     const routeRefs = initialArtistRef && artistCatalogKey(initialArtistRef) === artistCatalogKey(primary)
-      ? linkedArtistRefs.filter(ref => ref.provider !== "bandcamp")
+      ? linkedArtistRefs
       : [];
     const profileRefs = profile?.links.map(linkedCatalogArtist).filter((ref): ref is ArtistRef => ref !== null) ?? [];
+    const artists = new Map<string, ArtistRef>();
     for (const ref of [...routeRefs, ...profileRefs]) {
       if (artistCatalogKey(ref) === artistCatalogKey(primary) || (primary.provider === "musicbrainz" && ref.provider === "discogs")) continue;
       artists.set(artistCatalogKey(ref), ref);
     }
     return [...artists.values()];
+  });
+  const missingArtistResolutions = $derived(identityProviders.flatMap(provider => {
+    const result = artistCorroboration[provider];
+    return result && !tierOneArtists.some(artist => artist.provider === provider) ? [{ provider, result }] : [];
+  }));
+  const supplementalArtists = $derived([
+    ...tierOneArtists,
+    ...missingArtistResolutions.flatMap(({ result }) => result.status === "linked" ? [result.artist] : []),
+  ]);
+
+  $effect(() => {
+    artistCorroboration = {};
+    const current = selectedArtist?.artist;
+    const currentProfile = profile;
+    const lookup = untrack(() => corroborateArtist);
+    if (!lookup || !current || !currentProfile || artistProviderOnly || !corroborationMatchesRoute(currentProfile, current)) return;
+    const seed = artistCorroborationSeed(currentProfile);
+    if (!seed.catalog.releases.length && !seed.catalog.recordings.length) return;
+    const request = new AbortController();
+    let secondFrame = 0;
+    const frame = requestAnimationFrame(() => {
+      secondFrame = requestAnimationFrame(() => {
+        const enabled = new Set(artistSearchProviders.map(source => source.id));
+        const linked = new Set(tierOneArtists.map(artist => artist.provider));
+        for (const provider of identityProviders) {
+          if (provider === current.provider || linked.has(provider) || !enabled.has(provider)) continue;
+          void lookup(seed, provider, request.signal).then(result => {
+            if (!request.signal.aborted && result) artistCorroboration = { ...artistCorroboration, [provider]: result };
+          }).catch(() => { /* Tier 2 cannot interrupt the origin catalog. */ });
+        }
+      });
+    });
+    return () => {
+      request.abort();
+      cancelAnimationFrame(frame);
+      cancelAnimationFrame(secondFrame);
+    };
   });
 
   const combinedReleaseItems = $derived(dedupeReleases([
@@ -1463,6 +1503,21 @@
           {/if}
         </div>
       {/if}
+    </div>
+  {/if}
+  {#if selectedArtist && missingArtistResolutions.length}
+    <div class="notice" aria-label="Artist catalog identity">
+      {#each missingArtistResolutions as { provider, result } (provider)}
+        {#if result.status === "linked"}
+          <span>{providerLabel(provider)}: {result.evidence.rule === "E1" ? "Matched by ISRC" : result.evidence.rule === "E2" ? "Matched by shared releases" : "Matched by shared recordings"}</span>
+        {:else if result.status === "possible"}
+          <span>{providerLabel(provider)}: {result.artists.length === 1 ? "Possible match" : "Possible matches"}</span>
+          {#if onBrowseArtistProvider}<button type="button" class="secondary" onclick={() => onBrowseArtistProvider?.(selectedArtist!.name, provider)}>Find</button>{/if}
+        {:else if result.status === "notLinked"}
+          <span>{providerLabel(provider)}: not linked</span>
+          {#if onBrowseArtistProvider}<button type="button" class="secondary" onclick={() => onBrowseArtistProvider?.(selectedArtist!.name, provider)}>Find</button>{/if}
+        {/if}
+      {/each}
     </div>
   {/if}
   {#if bandcampTrackOrigin}

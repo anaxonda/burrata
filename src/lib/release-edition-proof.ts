@@ -1,6 +1,6 @@
 import type { ArtistCredit, ArtistRef, ArtistReleaseRef } from "./artist-types";
 import type { Track } from "./types";
-import { completeLibraryAlbumTrackCount } from "./library";
+import { completeCatalogTracklistCount } from "./catalog-tracklist";
 import { accentFoldMatchingText, canonicalMatchingText, compareArtistNames, compareRecordingTitles, type MatchingTextAgreement } from "./matching-text";
 import { normalizeRecordingIsrc } from "./recording-information";
 
@@ -316,8 +316,8 @@ export function releaseEditionProof(
   if (!possibleReleaseEdition(a, b, options) || left.length < 2 || left.length !== right.length
     || (a.trackCount != null && a.trackCount !== left.length)
     || (b.trackCount != null && b.trackCount !== right.length)
-    || completeLibraryAlbumTrackCount([...left], a.trackCount) !== left.length
-    || completeLibraryAlbumTrackCount([...right], b.trackCount) !== right.length) return null;
+    || completeCatalogTracklistCount(left, a.trackCount) !== left.length
+    || completeCatalogTracklistCount(right, b.trackCount) !== right.length) return null;
   const leftDiscogsMain = allowsDiscogsMain(a, options), rightDiscogsMain = allowsDiscogsMain(b, options);
   const typeA = releaseEditionBucket(a, options)?.type, typeB = releaseEditionBucket(b, options)?.type;
   const mayUseAlbumCredits = left.length >= 4 && a.credits.length === 1 && b.credits.length === 1

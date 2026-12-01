@@ -4863,25 +4863,6 @@ describe("saved recording navigation", () => {
     expect(notice).toContain("Catalog lookup failed");expect(notice).not.toContain("private.invalid");expect(notice).not.toContain("secret-token");
   });
 
-  it("opens an imported Bandcamp label track by artist name and retains the label link", async () => {
-    const origin = { provider: "bandcamp", id: "https://fixture-label.bandcamp.com" };
-    const track: Track = { ...savedTrack, id: "import:fulu-miziki", provider: "import",
-      providerId: "fulu-miziki", artist: "Fulu Miziki", sourceUrl: `${origin.id}/track/fixture`, provenance: {} };
-    const originalCall = mocks.call.getMockImplementation()!;
-    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
-      if (command === "get_artist_profile" && (args?.artist as { provider?: string })?.provider === "bandcamp")
-        return { artist: { artist: origin, name: "Fixture Label", artistType: "Label", sourceUrl: origin.id } };
-      return originalCall(command, args);
-    });
-    mountNative(makeNativeSnapshot({ status: "paused", trackId: track.id, track, queue: [track], paused: true }));
-    await settle();
-    document.querySelector<HTMLButtonElement>(".artist-link")!.click();
-    await vi.waitFor(() => expect(document.querySelector(`.artist-page a[href="${origin.id}"]`)?.textContent)
-      .toContain("Label: Fixture Label"));
-    expect(mocks.call.mock.calls.some(([command, args]) => command === "search_artists"
-      && String(args?.query).includes("Fulu Miziki"))).toBe(true);
-  });
-
   it("opens a Spotify track's exact single-artist credit at Spotify and preserves the search route", async () => {
     const artistId = "aaaaaaaaaaaaaaaaaaaaaa";
     const spotifyTrack: Track = { ...savedTrack, id: "spotify:track:cccccccccccccccccccccc", provider: "spotify", providerId: "cccccccccccccccccccccc", artist: "Exact Spotify Artist", title: "Spotify search track", sourceUrl: "https://open.spotify.com/track/cccccccccccccccccccccc", provenance: { catalog: { provider: "spotify", providerId: "cccccccccccccccccccccc", verified: true, artistCount: 1, artists: [{ provider: "spotify", id: artistId, name: "Exact Spotify Artist" }] } } };
@@ -9178,6 +9159,25 @@ describe("native playback frontend", () => {
     expect(document.querySelector(".player-source")?.textContent).toBe("Approximate album excerpt · YouTube");
     expect(document.querySelector(".player-source")?.textContent).not.toContain("Local file");
     expectNoPlaybackStart();
+  });
+
+  it("opens an imported Bandcamp label track by artist name and retains the label link", async () => {
+    const origin = { provider: "bandcamp", id: "https://fixture-label.bandcamp.com" };
+    const track: Track = { ...savedTrack, id: "import:fulu-miziki", provider: "import",
+      providerId: "fulu-miziki", artist: "Fulu Miziki", sourceUrl: `${origin.id}/track/fixture`, provenance: {} };
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_artist_profile" && (args?.artist as { provider?: string })?.provider === "bandcamp")
+        return { artist: { artist: origin, name: "Fixture Label", artistType: "Label", sourceUrl: origin.id } };
+      return originalCall(command, args);
+    });
+    mountNative(makeNativeSnapshot({ status: "paused", trackId: track.id, track, queue: [track], paused: true }));
+    await settle();
+    document.querySelector<HTMLButtonElement>(".artist-link")!.click();
+    await vi.waitFor(() => expect(document.querySelector(`.artist-page a[href="${origin.id}"]`)?.textContent)
+      .toContain("Label: Fixture Label"));
+    expect(mocks.call.mock.calls.some(([command, args]) => command === "search_artists"
+      && String(args?.query).includes("Fulu Miziki"))).toBe(true);
   });
 
   it("keeps the canonical paused track marked in catalog artist recordings", async () => {

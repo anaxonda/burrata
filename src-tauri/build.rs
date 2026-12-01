@@ -114,6 +114,8 @@ const COMMANDS: &[&str] = &[
     "register_chapter_track",
     "search_source",
     "catalog_artist_crosswalk",
+    "catalog_artist_corroborate",
+    "catalog_artist_suggestions",
     "catalog_search_identity_links",
     "catalog_search_release_links",
     "catalog_search_verified_playback_links",

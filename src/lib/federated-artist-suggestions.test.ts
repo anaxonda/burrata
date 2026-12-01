@@ -1,0 +1,77 @@
+import { describe, expect, it, vi } from "vitest";
+import { createArtistSuggestionSearch, mergeArtistSuggestions } from "./federated-artist-suggestions";
+import type { ArtistProvider } from "./artist-types";
+
+function artist(provider: ArtistProvider, id: string) {
+  return { artist: { provider, id }, name: "Same artist name", sourceUrl: "https://example.test" };
+}
+
+describe("federated artist suggestions", () => {
+  it("keeps a row in place when a verified provider relation arrives and keeps namesakes separate", () => {
+    const selected = artist("musicbrainz", "selected");
+    const neighbor = artist("musicbrainz", "neighbor");
+    const linked = artist("youtube-music", "verified");
+    const namesake = artist("youtube-music", "unverified");
+    expect(mergeArtistSuggestions([selected, neighbor], [
+      { ...linked, verifiedLinks: [selected.artist] },
+      namesake,
+    ])).toEqual([{ ...selected, verifiedLinks: [linked.artist] }, neighbor, namesake]);
+  });
+
+  it("keeps conflicting links out of existing rows", () => {
+    const selected = artist("musicbrainz", "selected");
+    const neighbor = artist("musicbrainz", "neighbor");
+    const ambiguous = artist("youtube-music", "ambiguous");
+    expect(mergeArtistSuggestions([selected, neighbor], [
+      { ...ambiguous, verifiedLinks: [selected.artist, neighbor.artist] },
+    ])).toEqual([selected, neighbor]);
+  });
+
+  it("publishes a fast provider immediately, bounds a slow one, and caches per account", async () => {
+    vi.useFakeTimers();
+    try {
+      const start = createArtistSuggestionSearch();
+      const publish = vi.fn();
+      const slow = vi.fn((_term: string, _signal: AbortSignal) => new Promise<never>(() => {}));
+      const fast = vi.fn(async () => Array.from({ length: 7 }, (_, id) => artist("musicbrainz", String(id))));
+      const sources = [
+        { provider: "musicbrainz" as const, scope: "public", lookup: fast },
+        { provider: "spotify" as const, scope: "account-a", lookup: slow },
+      ];
+      const finished = start("Fixture", sources, new AbortController().signal, publish);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(publish).toHaveBeenCalledExactlyOnceWith("musicbrainz", Array.from({ length: 5 }, (_, id) => artist("musicbrainz", String(id))));
+      await vi.advanceTimersByTimeAsync(1500);
+      await finished;
+      expect(slow.mock.calls[0]![1].aborted).toBe(true);
+
+      const spotify = vi.fn(async () => [artist("spotify", "1")]);
+      const account = { provider: "spotify" as const, scope: "account-a", lookup: spotify };
+      await start("fixture", [account, sources[0]!], new AbortController().signal, publish);
+      await start("FIXTURE", [account], new AbortController().signal, publish);
+      expect(fast).toHaveBeenCalledTimes(1);
+      expect(spotify).toHaveBeenCalledTimes(1);
+      await start("fixture", [{ ...account, scope: "account-b" }], new AbortController().signal, publish);
+      expect(spotify).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+      await start("fixture", [account], new AbortController().signal, publish);
+      expect(spotify).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores a stale provider reply after query cancellation", async () => {
+    const search = createArtistSuggestionSearch();
+    const controller = new AbortController();
+    const publish = vi.fn();
+    let resolve!: (rows: ReturnType<typeof artist>[]) => void;
+    const lookup = () => new Promise<ReturnType<typeof artist>[]>(ready => { resolve = ready; });
+    const finished = search("Fixture", [{ provider: "musicbrainz", scope: "public", lookup }], controller.signal, publish);
+    await Promise.resolve();
+    controller.abort();
+    resolve([artist("musicbrainz", "stale")]);
+    await finished;
+    expect(publish).not.toHaveBeenCalled();
+  });
+});

@@ -2634,6 +2634,64 @@ impl RemotePlaylistService {
         })
     }
 
+    pub(crate) async fn navigation_artist_search(
+        &self,
+        query: &str,
+    ) -> Result<Vec<RemoteSpotifyArtist>> {
+        if let Some(error) = spotify_catalog_rate_limit_remaining().map(spotify_rate_limited_error)
+        {
+            return Err(error);
+        }
+        let account = self.require_account("spotify").await?;
+        let page = self
+            .bridge
+            .provider_operation(
+                "spotify",
+                "search",
+                json!({"query":query,"kind":"artist","limit":5}),
+            )
+            .await
+            .map_err(note_spotify_catalog_rate_limit)?;
+        self.ensure_response_account("spotify", &page, &account.id)?;
+        page["items"]
+            .as_array()
+            .ok_or("Spotify returned invalid artist results")?
+            .iter()
+            .take(5)
+            .map(parse_spotify_artist)
+            .collect()
+    }
+
+    pub(crate) async fn navigation_artist_releases(
+        &self,
+        id: &str,
+    ) -> Result<Vec<RemoteSpotifyAlbum>> {
+        if !valid_spotify_id(id) {
+            return Err("Spotify artist ID is invalid".into());
+        }
+        if let Some(error) = spotify_catalog_rate_limit_remaining().map(spotify_rate_limited_error)
+        {
+            return Err(error);
+        }
+        let account = self.require_account("spotify").await?;
+        let page = self
+            .bridge
+            .provider_operation(
+                "spotify",
+                "getArtistAlbums",
+                json!({"artistId":id,"limit":REMOTE_BROWSE_PAGE_SIZE}),
+            )
+            .await
+            .map_err(note_spotify_catalog_rate_limit)?;
+        self.ensure_response_account("spotify", &page, &account.id)?;
+        page["items"]
+            .as_array()
+            .ok_or("Spotify returned invalid artist releases")?
+            .iter()
+            .map(parse_spotify_album)
+            .collect()
+    }
+
     async fn spotify_artist_identity(
         &self,
         artist_id: &str,
