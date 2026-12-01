@@ -285,16 +285,195 @@ struct TableSpec {
 
 // Never take identifiers or executable SQL from the archive. Column lists are
 // explicit and are intersected with the source and current target schemas.
-const LIBRARY_SCHEMA_MIN_READERS: &[(i64, &str)] = &[(15, "0.1.66"), (16, "0.1.67")];
+const LIBRARY_SCHEMA_MIN_READERS: &[(i64, &str)] = &[
+    (1, "0.1.0"),
+    (2, "0.1.0"),
+    (3, "0.1.0"),
+    (4, "0.1.0"),
+    (5, "0.1.0"),
+    (6, "0.1.0"),
+    (7, "0.1.1"),
+    (8, "0.1.1"),
+    (9, "0.1.1"),
+    (10, "0.1.4"),
+    (11, "0.1.9"),
+    (12, "0.1.12"),
+    (13, "0.1.12"),
+    (14, "0.1.12"),
+    (15, "0.1.66"),
+    (16, "0.1.67"),
+];
+
+const SETTINGS_MIN_READERS: &[(SettingsFormat, &str)] = &[
+    // The prior release could read this value. The new naming rules and
+    // conversion from ArtistAlbum begin in 0.1.67.
+    (
+        SettingsFormat::ApplicationValue("downloadLayout", "lidarrJellyfin"),
+        "0.1.66",
+    ),
+    (
+        SettingsFormat::NativeKey("libraryFiles.lastOrganizeBatch.v1"),
+        "0.1.67",
+    ),
+    (
+        SettingsFormat::NativePrefix("libraryFiles.organizeEntry.v1."),
+        "0.1.67",
+    ),
+    (
+        SettingsFormat::NativeKey("libraryFiles.lastRelocateBatch"),
+        "0.1.67",
+    ),
+    (
+        SettingsFormat::NativeKey("migration.libraryAssetDuration.v1"),
+        "0.1.67",
+    ),
+    (
+        SettingsFormat::NativeKey("migration.soulseekMetadataRepair.v1"),
+        "0.1.67",
+    ),
+    (
+        SettingsFormat::NativeKey("migration.soulseekMetadataRepair.cursor.v1"),
+        "0.1.67",
+    ),
+    (
+        SettingsFormat::FrontendKey("burrata.playback-display.v1"),
+        "0.1.67",
+    ),
+];
+
+#[derive(Clone, Copy)]
+enum SettingsFormat {
+    ApplicationValue(&'static str, &'static str),
+    NativeKey(&'static str),
+    NativePrefix(&'static str),
+    FrontendKey(&'static str),
+}
+
+pub(crate) fn latest_library_schema() -> i64 {
+    LIBRARY_SCHEMA_MIN_READERS
+        .last()
+        .expect("library reader versions")
+        .0
+}
+
+fn reader_version(version: &str) -> Vec<u32> {
+    version
+        .split('.')
+        .map(|part| part.parse().expect("release reader version"))
+        .collect()
+}
+
+fn later_reader(left: Option<&'static str>, right: Option<&'static str>) -> Option<&'static str> {
+    left.into_iter()
+        .chain(right)
+        .max_by_key(|version| reader_version(version))
+}
+
+fn library_minimum_reader(schema: i64) -> Option<&'static str> {
+    LIBRARY_SCHEMA_MIN_READERS
+        .iter()
+        .find(|(id, _)| *id == schema)
+        .map(|(_, version)| *version)
+}
+
+fn settings_minimum_reader(
+    mut minimum: Option<&'static str>,
+    mut present: impl FnMut(SettingsFormat) -> Result<bool>,
+) -> Result<Option<&'static str>> {
+    for &(format, version) in SETTINGS_MIN_READERS {
+        if later_reader(minimum, Some(version)) != minimum && present(format)? {
+            minimum = Some(version);
+        }
+    }
+    Ok(minimum)
+}
+
+pub(crate) fn profile_minimum_reader(conn: &Connection) -> Result<Option<&'static str>> {
+    let schema = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(err)?;
+    settings_minimum_reader(library_minimum_reader(schema), |format| {
+        match format {
+            SettingsFormat::NativeKey(key) => conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM settings WHERE key=?1)",
+                    [key],
+                    |row| row.get(0),
+                )
+                .map_err(err),
+            SettingsFormat::NativePrefix(prefix) => conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM settings WHERE key GLOB ?1)",
+                    [format!("{prefix}*")],
+                    |row| row.get(0),
+                )
+                .map_err(err),
+            SettingsFormat::ApplicationValue(key, value) => {
+                let application: Option<String> = conn
+                    .query_row(
+                        "SELECT value FROM settings WHERE key='application'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(err)?;
+                Ok(application
+                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                    .is_some_and(|raw| raw.get(key).and_then(Value::as_str) == Some(value)))
+            }
+            // Current library schema already requires the release that introduced this WebView key.
+            SettingsFormat::FrontendKey(_) => Ok(false),
+        }
+    })
+}
+
+fn archive_settings_minimum_reader(archive: &SettingsArchive) -> Result<Option<&'static str>> {
+    settings_minimum_reader(None, |format| {
+        Ok(match format {
+            SettingsFormat::ApplicationValue(key, value) => {
+                archive.application.get(key).and_then(Value::as_str) == Some(value)
+            }
+            SettingsFormat::NativeKey(key) => archive.preferences.contains_key(key),
+            SettingsFormat::NativePrefix(prefix) => archive
+                .preferences
+                .keys()
+                .any(|key| key.starts_with(prefix)),
+            SettingsFormat::FrontendKey(key) => archive.frontend_preferences.contains_key(key),
+        })
+    })
+}
+
+pub(crate) fn archive_downgrade_warning(
+    library: Option<&Path>,
+    settings: &SettingsArchive,
+) -> Result<Option<String>> {
+    let library = library
+        .map(|path| {
+            let connection =
+                Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
+            let schema = connection
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(err)?;
+            Ok::<_, String>(library_minimum_reader(schema))
+        })
+        .transpose()?
+        .flatten();
+    Ok(downgrade_warning(later_reader(
+        library,
+        archive_settings_minimum_reader(settings)?,
+    )))
+}
+
+fn downgrade_warning(reader: Option<&str>) -> Option<String> {
+    reader.filter(|reader| reader_version(reader) > reader_version("0.1.66"))
+        .map(|reader| format!("Restored data requires Burrata {reader} or newer. Keep a backup from before the upgrade if you plan to install an older release."))
+}
 
 fn validate_library_schema(version: i64, supported: i64) -> Result<()> {
     if (1..=supported).contains(&version) {
         return Ok(());
     }
-    if let Some((_, reader)) = LIBRARY_SCHEMA_MIN_READERS
-        .iter()
-        .find(|(schema, _)| *schema == version)
-    {
+    if let Some(reader) = library_minimum_reader(version) {
         return Err(format!("This backup needs Burrata {reader} or newer"));
     }
     Err(format!(
@@ -969,7 +1148,9 @@ pub fn inspect_settings_archive(path: &Path) -> Result<SettingsImportPreview> {
     let safe_frontend_preferences = sanitize_frontend_preferences(&Value::Object(
         archive.frontend_preferences.clone().into_iter().collect(),
     ));
-    let mut warnings = Vec::new();
+    let mut warnings = downgrade_warning(archive_settings_minimum_reader(&archive)?)
+        .into_iter()
+        .collect::<Vec<_>>();
     let excluded_asset_path_hints = archive
         .asset_path_hints
         .len()
@@ -2294,11 +2475,7 @@ fn merge_library(
     let user_version: i64 = source
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(err)?;
-    let supported = LIBRARY_SCHEMA_MIN_READERS
-        .last()
-        .expect("library reader versions")
-        .0;
-    validate_library_schema(user_version, supported)?;
+    validate_library_schema(user_version, latest_library_schema())?;
     // Reject archive-defined views, virtual tables, and shadow tables, even if
     // they use the name of an otherwise optional versioned table.
     for spec in LIBRARY_TABLES {
@@ -6399,6 +6576,112 @@ mod tests {
     use super::*;
     use rusqlite::Connection;
     use sha2::Digest;
+
+    #[test]
+    fn reader_table_covers_library_migrations_and_new_settings() {
+        // The 0.1.66 release stamped v15 during initialization.
+        let mut migrations = std::collections::BTreeSet::from([15]);
+        for source in [include_str!("schema.sql"), include_str!("storage.rs")] {
+            for version in source.split("PRAGMA user_version=").skip(1) {
+                if let Some(number) = version
+                    .split(';')
+                    .next()
+                    .and_then(|id| id.trim().parse::<i64>().ok())
+                {
+                    migrations.insert(number);
+                }
+            }
+        }
+        assert_eq!(
+            migrations,
+            LIBRARY_SCHEMA_MIN_READERS
+                .iter()
+                .map(|(id, _)| *id)
+                .collect()
+        );
+        assert_eq!(migrations, (1..=latest_library_schema()).collect());
+
+        let mut formats = std::collections::BTreeSet::new();
+        for &(format, reader) in SETTINGS_MIN_READERS {
+            let prior_readable = matches!(
+                format,
+                SettingsFormat::ApplicationValue("downloadLayout", "lidarrJellyfin")
+            );
+            assert_eq!(
+                reader_version(reader) == reader_version("0.1.66"),
+                prior_readable
+            );
+            assert!(reader_version(reader) >= reader_version("0.1.66"));
+            let (key, source, literal) = match format {
+                SettingsFormat::ApplicationValue(key, value) => {
+                    assert_eq!(
+                        serde_json::to_value(crate::models::DownloadLayout::LidarrJellyfin)
+                            .unwrap(),
+                        Value::String(value.into()),
+                    );
+                    (key, include_str!("backup_state.rs"), true)
+                }
+                SettingsFormat::NativeKey(key) => (
+                    key,
+                    concat!(include_str!("storage.rs"), include_str!("library_files.rs")),
+                    true,
+                ),
+                SettingsFormat::NativePrefix(key) => (key, include_str!("storage.rs"), false),
+                SettingsFormat::FrontendKey(key) => {
+                    (key, include_str!("../../src/lib/playback-display.ts"), true)
+                }
+            };
+            assert!(
+                if literal {
+                    source.contains(&format!("\"{key}\""))
+                } else {
+                    source.contains(key)
+                },
+                "{key} has no writer"
+            );
+            assert!(formats.insert(key), "duplicate reader for {key}");
+        }
+        assert_eq!(
+            formats,
+            std::collections::BTreeSet::from([
+                "downloadLayout",
+                "libraryFiles.lastOrganizeBatch.v1",
+                "libraryFiles.organizeEntry.v1.",
+                "libraryFiles.lastRelocateBatch",
+                "migration.libraryAssetDuration.v1",
+                "migration.soulseekMetadataRepair.v1",
+                "migration.soulseekMetadataRepair.cursor.v1",
+                "burrata.playback-display.v1",
+            ])
+        );
+    }
+
+    #[test]
+    fn profile_reader_tracks_schema_and_written_setting_values() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
+            PRAGMA user_version=15;
+            INSERT INTO settings VALUES('application','{\"downloadLayout\":\"flat\"}');",
+        )
+        .unwrap();
+        assert_eq!(profile_minimum_reader(&conn).unwrap(), Some("0.1.66"));
+        conn.execute_batch("UPDATE settings SET value='{\"downloadLayout\":\"lidarrJellyfin\"}';")
+            .unwrap();
+        assert_eq!(profile_minimum_reader(&conn).unwrap(), Some("0.1.66"));
+        conn.execute_batch(
+            "INSERT INTO settings VALUES('libraryFiles.organizeEntry.v1.fixture.0','{}');",
+        )
+        .unwrap();
+        assert_eq!(profile_minimum_reader(&conn).unwrap(), Some("0.1.67"));
+        conn.execute_batch("DELETE FROM settings; PRAGMA user_version=16;")
+            .unwrap();
+        assert_eq!(profile_minimum_reader(&conn).unwrap(), Some("0.1.67"));
+        assert!(downgrade_warning(Some("0.1.66")).is_none());
+        assert!(downgrade_warning(Some("0.1.67"))
+            .unwrap()
+            .contains("0.1.67"));
+    }
 
     #[test]
     fn server_catalog_backup_omits_browse_cache_but_preserves_saved_playlist_items() {

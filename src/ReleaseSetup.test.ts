@@ -244,6 +244,24 @@ describe("ReleaseSetup", () => {
     expect(button(target, "Install latest nightly build")).toBeUndefined();
   });
 
+  it("warns before installing a Burrata release below the profile floor", async () => {
+    callMock.mockImplementation(async (command: string) => command === "get_release_setup"
+      ? setup({ setupComplete: true, usesManagedYtDlp: false, minimumProfileReader: "0.1.67" })
+      : youtube);
+    const target = render({ category: "advanced" });
+    await settle();
+    expect(target.textContent).toContain("This profile requires Burrata 0.1.67 or newer.");
+    const input = target.querySelector<HTMLInputElement>("#burrata-release-title ~ label input")!;
+    input.value = "v0.1.66";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(target.querySelector('[role="alert"]')?.textContent).toContain("too old to read this profile");
+    input.value = "0.1.100";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(target.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it("keeps audio diagnosis independent of updates", async () => {
     callMock.mockImplementation(async (command: string) => {
       if (command === "get_release_setup") return setup({ setupComplete: true });

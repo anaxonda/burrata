@@ -154,3 +154,12 @@ If starting from Library fails while **Play album** works, capture both attempts
 the same session. This helps distinguish source selection, extraction, access denial
 and player startup. Existing library data survives replacing the app; deleting and
 reinstalling the application alone does not reset saved tracks or settings.
+
+
+### Check compatibility before installing an older version
+
+Open **Settings → Advanced → Burrata version compatibility** and enter the Burrata
+release you plan to install. A profile and its backups may contain a newer library
+schema or settings format. Keep a backup from before upgrading if you may need to
+return to an older release. Restore previews show the minimum version when an
+archive contains data introduced after Burrata 0.1.66.
