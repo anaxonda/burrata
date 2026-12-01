@@ -454,25 +454,25 @@ mod tests {
         let paths = (0..60)
             .map(|index| format!("/Volumes/External/Music/track-{index}.flac"))
             .collect::<Vec<_>>();
-        let mut elapsed_ms = 0u64;
-        let mut probed = 0usize;
+        let elapsed_ms = std::cell::Cell::new(0u64);
+        let probed = std::cell::Cell::new(0usize);
         let report = check_library_files_in_paths_with_probe(
             Some("/Volumes/External/Music"),
             &paths,
             None,
             STAT_TIME_BUDGET,
-            || Duration::from_millis(elapsed_ms),
+            || Duration::from_millis(elapsed_ms.get()),
             |_, expect_dir| {
                 if !expect_dir {
-                    probed += 1;
+                    probed.set(probed.get() + 1);
                     // Simulate slow stats that exhaust the 500ms budget after 5 files.
-                    elapsed_ms += 100;
+                    elapsed_ms.set(elapsed_ms.get() + 100);
                 }
                 true
             },
         );
         assert!(report.budget_exhausted);
-        assert_eq!(probed, 5);
+        assert_eq!(probed.get(), 5);
         assert_eq!(report.roots.len(), 1);
         assert_eq!(report.roots[0].sampled_count, 5);
         assert_eq!(report.roots[0].missing_count, 0);
