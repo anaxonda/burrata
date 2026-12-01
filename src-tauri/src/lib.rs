@@ -236,6 +236,7 @@ fn release_setup_snapshot(app: &tauri::AppHandle, store: &Store) -> Result<serde
             }),
     );
     Ok(serde_json::json!({
+        "minimumProfileReader": store.minimum_profile_reader()?,
         "setupComplete": store.get_json_preference("releaseSetupComplete.v1")?.unwrap_or(serde_json::json!(false)),
         "musicDirectory": settings.music_directory,
         "radioRecognition": store.get_json_preference("radioRecognitionEnabled.v1")?.unwrap_or(serde_json::json!(true)),

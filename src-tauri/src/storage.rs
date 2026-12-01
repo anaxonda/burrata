@@ -1210,7 +1210,7 @@ impl Store {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(err)?;
-        if version > 16 {
+        if version > crate::backup_state::latest_library_schema() {
             return Err("Database was created by a newer Burrata version".into());
         }
         if version == 0 {
@@ -1939,6 +1939,11 @@ impl Store {
         *self.playback_settings.write().map_err(err)? = Some(settings);
         Ok(())
     }
+    pub(crate) fn minimum_profile_reader(&self) -> Result<Option<&'static str>> {
+        let conn = self.lock_connection()?;
+        crate::backup_state::profile_minimum_reader(&conn)
+    }
+
     pub fn get_json_preference(&self, key: &str) -> Result<Option<serde_json::Value>> {
         let conn = self.lock_connection()?;
         let raw: Option<String> = conn

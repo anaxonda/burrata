@@ -670,6 +670,10 @@ impl BackupManager {
             .map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?;
+        let downgrade_warning = backup_state::archive_downgrade_warning(
+            archive.component_path("library"),
+            &settings_archive,
+        )?;
         let settings_projection = settings_archive.projection_summary;
         let media_roots = media_root_previews(&archive)?;
         let preview_id = Uuid::new_v4().to_string();
@@ -684,6 +688,7 @@ impl BackupManager {
             estimated_bytes: archive.inspection.components.iter().map(|c| c.bytes).sum(),
             warnings: {
                 let mut warnings = archive.inspection.warnings.clone();
+                warnings.extend(downgrade_warning);
                 let skipped = settings_projection.omitted_cache_rows
                     + settings_projection.omitted_jobs
                     + settings_projection.omitted_private_settings

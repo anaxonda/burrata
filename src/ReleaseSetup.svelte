@@ -16,6 +16,7 @@
     browser: InstallStatus;
     toolPaths: { name: string; path: string; origin: string }[];
     usesManagedYtDlp?: boolean;
+    minimumProfileReader?: string | null;
   };
   type YoutubeStatus = {
     managedVersion: string | null;
@@ -42,6 +43,16 @@
   let radioRecognition = $state(false), musicDirectory = $state("");
   let diagnosis = $state<Diagnosis | null>(null), diagnosisUrl = $state("");
   let browserBusy = $state<Record<string, boolean>>({});
+
+  let targetBurrataVersion = $state("");
+  let proposedRelease = $derived(targetBurrataVersion.trim().match(/^v?(\d+)\.(\d+)\.(\d+)$/i));
+  let downgradeIncompatible = $derived.by(() => {
+    if (!proposedRelease || !setup?.minimumProfileReader) return false;
+    const minimum = setup.minimumProfileReader.split(".").map(Number);
+    const proposed = proposedRelease.slice(1).map(Number);
+    const difference = proposed.findIndex((value, index) => value !== minimum[index]);
+    return difference >= 0 && proposed[difference] < minimum[difference];
+  });
 
   let availability = $state<Partial<Record<UpdateChannel, UpdateAvailability>>>({});
   let updateProgress = $state<UpdateProgress | null>(null);
@@ -303,6 +314,20 @@
     {#if error && setup}<p role="alert">{error}</p>{/if}
     {#if message}<p role="status">{message}</p>{/if}
   </section>
+  {#if setup?.minimumProfileReader}
+    <section class="settings-group release-setup" aria-labelledby="burrata-release-title">
+      <h2 id="burrata-release-title">Burrata version compatibility</h2>
+      <p>This profile requires Burrata {setup.minimumProfileReader} or newer.</p>
+      <label>Version you plan to install
+        <input bind:value={targetBurrataVersion} placeholder={setup.minimumProfileReader} />
+      </label>
+      {#if downgradeIncompatible}
+        <p role="alert">Burrata {targetBurrataVersion.trim()} is too old to read this profile. Keep a backup from before the upgrade if you need to downgrade.</p>
+      {:else if targetBurrataVersion.trim() && !proposedRelease}
+        <p role="status">Enter a release version such as {setup.minimumProfileReader}.</p>
+      {/if}
+    </section>
+  {/if}
 {:else}
 <section class="release-setup settings-card" aria-labelledby="release-setup-title">
   <h2 id="release-setup-title">{onboarding ? "Welcome to Burrata" : "Setup"}</h2>
