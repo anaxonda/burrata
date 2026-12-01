@@ -2,9 +2,6 @@ name: CI
 
 on:
   push:
-    # This staging branch is qualified by one explicit full-matrix dispatch.
-    branches-ignore: ['integration-2']
-    tags: ['**']
   pull_request:
   schedule:
     - cron: '17 9 * * *'
