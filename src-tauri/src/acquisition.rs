@@ -4975,7 +4975,7 @@ where
         .get_or_search_provider_query_until(
             query_key,
             cancel.clone(),
-            Some(deadline.into()),
+            Some(deadline.instant()),
             || async {
                 let items = load(query, cancel, deadline).await?;
                 let row_count = items.len();
@@ -10111,7 +10111,7 @@ impl AcquisitionManager {
                             search_flat().await
                         }
                     };
-                    let catalog = |catalog_research_deadline| {
+                    let catalog = |catalog_research_deadline: tokio::time::Instant| {
                         let search_track = &search_track;
                         let alternate_artist = alternate_artist.as_deref();
                         let alternate_titles = &alternate_titles;
