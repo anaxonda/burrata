@@ -534,6 +534,34 @@ async fn gather_provider_candidates(
     Ok((roster, complete && same_name_count == 1))
 }
 
+fn include_linked_catalogs(
+    state: &AppState,
+    anchor: &ArtistRef,
+    target_provider: &str,
+    catalog: &mut CatalogEvidence,
+) -> Result<(), String> {
+    let overrides = state.store.artist_overrides(anchor)?;
+    let linked = overrides
+        .links
+        .into_iter()
+        .chain(overrides.auto_links.into_iter().map(|link| link.artist));
+    for artist in linked.filter(|artist| artist.provider != target_provider) {
+        let key = json!(artist).to_string();
+        let Some(linked) = state
+            .store
+            .get_provider_cache(EVIDENCE_CACHE, &key)?
+            .and_then(|value| serde_json::from_value::<CachedEvidence>(value).ok())
+            .filter(|evidence| !evidence.is_label && evidence.catalog.bounded())
+        else {
+            continue;
+        };
+        catalog.releases.extend(linked.catalog.releases);
+        catalog.recordings.extend(linked.catalog.recordings);
+        catalog.external_urls.extend(linked.catalog.external_urls);
+    }
+    Ok(())
+}
+
 pub(crate) async fn resolve(
     state: &AppState,
     mut seed: Seed,
@@ -588,6 +616,7 @@ pub(crate) async fn resolve(
 
     let (roster, provider_unique) =
         gather_provider_candidates(state, &seed, &provider, true).await?;
+    include_linked_catalogs(state, &seed.artist, &provider, &mut seed.catalog)?;
     let decide = |catalog: &CatalogEvidence| {
         corroboration::resolve_with_settings(
             &seed.name,
@@ -764,6 +793,10 @@ pub(crate) async fn preview_artist_links(
                     return (provider.to_owned(), None);
                 };
                 let mut catalog = seed_ref.catalog.clone();
+                if include_linked_catalogs(state, &seed_ref.artist, provider, &mut catalog).is_err()
+                {
+                    return (provider.to_owned(), None);
+                }
                 if provider != "musicbrainz" && provider_unique {
                     catalog.unique_in_anchor_search =
                         check_musicbrainz_name_uniqueness(state, seed_ref)
