@@ -1,7 +1,24 @@
 import type { Track } from "./types";
 import type { ArtistRef, ArtistReleaseRef } from "./artist-types";
+import { serverLibraryEntityId } from "./subsonic";
 
 export const ALBUM_LOOKUP_PENDING = Symbol("album lookup pending");
+
+export type TrackAlbumTarget =
+  | { kind: "server" }
+  | { kind: "spotify"; albumId: string }
+  | { kind: "catalog"; release: ArtistReleaseRef; artist: ArtistRef }
+  | { kind: "search"; album: string; artist: string };
+
+export function normalizeArtistLookup(value: string): string {
+  return value.normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleLowerCase();
+}
+
+export function albumHint(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const hint = value.normalize("NFKC").trim().replace(/\s+/g, " ");
+  return /^(?:unknown|untitled|n\/?a|none|not available)$/i.test(hint) ? "" : hint;
+}
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -128,4 +145,56 @@ export function directCatalogAlbumTarget(track: Track): { release: ArtistRelease
   const artist = credits.find(credit => /artist|performer/i.test(credit.role))?.artist;
   if (!artist) return null;
   return {artist, release: {release: {provider, id: releaseId}, title: track.album?.trim() || track.title, tracks: [], sourceUrl, credits}};
+}
+
+/** Determine the navigation destination for opening a track's album. Pure move from App.svelte. */
+export function trackAlbumTarget(track: Track): TrackAlbumTarget | null {
+  const provenance = track.provenance && typeof track.provenance === "object"
+    ? track.provenance as Record<string, unknown>
+    : {};
+  if (track.provider === "subsonic" || track.provider === "jellyfin") {
+    return track.album?.trim() && serverLibraryEntityId(track, "album") ? { kind: "server" } : null;
+  }
+  const searchTarget = (): TrackAlbumTarget | null => {
+    const album = albumHint(track.album), artist = albumHint(albumLookupArtist(track));
+    const hasRecording = Boolean(albumHint(track.title)
+      && (track.provider === "radio_song" || track.isrc || (track.durationSeconds ?? 0) > 0));
+    return artist && (album || hasRecording) ? { kind: "search", album, artist } : null;
+  };
+  if (track.provider === "spotify") {
+    const context = provenance.recordingContext && typeof provenance.recordingContext === "object"
+      ? provenance.recordingContext as Record<string, unknown>
+      : null;
+    const contextual = context?.albumId, direct = provenance.albumId;
+    if (typeof contextual === "string" && typeof direct === "string" && contextual !== direct) return null;
+    const albumId = typeof contextual === "string" ? contextual : typeof direct === "string" ? direct : "";
+    if (!albumId) {
+      return searchTarget();
+    }
+    if (!/^[A-Za-z0-9]{22}$/.test(albumId)) return null;
+    if (context?.albumUri !== undefined && context.albumUri !== `spotify:album:${albumId}`) return null;
+    return { kind: "spotify", albumId };
+  }
+  if (track.provider !== "catalog") {
+    const direct = directCatalogAlbumTarget(track);
+    return direct ? { kind: "catalog", ...direct } : searchTarget();
+  }
+  if (provenance.catalogProvider === "monochrome") {
+    const releaseId = provenance.releaseId;
+    if (typeof releaseId !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(releaseId)) return null;
+    const rawCredits = Array.isArray(provenance.artistCredits) ? provenance.artistCredits : [];
+    const validCredits = rawCredits.flatMap(value => {
+      if (!value || typeof value !== "object") return [];
+      const credit = value as Record<string, unknown>;
+      const rawArtist = credit.artist && typeof credit.artist === "object" ? credit.artist as Record<string, unknown> : null;
+      if (rawArtist?.provider !== "monochrome" || typeof rawArtist.id !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(rawArtist.id) || typeof credit.name !== "string" || !credit.name.trim()) return [];
+      return [{ name: credit.name, artist: { provider: "monochrome" as const, id: rawArtist.id }, role: typeof credit.role === "string" ? credit.role : "artist credit", creditedAs: null, joinPhrase: null, sourceUrl: `https://tracks.monochrome.st/releases/${releaseId}` }];
+    });
+    const artist = validCredits.find(credit => normalizeArtistLookup(credit.name) === normalizeArtistLookup(track.artist))?.artist ?? validCredits[0]?.artist;
+    if (!artist) return null;
+    const sourceUrl = `https://tracks.monochrome.st/releases/${releaseId}`;
+    return { kind: "catalog", artist, release: { release: { provider: "monochrome", id: releaseId }, title: track.album?.trim() || track.title, releaseDate: track.releaseDate, artworkUrls: track.artworkUrl ? [track.artworkUrl] : [], tracks: [], sourceUrl, credits: validCredits } };
+  }
+  const direct = directCatalogAlbumTarget(track);
+  return direct ? { kind: "catalog", ...direct } : searchTarget();
 }

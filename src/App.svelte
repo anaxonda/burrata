@@ -151,7 +151,8 @@
   import { translateLyricsInChunks, type TranslationProgress } from "./lib/lyrics-translation-progress";
   import { visibleLyricsTrack as makeVisibleLyricsTrack, lyricsTrackWithPlaybackDuration } from "./lib/lyrics-request";
   import { autoplayTrackWithLibraryMetadata, createAutoplayMetadataLookup } from "./lib/autoplay-track-metadata";
-  import { ALBUM_LOOKUP_PENDING, albumLookupArtist, directCatalogAlbumTarget, freshSpotifyAlbumContext, youtubeMusicArtist, exactYouTubeMusicTrack } from "./lib/album-navigation";
+  import { ALBUM_LOOKUP_PENDING, albumHint, albumLookupArtist, directCatalogAlbumTarget, freshSpotifyAlbumContext, normalizeArtistLookup, trackAlbumTarget, youtubeMusicArtist, exactYouTubeMusicTrack, type TrackAlbumTarget } from "./lib/album-navigation";
+  import { canBrowseArtistCredit as canBrowseArtistCreditForSources, completeSpotifyTrackCredits, composerArtistNameMatches, findExactSpotifyArtistSearchRow, singleCatalogCreditedArtist, type SpotifyTrackArtistRef } from "./lib/artist-navigation";
   import { playbackOperationTrace, type PlaybackOperationTrace } from "./lib/native-playback";
 import { isCurrentLiveBpmEstimate, isCurrentLiveKeyEstimate } from "./lib/live-bpm";
 import { readLiveMeasurementCache, saveLiveMeasurements, type LiveMeasurementCacheRecord, type LiveMeasurementCacheApi, type LiveMeasurementResource } from "./lib/live-measurement-cache";
@@ -1163,7 +1164,6 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     searchReleaseTracks = [];
     searchReleaseRequest++;
   }
-  type TrackAlbumTarget = { kind: "server" } | { kind: "spotify"; albumId: string } | { kind: "catalog"; release: ArtistReleaseRef; artist: ArtistRef } | { kind: "search"; album: string; artist: string };
   let trackAlbumLookupRequest = 0;
   let activeAlbumRead: string | null = null;
   let albumLookupTrackId = $state("");
@@ -1246,56 +1246,6 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     searchRelease = null;
     searchReleaseTracks = [];
     searchReleaseRequest++;
-  }
-  function albumHint(value: unknown): string {
-    if (typeof value !== "string") return "";
-    const hint = value.normalize("NFKC").trim().replace(/\s+/g, " ");
-    return /^(?:unknown|untitled|n\/?a|none|not available)$/i.test(hint) ? "" : hint;
-  }
-  function trackAlbumTarget(track: Track): TrackAlbumTarget | null {
-    const provenance = track.provenance && typeof track.provenance === "object" ? track.provenance as Record<string, unknown> : {};
-    if (track.provider === "subsonic" || track.provider === "jellyfin") {
-      return track.album?.trim() && serverLibraryEntityId(track, "album") ? { kind: "server" } : null;
-    }
-    const searchTarget = (): TrackAlbumTarget | null => {
-      const album = albumHint(track.album), artist = albumHint(albumLookupArtist(track));
-      const hasRecording = Boolean(albumHint(track.title)
-        && (track.provider === "radio_song" || track.isrc || (track.durationSeconds ?? 0) > 0));
-      return artist && (album || hasRecording) ? { kind: "search", album, artist } : null;
-    };
-    if (track.provider === "spotify") {
-      const context = provenance.recordingContext && typeof provenance.recordingContext === "object" ? provenance.recordingContext as Record<string, unknown> : null;
-      const contextual = context?.albumId, direct = provenance.albumId;
-      if (typeof contextual === "string" && typeof direct === "string" && contextual !== direct) return null;
-      const albumId = typeof contextual === "string" ? contextual : typeof direct === "string" ? direct : "";
-      if (!albumId) {
-        return searchTarget();
-      }
-      if (!/^[A-Za-z0-9]{22}$/.test(albumId)) return null;
-      if (context?.albumUri !== undefined && context.albumUri !== `spotify:album:${albumId}`) return null;
-      return { kind: "spotify", albumId };
-    }
-    if (track.provider !== "catalog") {
-      const direct = directCatalogAlbumTarget(track);
-      return direct ? { kind: "catalog", ...direct } : searchTarget();
-    }
-    if (provenance.catalogProvider === "monochrome") {
-      const releaseId = provenance.releaseId;
-      if (typeof releaseId !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(releaseId)) return null;
-      const rawCredits = Array.isArray(provenance.artistCredits) ? provenance.artistCredits : [];
-      const validCredits = rawCredits.flatMap(value => {
-        if (!value || typeof value !== "object") return [];
-        const credit = value as Record<string, unknown>, rawArtist = credit.artist && typeof credit.artist === "object" ? credit.artist as Record<string, unknown> : null;
-        if (rawArtist?.provider !== "monochrome" || typeof rawArtist.id !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(rawArtist.id) || typeof credit.name !== "string" || !credit.name.trim()) return [];
-        return [{ name: credit.name, artist: { provider: "monochrome" as const, id: rawArtist.id }, role: typeof credit.role === "string" ? credit.role : "artist credit", creditedAs: null, joinPhrase: null, sourceUrl: `https://tracks.monochrome.st/releases/${releaseId}` }];
-      });
-      const artist = validCredits.find(credit => normalizeArtistLookup(credit.name) === normalizeArtistLookup(track.artist))?.artist ?? validCredits[0]?.artist;
-      if (!artist) return null;
-      const sourceUrl = `https://tracks.monochrome.st/releases/${releaseId}`;
-      return { kind: "catalog", artist, release: { release: { provider: "monochrome", id: releaseId }, title: track.album?.trim() || track.title, releaseDate: track.releaseDate, artworkUrls: track.artworkUrl ? [track.artworkUrl] : [], tracks: [], sourceUrl, credits: validCredits } };
-    }
-    const direct = directCatalogAlbumTarget(track);
-    return direct ? { kind: "catalog", ...direct } : searchTarget();
   }
   async function openTrackAlbum(track: Track, { allowExternal = true } = {}) {
     if (track.provider === "subsonic" || track.provider === "jellyfin") return openSubsonicTrackScope(track, "album");
@@ -2017,7 +1967,6 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let mirrorStatus = $state("");
   let spotifyArtistId = $state("");
   let spotifyAlbumId = $state("");
-  type SpotifyTrackArtistRef = { provider: "spotify"; id: string; name: string };
   let spotifyTrackArtistChoices = $state<SpotifyTrackArtistRef[]>([]);
   type SpotifyArtistSearchFallback = { id: string; title: string; url: string | null; artworkUrl: string | null };
   let spotifyArtistSearchFallback = $state<SpotifyArtistSearchFallback | null>(null);
@@ -2997,7 +2946,6 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   function isUnknownArtistCommand(failure: unknown, command: "list_artist_local_assets_page" | "match_artist_playback_sources") {
     return new RegExp(`(?:unknown|not found|does not exist).{0,80}(?:command|${command})|(?:command|${command}).{0,80}(?:unknown|not found|does not exist)`, "i").test(String(failure));
   }
-  const normalizeArtistLookup = (value: string) => value.normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleLowerCase();
   async function getLegacyArtistLocalAssetsPage(request: ArtistLocalAssetsPageRequest): Promise<ArtistLocalAssetsPage> {
     const names = new Set(request.names.map(normalizeArtistLookup).filter(Boolean));
     const matching = (await legacyArtistAssets()).filter(asset => names.has(normalizeArtistLookup(asset.track.artist)));
@@ -5734,18 +5682,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       && canBrowseArtistCredit(artistRef.provider)) {
       return discoverArtistRef(artistRef);
     }
-    const catalog = provenance?.catalog;
-    const credited = catalog?.artists?.filter(artist =>
-      artist.id && canBrowseArtistCredit(artist.provider) && artist.name?.trim().toLowerCase() === track.artist.trim().toLowerCase()
-    );
-    if (track.provider !== "spotify" && credited?.length === 1) {
-      const credit = credited[0];
-      return discoverArtistRef({ provider: credit.provider as ArtistRef["provider"], id: credit.id });
+    const singleCredited = singleCatalogCreditedArtist(track, availableSources);
+    if (singleCredited) {
+      return discoverArtistRef(singleCredited);
     }
-    const spotifyCredits = catalog?.artists?.filter((artist): artist is SpotifyTrackArtistRef => artist.provider === "spotify" && /^[A-Za-z0-9]{22}$/.test(artist.id) && Boolean(artist.name?.trim())) ?? [];
-    const completeSpotifyCreditSet = track.provider === "spotify" && catalog !== undefined && catalog.provider === "spotify" && catalog.providerId === track.providerId && catalog.artistCount === catalog.artists?.length && spotifyCredits.length === catalog.artistCount
-      && spotifyCredits.map(artist => artist.name.trim()).join(", ").toLocaleLowerCase() === track.artist.trim().toLocaleLowerCase();
-    const uniqueSpotifyCredits = completeSpotifyCreditSet ? [...new Map(spotifyCredits.map(artist => [artist.id, artist])).values()] : [];
+    const uniqueSpotifyCredits = completeSpotifyTrackCredits(track);
     if (uniqueSpotifyCredits.length === 1) { await openSpotifyTrackArtist(uniqueSpotifyCredits[0]!); return; }
     if (uniqueSpotifyCredits.length > 1) { spotifyTrackArtistChoices = uniqueSpotifyCredits; return; }
     if (track.provider === "spotify") {
@@ -5759,11 +5700,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       }).catch(() => null);
       if (request !== artistLinkRequest || owner !== navigationRequest) return;
       if (page?.complete && !page.nextCursor) {
-        const exact = new Map((page.results ?? []).filter(row => row.sourceId === "spotify" && row.kind === "artist"
-          && /^spotify:(?:artist:)?[a-zA-Z0-9]{22}$/.test(row.id)
-          && normalizeArtistLookup(row.title) === normalizeArtistLookup(track.artist))
-          .map(row => [row.id.replace(/^spotify:(?:artist:)?/, ""), row]));
-        if (exact.size === 1) { await openRemoteSearchResult(exact.values().next().value!); return; }
+        const exactRow = findExactSpotifyArtistSearchRow(page.results, track.artist);
+        if (exactRow) { await openRemoteSearchResult(exactRow); return; }
       }
       await browseArtistProvider(track.artist, "spotify");
       return;
@@ -5791,8 +5729,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     await navigate("artist", false);
   }
   function canBrowseArtistCredit(provider: string | null | undefined): boolean {
-    return (provider === "musicbrainz" || provider === "discogs" || provider === "youtube-music" || provider === "bandcamp")
-      && availableSources.find(source => source.id === provider)?.enabled !== false;
+    return canBrowseArtistCreditForSources(provider, availableSources);
   }
   function discoverRelatedArtist(artist: ArtistRef, name?: string) {
     if (canBrowseArtistCredit(artist.provider)) return discoverArtistRef(artist);
@@ -5846,8 +5783,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const composer = name.trim();
     if (!composer) return;
     const identity = composerIdentity(composer)?.key;
-    const sameComposer = (candidate: string | null | undefined) => Boolean(candidate)
-      && (normalizeArtistLookup(candidate!) === normalizeArtistLookup(composer) || (identity !== undefined && composerIdentity(candidate!)?.key === identity));
+    const sameComposer = (candidate: string | null | undefined) => composerArtistNameMatches(composer, candidate, identity);
     const owner = navigationRequest;
     if (target === "musicbrainz") {
       if (ids.musicbrainz && canBrowseArtistCredit("musicbrainz")) return discoverArtistRef({ provider: "musicbrainz", id: ids.musicbrainz });
