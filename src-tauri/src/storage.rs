@@ -1939,6 +1939,17 @@ impl Store {
         *self.playback_settings.write().map_err(err)? = Some(settings);
         Ok(())
     }
+    /// Read an exact settings key from committed state without holding the
+    /// writer mutex when a WAL reader is available.
+    pub(crate) fn read_json_preference_raw(&self, key: &str) -> Result<Option<String>> {
+        let conn = self.lock_read_connection()?;
+        conn.query_row("SELECT value FROM settings WHERE key=?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(err)
+    }
+
     pub fn get_json_preference(&self, key: &str) -> Result<Option<serde_json::Value>> {
         let conn = self.lock_connection()?;
         let raw: Option<String> = conn
@@ -13419,8 +13430,8 @@ mod tests {
         assert_eq!(invalidated, None);
     }
 
-    #[test]
-    fn single_asset_projection_backfill_is_pending_then_drives_exact_page_sort_and_filter() {
+    #[tokio::test]
+    async fn single_asset_projection_backfill_is_pending_then_drives_exact_page_sort_and_filter() {
         let (dir, store) = db();
         let mut source = track("projection-backfill", "");
         source.genre = Some("Projection needle".into());
@@ -13438,6 +13449,23 @@ mod tests {
                 "projection-backfill-hash",
             ))
             .unwrap();
+
+        let readiness = std::sync::atomic::AtomicBool::new(false);
+        let first_wait = tokio::sync::OnceCell::new();
+        let first_batch = async {
+            crate::wait_for_first_sort_backfill(
+                &first_wait,
+                &readiness,
+                crate::STARTUP_READINESS_TIMEOUT,
+            )
+            .await;
+            store.backfill_sort_availability_batch(10)
+        };
+        tokio::pin!(first_batch);
+        assert!(
+            futures_util::FutureExt::now_or_never(first_batch.as_mut()).is_none(),
+            "the first projection write must wait for frontend readiness"
+        );
 
         let (source_order_page, _, source_order_state, source_order_pending) = store
             .list_tracks_page_with_sort_state(
@@ -13486,7 +13514,8 @@ mod tests {
             Some(SortAvailabilityState::Pending)
         ));
 
-        assert_eq!(store.backfill_sort_availability_batch(10).unwrap(), 1);
+        readiness.store(true, std::sync::atomic::Ordering::Release);
+        assert_eq!(first_batch.await.unwrap(), 1);
         let projection_before_file_change: String = store
             .connection
             .lock()

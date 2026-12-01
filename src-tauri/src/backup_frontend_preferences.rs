@@ -45,15 +45,74 @@ pub enum AckResult {
     Stale,
 }
 
-/// Read a pending envelope and compare-and-swap any legacy bare map into the
-/// current shape. The exact stored bytes fence migration from a concurrent
-/// newer import even if it uses another SQLite connection.
+enum PendingRead {
+    Ready(Option<ReadResponse>),
+    NeedsMigration(BTreeMap<String, Value>),
+}
+
+fn parse_pending(raw: Option<&str>, current_session_id: &str) -> Result<PendingRead, String> {
+    let Some(raw) = raw else {
+        return Ok(PendingRead::Ready(None));
+    };
+    if raw.len() > MAX_PENDING_BYTES {
+        return Err("Pending frontend preferences exceed the size limit".into());
+    }
+    let value: Value = serde_json::from_str(raw)
+        .map_err(|_| "Pending frontend preferences are malformed".to_owned())?;
+    let object = value
+        .as_object()
+        .ok_or("Pending frontend preferences must be an object")?;
+
+    // An empty object is the historical cleared value.
+    if object.is_empty() {
+        return Ok(PendingRead::Ready(None));
+    }
+
+    let is_envelope = object.contains_key("schemaVersion")
+        || object.contains_key("nonce")
+        || object.contains_key("preferences");
+    let preferences = if is_envelope {
+        let preferences = object
+            .get("preferences")
+            .map(backup_state::sanitize_frontend_preferences)
+            .unwrap_or_default();
+        if let Some(nonce) = object.get("nonce").and_then(Value::as_str) {
+            if object.get("schemaVersion").and_then(Value::as_u64)
+                == Some(u64::from(SCHEMA_VERSION))
+                && uuid::Uuid::parse_str(nonce).is_ok()
+                && object.get("preferences").is_some_and(Value::is_object)
+            {
+                return Ok(PendingRead::Ready(Some(ReadResponse {
+                    nonce: nonce.to_owned(),
+                    current_session_id: current_session_id.to_owned(),
+                    preferences,
+                })));
+            }
+        }
+        preferences
+    } else {
+        backup_state::sanitize_frontend_preferences(&value)
+    };
+
+    if preferences.is_empty() {
+        Ok(PendingRead::Ready(None))
+    } else {
+        Ok(PendingRead::NeedsMigration(preferences))
+    }
+}
+
+/// Read current envelopes on a WAL reader. Legacy repair rereads the writer's
+/// current bytes and compares them at UPDATE time to fence concurrent imports.
 pub fn read_or_migrate(
     store: &Store,
     current_session_id: &str,
 ) -> Result<Option<ReadResponse>, String> {
     if uuid::Uuid::parse_str(current_session_id).is_err() {
         return Err("Backend process session identity is invalid".into());
+    }
+    let raw = store.read_json_preference_raw(PENDING_KEY)?;
+    if let PendingRead::Ready(response) = parse_pending(raw.as_deref(), current_session_id)? {
+        return Ok(response);
     }
     store.with_backup_connection(|connection| {
         for _ in 0..MIGRATION_ATTEMPTS {
@@ -65,62 +124,11 @@ pub fn read_or_migrate(
                 )
                 .optional()
                 .map_err(|error| error.to_string())?;
-            let Some(raw) = raw else { return Ok(None) };
-            if raw.len() > MAX_PENDING_BYTES {
-                return Err("Pending frontend preferences exceed the size limit".into());
-            }
-            let value: Value = serde_json::from_str(&raw)
-                .map_err(|_| "Pending frontend preferences are malformed".to_owned())?;
-            let object = value
-                .as_object()
-                .ok_or("Pending frontend preferences must be an object")?;
-
-            // An empty object is the historical cleared value. Do not turn it
-            // back into a fresh envelope, which would create a receipt on
-            // every startup despite there being nothing to apply.
-            if object.is_empty() {
-                return Ok(None);
-            }
-
-            let is_envelope = object.contains_key("schemaVersion")
-                || object.contains_key("nonce")
-                || object.contains_key("preferences");
-            let preferences_value = if is_envelope {
-                let safe_preferences = object
-                    .get("preferences")
-                    .map(backup_state::sanitize_frontend_preferences)
-                    .unwrap_or_default();
-                let metadata_valid = object.get("schemaVersion").and_then(Value::as_u64)
-                    == Some(u64::from(SCHEMA_VERSION))
-                    && object
-                        .get("nonce")
-                        .and_then(Value::as_str)
-                        .is_some_and(|nonce| uuid::Uuid::parse_str(nonce).is_ok())
-                    && object.get("preferences").is_some_and(Value::is_object);
-                if metadata_valid {
-                    let nonce = object
-                        .get("nonce")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned();
-                    return Ok(Some(ReadResponse {
-                        nonce,
-                        current_session_id: current_session_id.to_owned(),
-                        preferences: safe_preferences,
-                    }));
-                }
-                Value::Object(safe_preferences.into_iter().collect())
-            } else {
-                value
+            let preferences = match parse_pending(raw.as_deref(), current_session_id)? {
+                PendingRead::Ready(response) => return Ok(response),
+                PendingRead::NeedsMigration(preferences) => preferences,
             };
-
-            // Bare maps from prior versions and envelopes with damaged metadata
-            // are replaced only if the exact bytes read above are still current.
-            let safe_preferences = backup_state::sanitize_frontend_preferences(&preferences_value);
-            if safe_preferences.is_empty() {
-                return Ok(None);
-            }
-            let envelope = PendingEnvelope::new(safe_preferences.clone());
+            let envelope = PendingEnvelope::new(preferences);
             let serialized = serde_json::to_string(&envelope).map_err(|error| error.to_string())?;
             let changed = connection
                 .execute(
@@ -132,7 +140,7 @@ pub fn read_or_migrate(
                 return Ok(Some(ReadResponse {
                     nonce: envelope.nonce,
                     current_session_id: current_session_id.to_owned(),
-                    preferences: safe_preferences,
+                    preferences: envelope.preferences,
                 }));
             }
         }
@@ -195,6 +203,75 @@ mod tests {
 
     fn session() -> String {
         uuid::Uuid::new_v4().to_string()
+    }
+
+    #[test]
+    fn startup_handoffs_read_committed_state_while_the_writer_is_held() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("burrata.sqlite")).unwrap();
+        let playback_key = backup_state::BACKUP_PLAYBACK_HANDOFF_KEY;
+        let preferences = PendingEnvelope::new(BTreeMap::from([(
+            "burrata.layout.sidebar-collapsed.v1".into(),
+            Value::Bool(true),
+        )]));
+        let playback = serde_json::json!({"version": 1, "nonce": session(), "paused": true});
+        let current_session_id = session();
+        for committed in [None, Some(false), Some(true)] {
+            if let Some(valid) = committed {
+                let cleared = serde_json::json!({});
+                let preference_value = serde_json::to_value(&preferences).unwrap();
+                store
+                    .set_json_preference(
+                        PENDING_KEY,
+                        if valid { &preference_value } else { &cleared },
+                    )
+                    .unwrap();
+                store
+                    .set_json_preference(playback_key, if valid { &playback } else { &cleared })
+                    .unwrap();
+            }
+            let reads = std::thread::scope(|scope| {
+                store
+                    .with_backup_connection(|connection| {
+                        let transaction = connection.unchecked_transaction().unwrap();
+                        for key in [PENDING_KEY, playback_key] {
+                            transaction
+                                .execute(
+                                    "INSERT INTO settings(key,value) VALUES(?1,'null') ON CONFLICT(key) DO UPDATE SET value='null'",
+                                    [key],
+                                )
+                                .unwrap();
+                        }
+                        let (send, receive) = std::sync::mpsc::channel();
+                        let store = &store;
+                        let current_session_id = &current_session_id;
+                        scope.spawn(move || {
+                            let preferences = read_or_migrate(store, current_session_id);
+                            let playback = backup_state::read_playback_handoff(
+                                store,
+                                current_session_id.clone(),
+                            );
+                            let _ = send.send((preferences, playback));
+                        });
+                        Ok(receive.recv_timeout(std::time::Duration::from_secs(5)))
+                    })
+                    .unwrap()
+            });
+            let (preferences_read, playback_read) =
+                reads.expect("WAL readers waited for the writer");
+            if committed == Some(true) {
+                let preferences_read = preferences_read.unwrap().unwrap();
+                assert_eq!(preferences_read.nonce, preferences.nonce);
+                assert_eq!(preferences_read.current_session_id, current_session_id);
+                assert_eq!(preferences_read.preferences, preferences.preferences);
+                let playback_read = playback_read.unwrap().unwrap();
+                assert_eq!(playback_read["nonce"], playback["nonce"]);
+                assert_eq!(playback_read["currentSessionId"], current_session_id);
+            } else {
+                assert!(preferences_read.unwrap().is_none());
+                assert!(playback_read.unwrap().is_none());
+            }
+        }
     }
 
     #[test]

@@ -24,6 +24,7 @@ use uuid::Uuid;
 const SETTINGS_SCHEMA_VERSION: u32 = 1;
 const PLAYBACK_SCHEMA_VERSION: u32 = 1;
 pub const BACKUP_PLAYBACK_HANDOFF_KEY: &str = "backupPlaybackHydration.v1";
+
 const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 const MAX_HISTORY_ROWS: usize = 2_000_000;
 const MAX_LYRIC_CHOICE_BODY_BYTES: usize = 64 * 1024;
@@ -1102,6 +1103,25 @@ fn portable_application_fields(value: &Value) -> BTreeMap<String, Value> {
         })
         .collect();
     fields
+}
+
+pub(crate) fn read_playback_handoff(
+    store: &Store,
+    current_session_id: String,
+) -> Result<Option<Value>, String> {
+    let Some(raw) = store.read_json_preference_raw(BACKUP_PLAYBACK_HANDOFF_KEY)? else {
+        return Ok(None);
+    };
+    let mut value: Value = serde_json::from_str(&raw).map_err(err)?;
+    let Some(object) = value.as_object_mut() else {
+        return Ok(None);
+    };
+    if object.is_empty() {
+        return Ok(None);
+    }
+    // Session identity is process-local and is never written to the handoff.
+    object.insert("currentSessionId".into(), Value::String(current_session_id));
+    Ok(Some(value))
 }
 
 /// Revalidate the frontend-only settings envelope before sending it to the
