@@ -8992,7 +8992,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     getArtistCollaborations, resolveRecordingMetadata, onApplyMetadata: applyArtistMetadata,
     onPlayTrack: playArtistTrack, onAddAlbumToPlaylist: addAlbumToPlaylist, onSaveAlbumToLibrary: saveReleaseToLibrary, onSaveLoadedTracks: saveTracksToLibrary,
     onBrowseArtistProvider: browseArtistProvider,
-    artistSearchProviders: availableSources.filter(source => source.enabled && source.kinds?.includes("artist")),
+    artistSearchProviders: availableSources.filter(source => source.kinds?.includes("artist")),
     onOpenArtistProvider: (artist: ArtistRef, name: string) => void discoverArtistRef(artist, artistSection === "releases" || artistSection === "tracks" ? artistSection : "overview", [], name, true),
     onShowMergedArtist: () => {
       if (!artistProviderOnly) return;

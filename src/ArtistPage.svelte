@@ -90,7 +90,7 @@
     playingTrackId = "",
     bufferingTrackId = "",
     paused = false, showProviderCounts = true,
-  }: ArtistPageProps & { showSearchResultsButton?: boolean; onSaveLoadedTracks?: (tracks: Track[]) => Promise<void>; onDownloadAlbum?: (tracks: Track[], release: ArtistReleaseRef) => unknown | Promise<unknown>; onSearchAlbumYouTube?: (release: ArtistReleaseRef) => void; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => unknown | Promise<unknown>; soulseekSearchAvailable?: boolean; onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>; onSaveAlbumToLibrary?: (tracks: Track[], release: ArtistReleaseRef) => Promise<void>; onBrowseArtistProvider?: (name: string, provider: string) => void | Promise<void>; artistSearchProviders?: readonly { id: string; name: string }[]; onTrackAlbum?: (track: Track) => void | Promise<void> } = $props();
+  }: ArtistPageProps & { showSearchResultsButton?: boolean; onSaveLoadedTracks?: (tracks: Track[]) => Promise<void>; onDownloadAlbum?: (tracks: Track[], release: ArtistReleaseRef) => unknown | Promise<unknown>; onSearchAlbumYouTube?: (release: ArtistReleaseRef) => void; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => unknown | Promise<unknown>; soulseekSearchAvailable?: boolean; onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>; onSaveAlbumToLibrary?: (tracks: Track[], release: ArtistReleaseRef) => Promise<void>; onBrowseArtistProvider?: (name: string, provider: string) => void | Promise<void>; artistSearchProviders?: readonly { id: string; name: string; enabled?: boolean }[]; onTrackAlbum?: (track: Track) => void | Promise<void> } = $props();
 
   let query = $state("");
   let results = $state<ArtistSearchResult[]>([]);
@@ -332,7 +332,7 @@
     let secondFrame = 0;
     const frame = requestAnimationFrame(() => {
       secondFrame = requestAnimationFrame(() => {
-        const enabled = new Set(artistSearchProviders.map(source => source.id));
+        const enabled = new Set(artistSearchProviders.filter(source => source.enabled !== false).map(source => source.id));
         const linked = new Set(tierOneArtists.map(artist => artist.provider));
         for (const provider of identityProviders) {
           if (provider === current.provider || linked.has(provider) || !enabled.has(provider)) continue;
