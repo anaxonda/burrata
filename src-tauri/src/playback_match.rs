@@ -4351,9 +4351,7 @@ mod retained_locator_tests {
             album: Some("Bel ami".into()),
             duration_seconds: Some(228.001),
             provenance: json!({
-                "recordingContext": {
-                    "artistCredits": "malformed-string-not-array"
-                }
+                "artistCredits": "malformed-string-not-array"
             }),
             ..Track::default()
         };

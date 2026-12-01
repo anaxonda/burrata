@@ -1987,9 +1987,7 @@ fn s2_topic_credit_superset_accepts_bel_ami_and_rejects_live_namesake_missing_un
         duration_seconds: Some(228.001),
         // Uncertain request artistCredits format triggers ParsingIncomplete on the request credit source.
         provenance: json!({
-            "recordingContext": {
-                "artistCredits": "malformed-string-not-array"
-            }
+            "artistCredits": "malformed-string-not-array"
         }),
         ..Track::default()
     };
