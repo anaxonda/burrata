@@ -985,6 +985,19 @@ it("uses compact numbered playlist rows without putting listening dates on a thi
     }
   });
 
+  it("shows a subtle streaming badge while a missing download is actively streaming, and Not available on failure", () => {
+    const missing = { ...tracks[0]!, localAvailability: "missing", localPath: "/music/gone.flac" };
+    const streaming = render({ tracks: [missing], playingTrack: missing, playingFromStream: true, paused: false });
+    const streamBadge = streaming.querySelector<HTMLElement>(".local-asset-status");
+    expect(streamBadge?.textContent).toBe("Not on disk · streams");
+    expect(streamBadge?.classList.contains("local-asset-missing")).toBe(false);
+
+    const failed = render({ tracks: [missing], playingTrack: missing, playingFromStream: false, playbackFailed: true });
+    const failedBadge = failed.querySelector<HTMLElement>(".local-asset-status");
+    expect(failedBadge?.textContent).toBe("Not available");
+    expect(failedBadge?.classList.contains("local-asset-missing")).toBe(true);
+  });
+
   it("keeps compact playlist virtualization aligned with its 60 pixel rows", async () => {
     const longTracks = Array.from({length: 300}, (_, index) => ({...tracks[0]!, id: `compact-${index}`, title: `Compact ${index}`}));
     const onPlay = vi.fn();

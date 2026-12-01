@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+import { deduplicateTrackFiles, filePresence, trackAvailabilityLabel } from "./library-availability";
+import { libraryOriginLabel, matchesLibraryCopySource } from "./library";
+import type { LocalAsset, Track } from "./types";
+
+const baseTrack: Track = {
+  id: "spotify:track-1",
+  provider: "spotify",
+  providerId: "track-1",
+  artist: "Lamomali",
+  title: "Bel ami",
+  localAvailability: "available",
+};
+
+describe("library availability & origin helpers", () => {
+  it("maps Track availability badges and active streaming state consistently", () => {
+    expect(trackAvailabilityLabel(baseTrack, false)).toBe("Downloaded");
+    const missing: Track = { ...baseTrack, localAvailability: "missing" };
+    expect(trackAvailabilityLabel(missing, true)).toBe("Not on disk · streams");
+    expect(trackAvailabilityLabel(missing, false)).toBe("Not available");
+    expect(trackAvailabilityLabel({ ...baseTrack, localAvailability: "none" }, false)).toBeNull();
+  });
+
+  it("deduplicates same-hash copies across OS filename suffixes while keeping distinct hashes or folders", () => {
+    const first: LocalAsset & { presence: "present" | "missing" | "unverified" } = {
+      id: "a1",
+      recordingId: baseTrack.id,
+      path: "/music/Bel ami.flac",
+      hash: "f9bf6e96",
+      sourceCodec: "flac",
+      finalCodec: "flac",
+      processing: "complete",
+      track: baseTrack,
+      presence: "missing",
+    };
+    const duplicate = { ...first, id: "a2", path: "/music/Bel ami (2).flac", presence: "present" as const };
+    const hyphenated = { ...first, id: "a3", path: "/music/Bel ami-3.flac", presence: "missing" as const };
+    const otherFolder = { ...first, id: "a4", path: "/archive/Bel ami.flac", presence: "present" as const };
+    const deduped = deduplicateTrackFiles([first, duplicate, hyphenated, otherFolder]);
+    expect(deduped.map(item => item.id)).toEqual(["a2", "a4"]);
+    expect(filePresence(deduped[0]!)).toBe("present");
+  });
+
+  it("matches library copy locations and formats human-only origin labels", () => {
+    expect(matchesLibraryCopySource("spotify", "all")).toBe(true);
+    expect(matchesLibraryCopySource("jellyfin", "saved")).toBe(false);
+    expect(matchesLibraryCopySource("spotify", "saved")).toBe(true);
+    expect(matchesLibraryCopySource("subsonic", "saved,subsonic")).toBe(true);
+    expect(libraryOriginLabel("import")).toBe("Browser import");
+    expect(libraryOriginLabel("lastfm")).toBe("Last.fm");
+    expect(libraryOriginLabel("beatport")).toBe("Beatport");
+    expect(libraryOriginLabel("traxsource")).toBe("Traxsource");
+  });
+});

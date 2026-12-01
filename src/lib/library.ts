@@ -130,3 +130,38 @@ export function matchesLibraryCopySource(provider: string | undefined, selection
   const source = provider === "jellyfin" || provider === "subsonic" ? provider : "saved";
   return (selection === "__saved__" ? "saved" : selection).split(",").includes(source);
 }
+
+export const LIBRARY_ORIGIN_OPTIONS: ReadonlyArray<{ id: string; label: string }> = [
+  { id: "__metadata__", label: "Metadata only (source unknown)" },
+  { id: "spotify", label: "Spotify" },
+  { id: "musicbrainz", label: "MusicBrainz" },
+  { id: "discogs", label: "Discogs" },
+  { id: "local", label: "Local files" },
+  { id: "import", label: "Browser import" },
+  { id: "lastfm", label: "Last.fm" },
+  { id: "youtube", label: "YouTube" },
+  { id: "bandcamp", label: "Bandcamp" },
+  { id: "beatport", label: "Beatport" },
+  { id: "traxsource", label: "Traxsource" },
+  { id: "soundcloud", label: "SoundCloud" },
+  { id: "deezer", label: "Deezer" },
+  { id: "monochrome", label: "Monochrome" },
+  { id: "radio_song", label: "Radio metadata" },
+];
+
+export const LIBRARY_ORIGIN_LABELS: Readonly<Record<string, string>> = {
+  ...Object.fromEntries(LIBRARY_ORIGIN_OPTIONS.map(option => [option.id, option.label])),
+  local_files: "Local files",
+  catalog: "MusicBrainz",
+  jellyfin: "Jellyfin",
+  subsonic: "Subsonic",
+  youtube_music: "YouTube Music",
+  radio: "Radio metadata",
+};
+
+export function libraryOriginLabel(provider: string | null | undefined, emptyLabel = "Local library"): string {
+  const key = (provider ?? "").trim();
+  if (!key) return emptyLabel;
+  return LIBRARY_ORIGIN_LABELS[key] ?? LIBRARY_ORIGIN_LABELS[key.toLowerCase()]
+    ?? key.replace(/[_-]+/g, " ").replace(/\b\w/g, char => char.toUpperCase());
+}

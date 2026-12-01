@@ -6303,11 +6303,12 @@ async fn list_tracks_page(
     max_duration_seconds: Option<u32>,
     availability: Option<String>,
     provider: Option<String>,
+    added_from: Option<String>,
 ) -> Result<serde_json::Value> {
     let limit = limit.clamp(1, 1000);
     let store = state.store.clone();
     let result = tokio::task::spawn_blocking(move || {
-        store.list_tracks_page_with_sort_state(
+        store.list_tracks_page_with_sort_state_and_origin(
             if view == "collections" {
                 "collection"
             } else {
@@ -6323,6 +6324,7 @@ async fn list_tracks_page(
             max_duration_seconds,
             availability.as_deref(),
             provider.as_deref(),
+            added_from.as_deref(),
         )
     })
     .await
@@ -6358,11 +6360,12 @@ async fn list_track_prefix(
     max_duration_seconds: Option<u32>,
     availability: Option<String>,
     provider: Option<String>,
+    added_from: Option<String>,
 ) -> Result<serde_json::Value> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
     tokio::task::spawn_blocking(move || {
-        let (rows, total) = store.list_track_prefix(
+        let (rows, total) = store.list_track_prefix_and_origin(
             if view == "collections" {
                 "collection"
             } else {
@@ -6377,6 +6380,7 @@ async fn list_track_prefix(
             max_duration_seconds,
             availability.as_deref(),
             provider.as_deref(),
+            added_from.as_deref(),
         )?;
         Ok(serde_json::json!({"rows":rows,"total":total,"limit":limit}))
     })
@@ -9377,16 +9381,23 @@ async fn locate_missing_track_file(
     path: String,
 ) -> Result<()> {
     let store = state.store.clone();
+    let app_for_emit = app.clone();
+    let tid = track_id.clone();
     tokio::task::spawn_blocking(move || {
         let path = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
         if !path.is_file() || !is_supported_import_audio(&path) {
             return Err("Choose an audio file".into());
         }
         let hash = hash_path(&path)?;
-        store.locate_missing_track_file(&track_id, &asset_id, &path.to_string_lossy(), &hash)?;
-        app.asset_protocol_scope()
+        store.locate_missing_track_file(&tid, &asset_id, &path.to_string_lossy(), &hash)?;
+        app_for_emit
+            .asset_protocol_scope()
             .allow_file(&path)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        if let Ok(Some(updated)) = store.get_track(&tid) {
+            let _ = app_for_emit.emit("library-updated", &updated);
+        }
+        Ok(())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -9394,13 +9405,18 @@ async fn locate_missing_track_file(
 
 #[tauri::command]
 async fn remove_missing_track_file_record(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     track_id: String,
     asset_id: String,
 ) -> Result<()> {
     let store = state.store.clone();
     tokio::task::spawn_blocking(move || {
-        store.remove_missing_track_file_record(&track_id, &asset_id)
+        store.remove_missing_track_file_record(&track_id, &asset_id)?;
+        if let Ok(Some(updated)) = store.get_track(&track_id) {
+            let _ = app.emit("library-updated", &updated);
+        }
+        Ok(())
     })
     .await
     .map_err(|error| error.to_string())?

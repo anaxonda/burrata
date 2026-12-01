@@ -12,7 +12,7 @@
     isLocalTrack, loadClassicalLibrary, movementLabel, resolveClassicalComposerKey, resolveClassicalWorkKey, CLASSICAL_MAX_TRACKS,
     type ClassicalLibrarySnapshot, type ClassicalRecording, type ComposerArtistTarget, type LibraryComposer, type LibraryWork,
   } from "./lib/classical-library";
-  import { matchesLibraryCopySource, saveLibraryEntityLayouts, type LibraryBrowserState } from "./lib/library";
+  import { libraryOriginLabel, matchesLibraryCopySource, saveLibraryEntityLayouts, type LibraryBrowserState } from "./lib/library";
   import type { Track } from "./lib/types";
 
   type TrackActions = Pick<ComponentProps<typeof TrackList>,
@@ -47,11 +47,7 @@
   let generation = 0;
   let composerResolution: AbortController | null = null;
 
-  const sourceLabels: Readonly<Record<string, string>> = {
-    local: "Local files", jellyfin: "Jellyfin", subsonic: "Subsonic", spotify: "Spotify", musicbrainz: "MusicBrainz",
-    catalog: "MusicBrainz", discogs: "Discogs", youtube: "YouTube", bandcamp: "Bandcamp", deezer: "Deezer", monochrome: "Monochrome",
-  };
-  const sourceLabel = (provider: string) => sourceLabels[provider] ?? provider;
+  const sourceLabel = (provider: string) => libraryOriginLabel(provider);
   const sourceKey = (provider: string) => provider === "catalog" ? "musicbrainz" : provider;
 
   const availability = $derived(browserState.availability === "local" || browserState.availability === "not-local" ? browserState.availability : "all");

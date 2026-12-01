@@ -34,6 +34,25 @@ impl SourceSelection {
         }
         Some(selection)
     }
+
+    /// Library copy-location filter accepting single or multi-select values.
+    pub(super) fn for_library_source(value: &str) -> Option<Self> {
+        match value {
+            "saved" | "__saved__" => Some(Self {
+                saved: true,
+                ..Default::default()
+            }),
+            "jellyfin" => Some(Self {
+                jellyfin: true,
+                ..Default::default()
+            }),
+            "subsonic" => Some(Self {
+                subsonic: true,
+                ..Default::default()
+            }),
+            _ => Self::combined(value),
+        }
+    }
 }
 
 pub(super) fn initialize(conn: &Connection) -> Result<()> {

@@ -47,7 +47,7 @@
   type ClassicalCredit = NonNullable<ReturnType<typeof classicalTrackDisplay>>["credits"][number];
   let {
     tracks, orderedRows, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onPlaylist, onArtist, onAlbum, onInfo, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showUpcomingAvailability = false,
-    onContext, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder,
+    onContext, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder,
   }: {
     tracks: Track[];
     showLibraryStatus?: boolean;
@@ -95,6 +95,7 @@
     bufferingTrack?: Track | null;
     playingTrackId?: string;
     bufferingTrackId?: string;
+    playingFromStream?: boolean;
     paused?: boolean;
     playbackFailed?: boolean;
     listLabel?: string;
@@ -400,7 +401,7 @@
         {#if failed}!{:else if buffering}{#if presentation !== "playlist" || !onPlay}<BufferingSpinner />{/if}{:else if paused}Ⅱ{:else}<svg class="playback-playing-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 11v3M8 8v6M12 5v9M16 9v5"/></svg>{/if}
       </span>{/if}
     {/snippet}
-    {@const availabilityLabel = trackAvailabilityLabel(track, Boolean(playingTrack && current && !buffering && !failed && !paused && !playingTrack.localPath))}
+    {@const availabilityLabel = trackAvailabilityLabel(track, Boolean(playingTrack && current && !buffering && !failed && (playingFromStream ?? (!playingTrack.localPath || playingTrack.localAvailability === "missing"))))}
     {@const rowSelectionKey = selectionKey(track, index)}
     {@const selectedOccurrence = selectedTrackIds.includes(track.id) || selectedTrackIds.includes(rowSelectionKey) || selectedForPlaylist.includes(rowSelectionKey) || (!showSelection && selectedTrackId === track.id)}
     <li data-track-index={index} data-row-key={displayRow.key} class:focused-history-occurrence={focusedRowKey === displayRow.key} class:current class:buffering class:failed class:paused={current && paused} class:selected={selectedOccurrence} class:playlist-drop-target={draggedPlaylistPosition !== null && draggedPlaylistPosition !== occurrencePosition} title={timestamp?.(track, index)?.full} aria-current={focusedRowKey === displayRow.key ? "location" : current ? "true" : undefined} oncontextmenu={(event) => openActions(track, index, event)} ondragover={(event) => { if (canReorderPlaylist && draggedPlaylistPosition !== null && occurrencePosition !== null && draggedPlaylistPosition !== occurrencePosition) { event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = "move"; } }} ondrop={(event) => { event.preventDefault(); if (!canReorderPlaylist || draggedPlaylistPosition === null || occurrencePosition === null) return; const fromPosition = draggedPlaylistPosition; const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect(); const after = event.clientY >= bounds.top + bounds.height / 2; const destination = playlistDropIndex(fromPosition, occurrencePosition, after); draggedPlaylistPosition = null; if (destination !== null) void movePlaylistOccurrence(track, fromPosition, destination); }}>

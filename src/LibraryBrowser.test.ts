@@ -433,6 +433,7 @@ describe('saved library views', () => {
     const call = vi.fn(async () => ({ items: [], total: 0 }));
     const { target } = render({ browserState: { ...initialLibraryBrowserState(), tab: 'artists', entitySource: 'musicbrainz' }, call });
     await settle();
+    expect(target.querySelector('.source-trigger')?.textContent?.trim()).toBe('Local library');
     target.querySelector<HTMLButtonElement>('.library-source-filter button')!.click(); await settle();
     expect(target.querySelector('.source-menu')?.textContent).toContain('Local library');
     expect(target.querySelectorAll('.source-menu input')).toHaveLength(1);

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
-  import { matchesLibraryCopySource } from "./lib/library";
+  import { libraryOriginLabel, matchesLibraryCopySource } from "./lib/library";
   import ActionMenu from "./ActionMenu.svelte";
   import BookmarkEditDialog from "./BookmarkEditDialog.svelte";
   import type { SeekBookmarkMarker } from "./lib/track-bookmarks";
@@ -45,11 +45,7 @@
   let editing = $state<TrackBookmark | null>(null);
   let generation = 0;
 
-  const sourceLabels: Readonly<Record<string, string>> = {
-    local: "Local files", jellyfin: "Jellyfin", subsonic: "Subsonic", spotify: "Spotify", musicbrainz: "MusicBrainz", catalog: "MusicBrainz",
-    youtube: "YouTube", soundcloud: "SoundCloud", bandcamp: "Bandcamp", deezer: "Deezer", monochrome: "Monochrome", radio_song: "Radio",
-  };
-  const sourceLabel = (provider: string) => sourceLabels[provider] ?? provider;
+  const sourceLabel = (provider: string) => libraryOriginLabel(provider);
   const sources = $derived([...new Set(items.map(item => item.track?.provider).filter((value): value is string => Boolean(value)))].sort());
   const recency = (bookmark: TrackBookmark) => bookmark.updatedAt || bookmark.createdAt || "";
   const titleKey = (bookmark: TrackBookmark) => (bookmark.track?.title || "").toLocaleLowerCase();

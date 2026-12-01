@@ -57,7 +57,7 @@
 
 <section class="source-chooser" aria-label="Download sources">
   {#if existingFiles.length}
-    <TrackFiles assets={existingFiles} {preferredAssetId} onPreferred={onPreferred} onReplace={onReplace} compact />
+    <TrackFiles assets={existingFiles} {preferredAssetId} onPreferred={onPreferred} onReplace={onReplace} verifyPresence={existingFiles.some(file => "presence" in file)} compact />
   {/if}
 
   <div class="chooser-heading">

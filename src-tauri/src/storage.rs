@@ -3703,7 +3703,7 @@ impl Store {
         availability: Option<&str>,
         provider: Option<&str>,
     ) -> Result<(Vec<Track>, usize, Option<SortAvailabilityState>, bool)> {
-        self.track_page_rows(
+        self.list_tracks_page_with_sort_state_and_origin(
             view,
             collection_id,
             limit,
@@ -3715,6 +3715,38 @@ impl Store {
             max_duration_seconds,
             availability,
             provider,
+            None,
+        )
+    }
+
+    pub fn list_tracks_page_with_sort_state_and_origin(
+        &self,
+        view: &str,
+        collection_id: Option<&str>,
+        limit: usize,
+        offset: usize,
+        query: Option<&str>,
+        sort_field: Option<&str>,
+        direction: Option<&str>,
+        min_duration_seconds: Option<u32>,
+        max_duration_seconds: Option<u32>,
+        availability: Option<&str>,
+        provider: Option<&str>,
+        added_from: Option<&str>,
+    ) -> Result<(Vec<Track>, usize, Option<SortAvailabilityState>, bool)> {
+        self.track_page_rows_filtered(
+            view,
+            collection_id,
+            limit,
+            offset,
+            query,
+            sort_field,
+            direction,
+            min_duration_seconds,
+            max_duration_seconds,
+            availability,
+            provider,
+            added_from,
             true,
             offset == 0 && view != "works",
             true,
@@ -3741,7 +3773,35 @@ impl Store {
         availability: Option<&str>,
         provider: Option<&str>,
     ) -> Result<(Vec<TrackPrefixEntry>, usize)> {
-        self.track_page_rows(
+        self.list_track_prefix_and_origin(
+            view,
+            collection_id,
+            limit,
+            query,
+            sort_field,
+            direction,
+            min_duration_seconds,
+            max_duration_seconds,
+            availability,
+            provider,
+            None,
+        )
+    }
+    pub fn list_track_prefix_and_origin(
+        &self,
+        view: &str,
+        collection_id: Option<&str>,
+        limit: usize,
+        query: Option<&str>,
+        sort_field: Option<&str>,
+        direction: Option<&str>,
+        min_duration_seconds: Option<u32>,
+        max_duration_seconds: Option<u32>,
+        availability: Option<&str>,
+        provider: Option<&str>,
+        added_from: Option<&str>,
+    ) -> Result<(Vec<TrackPrefixEntry>, usize)> {
+        self.track_page_rows_filtered(
             view,
             collection_id,
             limit,
@@ -3753,6 +3813,7 @@ impl Store {
             max_duration_seconds,
             availability,
             provider,
+            added_from,
             false,
             false,
             false,
@@ -3782,6 +3843,47 @@ impl Store {
         max_duration_seconds: Option<u32>,
         availability: Option<&str>,
         provider: Option<&str>,
+        hydrate_tracks: bool,
+        include_sort_availability: bool,
+        allow_sort_pending: bool,
+    ) -> Result<(
+        Vec<TrackPageRow>,
+        usize,
+        Option<SortAvailabilityState>,
+        bool,
+    )> {
+        self.track_page_rows_filtered(
+            view,
+            collection_id,
+            limit,
+            offset,
+            query,
+            sort_field,
+            direction,
+            min_duration_seconds,
+            max_duration_seconds,
+            availability,
+            provider,
+            None,
+            hydrate_tracks,
+            include_sort_availability,
+            allow_sort_pending,
+        )
+    }
+    fn track_page_rows_filtered(
+        &self,
+        view: &str,
+        collection_id: Option<&str>,
+        limit: usize,
+        offset: usize,
+        query: Option<&str>,
+        sort_field: Option<&str>,
+        direction: Option<&str>,
+        min_duration_seconds: Option<u32>,
+        max_duration_seconds: Option<u32>,
+        availability: Option<&str>,
+        provider: Option<&str>,
+        added_from: Option<&str>,
         hydrate_tracks: bool,
         include_sort_availability: bool,
         allow_sort_pending: bool,
@@ -4230,9 +4332,10 @@ impl Store {
                 _ => "1=0".into(),
             });
         }
+        let added_from = added_from.map(str::trim).filter(|v| !v.is_empty());
         if let Some(value) = provider.filter(|v| *v != "all") {
             if let Some(selection) = (view == "library")
-                .then(|| server_library::SourceSelection::combined(value))
+                .then(|| server_library::SourceSelection::for_library_source(value))
                 .flatten()
             {
                 let mut source_conditions = vec!["0"];
@@ -4260,6 +4363,15 @@ impl Store {
                 }
             }
         }
+        if let Some(origin) = added_from.filter(|_| view == "library") {
+            let track_origin = "unicode_lower(COALESCE(NULLIF(json_extract(l.metadata,'$.provenance.catalogProvider'),''),NULLIF(l.provider,'catalog')))";
+            if origin == "__metadata__" {
+                conditions.push(format!("({track_origin} IS NULL OR {track_origin}='')"));
+            } else {
+                conditions.push(format!("{track_origin}=unicode_lower(?)"));
+                values.push(origin.into());
+            }
+        }
         let where_sql = conditions.join(" AND ");
         // In this view and filter subset, membership and every aggregate input
         // belong to listings. The enforced recording foreign key makes the
@@ -4270,6 +4382,7 @@ impl Store {
             && max_duration_seconds.is_none()
             && availability.is_none_or(|value| value == "all")
             && provider.is_none_or(|value| matches!(value, "all" | "personal"))
+            && added_from.is_none()
         {
             "FROM catalog_listings l"
         } else {
@@ -7689,6 +7802,21 @@ impl Store {
         let mut asset = Self::missing_track_file(&conn, track_id, asset_id)?;
         if asset.hash != hash || !Path::new(path).is_file() {
             return Err("Choose a copy of the original downloaded file".into());
+        }
+        if let Some(existing_recording_id) = conn
+            .query_row(
+                "SELECT recording_id FROM local_assets WHERE path=?1 AND id!=?2",
+                params![path, asset_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(err)?
+        {
+            return Err(if existing_recording_id == asset.recording_id {
+                "That file is already listed under On this device.".into()
+            } else {
+                "That file is already registered to another track.".into()
+            });
         }
         asset.path = path.into();
         asset.track.local_path = Some(path.into());
@@ -16851,6 +16979,79 @@ mod tests {
             .unwrap();
         assert!(store.get_asset_by_id(&file.id).unwrap().is_none());
         assert!(store.get_track(&saved.id).unwrap().is_some());
+
+        // Refuses relinking onto a path already registered to another asset record.
+        let taken = dir.path().join("taken.flac");
+        let missing_second = dir.path().join("missing-second.flac");
+        std::fs::write(&taken, b"fixture audio").unwrap();
+        std::fs::write(&missing_second, b"fixture audio").unwrap();
+        let taken_asset = asset("track-info-taken", &other, &taken, "original-hash");
+        let second_asset = asset(
+            "track-info-second",
+            &saved,
+            &missing_second,
+            "original-hash",
+        );
+        store.save_asset(&taken_asset).unwrap();
+        store.save_asset(&second_asset).unwrap();
+        std::fs::remove_file(&missing_second).unwrap();
+        assert!(store
+            .locate_missing_track_file(
+                &saved.id,
+                &second_asset.id,
+                &taken.to_string_lossy(),
+                "original-hash",
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn library_tracks_page_separates_copy_location_from_added_from_origin() {
+        let (_dir, store) = db();
+        let mut lastfm_track = track("library-origin-lastfm", "Track A");
+        lastfm_track.provider = "lastfm".into();
+        let mut import_track = track("library-origin-import", "Track B");
+        import_track.provider = "import".into();
+        store.save_track(&lastfm_track).unwrap();
+        store.save_track(&import_track).unwrap();
+
+        let (saved_only, total, _, _) = store
+            .list_tracks_page_with_sort_state_and_origin(
+                "library",
+                None,
+                50,
+                0,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("saved"),
+                None,
+            )
+            .unwrap();
+        assert_eq!(total, 2);
+        assert_eq!(saved_only.len(), 2);
+
+        let (filtered, filtered_total, _, _) = store
+            .list_tracks_page_with_sort_state_and_origin(
+                "library",
+                None,
+                50,
+                0,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("saved"),
+                Some("lastfm"),
+            )
+            .unwrap();
+        assert_eq!(filtered_total, 1);
+        assert_eq!(filtered[0].id, lastfm_track.id);
     }
 
     #[test]

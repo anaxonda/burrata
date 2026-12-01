@@ -13,10 +13,11 @@
     preferredAssetId?: string | null;
     compact?: boolean;
   } = $props();
-  const distinct = $derived(verifyPresence ? deduplicateTrackFiles(assets) : assets);
-  const present = $derived(verifyPresence ? distinct.filter(asset => filePresence(asset) === "present") : distinct);
-  const missing = $derived(verifyPresence ? distinct.filter(asset => filePresence(asset) === "missing") : []);
-  const unverified = $derived(verifyPresence ? distinct.filter(asset => filePresence(asset) === "unverified") : []);
+  const checkingPresence = $derived(verifyPresence && assets.some(asset => "presence" in asset));
+  const distinct = $derived(checkingPresence ? deduplicateTrackFiles(assets) : assets);
+  const present = $derived(checkingPresence ? distinct.filter(asset => filePresence(asset) === "present") : distinct);
+  const missing = $derived(checkingPresence ? distinct.filter(asset => filePresence(asset) === "missing") : []);
+  const unverified = $derived(checkingPresence ? distinct.filter(asset => filePresence(asset) === "unverified") : []);
   function details(asset: LocalAsset) {
     const facts = asset as LocalAsset & { sizeBytes?: number; sampleRate?: number; channels?: number; bitDepth?: number; durationSeconds?: number; bitrateOrigin?: string };
     const parts = [asset.finalCodec?.toUpperCase() || "Audio"];

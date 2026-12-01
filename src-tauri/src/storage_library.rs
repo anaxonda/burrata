@@ -2119,17 +2119,7 @@ impl Store {
         };
         let saved_members = "FROM library_entity_tracks t JOIN catalog_listings l ON l.id=t.listing_id WHERE t.entity_id=e.id AND l.in_library=1";
         let source = source.filter(|value| !value.trim().is_empty());
-        let selection = source.and_then(|value| match value {
-            "jellyfin" => Some(server_library::SourceSelection {
-                jellyfin: true,
-                ..Default::default()
-            }),
-            "subsonic" => Some(server_library::SourceSelection {
-                subsonic: true,
-                ..Default::default()
-            }),
-            _ => server_library::SourceSelection::combined(value),
-        });
+        let selection = source.and_then(server_library::SourceSelection::for_library_source);
         let uses_location = source.is_none() || source == Some("__saved__") || selection.is_some();
         let added_from = if uses_location { added_from } else { source };
         let source = if uses_location { source } else { None };

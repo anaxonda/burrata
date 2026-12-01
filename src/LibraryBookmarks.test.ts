@@ -75,3 +75,19 @@ it("shows compact one-line rows, filters by source, sorts, switches to a flat li
   document.querySelector<HTMLButtonElement>(".bookmark-row")!.click();
   expect(onPlayBookmark).toHaveBeenCalledWith(items[0]);
 });
+
+it("uses human labels for origin providers such as import and lastfm in Added from", async () => {
+  const importedTrack = { id: "i1", title: "Imported Cut", artist: "A", provider: "import", providerId: "i" };
+  const lastfmTrack = { id: "l1", title: "Scrobbled Cut", artist: "B", provider: "lastfm", providerId: "l" };
+  const items = [
+    { id: "b1", sourceKey: "i", recordingId: "i1", track: importedTrack, positionSeconds: 10, name: "Drop", note: "", createdAt: "", updatedAt: "" },
+    { id: "b2", sourceKey: "l", recordingId: "l1", track: lastfmTrack, positionSeconds: 20, name: "Break", note: "", createdAt: "", updatedAt: "" },
+  ];
+  instance = mount(LibraryBookmarks, { target: document.body, props: { call: vi.fn(async () => ({ items, total: 2 })), onQuery: vi.fn(), onPlayBookmark: vi.fn() } });
+  await settle();
+  const options = [...document.querySelectorAll<HTMLOptionElement>('[aria-label="Added from"] option')].map(opt => opt.textContent);
+  expect(options).toContain("Browser import");
+  expect(options).toContain("Last.fm");
+  expect(options).not.toContain("import");
+  expect(options).not.toContain("lastfm");
+});

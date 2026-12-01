@@ -1050,6 +1050,12 @@ beforeEach(() => {
         const replacement = savedAssets.find(asset => asset.id === "preferred-after-change");
         return preferredAssetChoice && replacement ? [files[0], replacement].filter((asset): asset is LocalAsset => Boolean(asset)) : files;
       }
+      case "list_track_info_files": {
+        const files = filesForRequestedTrack(String(args?.trackId ?? ""));
+        const replacement = savedAssets.find(asset => asset.id === "preferred-after-change");
+        const active = preferredAssetChoice && replacement ? [files[0], replacement].filter((asset): asset is LocalAsset => Boolean(asset)) : files;
+        return active.map(asset => ({ ...asset, presence: asset.track?.localAvailability === "missing" ? "missing" : "present" }));
+      }
       case "count_assets": if (unsupportedScopedAssetCommands) throw new Error("unknown Tauri command count_assets"); return savedAssets.length;
       case "get_analysis_status_for_assets": if (unsupportedScopedAssetCommands) throw new Error("unknown Tauri command get_analysis_status_for_assets"); return analysisStatusResult.filter(status => ((args?.assetIds ?? []) as string[]).includes(status.assetId));
       case "list_asset_artist_matches_page": return { items: [], total: 0, limit: args?.limit ?? 200, offset: args?.offset ?? 0 };
@@ -12012,3 +12018,20 @@ async function openTestTrackAlbum(track: Track, source: string) {
   const action=[...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button=>/^(?:Go to|Find) album$/.test(button.textContent?.trim()??""))!;
   expect(action).toBeTruthy();expect(action.disabled).toBe(false);action.click();await settle();await settle();
 }
+
+it("shows the honest failure message and recovery actions when a missing download has no matching stream", async () => {
+  const missing = { ...savedTrack, id: "missing-playback", title: "Gone Cut", artist: "Lamomali", localAvailability: "missing" as const };
+  nativePlaybackSnapshot = makeNativeSnapshot({
+    revision: 80, generation: 25, status: "failed", trackId: missing.id, track: missing, queue: [missing], currentIndex: 0, paused: false,
+    playerMessage: FIXED_RESOLVER_FAILURES.noAudioResults,
+    diagnostics: { lastSourceFailure: { trackId: missing.id, title: missing.title, artist: missing.artist, reason: FIXED_RESOLVER_FAILURES.noAudioResults } },
+  });
+  const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
+  const banner = document.querySelector<HTMLElement>(".player-error")!;
+  expect(banner).not.toBeNull();
+  expect(banner.textContent).toContain("Your downloaded file is no longer on disk, and no matching online source was found.");
+  const buttons = [...banner.querySelectorAll<HTMLButtonElement>("button")].map(button => button.textContent?.trim());
+  expect(buttons).toContain("Re-download");
+  expect(buttons).toContain("Locate file");
+  expect(buttons).toContain("Choose a source");
+});

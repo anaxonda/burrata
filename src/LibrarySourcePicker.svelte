@@ -15,8 +15,9 @@
   ]);
   const selected = $derived(value === "all" || value === "" ? options.map(option => option.id)
     : value === "__saved__" ? ["saved"] : value.split(",").filter(id => options.some(option => option.id === id)));
-  const caption = $derived(selected.length === options.length ? "All sources"
-    : selected.length === 0 ? "No sources"
+  const caption = $derived(selected.length === 0 ? "No sources"
+    : selected.length === 1 ? (options.find(option => option.id === selected[0])?.label ?? "Local library")
+    : selected.length === options.length ? "All sources"
     : options.filter(option => selected.includes(option.id)).map(option => option.label).join(" + "));
   let host: HTMLDivElement;
   let trigger: HTMLButtonElement;
