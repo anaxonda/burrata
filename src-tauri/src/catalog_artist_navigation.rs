@@ -954,7 +954,8 @@ mod tests {
                 }],
                 ..CatalogEvidence::default()
             }),
-            ..Candidate::default()
+            is_label: false,
+            official_channel: false,
         };
         let preview = corroboration::preview_candidates(
             "Javier Ruibal",
