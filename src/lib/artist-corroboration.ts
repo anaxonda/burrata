@@ -15,6 +15,7 @@ export type ArtistLinkingEvidence =
 export type ArtistCorroboration =
   | { status: "linked"; artist: ArtistRef; evidence: ArtistLinkingEvidence }
   | { status: "possible"; artists: ArtistRef[] }
+  | { status: "autoLinkRemoved"; artist: ArtistRef; candidates: ArtistRef[] }
   | { status: "contradictionAutoUnlinked"; artist: ArtistRef; reasons: string[] }
   | { status: "manuallyLinked"; artist: ArtistRef }
   | { status: "notLinked" | "manuallyUnlinked" };

@@ -32,7 +32,7 @@ function profile(result: ArtistSearchResult, page = emptyReleasePage(result.arti
 
 let destroy: (() => void) | undefined;
 let snapshotInstance: {captureNavigationSnapshot:(key:string)=>string;restoreNavigationSnapshot:(key:string)=>Promise<void>};
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; vi.restoreAllMocks(); });
+afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; vi.restoreAllMocks(); vi.useRealTimers(); });
 async function settle() { for (let i = 0; i < 10; i++) await Promise.resolve(); await tick(); }
 function render(props: Record<string, unknown>) {
   const target = document.createElement("div"); document.body.append(target);
@@ -58,6 +58,80 @@ describe("ArtistPage", () => {
       label: "Fixture label", credits: [{ name: credit, role: "artist credit", sourceUrl }],
     };
   }
+
+  it("merges slow providers independently, retries one outage and keeps the current control focused", async () => {
+    vi.useFakeTimers();
+    const ref = artist("javier-ruibal", "Javier Ruibal");
+    const discogs: ArtistRef = { provider: "discogs", id: "643508" };
+    const youtube: ArtistRef = { provider: "youtube-music", id: "UCaaaaaaaaaaaaaaaaaaaaaa" };
+    const sueno = {
+      ...release("sueno", "Sueño", "https://musicbrainz.org/release-group/sueno", "Album"), year: 2012,
+    };
+    const editions: Record<string, ArtistReleaseRef> = {
+      discogs: { ...sueno, release: { provider: "discogs", id: "1" }, sourceUrl: "https://www.discogs.com/master/1" },
+      "youtube-music": { ...sueno, title: "Ruibal", release: { provider: "youtube-music", id: "MPREb123" }, sourceUrl: "https://music.youtube.com/browse/MPREb123" },
+    };
+    let youtubeAttempts = 0;
+    const corroborateArtist = vi.fn(async (_seed: unknown, provider: string) => {
+      if (provider === "discogs") {
+        await new Promise(resolve => setTimeout(resolve, 8000));
+        return { status: "linked", artist: discogs, evidence: { rule: "X" } };
+      }
+      if (++youtubeAttempts === 1) {
+        await new Promise(resolve => setTimeout(resolve, 10000));
+        throw new Error("Provider returned HTTP 403");
+      }
+      return { status: "linked", artist: youtube, evidence: { rule: "R1" } };
+    });
+    const primary = emptyReleasePage(ref.artist.id, [sueno]);
+    const target = render({
+      initialArtistRef: ref.artist, initialSection: "releases",
+      artistSearchProviders: [{ id: discogs.provider, name: "Discogs" }, { id: youtube.provider, name: "YouTube Music" }],
+      getArtistProfile: async () => ({ ...profile(ref, primary), warnings: ["Provider returned HTTP 403"] }),
+      getArtistReleases: async (source: ArtistRef) => source.provider === "musicbrainz" ? primary : {
+        ...emptyReleasePage(source.id, [editions[source.provider]]), artist: source,
+      },
+      loadArtistOverrides: async () => ({ links: [], unlinks: [] }),
+      corroborateArtist,
+    });
+    await settle();
+    const control = target.querySelector<HTMLInputElement>('[aria-label="Search discography"]')!;
+    const scroller = target.querySelector<HTMLElement>(".artist-page")!;
+    const rect = (top: number, bottom: number) => ({ x: 0, y: top, left: 0, right: 100, top, bottom, width: 100, height: bottom - top, toJSON: () => ({}) });
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === scroller) return rect(0, 300);
+      if (this.classList.contains("release-card")) {
+        const index = [...target.querySelectorAll(".release-card")].indexOf(this);
+        const top = 35 + index * 50 - scroller.scrollTop;
+        return rect(top, top + 50);
+      }
+      return originalRect.call(this);
+    });
+    control.focus();
+    expect(target.querySelector(".artist-heading h2")?.textContent).toBe(ref.name);
+    expect(target.querySelectorAll(".release-card")).toHaveLength(1);
+    expect(target.querySelector(".linked-provider-icons")).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(8100);
+    await settle();
+    expect(target.querySelector('.linked-provider-icons a[title$="(X)"]')).not.toBeNull();
+    expect(target.querySelectorAll(".release-card")).toHaveLength(1);
+    expect(target.querySelector(".release-card")?.textContent).toContain("2 versions");
+    expect(document.activeElement).toBe(control);
+
+    await vi.advanceTimersByTimeAsync(61_000);
+    await settle();
+    expect(youtubeAttempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(2000);
+    await settle();
+    expect(youtubeAttempts).toBe(2);
+    expect(target.querySelector('.linked-provider-icons a[title$="(R1)"]')).not.toBeNull();
+    expect(target.querySelectorAll(".release-card")).toHaveLength(2);
+    expect(scroller.scrollTop).toBe(50);
+    expect(target.textContent).not.toContain("HTTP 403");
+    expect(document.activeElement).toBe(control);
+  });
 
   it("keeps a confirmed Bandcamp label outside the shared artist discography", async () => {
     const ref = artist("fixture", "Hermanos Gutiérrez");
@@ -275,7 +349,7 @@ describe("ArtistPage", () => {
     expect(onBrowseArtistProvider).toHaveBeenCalledOnce();
     expect(onBrowseArtistProvider).toHaveBeenCalledWith(name, "spotify");
     expect(target.querySelector(".artist-heading h2")?.textContent).toBe(name);
-    expect(target.querySelector(".artist-heading .eyebrow")?.textContent).toContain("Discogs");
+    expect(target.querySelector(".artist-heading .eyebrow")).toBeNull();
   });
   it("finds Gillian Welch on page one, opens her albums, and loads the next artist page in order", async () => {
     const gillian = artist("gillian-welch", "Gillian Welch");
@@ -388,7 +462,7 @@ describe("ArtistPage", () => {
 
     failPage(new Error("Continuation failed"));
     await settle();
-    expect(target.querySelector('.top-tracks [role="alert"]')?.textContent).toContain("Continuation failed");
+    expect(target.querySelector('.top-tracks [role="alert"]')?.textContent).toContain("Top tracks unavailable");
     expect(continuation()?.textContent).toBe("Retry top tracks");
     continuation()!.click();
     await settle();
@@ -453,7 +527,7 @@ describe("ArtistPage", () => {
     });
     await settle();
     expect(loadArtistOverrides).toHaveBeenCalledWith(youtube);
-    expect(target.textContent).toContain("MusicBrainz: Unlinked manually");
+    expect(target.textContent).toContain("MusicBrainz · Not this artist");
     expect(target.textContent).not.toContain("MusicBrainz: Linked via MusicBrainz");
   });
 
@@ -1064,7 +1138,7 @@ describe("ArtistPage", () => {
     const target = render({ initialArtistRef: ref.artist, initialSection: "releases", getArtistReleases,
       getArtistProfile: async () => profile(ref, { ...emptyReleasePage(ref.artist.id, [], "retry-cursor"), sourceCoverage: [{ provider: "musicbrainz", status: "unavailable", detail: "Timed out" }], warnings: ["MusicBrainz unavailable"] }) });
     await settle();
-    expect(target.textContent).toContain("MusicBrainz unavailable");
+    expect(target.querySelector(".source-coverage")?.textContent).toContain("unavailable");
     const retry = [...target.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Retry releases")!;
     retry.click(); await settle();
     expect(getArtistReleases).toHaveBeenCalledWith(ref.artist, "retry-cursor");
@@ -1404,7 +1478,7 @@ describe("ArtistPage", () => {
         return { ...release(id, title, `https://musicbrainz.org/release-group/${id}`, "Album"), year: 2020 + index };
       });
       const youtube = groups.map((group, index) => ({
-        ...group, release: { provider: linked.provider, id: `MPREb_fixture${index}` },
+        ...group, year: undefined, release: { provider: linked.provider, id: `MPREb_fixture${index}` },
         sourceUrl: `https://music.youtube.com/browse/MPREb_fixture${index}`,
       }));
       groups[1] = { ...groups[1]!, identityLinks: [youtube[1]!.sourceUrl] };

@@ -9343,6 +9343,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
 
 
   let artistLinkingRevision = $state(0);
+  const artistLinkingPreset = $derived(settings.artistLinking?.preset ?? "balanced");
   async function saveArtistLinking(patch: Partial<NonNullable<Settings["artistLinking"]>>) {
     settings.artistLinking = { preset: "balanced", ...settings.artistLinking, ...patch };
     await saveSettingsFields(["artistLinking"], "Artist linking settings saved.");
@@ -9839,7 +9840,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         </section>
         <SettingsAdvanced id="library-advanced" summary="Library view, shortcuts and playlist file details">
           <SettingRow label="Artist linking">
-            <select aria-label="Artist linking preset" value={settings.artistLinking?.preset ?? "balanced"} onchange={(event) => {
+            <select aria-label="Artist linking preset" value={artistLinkingPreset} onchange={(event) => {
               settings.artistLinking = { preset: event.currentTarget.value as NonNullable<Settings["artistLinking"]>["preset"] };
               void saveArtistLinking({});
             }}>
@@ -9850,12 +9851,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           </SettingRow>
           <details>
             <summary>Advanced artist linking</summary>
-            {#each [settings.artistLinking?.preset ?? "balanced"] as preset}
             {#each [
-              { key: "minSharedReleases", label: "Minimum shared releases", min: 0, max: 3, fallback: preset === "strict" ? 2 : 1 },
-              { key: "minSharedTracks", label: "Minimum shared tracks", min: 0, max: 5, fallback: preset === "strict" ? 3 : 2 },
-              { key: "distinctiveMinWords", label: "Distinctive title words", min: 1, max: 6, fallback: preset === "relaxed" ? 1 : 2 },
-              { key: "distinctiveMinLetters", label: "Distinctive title letters", min: 1, max: 20, fallback: preset === "relaxed" ? 1 : 6 },
+              { key: "minSharedReleases", label: "Minimum shared releases", min: 0, max: 3, fallback: artistLinkingPreset === "strict" ? 2 : 1 },
+              { key: "minSharedTracks", label: "Minimum shared tracks", min: 0, max: 5, fallback: artistLinkingPreset === "strict" ? 3 : 2 },
+              { key: "distinctiveMinWords", label: "Distinctive title words", min: 1, max: 6, fallback: artistLinkingPreset === "relaxed" ? 1 : 2 },
+              { key: "distinctiveMinLetters", label: "Distinctive title letters", min: 1, max: 20, fallback: artistLinkingPreset === "relaxed" ? 1 : 6 },
             ] as field (field.key)}
               {@const key = field.key as "minSharedReleases" | "minSharedTracks" | "distinctiveMinWords" | "distinctiveMinLetters"}
               <SettingRow label={field.label}>
@@ -9869,7 +9869,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             {/each}
             <SettingRow label="Allow unique-name links">
               <input type="checkbox" class="setting-switch" aria-label="Allow unique-name links"
-                checked={settings.artistLinking?.allowUniqueName ?? preset !== "strict"}
+                checked={settings.artistLinking?.allowUniqueName ?? artistLinkingPreset !== "strict"}
                 onchange={(event) => void saveArtistLinking({ allowUniqueName: event.currentTarget.checked })} />
             </SettingRow>
             <SettingRow label="Auto-unlink on contradiction">
@@ -9877,7 +9877,6 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
                 checked={settings.artistLinking?.autoUnlinkOnContradiction ?? true}
                 onchange={(event) => void saveArtistLinking({ autoUnlinkOnContradiction: event.currentTarget.checked })} />
             </SettingRow>
-            {/each}
           </details>
           <SettingRow label="Group editions when a source doesn't specify the release type" hint="Compare editions with missing release types in artist discographies." info="Burrata still verifies the complete track lists and artist credits before grouping. This setting only affects discography grouping.">
             <input id="group-unspecified-release-types-setting" class="setting-switch" type="checkbox"

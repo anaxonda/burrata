@@ -248,15 +248,6 @@ impl Store {
         tx.commit().map_err(err)
     }
 
-    pub(crate) fn auto_artist_link_meta(
-        &self,
-        source: &ArtistRef,
-        target_provider: &str,
-    ) -> Result<Option<AutoArtistLinkRecord>> {
-        let conn = self.lock_read_connection()?;
-        read_auto_meta_tx(&conn, source, target_provider)
-    }
-
     pub(crate) fn target_linked_to_different_anchor(
         &self,
         anchor: &ArtistRef,
@@ -330,22 +321,19 @@ impl Store {
         Ok(true)
     }
 
-    pub(crate) fn remove_auto_artist_link_on_contradiction(
+    pub(crate) fn remove_auto_artist_link(
         &self,
         source: &ArtistRef,
-        target: &ArtistRef,
+        expected: &AutoArtistLinkRecord,
     ) -> Result<bool> {
-        validate_pair(source, target)?;
+        validate_pair(source, &expected.artist)?;
         let _permit = self.try_library_write()?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
-        let Some(meta) = read_auto_meta_tx(&tx, source, &target.provider)? else {
-            return Ok(false);
-        };
-        if meta.artist != *target || !matches!(meta.evidence, Proof::U { .. }) {
+        if read_auto_meta_tx(&tx, source, &expected.artist.provider)?.as_ref() != Some(expected) {
             return Ok(false);
         }
-        delete_link(&tx, source, target)?;
+        delete_link(&tx, source, &expected.artist)?;
         tx.commit().map_err(err)?;
         Ok(true)
     }
@@ -454,6 +442,11 @@ mod tests {
                 "Balanced"
             )
             .unwrap());
+        store
+            .lock_connection()
+            .unwrap()
+            .execute("DELETE FROM provider_cache", [])
+            .unwrap();
         let overrides = store.artist_overrides(&mb1).unwrap();
         assert!(overrides.links.is_empty());
         assert_eq!(overrides.auto_links.len(), 1);
@@ -473,7 +466,7 @@ mod tests {
 
         // Contradiction removes auto-link without inserting permanent manual unlink.
         assert!(store
-            .remove_auto_artist_link_on_contradiction(&mb1, &ytm)
+            .remove_auto_artist_link(&mb1, &overrides.auto_links[0])
             .unwrap());
         let after = store.artist_overrides(&mb1).unwrap();
         assert!(after.auto_links.is_empty());
@@ -499,7 +492,7 @@ mod tests {
             .set_artist_override(&mb2, &ytm, Decision::Link)
             .unwrap();
         assert!(!store
-            .remove_auto_artist_link_on_contradiction(&mb2, &ytm)
+            .remove_auto_artist_link(&mb2, &overrides.auto_links[0])
             .unwrap());
         assert_eq!(store.artist_overrides(&mb2).unwrap().links, vec![ytm]);
     }

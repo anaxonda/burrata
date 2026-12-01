@@ -360,7 +360,10 @@ impl ArtistService {
                 discogs_rate_limit().await;
             }
             let mut request = self.client.get(url.clone());
-            if monochrome_error_label || rate_target == Some("lastfm") || url.host_str() == Some("ws.audioscrobbler.com") {
+            if monochrome_error_label
+                || rate_target == Some("lastfm")
+                || url.host_str() == Some("ws.audioscrobbler.com")
+            {
                 request = request.header(header::ACCEPT, "application/json");
             }
             if let Some(token) = discogs_token.filter(|token| !token.trim().is_empty()) {
@@ -410,9 +413,16 @@ impl ArtistService {
                             body.extend_from_slice(&chunk);
                         }
                         serde_json::from_slice::<Value>(&body).ok()?["error"].as_u64()
-                    }).await.ok().flatten();
+                    })
+                    .await
+                    .ok()
+                    .flatten();
                     if let Some(code) = code.filter(|code| matches!(*code, 2..=18 | 26 | 29)) {
-                        log::warn!("Last.fm returned HTTP {} (API code {})", status.as_u16(), code);
+                        log::warn!(
+                            "Last.fm returned HTTP {} (API code {})",
+                            status.as_u16(),
+                            code
+                        );
                     }
                 }
                 let message = if monochrome_error_label {
@@ -1751,6 +1761,25 @@ impl ArtistService {
         artist: &ArtistRef,
         credentials: &ArtistCredentials,
     ) -> Result<ArtistProfile, String> {
+        self.get_artist_profile_with_mapping(artist, credentials, true)
+            .await
+    }
+
+    pub(crate) async fn get_artist_profile_read_only(
+        &self,
+        artist: &ArtistRef,
+        credentials: &ArtistCredentials,
+    ) -> Result<ArtistProfile, String> {
+        self.get_artist_profile_with_mapping(artist, credentials, false)
+            .await
+    }
+
+    async fn get_artist_profile_with_mapping(
+        &self,
+        artist: &ArtistRef,
+        credentials: &ArtistCredentials,
+        store_mapping: bool,
+    ) -> Result<ArtistProfile, String> {
         validate_artist_ref(artist)?;
         if artist.provider == crate::bandcamp_artist_catalog::PROVIDER {
             return crate::bandcamp_artist_catalog::profile(&self.store, artist).await;
@@ -1820,7 +1849,7 @@ impl ArtistService {
                         PROFILE_TTL,
                     )
                     .await?;
-                if data["id"].as_str() == Some(artist.id.as_str()) {
+                if store_mapping && data["id"].as_str() == Some(artist.id.as_str()) {
                     self.record_library_url_links("artist", "musicbrainz", &artist.id, &data);
                 }
                 let profile = parse_musicbrainz_artist(&data)
@@ -1837,17 +1866,19 @@ impl ArtistService {
                             });
                             if let Some(discogs_id) = discogs_artist_id(&url) {
                                 discogs_crosslink = Some(discogs_id.clone());
-                                // A MusicBrainz URL relation is an explicit cross-link, never a name match.
-                                let _ = self.store.save_artist_mapping(
-                                    "discogs",
-                                    &discogs_id,
-                                    &format!("musicbrainz:{}", artist.id),
-                                );
-                                let _ = self.store.save_artist_mapping(
-                                    "musicbrainz",
-                                    &artist.id,
-                                    &format!("discogs:{discogs_id}"),
-                                );
+                                if store_mapping {
+                                    // A MusicBrainz URL relation is an explicit cross-link, never a name match.
+                                    let _ = self.store.save_artist_mapping(
+                                        "discogs",
+                                        &discogs_id,
+                                        &format!("musicbrainz:{}", artist.id),
+                                    );
+                                    let _ = self.store.save_artist_mapping(
+                                        "musicbrainz",
+                                        &artist.id,
+                                        &format!("discogs:{discogs_id}"),
+                                    );
+                                }
                             }
                         }
                     }
@@ -1878,8 +1909,9 @@ impl ArtistService {
                         token,
                     )
                     .await?;
-                if data["id"].as_u64().map(|id| id.to_string()).as_deref()
-                    == Some(artist.id.as_str())
+                if store_mapping
+                    && data["id"].as_u64().map(|id| id.to_string()).as_deref()
+                        == Some(artist.id.as_str())
                 {
                     self.record_library_url_links("artist", "discogs", &artist.id, &data);
                 }
@@ -1901,7 +1933,7 @@ impl ArtistService {
                 for url in string_array(&data["urls"]) {
                     if let Some(url) = secure_url(&url) {
                         let provider = link_provider(&url);
-                        if let Some(mbid) = musicbrainz_artist_id(&url) {
+                        if let Some(mbid) = musicbrainz_artist_id(&url).filter(|_| store_mapping) {
                             let _ = self.store.save_artist_mapping(
                                 "musicbrainz",
                                 &mbid,
@@ -3468,17 +3500,24 @@ impl ArtistService {
         let escaped = name.replace('\\', r"\\").replace('"', r#"\""#);
         let query = format!("artist:\"{escaped}\"");
         let cache_key = format!("artist-name:{query}");
-        let data = self.musicbrainz_json(
-            "artist",
-            &[("query", query), ("limit", "25".into())],
-            "artists.navigation.name-search.v1",
-            &cache_key,
-            SEARCH_TTL,
-        ).await?;
-        let items = data["artists"].as_array().ok_or("MusicBrainz did not return artist results")?;
-        let rows = items.iter().filter_map(parse_musicbrainz_artist).collect::<Vec<_>>();
-        let complete = data["count"].as_u64() == Some(items.len() as u64)
-            && items.len() == rows.len();
+        let data = self
+            .musicbrainz_json(
+                "artist",
+                &[("query", query), ("limit", "25".into())],
+                "artists.navigation.name-search.v1",
+                &cache_key,
+                SEARCH_TTL,
+            )
+            .await?;
+        let items = data["artists"]
+            .as_array()
+            .ok_or("MusicBrainz did not return artist results")?;
+        let rows = items
+            .iter()
+            .filter_map(parse_musicbrainz_artist)
+            .collect::<Vec<_>>();
+        let complete =
+            data["count"].as_u64() == Some(items.len() as u64) && items.len() == rows.len();
         Ok((rows, complete))
     }
 

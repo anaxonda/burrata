@@ -285,7 +285,8 @@ struct TableSpec {
 
 // Never take identifiers or executable SQL from the archive. Column lists are
 // explicit and are intersected with the source and current target schemas.
-const LIBRARY_SCHEMA_MIN_READERS: &[(i64, &str)] = &[(15, "0.1.66"), (16, "0.1.67"), (17, "0.1.67")];
+const LIBRARY_SCHEMA_MIN_READERS: &[(i64, &str)] =
+    &[(15, "0.1.66"), (16, "0.1.67"), (17, "0.1.67")];
 
 fn validate_library_schema(version: i64, supported: i64) -> Result<()> {
     if (1..=supported).contains(&version) {
@@ -2709,8 +2710,13 @@ fn merge_artist_overrides(
                 } else {
                     None
                 };
-                if automatic.as_ref().is_some_and(|record| record.artist != second) {
-                    return Err("Backup automatic artist evidence refers to a different artist".into());
+                if automatic
+                    .as_ref()
+                    .is_some_and(|record| record.artist != second)
+                {
+                    return Err(
+                        "Backup automatic artist evidence refers to a different artist".into(),
+                    );
                 }
                 artist_links::insert_link(target, &first, &second)?;
                 if let Some(record) = automatic {
@@ -5340,8 +5346,11 @@ fn safe_setting_value(key: &str, value: &Value) -> bool {
         "preferredDownloadSource" | "preferredStreamingSource" => {
             value.as_str().is_some_and(portable_provider_id)
         }
-        "artistLinking" => value.is_object()
-            && serde_json::from_value::<crate::models::ArtistLinkingSettings>(value.clone()).is_ok(),
+        "artistLinking" => {
+            value.is_object()
+                && serde_json::from_value::<crate::models::ArtistLinkingSettings>(value.clone())
+                    .is_ok()
+        }
         "autoPreview"
         | "playRadioOnClick"
         | "liveBpmEnabled"
@@ -6485,7 +6494,10 @@ mod tests {
 
     #[test]
     fn artist_overrides_survive_replace_and_keep_local_decisions_on_merge() {
-        use crate::{artists::ArtistRef, storage::artist_links::Decision};
+        use crate::{
+            artists::ArtistRef, catalog_artist_corroboration::Proof,
+            storage::artist_links::Decision,
+        };
         let ref_for = |provider: &str, id: &str| ArtistRef {
             provider: provider.into(),
             id: id.into(),
@@ -6493,11 +6505,23 @@ mod tests {
         let a = ref_for("musicbrainz", "a");
         let b = ref_for("youtube-music", "b");
         let c = ref_for("spotify", "c");
+        let d = ref_for("discogs", "643508");
         let source = tempfile::tempdir().unwrap();
         let path = source.path().join("burrata.sqlite");
         let store = Store::open(&path).unwrap();
         store.set_artist_override(&a, &b, Decision::Link).unwrap();
         store.set_artist_override(&a, &c, Decision::Unlink).unwrap();
+        assert!(store
+            .save_auto_artist_link(
+                &a,
+                &d,
+                &Proof::R1 {
+                    releases: vec!["sueno".into()],
+                },
+                "balanced-fixture"
+            )
+            .unwrap());
+        let automatic = store.artist_overrides(&a).unwrap().auto_links;
         assert_eq!(store.artist_overrides(&c).unwrap().unlinks, vec![a.clone()]);
         assert!(store.artist_overrides(&b).unwrap().links.is_empty());
         drop(store);
@@ -6527,6 +6551,7 @@ mod tests {
             .unwrap();
             let restored = Store::open(&db).unwrap();
             let decisions = restored.artist_overrides(&a).unwrap();
+            assert_eq!(decisions.auto_links, automatic);
             if mode == RestoreMode::Replace {
                 assert_eq!(decisions.links, vec![b.clone()]);
                 assert_eq!(decisions.unlinks, vec![c.clone()]);

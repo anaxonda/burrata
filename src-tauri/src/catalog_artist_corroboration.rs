@@ -193,6 +193,10 @@ pub(crate) enum Resolution {
         artists: Vec<ArtistRef>,
     },
     #[serde(rename_all = "camelCase")]
+    AutoLinkRemoved {
+        artist: ArtistRef,
+        candidates: Vec<ArtistRef>,
+    },
     ContradictionAutoUnlinked {
         artist: ArtistRef,
         reasons: Vec<String>,
@@ -469,7 +473,7 @@ pub(crate) fn unique_name_eligible(name: &str, min_words: u8, min_letters: u8) -
     words >= min_words as usize || letters >= min_letters as usize
 }
 
-fn canonical_external_url(raw: &str) -> Option<String> {
+pub(crate) fn canonical_external_url(raw: &str) -> Option<String> {
     let Ok(url) = Url::parse(raw.trim()) else {
         return None;
     };
@@ -1112,7 +1116,9 @@ pub(crate) fn preview_candidates(
             Resolution::ContradictionAutoUnlinked { artist, .. } => {
                 BTreeMap::from([(artist.id, "auto_unlink_contradiction".into())])
             }
-            Resolution::Possible { .. } | Resolution::NotLinked => BTreeMap::new(),
+            Resolution::Possible { .. }
+            | Resolution::NotLinked
+            | Resolution::AutoLinkRemoved { .. } => BTreeMap::new(),
             Resolution::ManuallyUnlinked | Resolution::ManuallyLinked { .. } => BTreeMap::new(),
         }
     };
@@ -1444,6 +1450,38 @@ mod tests {
             ),
             Resolution::Linked { artist, evidence: Proof::X { .. } } if artist.id == "643508"
         ));
+    }
+
+    #[test]
+    fn a_discogs_relation_requires_the_provider_name_and_yields_to_ambiguity() {
+        let seed = CatalogEvidence {
+            releases: vec![release("Padre Coraje", 2002, 12)],
+            external_urls: vec!["https://www.discogs.com/artist/643508-Javier-Ruibal".into()],
+            ..CatalogEvidence::default()
+        };
+        let mut related = candidate("643508", "Javi Ruibal", Vec::new());
+        related.artist.provider = "discogs".into();
+        let verify = |rows: &[Candidate]| {
+            resolve_with_settings(
+                "Javier Ruibal",
+                &[],
+                None,
+                "discogs",
+                true,
+                false,
+                &seed,
+                rows,
+                &ArtistLinkingSettings::default(),
+            )
+        };
+        assert_eq!(verify(&[related.clone()]), Resolution::NotLinked);
+
+        related.name = "Javier Ruibal".into();
+        let mut competing = candidate("145", "Javier Ruibal", seed.releases.clone());
+        competing.artist.provider = "discogs".into();
+        assert!(
+            matches!(verify(&[related, competing]), Resolution::Possible { artists } if artists.len() == 2)
+        );
     }
 
     #[test]

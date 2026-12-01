@@ -7256,15 +7256,26 @@ impl AutomationService {
                 json!(page)
             }
             "preview_artist_links" => {
-                let artist = artist_arg(&a)?;
-                let settings = a.get("settings").cloned().map(serde_json::from_value)
-                    .transpose().map_err(|error| ToolError::bad(error.to_string()))?;
-                let state = self.app.try_state::<crate::AppState>()
+                let artist = serde_json::from_value::<ArtistRef>(a["artist"].clone())
+                    .map_err(|error| ToolError::bad(error.to_string()))?;
+                let settings = a
+                    .get("settings")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|error| ToolError::bad(error.to_string()))?;
+                let state = self
+                    .app
+                    .try_state::<crate::AppState>()
                     .ok_or_else(|| ToolError::failed("Artist link preview is unavailable"))?;
-                serde_json::to_value(crate::catalog_artist_navigation::preview_artist_links(
-                    &state, artist, settings,
-                ).await.map_err(ToolError::failed)?)
-                    .map_err(|error| ToolError::failed(error.to_string()))?
+                serde_json::to_value(
+                    crate::catalog_artist_navigation::preview_artist_links(
+                        &state, artist, settings,
+                    )
+                    .await
+                    .map_err(ToolError::failed)?,
+                )
+                .map_err(|error| ToolError::failed(error.to_string()))?
             }
             "get_artist_profile" => {
                 let artist = artist_arg(&a)?;
@@ -10477,7 +10488,7 @@ fn tool_definitions() -> Vec<Value> {
  "get_playback_history_entry"=>(json!({"sessionId":{"type":"string","minLength":1,"maxLength":300}}),json!(["sessionId"])),
  "get_track"=>(json!({"trackId":{"type":"string"}}),json!(["trackId"])),"list_playlists"=>(json!({"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!([])),"get_playlist"=>(json!({"playlistId":{"type":"string"},"snapshotId":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!(["playlistId"])),
  "search_tracks"=>(json!({"query":{"type":"string"},"providers":{"type":"array","items":{"type":"string","enum":["library","musicbrainz","youtube","soundcloud","bandcamp","soulseek","monochrome"]}}}),json!(["query"])),
- "preview_artist_links"=>(json!({"artist":{"type":"object","properties":{"provider":{"type":"string","enum":["musicbrainz","discogs","youtube-music","bandcamp"]},"id":{"type":"string"}},"required":["provider","id"],"additionalProperties":false},"settings":{"type":"object","properties":{"preset":{"type":"string","enum":["strict","balanced","relaxed"]},"minSharedReleases":{"type":"integer","minimum":0,"maximum":3},"minSharedTracks":{"type":"integer","minimum":0,"maximum":5},"allowUniqueName":{"type":"boolean"},"distinctiveMinWords":{"type":"integer","minimum":1,"maximum":8},"distinctiveMinLetters":{"type":"integer","minimum":1,"maximum":32},"autoUnlinkOnContradiction":{"type":"boolean"}},"additionalProperties":false}}),json!(["artist"])),
+ "preview_artist_links"=>(json!({"artist":{"type":"object","properties":{"provider":{"type":"string","enum":["musicbrainz","discogs","youtube-music","bandcamp","spotify","monochrome"]},"id":{"type":"string"}},"required":["provider","id"],"additionalProperties":false},"settings":{"type":"object","properties":{"preset":{"type":"string","enum":["strict","balanced","relaxed"]},"minSharedReleases":{"type":"integer","minimum":0,"maximum":3},"minSharedTracks":{"type":"integer","minimum":0,"maximum":5},"allowUniqueName":{"type":"boolean"},"distinctiveMinWords":{"type":"integer","minimum":1,"maximum":6},"distinctiveMinLetters":{"type":"integer","minimum":1,"maximum":20},"autoUnlinkOnContradiction":{"type":"boolean"}},"additionalProperties":false}}),json!(["artist"])),
  "search_artists"=>(json!({"query":{"type":"string"},"page":{"type":"integer","minimum":1,"maximum":200}}),json!(["query"])),"get_artist_discography"|"get_artist_tracks"|"get_artist_collaborations"=>(json!({"artist":{"type":"object","properties":{"provider":{"type":"string","enum":["musicbrainz","discogs","youtube-music","bandcamp"]},"id":{"type":"string"}},"required":["provider","id"],"additionalProperties":false},"cursor":{"type":"string"}}),json!(["artist"])),"get_artist_profile"=>(json!({"artist":{"type":"object","properties":{"provider":{"type":"string","enum":["musicbrainz","discogs","youtube-music","bandcamp"]},"id":{"type":"string"}},"required":["provider","id"],"additionalProperties":false}}),json!(["artist"])),"get_release_tracks"=>(json!({"release":release_ref_schema(),"artist":artist_ref_schema()}),json!(["release","artist"])),"get_release_editions"=>(json!({"release":release_ref_schema(),"artist":artist_ref_schema(),"cursor":{"type":"string"}}),json!(["release","artist"])),
  "playback_state"=>(json!({"offset":{"type":"integer","minimum":0,"maximum":1000000},"limit":{"type":"integer","minimum":1,"maximum":200}}),json!([])),
  "inspect_native_output"|"get_live_bpm"|"get_acquisition_preferences"=>(json!({}),json!([])),
