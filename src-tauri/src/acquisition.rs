@@ -12489,6 +12489,12 @@ impl AcquisitionManager {
                     source.path
                 )
             })?;
+            if source.track.provider == "slskd" || job.candidate.provider == "slskd" {
+                let _ = self
+                    .inner
+                    .store
+                    .merge_missing_listing_metadata(&source.track);
+            }
             self.inner
                 .store
                 .add_asset_to_downloads(&source)

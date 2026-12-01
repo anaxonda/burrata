@@ -26,6 +26,9 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::OwnedMutexGuard;
 
+#[path = "media_organize.rs"]
+pub(crate) mod organize;
+
 const BPM_SAMPLE_RATE: u32 = 8_000;
 const BPM_FRAME_SAMPLES: usize = 80;
 const BPM_HIGHPASS_ALPHA: f64 = 0.5334880910911033; // exp(-2π * 800 Hz / 8 kHz)
@@ -69,18 +72,19 @@ fn date_kind_marker(comment: Option<String>) -> Option<String> {
 static RETAG_LOCKS: OnceLock<StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
     OnceLock::new();
 
-pub(crate) async fn lock_asset_retag(asset_id: &str) -> OwnedMutexGuard<()> {
+fn asset_retag_mutex(asset_id: &str) -> Arc<tokio::sync::Mutex<()>> {
     let locks = RETAG_LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
-    let lock = {
-        let mut locks = locks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        locks
-            .entry(asset_id.to_owned())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone()
-    };
-    lock.lock_owned().await
+    let mut locks = locks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    locks
+        .entry(asset_id.to_owned())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+pub(crate) async fn lock_asset_retag(asset_id: &str) -> OwnedMutexGuard<()> {
+    asset_retag_mutex(asset_id).lock_owned().await
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1319,6 +1323,9 @@ fn file_stem(track: &Track) -> String {
 }
 
 fn album_publication_artist(track: &Track) -> &str {
+    if compilation_credit(track) {
+        return "Various Artists";
+    }
     track
         .album_artist
         .as_deref()
@@ -1347,7 +1354,112 @@ fn musicbrainz_publication_id<'a>(track: &'a Track, field: &str) -> Option<&'a s
         .filter(|id| crate::spotify_mb_crosswalk::valid_mbid(id))
 }
 
-fn release_folder(track: &Track) -> String {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditionKind {
+    Mbid,
+    Ytm,
+    Spotify,
+}
+
+fn release_edition_identity(track: &Track) -> Option<(EditionKind, String)> {
+    if let Some(id) = musicbrainz_publication_id(track, "releaseId")
+        .or_else(|| musicbrainz_publication_id(track, "musicbrainzReleaseId"))
+        .or_else(|| {
+            track.provenance["embeddedIdentifiers"]["musicbrainzReleaseId"]
+                .as_str()
+                .filter(|id| crate::spotify_mb_crosswalk::valid_mbid(id))
+        })
+    {
+        return Some((EditionKind::Mbid, id.to_ascii_lowercase()));
+    }
+    if track.provenance["catalogProvider"] == "youtube-music" {
+        if let Some(id) = track.provenance["albumBrowseId"]
+            .as_str()
+            .filter(|id| crate::youtube_music::valid_playback_album_id(id))
+        {
+            return Some((EditionKind::Ytm, format!("ytm:{id}")));
+        }
+    }
+    if track.provider == "spotify" {
+        if let Some(id) = track.provenance["recordingContext"]["albumId"]
+            .as_str()
+            .filter(|id| crate::spotify_mb_crosswalk::valid_spotify_id(id))
+        {
+            return Some((EditionKind::Spotify, format!("spotify:{id}")));
+        }
+    }
+    None
+}
+
+fn release_disambiguation(track: &Track) -> Option<&str> {
+    track.provenance["releaseDisambiguation"]
+        .as_str()
+        .or_else(|| track.provenance["albumDisambiguation"].as_str())
+        .or_else(|| track.provenance["disambiguation"].as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn edition_short_tag(kind: EditionKind, id: &str, prefix_chars: usize) -> String {
+    let raw = match kind {
+        EditionKind::Mbid => id,
+        EditionKind::Ytm => id.strip_prefix("ytm:").unwrap_or(id),
+        EditionKind::Spotify => id.strip_prefix("spotify:").unwrap_or(id),
+    };
+    let short: String = raw.chars().take(prefix_chars).collect();
+    match kind {
+        EditionKind::Mbid => safe_component(&short),
+        EditionKind::Ytm => format!("ytm-{}", safe_component(&short)),
+        EditionKind::Spotify => format!("spotify-{}", safe_component(&short)),
+    }
+}
+
+fn audio_file_release_mbid(path: &Path) -> Option<String> {
+    let tagged = Probe::open(path)
+        .ok()?
+        .guess_file_type()
+        .ok()?
+        .read()
+        .ok()?;
+    let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
+    tag.get_string(&ItemKey::MusicBrainzReleaseId)
+        .map(str::trim)
+        .filter(|id| crate::spotify_mb_crosswalk::valid_mbid(id))
+        .map(str::to_ascii_lowercase)
+}
+
+fn folder_collides_with_edition(
+    folder: &Path,
+    my_kind: EditionKind,
+    my_id: &str,
+    planned_editions: Option<&std::collections::HashMap<PathBuf, String>>,
+) -> bool {
+    if let Some(planned) = planned_editions.and_then(|map| map.get(folder)) {
+        if !planned.eq_ignore_ascii_case(my_id) {
+            return true;
+        }
+    }
+    if !folder.is_dir() || my_kind != EditionKind::Mbid {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(folder) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() || !crate::is_supported_import_audio(&path) {
+            continue;
+        }
+        if let Some(existing_mbid) = audio_file_release_mbid(&path) {
+            if !existing_mbid.eq_ignore_ascii_case(my_id) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn base_release_folder(track: &Track) -> String {
     let title = track
         .album
         .as_deref()
@@ -1357,28 +1469,58 @@ fn release_folder(track: &Track) -> String {
     if let Some(year) = release_year(track) {
         folder.push_str(&format!(" ({year})"));
     }
-    // A stable edition ID keeps same-year releases separate, even when
-    // downloads arrive in batches that do not overlap in track positions.
-    if let Some(id) = musicbrainz_publication_id(track, "releaseId")
-        .or_else(|| musicbrainz_publication_id(track, "musicbrainzReleaseId"))
-    {
-        folder.push_str(&format!(" [mbid-{}]", id.to_ascii_lowercase()));
-    } else if track.provenance["catalogProvider"] == "youtube-music" {
-        if let Some(id) = track.provenance["albumBrowseId"]
-            .as_str()
-            .filter(|id| crate::youtube_music::valid_playback_album_id(id))
-        {
-            folder.push_str(&format!(" [ytm-{}]", safe_component(id)));
+    folder
+}
+
+fn resolve_release_folder(
+    artist_directory: &Path,
+    track: &Track,
+    mut planned_editions: Option<&mut std::collections::HashMap<PathBuf, String>>,
+) -> String {
+    let base = base_release_folder(track);
+    let Some((kind, edition_id)) = release_edition_identity(track) else {
+        return base;
+    };
+    let plain_path = artist_directory.join(&base);
+    if !folder_collides_with_edition(&plain_path, kind, &edition_id, planned_editions.as_deref()) {
+        if let Some(map) = planned_editions.as_deref_mut() {
+            map.insert(plain_path, edition_id);
         }
-    } else if track.provider == "spotify" {
-        if let Some(id) = track.provenance["recordingContext"]["albumId"]
-            .as_str()
-            .filter(|id| crate::spotify_mb_crosswalk::valid_spotify_id(id))
-        {
-            folder.push_str(&format!(" [spotify-{id}]"));
+        return base;
+    }
+    if let Some(disambig) = release_disambiguation(track) {
+        let candidate_name = safe_component(&format!("{base} ({disambig})"));
+        let candidate_path = artist_directory.join(&candidate_name);
+        if !folder_collides_with_edition(
+            &candidate_path,
+            kind,
+            &edition_id,
+            planned_editions.as_deref(),
+        ) {
+            if let Some(map) = planned_editions.as_deref_mut() {
+                map.insert(candidate_path, edition_id);
+            }
+            return candidate_name;
         }
     }
-    folder
+    for prefix_len in [8usize, 12, edition_id.len()] {
+        let suffix = edition_short_tag(kind, &edition_id, prefix_len);
+        let candidate_name = safe_component(&format!("{base} [{suffix}]"));
+        let candidate_path = artist_directory.join(&candidate_name);
+        if !folder_collides_with_edition(
+            &candidate_path,
+            kind,
+            &edition_id,
+            planned_editions.as_deref(),
+        ) {
+            if let Some(map) = planned_editions.as_deref_mut() {
+                map.insert(candidate_path, edition_id);
+            }
+            return candidate_name;
+        }
+    }
+    let suffix = edition_short_tag(kind, &edition_id, edition_id.len());
+    safe_component(&format!("{base} [{suffix}]"))
 }
 
 fn verified_release_cover(track: &Track) -> bool {
@@ -1417,14 +1559,12 @@ fn publish_release_cover(stage: &Path, audio_path: &Path, cover: &[u8]) -> std::
 }
 
 fn numbered_publication_stem(track: &Track) -> String {
-    let Some(number) = track.track_number.filter(|number| *number > 0) else {
-        return file_stem(track);
-    };
+    let number = track.track_number.filter(|number| *number > 0).unwrap_or(1);
     let disc = if track.disc_total.is_some_and(|total| total > 1)
         || track.disc_number.is_some_and(|number| number > 1)
     {
         format!(
-            "{}-",
+            "{:02}-",
             track.disc_number.filter(|number| *number > 0).unwrap_or(1)
         )
     } else {
@@ -1435,10 +1575,12 @@ fn numbered_publication_stem(track: &Track) -> String {
     } else {
         String::new()
     };
-    format!(
-        "{disc}{number:02} - {artist}{}",
-        safe_component(&publication_title(track))
-    )
+    let prefix = format!("{disc}{number:02} - {artist}");
+    let mut title = safe_component(&publication_title(track));
+    while prefix.len() + title.len() + " [take 999].flac".len() > 255 && !title.is_empty() {
+        title.pop();
+    }
+    format!("{prefix}{title}")
 }
 
 #[cfg(test)]
@@ -1446,7 +1588,13 @@ mod compatible_download_layout_tests {
     use super::*;
 
     #[test]
-    fn album_paths_preserve_disc_order_and_distinct_same_year_editions() {
+    fn album_paths_preserve_disc_order_and_disambiguate_only_on_real_mbid_collision() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mbid_1 = "00000000-0000-4000-8000-000000000001";
+        let mbid_2 = "11111111-0000-4000-8000-000000000002";
+        let mbid_3 = "22222222-0000-4000-8000-000000000003";
+
         let mut track = Track {
             artist: "Band".into(),
             title: "Song".into(),
@@ -1456,24 +1604,64 @@ mod compatible_download_layout_tests {
             disc_number: Some(1),
             disc_total: Some(2),
             provenance: serde_json::json!({
-                "catalogProvider": "musicbrainz", "releaseId": "00000000-0000-4000-8000-000000000001",
+                "catalogProvider": "musicbrainz", "releaseId": mbid_1,
             }),
             ..Track::default()
         };
-        let root = Path::new("Music");
-        let first = publication_directory(root, &track, DownloadLayout::LidarrJellyfin, None);
-        assert_eq!(
-            first,
-            root.join("Band")
-                .join("Album (2000) [mbid-00000000-0000-4000-8000-000000000001]")
-        );
-        assert_eq!(numbered_publication_stem(&track), "1-05 - Song");
+        // Plain Album (Year) when there is no collision on disk.
+        let first_dir = publication_directory(root, &track, DownloadLayout::LidarrJellyfin, None);
+        assert_eq!(first_dir, root.join("Band").join("Album (2000)"));
+        assert_eq!(numbered_publication_stem(&track), "01-05 - Song");
         track.disc_number = Some(2);
-        assert_eq!(numbered_publication_stem(&track), "2-05 - Song");
-        track.provenance["releaseId"] = serde_json::json!("00000000-0000-4000-8000-000000000002");
-        assert_ne!(
+        assert_eq!(numbered_publication_stem(&track), "02-05 - Song");
+
+        // Write a real audio file for mbid_1 into Band/Album (2000) on disk.
+        fs::create_dir_all(&first_dir).unwrap();
+        let existing_file = first_dir.join("01-05 - Song.flac");
+        let generated = std::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:a",
+                "flac",
+                "-metadata",
+                &format!("MUSICBRAINZ_ALBUMID={mbid_1}"),
+                "-y",
+            ])
+            .arg(&existing_file)
+            .output()
+            .unwrap();
+        assert!(generated.status.success());
+
+        // Same release MBID stays in the plain Album (2000) folder.
+        assert_eq!(
             publication_directory(root, &track, DownloadLayout::LidarrJellyfin, None),
-            first
+            first_dir
+        );
+
+        // Different release MBID WITH MusicBrainz disambiguation uses disambiguation first.
+        track.provenance["releaseId"] = serde_json::json!(mbid_2);
+        track.provenance["releaseDisambiguation"] = serde_json::json!("Deluxe Edition");
+        assert_eq!(
+            publication_directory(root, &track, DownloadLayout::LidarrJellyfin, None),
+            root.join("Band").join("Album (2000) (Deluxe Edition)")
+        );
+
+        // Different release MBID WITHOUT disambiguation falls back to short ID.
+        track
+            .provenance
+            .as_object_mut()
+            .unwrap()
+            .remove("releaseDisambiguation");
+        track.provenance["releaseId"] = serde_json::json!(mbid_3);
+        assert_eq!(
+            publication_directory(root, &track, DownloadLayout::LidarrJellyfin, None),
+            root.join("Band").join("Album (2000) [22222222]")
         );
     }
 
@@ -1489,17 +1677,122 @@ mod compatible_download_layout_tests {
             publication_directory(root, &track, DownloadLayout::LidarrJellyfin, None),
             root.join("_CON").join("_NUL")
         );
-        assert_eq!(numbered_publication_stem(&track), "_CON - _NUL");
+        // Singles without track numbers use 01 - Title.
+        assert_eq!(numbered_publication_stem(&track), "01 - _NUL");
         track.title = "é".repeat(255);
         track.artist = "é".repeat(255);
-        track.album_artist = Some("Various Artists".into());
+        track.album_artist = Some("various".into());
         track.album = Some("Album".into());
+        track.release_date = Some("2022".into());
         track.track_number = Some(3);
-        assert!(numbered_publication_stem(&track).starts_with("03 - "));
-        assert!(numbered_publication_stem(&track).len() + " [take 999].flac".len() <= 255);
+        let stem = numbered_publication_stem(&track);
+        assert!(stem.starts_with("03 - "));
+        assert!(stem.contains(" - "));
+        assert!(stem.len() + " [take 999].flac".len() <= 255);
         assert_eq!(
             publication_directory(root, &track, DownloadLayout::LidarrJellyfin, None),
-            root.join("Various Artists").join("Album")
+            root.join("Various Artists").join("Album (2022)")
+        );
+    }
+
+    #[test]
+    fn f5_tag_media_writes_originaldate_only_for_true_first_release_and_preserves_existing() {
+        let dir = tempfile::tempdir().unwrap();
+        let make_flac = |name: &str| {
+            let file = dir.path().join(name);
+            let generated = std::process::Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:duration=1",
+                    "-c:a",
+                    "flac",
+                    "-y",
+                ])
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert!(generated.status.success());
+            file
+        };
+
+        let first_release_file = make_flac("originaldate.flac");
+        let track = Track {
+            artist: "Band".into(),
+            title: "Song".into(),
+            release_date: Some("2020-05-01".into()),
+            provenance: serde_json::json!({
+                "originalDate": "1998-03-14"
+            }),
+            ..Track::default()
+        };
+        tag_media(&first_release_file, &track, None).unwrap();
+        let tagged = Probe::open(&first_release_file)
+            .unwrap()
+            .guess_file_type()
+            .unwrap()
+            .read()
+            .unwrap();
+        let tag = tagged.primary_tag().unwrap();
+        assert_eq!(tag.get_string(&ItemKey::ReleaseDate), Some("2020-05-01"));
+        assert_eq!(
+            tag.get_string(&ItemKey::OriginalReleaseDate),
+            Some("1998-03-14")
+        );
+
+        let reissue_file = make_flac("reissue-no-originaldate.flac");
+        let reissue = Track {
+            artist: "Band".into(),
+            title: "Song".into(),
+            release_date: Some("2021-01-01".into()),
+            recording_date: Some("2020-02-02".into()),
+            ..Track::default()
+        };
+        tag_media(&reissue_file, &reissue, None).unwrap();
+        let reissue_tagged = Probe::open(&reissue_file)
+            .unwrap()
+            .guess_file_type()
+            .unwrap()
+            .read()
+            .unwrap();
+        let reissue_tag = reissue_tagged.primary_tag().unwrap();
+        assert_eq!(
+            reissue_tag.get_string(&ItemKey::ReleaseDate),
+            Some("2021-01-01")
+        );
+        assert_eq!(reissue_tag.get_string(&ItemKey::OriginalReleaseDate), None);
+
+        // Pre-existing ORIGINALDATE must never be cleared when a later tag write has none.
+        let mut preserve_tagged = Probe::open(&reissue_file)
+            .unwrap()
+            .guess_file_type()
+            .unwrap()
+            .read()
+            .unwrap();
+        preserve_tagged
+            .primary_tag_mut()
+            .unwrap()
+            .insert_text(ItemKey::OriginalReleaseDate, "1977-01-01".to_string());
+        preserve_tagged
+            .save_to_path(&reissue_file, lofty::config::WriteOptions::default())
+            .unwrap();
+        tag_media(&reissue_file, &reissue, None).unwrap();
+        let after_preserve = Probe::open(&reissue_file)
+            .unwrap()
+            .guess_file_type()
+            .unwrap()
+            .read()
+            .unwrap();
+        assert_eq!(
+            after_preserve
+                .primary_tag()
+                .unwrap()
+                .get_string(&ItemKey::OriginalReleaseDate),
+            Some("1977-01-01")
         );
     }
 
@@ -1731,11 +2024,21 @@ mod compatible_download_layout_tests {
     }
 }
 
-fn publication_directory(
+pub(crate) fn publication_directory(
     library: &Path,
     track: &Track,
     layout: DownloadLayout,
     playlist: Option<&DownloadPlaylistContext>,
+) -> PathBuf {
+    publication_directory_with_editions(library, track, layout, playlist, None)
+}
+
+pub(crate) fn publication_directory_with_editions(
+    library: &Path,
+    track: &Track,
+    layout: DownloadLayout,
+    playlist: Option<&DownloadPlaylistContext>,
+    planned_editions: Option<&mut std::collections::HashMap<PathBuf, String>>,
 ) -> PathBuf {
     let artist_directory = || {
         library
@@ -1756,9 +2059,11 @@ fn publication_directory(
     };
     match layout {
         DownloadLayout::Flat => library.to_path_buf(),
-        DownloadLayout::LidarrJellyfin => library
-            .join(safe_component(album_publication_artist(track)))
-            .join(release_folder(track)),
+        DownloadLayout::LidarrJellyfin => {
+            let artist_dir = library.join(safe_component(album_publication_artist(track)));
+            let folder = resolve_release_folder(&artist_dir, track, planned_editions);
+            artist_dir.join(folder)
+        }
         DownloadLayout::ArtistAlbum => artist_directory(),
         DownloadLayout::Playlist => match playlist.filter(|p| {
             !p.id.trim().is_empty()
@@ -1791,6 +2096,8 @@ enum DownloadMoveStatus {
     Ready,
     AlreadyOrganized,
     MissingOrUnsafeSource,
+    MissingSource,
+    Playing,
     FileSizeChanged,
     UnsupportedAudio,
     UnsafeDestination,
@@ -1806,6 +2113,22 @@ pub(crate) fn preview_download_moves(
     settings: &Settings,
     assets: &[LocalAsset],
 ) -> Result<Vec<DownloadMovePreview>, String> {
+    preview_download_moves_for_layout(
+        settings,
+        assets,
+        DownloadLayout::LidarrJellyfin,
+        &HashMap::new(),
+        false,
+    )
+}
+
+fn preview_download_moves_for_layout(
+    settings: &Settings,
+    assets: &[LocalAsset],
+    layout: DownloadLayout,
+    playlists: &HashMap<String, DownloadPlaylistContext>,
+    root_only: bool,
+) -> Result<Vec<DownloadMovePreview>, String> {
     if settings.music_directory.trim().is_empty() {
         return Err("Choose a music directory before organizing downloads".into());
     }
@@ -1815,6 +2138,7 @@ pub(crate) fn preview_download_moves(
     }
     let mut previews = Vec::new();
     let mut destinations = std::collections::HashMap::<PathBuf, Vec<usize>>::new();
+    let mut planned_editions = std::collections::HashMap::<PathBuf, String>::new();
     let mut registered_paths = std::collections::HashMap::<&Path, Vec<&str>>::new();
     for asset in assets {
         registered_paths
@@ -1830,7 +2154,17 @@ pub(crate) fn preview_download_moves(
             continue;
         }
         let path = Path::new(&asset.path);
-        let source = fs::symlink_metadata(path).ok().filter(|metadata| {
+        if root_only
+            && (!path.starts_with(&root) || path.starts_with(root.join(".burrata-staging")))
+        {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(path);
+        let missing = root_only
+            && metadata
+                .as_ref()
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        let source = metadata.ok().filter(|metadata| {
             path.starts_with(&root)
                 && metadata.is_file()
                 && fs::canonicalize(path).is_ok_and(|canonical| canonical == path)
@@ -1839,7 +2173,11 @@ pub(crate) fn preview_download_moves(
             asset_id: asset.id.clone(),
             source_path: asset.path.clone(),
             destination_path: None,
-            status: DownloadMoveStatus::MissingOrUnsafeSource,
+            status: if missing {
+                DownloadMoveStatus::MissingSource
+            } else {
+                DownloadMoveStatus::MissingOrUnsafeSource
+            },
         };
         if let Some(source) = source {
             if asset.size_bytes.is_some_and(|size| source.len() != size) {
@@ -1854,13 +2192,20 @@ pub(crate) fn preview_download_moves(
                         .and_then(|value| value.to_str())
                         .is_some_and(|current| current.eq_ignore_ascii_case(extension)) =>
                 {
-                    let directory = publication_directory(
+                    let directory = publication_directory_with_editions(
                         &root,
                         &asset.track,
-                        DownloadLayout::LidarrJellyfin,
-                        None,
+                        layout,
+                        asset.track.provenance["publicationJobId"]
+                            .as_str()
+                            .and_then(|id| playlists.get(id)),
+                        Some(&mut planned_editions),
                     );
-                    let stem = numbered_publication_stem(&asset.track);
+                    let stem = if layout == DownloadLayout::LidarrJellyfin {
+                        numbered_publication_stem(&asset.track)
+                    } else {
+                        safe_component(&format!("{} - {}", asset.track.artist, asset.track.title))
+                    };
                     let target = directory.join(format!("{stem}.{extension}"));
                     preview.destination_path = Some(target.to_string_lossy().into_owned());
                     preview.status = if target == path {
@@ -1944,7 +2289,7 @@ fn download_move_parent_is_safe(root: &Path, directory: &Path) -> bool {
     true
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DownloadMoveRequest {
     pub(crate) asset_id: String,
@@ -2467,10 +2812,161 @@ pub fn artwork_extension(data: &[u8]) -> Result<&'static str, String> {
 /// Peer-file tags describe the explicitly selected file; they are not proof of
 /// catalog identity. Never use them to overwrite catalog tracks or manual edits.
 fn merge_soulseek_file_tags(track: &Track, tag: &Tag) -> Track {
-    let mut merged = track.clone();
     if track.provider != "slskd" || track.provenance["sourceKind"] != "soulseekFolder" {
-        return merged;
+        return track.clone();
     }
+    merge_embedded_tags_missing_only(track, tag, None)
+}
+
+fn is_manual_or_override(
+    track: &Track,
+    manual_overrides: Option<&serde_json::Map<String, serde_json::Value>>,
+    field: &str,
+) -> bool {
+    is_manual_field(track, field) || manual_overrides.is_some_and(|map| map.contains_key(field))
+}
+
+/// Fill only missing fields on `target` from `source`, respecting `manualFields`
+/// and `manual_overrides` while preserving `target`'s source identity (`id`, `provider`, `provider_id`, `source_url`, `catalogProvider`).
+pub(crate) fn merge_missing_track_fields_with_overrides(
+    target: &mut Track,
+    source: &Track,
+    manual_overrides: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> bool {
+    let mut changed = false;
+    if !is_manual_or_override(target, manual_overrides, "artist")
+        && target.artist.trim().is_empty()
+        && !source.artist.trim().is_empty()
+    {
+        target.artist = source.artist.trim().to_owned();
+        changed = true;
+    }
+    macro_rules! fill_opt_text {
+        ($field:ident, $name:literal) => {
+            if !is_manual_or_override(target, manual_overrides, $name)
+                && target
+                    .$field
+                    .as_deref()
+                    .is_none_or(|value| value.trim().is_empty())
+            {
+                if let Some(value) = source
+                    .$field
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    target.$field = Some(value.to_owned());
+                    changed = true;
+                }
+            }
+        };
+    }
+    fill_opt_text!(album, "album");
+    fill_opt_text!(album_artist, "albumArtist");
+    fill_opt_text!(release_date, "releaseDate");
+    fill_opt_text!(genre, "genre");
+    fill_opt_text!(label, "label");
+    fill_opt_text!(catalog_number, "catalogNumber");
+    fill_opt_text!(key, "key");
+    fill_opt_text!(isrc, "isrc");
+    macro_rules! fill_opt_num {
+        ($field:ident, $name:literal) => {
+            if !is_manual_or_override(target, manual_overrides, $name) && target.$field.is_none() {
+                if let Some(value) = source.$field.filter(|v| *v > 0 && *v <= 10_000) {
+                    target.$field = Some(value);
+                    changed = true;
+                }
+            }
+        };
+    }
+    fill_opt_num!(track_number, "trackNumber");
+    fill_opt_num!(track_total, "trackTotal");
+    fill_opt_num!(disc_number, "discNumber");
+    fill_opt_num!(disc_total, "discTotal");
+    if !is_manual_or_override(target, manual_overrides, "durationSeconds")
+        && target
+            .duration_seconds
+            .is_none_or(|d| !d.is_finite() || d <= 0.0)
+    {
+        if let Some(duration) = source
+            .duration_seconds
+            .filter(|d| d.is_finite() && *d > 0.0)
+        {
+            target.duration_seconds = Some(duration);
+            changed = true;
+        }
+    }
+    for key in [
+        "releaseId",
+        "releaseGroupId",
+        "recordingId",
+        "trackGuid",
+        "musicbrainzReleaseId",
+        "musicbrainzReleaseGroupId",
+        "musicbrainzRecordingId",
+        "musicbrainzReleaseArtistId",
+        "musicbrainzArtistId",
+    ] {
+        if is_manual_or_override(target, manual_overrides, key) {
+            continue;
+        }
+        let target_missing = target.provenance[key]
+            .as_str()
+            .is_none_or(|v| !crate::spotify_mb_crosswalk::valid_mbid(v));
+        if target_missing {
+            if let Some(id) = source.provenance[key]
+                .as_str()
+                .filter(|v| crate::spotify_mb_crosswalk::valid_mbid(v))
+            {
+                if !target.provenance.is_object() {
+                    target.provenance = serde_json::json!({});
+                }
+                target.provenance[key] = serde_json::Value::String(id.to_ascii_lowercase());
+                changed = true;
+            }
+        }
+    }
+    if let Some(source_ids) = source.provenance["embeddedIdentifiers"].as_object() {
+        if !target.provenance.is_object() {
+            target.provenance = serde_json::json!({});
+        }
+        let mut target_ids = target.provenance["embeddedIdentifiers"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let mut inserted = false;
+        for (key, value) in source_ids {
+            let missing = target_ids
+                .get(key)
+                .and_then(|v| v.as_str())
+                .is_none_or(|v| !crate::spotify_mb_crosswalk::valid_mbid(v));
+            if missing {
+                if let Some(id) = value
+                    .as_str()
+                    .filter(|v| crate::spotify_mb_crosswalk::valid_mbid(v))
+                {
+                    target_ids.insert(
+                        key.clone(),
+                        serde_json::Value::String(id.to_ascii_lowercase()),
+                    );
+                    inserted = true;
+                }
+            }
+        }
+        if inserted {
+            target.provenance["embeddedIdentifiers"] = serde_json::Value::Object(target_ids);
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub(crate) fn merge_embedded_tags_missing_only(
+    track: &Track,
+    tag: &Tag,
+    probed_duration: Option<f64>,
+) -> Track {
+    let mut merged = track.clone();
     let text = |key| {
         tag.get_string(&key)
             .map(str::trim)
@@ -2479,9 +2975,12 @@ fn merge_soulseek_file_tags(track: &Track, tag: &Tag) -> Track {
             })
             .map(str::to_owned)
     };
-    let manual = |field: &str| track.provenance["manualFields"][field] == true;
+    let manual = |field: &str| is_manual_field(track, field);
     let mut fields = Vec::new();
-    if !manual("title") && track.provenance["identity"] == "unverified peer filename" {
+    if !manual("title")
+        && track.provenance["sourceKind"] == "soulseekFolder"
+        && track.provenance["identity"] == "unverified peer filename"
+    {
         if let Some(title) = text(ItemKey::TrackTitle) {
             merged.title = title;
             // The embedded title includes its own version text. Do not append
@@ -2530,7 +3029,7 @@ fn merge_soulseek_file_tags(track: &Track, tag: &Tag) -> Track {
     if !manual("releaseDate") && merged.release_date.is_none() {
         let (release, _) = local_date_fields(
             text(ItemKey::ReleaseDate),
-            text(ItemKey::RecordingDate),
+            text(ItemKey::RecordingDate).or_else(|| text(ItemKey::OriginalReleaseDate)),
             None,
         );
         if release.is_some() {
@@ -2538,29 +3037,196 @@ fn merge_soulseek_file_tags(track: &Track, tag: &Tag) -> Track {
             fields.push("releaseDate");
         }
     }
-    macro_rules! fill_number {
-        ($field:ident, $name:literal, $key:expr) => {
-            if !manual($name) && merged.$field.is_none() {
-                if let Some(value) = text($key)
-                    .and_then(|value| value.parse::<u32>().ok())
-                    .filter(|value| *value > 0 && *value <= 10_000)
-                {
-                    merged.$field = Some(value);
-                    fields.push($name);
-                }
+    let fill_u32 = |field: &mut Option<u32>,
+                    name: &'static str,
+                    tag_value: Option<u32>,
+                    key: ItemKey,
+                    fields: &mut Vec<&'static str>| {
+        if !manual(name) && field.is_none() {
+            if let Some(value) = tag_value
+                .or_else(|| text(key).and_then(|value| value.parse::<u32>().ok()))
+                .filter(|value| *value > 0 && *value <= 10_000)
+            {
+                *field = Some(value);
+                fields.push(name);
             }
-        };
+        }
+    };
+    fill_u32(
+        &mut merged.track_number,
+        "trackNumber",
+        tag.track(),
+        ItemKey::TrackNumber,
+        &mut fields,
+    );
+    fill_u32(
+        &mut merged.track_total,
+        "trackTotal",
+        tag.track_total(),
+        ItemKey::TrackTotal,
+        &mut fields,
+    );
+    fill_u32(
+        &mut merged.disc_number,
+        "discNumber",
+        tag.disk(),
+        ItemKey::DiscNumber,
+        &mut fields,
+    );
+    fill_u32(
+        &mut merged.disc_total,
+        "discTotal",
+        tag.disk_total(),
+        ItemKey::DiscTotal,
+        &mut fields,
+    );
+    if !manual("durationSeconds")
+        && merged
+            .duration_seconds
+            .is_none_or(|duration| !duration.is_finite() || duration <= 0.0)
+    {
+        if let Some(duration) = probed_duration.filter(|d| d.is_finite() && *d > 0.0) {
+            merged.duration_seconds = Some(duration);
+            fields.push("durationSeconds");
+        }
     }
-    fill_number!(track_number, "trackNumber", ItemKey::TrackNumber);
-    fill_number!(track_total, "trackTotal", ItemKey::TrackTotal);
-    fill_number!(disc_number, "discNumber", ItemKey::DiscNumber);
-    fill_number!(disc_total, "discTotal", ItemKey::DiscTotal);
+    let mut embedded_ids = merged.provenance["embeddedIdentifiers"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let mut mbids_added = false;
+    for (embed_key, direct_key, item_key, field_label) in [
+        (
+            "musicbrainzReleaseId",
+            "releaseId",
+            ItemKey::MusicBrainzReleaseId,
+            "releaseId",
+        ),
+        (
+            "musicbrainzReleaseGroupId",
+            "releaseGroupId",
+            ItemKey::MusicBrainzReleaseGroupId,
+            "releaseGroupId",
+        ),
+        (
+            "musicbrainzRecordingId",
+            "recordingId",
+            ItemKey::MusicBrainzRecordingId,
+            "recordingId",
+        ),
+        (
+            "musicbrainzTrackId",
+            "trackGuid",
+            ItemKey::MusicBrainzTrackId,
+            "trackGuid",
+        ),
+        (
+            "musicbrainzReleaseArtistId",
+            "musicbrainzReleaseArtistId",
+            ItemKey::MusicBrainzReleaseArtistId,
+            "musicbrainzReleaseArtistId",
+        ),
+        (
+            "musicbrainzArtistId",
+            "musicbrainzArtistId",
+            ItemKey::MusicBrainzArtistId,
+            "musicbrainzArtistId",
+        ),
+    ] {
+        let values: Vec<String> = tag
+            .get_strings(&item_key)
+            .map(str::trim)
+            .filter(|v| crate::spotify_mb_crosswalk::valid_mbid(v))
+            .map(str::to_ascii_lowercase)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if values.len() != 1 {
+            continue;
+        }
+        let mbid = values.into_iter().next().unwrap();
+        if !merged.provenance.is_object() {
+            merged.provenance = serde_json::json!({});
+        }
+        if embedded_ids
+            .get(embed_key)
+            .and_then(|v| v.as_str())
+            .is_none_or(|v| !crate::spotify_mb_crosswalk::valid_mbid(v))
+        {
+            embedded_ids.insert(embed_key.into(), serde_json::Value::String(mbid.clone()));
+            mbids_added = true;
+        }
+        if !manual(direct_key)
+            && merged.provenance[direct_key]
+                .as_str()
+                .is_none_or(|v| !crate::spotify_mb_crosswalk::valid_mbid(v))
+        {
+            merged.provenance[direct_key] = serde_json::Value::String(mbid);
+            fields.push(field_label);
+        }
+    }
+    if mbids_added {
+        if !merged.provenance.is_object() {
+            merged.provenance = serde_json::json!({});
+        }
+        merged.provenance["embeddedIdentifiers"] = serde_json::Value::Object(embedded_ids);
+    }
     if !fields.is_empty() {
+        if !merged.provenance.is_object() {
+            merged.provenance = serde_json::json!({});
+        }
         merged.provenance["embeddedSourceTags"] = serde_json::json!({
             "fields":fields, "identity":"unverified source file tags"
         });
     }
     merged
+}
+
+pub(crate) fn merge_embedded_tags_from_path(
+    track: &Track,
+    path: &Path,
+    probed_duration: Option<f64>,
+) -> Track {
+    let Ok(file) = Probe::open(path)
+        .map_err(|error| error.to_string())
+        .and_then(|probe| probe.guess_file_type().map_err(|error| error.to_string()))
+        .and_then(|probe| probe.read().map_err(|error| error.to_string()))
+    else {
+        return match probed_duration.filter(|d| d.is_finite() && *d > 0.0) {
+            Some(duration)
+                if !is_manual_field(track, "durationSeconds")
+                    && track
+                        .duration_seconds
+                        .is_none_or(|d| !d.is_finite() || d <= 0.0) =>
+            {
+                let mut merged = track.clone();
+                merged.duration_seconds = Some(duration);
+                merged
+            }
+            _ => track.clone(),
+        };
+    };
+    let duration = probed_duration.or_else(|| {
+        let secs = file.properties().duration().as_secs_f64();
+        (secs.is_finite() && secs > 0.0).then_some(secs)
+    });
+    if let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) {
+        merge_embedded_tags_missing_only(track, tag, duration)
+    } else if let Some(d) = duration.filter(|d| *d > 0.0) {
+        if !is_manual_field(track, "durationSeconds")
+            && track
+                .duration_seconds
+                .is_none_or(|existing| !existing.is_finite() || existing <= 0.0)
+        {
+            let mut merged = track.clone();
+            merged.duration_seconds = Some(d);
+            merged
+        } else {
+            track.clone()
+        }
+    } else {
+        track.clone()
+    }
 }
 
 fn tag_media(path: &Path, track: &Track, cover: Option<Vec<u8>>) -> Result<(), String> {
@@ -2589,6 +3255,16 @@ fn tag_media(path: &Path, track: &Track, cover: Option<Vec<u8>>) -> Result<(), S
         && track.provenance["sourceKind"] == "soulseekFolder")
         .then(|| tagged.tag(tag_type).cloned())
         .flatten();
+    let saved_original_date = tagged
+        .tag(tag_type)
+        .and_then(|tag| tag.get_string(&ItemKey::OriginalReleaseDate))
+        .or_else(|| {
+            tagged
+                .tags()
+                .iter()
+                .find_map(|tag| tag.get_string(&ItemKey::OriginalReleaseDate))
+        })
+        .map(str::to_owned);
     // Remove stale upload metadata for other source kinds. Recording identity
     // and mix review belong to source selection, not this writer.
     let types: Vec<_> = tagged.tags().iter().map(|t| t.tag_type()).collect();
@@ -2712,6 +3388,15 @@ fn tag_media(path: &Path, track: &Track, cover: Option<Vec<u8>>) -> Result<(), S
             tag.insert_text(ItemKey::RecordingDate, recording_date.to_string());
             append_date_kind_marker(&mut tag, "recording");
         }
+    }
+    if let Some(original_date) = ["originalDate", "originalReleaseDate", "firstReleaseDate"]
+        .iter()
+        .filter_map(|key| track.provenance[*key].as_str())
+        .map(str::trim)
+        .find(|value| !value.is_empty())
+        .or(saved_original_date.as_deref())
+    {
+        tag.insert_text(ItemKey::OriginalReleaseDate, original_date.to_string());
     }
     if let Some(bytes) = cover {
         let mut picture = if artwork_extension(&bytes)? == "webp" {
@@ -4160,21 +4845,12 @@ async fn finalize_download_inner(
         }
     }
     let mut source_track = track.clone();
-    if track.provider == "slskd" && track.provenance["sourceKind"] == "soulseekFolder" {
+    if track.provider == "slskd" || candidate.provider == "slskd" {
         let source_path = path.to_path_buf();
         let original_track = source_track.clone();
+        let duration = Some(original.duration);
         source_track = tokio::task::spawn_blocking(move || {
-            let Ok(file) = Probe::open(&source_path)
-                .map_err(|error| error.to_string())
-                .and_then(|probe| probe.guess_file_type().map_err(|error| error.to_string()))
-                .and_then(|probe| probe.read().map_err(|error| error.to_string()))
-            else {
-                return original_track;
-            };
-            file.primary_tag()
-                .or_else(|| file.first_tag())
-                .map(|tag| merge_soulseek_file_tags(&original_track, tag))
-                .unwrap_or(original_track)
+            merge_embedded_tags_from_path(&original_track, &source_path, duration)
         })
         .await
         .map_err(|error| format!("Source tag worker failed: {error}"))?;
@@ -7228,5 +7904,129 @@ mod tests {
         let forced_blank = analyze_missing_fields(&path, &manual_blank, &settings, true).await;
         assert_eq!(forced_blank.bpm, None);
         assert_eq!(forced_blank.key.as_deref(), Some(""));
+    }
+
+    #[tokio::test]
+    async fn f4_soulseek_transfer_merges_tags_mbids_date_duration_before_placement() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("peer-transfer.flac");
+        let recording_mbid = "11111111-1111-4111-8111-111111111111";
+        let release_mbid = "22222222-2222-4222-8222-222222222222";
+        let generated = Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=2",
+                "-c:a",
+                "flac",
+                "-metadata",
+                "title=Tag Title",
+                "-metadata",
+                "artist=Embedded Artist",
+                "-metadata",
+                "album=Embedded Album",
+                "-metadata",
+                "album_artist=Embedded Album Artist",
+                "-metadata",
+                "track=3",
+                "-metadata",
+                "tracktotal=9",
+                "-metadata",
+                "disc=2",
+                "-metadata",
+                "disctotal=2",
+                "-metadata",
+                "date=2021-05-14",
+                "-metadata",
+                &format!("MUSICBRAINZ_TRACKID={recording_mbid}"),
+                "-metadata",
+                &format!("MUSICBRAINZ_ALBUMID={release_mbid}"),
+                "-y",
+            ])
+            .arg(&source)
+            .output()
+            .await
+            .unwrap();
+        assert!(generated.status.success());
+
+        let music_dir = dir.path().join("Music");
+        let settings = Settings {
+            music_directory: music_dir.to_string_lossy().into_owned(),
+            download_layout: crate::models::DownloadLayout::ArtistAlbum,
+            ..Settings::default()
+        };
+        let track = Track {
+            id: "slskd:f4-fixture".into(),
+            provider: "slskd".into(),
+            provider_id: "f4-fixture".into(),
+            source_url: "slskd://peer/file.flac".into(),
+            title: "Original Search Title".into(),
+            album_artist: Some("Manual Album Artist".into()),
+            provenance: serde_json::json!({
+                "catalogProvider": "slskd",
+                "manualFields": { "albumArtist": true }
+            }),
+            ..Track::default()
+        };
+        let candidate = Candidate {
+            id: "slskd:f4-fixture".into(),
+            provider: "slskd".into(),
+            title: "Original Search Title".into(),
+            url: "slskd://peer/file.flac".into(),
+            ..Candidate::default()
+        };
+
+        let asset = finalize_download_with_lyrics(
+            &source,
+            &track,
+            &candidate,
+            &settings,
+            "source",
+            "job-f4-1",
+            settings.download_layout,
+            None,
+            &crate::storage::Store::open(&dir.path().join("db.sqlite")).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        // Source identity + non-empty title + manual albumArtist must stay untouched.
+        assert_eq!(asset.track.id, "slskd:f4-fixture");
+        assert_eq!(asset.track.provider, "slskd");
+        assert_eq!(asset.track.source_url, "slskd://peer/file.flac");
+        assert_eq!(asset.track.title, "Original Search Title");
+        assert_eq!(
+            asset.track.album_artist.as_deref(),
+            Some("Manual Album Artist")
+        );
+        assert_eq!(asset.track.provenance["catalogProvider"], "slskd");
+
+        // Missing fields + date + track/disc + MBIDs + duration filled BEFORE placement!
+        assert_eq!(asset.track.artist, "Embedded Artist");
+        assert_eq!(asset.track.album.as_deref(), Some("Embedded Album"));
+        assert_eq!(asset.track.track_number, Some(3));
+        assert_eq!(asset.track.disc_number, Some(2));
+        assert_eq!(asset.track.release_date.as_deref(), Some("2021-05-14"));
+        assert_eq!(
+            asset.track.provenance["recordingId"].as_str(),
+            Some(recording_mbid)
+        );
+        assert_eq!(
+            asset.track.provenance["releaseId"].as_str(),
+            Some(release_mbid)
+        );
+        assert!(asset.track.duration_seconds.is_some_and(|d| d >= 1.5));
+
+        // Destination path must reflect merged artist/album before placement.
+        let placed = Path::new(&asset.path);
+        assert!(placed.exists());
+        let placed_str = placed.to_string_lossy();
+        assert!(placed_str.contains("Embedded Artist"));
+        assert!(placed_str.contains("Embedded Album"));
     }
 }

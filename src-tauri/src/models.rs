@@ -263,6 +263,11 @@ mod download_layout_compatibility_tests {
         future["downloadLayout"] = serde_json::json!("futureOrganizedLayout");
         let future = Settings::from_persisted_value(future).unwrap();
         assert_eq!(future.download_layout, DownloadLayout::Flat);
+        let mut artist_album = serde_json::to_value(Settings::default()).unwrap();
+        artist_album["downloadLayout"] = serde_json::json!("artistAlbum");
+        let migrated = Settings::from_persisted_value(artist_album).unwrap();
+        assert_eq!(migrated.download_layout, DownloadLayout::LidarrJellyfin);
+        assert_eq!(super::SETTINGS_DOWNLOAD_LAYOUT_MIN_READER, "0.1.67");
         for (wire, expected) in [
             ("flat", DownloadLayout::Flat),
             ("artistAlbum", DownloadLayout::ArtistAlbum),
@@ -470,6 +475,13 @@ pub enum DownloadLayout {
     Flat,
 }
 
+/// Engineering 6d minimum-version note for download-layout settings:
+/// Versions earlier than `0.1.66` fall back unknown `downloadLayout` values
+/// (such as `"lidarrJellyfin"`) to `Flat`. Starting in `0.1.67`, legacy
+/// `"artistAlbum"` settings automatically migrate to `"lidarrJellyfin"`
+/// ("Artist / Album (Year) / Track") with aligned F5 folder/track naming.
+pub const SETTINGS_DOWNLOAD_LAYOUT_MIN_READER: &str = "0.1.67";
+
 impl Default for DownloadLayout {
     fn default() -> Self {
         Self::Flat
@@ -670,6 +682,12 @@ impl Settings {
         let mut settings: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
         if legacy_flexible {
             settings.flexible_matching_notice_pending = true;
+        }
+        // Migrate the legacy `"artistAlbum"` selection into `"lidarrJellyfin"`
+        // (`SETTINGS_DOWNLOAD_LAYOUT_MIN_READER = "0.1.67"`). Pre-0.1.66 rows that
+        // omitted `downloadLayout` altogether continue defaulting to `Flat`.
+        if settings.download_layout == DownloadLayout::ArtistAlbum {
+            settings.download_layout = DownloadLayout::LidarrJellyfin;
         }
         Ok(settings)
     }

@@ -60,7 +60,9 @@ pub mod imports;
 pub mod install_integration;
 mod isrc_crosswalk;
 mod jellyfin_client;
+mod legacy_chapter_playlist;
 mod legacy_discogs_credit;
+pub mod library_files;
 mod lidarr_metadata;
 #[cfg(target_os = "linux")]
 pub mod linux_webview_output;
@@ -269,6 +271,148 @@ fn set_radio_recognition(state: State<'_, AppState>, enabled: bool) -> Result<()
         .store
         .set_json_preference("radioRecognitionEnabled.v1", &serde_json::json!(enabled))
 }
+#[tauri::command]
+async fn check_library_files(
+    state: State<'_, AppState>,
+) -> Result<library_files::LibraryFilesCheckReport> {
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || {
+        let settings = store.settings()?;
+        library_files::check_library_files_for_store(&store, &settings)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn pick_directory(app: tauri::AppHandle, title: Option<String>) -> Result<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let picker = app.clone();
+    let heading = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("Choose folder")
+        .to_owned();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        picker
+            .dialog()
+            .file()
+            .set_title(&heading)
+            .blocking_pick_folder()
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(|error| error.to_string())?;
+    let directory = path
+        .to_str()
+        .ok_or("Folder path is not valid UTF-8")?
+        .to_owned();
+    Ok(Some(directory))
+}
+
+#[tauri::command]
+async fn preview_relocate_assets(
+    state: State<'_, AppState>,
+    old_root: String,
+    new_root: String,
+) -> Result<library_files::RelocateAssetsPreview> {
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || {
+        library_files::preview_relocate_assets(&store, &old_root, &new_root)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn relocate_assets(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    old_root: String,
+    new_root: String,
+    asset_ids: Option<Vec<String>>,
+) -> Result<library_files::RelocateAssetsResult> {
+    let store = state.store.clone();
+    let app_for_emit = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let result = library_files::apply_relocate_assets(
+            &store,
+            &old_root,
+            &new_root,
+            asset_ids.as_deref(),
+        )?;
+        for path in &result.updated_paths {
+            app_for_emit
+                .asset_protocol_scope()
+                .allow_file(path)
+                .map_err(|error| error.to_string())?;
+        }
+        let _ = app_for_emit.emit("asset-facts-updated", "");
+        let _ = app_for_emit.emit("sort-availability-updated", ());
+        Ok(result)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn undo_relocate_assets(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<library_files::UndoRelocateAssetsResult> {
+    let store = state.store.clone();
+    let app_for_emit = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let result = library_files::undo_relocate_assets(&store)?;
+        for path in &result.restored_paths {
+            if std::path::Path::new(path).is_file() {
+                app_for_emit
+                    .asset_protocol_scope()
+                    .allow_file(path)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        let _ = app_for_emit.emit("asset-facts-updated", "");
+        let _ = app_for_emit.emit("sort-availability-updated", ());
+        Ok(result)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn get_relocate_assets_undo(
+    state: State<'_, AppState>,
+) -> Result<Option<library_files::RelocateUndoSummary>> {
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || library_files::get_relocate_assets_undo(&store))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn repair_soulseek_metadata(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<storage::SoulseekMetadataRepairReport> {
+    let store = state.store.clone();
+    let app_for_emit = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let report = store.repair_soulseek_missing_metadata_job()?;
+        if report.repaired_count > 0 {
+            let _ = app_for_emit.emit("asset-facts-updated", "");
+            let _ = app_for_emit.emit("sort-availability-updated", ());
+        }
+        Ok(report)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 async fn choose_music_directory(
     app: tauri::AppHandle,
@@ -3896,6 +4040,7 @@ impl SortAvailabilityBackfill {
 }
 
 pub(crate) struct AppState {
+    organize_download_jobs: Arc<media::organize::OrganizeJobs>,
     discovery: Arc<discovery::DiscoveryService>,
     autotag: Arc<autotag::AutoTagger>,
     store: Arc<Store>,
@@ -6290,6 +6435,28 @@ async fn list_tracks(
     .map_err(|error| error.to_string())?
 }
 #[tauri::command]
+async fn check_downloads_page(
+    state: State<'_, AppState>,
+    track_ids: Vec<String>,
+) -> Result<Vec<storage::downloads_playlist::DownloadPageAvailability>> {
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || store.check_downloads_page(&track_ids))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn remove_missing_downloads(
+    state: State<'_, AppState>,
+    track_id: Option<String>,
+) -> Result<usize> {
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || store.remove_missing_downloads(track_id.as_deref()))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn list_tracks_page(
     state: State<'_, AppState>,
     view: String,
@@ -7650,7 +7817,7 @@ async fn pick_import_audio_sources(
         .map(|path| path.to_string_lossy().into_owned())
         .collect())
 }
-fn is_supported_import_audio(path: &std::path::Path) -> bool {
+pub(crate) fn is_supported_import_audio(path: &std::path::Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
@@ -9384,11 +9551,8 @@ async fn locate_missing_track_file(
     let app_for_emit = app.clone();
     let tid = track_id.clone();
     tokio::task::spawn_blocking(move || {
-        let path = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
-        if !path.is_file() || !is_supported_import_audio(&path) {
-            return Err("Choose an audio file".into());
-        }
-        let hash = hash_path(&path)?;
+        let (path, _size_bytes, hash) =
+            library_files::validate_relocated_audio_file(Path::new(&path))?;
         store.locate_missing_track_file(&tid, &asset_id, &path.to_string_lossy(), &hash)?;
         app_for_emit
             .asset_protocol_scope()
@@ -10600,7 +10764,7 @@ async fn open_external_url(url: String) -> Result<()> {
         Err("Cannot open provider page".into())
     }
 }
-fn hash_path(path: &Path) -> Result<String> {
+pub(crate) fn hash_path(path: &Path) -> Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
@@ -11072,6 +11236,33 @@ pub fn run() {
             // playback analysis uses resource-bound caches; explicit tagging
             // and newly acquired-file processing keep their separate actions.
             let startup_diagnostics = Arc::new(std::sync::Mutex::new(diagnostics));
+            {
+                let store = store.clone();
+                let automation = automation.clone();
+                let readiness = startup_readiness.clone();
+                let diagnostics = startup_diagnostics.clone();
+                let app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+                    while !readiness.load(std::sync::atomic::Ordering::Acquire)
+                        && tokio::time::Instant::now() < deadline
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                    let recovery = tokio::task::spawn_blocking(move || media::organize::recover_current(&store, &automation)).await;
+                    let issues = match recovery {
+                        Ok(Ok(issues)) => issues,
+                        Ok(Err(error)) => vec![error],
+                        Err(error) => vec![error.to_string()],
+                    };
+                    if let Ok(mut diagnostics) = diagnostics.lock() {
+                        diagnostics.extend(issues.into_iter().map(|issue| format!("Download organize recovery: {issue}")));
+                    }
+                    let _ = app.emit("asset-facts-updated", "");
+                    let _ = app.emit("sort-availability-updated", ());
+                });
+            }
+
             let sort_availability_backfill = Arc::new(SortAvailabilityBackfill::new(store.clone(), playback.clone(), playback_resolution.clone(), app.handle().clone()));
             // Fill library search text for listings saved before it existed; the
             // worker yields to playback startup and stops once nothing is stale.
@@ -11166,7 +11357,7 @@ pub fn run() {
             }
             // Throttled, pausable; waits well after startup before its first lookup.
             playlist_enrichment::start(acquisition.clone());
-            app.manage(AppState { discovery, autotag, store, _profile_lock: profile_lock, profile_dir: dir, factory_reset_freeze: Arc::default(), backup_manager, import_drops, directory_browser, automation, playback, _system_media: system_media, #[cfg(target_os = "linux")] _mpris: mpris, local_audio, subsonic, jellyfin, webview_audio_transport, webview_audio_transcoder, acquisition, diagnostics: startup_diagnostics, browser, managed_provider_session, playback_provider_session_status, remote_playlists, preview_warmup_cancel:std::sync::Mutex::new(None), playback_resolution, startup_readiness, webview_identification: webview_identification::WebViewIdentification::default(), connections, artists, analysis, analysis_selection_jobs: analysis_selection::AnalysisSelectionJobs::new(), stream_analysis_selection_jobs: analysis_stream_selection::SelectedStreamAnalysisJobs::new(), loudness_analysis_jobs: Arc::default(), waveform_analysis_jobs: Arc::default(), history, playlist_watcher: std::sync::Mutex::new(playlist_watcher), provider_reads: Arc::new(provider_read_requests::ProviderReadRequests::default()), sort_availability_backfill, backup_frontend_preference_session_id });
+            app.manage(AppState { discovery, autotag, store, organize_download_jobs: Arc::default(), _profile_lock: profile_lock, profile_dir: dir, factory_reset_freeze: Arc::default(), backup_manager, import_drops, directory_browser, automation, playback, _system_media: system_media, #[cfg(target_os = "linux")] _mpris: mpris, local_audio, subsonic, jellyfin, webview_audio_transport, webview_audio_transcoder, acquisition, diagnostics: startup_diagnostics, browser, managed_provider_session, playback_provider_session_status, remote_playlists, preview_warmup_cancel:std::sync::Mutex::new(None), playback_resolution, startup_readiness, webview_identification: webview_identification::WebViewIdentification::default(), connections, artists, analysis, analysis_selection_jobs: analysis_selection::AnalysisSelectionJobs::new(), stream_analysis_selection_jobs: analysis_stream_selection::SelectedStreamAnalysisJobs::new(), loudness_analysis_jobs: Arc::default(), waveform_analysis_jobs: Arc::default(), history, playlist_watcher: std::sync::Mutex::new(playlist_watcher), provider_reads: Arc::new(provider_read_requests::ProviderReadRequests::default()), sort_availability_backfill, backup_frontend_preference_session_id });
             startup_mark("setup.end");
             Ok(())
         })
@@ -11179,7 +11370,7 @@ pub fn run() {
             apply_backup_settings,
             list_track_files,list_track_info_files,locate_missing_track_file,remove_missing_track_file_record,set_preferred_track_file,set_remote_playlist_write_sync_enabled,remote_playlist_connection_status,connect_remote_playlist_provider,disconnect_remote_playlist_provider,list_remote_playlists,browse_remote_playlist,browse_youtube_channel_videos,browse_remote_artist,browse_remote_artist_tracks,browse_remote_album_tracks,browse_spotify_track,prepare_spotify_recording_crosswalk,search_remote_playlists,cancel_remote_read,repair_spotify_durations_public,cancel_public_spotify_duration_repair,public_spotify_duration_repair_running,list_remote_playlist_bindings,import_remote_playlists,get_remote_playlist_import_job,cancel_remote_playlist_import,refresh_remote_playlist_binding,get_remote_playlist_sync_preview,search_remote_playlist_writeback_candidates,apply_remote_playlist_sync_preview,get_managed_provider_session_status,start_managed_provider_login,start_managed_provider_background,stop_managed_provider_session,confirm_managed_provider_account,create_verification_playlist,create_youtube_handoff_pairing_code,
             inspect_backup, consume_import_drop, create_backup, estimate_backup, get_backup_job, get_active_backup_job, cancel_backup_job, restore_backup, get_restore_work_policy, review_restored_automatic_work, choose_backup_restore_root, get_backup_schedule, set_backup_schedule, choose_backup_schedule_destination, get_backup_frontend_preferences, ack_backup_frontend_preferences, get_backup_playback_restore, ack_backup_playback_restore,
-            get_release_setup, complete_release_setup, get_radio_recognition, set_radio_recognition, choose_music_directory,
+            get_release_setup, complete_release_setup, check_library_files, pick_directory, preview_relocate_assets, relocate_assets, undo_relocate_assets, get_relocate_assets_undo, repair_soulseek_metadata, get_radio_recognition, set_radio_recognition, choose_music_directory,
             migrate_native_playback, get_playback_snapshot, playback_command,
             get_browser_install_status, register_browser_host, unregister_browser_host,
             get_subsonic_status, connect_subsonic, disconnect_subsonic, set_subsonic_preferences,
@@ -11212,7 +11403,7 @@ pub fn run() {
             cancel_playback_resolution,
             list_tracks,
             list_favorite_track_ids,
-            list_tracks_page,
+            list_tracks_page,check_downloads_page, remove_missing_downloads,
             list_local_album_matches, set_local_album_match, get_library_entity, get_library_track_membership, get_playlist_artwork, list_library_entities, list_library_albums_for_track, list_library_entity_tracks, save_library_artist, save_library_album, remove_library_entity_save,
             list_track_prefix,
             get_tracks,
@@ -11286,6 +11477,11 @@ pub fn run() {
             list_assets,
             preview_download_reorganization,
             apply_download_reorganization,
+            media::organize::preview_organize_downloads,
+            media::organize::start_organize_downloads,
+            media::organize::get_organize_downloads,
+            media::organize::cancel_organize_downloads,
+            legacy_chapter_playlist::redownload_legacy_chapters,
             get_asset_by_id,
             list_assets_for_paths,
             list_assets_by_ids,

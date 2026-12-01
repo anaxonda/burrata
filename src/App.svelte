@@ -13,6 +13,7 @@
   const loadLibraryBrowser = () => import("./LibraryBrowser.svelte").then(module => module.default);
   const loadSubsonicLibrary = () => import("./SubsonicLibrary.svelte").then(module => module.default);
   import { initialLibraryBrowserState, LIBRARY_ORIGIN_OPTIONS, normalizeLibraryTrackProviderFilter, releaseLibraryEntity, saveCompleteLibraryAlbum, completeLibraryAlbumTrackCount, matchesLibraryCopySource, type LibraryBrowserState, type LibraryEntity } from "./lib/library";
+  import { filePresence } from "./lib/library-availability";
   import { serverLibraryEntityId } from "./lib/subsonic";
   let libraryBrowser = $state<LibraryBrowserState>(initialLibraryBrowserState());
   const mediaServerScope = $derived(libraryBrowser.tab === "subsonic" ?
@@ -356,6 +357,10 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PlaybackQueuePanel from "./PlaybackQueuePanel.svelte";
   import DownloadActivity from "./DownloadActivity.svelte";
   import DownloadReorganizationPreview from "./DownloadReorganizationPreview.svelte";
+  import PlaybackDisplayChoices from "./PlaybackDisplayChoices.svelte";
+  import { PLAYBACK_DISPLAY_KEY, defaultPlaybackDisplay, displayPlaybackText, readPlaybackDisplay, type PlaybackDisplayPreference } from "./lib/playback-display";
+  import MissingRootBanner from "./MissingRootBanner.svelte";
+  import RelocateAssetsDialog, { type RelocateAssetsPreview } from "./RelocateAssetsDialog.svelte";
   import VirtualResults from "./VirtualResults.svelte";
   import { downloadStateLabel, downloadSourceLabel, downloadPeer, downloadTitle, downloadTransferDetail } from "./lib/download-display";
   import LibrarySidebar from "./LibrarySidebar.svelte";
@@ -510,7 +515,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     selected = $state<Track | null>(null),
     filter = $state(""),
     appliedFilter = $state(""),
-    localFilter = $state("all" as "all" | "local" | "not-local"),
+    localFilter = $state("all" as "all" | "local" | "not-local" | "missing"),
     query = $state(""),
     sort = $state("rank"),
     descending = $state(false);
@@ -1519,12 +1524,37 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let radioIdentifyAbort: AbortController | null = null;
   let radioIdentifyCaptureId: string | null = null;
   let playingTrackDetectionView = $state<PlayingTrackDetectionView | null>(null);
-  let detectedArtworkMode = $state<"set" | "detected" | "both">("detected");
-  let fullscreenArtworkMode = $state<"set" | "detected" | "both">("set");
+  let playbackDisplayOverride = $state<PlaybackDisplayPreference | null>(null);
+  const playbackDisplay = $derived.by(() => playbackDisplayOverride ?? defaultPlaybackDisplay(activeDisplayDetectionEnabled));
+  let playbackDisplayMenu = $state<HTMLDetailsElement>();
+  let playbackDisplayAnchor = $state<number | null>(null);
+  function setPlaybackDisplay(change: Partial<PlaybackDisplayPreference>) {
+    const next = { ...playbackDisplay, ...change };
+    playbackDisplayOverride = next;
+    try { localStorage.setItem(PLAYBACK_DISPLAY_KEY, JSON.stringify(next)); }
+    catch { /* Display choices are optional when browser storage is unavailable. */ }
+  }
+  function selectPlaybarDisplay(change: Partial<PlaybackDisplayPreference>) {
+    setPlaybackDisplay(change);
+    if (playbackDisplayMenu) {
+      playbackDisplayMenu.open = false;
+      playbackDisplayMenu.querySelector<HTMLElement>("summary")?.focus();
+    }
+  }
+  function openPlaybarDisplay(event: MouseEvent) {
+    if (!playbackDisplayMenu || !(event.target instanceof Element) || !event.target.closest(".mini-art")) return;
+    event.preventDefault();
+    playbackDisplayAnchor = Math.max(8, Math.min(event.clientX, window.innerWidth - 252));
+    playbackDisplayMenu.open = true;
+    void tick().then(() => playbackDisplayMenu?.querySelector<HTMLElement>(".dropdown-option")?.focus());
+  }
   const fullscreenArtworkFitKey = "burrata.fullscreen-artwork-fit";
   let showFullArtwork = $state(false);
   onMount(() => {
-    try { showFullArtwork = localStorage.getItem(fullscreenArtworkFitKey) === "contain"; }
+    try {
+      playbackDisplayOverride = readPlaybackDisplay(localStorage);
+      showFullArtwork = localStorage.getItem(fullscreenArtworkFitKey) === "contain";
+    }
     catch { /* Optional display preference. */ }
   });
   function changeFullscreenArtworkFit(show: boolean) {
@@ -1993,7 +2023,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let spotifyArtistSearchFallback = $state<SpotifyArtistSearchFallback | null>(null);
   let artistScroll = $state(0);
   let artistSection = $state<"overview" | "releases" | "tracks" | "collaborations" | "local">("overview");
-  type Route = { radioStationId?: string; settingsCategory?: SettingsCategory; libraryBrowser?: LibraryBrowserState; searchReleaseSnapshotKey?:string|null; searchNavigationSnapshotKey?:string|null; nativeArtistSnapshotKey?:string|null; spotifyNavigationSnapshotKey?:string|null; directorySnapshot?: DirectoryBrowserSnapshot; directoryLocation?: {rootId:string;relativePath:string}|null; view: View; collectionId: string; provider: string; genreUrl: string; query: string; filter: string; localFilter: "all" | "local" | "not-local"; sort: string; descending: boolean; librarySource: string; searchCategory: string; searchMode: typeof searchMode; importId?: string; artistName: string; artistRef: ArtistRef | null; linkedArtistRefs?: readonly ArtistRef[]; artistProviderOnly?: boolean; artistTrack: Track | null; artistSection: typeof artistSection; artistScroll: number; loadedTrackCount?:number; durationMinimum?:string; durationMaximum?:string; spotifyArtistId?:string; spotifyAlbumId?:string; spotifyArtistSearchFallback?: SpotifyArtistSearchFallback | null; remoteOwner?:string; remotePlaylistUrl?:string; chartId?: string; historyQuery?: string; historyProvider?: string; historyStationId?: string; historyFrom?: string; historyTo?: string; historyOrder?: string; historySortField?: TrackSortField; historySortDirection?: SortDirection; historyMinDuration?: string; historyMaxDuration?: string; historyDownloadAvailability?: "all" | "downloaded" | "not-downloaded"; historyLoadedCount?: number; historyScroll?: number; historyFocusedSessionId?: string | null; focusedPlaylistRowKey?: string | null; selected: Track | null; scroll: number };
+  type Route = { radioStationId?: string; settingsCategory?: SettingsCategory; libraryBrowser?: LibraryBrowserState; searchReleaseSnapshotKey?:string|null; searchNavigationSnapshotKey?:string|null; nativeArtistSnapshotKey?:string|null; spotifyNavigationSnapshotKey?:string|null; directorySnapshot?: DirectoryBrowserSnapshot; directoryLocation?: {rootId:string;relativePath:string}|null; view: View; collectionId: string; provider: string; genreUrl: string; query: string; filter: string; localFilter: "all" | "local" | "not-local" | "missing"; sort: string; descending: boolean; librarySource: string; searchCategory: string; searchMode: typeof searchMode; importId?: string; artistName: string; artistRef: ArtistRef | null; linkedArtistRefs?: readonly ArtistRef[]; artistProviderOnly?: boolean; artistTrack: Track | null; artistSection: typeof artistSection; artistScroll: number; loadedTrackCount?:number; durationMinimum?:string; durationMaximum?:string; spotifyArtistId?:string; spotifyAlbumId?:string; spotifyArtistSearchFallback?: SpotifyArtistSearchFallback | null; remoteOwner?:string; remotePlaylistUrl?:string; chartId?: string; historyQuery?: string; historyProvider?: string; historyStationId?: string; historyFrom?: string; historyTo?: string; historyOrder?: string; historySortField?: TrackSortField; historySortDirection?: SortDirection; historyMinDuration?: string; historyMaxDuration?: string; historyDownloadAvailability?: "all" | "downloaded" | "not-downloaded"; historyLoadedCount?: number; historyScroll?: number; historyFocusedSessionId?: string | null; focusedPlaylistRowKey?: string | null; selected: Track | null; scroll: number };
   type WorkspaceTabState = {
     route: Route;
     back: Route[];
@@ -2026,7 +2056,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     duration = $state(0),
     volume = $state(0.8),
     table = $state<HTMLDivElement>();
-  const activeDetectedArtwork = $derived(playingTrackDetectionView?.enabled && samePlayingTrackDetectionOwner(playingTrackDetectionOwner, currentPlayingTrackDetectionOwner()) ? activeDetectedTrack(playingTrackDetectionView.observations, currentDetectionPositionSeconds())?.artworkUrl ?? null : null);
+  const activeDisplayDetectionEnabled = $derived(playingTrackDetectionView?.enabled === true
+    && samePlayingTrackDetectionOwner(playingTrackDetectionOwner, currentPlayingTrackDetectionOwner()));
+  const activeDisplayDetection = $derived(activeDisplayDetectionEnabled && playingTrackDetectionView
+    ? activeDetectedTrack(playingTrackDetectionView.observations, currentDetectionPositionSeconds())
+    : null);
+  const activeDetectedArtwork = $derived(activeDisplayDetection?.artworkUrl ?? null);
   type LoudnessSettingsValue = {
     mode: "off" | "track" | "album";
     targetLufs: number;
@@ -3325,9 +3360,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if (["library","favorites","collections"].includes(view)) return tracks;
     const q = filter.toLowerCase();
     const list = filterTracks(tracks, {minDurationSeconds:parseDurationBound(durationMinimum)??undefined,maxDurationSeconds:parseDurationBound(durationMaximum)??undefined}).filter((t) => {
-      const availability = (t as Track & { localAvailability?: string }).localAvailability;
-      const isLocal = availability ? availability === "available" : Boolean(t.localPath);
-      const matchesLocal = localFilter === "all" || (localFilter === "local" ? isLocal : !isLocal);
+      const presence = filePresence(t);
+      const isLocal = presence === "present" || (presence === "unverified" && Boolean(t.localPath));
+      const matchesLocal = localFilter === "all"
+        || (localFilter === "local" ? isLocal : localFilter === "missing" ? presence === "missing" : !isLocal);
       const matchesSource = view !== "library" || librarySource === "all" || (librarySource === "local" ? isLocal : librarySource === "personal" ? true : matchesLibraryCopySource(t.provider, librarySource));
       return matchesLocal && matchesSource && `${t.artist} ${t.title} ${t.album ?? ""} ${t.version ?? ""} ${t.label ?? ""} ${t.genre ?? ""}`
         .toLowerCase().includes(q);
@@ -3379,6 +3415,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   const currentCollection = $derived(
     collections.find((c) => c.id === collectionId),
   );
+  const legacyChapterPlaylist = $derived(Boolean(currentCollection
+    && /^.+ — Chapters \([a-f0-9]{8}\)$/i.test(currentCollection.name)));
   const playlistHeroArtwork = $derived(playlistHeroVisible
     ? safeArtworkUrls([...new Set(tracks.slice(0, 16).map(track => track.artworkUrl))], 4)
     : []);
@@ -4571,6 +4609,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     || (activeRecordingMatch?.assessment.dimensions?.artists === "agree" ? playingTrack?.artist : null)
     || "Alternative performer");
   const identifiedPlayingChapter = $derived(playingTrack && !playingTrack.playbackRange && playingCandidate && nativeCanonicalChapter ? identifiedChapterTrack(playingTrack,playingCandidate,nativeCanonicalChapter) : null);
+  const segmentDisplayArtwork = $derived(activeDetectedArtwork ?? (identifiedPlayingChapter
+    ? safeArtworkUrls([nativeCanonicalChapter?.suggestedTrack?.artworkUrl], 1)[0] ?? null
+    : null));
   const playingTitle = $derived(identifiedPlayingChapter?.title ?? playingTrack?.title ?? preview?.title ?? "Nothing playing");
   const playbackActionTrack = $derived.by(()=>{const track=currentRadioSong ?? identifiedPlayingChapter ?? playingTrack;return track?{...track,favorite:isFavorite(track)}:null;});
   const expandedPlayingTrack = $derived.by(() => {
@@ -4586,11 +4627,19 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       trackNumber:null,trackTotal:null,discNumber:null,discTotal:null,durationSeconds:source?.durationSeconds ?? null,
       artworkUrl: source?.artworkUrl || (sameSongAndArtists ? track.artworkUrl : null), provenance: {}};
   });
-  const playerArtistLine = $derived.by(() => {
-    const value = activeRecordingMatch?.assessment.relationship === "alternative" ? alternativePlayingArtist : playingTrack?.playbackRange?.parentTitle ?? identifiedPlayingChapter?.artist ?? (activeChapter ? `Chapter: ${activeChapter.title}` : playingTrack?.artist) ?? (playingTrack ? "Artist unknown" : "Select a recording");
-    const isCredit = activeRecordingMatch?.assessment.relationship === "alternative" || (!playingTrack?.playbackRange?.parentTitle && !activeChapter) || Boolean(identifiedPlayingChapter?.artist);
-    return isCredit && value ? shortArtistCredit(value) : { text: value ?? "", full: value ?? "", truncated: false, hidden: 0 };
+  const showSetTitleChoice = $derived.by(() => Boolean(playingTrack && !playingTrack.playbackRange && !playingRadioStation
+    && (activeChapter || currentSourceChapters.some(chapter => !isPlaceholderChapterTitle(chapter.title)) || activeDisplayDetection)));
+  const playerDisplayText = $derived.by(() => {
+    const alternative = activeRecordingMatch?.assessment.relationship === "alternative";
+    const full = {
+      title: alternative ? activeRecordingMatch.resolvedRecording.title
+        : playingTrack?.title ?? preview?.title ?? "Nothing playing",
+      artist: alternative ? alternativePlayingArtist : (playingTrack?.artist || (playingTrack ? "Artist unknown" : "Select a recording")),
+    };
+    return displayPlaybackText(playbackDisplay.title, full, showSetTitleChoice, activeDisplayDetection,
+      identifiedPlayingChapter ?? (activeChapter ? { title: activeChapter.title } : null));
   });
+  const playerArtistLine = $derived(shortArtistCredit(playerDisplayText.artist));
   function seekChapter(start: number) { void seekPlayer(playingTrack ? chapterRelativePosition(playingTrack,start) : start); }
 
   // Seek-bar bookmarks for the playing source. The backend derives the
@@ -4711,6 +4760,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     contexts.set(activeContext, { tracks, selected, filter, sort, descending, scroll: table?.scrollTop ?? 0 });
   }
   async function navigate(next: View, recordRoute = true, cacheCurrent = true) {
+    downloadsRedownloadConfirmation = null;
     cancelAlbumLookup();
     if (recordRoute && (next !== view || !["library", "favorites", "history", "downloads", "settings"].includes(next))) rememberRoute();
     if (next !== "search") clearSearchPanelInstance();
@@ -5630,6 +5680,132 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       await call("remove_missing_track_file_record", { trackId: track.id, assetId });
       await syncTrackFilesAfterChange(track);
     });
+  }
+
+  type LibraryRootCheck = {
+    root: string;
+    isConfiguredRoot: boolean;
+    rootMissing: boolean;
+    sampledCount: number;
+    missingCount: number;
+    missingRatio: number;
+    triggered: boolean;
+  };
+  type LibraryFilesCheckReport = {
+    configuredMusicRoot: string | null;
+    configuredRootMissing: boolean;
+    roots: LibraryRootCheck[];
+    flaggedRoot: LibraryRootCheck | null;
+  };
+  type RelocateAssetsResult = {
+    batchId: string;
+    oldRoot: string;
+    newRoot: string;
+    updatedCount: number;
+    skippedAmbiguousCount: number;
+    skippedUnverifiableCount: number;
+    notFoundCount: number;
+    canUndo: boolean;
+  };
+  type UndoRelocateAssetsResult = {
+    batchId: string;
+    oldRoot: string;
+    newRoot: string;
+    restoredCount: number;
+  };
+  type RelocateUndoSummary = {
+    batchId: string;
+    oldRoot: string;
+    newRoot: string;
+    movedCount: number;
+    createdAt: string;
+  };
+  let missingLibraryRoot = $state<LibraryRootCheck | null>(null);
+  let relocatePreview = $state<RelocateAssetsPreview | null>(null);
+  let relocateUndoSummary = $state<RelocateUndoSummary | null>(null);
+  let relocateUndoBanner = $state<RelocateAssetsResult | null>(null);
+  async function refreshAfterRelocate() {
+    invalidateLegacyArtistAssets();
+    detailAssetRevision++;
+    window.dispatchEvent(new Event("library-changed"));
+    if (desktop() && showsLocalTrackTable(view)) {
+      await loadLocalPage();
+    }
+  }
+  async function startRelocateMovedFolder(initialOldRoot?: string) {
+    let oldRoot = initialOldRoot?.trim() ?? "";
+    await run(async () => {
+      if (!oldRoot) {
+        const pickedOld = await call<string | null>("pick_directory", {
+          title: "Choose previous library folder",
+        });
+        if (!pickedOld) return;
+        oldRoot = pickedOld;
+      }
+      const pickedNew = await call<string | null>("pick_directory", {
+        title: `Locate moved folder for ${oldRoot}`,
+      });
+      if (!pickedNew) return;
+      setNotice(`Checking moved files in ${pickedNew}…`);
+      try {
+        relocatePreview = await call<RelocateAssetsPreview>("preview_relocate_assets", {
+          oldRoot,
+          newRoot: pickedNew,
+        });
+      } finally {
+        setNotice("");
+      }
+    });
+  }
+  async function locateMovedLibraryFolder() {
+    const flagged = missingLibraryRoot;
+    if (!flagged) return;
+    await startRelocateMovedFolder(flagged.root);
+  }
+  async function applyRelocateMovedFolder() {
+    const preview = relocatePreview;
+    if (!preview || preview.relinkable.length === 0) return;
+    await run(async () => {
+      const result = await call<RelocateAssetsResult>("relocate_assets", {
+        oldRoot: preview.oldRoot,
+        newRoot: preview.newRoot,
+      });
+      relocatePreview = null;
+      if (missingLibraryRoot && missingLibraryRoot.root === preview.oldRoot) {
+        missingLibraryRoot = null;
+      }
+      if (result.canUndo) {
+        relocateUndoSummary = {
+          batchId: result.batchId,
+          oldRoot: result.oldRoot,
+          newRoot: result.newRoot,
+          movedCount: result.updatedCount,
+          createdAt: new Date().toISOString(),
+        };
+        relocateUndoBanner = result;
+      }
+      await refreshAfterRelocate();
+    });
+  }
+  async function undoRelocateMovedFolder() {
+    await run(async () => {
+      const result = await call<UndoRelocateAssetsResult>("undo_relocate_assets");
+      relocateUndoSummary = null;
+      relocateUndoBanner = null;
+      await refreshAfterRelocate();
+      setNotice(`Restored ${result.restoredCount} file path${result.restoredCount === 1 ? "" : "s"} to ${result.oldRoot}.`);
+    });
+  }
+  async function showMissingLibraryFiles() {
+    librarySource = "all";
+    updateLibraryBrowser({
+      ...initialLibraryBrowserState(),
+      tab: "tracks",
+    });
+    if (view !== "library") {
+      await navigate("library", false);
+    }
+    localFilter = "missing";
   }
 
   $effect(() => {
@@ -7974,8 +8150,89 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       throw failure;
     } finally { playlistReordering = false; }
   }
+  let lastDownloadsPageCheckAt = -Infinity;
+  let downloadsPageCheckRunning = false;
+
+  function downloadsWindowVisible() {
+    return document.visibilityState !== "hidden";
+  }
+
+  async function recheckVisibleDownloads() {
+    if (!desktop() || !downloadsWindowVisible() || view !== "collections"
+        || collectionId !== DOWNLOADS_PLAYLIST_ID || localPageLoading || downloadsPageCheckRunning) return;
+    const now = performance.now();
+    if (now - lastDownloadsPageCheckAt < 30_000) return;
+    const ids = [...new Set(visibleTracks.slice(0, 200).map(track => track.id))];
+    if (!ids.length) return;
+    lastDownloadsPageCheckAt = now;
+    downloadsPageCheckRunning = true;
+    const request = localPageRequest;
+    try {
+      const values = await call<{ trackId: string; localAvailability: "available" | "missing"; assetId: string; localPath: string | null }[]>("check_downloads_page", { trackIds: ids });
+      if (!Array.isArray(values) || request !== localPageRequest || view !== "collections"
+          || collectionId !== DOWNLOADS_PLAYLIST_ID || !downloadsWindowVisible()) return;
+      const byId = new Map(values.map(value => [value.trackId, value]));
+      let changed = false;
+      const updated = tracks.map(track => {
+        const availability = byId.get(track.id);
+        if (!availability || (track.localAvailability === availability.localAvailability
+            && track.assetId === availability.assetId && (track.localPath ?? null) === availability.localPath)) return track;
+        changed = true;
+        const { trackId: _id, ...fields } = availability;
+        return { ...track, ...fields };
+      });
+      if (changed) tracks = updated;
+    } catch {
+      // A background check can fail on a disconnected filesystem. Keep the last known page.
+    } finally {
+      downloadsPageCheckRunning = false;
+    }
+  }
+
+  async function removeMissingDownloads(trackId?: string) {
+    const context = activeContext;
+    await run(async () => {
+      const removed = await call<number>("remove_missing_downloads", { trackId: trackId ?? null });
+      await refreshCollections();
+      if (activeContext === context && collectionId === DOWNLOADS_PLAYLIST_ID) {
+        requestLocalPrefixRefresh(undefined, true);
+      }
+      setNotice(removed === 0 ? "No confirmed missing downloads were removed."
+        : `Removed ${removed} missing ${removed === 1 ? "recording" : "recordings"} from Downloads.`);
+    });
+  }
+
+  let downloadsRedownloadConfirmation = $state<{ context: string; items: Track[] } | null>(null);
+
+  async function previewAbsentDownloads() {
+    const context = activeContext;
+    downloadsRedownloadConfirmation = null;
+    await run(async () => {
+      const saved = await call<Track[]>("list_tracks", { view: "collections", collectionId: DOWNLOADS_PLAYLIST_ID });
+      if (activeContext !== context || collectionId !== DOWNLOADS_PLAYLIST_ID) return;
+      const items = [...new Map(saved.filter(track => track.localAvailability === "missing")
+        .map(track => [track.id, track])).values()];
+      if (!items.length) {
+        setNotice("No missing registered files in this playlist.");
+        return;
+      }
+      downloadsRedownloadConfirmation = { context, items };
+    });
+  }
+
+  async function confirmAbsentDownloads() {
+    const pending = downloadsRedownloadConfirmation;
+    downloadsRedownloadConfirmation = null;
+    if (!pending || pending.context !== activeContext || collectionId !== DOWNLOADS_PLAYLIST_ID) return;
+    await queueSelected(pending.items, undefined, undefined, savedPlaylistContext(DOWNLOADS_PLAYLIST_ID));
+  }
+
   async function removePlaylistRecordingOccurrences(track: Track) {
     if (view !== "collections" || !collectionId) return;
+    if (collectionId === DOWNLOADS_PLAYLIST_ID && track.localAvailability === "missing") {
+      await removeMissingDownloads(track.id);
+      return;
+    }
     const targetId = collectionId, targetContext = activeContext;
     await run(async () => {
       const editedId = await call<string | null>("remove_from_collection", { collectionId: targetId, trackIds: [track.id] }) || targetId;
@@ -7994,6 +8251,24 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       setNotice("Removed all occurrences of this recording from the playlist.");
     });
   }
+  async function redownloadLegacyChapters() {
+    if (!legacyChapterPlaylist || !collectionId) return;
+    const target = collectionId;
+    await run(async () => {
+      const receipt = await call<{ queuedChapters: number; skipped: number; issues: string[] }>(
+        "redownload_legacy_chapters", { collectionId: target },
+      );
+      if (!receipt.queuedChapters && !receipt.skipped) {
+        setNotice("No missing chapters in this playlist.");
+        return;
+      }
+      const skip = receipt.skipped ? ` ${receipt.skipped} skipped.` : "";
+      const issue = receipt.issues[0] ? ` ${receipt.issues[0]}` : "";
+      setNotice(`Queued ${receipt.queuedChapters} ${receipt.queuedChapters === 1 ? "chapter" : "chapters"}.${skip}${issue}`);
+      if (receipt.queuedChapters) await refreshJobs();
+    });
+  }
+
   async function deletePlaylist(target = currentCollection) {
     if (!target) return;
     await run(async () => {
@@ -8413,9 +8688,34 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     deferred(() => {
       void call<boolean>("get_radio_history_setting").then(value=>includeRadioHistory=value).catch(()=>{});
       void call<RadioStation[]>("get_radio_stations").then(stations=>{radioStations=stations??[];}).catch(()=>{});
-      if (desktop()) void refreshSearchSources();
+      if (desktop()) {
+        void refreshSearchSources();
+        void call<LibraryFilesCheckReport | null>("check_library_files")
+          .then(report => {
+            if (!disposed && report?.flaggedRoot?.triggered) {
+              missingLibraryRoot = report.flaggedRoot;
+            }
+          })
+          .catch(() => {});
+        void call<RelocateUndoSummary | null>("get_relocate_assets_undo")
+          .then(undo => {
+            if (!disposed) relocateUndoSummary = undo;
+          })
+          .catch(() => {});
+        void call<{ repairedCount?: number } | null>("repair_soulseek_metadata")
+          .then(report => {
+            if (!disposed && report && (report.repairedCount ?? 0) > 0) {
+              void refreshAfterRelocate();
+            }
+          })
+          .catch(() => {});
+      }
     });
     const automationTimer = setInterval(() => { void queuedPlaybackOutbox.flush();  }, 1000);
+    const recheckDownloads = () => { if (!disposed) void recheckVisibleDownloads(); };
+    const downloadsAvailabilityTimer = setInterval(recheckDownloads, 30_000);
+    window.addEventListener("focus", recheckDownloads);
+    document.addEventListener("visibilitychange", recheckDownloads);
     const syncTimer = setInterval(() => {
       if (desktop()) void runPeriodicPlaylistSyncFallback(
         () => call<boolean>("playlist_watcher_running"),
@@ -8472,7 +8772,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         const next: Settings = { ...settings };
         if (typeof preferences?.liveBpmEnabled === "boolean") next.liveBpmEnabled = preferences.liveBpmEnabled;
         if (preferences?.downloadLayout === "flat" || preferences?.downloadLayout === "artistAlbum" || preferences?.downloadLayout === "playlist" || preferences?.downloadLayout === "lidarrJellyfin") {
-          next.downloadLayout = preferences.downloadLayout;
+          next.downloadLayout = preferences.downloadLayout === "artistAlbum" ? "lidarrJellyfin" : preferences.downloadLayout;
         }
         settings = next;
       });
@@ -8884,7 +9184,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       });
       register<null>("library-entities-refreshed", () => window.dispatchEvent(new Event("library-entities-refreshed")));
       register<Track>("library-updated", (updated) => { window.dispatchEvent(new Event("library-changed")); detailAssetRevision++; void handleLibraryUpdated(updated); });
-      register<string>("asset-facts-updated",()=>{invalidateLegacyArtistAssets();detailAssetRevision++;void refreshCurrentAssetFiles();});
+      register<string>("asset-facts-updated",()=>{invalidateLegacyArtistAssets();detailAssetRevision++;void refreshCurrentAssetFiles();recheckDownloads();});
       register<{ok: boolean; status?: {warnings: string[]; pausedMirrors: string[]; sources: {collectionId?: string | null}[]}; error?: string; watcherWarnings?: string[]}>("playlist-sync", (event) => {
         if (event.status) mirrorStatus = [...event.status.warnings, ...(event.watcherWarnings ?? [])].join(" · ");
         else if (event.error) mirrorStatus = event.error;
@@ -8994,6 +9294,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
 
       disposed = true;
       window.removeEventListener("focus", refreshOpenSearchSources);
+      window.removeEventListener("focus", recheckDownloads);
+      document.removeEventListener("visibilitychange", recheckDownloads);
+      clearInterval(downloadsAvailabilityTimer);
       queueUiController?.abort();
       artworkDisplayActive = false; artworkDisplayCache.clear(); artworkDisplayUrls = {};
       if (desktop()) void call("set_automation_frontend_ready", {ready:false}).catch(()=>{});
@@ -9200,7 +9503,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
 {/if}
 {#snippet notifications(fullscreen: boolean)}
   {@const floatingNotice = notice && !queueUndoInPanel}
-  {#if error || playbackQueueSaveError || floatingNotice || deletedPlaylist || showPlaybackError}
+  {#if error || playbackQueueSaveError || floatingNotice || deletedPlaylist || showPlaybackError || missingLibraryRoot || relocateUndoBanner}
     <section class="notification-stack" class:fullscreen aria-label="Notifications">
       {#if error || playbackQueueSaveError}
         <div class="banner error" role="alert">
@@ -9249,6 +9552,24 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           <span>Deleted playlist: {deletedPlaylist.name}. Audio files are kept.</span>
           <button onclick={() => void undoDeletePlaylist()}>Undo deletion</button>
           <button class="notification-close" aria-label="Dismiss deleted playlist notice" onclick={() => (deletedPlaylist = null)}>×</button>
+        </div>
+      {/if}
+      {#if missingLibraryRoot}
+        <MissingRootBanner
+          root={missingLibraryRoot.root}
+          busy={busy > 0}
+          onLocate={locateMovedLibraryFolder}
+          onShowMissing={() => void showMissingLibraryFiles()}
+          onDismiss={() => (missingLibraryRoot = null)}
+        />
+      {/if}
+      {#if relocateUndoBanner}
+        <div class="banner notice relocate-undo-banner" role="status">
+          <span>
+            Relinked {relocateUndoBanner.updatedCount} file{relocateUndoBanner.updatedCount === 1 ? "" : "s"} ({relocateUndoBanner.skippedAmbiguousCount} ambiguous skipped, {relocateUndoBanner.skippedUnverifiableCount} unverifiable skipped, {relocateUndoBanner.notFoundCount} not found).
+          </span>
+          <button type="button" disabled={busy > 0} onclick={() => void undoRelocateMovedFolder()}>Undo relink</button>
+          <button type="button" class="notification-close" aria-label="Dismiss relink notice" onclick={() => (relocateUndoBanner = null)}>Dismiss</button>
         </div>
       {/if}
     </section>
@@ -9545,19 +9866,28 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             <input id="music-directory-setting" aria-label="Music folder" bind:value={settings.musicDirectory} placeholder="/home/you/Music/DJ" onchange={saveMusicDirectory} onkeydown={(event) => { if (event.key === "Enter") saveMusicDirectory(); }} />
             <button disabled={busy>0} onclick={()=>void chooseMusicDirectory()}>Choose…</button>
           </SettingRow>
-          <SettingRow label="Folder layout" hint={settings.downloadLayout === "flat" ? "Music/Artist - Title.ext" : settings.downloadLayout === "playlist" ? "Music/Playlists/Name/Artist - Title.ext" : settings.downloadLayout === "artistAlbum" ? "Music/Artist/Album/Artist - Title.ext" : "Music/Album Artist/Album (Year)/01 - Title.ext"} infoLabel="About folder layout" info="Playlist folders apply to downloads started from a saved local playlist. Other downloads use Artist and album when Playlist first is selected. This setting applies to new downloads.">
-            <select id="download-layout-setting" aria-label="Download folder layout" value={settings.downloadLayout ?? "lidarrJellyfin"} onchange={(event) => { settings.downloadLayout = event.currentTarget.value as Settings["downloadLayout"]; void saveSettingsFields(["downloadLayout"], "Download folder layout saved."); }}>
-              <option value="lidarrJellyfin">Lidarr / Jellyfin</option>
-              <option value="flat">Flat</option>
-              <option value="artistAlbum">Artist and album</option>
-              <option value="playlist">Playlist first</option>
+          <SettingRow label="Moved library folder" hint="Relink database paths when downloaded files already moved to another folder.">
+            <button type="button" disabled={busy>0} onclick={() => void startRelocateMovedFolder(settings.musicDirectory)}>Relink moved folder…</button>
+            {#if relocateUndoSummary}
+              <button type="button" disabled={busy>0} onclick={() => void undoRelocateMovedFolder()}>Undo last relink ({relocateUndoSummary.movedCount})</button>
+            {/if}
+          </SettingRow>
+          <SettingRow label="Folder layout" hint={settings.downloadLayout === "flat" ? "Music/Artist - Title.ext (all files in one folder)" : settings.downloadLayout === "playlist" ? "Music/Playlists/Name/Artist - Title.ext (playlist folders)" : "Music/Album Artist/Album (Year)/01 - Title.ext · works with Lidarr, Jellyfin, Plex and Navidrome"} infoLabel="About folder layout" info="Playlist folders apply to downloads started from a saved local playlist. Organized folder layout applies when no playlist folder is active. This setting applies to new downloads.">
+            <select id="download-layout-setting" aria-label="Download folder layout" value={settings.downloadLayout === "artistAlbum" ? "lidarrJellyfin" : (settings.downloadLayout ?? "lidarrJellyfin")} onchange={(event) => { settings.downloadLayout = event.currentTarget.value as Settings["downloadLayout"]; void saveSettingsFields(["downloadLayout"], "Download folder layout saved."); }}>
+              <option value="lidarrJellyfin">Artist / Album (Year) / Track</option>
+              <option value="playlist">Playlist folders</option>
+              <option value="flat">Flat (all files in one folder)</option>
             </select>
           </SettingRow>
-          <DownloadReorganizationPreview preview={() => call("preview_download_reorganization")} apply={async request => {
-            if (playingTrack && !paused) throw new Error("Stop playback before moving a download");
-            await call("apply_download_reorganization", { request });
-            await refreshJobs();
-          }} />
+          {#if desktop()}
+            <DownloadReorganizationPreview
+              preview={() => call("preview_organize_downloads")}
+              start={(undo, selection) => call("start_organize_downloads", { undo, selection })}
+              status={() => call("get_organize_downloads")}
+              cancel={(id) => call("cancel_organize_downloads", { id })}
+              onchange={refreshJobs}
+            />
+          {/if}
         </section>
         <section class="settings-group" aria-labelledby="download-settings-title">
           <h2 id="download-settings-title">Download from</h2>
@@ -9758,7 +10088,22 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           {#if showCreatePlaylist}<input bind:value={newCollection} placeholder="New playlist name" aria-label="New playlist name" /><button disabled={!newCollection.trim()} onclick={() => void createCollection().then(() => (showCreatePlaylist = false))}>Create</button>{/if}
 
         {:else if view === "collections"}
-          {#if collectionId===DOWNLOADS_PLAYLIST_ID}<button aria-label="Open download activity" onclick={()=>{openPlayerPanel("downloads");void refreshJobs();}}>Download activity</button>{/if}
+          {#if collectionId === DOWNLOADS_PLAYLIST_ID}
+            <button aria-label="Open download activity" onclick={()=>{openPlayerPanel("downloads");void refreshJobs();}}>Download activity</button>
+            {#if desktop()}
+              <button disabled={Boolean(busy)} onclick={() => void removeMissingDownloads()}>Remove missing</button>
+              {#if downloadsRedownloadConfirmation}
+                <button disabled={Boolean(busy) || batchRunning} onclick={() => void confirmAbsentDownloads()}>Confirm re-download ({downloadsRedownloadConfirmation.items.length})</button>
+                <button onclick={() => downloadsRedownloadConfirmation = null}>Cancel re-download</button>
+              {:else}
+                <button disabled={Boolean(busy) || batchRunning} onclick={() => void previewAbsentDownloads()}>Re-download all not on disk</button>
+              {/if}
+            {/if}
+          {/if}
+          {#if legacyChapterPlaylist && desktop()}
+            <button disabled={Boolean(busy)} onclick={() => void redownloadLegacyChapters()}>Re-download missing chapters</button>
+            <button disabled={Boolean(busy)} onclick={() => void deletePlaylist()}>Remove playlist</button>
+          {/if}
           {@const savedCount = currentCollection?.trackCount ?? 0}
           <button class="primary" aria-label={`Play all ${savedCount} saved tracks in playlist order, ignoring filters`} title="Plays every saved playlist track in saved order, including tracks hidden by filters" disabled={!collectionId || savedCount === 0 || playlistPlaybackAction !== null} aria-busy={playlistPlaybackAction === "play"} onclick={() => void playCurrentPlaylist("play")}>{playlistPlaybackAction === "play" ? "Starting…" : "▶ Play full playlist"}</button>
           <span class="playlist-action-scope">All {savedCount} saved tracks · filters ignored</span>
@@ -9874,6 +10219,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
                 <option value="all">All recordings</option>
                 <option value="local">On this device</option>
                 <option value="not-local">Not on this device</option>
+                <option value="missing">Missing files</option>
               </select>
             </label>
 
@@ -9890,6 +10236,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
                 <option value="all">All recordings</option>
                 <option value="local">On this device</option>
                 <option value="not-local">Not on this device</option>
+                <option value="missing">Missing files</option>
               </select>
             </label>
               <TrackDurationFilter bind:minDuration={durationMinimum} bind:maxDuration={durationMaximum} minLabel="Minimum duration" maxLabel="Maximum duration" />
@@ -9968,8 +10315,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             {#if !sorted.length}<div class="empty">
                 <span>♫</span>
                 <h2>
-                  {tracks.length
-                    ? "No matching recordings"
+                  {view === "collections" && collectionId && (appliedFilter.trim() || localFilter !== "all" || durationMinimum || durationMaximum)
+                    ? "No tracks match the current filters"
+                    : tracks.length
+                      ? "No matching recordings"
                     : view === "charts"
                       ? "Find your next record"
                       : view === "collections"
@@ -10438,12 +10787,17 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   {#if seekBookmarkRequest}<SeekBookmarkMenu request={seekBookmarkRequest} {playerHeight} onAdd={addPlayingBookmark} onSeek={(value) => void seekPlayer(value)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => seekBookmarkRequest = null} />{/if}
   {#if infoSearchTarget}<TrackInfoSearch track={infoSearchTarget.track} candidate={infoSearchTarget.candidate} chapterTitle={infoSearchTarget.chapterTitle} onClose={() => (infoSearchTarget=null)} onCatalogSearch={openCatalogInfoSearch} onWebSearch={openWebInfoSearch} onOpenSource={openInfoSource} />{/if}
   {#if showFullNowPlaying && playingTrack}
-    <NowPlayingView {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={playingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? playingTrack} lyricsTrack={currentLyricsTrack ?? playingTrack} absolutePosition={position} loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()})} chooseLyrics={(scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId})} saveLyrics={async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;}} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={changeLyricsTranslationLanguage} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={translateCurrentTrackLyrics} syncLyrics={playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,playbackQueue.entryIds[queueIndex]??null])} title={activeRecordingMatch?.assessment.relationship === "alternative" ? activeRecordingMatch.resolvedRecording.title : playingTitle}
-      artworkUrl={radioStationCover ?? artworkDisplayUrls[(expandedPlayingTrack ?? playingTrack).artworkUrl ?? ""]} fallbackArtworkUrl={playingFallbackCover} sourceArtworkUrl={originalArtworkSource((expandedPlayingTrack ?? playingTrack).artworkUrl)} detectedArtworkUrl={activeDetectedArtwork} artworkMode={fullscreenArtworkMode} onArtworkModeChange={(mode)=>fullscreenArtworkMode=mode} bottom={immersedNowPlaying ? 0 : playerHeight}
+    {@const artworkTrack = activeRecordingMatch?.assessment.relationship === "alternative" ? expandedPlayingTrack ?? playingTrack : playingTrack}
+    <NowPlayingView {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={playingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? playingTrack} lyricsTrack={currentLyricsTrack ?? playingTrack} absolutePosition={position} loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()})} chooseLyrics={(scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId})} saveLyrics={async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;}} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={changeLyricsTranslationLanguage} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={translateCurrentTrackLyrics} syncLyrics={playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,playbackQueue.entryIds[queueIndex]??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
+      titleMode={playbackDisplay.title} onTitleModeChange={showSetTitleChoice ? title => setPlaybackDisplay({ title }) : undefined}
+      artworkUrl={radioStationCover ?? artworkDisplayUrls[artworkTrack.artworkUrl ?? ""]} fallbackArtworkUrl={playingFallbackCover} sourceArtworkUrl={originalArtworkSource(artworkTrack.artworkUrl)} detectedArtworkUrl={segmentDisplayArtwork} artworkMode={playbackDisplay.artwork} onArtworkModeChange={artwork => setPlaybackDisplay({ artwork })} bottom={immersedNowPlaying ? 0 : playerHeight}
       immersive={immersedNowPlaying} onToggleImmersive={() => void toggleImmersiveNowPlaying()}
       panelOpen={showQueue || showPlayingInfo} nextTrack={queueTracks[queueIndex + 1] ?? (repeatMode === "all" ? queueTracks[0] : null) ?? null} context={playingRadioStationName || "Now playing"}
       loadRecording={recordingInformation.load} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {showFullNowPlaying=false;void discoverArtistRef(artist);}} onClose={() => { if (immersedNowPlaying) void toggleImmersiveNowPlaying(); else showFullNowPlaying = false; }}
-      onArtist={() => { showFullNowPlaying = false; const track = expandedPlayingTrack ?? playingTrack!; void discoverArtist(activeRecordingMatch?.assessment.relationship === "alternative" ? {...track,provider:"unknown",providerId:""} : track, { resolveFromRecording: true }); }}
+      onArtist={() => { showFullNowPlaying = false; const track = showSetTitleChoice && playbackDisplay.title === "full" ? playingTrack! : expandedPlayingTrack ?? playingTrack!;
+        const displayArtist = showSetTitleChoice ? playerDisplayText.artist : track.artist;
+        const unbound = displayArtist !== track.artist || activeRecordingMatch?.assessment.relationship === "alternative";
+        void discoverArtist(unbound ? {...track,artist:displayArtist,provider:"unknown",providerId:""} : track, { resolveFromRecording: true }); }}
       onAlbum={activeRecordingMatch?.assessment.relationship !== "alternative" && trackAlbumTarget(playbackActionTrack ?? playingTrack) ? () => { showFullNowPlaying = false; void openTrackAlbum(playbackActionTrack ?? playingTrack!, { allowExternal: false }); } : undefined}
       onQueue={() => openPlayerPanel("queue")} onFavorite={() => void favorite(playbackActionTrack ?? playingTrack!)} />
   {/if}
@@ -10454,17 +10808,17 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   {/if}
   <footer id="burrata-playback-controls" class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:compact={settings.compactPlaybackBar === true} class:radio-live={liveRadioPlayback} bind:offsetHeight={playerHeight}>
     <div class="now-playing">
-      <button class="now-playing-open click-info" aria-label="Show playing track information" disabled={!playingTrack} onclick={() => { infoTrack = null; openPlayerPanel("info"); }}>
+      <button class="now-playing-open click-info" aria-label="Show playing track information" disabled={!playingTrack} oncontextmenu={openPlaybarDisplay} onclick={() => { infoTrack = null; openPlayerPanel("info"); }}>
       <div class="mini-art">
-        {#if activeDetectedArtwork && detectedArtworkMode === "detected"}<img src={activeDetectedArtwork} alt="Detected track artwork" />{:else if playingTrack?.artworkUrl && (artworkDisplayUrls[playingTrack.artworkUrl] || !failedArtwork[playingTrack.artworkUrl])}{@const artworkSource = playingTrack.artworkUrl}{#key artworkSource}<img
+        {#if segmentDisplayArtwork && playbackDisplay.artwork !== "set"}<img src={segmentDisplayArtwork} alt="Detected track artwork" />{:else if playingTrack?.artworkUrl && (artworkDisplayUrls[playingTrack.artworkUrl] || !failedArtwork[playingTrack.artworkUrl])}{@const artworkSource = playingTrack.artworkUrl}{#key artworkSource}<img
           src={artworkDisplayUrls[artworkSource] ?? artworkSource}
           onerror={(event) => { if (event.currentTarget instanceof HTMLImageElement && event.currentTarget.isConnected && playingTrack && !event.currentTarget.src.startsWith("data:")) void recoverDisplayArtwork(playingTrack, artworkSource); }}
           alt=""
         />{/key}{:else if playingFallbackCover}<img src={playingFallbackCover} alt="" />{:else}♫{/if}
       </div>
       <div class="player-track-copy">
-        <strong class="player-track-title">{activeRecordingMatch?.assessment.relationship === "alternative" ? activeRecordingMatch.resolvedRecording.title : playingTitle}</strong>
-        <small class="player-track-artist" title={playerArtistLine.truncated ? playerArtistLine.full : undefined}>{playerArtistLine.text}</small>
+        <strong class="player-track-title">{playerDisplayText.title}</strong>
+        <small class="player-track-artist" title={playerArtistLine.truncated ? playerArtistLine.full : undefined}>{playerArtistLine.text}{#if playbackDisplay.title === "full" && showSetTitleChoice && activeChapter}<span class="player-chapter-caption"> · Chapter: {activeChapter.title}</span>{/if}</small>
         {#if musicVideoVersion}<small class="player-source">{musicVideoVersion}</small>{/if}
         <AlternativeSourceNotice matching={activeRecordingMatch} requestedTitle={activeRecordingMatch?.requestedRecording?.title ?? playingTrack?.title} requestedArtist={activeRecordingMatch?.requestedRecording?.artist ?? playingTrack?.artist} />
         <small class="player-status" role={liveRadioPlayback ? undefined : "status"} title={previewStatus}>
@@ -10514,13 +10868,19 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     </div>
 
     <div class="player-right">
-      {#if activeDetectedArtwork}<details class="player-artwork-menu" use:dismissDetails>
-        <summary class="dropdown-trigger" aria-label="Playbar artwork options" title="Artwork display">▧</summary>
-        <div class="player-artwork-options dropdown-menu" role="group" aria-label="Playbar artwork">
-          <button class="dropdown-option" type="button" aria-pressed={detectedArtworkMode === "set"} onclick={(event)=>{detectedArtworkMode="set";event.currentTarget.closest("details")?.removeAttribute("open");}}>Set artwork</button>
-          <button class="dropdown-option" type="button" aria-pressed={detectedArtworkMode === "detected"} onclick={(event)=>{detectedArtworkMode="detected";event.currentTarget.closest("details")?.removeAttribute("open");}}>Detected track artwork</button>
-        </div>
-      </details>{/if}
+      {#if showSetTitleChoice || segmentDisplayArtwork}
+        <details class="player-artwork-menu" use:dismissDetails bind:this={playbackDisplayMenu}>
+          <summary class="dropdown-trigger" aria-label="Playbar display options" title="Title and artwork display" onclick={() => playbackDisplayAnchor = null}>▧</summary>
+          <div class="player-artwork-options dropdown-menu" class:cover-context={playbackDisplayAnchor !== null}
+            style:--display-menu-left={playbackDisplayAnchor === null ? undefined : `${playbackDisplayAnchor}px`}
+            style:--display-menu-bottom={`${playerHeight + 8}px`}
+            role="group" aria-label="Playbar display">
+            <PlaybackDisplayChoices titleMode={playbackDisplay.title} artworkMode={playbackDisplay.artwork === "both" ? "detected" : playbackDisplay.artwork}
+              onTitleModeChange={showSetTitleChoice ? title => selectPlaybarDisplay({ title }) : undefined}
+              onArtworkModeChange={segmentDisplayArtwork ? artwork => selectPlaybarDisplay({ artwork }) : undefined} />
+          </div>
+        </details>
+      {/if}
       {#if !liveRadioPlayback}<button aria-label={completeStreamWaveformVisible ? "Waveform seek bar, full verified stream waveform" : "Waveform seek bar"} title={`${waveformEnabled ? "Disable" : "Enable"} waveform seek bar${waveformRouteUpgradeStatus ? ` · ${waveformRouteUpgradeStatus}` : playbackWaveformReason ? ` · ${playbackWaveformReason}` : ""}`} aria-pressed={waveformEnabled} disabled={!playingTrack} onclick={toggleWaveformSeek}>〰</button>{/if}
       <button aria-label="Full-screen Now Playing" title={showFullNowPlaying ? "Exit full-screen Now Playing (Escape)" : "Full-screen Now Playing"} aria-pressed={showFullNowPlaying} disabled={!playingTrack} onclick={() => { const open = !showFullNowPlaying; openPlayerPanel(null); showFullNowPlaying = open; }}>⤢</button>
       <button class="player-heart" aria-label={playbackActionTrack?.favorite?"Remove playing track from favorites":"Add playing track to favorites"} aria-pressed={playbackActionTrack?.favorite??false} disabled={!playbackActionTrack || Boolean(liveRadioPlayback&&!currentRadioSong)} title={playbackActionTrack?.favorite ? "Remove playing track from favorites" : "Add playing track to favorites"} onclick={()=>{const track=playbackActionTrack;if(track)void favorite(track);}}><HeartIcon filled={playbackActionTrack?.favorite ?? false} /></button>
@@ -10549,6 +10909,16 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   </footer>
   <LibraryCleanup open={showLibraryCleanup} {call} onClose={() => showLibraryCleanup=false} onRemoved={() => requestLocalPrefixRefresh(undefined,true)} />
 </div>
+
+{#if relocatePreview}
+  <RelocateAssetsDialog
+    preview={relocatePreview}
+    busy={busy > 0}
+    onChooseFolder={() => startRelocateMovedFolder(relocatePreview?.oldRoot)}
+    onApply={applyRelocateMovedFolder}
+    onClose={() => { if (busy === 0) relocatePreview = null; }}
+  />
+{/if}
 
 {#if localAlbumLoudnessReview}
   <LazyView loader={loadLocalAlbumLoudnessReview} label="album loudness review" componentProps={{

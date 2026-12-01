@@ -9,6 +9,7 @@ import { streamAudioVariantIdentity, streamSourceIdentitySha256 } from "./lib/st
 import { prepareObservedWaveformBinding } from "./lib/observed-waveform-cache";
 import { LIVE_MEASUREMENT_CACHE_NAMESPACE, liveMeasurementCacheKey, type LiveMeasurementCacheRecord } from "./lib/live-measurement-cache";
 import { FIXED_RESOLVER_FAILURES } from "./lib/playback-failure";
+import { filePresence } from "./lib/library-availability";
 
 const mocks = vi.hoisted(() => ({ call: vi.fn(), listen: vi.fn(), captureRadioPcm: vi.fn(), isDesktop: true }));
 vi.mock("./lib/api", () => ({
@@ -189,7 +190,7 @@ let configuredPlayRadioOnClick = false;
 let identifyPlayingTrackResult: { trackId: string; title?: string | null; artist?: string | null; note?: string } = { trackId: savedTrack.id, title: "Saved Recording", artist: "Visible Artist" };
 let holdNativeIdentify = false;
 let finishNativeIdentify: ((value: typeof identifyPlayingTrackResult) => void) | undefined;
-let playingTrackDetectionMock: { resourceKey:string; enabled: boolean; observations: { title:string; artist:string; detectedAtSeconds:number; capturedStartSeconds:number; capturedEndSeconds:number; observedAt:string }[] } = { resourceKey:"a".repeat(64), enabled:false, observations:[] };
+let playingTrackDetectionMock: import("./lib/playing-track-detection").PlayingTrackDetectionView = { resourceKey:"a".repeat(64), enabled:false, observations:[] };
 let savedTrackDetectionMock: typeof playingTrackDetectionMock = { resourceKey:"b".repeat(64), enabled:true, observations:[] };
 let holdPlayingTrackDetection = false;
 let finishPlayingTrackDetection: ((value: typeof playingTrackDetectionMock) => void) | undefined;
@@ -658,7 +659,17 @@ beforeEach(() => {
     let rows = args?.view === "collections" ? (playlistRemoved ? [] : [...(mockCollectionRows ?? [collectionTrack])]) : args?.view === "favorites" ? savedChartTracks.filter(track=>favoriteTrackIds.has(track.id)).map(track=>({...track,favorite:true})) : [...savedChartTracks];
     const query=String(args?.query??"").trim().toLocaleLowerCase();
     if(query)rows=rows.filter(track=>`${track.title} ${track.artist} ${track.album??""} ${track.version??""} ${track.genre??""}`.toLocaleLowerCase().includes(query));
-    if(args?.availability && args.availability!=="all")rows=rows.filter(track=>{const local=track.localAvailability?track.localAvailability==="available":Boolean(track.localPath);return args.availability==="local"?local:!local;});
+    if (args?.availability && args.availability !== "all") {
+      rows = rows.filter(track => {
+        const presence = filePresence(track);
+        const local = presence === "present" || (presence === "unverified" && Boolean(track.localPath));
+        return args.availability === "local"
+          ? local
+          : args.availability === "missing"
+            ? presence === "missing"
+            : !local;
+      });
+    }
     const field=String(args?.sortField??"sourceOrder"), direction=args?.direction==="desc"?-1:1;
     if(field==="title")rows.sort((a,b)=>a.title.localeCompare(b.title)*direction);
     else if(field==="artist")rows.sort((a,b)=>a.artist.localeCompare(b.artist)*direction);
@@ -10908,6 +10919,58 @@ describe("native playback frontend", () => {
     expect(document.querySelector(".player-track-artist")?.textContent).toContain(title.startsWith("<") ? "Rafael, Luch" : `Chapter: ${title}`);
   });
 
+  it("starts with Current display for a source with an existing detection opt-in", async () => {
+    const track = { ...savedTrack, title: "Full set", artist: "Set performer" };
+    const artwork = "https://example.test/detected-cover.jpg";
+    playingTrackDetectionMock = { resourceKey: "e".repeat(64), enabled: true, observations: [{
+      title: "Previously detected song", artist: "Detected artist", detectedAtSeconds: 0,
+      capturedStartSeconds: 0, capturedEndSeconds: 12, observedAt: "2026-12-01T00:00:00Z", artworkUrl: artwork,
+    }] };
+    holdPlayingTrackDetection = true;
+    mountNative(makeNativeSnapshot({ revision: 4, generation: 9, status: "playing",
+      track, trackId: track.id, queue: [track], currentIndex: 0, paused: false, position: 48,
+      duration: 400, candidate: youtubeCandidate(track),
+    }));
+    await settle();
+    expect(document.querySelector(".player-track-title")?.textContent).toBe("Previously detected song");
+    expect(document.querySelector(".player-track-artist")?.textContent).toBe("Detected artist");
+    expect(document.querySelector(".mini-art img")?.getAttribute("src")).toBe(artwork);
+    expect(localStorage.getItem("burrata.playback-display.v1")).toBeNull();
+  });
+
+  it("opens the same display menu from the playbar cover and shares the title choice with Now Playing", async () => {
+    const track = { ...savedTrack, title: "Full set", artist: "Performer" };
+    const chapter = { id: "segment", title: "First chapter", startTime: 0, endTime: 200, confidence: "source_metadata_unverified" };
+    const candidate = { ...youtubeCandidate(track), chapters: [chapter] };
+    mountNative(makeNativeSnapshot({ revision: 4, generation: 9, status: "playing",
+      track, trackId: track.id, queue: [track], currentIndex: 0, paused: false, position: 48, duration: 400,
+      candidate, chapter: { title: chapter.title, startSeconds: 0, endSeconds: 200 },
+    }));
+    await settle();
+    expect(document.querySelector(".player-track-title")?.textContent).toBe("Full set");
+    mocks.call.mockClear();
+    document.querySelector(".mini-art")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    await settle();
+    const menu = document.querySelector<HTMLDetailsElement>(".player-artwork-menu")!;
+    expect(menu.open).toBe(true);
+    const choose = (root: ParentNode, text: string) =>
+      [...root.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === text)!.click();
+    choose(menu, "Current chapter or detected track");
+    await settle();
+    expect(document.querySelector(".player-track-title")?.textContent).toBe(chapter.title);
+    expect(JSON.parse(localStorage.getItem("burrata.playback-display.v1")!).title).toBe("current");
+
+    document.querySelector<HTMLButtonElement>('[aria-label="Full-screen Now Playing"]')!.click();
+    await settle();
+    const fullscreen = document.querySelector<HTMLElement>(".now-playing-view")!;
+    expect(fullscreen.querySelector("h1")?.textContent).toBe(chapter.title);
+    choose(fullscreen, "Full video or set");
+    await settle();
+    expect(fullscreen.querySelector("h1")?.textContent).toBe("Full set");
+    expect(document.querySelector(".player-track-title")?.textContent).toBe("Full set");
+    expect(mocks.call.mock.calls.some(([command]) => command === "playback_command")).toBe(false);
+  });
+
   it("shows chapters inspected in Search during native playback of the same queue entry", async () => {
     const track: Track = { ...savedTrack, id: "youtube:6CVsBOjeDzk", provider: "youtube", providerId: "6CVsBOjeDzk",
       sourceUrl: "https://www.youtube.com/watch?v=6CVsBOjeDzk", title: "Medley from ABBEY ROAD", durationSeconds: 389, provenance: {} };
@@ -12057,4 +12120,285 @@ it.each([
   const banner = document.querySelector<HTMLElement>(".player-error")!;
   expect(banner.querySelector(":scope > span")?.textContent).toBe(terminalMessage);
   expect(banner.textContent).not.toContain("no matching online source");
+});
+
+it("checks library roots after interactive startup and wires missing-root banner actions", async () => {
+  savedChartTracks = [
+    {
+      ...savedTrack,
+      id: "recording-present",
+      title: "Present Local Track",
+      localPath: "/Volumes/Moved/present.flac",
+      localAvailability: "available",
+    },
+    {
+      ...savedTrack,
+      id: "recording-missing",
+      title: "Missing On Disk Track",
+      assetId: "asset-missing",
+      localAvailability: "missing",
+    },
+    {
+      ...savedTrack,
+      id: "recording-stream-only",
+      provider: "spotify",
+      title: "Never Downloaded Track",
+      localAvailability: "none",
+    },
+  ];
+  const callOrder: string[] = [];
+  const originalCall = mocks.call.getMockImplementation()!;
+  mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+    callOrder.push(command);
+    if (command === "check_library_files") {
+      const flaggedRoot = {
+        root: "/Volumes/External/Music",
+        isConfiguredRoot: true,
+        rootMissing: true,
+        sampledCount: 12,
+        missingCount: 12,
+        missingRatio: 1,
+        triggered: true,
+      };
+      return {
+        configuredMusicRoot: "/Volumes/External/Music",
+        configuredRootMissing: true,
+        budgetExhausted: false,
+        roots: [flaggedRoot],
+        flaggedRoot,
+      };
+    }
+    if (command === "pick_directory") {
+      return "/Volumes/Moved/Music";
+    }
+    if (command === "repair_soulseek_metadata") {
+      return {
+        scannedCount: 0,
+        repairedCount: 0,
+        fileTaggedCount: 0,
+        storedFallbackCount: 0,
+        completed: true,
+        budgetExhausted: false,
+      };
+    }
+    if (command === "preview_relocate_assets") {
+      return {
+        oldRoot: "/Volumes/External/Music",
+        newRoot: "/Volumes/Moved/Music",
+        missingAssetCount: 1,
+        relinkable: [],
+        ambiguous: [],
+        unverifiable: [],
+        notFound: [],
+        scanTruncated: false,
+      };
+    }
+    return await originalCall(command, args);
+  });
+
+  const instance = mount(App, { target: document.body });
+  unmountApp = () => {
+    void unmount(instance);
+  };
+  await settle();
+
+  const readyIndex = callOrder.indexOf("set_automation_frontend_ready");
+  const checkIndex = callOrder.indexOf("check_library_files");
+  const repairIndex = callOrder.indexOf("repair_soulseek_metadata");
+  expect(readyIndex).toBeGreaterThanOrEqual(0);
+  expect(checkIndex).toBeGreaterThan(readyIndex);
+  expect(repairIndex).toBeGreaterThan(readyIndex);
+
+  const banner = document.querySelector<HTMLElement>(".missing-root-banner");
+  expect(banner?.textContent).toContain("Many downloaded files are missing from /Volumes/External/Music.");
+
+  const buttons = Array.from(banner!.querySelectorAll("button"));
+  const locateBtn = buttons.find((button) => button.textContent?.includes("Locate moved folder"));
+  const showMissingBtn = buttons.find((button) => button.textContent?.includes("Show missing"));
+  const dismissBtn = buttons.find((button) => button.textContent?.includes("Dismiss"));
+  expect(locateBtn).toBeTruthy();
+  expect(showMissingBtn).toBeTruthy();
+  expect(dismissBtn).toBeTruthy();
+
+  locateBtn!.click();
+  await settle();
+  expect(mocks.call).toHaveBeenCalledWith("pick_directory", {
+    title: "Locate moved folder for /Volumes/External/Music",
+  });
+  const dialogCancel = document.querySelector<HTMLButtonElement>(".relocate-assets-dialog button:nth-of-type(2)");
+  expect(dialogCancel?.textContent).toBe("Cancel");
+  dialogCancel!.click();
+  await settle();
+
+  showMissingBtn!.click();
+  await settle();
+  expect(mocks.call).toHaveBeenCalledWith(
+    "list_tracks_page",
+    expect.objectContaining({ view: "library", availability: "missing" }),
+  );
+  const renderedRowsText = Array.from(document.querySelectorAll(".desktop-track-list li"))
+    .map((row) => row.textContent ?? "")
+    .join("\n");
+  expect(renderedRowsText).toContain("Missing On Disk Track");
+  expect(renderedRowsText).not.toContain("Never Downloaded Track");
+  expect(renderedRowsText).not.toContain("Present Local Track");
+
+  dismissBtn!.click();
+  await settle();
+  expect(document.querySelector(".missing-root-banner")).toBeNull();
+});
+
+it("previews, applies, and undoes bulk folder relinking from the missing-root banner", async () => {
+  const originalCall = mocks.call.getMockImplementation()!;
+  mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+    if (command === "check_library_files") {
+      const flaggedRoot = {
+        root: "/Volumes/External/Music",
+        isConfiguredRoot: true,
+        rootMissing: true,
+        sampledCount: 4,
+        missingCount: 4,
+        missingRatio: 1,
+        triggered: true,
+      };
+      return {
+        configuredMusicRoot: "/Volumes/External/Music",
+        configuredRootMissing: true,
+        budgetExhausted: false,
+        roots: [flaggedRoot],
+        flaggedRoot,
+      };
+    }
+    if (command === "pick_directory") {
+      return "/Volumes/Moved/Music";
+    }
+    if (command === "repair_soulseek_metadata") {
+      return {
+        scannedCount: 0,
+        repairedCount: 0,
+        fileTaggedCount: 0,
+        storedFallbackCount: 0,
+        completed: true,
+        budgetExhausted: false,
+      };
+    }
+    if (command === "preview_relocate_assets") {
+      return {
+        oldRoot: String(args?.oldRoot ?? ""),
+        newRoot: String(args?.newRoot ?? ""),
+        missingAssetCount: 3,
+        relinkable: [
+          {
+            assetId: "asset-relink-1",
+            recordingId: "recording-1",
+            artist: "Visible Artist",
+            title: "Moved Track",
+            oldPath: "/Volumes/External/Music/Moved Track.flac",
+            newPath: "/Volumes/Moved/Music/Moved Track.flac",
+            sizeBytes: 2048,
+            matchedBy: "relativePath",
+          },
+        ],
+          ambiguous: [
+            {
+              assetId: "asset-ambiguous-1",
+              recordingId: "recording-2",
+              artist: "Visible Artist",
+              title: "Duplicate Track",
+              oldPath: "/Volumes/External/Music/dup.flac",
+              sizeBytes: 4096,
+              candidatePaths: ["/Volumes/Moved/Music/a/dup.flac", "/Volumes/Moved/Music/b/dup.flac"],
+              reason: "Multiple identical audio files matched in moved folder",
+            },
+          ],
+          unverifiable: [
+            {
+              assetId: "asset-unverifiable-1",
+              recordingId: "recording-4",
+              artist: "Visible Artist",
+              title: "Unverifiable Track",
+              oldPath: "/Volumes/External/Music/nohash.flac",
+              sizeBytes: 2048,
+              candidatePaths: ["/Volumes/Moved/Music/nohash.flac"],
+              reason: "Found in moved folder, but cannot be verified automatically (no recorded checksum or size)",
+            },
+          ],
+          notFound: [
+            {
+              assetId: "asset-gone-1",
+              recordingId: "recording-3",
+              artist: "Visible Artist",
+              title: "Gone Track",
+              oldPath: "/Volumes/External/Music/gone.flac",
+              sizeBytes: 1024,
+            },
+          ],
+          scanTruncated: false,
+        };
+      }
+      if (command === "relocate_assets") {
+        return {
+          batchId: "batch-f2",
+          oldRoot: "/Volumes/External/Music",
+          newRoot: "/Volumes/Moved/Music",
+          updatedCount: 1,
+          skippedAmbiguousCount: 1,
+          skippedUnverifiableCount: 1,
+          notFoundCount: 1,
+          canUndo: true,
+          updatedPaths: ["/Volumes/Moved/Music/Moved Track.flac"],
+        };
+      }
+      if (command === "undo_relocate_assets") {
+        return {
+          batchId: "batch-f2",
+          oldRoot: "/Volumes/External/Music",
+          newRoot: "/Volumes/Moved/Music",
+          restoredCount: 1,
+          restoredPaths: ["/Volumes/External/Music/Moved Track.flac"],
+        };
+      }
+      return await originalCall(command, args);
+    });
+
+  const instance = mount(App, { target: document.body });
+  unmountApp = () => {
+    void unmount(instance);
+  };
+  await settle();
+
+  const locateBtn = Array.from(document.querySelectorAll<HTMLButtonElement>(".missing-root-banner button"))
+    .find((button) => button.textContent?.includes("Locate moved folder"));
+  locateBtn!.click();
+  await settle();
+
+  expect(mocks.call).toHaveBeenCalledWith("preview_relocate_assets", {
+    oldRoot: "/Volumes/External/Music",
+    newRoot: "/Volumes/Moved/Music",
+  });
+  const dialog = document.querySelector<HTMLElement>(".relocate-assets-dialog");
+  expect(dialog?.textContent).toContain("1 relinkable, 1 ambiguous (skipped), 1 unverifiable (skipped), 1 not found.");
+  expect(dialog?.textContent).toContain("Duplicate Track");
+  expect(dialog?.textContent).toContain("Unverifiable Track");
+
+  const applyBtn = Array.from(dialog!.querySelectorAll("button"))
+    .find((button) => button.textContent?.includes("Apply relink (1)"));
+  applyBtn!.click();
+  await settle();
+
+  expect(mocks.call).toHaveBeenCalledWith("relocate_assets", {
+    oldRoot: "/Volumes/External/Music",
+    newRoot: "/Volumes/Moved/Music",
+  });
+  expect(document.querySelector(".relocate-assets-dialog")).toBeNull();
+  const undoBanner = document.querySelector<HTMLElement>(".relocate-undo-banner");
+  expect(undoBanner?.textContent).toContain("Relinked 1 file (1 ambiguous skipped, 1 unverifiable skipped, 1 not found).");
+
+  const undoBtn = Array.from(undoBanner!.querySelectorAll("button"))
+    .find((button) => button.textContent?.includes("Undo relink"));
+  undoBtn!.click();
+  await settle();
+
+  expect(mocks.call).toHaveBeenCalledWith("undo_relocate_assets");
+  expect(document.querySelector(".relocate-undo-banner")).toBeNull();
 });

@@ -22,6 +22,8 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 pub(crate) mod artist_links;
 #[path = "storage_bookmarks.rs"]
 pub mod bookmarks;
+#[path = "storage_downloads_playlist.rs"]
+pub(crate) mod downloads_playlist;
 #[path = "storage_library.rs"]
 pub mod library;
 #[path = "storage_local_albums.rs"]
@@ -444,6 +446,58 @@ fn download_move_records(
         return Err("The download job still owns the source file".into());
     }
     Ok((asset, job))
+}
+
+const LAST_DOWNLOAD_ORGANIZE_BATCH: &str = "libraryFiles.lastOrganizeBatch.v1";
+
+fn last_download_organize_batch(conn: &Connection) -> Result<Option<(uuid::Uuid, String)>> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            [LAST_DOWNLOAD_ORGANIZE_BATCH],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+    value.map(decode).transpose()
+}
+
+fn update_download_organize_log(
+    conn: &Connection,
+    entry: &crate::media::organize::OrganizeEntry,
+) -> Result<()> {
+    let key = format!(
+        "libraryFiles.organizeEntry.v1.{}.{}",
+        entry.batch_id, entry.request.asset_id
+    );
+    let current = last_download_organize_batch(conn)?;
+    let same_batch = current
+        .as_ref()
+        .is_some_and(|(batch, root)| *batch == entry.batch_id && root == &entry.root);
+    if entry.undo {
+        if !same_batch {
+            return Err("This organize batch is no longer the last batch".into());
+        }
+        conn.execute("DELETE FROM settings WHERE key=?1", [key])
+            .map_err(err)?;
+        return Ok(());
+    }
+    if !same_batch {
+        conn.execute(
+            "DELETE FROM settings WHERE key GLOB 'libraryFiles.organizeEntry.v1.*'",
+            [],
+        )
+        .map_err(err)?;
+        conn.execute(
+            "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![LAST_DOWNLOAD_ORGANIZE_BATCH, encode(&(entry.batch_id, &entry.root))?],
+        ).map_err(err)?;
+    }
+    conn.execute(
+        "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![key, encode(entry)?],
+    ).map_err(err)?;
+    Ok(())
 }
 
 pub(crate) fn download_move_job_is_active(state: &str) -> bool {
@@ -1749,7 +1803,8 @@ impl Store {
             return Ok(settings);
         };
         let value: serde_json::Value = decode(raw)?;
-        let migration = value.get("flexibleMatching").is_none();
+        let migration = value.get("flexibleMatching").is_none()
+            || value.get("downloadLayout").and_then(|v| v.as_str()) == Some("artistAlbum");
         let mut settings = Settings::from_persisted_value(value)?;
         normalize_streaming_fallback_policy(&mut settings)?;
         if migration {
@@ -1767,6 +1822,9 @@ impl Store {
         settings.validate_playback_preferences()?;
         crate::playlist_sync::validate_dj_xml_target_root(&settings.dj_xml_target_music_root)?;
         let mut settings = settings.clone();
+        if settings.download_layout == crate::models::DownloadLayout::ArtistAlbum {
+            settings.download_layout = crate::models::DownloadLayout::LidarrJellyfin;
+        }
         // Exact is internal; a user setting is Strict or Flexible.
         settings.matching_level = settings.matching_level.user_mode();
         normalize_streaming_fallback_policy(&mut settings)?;
@@ -4122,7 +4180,7 @@ impl Store {
         };
         #[cfg(test)]
         let local_presence_started = profile_enabled.then(std::time::Instant::now);
-        if availability.is_some_and(|value| matches!(value, "local" | "not-local"))
+        if availability.is_some_and(|value| matches!(value, "local" | "not-local" | "missing"))
             || provider == Some("local")
         {
             let mut stmt = conn
@@ -4339,6 +4397,10 @@ impl Store {
                 }
                 "not-local" => {
                     "NOT (EXISTS(SELECT 1 FROM page_local_recordings a WHERE a.recording_id=r.id) OR EXISTS(SELECT 1 FROM page_local_matches a WHERE a.listing_id=l.id))"
+                        .into()
+                }
+                "missing" => {
+                    "EXISTS(SELECT 1 FROM local_assets a WHERE a.recording_id=r.id) AND NOT (EXISTS(SELECT 1 FROM page_local_recordings a WHERE a.recording_id=r.id) OR EXISTS(SELECT 1 FROM page_local_matches a WHERE a.listing_id=l.id))"
                         .into()
                 }
                 _ => "1=0".into(),
@@ -5603,6 +5665,7 @@ impl Store {
         let tx = conn.transaction().map_err(err)?;
         ensure_downloads_collection_row(&tx)?;
         add_downloads_track(&tx, &asset.track)?;
+        downloads_playlist::append_ordered_download(&tx, &asset.track.id)?;
         tx.commit().map_err(err)?;
         self.active_collection(&conn, DOWNLOADS_COLLECTION_ID)
     }
@@ -5625,6 +5688,7 @@ impl Store {
                 for (_, track) in &present {
                     add_downloads_track(&tx, track)?;
                 }
+                downloads_playlist::reconcile_ordered_downloads(&tx)?;
                 tx.commit().map_err(err)?;
                 added += present.len();
             }
@@ -5632,6 +5696,14 @@ impl Store {
                 break;
             };
             before_rowid = Some(next_before_rowid);
+        }
+        if added == 0 {
+            let mut conn = self.lock_connection()?;
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(err)?;
+            downloads_playlist::reconcile_ordered_downloads(&tx)?;
+            tx.commit().map_err(err)?;
         }
         Ok(added)
     }
@@ -6431,6 +6503,17 @@ impl Store {
         old_path: &str,
         new_path: &str,
     ) -> std::result::Result<(), DownloadMoveCommitError> {
+        self.commit_download_move_with_log(asset_id, hash, old_path, new_path, None)
+    }
+
+    pub(crate) fn commit_download_move_with_log(
+        &self,
+        asset_id: &str,
+        hash: &str,
+        old_path: &str,
+        new_path: &str,
+        organize: Option<&crate::media::organize::OrganizeEntry>,
+    ) -> std::result::Result<(), DownloadMoveCommitError> {
         let mut conn = self
             .lock_connection()
             .map_err(DownloadMoveCommitError::Uncertain)?;
@@ -6468,6 +6551,9 @@ impl Store {
                         OR (json_extract(track_snapshot,'$.assetId') IS NULL AND json_extract(track_snapshot,'$.id')=?4))",
                 params![new_path, old_path, asset_id, asset.track.id],
             ).map_err(err)?;
+            if let Some(entry) = organize {
+                update_download_organize_log(&tx, entry)?;
+            }
             Ok(())
         })();
         if let Err(error) = updates {
@@ -6481,6 +6567,27 @@ impl Store {
         tx.commit()
             .map_err(|error| DownloadMoveCommitError::Uncertain(err(error)))
     }
+    pub(crate) fn last_download_organize_entries(
+        &self,
+        root: &str,
+    ) -> Result<Vec<crate::media::organize::OrganizeEntry>> {
+        let conn = self.lock_connection()?;
+        let Some((batch, stored_root)) = last_download_organize_batch(&conn)? else {
+            return Ok(Vec::new());
+        };
+        if stored_root != root {
+            return Ok(Vec::new());
+        }
+        let prefix = format!("libraryFiles.organizeEntry.v1.{batch}.*");
+        let mut statement = conn
+            .prepare("SELECT value FROM settings WHERE key GLOB ?1 ORDER BY rowid DESC")
+            .map_err(err)?;
+        let rows = statement
+            .query_map([prefix], |row| row.get::<_, String>(0))
+            .map_err(err)?;
+        rows.map(|row| decode(row.map_err(err)?)).collect()
+    }
+
     /// A filesystem freshness observation must not add the asset's recording
     /// to the Library. Update only the still-matching asset and keep its tags.
     pub(crate) fn remember_directory_asset_fingerprint(
@@ -7683,6 +7790,116 @@ impl Store {
         Ok(paths)
     }
 
+    /// Collect up to `per_root_limit` paths under `configured_root` plus up to
+    /// `general_limit` recent paths across other roots for startup self-check.
+    pub fn list_asset_paths_sample(
+        &self,
+        configured_root: Option<&str>,
+        per_root_limit: usize,
+        general_limit: usize,
+    ) -> Result<Vec<String>> {
+        let conn = self.lock_connection()?;
+        let mut paths = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        if let Some(root) = configured_root.map(str::trim).filter(|s| !s.is_empty()) {
+            let escaped = root
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let pattern = format!("{escaped}%");
+            let mut stmt = conn
+                .prepare("SELECT path FROM local_assets WHERE path LIKE ?1 ESCAPE '\\' ORDER BY rowid DESC LIMIT ?2")
+                .map_err(err)?;
+            let rows = stmt
+                .query_map(
+                    rusqlite::params![pattern, (per_root_limit.clamp(1, 500) * 2) as i64],
+                    |row| row.get::<_, String>(0),
+                )
+                .map_err(err)?;
+            let root_path = Path::new(root);
+            for row in rows {
+                let path = row.map_err(err)?;
+                if Path::new(&path).starts_with(root_path) && seen.insert(path.clone()) {
+                    paths.push(path);
+                    if paths.len() >= per_root_limit {
+                        break;
+                    }
+                }
+            }
+        }
+        let mut stmt = conn
+            .prepare("SELECT path FROM local_assets ORDER BY rowid DESC LIMIT ?1")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([general_limit.clamp(1, 5000) as i64], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(err)?;
+        for row in rows {
+            let path = row.map_err(err)?;
+            if seen.insert(path.clone()) {
+                paths.push(path);
+            }
+        }
+        Ok(paths)
+    }
+
+    /// List registered assets whose stored path is beneath `old_root`.
+    pub(crate) fn list_assets_under_root(&self, old_root: &str) -> Result<Vec<LocalAsset>> {
+        let trimmed = old_root.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock_connection()?;
+        let escaped = trimmed
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let pattern = format!("{escaped}%");
+        let mut stmt = conn
+            .prepare(
+                "SELECT payload FROM local_assets WHERE path LIKE ?1 ESCAPE '\\' ORDER BY rowid",
+            )
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([pattern], |row| row.get::<_, String>(0))
+            .map_err(err)?;
+        let root_path = Path::new(trimmed);
+        let mut assets = Vec::new();
+        for row in rows {
+            let payload = row.map_err(err)?;
+            let asset: LocalAsset = decode(payload)?;
+            if Path::new(&asset.path).starts_with(root_path) {
+                assets.push(asset);
+            }
+        }
+        Ok(assets)
+    }
+
+    /// Map every currently registered asset path to `(asset_id, recording_id)`.
+    pub(crate) fn registered_asset_path_map(
+        &self,
+    ) -> Result<std::collections::HashMap<String, (String, String)>> {
+        let conn = self.lock_connection()?;
+        let mut stmt = conn
+            .prepare("SELECT path,id,recording_id FROM local_assets")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    (row.get::<_, String>(1)?, row.get::<_, String>(2)?),
+                ))
+            })
+            .map_err(err)?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (path, owner) = row.map_err(err)?;
+            out.insert(path, owner);
+        }
+        Ok(out)
+    }
+
     /// Select only assets that the analysis worker may need, without decoding every LocalAsset.
     pub fn list_analysis_queue_assets(
         &self,
@@ -7802,6 +8019,31 @@ impl Store {
         }
     }
 
+    /// Reject candidate relocation targets already claimed by another asset row.
+    fn assert_asset_path_unregistered(
+        conn: &Connection,
+        recording_id: &str,
+        asset_id: &str,
+        path: &str,
+    ) -> Result<()> {
+        if let Some(existing_recording_id) = conn
+            .query_row(
+                "SELECT recording_id FROM local_assets WHERE path=?1 AND id!=?2",
+                params![path, asset_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(err)?
+        {
+            return Err(if existing_recording_id == recording_id {
+                "That file is already listed under On this device.".into()
+            } else {
+                "That file is already registered to another track.".into()
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn locate_missing_track_file(
         &self,
         track_id: &str,
@@ -7815,21 +8057,7 @@ impl Store {
         if asset.hash != hash || !Path::new(path).is_file() {
             return Err("Choose a copy of the original downloaded file".into());
         }
-        if let Some(existing_recording_id) = conn
-            .query_row(
-                "SELECT recording_id FROM local_assets WHERE path=?1 AND id!=?2",
-                params![path, asset_id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(err)?
-        {
-            return Err(if existing_recording_id == asset.recording_id {
-                "That file is already listed under On this device.".into()
-            } else {
-                "That file is already registered to another track.".into()
-            });
-        }
+        Self::assert_asset_path_unregistered(&conn, &asset.recording_id, asset_id, path)?;
         asset.path = path.into();
         asset.track.local_path = Some(path.into());
         conn.execute(
@@ -7838,6 +8066,158 @@ impl Store {
         )
         .map_err(err)?;
         Ok(())
+    }
+
+    pub(crate) fn apply_relocate_assets_tx(
+        &self,
+        log: &crate::library_files::RelocateMoveLog,
+    ) -> Result<usize> {
+        if log.moves.is_empty() {
+            return Ok(0);
+        }
+        let _permit = self.try_library_write()?;
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let mut updated = 0usize;
+        for entry in &log.moves {
+            let raw: String = tx
+                .query_row(
+                    "SELECT payload FROM local_assets WHERE id=?1",
+                    [&entry.asset_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(err)?
+                .ok_or_else(|| format!("Asset record {} no longer exists", entry.asset_id))?;
+            let mut asset: LocalAsset = decode(raw)?;
+            if asset.path != entry.old_path {
+                return Err(format!(
+                    "Asset {} changed path before relink completed",
+                    entry.asset_id
+                ));
+            }
+            match std::fs::metadata(&asset.path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(_) => return Err(format!("Original file {} is already present", asset.path)),
+                Err(error) => {
+                    return Err(format!(
+                        "Could not verify that original file {} is missing: {error}",
+                        asset.path
+                    ))
+                }
+            }
+            if asset.hash != entry.expected_hash || !Path::new(&entry.new_path).is_file() {
+                return Err(format!(
+                    "Target file {} no longer matches the recorded file",
+                    entry.new_path
+                ));
+            }
+            Self::assert_asset_path_unregistered(
+                &tx,
+                &asset.recording_id,
+                &asset.id,
+                &entry.new_path,
+            )?;
+            asset.path = entry.new_path.clone();
+            asset.track.local_path = Some(entry.new_path.clone());
+            tx.execute(
+                "UPDATE local_assets SET path=?1,payload=?2 WHERE id=?3",
+                params![&entry.new_path, encode(&asset)?, &entry.asset_id],
+            )
+            .map_err(err)?;
+            updated += 1;
+        }
+        tx.execute(
+            "INSERT INTO settings(key,value) VALUES(?1,?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![crate::library_files::RELOCATE_MOVE_LOG_KEY, encode(log)?],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(updated)
+    }
+
+    pub(crate) fn get_relocate_assets_log(
+        &self,
+    ) -> Result<Option<crate::library_files::RelocateMoveLog>> {
+        let conn = self.lock_connection()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key=?1",
+                [crate::library_files::RELOCATE_MOVE_LOG_KEY],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        raw.map(decode).transpose()
+    }
+
+    pub(crate) fn undo_relocate_assets_tx(
+        &self,
+    ) -> Result<crate::library_files::UndoRelocateAssetsResult> {
+        let _permit = self.try_library_write()?;
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let raw_log: String = tx
+            .query_row(
+                "SELECT value FROM settings WHERE key=?1",
+                [crate::library_files::RELOCATE_MOVE_LOG_KEY],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?
+            .ok_or("No folder relink to undo")?;
+        let log: crate::library_files::RelocateMoveLog = decode(raw_log)?;
+        let mut restored_paths = Vec::with_capacity(log.moves.len());
+        for entry in log.moves.iter().rev() {
+            let raw: String = tx
+                .query_row(
+                    "SELECT payload FROM local_assets WHERE id=?1",
+                    [&entry.asset_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(err)?
+                .ok_or_else(|| format!("Asset record {} no longer exists", entry.asset_id))?;
+            let mut asset: LocalAsset = decode(raw)?;
+            if asset.path != entry.new_path {
+                return Err(format!(
+                    "Asset {} was modified after the folder relink and cannot be automatically undone",
+                    entry.asset_id
+                ));
+            }
+            Self::assert_asset_path_unregistered(
+                &tx,
+                &asset.recording_id,
+                &asset.id,
+                &entry.old_path,
+            )?;
+            asset.path = entry.old_path.clone();
+            asset.track.local_path = Some(entry.old_path.clone());
+            tx.execute(
+                "UPDATE local_assets SET path=?1,payload=?2 WHERE id=?3",
+                params![&entry.old_path, encode(&asset)?, &entry.asset_id],
+            )
+            .map_err(err)?;
+            restored_paths.push(entry.old_path.clone());
+        }
+        tx.execute(
+            "DELETE FROM settings WHERE key=?1",
+            [crate::library_files::RELOCATE_MOVE_LOG_KEY],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(crate::library_files::UndoRelocateAssetsResult {
+            batch_id: log.batch_id,
+            old_root: log.old_root,
+            new_root: log.new_root,
+            restored_count: restored_paths.len(),
+            restored_paths,
+        })
     }
 
     pub(crate) fn remove_missing_track_file_record(
@@ -9331,6 +9711,486 @@ fn backfill_asset_durations(conn: &Connection) -> Result<()> {
     )
     .map_err(err)?;
     tx.commit().map_err(err)
+}
+
+pub(crate) const SOULSEEK_REPAIR_MARKER: &str = "migration.soulseekMetadataRepair.v1";
+pub(crate) const SOULSEEK_REPAIR_CURSOR_KEY: &str = "migration.soulseekMetadataRepair.cursor.v1";
+pub(crate) const SOULSEEK_REPAIR_BATCH_LIMIT: usize = 50;
+pub(crate) const SOULSEEK_REPAIR_TIME_BUDGET: std::time::Duration =
+    std::time::Duration::from_secs(2);
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoulseekMetadataRepairReport {
+    pub scanned_count: usize,
+    pub repaired_count: usize,
+    pub file_tagged_count: usize,
+    pub stored_fallback_count: usize,
+    pub completed: bool,
+    pub budget_exhausted: bool,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SoulseekRepairCursor {
+    last_rowid: i64,
+}
+
+struct PendingSoulseekRepairRow {
+    rowid: i64,
+    listing_id: String,
+    listing_track: Track,
+    manual_overrides: serde_json::Value,
+    assets: Vec<LocalAsset>,
+}
+
+struct ComputedSoulseekRepairUpdate {
+    listing_id: String,
+    repaired_track: Option<Track>,
+    repaired_assets: Vec<LocalAsset>,
+    used_file_tags: bool,
+    used_stored_fallback: bool,
+}
+
+impl Store {
+    /// Fill only missing fields on an existing `catalog_listings` row from a completed Soulseek download,
+    /// preserving manual overrides and source identity.
+    pub(crate) fn merge_missing_listing_metadata(&self, merged: &Track) -> Result<bool> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let Some((metadata_raw, manual_raw)): Option<(String, String)> = tx
+            .query_row(
+                "SELECT l.metadata, COALESCE(r.manual_metadata, '{}')
+                 FROM catalog_listings l
+                 JOIN recordings r ON r.id = l.recording_id
+                 WHERE l.id = ?1",
+                [&merged.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(err)?
+        else {
+            return Ok(false);
+        };
+        let mut listing_track: Track = decode(metadata_raw)?;
+        let manual_value: serde_json::Value = decode(manual_raw).unwrap_or_default();
+        let manual_map = manual_value.as_object();
+        if !crate::media::merge_missing_track_fields_with_overrides(
+            &mut listing_track,
+            merged,
+            manual_map,
+        ) {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE catalog_listings SET metadata=?1, updated_at=?2 WHERE id=?3",
+            params![
+                encode(&listing_track)?,
+                chrono::Utc::now().to_rfc3339(),
+                listing_track.id
+            ],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(true)
+    }
+
+    /// Deferred, batched, resumable, time-capped background repair for existing
+    /// Soulseek rows missing `artist` or `album`. Never blocks startup or holds
+    /// the database lock during disk tag reads.
+    pub fn repair_soulseek_missing_metadata_job(&self) -> Result<SoulseekMetadataRepairReport> {
+        let started = std::time::Instant::now();
+        let report = self.repair_soulseek_missing_metadata_with_budget(
+            SOULSEEK_REPAIR_BATCH_LIMIT,
+            SOULSEEK_REPAIR_TIME_BUDGET,
+            || started.elapsed(),
+        )?;
+        record_soulseek_repair_diagnostics(&report);
+        Ok(report)
+    }
+
+    pub(crate) fn repair_soulseek_missing_metadata_with_budget(
+        &self,
+        batch_limit: usize,
+        budget: std::time::Duration,
+        mut elapsed: impl FnMut() -> std::time::Duration,
+    ) -> Result<SoulseekMetadataRepairReport> {
+        let batch_limit = batch_limit.clamp(1, 500);
+        let mut report = SoulseekMetadataRepairReport::default();
+
+        loop {
+            let Some((last_rowid, candidates)) = self.next_soulseek_repair_batch(batch_limit)?
+            else {
+                report.completed = true;
+                return Ok(report);
+            };
+            if candidates.is_empty() {
+                self.finish_soulseek_repair_marker()?;
+                report.completed = true;
+                return Ok(report);
+            }
+
+            let read_count = candidates.len();
+            let mut processed_last_rowid = last_rowid;
+            let mut processed_count = 0usize;
+            let mut updates = Vec::new();
+            let mut budget_exhausted = false;
+
+            for mut row in candidates {
+                if elapsed() >= budget {
+                    budget_exhausted = true;
+                    break;
+                }
+                processed_count += 1;
+                processed_last_rowid = row.rowid;
+                report.scanned_count += 1;
+                let manual_map = row.manual_overrides.as_object();
+
+                let present_file_tags = row
+                    .assets
+                    .iter()
+                    .find(|asset| Path::new(&asset.path).is_file())
+                    .map(|asset| {
+                        let probe_seed = Track {
+                            id: row.listing_track.id.clone(),
+                            provider: row.listing_track.provider.clone(),
+                            provider_id: row.listing_track.provider_id.clone(),
+                            ..Track::default()
+                        };
+                        crate::media::merge_embedded_tags_from_path(
+                            &probe_seed,
+                            Path::new(&asset.path),
+                            asset.duration_seconds,
+                        )
+                    });
+
+                let mut listing_changed = false;
+                let mut used_file_tags = false;
+                let mut used_stored_fallback = false;
+                let mut updated_assets = Vec::new();
+
+                if let Some(ref file_tags) = present_file_tags {
+                    if crate::media::merge_missing_track_fields_with_overrides(
+                        &mut row.listing_track,
+                        file_tags,
+                        manual_map,
+                    ) {
+                        listing_changed = true;
+                        used_file_tags = true;
+                    }
+                    for asset in &mut row.assets {
+                        if crate::media::merge_missing_track_fields_with_overrides(
+                            &mut asset.track,
+                            file_tags,
+                            manual_map,
+                        ) {
+                            updated_assets.push(asset.clone());
+                            used_file_tags = true;
+                        }
+                    }
+                }
+                for asset in &row.assets {
+                    let mut stored_source = asset.track.clone();
+                    if stored_source.duration_seconds.is_none() {
+                        stored_source.duration_seconds = asset.duration_seconds;
+                    }
+                    if crate::media::merge_missing_track_fields_with_overrides(
+                        &mut row.listing_track,
+                        &stored_source,
+                        manual_map,
+                    ) {
+                        listing_changed = true;
+                        if present_file_tags.is_none() {
+                            used_stored_fallback = true;
+                        }
+                    }
+                }
+
+                if listing_changed || !updated_assets.is_empty() {
+                    updates.push(ComputedSoulseekRepairUpdate {
+                        listing_id: row.listing_id,
+                        repaired_track: listing_changed.then_some(row.listing_track),
+                        repaired_assets: updated_assets,
+                        used_file_tags,
+                        used_stored_fallback,
+                    });
+                }
+            }
+
+            let reached_end = !budget_exhausted && read_count < batch_limit;
+            let committed =
+                self.commit_soulseek_repair_batch(processed_last_rowid, reached_end, &updates)?;
+            report.repaired_count += committed.0;
+            report.file_tagged_count += committed.1;
+            report.stored_fallback_count += committed.2;
+
+            if reached_end {
+                report.completed = true;
+                break;
+            }
+            if budget_exhausted || processed_count == 0 {
+                report.budget_exhausted = true;
+                break;
+            }
+        }
+
+        Ok(report)
+    }
+
+    fn next_soulseek_repair_batch(
+        &self,
+        batch_limit: usize,
+    ) -> Result<Option<(i64, Vec<PendingSoulseekRepairRow>)>> {
+        let conn = self.lock_connection()?;
+        let applied: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM settings WHERE key=?1)",
+                [SOULSEEK_REPAIR_MARKER],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        if applied {
+            return Ok(None);
+        }
+        let cursor = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key=?1",
+                [SOULSEEK_REPAIR_CURSOR_KEY],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(err)?
+            .and_then(|raw| decode::<SoulseekRepairCursor>(raw).ok())
+            .unwrap_or_default();
+
+        let mut listing_stmt = conn
+            .prepare(
+                "SELECT l.rowid, l.id, l.recording_id, l.metadata, COALESCE(r.manual_metadata, '{}')
+                 FROM catalog_listings l
+                 JOIN recordings r ON r.id = l.recording_id
+                 WHERE l.rowid > ?1
+                   AND (
+                       l.provider = 'slskd'
+                       OR json_extract(l.metadata, '$.provenance.sourceKind') = 'soulseekFolder'
+                       OR json_extract(l.metadata, '$.provenance.acquisition.provider') = 'slskd'
+                       OR EXISTS(
+                           SELECT 1 FROM local_assets a
+                           WHERE a.recording_id = l.recording_id
+                             AND (
+                                 json_extract(a.payload, '$.track.provider') = 'slskd'
+                                 OR json_extract(a.payload, '$.track.provenance.sourceKind') = 'soulseekFolder'
+                             )
+                       )
+                   )
+                   AND (
+                       TRIM(COALESCE(json_extract(l.metadata, '$.artist'), '')) = ''
+                       OR TRIM(COALESCE(json_extract(l.metadata, '$.album'), '')) = ''
+                       OR EXISTS(
+                           SELECT 1 FROM local_assets a
+                           WHERE a.recording_id = l.recording_id
+                             AND (
+                                 TRIM(COALESCE(json_extract(a.payload, '$.track.artist'), '')) = ''
+                                 OR TRIM(COALESCE(json_extract(a.payload, '$.track.album'), '')) = ''
+                             )
+                       )
+                   )
+                 ORDER BY l.rowid ASC
+                 LIMIT ?2",
+            )
+            .map_err(err)?;
+        let rows = listing_stmt
+            .query_map(params![cursor.last_rowid, batch_limit as i64], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(err)?;
+        drop(listing_stmt);
+
+        let mut asset_stmt = conn
+            .prepare("SELECT payload FROM local_assets WHERE recording_id=?1 ORDER BY rowid DESC")
+            .map_err(err)?;
+        let mut pending = Vec::with_capacity(rows.len());
+        for (rowid, listing_id, recording_id, metadata_raw, manual_raw) in rows {
+            let Ok(listing_track) = decode::<Track>(metadata_raw) else {
+                continue;
+            };
+            let manual_overrides: serde_json::Value = decode(manual_raw).unwrap_or_default();
+            let asset_payloads = asset_stmt
+                .query_map([&recording_id], |row| row.get::<_, String>(0))
+                .map_err(err)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(err)?;
+            let assets = asset_payloads
+                .into_iter()
+                .filter_map(|raw| decode::<LocalAsset>(raw).ok())
+                .collect::<Vec<_>>();
+            pending.push(PendingSoulseekRepairRow {
+                rowid,
+                listing_id,
+                listing_track,
+                manual_overrides,
+                assets,
+            });
+        }
+        Ok(Some((cursor.last_rowid, pending)))
+    }
+
+    fn finish_soulseek_repair_marker(&self) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO settings(key,value) VALUES(?1,'true')",
+            [SOULSEEK_REPAIR_MARKER],
+        )
+        .map_err(err)?;
+        tx.execute(
+            "DELETE FROM settings WHERE key=?1",
+            [SOULSEEK_REPAIR_CURSOR_KEY],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)
+    }
+
+    fn commit_soulseek_repair_batch(
+        &self,
+        last_rowid: i64,
+        mark_complete: bool,
+        updates: &[ComputedSoulseekRepairUpdate],
+    ) -> Result<(usize, usize, usize)> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut repaired_rows = 0usize;
+        let mut file_tagged_rows = 0usize;
+        let mut stored_fallback_rows = 0usize;
+
+        for item in updates {
+            let mut row_repaired = false;
+            if let Some(ref merged_source) = item.repaired_track {
+                if let Some((current_meta_raw, manual_raw)) = tx
+                    .query_row(
+                        "SELECT l.metadata, COALESCE(r.manual_metadata, '{}')
+                         FROM catalog_listings l
+                         JOIN recordings r ON r.id = l.recording_id
+                         WHERE l.id=?1",
+                        [&item.listing_id],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                    )
+                    .optional()
+                    .map_err(err)?
+                {
+                    if let Ok(mut current_listing) = decode::<Track>(current_meta_raw) {
+                        let manual_value: serde_json::Value =
+                            decode(manual_raw).unwrap_or_default();
+                        if crate::media::merge_missing_track_fields_with_overrides(
+                            &mut current_listing,
+                            merged_source,
+                            manual_value.as_object(),
+                        ) {
+                            tx.execute(
+                                "UPDATE catalog_listings SET metadata=?1, updated_at=?2 WHERE id=?3",
+                                params![encode(&current_listing)?, &now, &item.listing_id],
+                            )
+                            .map_err(err)?;
+                            row_repaired = true;
+                        }
+                    }
+                }
+            }
+            for merged_asset in &item.repaired_assets {
+                if let Some((current_asset_raw, manual_raw)) = tx
+                    .query_row(
+                        "SELECT a.payload, COALESCE(r.manual_metadata, '{}')
+                         FROM local_assets a
+                         JOIN recordings r ON r.id = a.recording_id
+                         WHERE a.id=?1",
+                        [&merged_asset.id],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                    )
+                    .optional()
+                    .map_err(err)?
+                {
+                    if let Ok(mut current_asset) = decode::<LocalAsset>(current_asset_raw) {
+                        let manual_value: serde_json::Value =
+                            decode(manual_raw).unwrap_or_default();
+                        if crate::media::merge_missing_track_fields_with_overrides(
+                            &mut current_asset.track,
+                            &merged_asset.track,
+                            manual_value.as_object(),
+                        ) {
+                            tx.execute(
+                                "UPDATE local_assets SET payload=?1 WHERE id=?2",
+                                params![encode(&current_asset)?, &merged_asset.id],
+                            )
+                            .map_err(err)?;
+                            row_repaired = true;
+                        }
+                    }
+                }
+            }
+            if row_repaired {
+                repaired_rows += 1;
+                if item.used_file_tags {
+                    file_tagged_rows += 1;
+                } else if item.used_stored_fallback {
+                    stored_fallback_rows += 1;
+                }
+            }
+        }
+
+        if mark_complete {
+            tx.execute(
+                "INSERT OR IGNORE INTO settings(key,value) VALUES(?1,'true')",
+                [SOULSEEK_REPAIR_MARKER],
+            )
+            .map_err(err)?;
+            tx.execute(
+                "DELETE FROM settings WHERE key=?1",
+                [SOULSEEK_REPAIR_CURSOR_KEY],
+            )
+            .map_err(err)?;
+        } else {
+            tx.execute(
+                "INSERT INTO settings(key,value) VALUES(?1,?2)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![
+                    SOULSEEK_REPAIR_CURSOR_KEY,
+                    encode(&SoulseekRepairCursor { last_rowid })?
+                ],
+            )
+            .map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
+        Ok((repaired_rows, file_tagged_rows, stored_fallback_rows))
+    }
+}
+
+fn record_soulseek_repair_diagnostics(report: &SoulseekMetadataRepairReport) {
+    if !crate::playback_diagnostics::is_enabled() {
+        return;
+    }
+    crate::playback_diagnostics::record_safe_event(serde_json::json!({
+        "phase": "library_soulseek_metadata_repair",
+        "details": {
+            "scannedCount": report.scanned_count,
+            "repairedCount": report.repaired_count,
+            "fileTaggedCount": report.file_tagged_count,
+            "storedFallbackCount": report.stored_fallback_count,
+            "repairCompleted": report.completed,
+            "budgetExhausted": report.budget_exhausted,
+        }
+    }));
 }
 
 fn recover_asset_duration(track: &mut Track, asset: &LocalAsset) {
@@ -17222,6 +18082,201 @@ mod tests {
         let raw: Track = decode(metadata).unwrap();
         assert_eq!(raw.duration_seconds, Some(306.9));
         assert_eq!(raw.provenance["durationSource"], "asset");
+    }
+
+    #[tokio::test]
+    async fn f4_one_time_repair_fills_soulseek_rows_from_file_or_stored_asset_tags() {
+        let (dir, store) = db();
+
+        // 1. Existing file on disk -> fill missing artist & album from embedded audio tags,
+        //    while respecting manual edits and keeping source identity.
+        let file_path = dir.path().join("repaired.flac");
+        let recording_mbid = "33333333-3333-4333-8333-333333333333";
+        let generated = tokio::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:a",
+                "flac",
+                "-metadata",
+                "artist=File Artist",
+                "-metadata",
+                "album=File Album",
+                "-metadata",
+                "album_artist=File Album Artist",
+                "-metadata",
+                "track=4/10",
+                "-metadata",
+                "date=2019",
+                "-metadata",
+                &format!("MUSICBRAINZ_TRACKID={recording_mbid}"),
+                "-y",
+            ])
+            .arg(&file_path)
+            .output()
+            .await
+            .unwrap();
+        assert!(generated.status.success());
+
+        let file_track = Track {
+            id: "slskd:repair-from-file".into(),
+            provider: "slskd".into(),
+            provider_id: "repair-from-file".into(),
+            source_url: "slskd://peer/repair.flac".into(),
+            title: "Track One".into(),
+            provenance: serde_json::json!({
+                "sourceKind": "soulseekFolder",
+                "manualFields": { "albumArtist": true }
+            }),
+            album_artist: Some("Manual AA".into()),
+            ..Track::default()
+        };
+        store.save_track(&file_track).unwrap();
+        let file_asset = asset(
+            "asset-repair-file",
+            &file_track,
+            &file_path,
+            "hash-repair-file",
+        );
+        store.save_asset(&file_asset).unwrap();
+
+        // 2. Missing file on disk -> fill missing artist & album from the asset record's stored tags.
+        let missing_path = dir.path().join("missing-on-disk.flac");
+        let missing_listing_track = Track {
+            id: "slskd:repair-from-asset".into(),
+            provider: "slskd".into(),
+            provider_id: "repair-from-asset".into(),
+            source_url: "slskd://peer/missing.flac".into(),
+            title: "Track Two".into(),
+            ..Track::default()
+        };
+        store.save_track(&missing_listing_track).unwrap();
+        let mut stored_asset_track = missing_listing_track.clone();
+        stored_asset_track.artist = "Stored Asset Artist".into();
+        stored_asset_track.album = Some("Stored Asset Album".into());
+        stored_asset_track.track_number = Some(5);
+        let missing_asset = LocalAsset {
+            id: "asset-repair-stored".into(),
+            recording_id: missing_listing_track.id.clone(),
+            path: missing_path.to_string_lossy().into_owned(),
+            hash: "hash-repair-stored".into(),
+            source_codec: "flac".into(),
+            final_codec: "flac".into(),
+            source_bitrate: None,
+            final_bitrate: None,
+            sample_rate: Some(44_100),
+            channels: Some(2),
+            bit_depth: Some(16),
+            duration_seconds: Some(180.0),
+            size_bytes: Some(2048),
+            bitrate_origin: None,
+            processing: "fixture".into(),
+            track: stored_asset_track,
+        };
+        store.save_asset(&missing_asset).unwrap();
+
+        // 1. Opening Store::open MUST NOT run the repair or read embedded disk tags.
+        drop(store);
+        let reopen_db_path = dir.path().join("legacy-soulseek.sqlite");
+        {
+            let seeded_store = Store::open(&reopen_db_path).unwrap();
+            seeded_store.save_track(&file_track).unwrap();
+            seeded_store.save_asset(&file_asset).unwrap();
+            seeded_store.save_track(&missing_listing_track).unwrap();
+            seeded_store.save_asset(&missing_asset).unwrap();
+            let conn = seeded_store.lock_connection().unwrap();
+            conn.execute(
+                "DELETE FROM settings WHERE key IN (?1, ?2)",
+                params![SOULSEEK_REPAIR_MARKER, SOULSEEK_REPAIR_CURSOR_KEY],
+            )
+            .unwrap();
+        }
+        let reopened = Store::open(&reopen_db_path).unwrap();
+        // Store::open left the rows un-repaired and did not set the completion marker.
+        assert!(reopened
+            .get_track(&file_track.id)
+            .unwrap()
+            .unwrap()
+            .artist
+            .is_empty());
+        assert!(reopened
+            .get_track(&missing_listing_track.id)
+            .unwrap()
+            .unwrap()
+            .artist
+            .is_empty());
+
+        // 2. First job run hits the time budget after processing 1 row -> resumable cursor saved, marker still unset!
+        let elapsed_ms = std::cell::Cell::new(0u64);
+        let first_pass = reopened
+            .repair_soulseek_missing_metadata_with_budget(
+                1,
+                std::time::Duration::from_millis(100),
+                || {
+                    let current = elapsed_ms.get();
+                    elapsed_ms.set(current + 100);
+                    std::time::Duration::from_millis(current)
+                },
+            )
+            .unwrap();
+        assert!(!first_pass.completed);
+        assert!(first_pass.budget_exhausted);
+        assert_eq!(first_pass.scanned_count, 1);
+        assert_eq!(first_pass.repaired_count, 1);
+
+        // Second row was NOT repaired yet; first row WAS repaired from disk tags.
+        let after_first = reopened.get_track(&file_track.id).unwrap().unwrap();
+        assert_eq!(after_first.artist, "File Artist");
+        assert!(reopened
+            .get_track(&missing_listing_track.id)
+            .unwrap()
+            .unwrap()
+            .artist
+            .is_empty());
+
+        // 3. Resumed job finishes the remaining row (missing file -> stored asset tags fallback) and sets marker!
+        let second_pass = reopened.repair_soulseek_missing_metadata_job().unwrap();
+        assert!(second_pass.completed);
+        assert!(!second_pass.budget_exhausted);
+        assert_eq!(second_pass.scanned_count, 1);
+        assert_eq!(second_pass.repaired_count, 1);
+        assert_eq!(second_pass.stored_fallback_count, 1);
+
+        // 4. Subsequent run is an immediate no-op.
+        let third_pass = reopened.repair_soulseek_missing_metadata_job().unwrap();
+        assert!(third_pass.completed);
+        assert_eq!(third_pass.scanned_count, 0);
+        assert_eq!(third_pass.repaired_count, 0);
+
+        let repaired_file = reopened.get_track(&file_track.id).unwrap().unwrap();
+        assert_eq!(repaired_file.artist, "File Artist");
+        assert_eq!(repaired_file.album.as_deref(), Some("File Album"));
+        assert_eq!(repaired_file.album_artist.as_deref(), Some("Manual AA"));
+        assert_eq!(repaired_file.track_number, Some(4));
+        assert_eq!(repaired_file.release_date.as_deref(), Some("2019"));
+        assert_eq!(
+            repaired_file.provenance["recordingId"].as_str(),
+            Some(recording_mbid)
+        );
+        assert_eq!(repaired_file.id, "slskd:repair-from-file");
+        assert_eq!(repaired_file.provider, "slskd");
+
+        let repaired_missing = reopened
+            .get_track(&missing_listing_track.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(repaired_missing.artist, "Stored Asset Artist");
+        assert_eq!(
+            repaired_missing.album.as_deref(),
+            Some("Stored Asset Album")
+        );
+        assert_eq!(repaired_missing.track_number, Some(5));
+        assert_eq!(repaired_missing.duration_seconds, Some(180.0));
     }
 
     #[test]

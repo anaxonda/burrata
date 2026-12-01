@@ -7,6 +7,8 @@
   import { dismissDetails } from "./lib/dismiss-details";
   import { onMount } from "svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
+  import PlaybackDisplayChoices from "./PlaybackDisplayChoices.svelte";
+  import type { PlaybackArtworkMode, PlaybackTitleMode } from "./lib/playback-display";
   import ArtistInformation from "./ArtistInformation.svelte";
   import RecordingInformation from "./RecordingInformation.svelte";
   import LyricsPanel, { type CurrentTrackLyrics, type LyricsSyncResult, type LyricCandidates } from "./LyricsPanel.svelte";
@@ -15,12 +17,13 @@
   import { shortArtistCredit, youtubeFeaturedArtist } from "./lib/track-display";
   import { fullscreenArtworkUpgradeCandidates, verifiedReleaseCoverUrls } from "./lib/fullscreen-artwork";
   import type { ArtistProfile, ArtistRef } from "./lib/artist-types";
-  let { musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, onShowFullArtworkChange, track, setTrack = track, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onFavorite }: {
+  let { musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onFavorite }: {
     musicVideoVersion?: string;
     fallbackArtworkUrl?: string | null;
-    track: Track; setTrack?: Track; contextLookupConfigured?: boolean; contextLookupRevision?: number; nextTrack?: Track | null; title: string; artworkUrl?: string | null; sourceArtworkUrl?: string | null; bottom?: number; context?: string;
+    track: Track; setTrack?: Track; artworkTrack?: Track; contextLookupConfigured?: boolean; contextLookupRevision?: number; nextTrack?: Track | null; title: string; artworkUrl?: string | null; sourceArtworkUrl?: string | null; bottom?: number; context?: string;
     showFullArtwork?: boolean; onShowFullArtworkChange?: (show: boolean) => void;
-    detectedArtworkUrl?: string | null; artworkMode?: "set" | "detected" | "both"; onArtworkModeChange?: (mode: "set" | "detected" | "both") => void;
+    displayArtist?: string; titleMode?: PlaybackTitleMode; onTitleModeChange?: (mode: PlaybackTitleMode) => void;
+    detectedArtworkUrl?: string | null; artworkMode?: PlaybackArtworkMode; onArtworkModeChange?: (mode: PlaybackArtworkMode) => void;
     onSeek?: (seconds: number) => void;
     saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string,text:string) => Promise<{cancelled?:boolean}>; translationLanguage?:string; changeTranslationLanguage?: (language:string)=>Promise<unknown>;
     lyricsTrack?: Track; absolutePosition?: number; loadLyrics?: () => Promise<CurrentTrackLyrics>; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, id: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string;
@@ -48,9 +51,9 @@
   let view: HTMLElement;
   let preferredReleaseCover = $state<{ scope: string; url: string } | null>(null);
   const releaseCoverUrls = $derived.by(() => {
-    const selected = sourceArtworkUrl || artworkUrl || track.artworkUrl || fallbackArtworkUrl;
+    const selected = sourceArtworkUrl || artworkUrl || artworkTrack.artworkUrl || fallbackArtworkUrl;
     if (selected && !/^https:\/\/(?:i\.ytimg\.com|img\.youtube\.com)\//i.test(selected)) return [];
-    return verifiedReleaseCoverUrls(track);
+    return verifiedReleaseCoverUrls(artworkTrack);
   });
   const releaseCoverScope = $derived(releaseCoverUrls.join("|"));
   const verifiedReleaseCover = $derived(preferredReleaseCover?.scope === releaseCoverScope ? preferredReleaseCover?.url : null);
@@ -87,6 +90,12 @@
   let artworkMenu = $state<HTMLDetailsElement>();
   const playerInset = $derived(Math.max(0, Number.isFinite(bottom) ? bottom : 0));
   const showSetArtwork = $derived(artworkMode !== "detected" || !detectedArtworkUrl);
+  const artistText = $derived(displayArtist ?? track.artist);
+  function closeDisplayMenu() {
+    if (!artworkMenu) return;
+    artworkMenu.open = false;
+    artworkMenu.querySelector<HTMLElement>("summary")?.focus();
+  }
   onMount(() => {
     const previous = document.activeElement;
     view.scrollTop = 0;
@@ -112,7 +121,7 @@
     {/if}
     <div class="hero-art" class:both-art={artworkMode === "both" && Boolean(detectedArtworkUrl)} class:full-artwork={showFullArtwork}>
       {#if showSetArtwork}
-        <ArtworkImage urls={[verifiedReleaseCover, artworkUrl, track.artworkUrl, fallbackArtworkUrl]} upgradeCandidates={verifiedReleaseCover ? [] : fullscreenArtworkUpgradeCandidates(sourceArtworkUrl ? {...track, artworkUrl:sourceArtworkUrl} : track)} ambient fit={showFullArtwork ? "contain" : "cover"} />
+        <ArtworkImage urls={[verifiedReleaseCover, artworkUrl, artworkTrack.artworkUrl, fallbackArtworkUrl]} upgradeCandidates={verifiedReleaseCover ? [] : fullscreenArtworkUpgradeCandidates(sourceArtworkUrl ? {...artworkTrack, artworkUrl:sourceArtworkUrl} : artworkTrack)} ambient fit={showFullArtwork ? "contain" : "cover"} />
       {/if}
       {#if (artworkMode === "detected" || artworkMode === "both") && detectedArtworkUrl}
         <img class="detected-artwork" src={detectedArtworkUrl} alt="Detected track artwork" />
@@ -120,17 +129,16 @@
     </div>
   </div>
   <div class="content">
-    {#if context !== "Now playing" || (detectedArtworkUrl && onArtworkModeChange)}
+    {#if context !== "Now playing" || onTitleModeChange || (detectedArtworkUrl && onArtworkModeChange)}
       <header>
         {#if context !== "Now playing"}<div><small>PLAYING FROM</small><strong>{context}</strong></div>{/if}
-        {#if detectedArtworkUrl && onArtworkModeChange}
+        {#if onTitleModeChange || (detectedArtworkUrl && onArtworkModeChange)}
           <details use:dismissDetails class="artwork-menu" bind:this={artworkMenu}>
-            <summary class="dropdown-trigger" aria-label="Fullscreen artwork options" title="Artwork display">⋯</summary>
-            <div class="artwork-choice dropdown-menu" role="group" aria-label="Artwork display">
-              <strong class="artwork-choice-heading">Artwork display</strong>
-              <label class="dropdown-option"><input type="radio" name="fullscreen-artwork" checked={artworkMode === "set"} onchange={() => { onArtworkModeChange?.("set"); if (artworkMenu) artworkMenu.open = false; }} /> Set artwork</label>
-              <label class="dropdown-option"><input type="radio" name="fullscreen-artwork" checked={artworkMode === "detected"} onchange={() => { onArtworkModeChange?.("detected"); if (artworkMenu) artworkMenu.open = false; }} /> Detected track</label>
-              <label class="dropdown-option"><input type="radio" name="fullscreen-artwork" checked={artworkMode === "both"} onchange={() => { onArtworkModeChange?.("both"); if (artworkMenu) artworkMenu.open = false; }} /> Side by side</label>
+            <summary class="dropdown-trigger" aria-label="Fullscreen display options" title="Title and artwork display">⋯</summary>
+            <div class="artwork-choice dropdown-menu" role="group" aria-label="Fullscreen display">
+              <PlaybackDisplayChoices {titleMode} {artworkMode} allowSideBySide
+                onTitleModeChange={onTitleModeChange ? mode => { onTitleModeChange?.(mode); closeDisplayMenu(); } : undefined}
+                onArtworkModeChange={detectedArtworkUrl && onArtworkModeChange ? mode => { onArtworkModeChange?.(mode); closeDisplayMenu(); } : undefined} />
             </div>
           </details>
         {/if}
@@ -139,7 +147,7 @@
     <div class="recording">
       <h1>{title}</h1>
       {#if musicVideoVersion}<p class="album-caption">{musicVideoVersion}</p>{/if}
-      {#if track.artist.trim()}{@const shownArtist = shortArtistCredit(track.artist)}<button class="artist-link" title={shownArtist.truncated ? shownArtist.full : undefined} onclick={onArtist}>{shownArtist.text}</button>
+      {#if artistText.trim()}{@const shownArtist = shortArtistCredit(artistText)}<button class="artist-link" title={shownArtist.truncated ? shownArtist.full : undefined} onclick={onArtist}>{shownArtist.text}</button>
       {:else if featuredArtist}<button class="artist-link" title="Featured artist from the video title" onclick={onArtist}>{featuredArtist}</button>
       {:else}<p class="artist-caption">Artist unknown</p>{/if}
       {#if track.album}
@@ -224,9 +232,6 @@
   .artwork-menu summary::-webkit-details-marker{display:none}
   .artwork-menu summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
   .artwork-choice{position:absolute;top:calc(100% + 4px);right:0;display:grid;gap:2px;margin:0;width:210px;max-width:calc(100vw - 110px);box-sizing:border-box}
-  .artwork-choice-heading{display:block;padding:4px 8px;color:var(--muted);font-size:11px;font-weight:600}
-  .artwork-choice label{flex-direction:row;margin:0;min-height:32px;font-size:12px;color:var(--text);white-space:nowrap}
-  .artwork-choice input{flex:0 0 auto;width:14px;height:14px;margin:0;padding:0;accent-color:var(--accent)}
   .hero-art.both-art{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:min(100%,1200px,calc(2 * var(--cover-height) + 12px));aspect-ratio:auto;gap:12px;overflow:visible;box-shadow:none;border-radius:0}.hero-art.both-art > :global(*){width:100%;min-width:0;height:auto;aspect-ratio:1;justify-self:center;border-radius:12px;overflow:hidden;object-fit:cover}
   .artist-card :global(.artist-name){max-width:100%;white-space:normal;overflow-wrap:anywhere}
   .hero-art > img.detected-artwork{width:100%;height:100%;object-fit:cover}

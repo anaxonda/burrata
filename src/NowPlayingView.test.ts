@@ -80,8 +80,9 @@ it("offers set, detected, and side-by-side fullscreen art choices and falls back
  expect(document.querySelector('.hero-art img[alt="Detected track artwork"]')?.getAttribute('src')).toBe("https://example.test/detected.jpg");
  (document.querySelector('.artwork-menu summary') as HTMLElement).click();
  expect(artworkMenu.open).toBe(true);
- expect(artworkMenu.querySelectorAll('.artwork-choice input')).toHaveLength(3);
- (artworkMenu.querySelectorAll('.artwork-choice input')[1] as HTMLInputElement).click();
+ const options = [...artworkMenu.querySelectorAll<HTMLButtonElement>('[aria-label="Artwork display"] button')];
+ expect(options.map(option => option.textContent?.trim())).toEqual(["Set artwork", "Detected track artwork", "Side by side"]);
+ options.find(option => option.textContent?.trim() === "Detected track artwork")!.click();
  expect(onArtworkModeChange).toHaveBeenCalledWith("detected");
  expect(artworkMenu.open).toBe(false);
  await cleanup?.();cleanup=undefined;document.body.innerHTML="";
