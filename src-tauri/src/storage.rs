@@ -153,6 +153,51 @@ pub(crate) fn expand_playlist_snapshot_refs(
     Ok(())
 }
 
+#[derive(Default)]
+pub(crate) struct RegisteredAssetPaths(std::collections::HashMap<String, Vec<(String, String)>>);
+
+impl RegisteredAssetPaths {
+    fn insert(&mut self, path: &str, asset_id: String, recording_id: String) {
+        self.0
+            .entry(crate::library_files::asset_path_key(path).into_owned())
+            .or_default()
+            .push((asset_id, recording_id));
+    }
+
+    pub(crate) fn other_recording(&self, path: &str, asset_id: &str) -> Option<&str> {
+        self.0
+            .get(crate::library_files::asset_path_key(path).as_ref())?
+            .iter()
+            .find(|(id, _)| id != asset_id)
+            .map(|(_, recording_id)| recording_id.as_str())
+    }
+
+    fn assert_unclaimed(&self, path: &str, asset_id: &str, recording_id: &str) -> Result<()> {
+        reject_asset_path_owner(self.other_recording(path, asset_id), recording_id)
+    }
+
+    fn replace(&mut self, old_path: &str, new_path: &str, asset_id: &str, recording_id: &str) {
+        if let Some(owners) = self
+            .0
+            .get_mut(crate::library_files::asset_path_key(old_path).as_ref())
+        {
+            owners.retain(|(id, _)| id != asset_id);
+        }
+        self.insert(new_path, asset_id.to_owned(), recording_id.to_owned());
+    }
+}
+
+fn reject_asset_path_owner(owner: Option<&str>, recording_id: &str) -> Result<()> {
+    if let Some(owner) = owner {
+        return Err(if owner == recording_id {
+            "That file is already listed under On this device.".into()
+        } else {
+            "That file is already registered to another track.".into()
+        });
+    }
+    Ok(())
+}
+
 pub struct Store {
     playback_settings: std::sync::RwLock<Option<Settings>>,
     pub(crate) playlist_incremental: Mutex<crate::playlist_incremental::Cache>,
@@ -7885,28 +7930,26 @@ impl Store {
         Ok(assets)
     }
 
-    /// Map every currently registered asset path to `(asset_id, recording_id)`.
-    pub(crate) fn registered_asset_path_map(
-        &self,
-    ) -> Result<std::collections::HashMap<String, (String, String)>> {
+    pub(crate) fn registered_asset_path_map(&self) -> Result<RegisteredAssetPaths> {
         let conn = self.lock_connection()?;
+        Self::read_registered_asset_paths(&conn)
+    }
+
+    fn read_registered_asset_paths(conn: &Connection) -> Result<RegisteredAssetPaths> {
         let mut stmt = conn
             .prepare("SELECT path,id,recording_id FROM local_assets")
             .map_err(err)?;
         let rows = stmt
             .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    (row.get::<_, String>(1)?, row.get::<_, String>(2)?),
-                ))
+                Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?))
             })
             .map_err(err)?;
-        let mut out = std::collections::HashMap::new();
+        let mut paths = RegisteredAssetPaths::default();
         for row in rows {
-            let (path, owner) = row.map_err(err)?;
-            out.insert(path, owner);
+            let (path, id, recording_id) = row.map_err(err)?;
+            paths.insert(&path, id, recording_id);
         }
-        Ok(out)
+        Ok(paths)
     }
 
     /// Select only assets that the analysis worker may need, without decoding every LocalAsset.
@@ -8028,29 +8071,22 @@ impl Store {
         }
     }
 
-    /// Reject candidate relocation targets already claimed by another asset row.
-    fn assert_asset_path_unregistered(
+    #[cfg(not(windows))]
+    fn assert_exact_asset_path_unregistered(
         conn: &Connection,
         recording_id: &str,
         asset_id: &str,
         path: &str,
     ) -> Result<()> {
-        if let Some(existing_recording_id) = conn
+        let owner: Option<String> = conn
             .query_row(
                 "SELECT recording_id FROM local_assets WHERE path=?1 AND id!=?2",
                 params![path, asset_id],
-                |row| row.get::<_, String>(0),
+                |row| row.get(0),
             )
             .optional()
-            .map_err(err)?
-        {
-            return Err(if existing_recording_id == recording_id {
-                "That file is already listed under On this device.".into()
-            } else {
-                "That file is already registered to another track.".into()
-            });
-        }
-        Ok(())
+            .map_err(err)?;
+        reject_asset_path_owner(owner.as_deref(), recording_id)
     }
 
     pub(crate) fn locate_missing_track_file(
@@ -8066,7 +8102,14 @@ impl Store {
         if asset.hash != hash || !Path::new(path).is_file() {
             return Err("Choose a copy of the original downloaded file".into());
         }
-        Self::assert_asset_path_unregistered(&conn, &asset.recording_id, asset_id, path)?;
+        #[cfg(windows)]
+        Self::read_registered_asset_paths(&conn)?.assert_unclaimed(
+            path,
+            asset_id,
+            &asset.recording_id,
+        )?;
+        #[cfg(not(windows))]
+        Self::assert_exact_asset_path_unregistered(&conn, &asset.recording_id, asset_id, path)?;
         asset.path = path.into();
         asset.track.local_path = Some(path.into());
         conn.execute(
@@ -8089,6 +8132,7 @@ impl Store {
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(err)?;
+        let mut registered_paths = Self::read_registered_asset_paths(&tx)?;
         let mut updated = 0usize;
         for entry in &log.moves {
             let raw: String = tx
@@ -8123,12 +8167,8 @@ impl Store {
                     entry.new_path
                 ));
             }
-            Self::assert_asset_path_unregistered(
-                &tx,
-                &asset.recording_id,
-                &asset.id,
-                &entry.new_path,
-            )?;
+            registered_paths.assert_unclaimed(&entry.new_path, &asset.id, &asset.recording_id)?;
+            registered_paths.replace(&asset.path, &entry.new_path, &asset.id, &asset.recording_id);
             asset.path = entry.new_path.clone();
             asset.track.local_path = Some(entry.new_path.clone());
             tx.execute(
@@ -8171,6 +8211,7 @@ impl Store {
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(err)?;
+        let mut registered_paths = Self::read_registered_asset_paths(&tx)?;
         let raw_log: String = tx
             .query_row(
                 "SELECT value FROM settings WHERE key=?1",
@@ -8199,12 +8240,8 @@ impl Store {
                     entry.asset_id
                 ));
             }
-            Self::assert_asset_path_unregistered(
-                &tx,
-                &asset.recording_id,
-                &asset.id,
-                &entry.old_path,
-            )?;
+            registered_paths.assert_unclaimed(&entry.old_path, &asset.id, &asset.recording_id)?;
+            registered_paths.replace(&asset.path, &entry.old_path, &asset.id, &asset.recording_id);
             asset.path = entry.old_path.clone();
             asset.track.local_path = Some(entry.old_path.clone());
             tx.execute(

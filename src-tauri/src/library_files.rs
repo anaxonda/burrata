@@ -443,6 +443,27 @@ pub struct RelocateUndoSummary {
     pub created_at: String,
 }
 
+#[cfg(any(windows, test))]
+fn windows_asset_path_key(path: &str) -> String {
+    let path = path.replace('/', "\\").to_lowercase();
+    if let Some(unc) = path.strip_prefix(r"\\?\unc\") {
+        return format!(r"\\{unc}");
+    }
+    if let Some(disk) = path.strip_prefix(r"\\?\") {
+        if disk.as_bytes().get(1..3) == Some(b":\\") {
+            return disk.to_owned();
+        }
+    }
+    path
+}
+
+pub(crate) fn asset_path_key(path: &str) -> std::borrow::Cow<'_, str> {
+    #[cfg(windows)]
+    return windows_asset_path_key(path).into();
+    #[cfg(not(windows))]
+    return path.into();
+}
+
 /// Canonicalize `path`, confirm it is a supported audio file, and read its byte size and SHA-256.
 pub(crate) fn validate_relocated_audio_file(path: &Path) -> Result<(PathBuf, u64, String), String> {
     let canonical = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
@@ -516,10 +537,11 @@ pub(crate) fn preview_relocate_assets_with_limit(
             return None;
         }
         let canonical_str = canonical.to_string_lossy().into_owned();
-        if let Some((owner_id, _)) = registered_paths.get(&canonical_str) {
-            if owner_id != &asset.id {
-                return None;
-            }
+        if registered_paths
+            .other_recording(&canonical_str, &asset.id)
+            .is_some()
+        {
+            return None;
         }
         Some(canonical_str)
     };
@@ -534,10 +556,11 @@ pub(crate) fn preview_relocate_assets_with_limit(
                 return None;
             }
             let canonical_str = canonical.to_string_lossy().into_owned();
-            if let Some((owner_id, _)) = registered_paths.get(&canonical_str) {
-                if owner_id != &asset.id {
-                    return None;
-                }
+            if registered_paths
+                .other_recording(&canonical_str, &asset.id)
+                .is_some()
+            {
+                return None;
             }
             Some(canonical_str)
         };
@@ -1135,6 +1158,22 @@ mod tests {
     }
 
     #[test]
+    fn f2_windows_path_keys_treat_verbatim_and_user_paths_as_one_claim() {
+        assert_eq!(
+            windows_asset_path_key(r"\\?\C:\Music\Claimed.flac"),
+            windows_asset_path_key("c:/music/claimed.flac")
+        );
+        assert_eq!(
+            windows_asset_path_key(r"\\?\UNC\Server\Share\Music\Claimed.flac"),
+            windows_asset_path_key(r"\\server\share\music\claimed.flac")
+        );
+        assert_ne!(
+            windows_asset_path_key(r"\\?\Volume{one}\Music\Claimed.flac"),
+            windows_asset_path_key(r"\\?\Volume{two}\Music\Claimed.flac")
+        );
+    }
+
+    #[test]
     fn f2_relocate_assets_preview_apply_and_undo_relink_with_size_and_sha256_only() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
@@ -1213,6 +1252,27 @@ mod tests {
             &claimed_hash,
             None,
         );
+
+        let rejected = store.apply_relocate_assets_tx(&RelocateMoveLog {
+            batch_id: "already-claimed".into(),
+            old_root: old_root.to_string_lossy().into_owned(),
+            new_root: new_root.to_string_lossy().into_owned(),
+            created_at: String::new(),
+            moves: vec![RelocateMoveEntry {
+                asset_id: "colliding".into(),
+                recording_id: "local:colliding".into(),
+                old_path: old_root.join("claimed.flac").to_string_lossy().into_owned(),
+                new_path: claimed_existing
+                    .canonicalize()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                expected_size_bytes: claimed_bytes.len() as u64,
+                expected_hash: claimed_hash.clone(),
+            }],
+        });
+        assert!(rejected.unwrap_err().contains("already registered"));
+        assert!(store.get_relocate_assets_log().unwrap().is_none());
 
         let preview = preview_relocate_assets(
             &store,
