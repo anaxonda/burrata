@@ -8108,8 +8108,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let lastDownloadsPageCheckAt = -Infinity;
   let downloadsPageCheckRunning = false;
 
+  function downloadsWindowVisible() {
+    return document.visibilityState !== "hidden";
+  }
+
   async function recheckVisibleDownloads() {
-    if (!desktop() || document.visibilityState === "hidden" || view !== "collections"
+    if (!desktop() || !downloadsWindowVisible() || view !== "collections"
         || collectionId !== DOWNLOADS_PLAYLIST_ID || localPageLoading || downloadsPageCheckRunning) return;
     const now = performance.now();
     if (now - lastDownloadsPageCheckAt < 30_000) return;
@@ -8121,7 +8125,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     try {
       const values = await call<{ trackId: string; localAvailability: "available" | "missing"; assetId: string; localPath: string | null }[]>("check_downloads_page", { trackIds: ids });
       if (!Array.isArray(values) || request !== localPageRequest || view !== "collections"
-          || collectionId !== DOWNLOADS_PLAYLIST_ID || document.visibilityState === "hidden") return;
+          || collectionId !== DOWNLOADS_PLAYLIST_ID || !downloadsWindowVisible()) return;
       const byId = new Map(values.map(value => [value.trackId, value]));
       let changed = false;
       const updated = tracks.map(track => {
