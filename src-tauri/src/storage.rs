@@ -446,6 +446,58 @@ fn download_move_records(
     Ok((asset, job))
 }
 
+const LAST_DOWNLOAD_ORGANIZE_BATCH: &str = "libraryFiles.lastOrganizeBatch.v1";
+
+fn last_download_organize_batch(conn: &Connection) -> Result<Option<(uuid::Uuid, String)>> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            [LAST_DOWNLOAD_ORGANIZE_BATCH],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+    value.map(decode).transpose()
+}
+
+fn update_download_organize_log(
+    conn: &Connection,
+    entry: &crate::media::organize::OrganizeEntry,
+) -> Result<()> {
+    let key = format!(
+        "libraryFiles.organizeEntry.v1.{}.{}",
+        entry.batch_id, entry.request.asset_id
+    );
+    let current = last_download_organize_batch(conn)?;
+    let same_batch = current
+        .as_ref()
+        .is_some_and(|(batch, root)| *batch == entry.batch_id && root == &entry.root);
+    if entry.undo {
+        if !same_batch {
+            return Err("This organize batch is no longer the last batch".into());
+        }
+        conn.execute("DELETE FROM settings WHERE key=?1", [key])
+            .map_err(err)?;
+        return Ok(());
+    }
+    if !same_batch {
+        conn.execute(
+            "DELETE FROM settings WHERE key GLOB 'libraryFiles.organizeEntry.v1.*'",
+            [],
+        )
+        .map_err(err)?;
+        conn.execute(
+            "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![LAST_DOWNLOAD_ORGANIZE_BATCH, encode(&(entry.batch_id, &entry.root))?],
+        ).map_err(err)?;
+    }
+    conn.execute(
+        "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![key, encode(entry)?],
+    ).map_err(err)?;
+    Ok(())
+}
+
 pub(crate) fn download_move_job_is_active(state: &str) -> bool {
     !matches!(state, "completed" | "failed" | "interrupted" | "cancelled")
 }
@@ -6439,6 +6491,17 @@ impl Store {
         old_path: &str,
         new_path: &str,
     ) -> std::result::Result<(), DownloadMoveCommitError> {
+        self.commit_download_move_with_log(asset_id, hash, old_path, new_path, None)
+    }
+
+    pub(crate) fn commit_download_move_with_log(
+        &self,
+        asset_id: &str,
+        hash: &str,
+        old_path: &str,
+        new_path: &str,
+        organize: Option<&crate::media::organize::OrganizeEntry>,
+    ) -> std::result::Result<(), DownloadMoveCommitError> {
         let mut conn = self
             .lock_connection()
             .map_err(DownloadMoveCommitError::Uncertain)?;
@@ -6476,6 +6539,9 @@ impl Store {
                         OR (json_extract(track_snapshot,'$.assetId') IS NULL AND json_extract(track_snapshot,'$.id')=?4))",
                 params![new_path, old_path, asset_id, asset.track.id],
             ).map_err(err)?;
+            if let Some(entry) = organize {
+                update_download_organize_log(&tx, entry)?;
+            }
             Ok(())
         })();
         if let Err(error) = updates {
@@ -6489,6 +6555,27 @@ impl Store {
         tx.commit()
             .map_err(|error| DownloadMoveCommitError::Uncertain(err(error)))
     }
+    pub(crate) fn last_download_organize_entries(
+        &self,
+        root: &str,
+    ) -> Result<Vec<crate::media::organize::OrganizeEntry>> {
+        let conn = self.lock_connection()?;
+        let Some((batch, stored_root)) = last_download_organize_batch(&conn)? else {
+            return Ok(Vec::new());
+        };
+        if stored_root != root {
+            return Ok(Vec::new());
+        }
+        let prefix = format!("libraryFiles.organizeEntry.v1.{batch}.*");
+        let mut statement = conn
+            .prepare("SELECT value FROM settings WHERE key GLOB ?1 ORDER BY rowid DESC")
+            .map_err(err)?;
+        let rows = statement
+            .query_map([prefix], |row| row.get::<_, String>(0))
+            .map_err(err)?;
+        rows.map(|row| decode(row.map_err(err)?)).collect()
+    }
+
     /// A filesystem freshness observation must not add the asset's recording
     /// to the Library. Update only the still-matching asset and keep its tags.
     pub(crate) fn remember_directory_asset_fingerprint(

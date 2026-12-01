@@ -9727,11 +9727,15 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
               <option value="flat">Flat (all files in one folder)</option>
             </select>
           </SettingRow>
-          <DownloadReorganizationPreview preview={() => call("preview_download_reorganization")} apply={async request => {
-            if (playingTrack && !paused) throw new Error("Stop playback before moving a download");
-            await call("apply_download_reorganization", { request });
-            await refreshJobs();
-          }} />
+          {#if desktop()}
+            <DownloadReorganizationPreview
+              preview={() => call("preview_organize_downloads")}
+              start={(undo, selection) => call("start_organize_downloads", { undo, selection })}
+              status={() => call("get_organize_downloads")}
+              cancel={(id) => call("cancel_organize_downloads", { id })}
+              onchange={refreshJobs}
+            />
+          {/if}
         </section>
         <section class="settings-group" aria-labelledby="download-settings-title">
           <h2 id="download-settings-title">Download from</h2>

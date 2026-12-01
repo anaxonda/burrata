@@ -26,6 +26,9 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::OwnedMutexGuard;
 
+#[path = "media_organize.rs"]
+pub(crate) mod organize;
+
 const BPM_SAMPLE_RATE: u32 = 8_000;
 const BPM_FRAME_SAMPLES: usize = 80;
 const BPM_HIGHPASS_ALPHA: f64 = 0.5334880910911033; // exp(-2π * 800 Hz / 8 kHz)
@@ -69,18 +72,19 @@ fn date_kind_marker(comment: Option<String>) -> Option<String> {
 static RETAG_LOCKS: OnceLock<StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
     OnceLock::new();
 
-pub(crate) async fn lock_asset_retag(asset_id: &str) -> OwnedMutexGuard<()> {
+fn asset_retag_mutex(asset_id: &str) -> Arc<tokio::sync::Mutex<()>> {
     let locks = RETAG_LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
-    let lock = {
-        let mut locks = locks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        locks
-            .entry(asset_id.to_owned())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone()
-    };
-    lock.lock_owned().await
+    let mut locks = locks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    locks
+        .entry(asset_id.to_owned())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+pub(crate) async fn lock_asset_retag(asset_id: &str) -> OwnedMutexGuard<()> {
+    asset_retag_mutex(asset_id).lock_owned().await
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2092,6 +2096,8 @@ enum DownloadMoveStatus {
     Ready,
     AlreadyOrganized,
     MissingOrUnsafeSource,
+    MissingSource,
+    Playing,
     FileSizeChanged,
     UnsupportedAudio,
     UnsafeDestination,
@@ -2106,6 +2112,22 @@ enum DownloadMoveStatus {
 pub(crate) fn preview_download_moves(
     settings: &Settings,
     assets: &[LocalAsset],
+) -> Result<Vec<DownloadMovePreview>, String> {
+    preview_download_moves_for_layout(
+        settings,
+        assets,
+        DownloadLayout::LidarrJellyfin,
+        &HashMap::new(),
+        false,
+    )
+}
+
+fn preview_download_moves_for_layout(
+    settings: &Settings,
+    assets: &[LocalAsset],
+    layout: DownloadLayout,
+    playlists: &HashMap<String, DownloadPlaylistContext>,
+    root_only: bool,
 ) -> Result<Vec<DownloadMovePreview>, String> {
     if settings.music_directory.trim().is_empty() {
         return Err("Choose a music directory before organizing downloads".into());
@@ -2132,7 +2154,17 @@ pub(crate) fn preview_download_moves(
             continue;
         }
         let path = Path::new(&asset.path);
-        let source = fs::symlink_metadata(path).ok().filter(|metadata| {
+        if root_only
+            && (!path.starts_with(&root) || path.starts_with(root.join(".burrata-staging")))
+        {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(path);
+        let missing = root_only
+            && metadata
+                .as_ref()
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        let source = metadata.ok().filter(|metadata| {
             path.starts_with(&root)
                 && metadata.is_file()
                 && fs::canonicalize(path).is_ok_and(|canonical| canonical == path)
@@ -2141,7 +2173,11 @@ pub(crate) fn preview_download_moves(
             asset_id: asset.id.clone(),
             source_path: asset.path.clone(),
             destination_path: None,
-            status: DownloadMoveStatus::MissingOrUnsafeSource,
+            status: if missing {
+                DownloadMoveStatus::MissingSource
+            } else {
+                DownloadMoveStatus::MissingOrUnsafeSource
+            },
         };
         if let Some(source) = source {
             if asset.size_bytes.is_some_and(|size| source.len() != size) {
@@ -2159,11 +2195,17 @@ pub(crate) fn preview_download_moves(
                     let directory = publication_directory_with_editions(
                         &root,
                         &asset.track,
-                        DownloadLayout::LidarrJellyfin,
-                        None,
+                        layout,
+                        asset.track.provenance["publicationJobId"]
+                            .as_str()
+                            .and_then(|id| playlists.get(id)),
                         Some(&mut planned_editions),
                     );
-                    let stem = numbered_publication_stem(&asset.track);
+                    let stem = if layout == DownloadLayout::LidarrJellyfin {
+                        numbered_publication_stem(&asset.track)
+                    } else {
+                        safe_component(&format!("{} - {}", asset.track.artist, asset.track.title))
+                    };
                     let target = directory.join(format!("{stem}.{extension}"));
                     preview.destination_path = Some(target.to_string_lossy().into_owned());
                     preview.status = if target == path {
@@ -2247,7 +2289,7 @@ fn download_move_parent_is_safe(root: &Path, directory: &Path) -> bool {
     true
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DownloadMoveRequest {
     pub(crate) asset_id: String,

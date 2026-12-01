@@ -4039,6 +4039,7 @@ impl SortAvailabilityBackfill {
 }
 
 pub(crate) struct AppState {
+    organize_download_jobs: Arc<media::organize::OrganizeJobs>,
     discovery: Arc<discovery::DiscoveryService>,
     autotag: Arc<autotag::AutoTagger>,
     store: Arc<Store>,
@@ -11212,6 +11213,33 @@ pub fn run() {
             // playback analysis uses resource-bound caches; explicit tagging
             // and newly acquired-file processing keep their separate actions.
             let startup_diagnostics = Arc::new(std::sync::Mutex::new(diagnostics));
+            {
+                let store = store.clone();
+                let automation = automation.clone();
+                let readiness = startup_readiness.clone();
+                let diagnostics = startup_diagnostics.clone();
+                let app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+                    while !readiness.load(std::sync::atomic::Ordering::Acquire)
+                        && tokio::time::Instant::now() < deadline
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                    let recovery = tokio::task::spawn_blocking(move || media::organize::recover_current(&store, &automation)).await;
+                    let issues = match recovery {
+                        Ok(Ok(issues)) => issues,
+                        Ok(Err(error)) => vec![error],
+                        Err(error) => vec![error.to_string()],
+                    };
+                    if let Ok(mut diagnostics) = diagnostics.lock() {
+                        diagnostics.extend(issues.into_iter().map(|issue| format!("Download organize recovery: {issue}")));
+                    }
+                    let _ = app.emit("asset-facts-updated", "");
+                    let _ = app.emit("sort-availability-updated", ());
+                });
+            }
+
             let sort_availability_backfill = Arc::new(SortAvailabilityBackfill::new(store.clone(), playback.clone(), playback_resolution.clone(), app.handle().clone()));
             // Fill library search text for listings saved before it existed; the
             // worker yields to playback startup and stops once nothing is stale.
@@ -11306,7 +11334,7 @@ pub fn run() {
             }
             // Throttled, pausable; waits well after startup before its first lookup.
             playlist_enrichment::start(acquisition.clone());
-            app.manage(AppState { discovery, autotag, store, _profile_lock: profile_lock, profile_dir: dir, factory_reset_freeze: Arc::default(), backup_manager, import_drops, directory_browser, automation, playback, _system_media: system_media, #[cfg(target_os = "linux")] _mpris: mpris, local_audio, subsonic, jellyfin, webview_audio_transport, webview_audio_transcoder, acquisition, diagnostics: startup_diagnostics, browser, managed_provider_session, playback_provider_session_status, remote_playlists, preview_warmup_cancel:std::sync::Mutex::new(None), playback_resolution, startup_readiness, webview_identification: webview_identification::WebViewIdentification::default(), connections, artists, analysis, analysis_selection_jobs: analysis_selection::AnalysisSelectionJobs::new(), stream_analysis_selection_jobs: analysis_stream_selection::SelectedStreamAnalysisJobs::new(), loudness_analysis_jobs: Arc::default(), waveform_analysis_jobs: Arc::default(), history, playlist_watcher: std::sync::Mutex::new(playlist_watcher), provider_reads: Arc::new(provider_read_requests::ProviderReadRequests::default()), sort_availability_backfill, backup_frontend_preference_session_id });
+            app.manage(AppState { discovery, autotag, store, organize_download_jobs: Arc::default(), _profile_lock: profile_lock, profile_dir: dir, factory_reset_freeze: Arc::default(), backup_manager, import_drops, directory_browser, automation, playback, _system_media: system_media, #[cfg(target_os = "linux")] _mpris: mpris, local_audio, subsonic, jellyfin, webview_audio_transport, webview_audio_transcoder, acquisition, diagnostics: startup_diagnostics, browser, managed_provider_session, playback_provider_session_status, remote_playlists, preview_warmup_cancel:std::sync::Mutex::new(None), playback_resolution, startup_readiness, webview_identification: webview_identification::WebViewIdentification::default(), connections, artists, analysis, analysis_selection_jobs: analysis_selection::AnalysisSelectionJobs::new(), stream_analysis_selection_jobs: analysis_stream_selection::SelectedStreamAnalysisJobs::new(), loudness_analysis_jobs: Arc::default(), waveform_analysis_jobs: Arc::default(), history, playlist_watcher: std::sync::Mutex::new(playlist_watcher), provider_reads: Arc::new(provider_read_requests::ProviderReadRequests::default()), sort_availability_backfill, backup_frontend_preference_session_id });
             startup_mark("setup.end");
             Ok(())
         })
@@ -11426,6 +11454,10 @@ pub fn run() {
             list_assets,
             preview_download_reorganization,
             apply_download_reorganization,
+            media::organize::preview_organize_downloads,
+            media::organize::start_organize_downloads,
+            media::organize::get_organize_downloads,
+            media::organize::cancel_organize_downloads,
             get_asset_by_id,
             list_assets_for_paths,
             list_assets_by_ids,
