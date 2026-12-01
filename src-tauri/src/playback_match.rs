@@ -4413,6 +4413,40 @@ mod retained_locator_tests {
         )
         .is_none());
 
+        let missing_primary = Track {
+            artist: "Lamomali, -M-".into(),
+            ..track.clone()
+        };
+        let mut incomplete_audio = audio.clone();
+        let metadata = incomplete_audio.source_metadata.as_mut().unwrap();
+        let remaining_artists = [
+            "Lamomali",
+            "Fatoumata Diawara",
+            "Toumani Diabaté",
+            "Balla Diabaté",
+        ];
+        metadata["artist"] = json!(remaining_artists.join(", "));
+        metadata["artists"] = json!(remaining_artists);
+        for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
+            assert!(
+                verify_with_discogs_credit_variant_and_options(
+                    &missing_primary,
+                    &[],
+                    &[],
+                    None,
+                    &mut candidate.clone(),
+                    &incomplete_audio,
+                    true,
+                    level,
+                    &store,
+                    None,
+                    Default::default(),
+                )
+                .is_none(),
+                "{level:?}: a missing primary performer must not produce playback proof"
+            );
+        }
+
         let proof = verify_with_discogs_credit_variant_and_options(
             &track,
             &[],

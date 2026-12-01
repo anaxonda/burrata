@@ -2154,7 +2154,7 @@ fn s2_topic_credit_superset_accepts_bel_ami_and_rejects_live_namesake_missing_un
         assert!(!assessment.evidence.as_ref().unwrap().topic_credit_superset);
     }
 
-    // 4. Missing primary performer -> reject.
+    // 4. A missing primary performer must withhold playback proof.
     let two_primary_request = Track {
         artist: "Lamomali, -M-".into(),
         ..base_request.clone()
@@ -2172,7 +2172,11 @@ fn s2_topic_credit_superset_accepts_bel_ami_and_rejects_live_namesake_missing_un
             level,
             MatchStage::Resolved,
         );
-        assert_eq!(assessment.action, MatchAction::Reject, "{level:?}");
+        assert_ne!(
+            assessment.action,
+            MatchAction::Accept,
+            "{level:?}: {assessment:?}"
+        );
         assert!(!assessment.evidence.as_ref().unwrap().topic_credit_superset);
     }
 
