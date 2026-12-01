@@ -6531,6 +6531,200 @@ impl Drop for SpeculativeSplit {
     }
 }
 
+const S3_NEXT_CANDIDATE_BUDGET_RESERVE: Duration = Duration::from_secs(2);
+
+#[derive(Clone)]
+struct OrderedGateCandidate {
+    ordinal: usize,
+    candidate: Candidate,
+    gate: CandidateGateResult,
+    reason: &'static str,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CandidateLoopStop {
+    Proof,
+    Budget,
+    Exhausted,
+    Cancelled,
+    Deadline,
+}
+
+impl CandidateLoopStop {
+    fn diagnostic_outcome(self) -> &'static str {
+        match self {
+            Self::Proof => "completed",
+            Self::Budget => "budget_exhausted",
+            Self::Exhausted => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Deadline => "deadline",
+        }
+    }
+}
+
+fn next_candidate_budget_allows(
+    deadline: PlaybackDeadline,
+    attempt_index: usize,
+    pinned: bool,
+) -> bool {
+    let remaining = deadline.remaining();
+    !remaining.is_zero()
+        && (pinned || attempt_index == 0 || remaining >= S3_NEXT_CANDIDATE_BUDGET_RESERVE)
+}
+
+fn rank_accepted_provider_candidates(
+    track: &Track,
+    candidates_with_gates: Vec<(usize, Candidate, CandidateGateResult)>,
+    matching_level: crate::recording_match::MatchLevel,
+    failed: &[FailedPlaybackCandidate],
+    attempted_mapping_id: Option<&str>,
+) -> Vec<OrderedGateCandidate> {
+    let mut ranked = candidates_with_gates
+        .into_iter()
+        .filter(|(_, candidate, _)| {
+            !candidate_failed(candidate, failed)
+                && Some(candidate.id.as_str()) != attempted_mapping_id
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by_key(|(ordinal, candidate, gate)| {
+        (
+            policy_matching::priority(track, candidate, *gate, matching_level),
+            *ordinal,
+        )
+    });
+    ranked
+        .into_iter()
+        .map(|(ordinal, candidate, gate)| {
+            let reason = policy_matching::candidate_order_reason(track, &candidate, gate);
+            OrderedGateCandidate {
+                ordinal,
+                candidate,
+                gate,
+                reason,
+            }
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_ranked_provider_candidates(
+    track: &Track,
+    mut gate_filtered: Vec<(usize, Candidate, CandidateGateResult)>,
+    alternative_version_history: &mut AlternativeVersionHistory,
+    trace: &SourceTrace,
+    provider: &str,
+    failures: &mut SerialResolutionFailures,
+    matching_level: crate::recording_match::MatchLevel,
+    failed: &[FailedPlaybackCandidate],
+    attempted_mapping_id: Option<&str>,
+    attempt_limit: usize,
+    total_candidate_attempts: usize,
+    global_attempt_cap: bool,
+    provider_attempt_count: usize,
+) -> Vec<OrderedGateCandidate> {
+    let alt_input = gate_filtered
+        .iter()
+        .map(|(_, candidate, gate)| (candidate.clone(), *gate))
+        .collect::<Vec<_>>();
+    if let Some(competition) = alternative_version_history.observe(&alt_input) {
+        trace.event(
+            "candidate_gate_ambiguous_versions",
+            provider,
+            json!({"versionSignatures":competition.version_signatures,"candidateIds":competition.candidate_ids,"decision":"inspect","reason":"distinct_semantic_versions"}),
+        );
+        failures.had_results = true;
+        failures.record(SOURCE_COMPETING_VERSIONS.to_owned());
+        gate_filtered.retain(|(_, _, gate)| {
+            gate.shared.relationship != crate::recording_match::MatchRelationship::Alternative
+        });
+    }
+    let mut ranked_entries = rank_accepted_provider_candidates(
+        track,
+        gate_filtered,
+        matching_level,
+        failed,
+        attempted_mapping_id,
+    );
+    if global_attempt_cap {
+        let cap = remaining_candidate_attempts(
+            attempt_limit,
+            total_candidate_attempts,
+            global_attempt_cap,
+            provider_attempt_count,
+        );
+        ranked_entries.truncate(cap);
+    }
+    ranked_entries
+}
+
+fn ordered_candidate_diagnostic_rows(
+    track: &Track,
+    entries: &[OrderedGateCandidate],
+) -> Vec<Value> {
+    entries
+        .iter()
+        .take(MAX_CANDIDATE_GATE_ROWS_PER_EVENT)
+        .map(|entry| {
+            let version_conflict = !crate::recording_match::request_has_version_marker(track)
+                && crate::recording_match::candidate_has_version_marker(track, &entry.candidate);
+            let mut row = json!({
+                "ordinal": entry.ordinal,
+                "gate": entry.gate.path.label(),
+                "orderReason": entry.reason,
+                "sharedRelationship": entry.gate.shared.relationship,
+                "sharedAction": entry.gate.shared.action,
+                "topicUploader": crate::recording_match::candidate_is_official_or_verified_artist(&entry.candidate)
+                    || crate::source_fallback::is_topic_playback_candidate(track, &entry.candidate),
+                "versionConflictFlag": version_conflict,
+            });
+            if let Some(url) = crate::playback_diagnostics::public_source_page(&entry.candidate.url) {
+                row["sourcePageUrl"] = json!(url);
+            }
+            row
+        })
+        .collect()
+}
+
+fn emit_candidate_gate_terminal_summary(
+    trace: &SourceTrace,
+    provider: &str,
+    deadline: PlaybackDeadline,
+    total_eligible: usize,
+    tried_rows: &[Value],
+    remaining_entries: &[OrderedGateCandidate],
+    stop_reason: CandidateLoopStop,
+) {
+    let skipped_for_budget = stop_reason == CandidateLoopStop::Budget;
+    let mut rows = tried_rows.to_vec();
+    for entry in remaining_entries {
+        if rows.len() >= MAX_CANDIDATE_GATE_ROWS_PER_EVENT {
+            break;
+        }
+        let mut row = json!({
+            "ordinal": entry.ordinal,
+            "gate": entry.gate.path.label(),
+            "attempted": false,
+        });
+        if skipped_for_budget {
+            row["fingerprintSkip"] = json!("budget");
+        }
+        rows.push(row);
+    }
+    let mut details = json!({
+        "completed": true,
+        "eligible": total_eligible,
+        "attemptCount": tried_rows.len(),
+        "count": remaining_entries.len(),
+        "remainingBudgetMs": deadline.remaining().as_millis().min(u64::MAX as u128) as u64,
+        "outcome": stop_reason.diagnostic_outcome(),
+        "rows": rows,
+    });
+    if skipped_for_budget {
+        details["fingerprintSkip"] = json!("budget");
+    }
+    trace.event("candidate_gate", provider, details);
+}
+
 fn automatic_bandcamp_discovery(
     provider: &str,
     pinned: bool,
@@ -6768,7 +6962,6 @@ async fn resolve_serial(
         ..Default::default()
     };
     let mut tried_linked = false;
-    let mut transient_retry_attempted = false;
     #[cfg(feature = "playback-early-candidate-experiment")]
     let mut early_candidate_attempt: Option<EarlyCandidateAttempt> = None;
     // An enriched duration belongs to its independent catalog proof, not the
@@ -6948,15 +7141,17 @@ async fn resolve_serial(
         } else {
             0
         };
+        let mut ordered_candidates: Vec<OrderedGateCandidate> = Vec::new();
         if alias_pass.retry {
             let _ = trace.await_spotify_track_role_context(track).await;
             let collected = alias_pass.collected(&provider);
             for candidate in &collected {
                 include_candidate_aliases(&mut verified_artist_aliases, track, candidate, None);
             }
-            let mut ranked = collected
+            let gate_filtered = collected
                 .into_iter()
-                .filter_map(|candidate| {
+                .enumerate()
+                .filter_map(|(index, candidate)| {
                     let path = policy_matching::evaluate_with_trace_and_options(
                         track,
                         verified_artist_aliases.tracks(),
@@ -6968,36 +7163,28 @@ async fn resolve_serial(
                         settings.flexible_matching,
                         trace,
                     );
-                    path.accepted().then_some((candidate, path))
+                    path.accepted().then_some((index + 1, candidate, path))
                 })
                 .collect::<Vec<_>>();
-            if let Some(competition) = alternative_version_history.observe(&ranked) {
-                trace.event(
-                    "candidate_gate_ambiguous_versions",
-                    &provider,
-                    json!({"versionSignatures":competition.version_signatures,"candidateIds":competition.candidate_ids,"decision":"inspect","reason":"distinct_semantic_versions"}),
-                );
-                failures.had_results = true;
-                failures.record(SOURCE_COMPETING_VERSIONS.to_owned());
-                ranked.retain(|(_, gate)| {
-                    gate.shared.relationship
-                        != crate::recording_match::MatchRelationship::Alternative
-                });
-            }
-            ranked.sort_by_key(|(candidate, path)| {
-                policy_matching::priority(track, candidate, *path, settings.matching_level)
-            });
-            candidates = eligible_after_webview_failure(
-                ranked.into_iter().map(|(candidate, _)| candidate),
+            ordered_candidates = finalize_ranked_provider_candidates(
+                track,
+                gate_filtered,
+                &mut alternative_version_history,
+                trace,
+                &provider,
+                &mut failures,
+                settings.matching_level,
                 failed,
                 None,
-                remaining_candidate_attempts(
-                    attempt_limit,
-                    total_candidate_attempts,
-                    global_attempt_cap,
-                    provider_attempt_count,
-                ),
+                attempt_limit,
+                total_candidate_attempts,
+                global_attempt_cap,
+                provider_attempt_count,
             );
+            candidates = ordered_candidates
+                .iter()
+                .map(|entry| entry.candidate.clone())
+                .collect();
         }
         if alias_pass.retry
             && candidates.is_empty()
@@ -7041,9 +7228,10 @@ async fn resolve_serial(
                                 None,
                             );
                         }
-                        let mut ranked = found
+                        let gate_filtered = found
                             .into_iter()
-                            .filter_map(|candidate| {
+                            .enumerate()
+                            .filter_map(|(index, candidate)| {
                                 let gate = policy_matching::evaluate_with_trace_and_options(
                                     track,
                                     verified_artist_aliases.tracks(),
@@ -7055,41 +7243,28 @@ async fn resolve_serial(
                                     settings.flexible_matching,
                                     trace,
                                 );
-                                gate.accepted().then_some((candidate, gate))
+                                gate.accepted().then_some((index + 1, candidate, gate))
                             })
                             .collect::<Vec<_>>();
-                        if let Some(competition) = alternative_version_history.observe(&ranked) {
-                            trace.event(
-                                "candidate_gate_ambiguous_versions",
-                                &provider,
-                                json!({"versionSignatures":competition.version_signatures,"candidateIds":competition.candidate_ids,"decision":"inspect","reason":"distinct_semantic_versions"}),
-                            );
-                            failures.had_results = true;
-                            failures.record(SOURCE_COMPETING_VERSIONS.to_owned());
-                            ranked.retain(|(_, gate)| {
-                                gate.shared.relationship
-                                    != crate::recording_match::MatchRelationship::Alternative
-                            });
-                        }
-                        ranked.sort_by_key(|(candidate, gate)| {
-                            policy_matching::priority(
-                                track,
-                                candidate,
-                                *gate,
-                                settings.matching_level,
-                            )
-                        });
-                        candidates = eligible_after_webview_failure(
-                            ranked.into_iter().map(|(candidate, _)| candidate),
+                        ordered_candidates = finalize_ranked_provider_candidates(
+                            track,
+                            gate_filtered,
+                            &mut alternative_version_history,
+                            trace,
+                            &provider,
+                            &mut failures,
+                            settings.matching_level,
                             failed,
                             None,
-                            remaining_candidate_attempts(
-                                attempt_limit,
-                                total_candidate_attempts,
-                                global_attempt_cap,
-                                provider_attempt_count,
-                            ),
+                            attempt_limit,
+                            total_candidate_attempts,
+                            global_attempt_cap,
+                            provider_attempt_count,
                         );
+                        candidates = ordered_candidates
+                            .iter()
+                            .map(|entry| entry.candidate.clone())
+                            .collect();
                     }
                     Err(error) if *cancel.borrow() || error == "Cancelled" => {
                         return Err("Cancelled".into());
@@ -7612,7 +7787,9 @@ async fn resolve_serial(
                 let mut alias_rejections = Vec::new();
                 let gate_filtered = found
                     .into_iter()
-                    .filter_map(|candidate| {
+                    .enumerate()
+                    .filter_map(|(index, candidate)| {
+                        let ordinal = index + 1;
                         let (path, shared_diagnostic) = if gate_evidence.is_some() {
                             let (path, diagnostic) =
                                 policy_matching::evaluate_with_diagnostics_trace_and_options(
@@ -7661,17 +7838,21 @@ async fn resolve_serial(
                         {
                             alias_rejections.push(candidate.clone());
                         }
-                        path.accepted().then_some((candidate, path))
+                        path.accepted().then_some((ordinal, candidate, path))
                     })
                     .collect::<Vec<_>>();
                 (gate_evidence, gate_filtered, alias_rejections)
             };
             let (mut gate_evidence, mut gate_filtered, mut alias_rejections) = evaluate_gate(found);
             if role_pending_at_first_score {
+                let split_input = gate_filtered
+                    .iter()
+                    .map(|(_, candidate, path)| (candidate.clone(), *path))
+                    .collect::<Vec<_>>();
                 if let Some(leading) = speculative_split_candidate(
                     track,
                     &settings,
-                    &gate_filtered,
+                    &split_input,
                     failed,
                     attempted_mapping_id.as_deref(),
                     pinned,
@@ -7705,44 +7886,37 @@ async fn resolve_serial(
             for candidate in &alias_rejections {
                 alias_pass.remember(candidate);
             }
-            if let Some(competition) = alternative_version_history.observe(&gate_filtered) {
-                trace.event(
-                    "candidate_gate_ambiguous_versions",
-                    &provider,
-                    json!({"versionSignatures":competition.version_signatures,"candidateIds":competition.candidate_ids,"decision":"inspect","reason":"distinct_semantic_versions"}),
-                );
-                failures.had_results = true;
-                failures.record(SOURCE_COMPETING_VERSIONS.to_owned());
-                gate_filtered.retain(|(_, gate)| {
-                    gate.shared.relationship
-                        != crate::recording_match::MatchRelationship::Alternative
-                });
-            }
             // Evaluate every collected row before spending either extraction
             // slot. Early provisional matches must not hide a later candidate
             // that already satisfies recording identity and catalog duration.
-            gate_filtered.sort_by_key(|(candidate, path)| {
-                policy_matching::priority(track, candidate, *path, settings.matching_level)
-            });
-            let alias_lookahead_candidate = gate_filtered
-                .first()
-                .filter(|(_, gate)| {
-                    gate.path == CandidateGatePath::PolicyInspect && gate.artist_alias_lookahead
-                })
-                .map(|(candidate, _)| candidate.clone());
-            let gate_filtered = gate_filtered.into_iter().map(|(candidate, _)| candidate);
-
-            candidates.extend(eligible_after_webview_failure(
+            let ranked_entries = finalize_ranked_provider_candidates(
+                track,
                 gate_filtered,
+                &mut alternative_version_history,
+                trace,
+                &provider,
+                &mut failures,
+                settings.matching_level,
                 failed,
                 attempted_mapping_id.as_deref(),
-                remaining_candidate_attempts(
-                    attempt_limit,
-                    total_candidate_attempts,
-                    global_attempt_cap,
-                    provider_attempt_count,
-                ),
-            ));
+                attempt_limit,
+                total_candidate_attempts,
+                global_attempt_cap,
+                provider_attempt_count,
+            );
+            let alias_lookahead_candidate = ranked_entries
+                .first()
+                .filter(|entry| {
+                    entry.gate.path == CandidateGatePath::PolicyInspect
+                        && entry.gate.artist_alias_lookahead
+                })
+                .map(|entry| entry.candidate.clone());
+            ordered_candidates = ranked_entries;
+            candidates.extend(
+                ordered_candidates
+                    .iter()
+                    .map(|entry| entry.candidate.clone()),
+            );
             if alias_lookahead_candidate.as_ref().is_some_and(|candidate| {
                 candidates
                     .first()
@@ -7945,6 +8119,9 @@ async fn resolve_serial(
                 candidates.retain(|candidate| {
                     !same_candidate_search_row(candidate, &early.search_candidate)
                 });
+                ordered_candidates.retain(|entry| {
+                    !same_candidate_search_row(&entry.candidate, &early.search_candidate)
+                });
             }
             trace.event(
                 "early_candidate_final_rank",
@@ -7953,26 +8130,94 @@ async fn resolve_serial(
             );
         }
 
-        let attempt_count = candidates.len();
+        let mut candidate_entries = if !ordered_candidates.is_empty() {
+            candidates.clear();
+            std::mem::take(&mut ordered_candidates)
+        } else {
+            let fallback_gate = CandidateGateResult {
+                path: CandidateGatePath::PolicyInspect,
+                shared: policy_matching::SharedEvidenceRank {
+                    relationship: crate::recording_match::MatchRelationship::Unresolved,
+                    action: crate::recording_match::MatchAction::Inspect,
+                    proof_strength: crate::recording_match::ProofStrength::MetadataOnly,
+                    ambiguity_count: 0,
+                    alternative_category: 0,
+                },
+                artist_alias_lookahead: false,
+            };
+            candidates
+                .drain(..)
+                .enumerate()
+                .map(|(index, candidate)| OrderedGateCandidate {
+                    ordinal: index + 1,
+                    reason: policy_matching::candidate_order_reason(
+                        track,
+                        &candidate,
+                        fallback_gate,
+                    ),
+                    candidate,
+                    gate: fallback_gate,
+                })
+                .collect()
+        };
+        let attempt_count = candidate_entries.len();
+        let ordered_rows = ordered_candidate_diagnostic_rows(track, &candidate_entries);
         trace.event(
             "candidate_gate",
             &provider,
-            json!({"eligible":attempt_count}),
+            json!({
+                "eligible": attempt_count,
+                "rows": ordered_rows,
+            }),
         );
-        failures.had_results |= !candidates.is_empty();
-        for (attempt, mut candidate) in candidates.drain(..).enumerate() {
-            if provider_attempt_count >= attempt_limit
-                || (global_attempt_cap && total_candidate_attempts >= attempt_limit)
-            {
-                break;
-            }
+        failures.had_results |= !candidate_entries.is_empty();
+        let mut tried_rows = Vec::new();
+        let mut stop_reason: Option<CandidateLoopStop> = None;
+        let mut next_queue_index = 0usize;
+        for attempt in 0..candidate_entries.len() {
             if *cancel.borrow() {
+                stop_reason = Some(CandidateLoopStop::Cancelled);
+                emit_candidate_gate_terminal_summary(
+                    trace,
+                    &provider,
+                    deadline,
+                    attempt_count,
+                    &tried_rows,
+                    &candidate_entries[attempt..],
+                    CandidateLoopStop::Cancelled,
+                );
                 return Err("Cancelled".into());
             }
-            if deadline.remaining().is_zero() {
-                failures.record(PLAYBACK_DEADLINE_MESSAGE.to_owned());
+            let queued_candidate = &candidate_entries[attempt].candidate;
+            // A catalog refresh can verify a previously extracted candidate
+            // again using the same metadata. Only a fresh extraction needs a
+            // remaining slot, and the acquisition path still reserves it.
+            let can_try = pinned
+                || trace.can_spend_extraction_for(&provider)
+                || (!trace.recorded_acquisition_attempt
+                    && !crate::bandcamp::needs_fresh_exact_source(track, queued_candidate)
+                    && acquisition.has_current_playback_metadata(queued_candidate, &settings));
+            if !next_candidate_budget_allows(deadline, attempt, pinned)
+                || !can_try
+                || (global_attempt_cap && total_candidate_attempts >= attempt_limit)
+            {
+                if deadline.remaining().is_zero() {
+                    failures.record(PLAYBACK_DEADLINE_MESSAGE.to_owned());
+                    stop_reason = Some(CandidateLoopStop::Deadline);
+                } else {
+                    stop_reason = Some(CandidateLoopStop::Budget);
+                }
+                next_queue_index = attempt;
                 break;
             }
+            next_queue_index = attempt + 1;
+            let entry = &mut candidate_entries[attempt];
+            let candidate_ordinal = entry.ordinal;
+            let candidate_gate = entry.gate;
+            let mut candidate = entry.candidate.clone();
+            let mut transient_retry_attempted = false;
+            let mut candidate_attempts = 1usize;
+            next_queue_index = attempt + 1;
             total_candidate_attempts += 1;
             provider_attempt_count += 1;
             alias_pass.attempted(&provider);
@@ -8020,6 +8265,21 @@ async fn resolve_serial(
                         candidate.title = title.clone();
                     }
                     candidate.duration_seconds = audio.duration_seconds;
+                    tried_rows.push(json!({
+                        "ordinal": candidate_ordinal,
+                        "gate": candidate_gate.path.label(),
+                        "attempted": true,
+                        "ok": true,
+                    }));
+                    emit_candidate_gate_terminal_summary(
+                        trace,
+                        &provider,
+                        deadline,
+                        attempt_count,
+                        &tried_rows,
+                        &candidate_entries[attempt + 1..],
+                        CandidateLoopStop::Proof,
+                    );
                     // Explicit source proof is not a catalog crosswalk. Never
                     // persist a mapping or pretend unknown chapters are empty.
                     return Ok(ResolvedSource {
@@ -8052,7 +8312,7 @@ async fn resolve_serial(
             trace.event(
                 "extract_and_validate_start",
                 &provider,
-                json!({"attempt":attempt+1,"sourcePageUrl":candidate.url,"sourceFingerprint":source_diagnostic_fingerprint(&candidate),"trackFingerprint":recording_identity_fingerprint(track)}),
+                json!({"attempt":attempt+1,"ordinal":candidate_ordinal,"sourcePageUrl":candidate.url,"sourceFingerprint":source_diagnostic_fingerprint(&candidate),"trackFingerprint":recording_identity_fingerprint(track)}),
             );
             let prepared_alternate = std::sync::Arc::new(std::sync::Mutex::new(None));
             let mut extracted_identity_rejected = false;
@@ -8402,7 +8662,7 @@ async fn resolve_serial(
             trace.event(
                 "extract_and_validate_end",
                 &provider,
-                json!({"attempt":attempt+1,"ok":resolved.is_ok(),"sourcePageUrl":candidate.url,"sourceFingerprint":source_diagnostic_fingerprint(&candidate),"trackFingerprint":recording_identity_fingerprint(track)}),
+                json!({"attempt":attempt+1,"ordinal":candidate_ordinal,"ok":resolved.is_ok(),"sourcePageUrl":candidate.url,"sourceFingerprint":source_diagnostic_fingerprint(&candidate),"trackFingerprint":recording_identity_fingerprint(track)}),
             );
             if resolved.as_ref().is_err_and(|error| {
                 excludes_candidate_after_failed_attempt(error, extracted_identity_rejected)
@@ -8432,6 +8692,21 @@ async fn resolve_serial(
                         .or(candidate.duration_seconds)
                         .filter(|value| value.is_finite() && *value >= 0.);
                     let quality = resolved_audio_quality(track, &candidate, &audio);
+                    tried_rows.push(json!({
+                        "ordinal": candidate_ordinal,
+                        "gate": candidate_gate.path.label(),
+                        "attempted": true,
+                        "ok": true,
+                    }));
+                    emit_candidate_gate_terminal_summary(
+                        trace,
+                        &provider,
+                        deadline,
+                        attempt_count,
+                        &tried_rows,
+                        &candidate_entries[attempt + 1..],
+                        CandidateLoopStop::Proof,
+                    );
                     return Ok(ResolvedSource {
                         origin: ResolvedSourceOrigin::Existing,
                         source: AudioSource {
@@ -8461,9 +8736,10 @@ async fn resolve_serial(
                     if candidate.provider != "bandcamp"
                         && attempt_limit > 1
                         && !transient_retry_attempted
-                        && provider_attempt_count < attempt_limit
+                        && candidate_attempts < attempt_limit
                         && (!selected_candidate_present
                             || trace.extraction_attempts_used() < attempt_limit)
+                        && (pinned || trace.can_spend_extraction_for(&provider))
                         && can_retry_same_candidate(&error, deadline) =>
                 {
                     trace.note_source_failure_timed(
@@ -8481,6 +8757,7 @@ async fn resolve_serial(
                     // even launch (for example, a shared extraction budget).
                     failures.record(error.clone());
                     transient_retry_attempted = true;
+                    candidate_attempts += 1;
                     alias_pass.attempted(&provider);
                     provider_attempt_count += 1;
                     total_candidate_attempts += 1;
@@ -8535,6 +8812,12 @@ async fn resolve_serial(
                                     "The resolved audio source did not retain the pinned provider recording".into(),
                                     fresh_retry_started.elapsed(),
                                 );
+                                tried_rows.push(json!({
+                                    "ordinal": candidate_ordinal,
+                                    "gate": candidate_gate.path.label(),
+                                    "attempted": true,
+                                    "ok": false,
+                                }));
                                 continue;
                             }
                             bind_linked_soundcloud_provider_id(&mut candidate, &audio);
@@ -8561,6 +8844,12 @@ async fn resolve_serial(
                                     "The resolved audio source identity does not match this recording".into(),
                                     fresh_retry_started.elapsed(),
                                 );
+                                tried_rows.push(json!({
+                                    "ordinal": candidate_ordinal,
+                                    "gate": candidate_gate.path.label(),
+                                    "attempted": true,
+                                    "ok": false,
+                                }));
                                 continue;
                             };
                             let audio = match acquisition
@@ -8581,6 +8870,12 @@ async fn resolve_serial(
                                         error,
                                         fresh_retry_started.elapsed(),
                                     );
+                                    tried_rows.push(json!({
+                                        "ordinal": candidate_ordinal,
+                                        "gate": candidate_gate.path.label(),
+                                        "attempted": true,
+                                        "ok": false,
+                                    }));
                                     continue;
                                 }
                             };
@@ -8599,6 +8894,21 @@ async fn resolve_serial(
                                 .or(candidate.duration_seconds)
                                 .filter(|value| value.is_finite() && *value >= 0.);
                             let quality = resolved_audio_quality(track, &candidate, &audio);
+                            tried_rows.push(json!({
+                                "ordinal": candidate_ordinal,
+                                "gate": candidate_gate.path.label(),
+                                "attempted": true,
+                                "ok": true,
+                            }));
+                            emit_candidate_gate_terminal_summary(
+                                trace,
+                                &provider,
+                                deadline,
+                                attempt_count,
+                                &tried_rows,
+                                &candidate_entries[attempt + 1..],
+                                CandidateLoopStop::Proof,
+                            );
                             return Ok(ResolvedSource {
                                 origin: ResolvedSourceOrigin::Existing,
                                 source: AudioSource {
@@ -8638,6 +8948,12 @@ async fn resolve_serial(
                                 ),
                             );
                             failures.record(retry_error);
+                            tried_rows.push(json!({
+                                "ordinal": candidate_ordinal,
+                                "gate": candidate_gate.path.label(),
+                                "attempted": true,
+                                "ok": false,
+                            }));
                             if pinned {
                                 break;
                             }
@@ -8645,11 +8961,6 @@ async fn resolve_serial(
                     }
                 }
                 Err(error) => {
-                    trace.event(
-                        "extract_and_validate_end",
-                        &provider,
-                        json!({"attempt":attempt+1,"ok":false,"sourcePageUrl":candidate.url,"sourceFingerprint":source_diagnostic_fingerprint(&candidate),"trackFingerprint":recording_identity_fingerprint(track)}),
-                    );
                     trace.note_source_failure_timed(
                         &provider,
                         &error,
@@ -8662,8 +8973,26 @@ async fn resolve_serial(
                         ),
                     );
                     failures.record(error);
+                    tried_rows.push(json!({
+                        "ordinal": candidate_ordinal,
+                        "gate": candidate_gate.path.label(),
+                        "attempted": true,
+                        "ok": false,
+                    }));
                 }
             }
+        }
+        if attempt_count > 0 {
+            let final_stop = stop_reason.unwrap_or(CandidateLoopStop::Exhausted);
+            emit_candidate_gate_terminal_summary(
+                trace,
+                &provider,
+                deadline,
+                attempt_count,
+                &tried_rows,
+                &candidate_entries[next_queue_index..],
+                final_stop,
+            );
         }
         // A pinned video, chapter, or user-selected source must never switch recordings.
         if pinned && (tried_linked || attempt_count > 0) {
@@ -24598,5 +24927,733 @@ mod prepared_search_result_tests {
             crate::playback_diagnostics::preparation_kind("native-1"),
             None
         );
+    }
+
+    mod s8_candidate_order_fixtures {
+        use super::*;
+        use std::sync::atomic::Ordering;
+
+        fn spotify_track(
+            id: &str,
+            artist: &str,
+            title: &str,
+            album: &str,
+            duration_s: f64,
+        ) -> Track {
+            Track {
+                id: format!("spotify:{id}"),
+                provider: "spotify".into(),
+                provider_id: id.into(),
+                source_url: format!("https://open.spotify.com/track/{id}"),
+                artist: artist.into(),
+                title: title.into(),
+                album: Some(album.into()),
+                duration_seconds: Some(duration_s),
+                provenance: json!({
+                    "catalog": {
+                        "provider": "spotify",
+                        "providerId": id,
+                        "verified": true,
+                        "artistCount": 1,
+                        "artists": [{"name": artist, "provider": "spotify"}]
+                    }
+                }),
+                ..Track::default()
+            }
+        }
+
+        fn youtube_candidate(
+            video_id: &str,
+            title: &str,
+            uploader: &str,
+            duration_s: f64,
+            topic: bool,
+        ) -> Candidate {
+            Candidate {
+                id: format!("youtube:{video_id}"),
+                provider: "youtube".into(),
+                title: title.into(),
+                url: format!("https://www.youtube.com/watch?v={video_id}"),
+                uploader: Some(uploader.into()),
+                duration_seconds: Some(duration_s),
+                confidence: "high".into(),
+                permission: "unknown".into(),
+                source_metadata: Some(json!({
+                    "provider": "youtube",
+                    "channel": uploader,
+                    "uploader": uploader,
+                    "is_topic": topic,
+                })),
+                ..Candidate::default()
+            }
+        }
+
+        async fn run_s8_youtube_fixture(
+            track: &Track,
+            candidates: Vec<Candidate>,
+            audio: acquisition::PreviewAudio,
+            matching_level: crate::recording_match::MatchLevel,
+            flexible_matching: crate::recording_match::FlexibleMatchingOptions,
+            budget: Duration,
+            extraction_ceiling: usize,
+        ) -> (
+            Result<ResolvedSource, String>,
+            Vec<Value>,
+            Arc<acquisition::RecoveryAcquisitionFixture>,
+        ) {
+            let directory = tempfile::tempdir().unwrap();
+            let store = Arc::new(Store::open(&directory.path().join("s8-fixture.sqlite")).unwrap());
+            let mut settings = store.settings().unwrap();
+            settings.preferred_streaming_source = "youtube".into();
+            settings.streaming_fallback_enabled = false;
+            settings.matching_level = matching_level;
+            settings.flexible_matching = flexible_matching;
+            store.save_settings(&settings).unwrap();
+
+            let deadline = PlaybackDeadline::after(budget);
+            let fixture = Arc::new(acquisition::RecoveryAcquisitionFixture {
+                audio,
+                roles: None,
+                request: track.clone(),
+                deadline: deadline.instant(),
+                allow_earlier_deadline: true,
+                role_reads: Default::default(),
+                extractions: Default::default(),
+                validations: Default::default(),
+                hold_extraction: false,
+                extraction_started: Default::default(),
+            });
+            let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
+            let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
+                .with_recovery_fixture_for_test(fixture.clone());
+
+            let events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+            let sink_events = events.clone();
+            let mut trace =
+                SourceTrace::new(None, None, None).with_test_sink(Arc::new(move |payload| {
+                    sink_events.lock().unwrap().push(payload);
+                }));
+            trace.extraction_ceiling = extraction_ceiling;
+
+            let mut pass = AliasResolutionPass::default();
+            pass.retry = true;
+            *pass.rejected.lock().unwrap() = candidates;
+            let (_tx, cancel) = watch::channel(false);
+            let result = Box::pin(resolve_serial(
+                &store,
+                &manager,
+                track,
+                None,
+                cancel,
+                settings,
+                &trace,
+                &[],
+                deadline,
+                extraction_ceiling.max(2),
+                &pass,
+            ))
+            .await;
+            let captured = events.lock().unwrap().clone();
+            (result, captured, fixture)
+        }
+
+        fn events_with_phase<'a>(events: &'a [Value], phase: &str) -> Vec<&'a Value> {
+            events
+                .iter()
+                .filter(|event| event["phase"] == phase)
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn s8_bel_ami_prefers_proven_topic_over_live_2025_end_to_end() {
+            let track = spotify_track(
+                "5w2s8BelAmiTrack000001",
+                "Lamomali",
+                "Bel ami",
+                "Lamomali",
+                228.0,
+            );
+            // Ordinal 1 & 2 are weaker non-Topic/mismatched-runtime candidates;
+            // Ordinal 3 is Topic "Bel ami" (229s); Ordinal 4 is "(Live 2025)" (238s).
+            let mut weak_early = youtube_candidate(
+                "weak0000001",
+                "Bel ami (Lamomali)",
+                "Fan Archive",
+                228.0,
+                false,
+            );
+            weak_early.source_metadata = Some(json!({
+                "provider": "youtube",
+                "channel": "Fan Archive",
+                "album": "Lamomali",
+            }));
+            let weak_second = youtube_candidate(
+                "weak0000002",
+                "Lamomali - Bel ami",
+                "Another Uploader",
+                238.0,
+                false,
+            );
+            let topic_canonical =
+                youtube_candidate("sgmPxoES4r8", "Bel ami", "Lamomali - Topic", 229.0, true);
+            let mut live_2025 = youtube_candidate(
+                "HjU4nGa-qnU",
+                "Bel ami (Live 2025)",
+                "Concert Clipper",
+                238.0,
+                false,
+            );
+            live_2025.source_metadata = Some(json!({
+                "provider": "youtube",
+                "channel": "Concert Clipper",
+                "album": "Lamomali",
+            }));
+
+            let audio = acquisition::PreviewAudio {
+                url: "https://fixture.invalid/bel-ami.webm".into(),
+                mime_type: "audio/webm".into(),
+                codec: None,
+                bitrate_kbps: None,
+                duration_seconds: Some(229.0),
+                source_metadata: Some(json!({
+                    "provider": "youtube",
+                    "artist": "Lamomali",
+                    "channel": "Lamomali - Topic",
+                    "uploader": "Lamomali - Topic",
+                    "is_topic": true,
+                })),
+                resolved_title: Some("Bel ami".into()),
+                resolved_provider_id: Some("sgmPxoES4r8".into()),
+                chapters: None,
+                selected_format_id: None,
+                selected_format_has_video: false,
+                expected_content_length: None,
+                provider_session: None,
+                headers: vec![],
+            };
+
+            let flexible = crate::recording_match::FlexibleMatchingOptions {
+                allow_other_performances: true,
+                allow_different_lengths: true,
+                ..Default::default()
+            };
+            let live_assessment = crate::recording_match::assess_with_options(
+                &track,
+                &live_2025,
+                crate::recording_match::MatchLevel::Balanced,
+                crate::recording_match::MatchStage::Search,
+                &flexible,
+            );
+            assert_eq!(
+                live_assessment.dimensions.version,
+                crate::recording_match::Comparison::Conflict
+            );
+            assert_eq!(
+                live_assessment.action,
+                crate::recording_match::MatchAction::Reject
+            );
+            let (result, events, fixture) = run_s8_youtube_fixture(
+                &track,
+                vec![weak_early, weak_second, topic_canonical, live_2025],
+                audio,
+                crate::recording_match::MatchLevel::Balanced,
+                flexible,
+                Duration::from_secs(20),
+                2,
+            )
+            .await;
+
+            let resolved = result.expect("Bel ami should resolve canonical Topic candidate");
+            assert_eq!(resolved.candidate.unwrap().id, "youtube:sgmPxoES4r8");
+            assert_eq!(fixture.extractions.load(Ordering::SeqCst), 1);
+            assert_eq!(fixture.validations.load(Ordering::SeqCst), 1);
+
+            let gate_events = events_with_phase(&events, "candidate_gate");
+            assert_eq!(gate_events.len(), 2);
+            let chosen = &gate_events[0]["details"];
+            assert_eq!(chosen["rows"][0]["ordinal"], 3);
+            // The synthetic request has complete agreeing credits and exact
+            // runtime evidence. Both this Exact gate and the live Probable
+            // gate outrank inspection; the full proof is checked below.
+            assert!(matches!(
+                (
+                    chosen["rows"][0]["gate"].as_str(),
+                    chosen["rows"][0]["orderReason"].as_str()
+                ),
+                (Some("policy_exact"), Some("policy_exact_topic"))
+                    | (Some("policy_probable"), Some("policy_probable_topic"))
+            ));
+            assert_eq!(chosen["rows"][0]["topicUploader"], true);
+            assert_eq!(chosen["rows"][0]["versionConflictFlag"], false);
+            assert!(chosen["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["ordinal"] != 4
+                    || (row["gate"] == "policy_inspect" && row["versionConflictFlag"] == true)));
+            let identity_checks = events_with_phase(&events, "full_identity_check");
+            assert_eq!(identity_checks.len(), 1);
+            let proof = &identity_checks[0]["details"];
+            assert_eq!(proof["ok"], true);
+            assert!(matches!(
+                proof["proofKind"].as_str(),
+                Some("topic_credit_superset" | "recording" | "verified_extractor")
+            ));
+
+            let extract_starts = events_with_phase(&events, "extract_and_validate_start");
+            assert_eq!(extract_starts.len(), 1);
+            assert_eq!(extract_starts[0]["details"]["ordinal"], 3);
+
+            let summary = &gate_events[1]["details"];
+            assert_eq!(summary["completed"], true);
+            assert_eq!(summary["outcome"], "completed");
+            assert_eq!(summary["attemptCount"], 1);
+            assert_eq!(summary["rows"][0]["ordinal"], 3);
+            assert_eq!(summary["rows"][0]["attempted"], true);
+            assert_eq!(summary["rows"][0]["ok"], true);
+        }
+
+        #[tokio::test]
+        async fn s8_fallback_tries_next_accepted_candidate_after_identity_failure() {
+            let track = spotify_track(
+                "5w2s8FallbackTrack002",
+                "Quantic",
+                "Infinite Sunset",
+                "Magnetica",
+                220.0,
+            );
+            let first = youtube_candidate(
+                "ordinal1bad",
+                "Quantic - Infinite Sunset",
+                "Quantic - Topic",
+                220.0,
+                true,
+            );
+            let second = youtube_candidate(
+                "ordinal2good",
+                "Infinite Sunset",
+                "Quantic - Topic",
+                220.0,
+                true,
+            );
+            let audio = acquisition::PreviewAudio {
+                url: "https://fixture.invalid/infinite-sunset.webm".into(),
+                mime_type: "audio/webm".into(),
+                codec: None,
+                bitrate_kbps: None,
+                duration_seconds: Some(220.0),
+                source_metadata: Some(json!({
+                    "provider": "youtube",
+                    "artist": "Quantic",
+                    "channel": "Quantic - Topic",
+                    "uploader": "Quantic - Topic",
+                    "is_topic": true,
+                })),
+                resolved_title: Some("Infinite Sunset".into()),
+                resolved_provider_id: Some("ordinal2good".into()),
+                chapters: None,
+                selected_format_id: None,
+                selected_format_has_video: false,
+                expected_content_length: None,
+                provider_session: None,
+                headers: vec![],
+            };
+
+            let (result, events, fixture) = run_s8_youtube_fixture(
+                &track,
+                vec![first, second],
+                audio,
+                crate::recording_match::MatchLevel::Balanced,
+                Default::default(),
+                Duration::from_secs(20),
+                2,
+            )
+            .await;
+
+            let resolved = result.expect("fallback should succeed on ordinal 2");
+            assert_eq!(resolved.candidate.unwrap().id, "youtube:ordinal2good");
+            assert_eq!(fixture.extractions.load(Ordering::SeqCst), 2);
+            assert_eq!(fixture.validations.load(Ordering::SeqCst), 1);
+
+            let gate_events = events_with_phase(&events, "candidate_gate");
+            assert_eq!(gate_events.len(), 2);
+            assert_eq!(gate_events[0]["details"]["eligible"], 2);
+            assert_eq!(gate_events[0]["details"]["rows"][0]["ordinal"], 1);
+            assert_eq!(gate_events[0]["details"]["rows"][1]["ordinal"], 2);
+
+            let starts = events_with_phase(&events, "extract_and_validate_start");
+            let ends = events_with_phase(&events, "extract_and_validate_end");
+            assert_eq!(starts.len(), 2);
+            assert_eq!(ends.len(), 2);
+            assert_eq!(starts[0]["details"]["ordinal"], 1);
+            assert_eq!(starts[1]["details"]["ordinal"], 2);
+            assert_eq!(ends[0]["details"]["ordinal"], 1);
+            assert_eq!(ends[0]["details"]["ok"], false);
+
+            let summary = &gate_events[1]["details"];
+            assert_eq!(summary["completed"], true);
+            assert_eq!(summary["outcome"], "completed");
+            assert_eq!(summary["attemptCount"], 2);
+            assert_eq!(summary["rows"][0]["ordinal"], 1);
+            assert_eq!(summary["rows"][0]["attempted"], true);
+            assert_eq!(summary["rows"][0]["ok"], false);
+            assert_eq!(summary["rows"][1]["ordinal"], 2);
+            assert_eq!(summary["rows"][1]["attempted"], true);
+            assert_eq!(summary["rows"][1]["ok"], true);
+        }
+
+        #[tokio::test]
+        async fn s8_budget_stops_before_next_candidate_when_s3_reserve_missing() {
+            let track = spotify_track(
+                "5w2s8BudgetTrack00003",
+                "Quantic",
+                "Infinite Sunset",
+                "Magnetica",
+                220.0,
+            );
+            let first = youtube_candidate(
+                "ordinal1fail",
+                "Quantic - Infinite Sunset",
+                "Quantic - Topic",
+                220.0,
+                true,
+            );
+            let second = youtube_candidate(
+                "ordinal2skipped",
+                "Infinite Sunset",
+                "Quantic - Topic",
+                220.0,
+                true,
+            );
+            let audio = acquisition::PreviewAudio {
+                url: "https://fixture.invalid/infinite-sunset.webm".into(),
+                mime_type: "audio/webm".into(),
+                codec: None,
+                bitrate_kbps: None,
+                duration_seconds: Some(220.0),
+                source_metadata: Some(json!({
+                    "provider": "youtube",
+                    "artist": "Quantic",
+                    "channel": "Quantic - Topic",
+                    "uploader": "Quantic - Topic",
+                    "is_topic": true,
+                })),
+                resolved_title: Some("Infinite Sunset".into()),
+                resolved_provider_id: Some("different_id".into()),
+                chapters: None,
+                selected_format_id: None,
+                selected_format_has_video: false,
+                expected_content_length: None,
+                provider_session: None,
+                headers: vec![],
+            };
+
+            let (result, events, fixture) = run_s8_youtube_fixture(
+                &track,
+                vec![first, second],
+                audio,
+                crate::recording_match::MatchLevel::Balanced,
+                Default::default(),
+                Duration::from_millis(900),
+                2,
+            )
+            .await;
+
+            assert!(result.is_err());
+            assert_eq!(fixture.extractions.load(Ordering::SeqCst), 1);
+            assert_eq!(fixture.validations.load(Ordering::SeqCst), 0);
+
+            let gate_events = events_with_phase(&events, "candidate_gate");
+            assert_eq!(gate_events.len(), 2);
+            let summary = &gate_events[1]["details"];
+            assert_eq!(summary["completed"], true);
+            assert_eq!(summary["outcome"], "budget_exhausted");
+            assert_eq!(summary["fingerprintSkip"], "budget");
+            assert_eq!(summary["attemptCount"], 1);
+            assert_eq!(summary["count"], 1);
+            assert_eq!(summary["rows"][0]["ordinal"], 1);
+            assert_eq!(summary["rows"][0]["attempted"], true);
+            assert_eq!(summary["rows"][0]["ok"], false);
+            assert_eq!(summary["rows"][1]["ordinal"], 2);
+            assert_eq!(summary["rows"][1]["attempted"], false);
+            assert_eq!(summary["rows"][1]["fingerprintSkip"], "budget");
+        }
+
+        #[tokio::test]
+        async fn s8_regression_single_candidate_keeps_single_attempt() {
+            let track = spotify_track(
+                "5w2s8SingleTrack00004",
+                "Quantic",
+                "Infinite Sunset",
+                "Magnetica",
+                220.0,
+            );
+            let single = youtube_candidate(
+                "singleok001",
+                "Infinite Sunset",
+                "Quantic - Topic",
+                220.0,
+                true,
+            );
+            let audio = acquisition::PreviewAudio {
+                url: "https://fixture.invalid/single.webm".into(),
+                mime_type: "audio/webm".into(),
+                codec: None,
+                bitrate_kbps: None,
+                duration_seconds: Some(220.0),
+                source_metadata: Some(json!({
+                    "provider": "youtube",
+                    "artist": "Quantic",
+                    "channel": "Quantic - Topic",
+                    "uploader": "Quantic - Topic",
+                    "is_topic": true,
+                })),
+                resolved_title: Some("Infinite Sunset".into()),
+                resolved_provider_id: Some("singleok001".into()),
+                chapters: None,
+                selected_format_id: None,
+                selected_format_has_video: false,
+                expected_content_length: None,
+                provider_session: None,
+                headers: vec![],
+            };
+
+            let (result, events, fixture) = run_s8_youtube_fixture(
+                &track,
+                vec![single],
+                audio,
+                crate::recording_match::MatchLevel::Balanced,
+                Default::default(),
+                Duration::from_secs(20),
+                2,
+            )
+            .await;
+
+            let resolved = result.expect("single candidate should resolve cleanly");
+            assert_eq!(resolved.candidate.unwrap().id, "youtube:singleok001");
+            assert_eq!(fixture.extractions.load(Ordering::SeqCst), 1);
+            assert_eq!(fixture.validations.load(Ordering::SeqCst), 1);
+
+            let gate_events = events_with_phase(&events, "candidate_gate");
+            assert_eq!(gate_events.len(), 2);
+            assert_eq!(gate_events[0]["details"]["eligible"], 1);
+            assert_eq!(gate_events[0]["details"]["rows"][0]["ordinal"], 1);
+            assert_eq!(gate_events[1]["details"]["outcome"], "completed");
+            assert_eq!(gate_events[1]["details"]["attemptCount"], 1);
+        }
+
+        #[tokio::test]
+        async fn s8_local_first_and_chosen_source_still_win_over_stronger_stream_candidate() {
+            // Confirm priority() also ranks stronger PolicyProbable Topic ahead of Inspect.
+            let base_track = spotify_track(
+                "5w2s8LocalChosen0001",
+                "Cécile Corbel",
+                "Bel ami",
+                "Les chansons de Sophie",
+                228.0,
+            );
+            let chosen_weak =
+                youtube_candidate("chosenweak1", "Bel ami", "Random Channel", 234.0, false);
+            let strong_topic = youtube_candidate(
+                "sgmPxoES4r8",
+                "Bel ami",
+                "Cécile Corbel - Topic",
+                229.0,
+                true,
+            );
+
+            // 1. Valid local asset wins before any stream discovery or extraction.
+            let directory = tempfile::tempdir().unwrap();
+            let store = Arc::new(Store::open(&directory.path().join("local-wins.sqlite")).unwrap());
+            let trace = SourceTrace::new(None, None, None);
+            let inspect_gate = policy_matching::evaluate_with_trace_and_options(
+                &base_track,
+                &[],
+                &[],
+                None,
+                &chosen_weak,
+                crate::recording_match::MatchLevel::Balanced,
+                &store,
+                Default::default(),
+                &trace,
+            );
+            let probable_gate = policy_matching::evaluate_with_trace_and_options(
+                &base_track,
+                &[],
+                &[],
+                None,
+                &strong_topic,
+                crate::recording_match::MatchLevel::Balanced,
+                &store,
+                Default::default(),
+                &trace,
+            );
+            assert!(
+                policy_matching::priority(
+                    &base_track,
+                    &strong_topic,
+                    probable_gate,
+                    crate::recording_match::MatchLevel::Balanced,
+                ) < policy_matching::priority(
+                    &base_track,
+                    &chosen_weak,
+                    inspect_gate,
+                    crate::recording_match::MatchLevel::Balanced,
+                )
+            );
+            let mut settings = store.settings().unwrap();
+            settings.preferred_streaming_source = "youtube".into();
+            settings.streaming_fallback_enabled = false;
+            store.save_settings(&settings).unwrap();
+            store.save_track(&base_track).unwrap();
+            let audio_path = directory.path().join("bel-ami.flac");
+            std::fs::write(&audio_path, b"local-flac-data").unwrap();
+            let mut asset_track = base_track.clone();
+            asset_track.duration_seconds = Some(228.0);
+            store
+                .save_asset(&crate::models::LocalAsset {
+                    id: "asset-local-s8".into(),
+                    recording_id: base_track.id.clone(),
+                    path: audio_path.to_string_lossy().into_owned(),
+                    hash: "hash-asset-local-s8".into(),
+                    source_codec: "flac".into(),
+                    final_codec: "flac".into(),
+                    source_bitrate: None,
+                    final_bitrate: None,
+                    sample_rate: Some(48_000),
+                    channels: Some(2),
+                    bit_depth: Some(24),
+                    duration_seconds: Some(228.0),
+                    size_bytes: Some(15),
+                    bitrate_origin: Some("stream".into()),
+                    processing: "managed copy".into(),
+                    track: asset_track,
+                })
+                .unwrap();
+            let hydrated = store.get_track(&base_track.id).unwrap().unwrap();
+            let deadline = PlaybackDeadline::after(Duration::from_secs(20));
+            let local_fixture = Arc::new(acquisition::RecoveryAcquisitionFixture {
+                audio: acquisition::PreviewAudio {
+                    url: "https://fixture.invalid/should-not-run.webm".into(),
+                    mime_type: "audio/webm".into(),
+                    codec: None,
+                    bitrate_kbps: None,
+                    duration_seconds: Some(229.0),
+                    source_metadata: Some(json!({
+                        "provider": "youtube",
+                        "artist": "Cécile Corbel",
+                        "channel": "Cécile Corbel - Topic",
+                        "is_topic": true,
+                    })),
+                    resolved_title: Some("Bel ami".into()),
+                    resolved_provider_id: Some("sgmPxoES4r8".into()),
+                    chapters: None,
+                    selected_format_id: None,
+                    selected_format_has_video: false,
+                    expected_content_length: None,
+                    provider_session: None,
+                    headers: vec![],
+                },
+                roles: None,
+                request: hydrated.clone(),
+                deadline: deadline.instant(),
+                allow_earlier_deadline: true,
+                role_reads: Default::default(),
+                extractions: Default::default(),
+                validations: Default::default(),
+                hold_extraction: false,
+                extraction_started: Default::default(),
+            });
+            let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
+            let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
+                .with_recovery_fixture_for_test(local_fixture.clone());
+            let trace = SourceTrace::new(None, None, None);
+            let (_tx, cancel) = watch::channel(false);
+            let local_resolved = Box::pin(resolve_inner(
+                &store,
+                &manager,
+                &hydrated,
+                None,
+                cancel.clone(),
+                &trace,
+                &[],
+                deadline,
+                2,
+                false,
+            ))
+            .await
+            .expect("saved local copy must win over streaming candidates");
+            assert_eq!(
+                local_resolved.source.input,
+                audio_path.to_string_lossy().as_ref()
+            );
+            assert!(local_resolved.candidate.is_none());
+            assert_eq!(local_fixture.extractions.load(Ordering::SeqCst), 0);
+
+            // 2. Explicitly chosen weaker source wins over stronger Topic stream candidate.
+            let chosen_dir = tempfile::tempdir().unwrap();
+            let chosen_store =
+                Arc::new(Store::open(&chosen_dir.path().join("chosen-wins.sqlite")).unwrap());
+            let mut chosen_settings = chosen_store.settings().unwrap();
+            chosen_settings.preferred_streaming_source = "youtube".into();
+            chosen_settings.streaming_fallback_enabled = false;
+            chosen_store.save_settings(&chosen_settings).unwrap();
+            let chosen_deadline = PlaybackDeadline::after(Duration::from_secs(20));
+            let chosen_fixture = Arc::new(acquisition::RecoveryAcquisitionFixture {
+                audio: acquisition::PreviewAudio {
+                    url: "https://fixture.invalid/chosen.webm".into(),
+                    mime_type: "audio/webm".into(),
+                    codec: None,
+                    bitrate_kbps: None,
+                    duration_seconds: Some(234.0),
+                    source_metadata: Some(json!({
+                        "provider": "youtube",
+                        "artist": "Cécile Corbel",
+                        "channel": "Random Channel",
+                    })),
+                    resolved_title: Some("Bel ami".into()),
+                    resolved_provider_id: Some("chosenweak1".into()),
+                    chapters: None,
+                    selected_format_id: None,
+                    selected_format_has_video: false,
+                    expected_content_length: None,
+                    provider_session: None,
+                    headers: vec![],
+                },
+                roles: None,
+                request: base_track.clone(),
+                deadline: chosen_deadline.instant(),
+                allow_earlier_deadline: true,
+                role_reads: Default::default(),
+                extractions: Default::default(),
+                validations: Default::default(),
+                hold_extraction: false,
+                extraction_started: Default::default(),
+            });
+            let chosen_conns = Arc::new(crate::connections::ConnectionManager::new(
+                chosen_store.clone(),
+            ));
+            let chosen_manager =
+                AcquisitionManager::new_for_playback_test(chosen_store.clone(), chosen_conns)
+                    .with_recovery_fixture_for_test(chosen_fixture.clone());
+            let chosen_trace = SourceTrace::new(None, None, None);
+            let chosen_resolved = Box::pin(resolve_inner(
+                &chosen_store,
+                &chosen_manager,
+                &base_track,
+                Some(chosen_weak.clone()),
+                cancel,
+                &chosen_trace,
+                &[],
+                chosen_deadline,
+                2,
+                false,
+            ))
+            .await
+            .expect("explicitly chosen source must win and extract once");
+            assert_eq!(chosen_resolved.candidate.unwrap().id, "youtube:chosenweak1");
+            assert_eq!(chosen_fixture.extractions.load(Ordering::SeqCst), 1);
+            assert_eq!(chosen_fixture.validations.load(Ordering::SeqCst), 1);
+        }
     }
 }

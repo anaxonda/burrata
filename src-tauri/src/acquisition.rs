@@ -10482,6 +10482,24 @@ impl AcquisitionManager {
         }
     }
 
+    /// Advisory only. The extractor reserves its own budget on a cache miss.
+    pub(crate) fn has_current_playback_metadata(
+        &self,
+        candidate: &Candidate,
+        settings: &Settings,
+    ) -> bool {
+        let key = preview_audio_cache_key(candidate, settings, false);
+        self.inner
+            .playback_metadata_cache
+            .entries
+            .lock()
+            .is_ok_and(|entries| {
+                entries.get(&key).is_some_and(|entry| {
+                    entry.cached_at.elapsed() < entry.ttl && entry.audio.provider_session_current()
+                })
+            })
+    }
+
     /// Playback must verify the full extractor identity before touching its CDN URL.
     /// This cache is deliberately separate from the cache of access-validated audio.
     pub(crate) async fn extract_playback_audio_traced_preparing_alternate(
