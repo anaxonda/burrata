@@ -64,12 +64,15 @@ describe("AlbumDetailView", () => {
     expect(menu.querySelector("a")?.getAttribute("href")).toBe(sourceUrl);
   });
 
-  it("keeps search actions in More and the album download in Download", async () => {
+  it("keeps album download and Soulseek search in Download and moves Search YouTube to More", async () => {
     const onSearchAlbumYouTube = vi.fn();
     const target = render({ onDownloadAlbum: vi.fn(), onSearchAlbumYouTube, onSearchAlbumSoulseek: vi.fn(), soulseekSearchAvailable: true });
     await settle();
-    expect(target.querySelector(".download-menu")?.textContent).not.toContain("Search");
+    const download = target.querySelector(".download-menu")!;
+    expect(download.textContent).not.toContain("Search YouTube");
+    expect(download.textContent).toContain("Search album on Soulseek");
     const more = target.querySelector<HTMLDetailsElement>(".more-menu")!;
+    expect(more.textContent).not.toContain("Search album on Soulseek");
     more.querySelector("summary")!.click();
     [...more.querySelectorAll("button")].find(button => button.textContent?.trim() === "Search YouTube")!.click();
     expect(onSearchAlbumYouTube).toHaveBeenCalledOnce();

@@ -232,7 +232,7 @@
   }
   async function searchSoulseek() {
     if (!onSearchAlbumSoulseek || !soulseekSearchAvailable) return;
-    try { await onSearchAlbumSoulseek(); localActionStatus = "Opened Soulseek album search."; if (moreMenu) moreMenu.open = false; }
+    try { await onSearchAlbumSoulseek(); localActionStatus = "Opened Soulseek album search."; closeDownloadMenu(); }
     catch (failure) { if (!destroyed) localActionStatus = `Soulseek album search failed: ${failure instanceof Error ? failure.message : String(failure)}`; }
   }
   async function runAlbumCallback(label: string, callback: (tracks: Track[]) => unknown | Promise<unknown>) {
@@ -254,20 +254,20 @@
       <div class="hero-actions">
         <button class="primary" disabled={actionTrackCount < 1 || loading} onclick={() => void playAlbum()}>{playAlbumLabel}</button>
         <button disabled={actionTrackCount < 1 || loading} onclick={() => void queueAlbum()}>{queueAlbumLabel}</button>
-        {#if onDownloadAlbum}<details class="album-menu album-actions-menu download-menu" bind:this={downloadActions} ontoggle={() => { if (downloadActions?.open) openMenu("download"); }}>
+        {#if onDownloadAlbum || (onSearchAlbumSoulseek && soulseekSearchAvailable)}<details class="album-menu album-actions-menu download-menu" bind:this={downloadActions} ontoggle={() => { if (downloadActions?.open) openMenu("download"); }}>
           <summary class="dropdown-trigger" aria-label={`Download album options for ${metadata.title}`}>{downloadAlbumLabel}<MenuIcon name="arrow-down" /></summary>
           <div class="menu-content dropdown-menu" role="group" aria-label={`Download options for ${metadata.title}`}>
             {#if onDownloadAlbum}<button class="download-album-action dropdown-option" type="button" disabled={actionTrackCount < 1 || loading} onclick={() => void downloadAlbum()}>{downloadAlbumLabel}</button>{/if}
+            {#if onSearchAlbumSoulseek && soulseekSearchAvailable}<button class="dropdown-option" type="button" aria-label={`Search album ${metadata.title} on Soulseek`} onclick={() => void searchSoulseek()}>Search album on Soulseek</button>{/if}
           </div>
         </details>{/if}
         {#if onAddAlbumToPlaylist}<button class="add-album-playlist" disabled={actionTrackCount < 1 || loading} onclick={() => void runAlbumCallback("Could not add album to playlist", items => onAddAlbumToPlaylist?.(items, metadata.title))}>Add to playlist</button>{/if}
         {#if onSaveAlbum}<button disabled={actionTrackCount < 1 || loading || saving} onclick={() => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items))}>{saveAlbumLabel}</button>{/if}
         {#if onSaveLoadedTracks}<button class="save-album" disabled={actionTrackCount < 1 || loading || saving} onclick={() => void runAlbumCallback("Could not save tracks", items => onSaveLoadedTracks?.(items))}>{saving ? "Saving to Library…" : saveLoadedTracksLabel}</button>{/if}
-        {#if metadata.sourceUrl || onAnalyzeLoudness || moreActions || onSearchAlbumYouTube || (onSearchAlbumSoulseek && soulseekSearchAvailable)}<details class="album-menu album-actions-menu more-menu" bind:this={moreMenu} ontoggle={() => { if (moreMenu?.open) openMenu("more"); }}>
+        {#if metadata.sourceUrl || onAnalyzeLoudness || moreActions || onSearchAlbumYouTube}<details class="album-menu album-actions-menu more-menu" bind:this={moreMenu} ontoggle={() => { if (moreMenu?.open) openMenu("more"); }}>
           <summary class="dropdown-trigger" aria-label={`More album actions for ${metadata.title}`} title="More album actions">⋯</summary>
           <div class="menu-content more-content dropdown-menu" role="group" aria-label={`More album actions for ${metadata.title}`}>
             {#if onSearchAlbumYouTube}<button class="dropdown-option" type="button" onclick={() => { if (moreMenu) moreMenu.open = false; onSearchAlbumYouTube?.(); }}>Search YouTube</button>{/if}
-            {#if onSearchAlbumSoulseek && soulseekSearchAvailable}<button class="dropdown-option" type="button" aria-label={`Search album ${metadata.title} on Soulseek`} onclick={() => void searchSoulseek()}>Search album on Soulseek</button>{/if}
             {#if metadata.sourceUrl}
               <a class="album-source dropdown-option" href={metadata.sourceUrl} target="_blank" rel="noreferrer" onclick={() => { if (moreMenu) moreMenu.open = false; }}>{metadata.sourceLabel ? `Open ${metadata.sourceLabel} source ↗` : "Open album source ↗"}</a>
             {/if}

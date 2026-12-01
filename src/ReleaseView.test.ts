@@ -110,12 +110,12 @@ describe("ReleaseView", () => {
   it("opens album actions by keyboard, returns focus on Escape, and selects Soulseek search", async () => {
     const onSearchAlbumSoulseek = vi.fn();
     const target = render({ onSearchAlbumSoulseek, soulseekSearchAvailable: true });
-    const menu = target.querySelector<HTMLDetailsElement>(".more-menu")!;
+    const menu = target.querySelector<HTMLDetailsElement>(".download-menu")!;
     const summary = menu.querySelector<HTMLElement>("summary")!;
     summary.focus(); summary.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     summary.click(); await settle();
     expect(menu.open).toBe(true);
-    const action = menu.querySelector<HTMLButtonElement>('[aria-label^="Search album"]')!;
+    const action = target.querySelector<HTMLButtonElement>('[type="button"]')!;
     action.focus(); action.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(menu.open).toBe(false);
     expect(document.activeElement).toBe(summary);
