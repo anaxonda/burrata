@@ -10,7 +10,7 @@ use crate::{
     models::Track,
     AppState,
 };
-use futures_util::{stream, StreamExt};
+use futures_util::{stream::FuturesUnordered, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{collections::BTreeMap, time::Duration};
@@ -143,7 +143,10 @@ async fn candidates(
                 ),
             )
             .await?;
-            let complete = page.results.len() < 5;
+            if !page.warnings.is_empty() && page.results.is_empty() {
+                return Err("Bandcamp artist search is unavailable".into());
+            }
+            let complete = page.complete && page.next_cursor.is_none() && page.results.len() < 5;
             Ok((
                 page.results
                     .into_iter()
@@ -487,41 +490,26 @@ async fn gather_provider_candidates(
         }
     }
 
-    // Spec: at most one uncached request per candidate provider on page corroboration.
-    let fetch_targets = uncached_indices
-        .into_iter()
-        .take(if write_cache {
-            evidence_budget
-        } else {
-            matching.len()
-        })
-        .collect::<Vec<_>>();
-    let fetched_rows = stream::iter(fetch_targets.into_iter().map(|idx| {
-        let artist = matching[idx].artist.clone();
-        async move { (idx, evidence(state, &artist).await) }
-    }))
-    .buffer_unordered(1)
-    .collect::<Vec<_>>()
-    .await;
-
-    for (idx, result) in fetched_rows {
-        {
-            let fetched = match result {
-                Ok(fetched) => fetched,
-                Err(error) if write_cache => return Err(error),
-                Err(_) => continue,
-            };
-            if write_cache {
-                let evidence_key = json!(matching[idx].artist).to_string();
-                let _ = state.store.set_provider_cache(
-                    EVIDENCE_CACHE,
-                    &evidence_key,
-                    &json!(fetched),
-                    DAY,
-                );
-            }
-            cached_map.insert(idx, fetched);
+    let limit = if write_cache {
+        evidence_budget
+    } else {
+        matching.len()
+    };
+    for idx in uncached_indices.into_iter().take(limit) {
+        let artist = &matching[idx].artist;
+        let fetched = match evidence(state, artist).await {
+            Ok(fetched) => fetched,
+            Err(error) if write_cache => return Err(error),
+            Err(_) => continue,
+        };
+        if write_cache {
+            let evidence_key = json!(artist).to_string();
+            let _ =
+                state
+                    .store
+                    .set_provider_cache(EVIDENCE_CACHE, &evidence_key, &json!(fetched), DAY);
         }
+        cached_map.insert(idx, fetched);
     }
 
     for (idx, row) in matching.into_iter().enumerate() {
@@ -761,74 +749,73 @@ pub(crate) async fn preview_artist_links(
         .copied()
         .filter(|provider| *provider != anchor.provider)
         .collect::<Vec<_>>();
-    let evaluated = stream::iter(target_providers.into_iter().map(|provider| {
-        let seed_ref = &seed;
-        let custom_ref = custom_settings.as_ref();
-        let overrides = &overrides;
-        async move {
-            let Ok((roster, provider_unique)) =
-                gather_provider_candidates(state, seed_ref, provider, false).await
-            else {
-                return (provider.to_owned(), None);
-            };
-            let mut catalog = seed_ref.catalog.clone();
-            if provider != "musicbrainz" && provider_unique {
-                catalog.unique_in_anchor_search =
-                    check_musicbrainz_name_uniqueness(state, seed_ref)
-                        .await
-                        .ok();
-            }
-            let mut rows = corroboration::preview_candidates(
-                &seed_ref.name,
-                &seed_ref.aliases,
-                Some(&seed_ref.artist),
-                provider,
-                &catalog,
-                &roster,
-                custom_ref,
-            );
-            for row in &mut rows {
-                let state_label = if overrides.unlinks.contains(&row.artist) {
-                    "manuallyUnlinked"
-                } else if overrides.links.contains(&row.artist) {
-                    "manuallyLinked"
-                } else if overrides
-                    .links
-                    .iter()
-                    .any(|artist| artist.provider == provider)
-                {
-                    "providerManuallyLinked"
-                } else {
-                    match state
-                        .store
-                        .target_linked_to_different_anchor(&seed_ref.artist, &row.artist)
-                    {
-                        Ok(true) => "linkedElsewhere",
-                        Ok(false) => continue,
-                        Err(_) => return (provider.to_owned(), None),
-                    }
-                };
-                row.strict = state_label.into();
-                row.balanced = state_label.into();
-                row.relaxed = state_label.into();
-                if row.custom.is_some() {
-                    row.custom = Some(state_label.into());
-                }
-            }
-            (provider.to_owned(), Some(rows))
-        }
-    }))
-    .buffer_unordered(EVIDENCE_CONCURRENCY)
-    .collect::<Vec<_>>()
-    .await;
-
     let mut providers = BTreeMap::new();
     let mut unavailable_providers = Vec::new();
-    for (provider, rows) in evaluated {
-        if let Some(rows) = rows {
-            providers.insert(provider, rows);
-        } else {
-            unavailable_providers.push(provider);
+    for batch in target_providers.chunks(EVIDENCE_CONCURRENCY) {
+        let mut jobs = FuturesUnordered::new();
+        for &provider in batch {
+            let seed_ref = &seed;
+            let custom_ref = custom_settings.as_ref();
+            let overrides = &overrides;
+            jobs.push(async move {
+                let Ok((roster, provider_unique)) =
+                    gather_provider_candidates(state, seed_ref, provider, false).await
+                else {
+                    return (provider.to_owned(), None);
+                };
+                let mut catalog = seed_ref.catalog.clone();
+                if provider != "musicbrainz" && provider_unique {
+                    catalog.unique_in_anchor_search =
+                        check_musicbrainz_name_uniqueness(state, seed_ref)
+                            .await
+                            .ok();
+                }
+                let mut rows = corroboration::preview_candidates(
+                    &seed_ref.name,
+                    &seed_ref.aliases,
+                    Some(&seed_ref.artist),
+                    provider,
+                    &catalog,
+                    &roster,
+                    custom_ref,
+                );
+                for row in &mut rows {
+                    let state_label = if overrides.unlinks.contains(&row.artist) {
+                        "manuallyUnlinked"
+                    } else if overrides.links.contains(&row.artist) {
+                        "manuallyLinked"
+                    } else if overrides
+                        .links
+                        .iter()
+                        .any(|artist| artist.provider == provider)
+                    {
+                        "providerManuallyLinked"
+                    } else {
+                        match state
+                            .store
+                            .target_linked_to_different_anchor(&seed_ref.artist, &row.artist)
+                        {
+                            Ok(true) => "linkedElsewhere",
+                            Ok(false) => continue,
+                            Err(_) => return (provider.to_owned(), None),
+                        }
+                    };
+                    row.strict = state_label.into();
+                    row.balanced = state_label.into();
+                    row.relaxed = state_label.into();
+                    if row.custom.is_some() {
+                        row.custom = Some(state_label.into());
+                    }
+                }
+                (provider.to_owned(), Some(rows))
+            });
+        }
+        while let Some((provider, rows)) = jobs.next().await {
+            if let Some(rows) = rows {
+                providers.insert(provider, rows);
+            } else {
+                unavailable_providers.push(provider);
+            }
         }
     }
     unavailable_providers.sort();
@@ -852,6 +839,13 @@ fn apply_unlinks(result: Resolution, unlinks: &[ArtistRef]) -> Resolution {
             } else {
                 Resolution::Possible { artists }
             }
+        }
+        Resolution::AutoLinkRemoved {
+            artist,
+            mut candidates,
+        } => {
+            candidates.retain(|candidate| !unlinks.contains(candidate));
+            Resolution::AutoLinkRemoved { artist, candidates }
         }
         other => other,
     }
