@@ -156,25 +156,30 @@ pub(crate) fn expand_playlist_snapshot_refs(
 #[derive(Default)]
 pub(crate) struct RegisteredAssetPaths {
     by_path: std::collections::HashMap<String, Vec<(String, String)>>,
-    #[cfg(unix)]
     by_name: std::collections::HashMap<std::ffi::OsString, std::collections::HashSet<String>>,
 }
 
-#[cfg(unix)]
 fn asset_claim_filename(path: &str) -> Option<std::ffi::OsString> {
     let name = Path::new(path).file_name()?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     return Some(name.to_string_lossy().to_lowercase().into());
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     return Some(name.to_os_string());
+}
+
+fn canonical_asset_claim(path: &str) -> Option<String> {
+    let canonical = std::fs::canonicalize(path).ok()?;
+    Some(crate::library_files::asset_path_key(canonical.to_str()?).into_owned())
 }
 
 impl RegisteredAssetPaths {
     fn insert(&mut self, path: &str, asset_id: String, recording_id: String) {
         let key = crate::library_files::asset_path_key(path).into_owned();
-        #[cfg(unix)]
         if let Some(name) = asset_claim_filename(path) {
-            self.by_name.entry(name).or_default().insert(key.clone());
+            self.by_name
+                .entry(name)
+                .or_default()
+                .insert(path.to_owned());
         }
         self.by_path
             .entry(key)
@@ -195,26 +200,24 @@ impl RegisteredAssetPaths {
         if let Some(owner) = self.owner_of_key(&key, asset_id) {
             return Some(owner);
         }
-        #[cfg(unix)]
-        {
-            // Resolve aliases only for matching filenames. This covers a moved
-            // root spelled through a symlink without statting the entire library.
-            let aliases = self.by_name.get(&asset_claim_filename(path)?)?;
-            let mut canonical = None;
-            for alias in aliases
-                .iter()
-                .filter(|alias| alias.as_str() != key.as_ref())
-            {
-                let Some(owner) = self.owner_of_key(alias, asset_id) else {
-                    continue;
-                };
-                let resolved = match &canonical {
-                    Some(resolved) => resolved,
-                    None => canonical.insert(std::fs::canonicalize(path).ok()?),
-                };
-                if std::fs::canonicalize(alias).ok().as_ref() == Some(resolved) {
-                    return Some(owner);
-                }
+        // Restrict filesystem lookups to the candidate's filename. Directory
+        // symlinks and Windows short directory names can alias the same file.
+        let aliases = self.by_name.get(&asset_claim_filename(path)?)?;
+        let mut canonical = None;
+        for alias in aliases {
+            let alias_key = crate::library_files::asset_path_key(alias);
+            if alias_key == key {
+                continue;
+            }
+            let Some(owner) = self.owner_of_key(&alias_key, asset_id) else {
+                continue;
+            };
+            let destination = match &canonical {
+                Some(destination) => destination,
+                None => canonical.insert(canonical_asset_claim(path)?),
+            };
+            if canonical_asset_claim(alias).as_ref() == Some(destination) {
+                return Some(owner);
             }
         }
         None

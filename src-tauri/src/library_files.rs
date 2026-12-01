@@ -1279,7 +1279,12 @@ mod tests {
                 expected_hash: claimed_hash.clone(),
             }],
         });
-        assert!(rejected.unwrap_err().contains("already registered"));
+        assert!(
+            matches!(&rejected, Err(reason) if reason.contains("already registered")),
+            "Registered claim {:?} and canonical target {:?} must collide: {rejected:?}",
+            registered_claim,
+            claimed_existing.canonicalize().unwrap()
+        );
         assert!(store.get_relocate_assets_log().unwrap().is_none());
 
         let preview = preview_relocate_assets(
