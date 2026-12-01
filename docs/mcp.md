@@ -65,6 +65,11 @@ When `playback_state` reports `lastSourceFailure.playAnyway` (a YouTube candidat
 
 Automation runs only through the local stdio bridge to a running Burrata app; there is no remote HTTP MCP endpoint or embedded AI service. Read access is on by default. Playback/playlist control is on by default and can be disabled in Burrata's **Settings → AI control · MCP**. Download and audio-analysis management is off by default and must be enabled there. The bridge can export a playlist file for Mixxx from local audio; it does not control a live Mixxx deck. Browser chart imports are performed in Burrata's UI. Remote Spotify and YouTube playlist tools use the configured provider transport described above; an external browser companion is only one available path.
 
+`get_automation_audit(limit)` returns up to 1,000 recent control and manage calls
+from the current Burrata process, including the tool name, token scope, timestamp
+and outcome code. Entries contain no arguments or response payloads. The log is
+kept in memory and clears when Burrata restarts.
+
 Run the real-client transport and authentication regression tests with:
 
 ```sh

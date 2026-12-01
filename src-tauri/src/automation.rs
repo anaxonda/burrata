@@ -3880,6 +3880,77 @@ fn accept_playback_update(
     (true, false)
 }
 
+const AUTOMATION_AUDIT_CAPACITY: usize = 1_000;
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AutomationAuditEntry {
+    tool: String,
+    token_scope: &'static str,
+    at: chrono::DateTime<chrono::Utc>,
+    outcome_code: &'static str,
+}
+
+#[derive(Default)]
+struct AutomationAudit(Mutex<VecDeque<AutomationAuditEntry>>);
+
+struct PendingAutomationAudit<'a> {
+    audit: &'a AutomationAudit,
+    entry: Option<AutomationAuditEntry>,
+}
+
+impl AutomationAudit {
+    fn begin(&self, tool: &str, scope: AutomationCredentialScope) -> PendingAutomationAudit<'_> {
+        let entry =
+            matches!(tool_scope(tool), Some("control" | "manage")).then(|| AutomationAuditEntry {
+                tool: tool.to_owned(),
+                token_scope: if scope == AutomationCredentialScope::Full {
+                    "full"
+                } else {
+                    "read"
+                },
+                at: chrono::Utc::now(),
+                outcome_code: "INCOMPLETE",
+            });
+        PendingAutomationAudit { audit: self, entry }
+    }
+
+    fn latest(&self, limit: usize) -> Result<Vec<AutomationAuditEntry>, ToolError> {
+        let entries = self
+            .0
+            .lock()
+            .map_err(|_| ToolError::failed("Automation audit is unavailable"))?;
+        Ok(entries
+            .iter()
+            .rev()
+            .take(limit.min(AUTOMATION_AUDIT_CAPACITY))
+            .cloned()
+            .collect())
+    }
+}
+
+impl PendingAutomationAudit<'_> {
+    fn finish(&mut self, outcome_code: &'static str) {
+        if let Some(entry) = &mut self.entry {
+            entry.outcome_code = outcome_code;
+        }
+    }
+}
+
+impl Drop for PendingAutomationAudit<'_> {
+    fn drop(&mut self) {
+        let Some(entry) = self.entry.take() else {
+            return;
+        };
+        if let Ok(mut entries) = self.audit.0.lock() {
+            if entries.len() == AUTOMATION_AUDIT_CAPACITY {
+                entries.pop_front();
+            }
+            entries.push_back(entry);
+        }
+    }
+}
+
 pub struct AutomationService {
     app: tauri::AppHandle,
     store: Arc<Store>,
@@ -3917,7 +3988,7 @@ pub struct AutomationService {
     autotag: Mutex<Option<Arc<crate::autotag::AutoTagger>>>,
     remote_playlists:
         std::sync::RwLock<Option<Arc<crate::remote_playlists::RemotePlaylistService>>>,
-    audit: Mutex<VecDeque<Value>>,
+    audit: AutomationAudit,
     mutations: tokio::sync::Mutex<()>,
 }
 
@@ -3989,7 +4060,7 @@ impl AutomationService {
                 .unwrap_or(0.0),
             autotag: Mutex::new(None),
             remote_playlists: std::sync::RwLock::new(None),
-            audit: Mutex::new(VecDeque::new()),
+            audit: AutomationAudit::default(),
             mutations: tokio::sync::Mutex::new(()),
         });
         let _ = service.load_or_create_token();
@@ -5192,16 +5263,6 @@ impl AutomationService {
     fn remove_pending_playback(&self, id: &str) {
         if let Ok(mut pending) = self.pending.lock() {
             pending.remove(id);
-        }
-    }
-    fn log(&self, op: &str, status: &str, duration_ms: u128) {
-        if let Ok(mut a) = self.audit.lock() {
-            a.push_back(
-                json!({"operation":op,"status":status,"durationMs":duration_ms,"at":chrono::Utc::now().to_rfc3339()}),
-            );
-            while a.len() > 100 {
-                a.pop_front();
-            }
         }
     }
     fn queued_operation_id(a: &Value) -> Result<String, ToolError> {
@@ -6846,6 +6907,13 @@ impl AutomationService {
                     .map_err(ToolError::failed)?;
                 self.playback("play", vec![saved.id], None, None, None)
                     .await?
+            }
+            "get_automation_audit" => {
+                let limit = usize_arg(&a, "limit", AUTOMATION_AUDIT_CAPACITY)?.unwrap_or(100);
+                if limit == 0 {
+                    return Err(ToolError::bad("limit must be at least 1"));
+                }
+                json!({"items":self.audit.latest(limit)?})
             }
             "search_library" => {
                 let q = str_arg(&a, "query", 500)?;
@@ -9148,7 +9216,8 @@ fn tool_scope(name: &str) -> Option<&'static str> {
         | "enrich_import_track"
         | "set_import_playback_mode" => "control",
         "apply_collection_import" => "manage",
-        "search_library"
+        "get_automation_audit"
+        | "search_library"
         | "list_tracks_page"
         | "query_tracks"
         | "get_track"
@@ -10502,7 +10571,9 @@ async fn call_tool(
             )
         }
     };
+    let mut audit = s.audit.begin(&call.name, scope);
     if !scope.allows(tool_scope(&call.name)) {
+        audit.finish("TOKEN_SCOPE_DENIED");
         return (
             StatusCode::OK,
             Json(
@@ -10520,10 +10591,9 @@ async fn call_tool(
         }
     }
     let name = call.name.clone();
-    let started = std::time::Instant::now();
     let response = match s.execute(&name, call.arguments).await {
         Ok(mut result) => {
-            s.log(&name, "ok", started.elapsed().as_millis());
+            audit.finish("OK");
             if name == "get_capabilities" {
                 if let Some(tools) = result["tools"].as_array_mut() {
                     tools.retain(|tool| scope.allows(tool["scope"].as_str()));
@@ -10546,7 +10616,7 @@ async fn call_tool(
             }
         }
         Err(e) => {
-            s.log(&name, e.code, started.elapsed().as_millis());
+            audit.finish(e.code);
             e.response(Some(&name))
         }
     };
@@ -10602,6 +10672,7 @@ fn tool_definitions() -> Vec<Value> {
  ("return_youtube_login_to_music","After completing Google sign-in, return the owned YouTube window to Music; requires the Google sign-in origin and a valid YouTube authentication cookie", "control"),
  ("start_managed_provider_background","Enable the confirmed provider session without reopening login", "control"),
  ("stop_managed_provider_session","Stop provider jobs and close the owned login window", "control"),
+ ("get_automation_audit","Read recent automation control and manage outcomes without arguments", "read"),
  ("search_library","Search local library", "read"),("list_tracks_page","Read one filtered and sorted page from a saved library view", "read"),("query_tracks","Query a saved library view with a compact field projection, sorting and local ownership filters", "read"),("get_track","Get a library track", "read"),("library_stats","Get library counts", "read"),("list_playlists","List playlists and browser snapshot versions", "read"),("get_playlist","Get playlist tracks and browser versions", "read"),("search_tracks","Search catalog providers", "read"),("search_artists","Search artists", "read"),("get_artist_discography","Get paginated artist discography", "read"),("get_release_editions","Get editions of an artist release", "read"),("get_release_tracks","Get ordered tracks for an artist release", "read"),("get_artist_tracks","Get paginated recordings for an artist", "read"),("get_artist_collaborations","Get paginated artist relationships", "read"),("get_artist_profile","Get public artist profile and saved top tracks", "read"),("wait_for","Wait for an observed playback, operation, download, or analysis condition without changing app state","read"),("get_capabilities","Get agent protocol versions, read-safe feature availability, and tool scopes","read"),("get_app_status","Get application and playback status. Use detail=summary for a compact response.", "read"),("capture_main_ui","Capture only the main Burrata UI as a bounded PNG, without desktop capture or focus changes", "read"),("inspect_playback_layout","Inspect visible player UI geometry and report layout overlaps; read-only, returns no playback metadata", "read"),("inspect_native_output","Inspect consumed PCM statistics for the explicitly enabled synthetic installed-artifact fixture", "read"),("get_live_bpm","Read the opt-in approximate tempo estimate from the latest native playback PCM window; returns null when disabled or unavailable and never edits track metadata", "read"),("resize_app_window","Resize the main application in logical pixels", "control"),("get_song_radio","Get bounded YouTube autoplay Mix recommendations for a track; does not alter playback", "read"),("search_playback_history","Search recent playback history", "read"),("list_playback_history","List recent playback history", "read"),("get_playback_history_entry","Get a playback history entry by session ID", "read"),
  ("discover_music","Search selected music sources with independent result pages", "read"),("poll_music_search","Poll a Soulseek discovery search", "read"),("inspect_source_chapters","Inspect source chapters and register stable chapter tracks", "read"),("get_autotag_status","Get paginated autotag review jobs", "read"),("retry_autotag","Retry an autotag job", "manage"),("repair_download_source_tags","Fill missing tags from the exact completed download source; local-only, no recognition or catalog lookup, identity remains unverified", "manage"),("review_autotag_candidate","Select a catalog candidate for autotag review", "manage"),("apply_autotag_review","Apply approved autotag fields", "manage"),("play_chapter","Play a registered chapter track", "control"),
  ("inspect_spotify_artist_page","Inspect fixed Spotify artist-list guard counts and enums without content or identifiers", "read"),
@@ -10683,6 +10754,7 @@ fn tool_definitions() -> Vec<Value> {
  "get_local_playlist_download_status"=>(json!({"operationId":{"type":"string","format":"uuid","minLength":36,"maxLength":36}}),json!(["operationId"])),
  "get_catalog_release_download_status"=>(json!({"operationId":{"type":"string","format":"uuid","minLength":36,"maxLength":36}}),json!(["operationId"])),
  "repair_spotify_durations_public"|"cancel_public_spotify_duration_repair"|"public_spotify_duration_repair_running"=>(json!({}),json!([])),
+ "get_automation_audit"=>(json!({"limit":{"type":"integer","minimum":1,"maximum":1000,"default":100}}),json!([])),
  "search_library"=>(json!({"query":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!(["query"])),
  "list_tracks_page"|"query_tracks"=>(json!({"view":{"type":"string","enum":["library","favorites","shortlist","collections"]},"collectionId":{"type":"string","maxLength":256},"query":{"type":"string","maxLength":500},"sortField":{"type":"string","enum":["sourceOrder","rank","title","artist","album","duration","durationSeconds","releaseDate","dateAdded","bpm","key","plays","views"]},"direction":{"type":"string","enum":["asc","desc"]},"minDurationSeconds":{"type":"integer","minimum":0,"maximum":4294967295u64},"maxDurationSeconds":{"type":"integer","minimum":0,"maximum":4294967295u64},"availability":{"type":"string","enum":["all","local","not-local","missing"]},"provider":{"type":"string","maxLength":80},"offset":{"type":"integer","minimum":0,"maximum":1000000},"limit":{"type":"integer","minimum":1,"maximum":200}}),json!(["view"])),
  "search_playback_history"|"list_playback_history"=>(json!({"availability":{"type":"string","enum":["all","downloaded","not-downloaded"]},"query":{"type":"string","maxLength":300},"provider":{"type":"string","maxLength":120,"description":"Exact playback provider filter. Use radio for radio songs or non-radio to exclude them."},"stationId":{"type":"string","maxLength":120,"description":"Filter radio playback history to one station"},"from":{"type":"string","maxLength":64,"description":"Inclusive lower bound as YYYY-MM-DD or RFC3339"},"to":{"type":"string","maxLength":64,"description":"Inclusive upper bound as YYYY-MM-DD or RFC3339"},"sort":{"type":"string","enum":["newest","oldest"]},"sortField":{"type":"string","enum":["title","artist","album","duration","releaseDate","dateAdded","sourceOrder","bpm","key","plays","views"]},"direction":{"type":"string","enum":["asc","desc"]},"minDurationSeconds":{"type":"number","minimum":0},"maxDurationSeconds":{"type":"number","minimum":0},"offset":{"type":"integer","minimum":0,"maximum":1000000},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!([])),
@@ -12453,6 +12525,39 @@ mod tests {
                 "catalogRefs":{"provider":"musicbrainz","recordingId":"mbid"},
             })
         );
+    }
+
+    #[test]
+    fn automation_audit_keeps_only_bounded_mutation_metadata() {
+        let audit = AutomationAudit::default();
+        for _ in 0..AUTOMATION_AUDIT_CAPACITY {
+            audit
+                .begin("resize_app_window", AutomationCredentialScope::Full)
+                .finish("OK");
+        }
+        audit
+            .begin("library_stats", AutomationCredentialScope::ReadOnly)
+            .finish("OK");
+        audit
+            .begin("resize_app_window", AutomationCredentialScope::ReadOnly)
+            .finish("TOKEN_SCOPE_DENIED");
+        let entries = audit.latest(AUTOMATION_AUDIT_CAPACITY + 1).unwrap();
+        assert_eq!(entries.len(), AUTOMATION_AUDIT_CAPACITY);
+        assert_eq!(entries[0].tool, "resize_app_window");
+        assert_eq!(entries[0].token_scope, "read");
+        assert_eq!(entries[0].outcome_code, "TOKEN_SCOPE_DENIED");
+        assert!(entries.iter().all(|entry| entry.tool != "library_stats"));
+        drop(audit.begin("resize_app_window", AutomationCredentialScope::Full));
+        let partial = audit.latest(1).unwrap();
+        assert_eq!(partial[0].outcome_code, "INCOMPLETE");
+        let json = serde_json::to_value(&partial[0]).unwrap();
+        assert_eq!(json.as_object().unwrap().len(), 4);
+        assert_eq!(tool_scope("get_automation_audit"), Some("read"));
+        let tool = tool_definitions()
+            .into_iter()
+            .find(|tool| tool["name"] == "get_automation_audit")
+            .unwrap();
+        assert_eq!(tool["inputSchema"]["properties"]["limit"]["maximum"], 1000);
     }
 
     #[test]
