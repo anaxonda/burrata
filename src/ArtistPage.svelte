@@ -104,10 +104,15 @@
   let topGeneration = 0;
 
   const profileTopProvider = $derived<TopProvider>(selectedArtist?.artist.provider === "youtube-music" || selectedArtist?.artist.provider === "spotify" ? selectedArtist.artist.provider : "lastfm");
+  const orderedTopProviders = $derived<TopProvider[]>(
+    profileTopProvider === "spotify" || profileTopProvider === "youtube-music"
+      ? [profileTopProvider, ...topProviderOrder.filter(provider => provider !== profileTopProvider)]
+      : topProviderOrder,
+  );
   const topRefs = $derived.by(() => {
     const refs = selectedArtist ? [selectedArtist.artist, ...supplementalArtists] : [];
     const shelves = new Map<TopProvider, ArtistRef>();
-    for (const provider of topProviderOrder) {
+    for (const provider of orderedTopProviders) {
       if (provider === "lastfm" && profileTopProvider === "lastfm") continue;
       if (provider !== "lastfm" && !getArtistTopTracks) continue;
       const ref = refs.find(ref => ref.provider === (provider === "lastfm" ? "musicbrainz" : provider));
@@ -115,7 +120,7 @@
     }
     return shelves;
   });
-  const topOptions = $derived(topProviderOrder.filter(provider => topRefs.has(provider) || provider === profileTopProvider));
+  const topOptions = $derived(orderedTopProviders.filter(provider => topRefs.has(provider) || provider === profileTopProvider));
   function savedTopPage(provider: TopProvider) {
     const ref = topRefs.get(provider);
     return ref ? topPages[artistCatalogKey(ref)] : undefined;
@@ -128,10 +133,11 @@
     return Boolean(page?.items.length || (page?.nextCursor && !page.error) || profileTopTracks(provider).length
       || (topRefs.has(provider) && (!page || page.loading)));
   }) ?? topOptions[0] ?? "lastfm");
+  const defaultTopProvider = $derived(topOptions[0]);
   const activeTopRef = $derived(topRefs.get(topProvider));
   const activeTopPage = $derived(savedTopPage(topProvider));
-  const failedDefaultTopRef = $derived(!topChoice && topProvider !== "youtube-music"
-    && savedTopPage("youtube-music")?.error ? topRefs.get("youtube-music") : undefined);
+  const failedDefaultTopRef = $derived(!topChoice && defaultTopProvider && topProvider !== defaultTopProvider
+    && savedTopPage(defaultTopProvider)?.error ? topRefs.get(defaultTopProvider) : undefined);
   const topTracks = $derived(activeTopPage?.items.length ? activeTopPage.items : profileTopTracks(topProvider));
   const autoTopPagePending = $derived(topProvider === "youtube-music" && Boolean(activeTopPage?.nextCursor && !activeTopPage.automaticStarted));
 
@@ -1514,13 +1520,13 @@
         {#if topOptions.length > 1}<label>Source <select aria-label="Top tracks source" value={topProvider} onchange={(event) => topChoice = event.currentTarget.value as TopProvider}>
           {#each topOptions as provider}<option value={provider}>{providerLabel(provider)}</option>{/each}
         </select></label>{/if}
-        {#if failedDefaultTopRef}
+        {#if failedDefaultTopRef && defaultTopProvider}
           <button type="button" onclick={() => {
             const retryRef = failedDefaultTopRef;
-            if (!retryRef) return;
-            topChoice = "youtube-music";
+            if (!retryRef || !defaultTopProvider) return;
+            topChoice = defaultTopProvider;
             void loadTopPage(retryRef);
-          }}>Retry YouTube Music</button>
+          }}>Retry {providerLabel(defaultTopProvider)}</button>
         {/if}
         {#if topTracks.length}
           {@const topAvailability = trackSortAvailabilityForSources(topTracks, topSortSources)}

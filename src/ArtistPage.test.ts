@@ -448,6 +448,33 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".top-tracks .track-title")?.textContent?.trim()).toBe("youtube-music");
   });
 
+  it("keeps Spotify top tracks first when supplemental YouTube Music and MusicBrainz refs arrive", async () => {
+    const spotify = { provider: "spotify" as const, id: "0123456789012345678901" };
+    const youtube = { provider: "youtube-music" as const, id: "UCaaaaaaaaaaaaaaaaaaaaaa" };
+    const musicbrainz = { provider: "musicbrainz" as const, id: "00000000-0000-4000-8000-000000000099" };
+    const ref = { ...artist(spotify.id, "Origin Spotify Artist"), artist: spotify, sourceUrl: "https://open.spotify.com/artist/0123456789012345678901" };
+    const spotifyTrack: Track = { id: "sp-top", provider: "spotify", providerId: "sp-top", sourceUrl: "", artist: ref.name, title: "Spotify Origin Track", favorite: false, provenance: {} };
+    const youtubeTrack: Track = { id: "yt-top", provider: "youtube", providerId: "yt-top", sourceUrl: "", artist: ref.name, title: "YouTube Supplemental Track", favorite: false, provenance: {} };
+    const getArtistTopTracks = vi.fn(async (source: ArtistRef) => ({
+      items: source.provider === "spotify" ? [spotifyTrack] : [youtubeTrack],
+      nextCursor: null,
+    }));
+    const target = render({
+      initialArtistRef: spotify,
+      linkedArtistRefs: [youtube, musicbrainz],
+      initialSection: "overview",
+      getArtistProfile: async () => profile({ ...ref, artist: spotify }),
+      getArtistTopTracks,
+    });
+    await settle();
+
+    const select = target.querySelector<HTMLSelectElement>('[aria-label="Top tracks source"]');
+    expect(select?.value).toBe("spotify");
+    expect([...(select?.options ?? [])].map(option => option.value)).toEqual(["spotify", "youtube-music", "lastfm"]);
+    expect(target.querySelector(".top-tracks .track-title")?.textContent?.trim()).toBe("Spotify Origin Track");
+    expect(getArtistTopTracks.mock.calls).toEqual([[spotify, null]]);
+  });
+
   it("loads artist local recordings in explicit 200-row backend pages with global sort/filter arguments", async () => {
     const ref = artist("local-page", "Exact Local Artist");
     const result = profile(ref);

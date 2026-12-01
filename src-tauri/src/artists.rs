@@ -318,16 +318,47 @@ impl ArtistService {
         ttl: u64,
         discogs_token: Option<&str>,
     ) -> Result<Value, String> {
+        let rate_target = if namespace.contains("musicbrainz") {
+            Some("musicbrainz")
+        } else if namespace.contains("discogs") {
+            Some("discogs")
+        } else {
+            None
+        };
+        let value = self
+            .send_json_with_status(
+                rate_target,
+                url,
+                namespace.contains("monochrome"),
+                discogs_token,
+            )
+            .await
+            .map_err(|(_, error)| error)?;
+        // A cache write must never discard a valid provider response.
+        let _ = self
+            .store
+            .set_provider_cache(namespace, cache_key, &value, ttl);
+        Ok(value)
+    }
+
+    async fn send_json_with_status(
+        &self,
+        rate_target: Option<&str>,
+        url: Url,
+        monochrome_error_label: bool,
+        discogs_token: Option<&str>,
+    ) -> Result<Value, (Option<u16>, String)> {
         let mut last_error = String::new();
+        let mut last_status = None;
         for attempt in 0..3 {
-            if namespace.contains("musicbrainz") {
+            if rate_target == Some("musicbrainz") {
                 musicbrainz_rate_limit().await;
             }
-            if namespace.contains("discogs") {
+            if rate_target == Some("discogs") {
                 discogs_rate_limit().await;
             }
             let mut request = self.client.get(url.clone());
-            if namespace.contains("monochrome") {
+            if monochrome_error_label {
                 request = request.header(header::ACCEPT, "application/json");
             }
             if let Some(token) = discogs_token.filter(|token| !token.trim().is_empty()) {
@@ -348,7 +379,7 @@ impl ArtistService {
                         tokio::time::sleep(Duration::from_millis(250)).await;
                         continue;
                     }
-                    return Err(last_error);
+                    return Err((None, last_error));
                 }
             };
             let status = response.status();
@@ -360,48 +391,48 @@ impl ArtistService {
                     .and_then(|value| value.parse::<u64>().ok())
                     .unwrap_or(1u64 << attempt)
                     .clamp(1, 8);
+                last_status = Some(status.as_u16());
                 last_error = format!("Provider returned HTTP {status}");
                 tokio::time::sleep(Duration::from_secs(retry_after)).await;
                 continue;
             }
             if !status.is_success() {
-                if namespace.contains("monochrome") {
-                    return Err(format!("Monochrome catalog returned HTTP {status}"));
-                }
-                return Err(format!("Provider returned HTTP {status}"));
+                let message = if monochrome_error_label {
+                    format!("Monochrome catalog returned HTTP {status}")
+                } else {
+                    format!("Provider returned HTTP {status}")
+                };
+                return Err((Some(status.as_u16()), message));
             }
             const BODY_LIMIT: usize = 8 * 1024 * 1024;
             if response
                 .content_length()
                 .is_some_and(|length| length > BODY_LIMIT as u64)
             {
-                return Err("Catalog response exceeds size limit".into());
+                return Err((None, "Catalog response exceeds size limit".into()));
             }
             let mut body = Vec::new();
             while let Some(chunk) = response.chunk().await.map_err(|error| {
-                if error.is_timeout() {
+                let message = if error.is_timeout() {
                     "Provider response timed out; try again".to_owned()
                 } else {
                     "Provider response could not be read".to_owned()
-                }
+                };
+                (None, message)
             })? {
                 if chunk.len() > BODY_LIMIT.saturating_sub(body.len()) {
-                    return Err("Catalog response exceeds size limit".into());
+                    return Err((None, "Catalog response exceeds size limit".into()));
                 }
                 body.extend_from_slice(&chunk);
             }
             let value: Value = serde_json::from_slice(&body)
-                .map_err(|error| format!("Provider returned invalid JSON: {error}"))?;
+                .map_err(|error| (None, format!("Provider returned invalid JSON: {error}")))?;
             if value.get("error").is_some() {
-                return Err("Provider rejected the request or credential".into());
+                return Err((None, "Provider rejected the request or credential".into()));
             }
-            // A cache write must never discard a valid provider response.
-            let _ = self
-                .store
-                .set_provider_cache(namespace, cache_key, &value, ttl);
             return Ok(value);
         }
-        Err(format!("{last_error} after retries"))
+        Err((last_status, format!("{last_error} after retries")))
     }
 
     async fn lidarr_get(&self, path: &str, query: &[(&str, String)]) -> Result<Value, String> {
@@ -498,6 +529,25 @@ impl ArtistService {
         Some(json!({"count": albums.len(), "release-groups": albums, "lidarr": true}))
     }
 
+    pub(crate) fn store(&self) -> &Store {
+        &self.store
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_musicbrainz_endpoint_for_test(&mut self, endpoint: String) {
+        self.endpoints.musicbrainz = endpoint;
+    }
+
+    fn musicbrainz_url(&self, path: &str, query: &[(&str, String)]) -> Result<Url, String> {
+        let mut url = Url::parse(&format!("{}/{path}", self.endpoints.musicbrainz))
+            .map_err(|error| error.to_string())?;
+        url.query_pairs_mut().append_pair("fmt", "json");
+        for (key, value) in query {
+            url.query_pairs_mut().append_pair(key, value);
+        }
+        Ok(url)
+    }
+
     async fn musicbrainz_json(
         &self,
         path: &str,
@@ -506,13 +556,31 @@ impl ArtistService {
         cache_key: &str,
         ttl: u64,
     ) -> Result<Value, String> {
-        let mut url = Url::parse(&format!("{}/{path}", self.endpoints.musicbrainz))
-            .map_err(|error| error.to_string())?;
-        url.query_pairs_mut().append_pair("fmt", "json");
-        for (key, value) in query {
-            url.query_pairs_mut().append_pair(key, value);
-        }
+        let url = self.musicbrainz_url(path, query)?;
         self.get_json(namespace, cache_key, url, ttl, None).await
+    }
+
+    /// Look up one resource URL in MusicBrainz (`/ws/2/url?inc=artist-rels`),
+    /// returning `Ok(None)` on HTTP 404 and `Err(...)` on retryable errors.
+    pub(crate) async fn musicbrainz_url_artist_rels(
+        &self,
+        resource: &str,
+    ) -> Result<Option<Value>, String> {
+        let url = self.musicbrainz_url(
+            "url",
+            &[
+                ("resource", resource.to_owned()),
+                ("inc", "artist-rels".into()),
+            ],
+        )?;
+        match self
+            .send_json_with_status(Some("musicbrainz"), url, false, None)
+            .await
+        {
+            Ok(value) => Ok(Some(value)),
+            Err((Some(404), _)) => Ok(None),
+            Err((_, error)) => Err(error),
+        }
     }
 
     pub(crate) async fn musicbrainz_release_for_playback(

@@ -7,6 +7,47 @@ use url::Url;
 
 const CROSSWALK_CACHE: &str = "artists.catalog-identity.provider-mbid.v1";
 const CROSSWALK_CACHE_TTL_SECONDS: u64 = 30 * 24 * 60 * 60;
+const UNLINKED_URL_CACHE: &str = "artists.catalog-identity.unlinked-url.v1";
+const UNLINKED_URL_CACHE_TTL_SECONDS: u64 = 24 * 60 * 60;
+
+fn canonical_provider_id(artist: &ArtistRef) -> Option<String> {
+    if artist.id.is_empty() || artist.id.len() > 2048 {
+        return None;
+    }
+    match artist.provider.as_str() {
+        "bandcamp" => crate::bandcamp_artist_http::native_artist_origin(&artist.id)
+            .map(|origin| origin.origin().ascii_serialization()),
+        "spotify" | "youtube-music" | "monochrome" | "discogs" => Some(artist.id.clone()),
+        _ => None,
+    }
+}
+
+fn allowed_relation_types(provider: &str) -> &'static [&'static str] {
+    match provider {
+        "spotify" | "youtube-music" | "youtube" => &["free streaming", "streaming", "youtube"],
+        "bandcamp" => &["bandcamp"],
+        "discogs" => &["discogs"],
+        "monochrome" => &["free streaming", "streaming"],
+        _ => &[],
+    }
+}
+
+fn resource_url_variants(provider: &str, canonical_id: &str) -> Vec<String> {
+    match provider {
+        "spotify" => vec![format!("https://open.spotify.com/artist/{canonical_id}")],
+        "youtube-music" => vec![
+            format!("https://music.youtube.com/channel/{canonical_id}"),
+            format!("https://www.youtube.com/channel/{canonical_id}"),
+        ],
+        "bandcamp" => vec![canonical_id.to_owned(), format!("{canonical_id}/")],
+        "discogs" => vec![format!("https://www.discogs.com/artist/{canonical_id}")],
+        "monochrome" => vec![
+            format!("https://tracks.monochrome.st/artists/{canonical_id}"),
+            format!("https://monochrome.tf/artists/{canonical_id}"),
+        ],
+        _ => vec![],
+    }
+}
 
 fn matches_artist_link(artist: &ArtistRef, value: &str) -> bool {
     let Ok(url) = Url::parse(value) else {
@@ -26,8 +67,15 @@ fn matches_artist_link(artist: &ArtistRef, value: &str) -> bool {
                 && path.strip_prefix("/artist/") == Some(artist.id.as_str())
         }
         "youtube-music" => {
-            url.host_str() == Some("music.youtube.com")
-                && path.strip_prefix("/channel/") == Some(artist.id.as_str())
+            matches!(
+                url.host_str(),
+                Some("music.youtube.com" | "www.youtube.com" | "youtube.com")
+            ) && path.strip_prefix("/channel/") == Some(artist.id.as_str())
+        }
+        "bandcamp" => {
+            crate::bandcamp_artist_http::native_artist_origin(&artist.id).is_some_and(|expected| {
+                crate::bandcamp_artist_http::native_artist_origin(value) == Some(expected)
+            })
         }
         // Monochrome and Tidal IDs are separate namespaces unless a verified
         // mapping establishes otherwise. Never infer one from equal digits.
@@ -62,21 +110,14 @@ pub(crate) fn cached_musicbrainz_relation(
     store: &crate::storage::Store,
     artist: &ArtistRef,
 ) -> Option<(ArtistRef, String)> {
-    if !matches!(
-        artist.provider.as_str(),
-        "spotify" | "youtube-music" | "monochrome" | "discogs"
-    ) || artist.id.is_empty()
-        || artist.id.len() > 2048
-    {
-        return None;
-    }
-    let key = format!("{}:{}", artist.provider, artist.id);
+    let canonical_id = canonical_provider_id(artist)?;
+    let key = format!("{}:{canonical_id}", artist.provider);
     let cached = store.get_provider_cache(CROSSWALK_CACHE, &key).ok()??;
     let id = cached["musicbrainzArtistId"].as_str()?;
     let source_url = cached["sourceUrl"].as_str()?;
     if cached["version"] != 1
         || cached["provider"].as_str() != Some(artist.provider.as_str())
-        || cached["providerArtistId"].as_str() != Some(artist.id.as_str())
+        || cached["providerArtistId"].as_str() != Some(canonical_id.as_str())
         || !crate::spotify_mb_crosswalk::valid_mbid(id)
         || !matches_artist_link(artist, source_url)
     {
@@ -98,24 +139,37 @@ pub(crate) fn cache_verified_musicbrainz(
     musicbrainz_id: &str,
     source_url: &str,
 ) {
-    if !matches!(
-        artist.provider.as_str(),
-        "spotify" | "youtube-music" | "monochrome" | "discogs"
-    ) || artist.id.is_empty()
-        || artist.id.len() > 2048
-        || !crate::spotify_mb_crosswalk::valid_mbid(musicbrainz_id)
+    cache_verified_musicbrainz_with_evidence(store, artist, musicbrainz_id, source_url, None);
+}
+
+fn cache_verified_musicbrainz_with_evidence(
+    store: &crate::storage::Store,
+    artist: &ArtistRef,
+    musicbrainz_id: &str,
+    source_url: &str,
+    relation_type: Option<&str>,
+) {
+    let Some(canonical_id) = canonical_provider_id(artist) else {
+        return;
+    };
+    if !crate::spotify_mb_crosswalk::valid_mbid(musicbrainz_id)
         || !matches_artist_link(artist, source_url)
     {
         return;
     }
-    let key = format!("{}:{}", artist.provider, artist.id);
-    let payload = serde_json::json!({
+    let key = format!("{}:{canonical_id}", artist.provider);
+    let mut payload = serde_json::json!({
         "version": 1,
         "provider": artist.provider,
-        "providerArtistId": artist.id,
+        "providerArtistId": canonical_id,
         "musicbrainzArtistId": musicbrainz_id,
         "sourceUrl": source_url,
     });
+    if let Some(rel_type) = relation_type {
+        payload["relationType"] = serde_json::json!(rel_type);
+        payload["evidence"] =
+            serde_json::json!(format!("Linked via MusicBrainz URL relation ({rel_type})"));
+    }
     let _ = store.set_provider_cache(CROSSWALK_CACHE, &key, &payload, CROSSWALK_CACHE_TTL_SECONDS);
 }
 
@@ -128,21 +182,96 @@ pub(crate) fn verified_relation_url(artist: &ArtistRef, links: &[String]) -> Opt
 }
 
 /// Returns an unambiguous MusicBrainz artist only when its own URL relations
-/// identify `artist`. A timeout or missing relationship is retryable on next use.
+/// identify `artist`. Primary exact path uses `/ws/2/url?resource=...&inc=artist-rels`
+/// with restricted relation types; a 404 is negative-cached 24h while 429/503/timeouts
+/// remain retryable.
 pub(crate) async fn lookup(
     service: &ArtistService,
     artist: &ArtistRef,
     name: &str,
 ) -> Vec<ArtistRef> {
+    let Some(canonical_id) = canonical_provider_id(artist) else {
+        return vec![];
+    };
+    if let Some(cached) = cached_musicbrainz(service.store(), artist) {
+        return vec![cached];
+    }
+    let cache_key = format!("{}:{canonical_id}", artist.provider);
+    let unlinked_cached = service
+        .store()
+        .get_provider_cache(UNLINKED_URL_CACHE, &cache_key)
+        .ok()
+        .flatten()
+        .is_some();
+    if unlinked_cached {
+        return if artist.provider == "discogs" {
+            lookup_by_name_fallback(service, artist, name).await
+        } else {
+            vec![]
+        };
+    }
+
+    let allowed = allowed_relation_types(&artist.provider);
+    let mut all_not_found = true;
+    for resource in resource_url_variants(&artist.provider, &canonical_id) {
+        match service.musicbrainz_url_artist_rels(&resource).await {
+            Ok(Some(body)) => {
+                all_not_found = false;
+                let Some(matches) = crate::artist_alias_discovery::url_artist_relation_matches(
+                    &body,
+                    &resource,
+                    Some(allowed),
+                ) else {
+                    return vec![];
+                };
+                let mut distinct = std::collections::BTreeMap::<String, Option<String>>::new();
+                for (mbid, rel_type) in matches {
+                    distinct.entry(mbid).or_insert(rel_type);
+                }
+                if distinct.len() == 1 {
+                    let (mbid, rel_type) = distinct.into_iter().next().expect("one artist");
+                    cache_verified_musicbrainz_with_evidence(
+                        service.store(),
+                        artist,
+                        &mbid,
+                        &resource,
+                        rel_type.as_deref(),
+                    );
+                    return vec![ArtistRef {
+                        provider: "musicbrainz".into(),
+                        id: mbid,
+                    }];
+                }
+                if distinct.len() > 1 {
+                    return vec![];
+                }
+            }
+            Ok(None) => continue,
+            Err(_) => return vec![],
+        }
+    }
+
+    if all_not_found {
+        let _ = service.store().set_provider_cache(
+            UNLINKED_URL_CACHE,
+            &cache_key,
+            &serde_json::json!({ "unlinked": true }),
+            UNLINKED_URL_CACHE_TTL_SECONDS,
+        );
+        if artist.provider == "discogs" {
+            return lookup_by_name_fallback(service, artist, name).await;
+        }
+    }
+    vec![]
+}
+
+async fn lookup_by_name_fallback(
+    service: &ArtistService,
+    artist: &ArtistRef,
+    name: &str,
+) -> Vec<ArtistRef> {
     let name = name.trim();
-    if name.is_empty()
-        || name.chars().count() > 120
-        || artist.id.is_empty()
-        || !matches!(
-            artist.provider.as_str(),
-            "spotify" | "youtube-music" | "monochrome" | "discogs"
-        )
-    {
+    if name.is_empty() || name.chars().count() > 120 {
         return vec![];
     }
     let Ok(Ok(page)) = tokio::time::timeout(
@@ -156,18 +285,11 @@ pub(crate) async fn lookup(
     let checks = stream::iter(page.results.into_iter().map(|row| async move {
         let candidate = row.artist;
         let links = service.catalog_artist_identity_links(&candidate).await?;
-        let direct = links.iter().any(|link| matches_artist_link(artist, link));
-        let expanded = if !direct && artist.provider == "youtube-music" {
-            expand_youtube_links(&links).await
-        } else {
-            vec![]
-        };
         Ok::<_, String>(
-            (direct
-                || expanded
-                    .iter()
-                    .any(|link| matches_artist_link(artist, link)))
-            .then_some(candidate),
+            links
+                .iter()
+                .any(|link| matches_artist_link(artist, link))
+                .then_some(candidate),
         )
     }))
     .buffer_unordered(4)
@@ -193,6 +315,16 @@ pub(crate) async fn lookup(
 pub(crate) fn linked_artist_refs(links: &[String]) -> Vec<ArtistRef> {
     let mut refs = Vec::new();
     for value in links {
+        if let Some(origin) = crate::bandcamp_artist_http::native_artist_origin(value) {
+            let artist = ArtistRef {
+                provider: "bandcamp".into(),
+                id: origin.origin().ascii_serialization(),
+            };
+            if !refs.contains(&artist) {
+                refs.push(artist);
+            }
+            continue;
+        }
         let Ok(url) = Url::parse(value) else { continue };
         if url.scheme() != "https"
             || !url.username().is_empty()
@@ -318,12 +450,12 @@ mod tests {
         ));
     }
     #[test]
-    fn generic_profiles_and_channels_are_not_browseable_artist_refs() {
-        // Profile and channel URLs can identify labels or uploaders; the URL
-        // relation alone does not establish a browseable artist identity.
+    fn bandcamp_native_origins_are_canonical_and_unverified_profiles_are_rejected() {
         let links = [
             "https://artist.bandcamp.com/",
             "https://label.bandcamp.com/music",
+            "https://artist.bandcamp.com/album/single",
+            "https://daily.bandcamp.com/",
             "https://soundcloud.com/artist",
             "https://soundcloud.com/search",
             "https://www.youtube.com/channel/UC-XWcJGMTGq9Id_qGeSHA9A",
@@ -333,12 +465,36 @@ mod tests {
             "https://user@soundcloud.com/artist",
         ]
         .map(str::to_owned);
-        assert!(linked_artist_refs(&links).is_empty());
+        assert_eq!(
+            linked_artist_refs(&links),
+            vec![
+                ArtistRef {
+                    provider: "bandcamp".into(),
+                    id: "https://artist.bandcamp.com".into(),
+                },
+                ArtistRef {
+                    provider: "bandcamp".into(),
+                    id: "https://label.bandcamp.com".into(),
+                },
+            ]
+        );
         let mono = ArtistRef {
             provider: "monochrome".into(),
             id: "123".into(),
         };
         assert!(!matches_artist_link(&mono, "https://tidal.com/artist/123"));
+        let bandcamp = ArtistRef {
+            provider: "bandcamp".into(),
+            id: "https://artist.bandcamp.com".into(),
+        };
+        assert!(matches_artist_link(
+            &bandcamp,
+            "https://Artist.bandcamp.com/music"
+        ));
+        assert!(!matches_artist_link(
+            &bandcamp,
+            "https://artist.bandcamp.com/album/single"
+        ));
     }
 
     #[test]
@@ -388,6 +544,232 @@ mod tests {
             cached_musicbrainz(&store, &youtube_music).map(|artist| artist.id),
             Some(musicbrainz_id.into()),
         );
+    }
+
+    async fn spawn_mock_mb_url_server(
+        responses: std::collections::VecDeque<(u16, serde_json::Value)>,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, Mutex,
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let queue = Arc::new(Mutex::new(responses));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+                let next = queue.lock().unwrap().pop_front();
+                let (status, body) = match next {
+                    Some((code, json)) => (code, json.to_string()),
+                    None => (500, r#"{"error":"unexpected extra request"}"#.to_owned()),
+                };
+                let reason = match status {
+                    200 => "OK",
+                    404 => "Not Found",
+                    503 => "Service Unavailable",
+                    _ => "Error",
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        (format!("http://{addr}/ws/2"), hits, handle)
+    }
+
+    #[tokio::test]
+    async fn url_reverse_lookup_handles_exact_differing_name_relation_types_ambiguity_404_and_503()
+    {
+        use std::sync::atomic::Ordering;
+        let mbid_a = "00000000-0000-4000-8000-0000000000a1";
+        let mbid_b = "00000000-0000-4000-8000-0000000000b2";
+        let spotify_url = "https://open.spotify.com/artist/1111111111111111111111";
+        let ignored_url = "https://open.spotify.com/artist/2222222222222222222222";
+        let multi_url = "https://open.spotify.com/artist/3333333333333333333333";
+        let retry_url = "https://open.spotify.com/artist/5555555555555555555555";
+        let bandcamp_origin = "https://soloband.bandcamp.com";
+        let yt_channel = "https://www.youtube.com/channel/UC1234567890123456789012";
+
+        let queue = std::collections::VecDeque::from([
+            // 1. Valid Spotify URL relation with differing MB artist name -> linked & cached
+            (
+                200,
+                serde_json::json!({
+                    "resource": spotify_url,
+                    "relations": [{
+                        "type": "free streaming",
+                        "target-type": "artist",
+                        "artist": { "id": mbid_a, "name": "Different Script Artist Name" }
+                    }]
+                }),
+            ),
+            // 2. Ignored relation type -> empty
+            (
+                200,
+                serde_json::json!({
+                    "resource": ignored_url,
+                    "relations": [{
+                        "type": "official homepage",
+                        "target-type": "artist",
+                        "artist": { "id": mbid_a, "name": "Some Artist" }
+                    }]
+                }),
+            ),
+            // 3. Multi-MBID ambiguous -> empty
+            (
+                200,
+                serde_json::json!({
+                    "resource": multi_url,
+                    "relations": [
+                        { "type": "free streaming", "target-type": "artist", "artist": { "id": mbid_a, "name": "Artist One" } },
+                        { "type": "streaming", "target-type": "artist", "artist": { "id": mbid_b, "name": "Artist Two" } }
+                    ]
+                }),
+            ),
+            // 4. 404 -> unlinked negative-cached 24h (next call skips HTTP)
+            (404, serde_json::json!({"error": "Not Found"})),
+            // 5. 503 x3 (retried by send_json_with_status) -> uncached retryable, then 200 succeeds
+            (503, serde_json::json!({"error": "Busy"})),
+            (503, serde_json::json!({"error": "Busy"})),
+            (503, serde_json::json!({"error": "Busy"})),
+            (
+                200,
+                serde_json::json!({
+                    "resource": retry_url,
+                    "relations": [{ "type": "streaming", "target-type": "artist", "artist": { "id": mbid_b, "name": "Recovered Artist" } }]
+                }),
+            ),
+            // 6. Bandcamp 404 on bare origin -> succeeds on trailing-slash variant with "bandcamp" rel
+            (404, serde_json::json!({"error": "Not Found"})),
+            (
+                200,
+                serde_json::json!({
+                    "resource": format!("{bandcamp_origin}/"),
+                    "relations": [{ "type": "bandcamp", "target-type": "artist", "artist": { "id": mbid_a, "name": "Solo Band" } }]
+                }),
+            ),
+            // 7. YTM 404 on music.youtube.com -> succeeds on www.youtube.com/channel/... with "youtube" rel
+            (404, serde_json::json!({"error": "Not Found"})),
+            (
+                200,
+                serde_json::json!({
+                    "resource": yt_channel,
+                    "relations": [{ "type": "youtube", "target-type": "artist", "artist": { "id": mbid_b, "name": "YT Artist" } }]
+                }),
+            ),
+        ]);
+
+        let (endpoint, hits, server) = spawn_mock_mb_url_server(queue).await;
+        let store = std::sync::Arc::new(
+            crate::storage::Store::open(std::path::Path::new(":memory:")).unwrap(),
+        );
+        let mut service = ArtistService::new(store.clone()).unwrap();
+        service.set_musicbrainz_endpoint_for_test(endpoint);
+
+        // 1. Differing name + warm 0-request cache check
+        let spotify = ArtistRef {
+            provider: "spotify".into(),
+            id: "1111111111111111111111".into(),
+        };
+        assert_eq!(
+            lookup(&service, &spotify, "Completely Different Display Name").await,
+            vec![ArtistRef {
+                provider: "musicbrainz".into(),
+                id: mbid_a.into()
+            }]
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            lookup(&service, &spotify, "Completely Different Display Name").await,
+            vec![ArtistRef {
+                provider: "musicbrainz".into(),
+                id: mbid_a.into()
+            }]
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // 2. Ignored relation type
+        let ignored = ArtistRef {
+            provider: "spotify".into(),
+            id: "2222222222222222222222".into(),
+        };
+        assert!(lookup(&service, &ignored, "Some Artist").await.is_empty());
+
+        // 3. Multi-MBID ambiguous
+        let multi = ArtistRef {
+            provider: "spotify".into(),
+            id: "3333333333333333333333".into(),
+        };
+        assert!(lookup(&service, &multi, "Ambiguous").await.is_empty());
+
+        // 4. 404 negative cache (1 request, then 0 on repeat)
+        let missing = ArtistRef {
+            provider: "spotify".into(),
+            id: "4444444444444444444444".into(),
+        };
+        let hits_before_404 = hits.load(Ordering::SeqCst);
+        assert!(lookup(&service, &missing, "Missing").await.is_empty());
+        assert_eq!(hits.load(Ordering::SeqCst), hits_before_404 + 1);
+        assert!(lookup(&service, &missing, "Missing").await.is_empty());
+        assert_eq!(hits.load(Ordering::SeqCst), hits_before_404 + 1);
+
+        // 5. 503 uncached retryable, followed by 200 success
+        let retry = ArtistRef {
+            provider: "spotify".into(),
+            id: "5555555555555555555555".into(),
+        };
+        assert!(lookup(&service, &retry, "Retry").await.is_empty());
+        assert_eq!(
+            lookup(&service, &retry, "Retry").await,
+            vec![ArtistRef {
+                provider: "musicbrainz".into(),
+                id: mbid_b.into()
+            }]
+        );
+
+        // 6. Bandcamp canonical origin + trailing slash variant
+        let bandcamp = ArtistRef {
+            provider: "bandcamp".into(),
+            id: bandcamp_origin.into(),
+        };
+        assert_eq!(
+            lookup(&service, &bandcamp, "Solo Band").await,
+            vec![ArtistRef {
+                provider: "musicbrainz".into(),
+                id: mbid_a.into()
+            }]
+        );
+
+        // 7. YTM fallback to www.youtube.com/channel/<id>
+        let ytm = ArtistRef {
+            provider: "youtube-music".into(),
+            id: "UC1234567890123456789012".into(),
+        };
+        assert_eq!(
+            lookup(&service, &ytm, "YT Artist").await,
+            vec![ArtistRef {
+                provider: "musicbrainz".into(),
+                id: mbid_b.into()
+            }]
+        );
+
+        server.abort();
     }
 }
 

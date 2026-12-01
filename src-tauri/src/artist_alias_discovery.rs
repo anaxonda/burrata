@@ -2917,22 +2917,69 @@ fn exact_spotify_artist_profile(profile: &Value, artist_id: &str) -> bool {
         .collect::<BTreeSet<_>>();
     urls.len() == 1 && urls.contains(expected.as_str())
 }
-fn exact_url_artist_ids(lookup: &Value, resource: &str) -> Option<BTreeSet<String>> {
-    if lookup["resource"].as_str() != Some(resource) {
+fn url_resources_match(actual: &str, expected: &str) -> bool {
+    if actual == expected {
+        return true;
+    }
+    let (Ok(left), Ok(right)) = (Url::parse(actual), Url::parse(expected)) else {
+        return false;
+    };
+    left.scheme() == right.scheme()
+        && left.scheme() == "https"
+        && left.host_str() == right.host_str()
+        && left.port() == right.port()
+        && left.username().is_empty()
+        && right.username().is_empty()
+        && left.password().is_none()
+        && right.password().is_none()
+        && left.query().is_none()
+        && right.query().is_none()
+        && left.fragment().is_none()
+        && right.fragment().is_none()
+        && left.path().trim_end_matches('/') == right.path().trim_end_matches('/')
+}
+
+pub(crate) fn url_artist_relation_matches(
+    lookup: &Value,
+    resource: &str,
+    allowed_types: Option<&[&str]>,
+) -> Option<Vec<(String, Option<String>)>> {
+    let actual_resource = lookup["resource"].as_str()?;
+    if !url_resources_match(actual_resource, resource) {
         return None;
     }
-    let mut ids = BTreeSet::new();
+    let mut matched = Vec::new();
     for relation in lookup["relations"].as_array()? {
         if relation["target-type"].as_str() != Some("artist") {
             continue;
+        }
+        let relation_type = relation["type"]
+            .as_str()
+            .map(|value| value.trim().to_ascii_lowercase());
+        if let Some(allowed) = allowed_types {
+            if !relation_type
+                .as_deref()
+                .is_some_and(|kind| allowed.contains(&kind))
+            {
+                continue;
+            }
         }
         let id = relation["artist"]["id"].as_str()?;
         if !aliases::valid_musicbrainz_recording_id(id) {
             return None;
         }
-        ids.insert(id.to_owned());
+        matched.push((id.to_owned(), relation_type));
     }
-    Some(ids)
+    Some(matched)
+}
+
+fn exact_url_artist_ids(lookup: &Value, resource: &str) -> Option<BTreeSet<String>> {
+    Some(
+        url_artist_relation_matches(lookup, resource, None)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect(),
+    )
 }
 pub(crate) fn exact_url_artist_name<'a>(
     lookup: &'a Value,
