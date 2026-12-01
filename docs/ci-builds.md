@@ -47,6 +47,15 @@ Use GitHub Actions for heavy builds. Local runs on the development host are for 
 - Manual runs default to Linux Checks. Set `full_matrix=true` for all platforms and Linux bundles. `linux_only` limits the platform matrix and `tests_only` omits bundles. Set `test_filter` to run matching library tests on Linux. Set `test_all_targets=true` to include binary and integration targets. Set `vitest_files` to run a space-separated list of frontend test files on its own or alongside a native filter. A focused result does not replace full coverage before merge or release.
 - Use one trigger per SHA. If a push triggers `ci.yml`, use that run and verify its `headSha`. Use a manual dispatch when intentionally selecting different coverage. New runs supersede older runs of the same event on the same ref. Pushes and dispatches have separate concurrency groups.
 
+## Working while CI runs
+
+Don't wait idle for a CI run. Watch it in the background (`gh run watch <id> --exit-status` as a background task) and continue with the next item that doesn't depend on its result: the next spec section, preparing a merge on another branch, or writing a review request.
+
+- **Block only when the next step truly depends on the result.** That means pushing a commit stacked on a red commit, fast-forwarding main, tagging, or installing a build.
+- **When the run finishes, handle it first:** fix a red run before resuming other work, then pick that work up again.
+- **Order queued work so that independent items are always available.** Stack dependent commits locally; push them in batches.
+- **This doesn't relax the push rules.** Every push still needs its review and approval, and each SHA gets one CI trigger.
+
 ## Installed live qualification in CI
 
 Full-tier runs that build Linux bundles qualify the checksum-verified DEB in a separate 15-minute Ubuntu job. It launches private headless Weston and PulseAudio, then checks interactive startup, local decoded PCM, and Queue Undo during a local crossfade. The startup limit is five seconds or twice the median of the last five available nightly receipts, whichever is lower. Gojira exact playback, the Bandcamp album, the injected Strict fallback and remote pending Queue Undo are informational. Their receipts distinguish observations, unexpected results, provider unavailability and inconclusive runs.
@@ -55,7 +64,7 @@ Only projected JSON is uploaded. Each receipt identifies the commit, run and ins
 
 ## CI caching
 
-- `Swatinem/rust-cache@v2` uses per-OS/arch `shared-key` values (`ci-test-*`, `ci-release-*`, `ci-prepare-*`) with `save-if` restricted to `main`, release/integration branches, tags, and `ci-speed`, so new branches and tagged releases start warm.
+- `Swatinem/rust-cache@v2` uses per-OS/arch `shared-key` values (`ci-test-*`, `ci-release-*`, `ci-prepare-*`) with `save-if` restricted to `main`, release/integration branches, and tags, so new branches and tagged releases start warm.
 - `src-tauri/build.rs` watches `../env` only when it already exists so builds without `env` do not rerun `build.rs` on every step; after adding `env`, `touch src-tauri/build.rs`.
 - Test and debug CI steps use `mozilla-actions/sccache-action` (`SCCACHE_GHA_ENABLED=true`, `RUSTC_WRAPPER=sccache`, `CARGO_INCREMENTAL=0`) and log `sccache --show-stats`. Release builds (`cargo build --release` and `npm run tauri -- build`) omit `sccache` so shipped artifact hashes stay untouched.
 
