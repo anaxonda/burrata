@@ -42,9 +42,16 @@ Use GitHub Actions for heavy builds. Local runs on the development host are for 
 ## CI coverage and triggers
 
 - Ordinary branch code pushes run Linux Checks. Main and release branch code pushes, code pull requests, and tag pushes run Linux, macOS, Windows, and Linux bundles. The nightly schedule runs that full coverage on main regardless of path changes. Integration branch pushes (`codex/integration-*`) use Linux Checks. Before tagging, run `ci.yml` with `full_matrix=true` on the release SHA and verify the full result. The tagged release workflow keeps its existing checks.
+- The experimental direct resolver compatibility feature gets its own Cargo check in the full tier.
 - On branch pushes and pull requests, changes confined to `docs/**` and Markdown files skip test jobs. Changes confined to the extension and documentation run the extension tests and version guard. Other changes select the normal coverage for the event.
 - Manual runs default to Linux Checks. Set `full_matrix=true` for all platforms and Linux bundles. `linux_only` limits the platform matrix and `tests_only` omits bundles. Set `test_filter` to run matching library tests on Linux. Set `test_all_targets=true` to include binary and integration targets. Set `vitest_files` to run a space-separated list of frontend test files on its own or alongside a native filter. A focused result does not replace full coverage before merge or release.
 - Use one trigger per SHA. If a push triggers `ci.yml`, use that run and verify its `headSha`. Use a manual dispatch when intentionally selecting different coverage. New runs supersede older runs of the same event on the same ref. Pushes and dispatches have separate concurrency groups.
+
+## Installed live qualification in CI
+
+Full-tier runs that build Linux bundles qualify the checksum-verified DEB in a separate 15-minute Ubuntu job. It launches private headless Weston and PulseAudio, then checks interactive startup, local decoded PCM, and Queue Undo during a local crossfade. The startup limit is five seconds or twice the median of the last five available nightly receipts, whichever is lower. Gojira exact playback, the Bandcamp album, the injected Strict fallback and remote pending Queue Undo are informational. Their receipts distinguish observations, unexpected results, provider unavailability and inconclusive runs.
+
+Only projected JSON is uploaded. Each receipt identifies the commit, run and installed executable. The app and controllers run with an isolated profile and receive no provider credentials.
 
 ## CI caching
 

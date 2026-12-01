@@ -33,12 +33,13 @@ on:
         description: Optional space-separated Vitest file paths for a focused run
         type: string
         default: ''
-      profile_benchmark:
-        description: Run the temporary Linux profile benchmark on ci-speed
-        type: boolean
-        default: false
       playback_redteam:
         description: Run bounded offline playback fault and recovery fixtures on Linux
+        type: boolean
+        required: false
+        default: false
+      live_only:
+        description: Build Linux bundles and run only Linux installed live qualification
         type: boolean
         required: false
         default: false
@@ -51,14 +52,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  profile-benchmark:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ci-speed' && inputs.profile_benchmark
-    uses: ./.github/workflows/ci-bench.yml
-
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
-    if: (github.event_name != 'schedule' || github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ci-speed' && inputs.profile_benchmark)
+    if: github.event_name != 'schedule' || github.ref == 'refs/heads/main'
     permissions:
       contents: read
       pull-requests: read
@@ -110,7 +107,7 @@ jobs:
 
   test:
     needs: changes
-    if: needs.changes.outputs.native == 'true'
+    if: needs.changes.outputs.native == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.live_only)
     name: Checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     env:
@@ -366,7 +363,7 @@ jobs:
           CARGO_TARGET_DIR: src-tauri/target
         run: cargo test --locked --manifest-path src-tauri/vendor/cpal/Cargo.toml --lib host::coreaudio::macos::disconnect_tests::disconnect_pauses_before_default_output_error_callback -- --exact
       - name: Check experimental direct resolver compatibility feature
-        if: ${{ !inputs.test_filter && !inputs.vitest_files }}
+        if: needs.changes.outputs.full == 'true'
         # Keep the compatibility-feature flag compiling without duplicating the test suite.
         timeout-minutes: 15
         run: cargo check --locked --manifest-path src-tauri/Cargo.toml --features playback-direct-youtube-experiment --lib
@@ -395,7 +392,7 @@ jobs:
 
   linux-bundles:
     name: Linux configured bundle targets
-    if: needs.changes.outputs.full == 'true' && !inputs.tests_only
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.live_only && !inputs.tests_only && needs.changes.result == 'success') || (needs.changes.outputs.full == 'true' && !inputs.tests_only && needs.changes.result == 'success' && needs.test.result == 'success')) }}
     runs-on: ubuntu-22.04
     needs: [changes, test]
     steps:
@@ -531,3 +528,72 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
           compression-level: 0
+
+  linux-live:
+    name: Linux installed live qualification
+    needs: linux-bundles
+    if: ${{ !cancelled() && needs.linux-bundles.result == 'success' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24.21.0"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v5
+        with:
+          name: burrata-linux-${{ github.sha }}
+          path: ${{ runner.temp }}/burrata-live-artifact
+      - name: Install private display and audio dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y weston dbus-x11 libglib2.0-bin pulseaudio pulseaudio-utils libasound2-plugins
+          npm ci
+      - name: Load the last five nightly startup receipts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          history="$RUNNER_TEMP/burrata-live-history"
+          mkdir -p "$history"
+          if runs="$(gh run list --workflow ci.yml --branch main --event schedule --status completed --limit 10 --json databaseId,headSha --jq '.[] | [.databaseId, .headSha] | @tsv')"; then
+            count=0
+            while read -r run_id head_sha; do
+              if [[ -n "$run_id" ]] && gh run download "$run_id" --name "burrata-linux-live-$head_sha" --dir "$history/$run_id" >/dev/null 2>&1 &&
+                 test -f "$history/$run_id/installed-smoke.json"; then
+                count=$((count + 1))
+                if [[ "$count" -eq 5 ]]; then break; fi
+              fi
+            done <<< "$runs"
+          fi
+      - name: Qualify the verified DEB with empty-profile startup and local PCM
+        shell: bash
+        run: |
+          artifact_dir="$RUNNER_TEMP/burrata-live-artifact"
+          (cd "$artifact_dir" && sha256sum --check SHA256SUMS.txt)
+          installers=("$artifact_dir"/*.deb)
+          test "${#installers[@]}" -eq 1 && test -f "${installers[0]}"
+          mkdir -p "$RUNNER_TEMP/burrata-live-receipts"
+          status=0
+          timeout --kill-after=15s 10m env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 TMPDIR="$RUNNER_TEMP" \
+            python scripts/release/smoke-installed.py --headless-weston --installer "${installers[0]}" \
+              --source-commit "$GITHUB_SHA" --source-run-id "$GITHUB_RUN_ID" --harness-commit "$GITHUB_SHA" \
+              --evidence "$RUNNER_TEMP/ci-live-private.json" > "$RUNNER_TEMP/ci-live-private.log" 2>&1 || status=$?
+          python scripts/release/ci-live-receipt.py "$RUNNER_TEMP/ci-live-private.json" \
+            "$RUNNER_TEMP/burrata-live-receipts/installed-smoke.json" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$status" \
+            "$RUNNER_TEMP/burrata-live-history"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: burrata-linux-live-${{ github.sha }}
+          path: ${{ runner.temp }}/burrata-live-receipts/*.json
+          if-no-files-found: error
+          retention-days: 14

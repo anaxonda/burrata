@@ -24,6 +24,11 @@ RUNTIME_SPEC = importlib.util.spec_from_file_location(
 runtime = importlib.util.module_from_spec(RUNTIME_SPEC)
 assert RUNTIME_SPEC.loader is not None
 RUNTIME_SPEC.loader.exec_module(runtime)
+RECEIPT_SPEC = importlib.util.spec_from_file_location(
+    "ci_live_receipt", SCRIPT.with_name("ci-live-receipt.py"))
+receipt = importlib.util.module_from_spec(RECEIPT_SPEC)
+assert RECEIPT_SPEC.loader is not None
+RECEIPT_SPEC.loader.exec_module(receipt)
 
 
 class NativeHostSmokeTests(unittest.TestCase):
@@ -1160,6 +1165,208 @@ class WindowsAudioOutputDeferralTests(unittest.TestCase):
                     with self.subTest(platform=platform,enabled=enabled):
                         output=subprocess.run(["bash","-c",block],env={**os.environ,"PATH":str(root)+os.pathsep+os.environ.get("PATH",""),"RUNNER_OS":platform,"DEFER_WINDOWS_AUDIO_OUTPUT":enabled,"installer":"fixture.exe"},capture_output=True,check=True,text=True).stdout.splitlines()
                         self.assertEqual(output.count("--defer-windows-audio-output"),int(platform=="Windows" and enabled=="true"))
+
+
+class HeadlessWestonAndLiveReceiptTests(unittest.TestCase):
+    def test_start_headless_weston_resolves_binary_and_records_exit_or_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            env = {"XDG_RUNTIME_DIR": str(root), "HOME": str(root / "home-user"), "DISPLAY": ":99"}
+            with patch.object(smoke.shutil, "which", return_value=None):
+                with self.assertRaises(smoke.SmokeFailure) as missing:
+                    smoke.start_headless_weston(env, root)
+                self.assertEqual(missing.exception.stage, "launch")
+
+            (root / "weston.log").write_text(
+                f"fatal in {root}/weston.log\ntoken=supersecretvalue123\n",
+                encoding="utf-8",
+            )
+            exited_proc = Mock()
+            exited_proc.pid = 4321
+            exited_proc.poll.return_value = 127
+            with patch.object(smoke.shutil, "which", return_value="/usr/bin/weston"), \
+                 patch.object(smoke.subprocess, "Popen", return_value=exited_proc), \
+                 patch.object(smoke, "stop_process"):
+                with self.assertRaises(smoke.SmokeFailure) as crashed:
+                    smoke.start_headless_weston(dict(env), root)
+                self.assertEqual(crashed.exception.stage, "launch")
+                diag = crashed.exception.diagnostics
+                assert diag is not None
+                self.assertEqual(diag["westonStatus"], "exited")
+                self.assertEqual(diag["westonExitCode"], 127)
+                joined = "\n".join(diag.get("westonStderrTail", []))
+                self.assertNotIn(str(root), joined)
+                self.assertNotIn("supersecretvalue123", joined)
+
+            hung_proc = Mock()
+            hung_proc.pid = 4322
+            hung_proc.poll.return_value = None
+            with patch.object(smoke.shutil, "which", return_value="/usr/bin/weston"), \
+                 patch.object(smoke.subprocess, "Popen", return_value=hung_proc), \
+                 patch.object(smoke, "stop_process"), \
+                 patch.object(smoke.time, "monotonic", side_effect=[0.0, 0.0, 20.0]), \
+                 patch.object(smoke.time, "sleep"):
+                with self.assertRaises(smoke.SmokeFailure) as timed_out:
+                    smoke.start_headless_weston(dict(env), root)
+                self.assertEqual(timed_out.exception.stage, "launch")
+                diag = timed_out.exception.diagnostics
+                assert diag is not None
+                self.assertEqual(diag["westonStatus"], "socket_timeout")
+                self.assertIsNone(diag["westonExitCode"])
+
+    def test_private_automation_rejects_non_dict_json_as_automation_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            discovery = pathlib.Path(folder) / "automation.json"
+            discovery.write_text("[]", encoding="utf-8")
+            with self.assertRaises(smoke.SmokeFailure) as err:
+                smoke.private_automation(discovery, "get_app_status", {}, 1.0)
+            self.assertEqual(err.exception.stage, "automation")
+
+            discovery.write_text(
+                json.dumps({"url": "http://127.0.0.1:41234", "token": "a" * 32}),
+                encoding="utf-8",
+            )
+            fake_response = Mock()
+            fake_response.read.return_value = b"null"
+            fake_conn = Mock()
+            fake_conn.getresponse.return_value = fake_response
+            with patch.object(smoke.http.client, "HTTPConnection", return_value=fake_conn):
+                with self.assertRaises(smoke.SmokeFailure) as non_dict:
+                    smoke.private_automation(discovery, "get_app_status", {}, 1.0)
+            self.assertEqual(non_dict.exception.stage, "automation")
+
+    def test_headless_weston_unexpected_exception_records_stage_and_sanitized_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as patches:
+            root = pathlib.Path(folder)
+            deb = root / "Burrata.deb"
+            deb.write_bytes(b"deb")
+            evidence = root / "private.json"
+            app_bin = root / "burrata"
+            app_bin.write_bytes(b"elf")
+            app_bin.chmod(0o755)
+            fake_app = Mock()
+            fake_app.poll.return_value = 139
+            fake_weston_proc = Mock()
+            fake_weston_proc.poll.return_value = None
+
+            def fake_wait_for_interactive(_proc, _discovery, _started):
+                raise ValueError("/home/alice/secret-path token=abcdef123456")
+
+            patches.enter_context(patch.object(smoke.sys, "platform", "linux"))
+            patches.enter_context(patch.object(smoke.sys, "argv", [
+                str(SCRIPT), "--headless-weston", "--installer", str(deb), "--evidence", str(evidence),
+            ]))
+            patches.enter_context(patch.object(smoke, "install_linux", return_value=(app_bin, root, None)))
+            patches.enter_context(patch.object(smoke, "bundled_tool_checks", return_value={"ok": True}))
+            patches.enter_context(patch.object(smoke, "bundled_media_checks", return_value={"ok": True}))
+            def fake_audio(env_map, temp_root):
+                env_map.update(
+                    XDG_RUNTIME_DIR=str(temp_root / "pulse-runtime"),
+                    PULSE_SERVER="unix:mock",
+                    PULSE_SINK="burrata_smoke",
+                    PULSE_SOURCE="burrata_smoke.monitor",
+                )
+                return Mock()
+            def fake_weston(env_map, _temp_root):
+                env_map.update(GDK_BACKEND="wayland", WAYLAND_DISPLAY="burrata-ci-wayland", LIBGL_ALWAYS_SOFTWARE="1")
+                return fake_weston_proc
+            patches.enter_context(patch.object(smoke, "start_linux_audio", side_effect=fake_audio))
+            patches.enter_context(patch.object(smoke, "start_headless_weston", side_effect=fake_weston))
+            def fake_launch(_app, _env, temp_root, **_kwargs):
+                (temp_root / "installed-app.stderr.log").write_text(
+                    f"Gtk-WARNING in {temp_root}/startup-home/app Bearer mysecretbearertoken12345\n",
+                    encoding="utf-8",
+                )
+                return fake_app
+            patches.enter_context(patch.object(smoke, "launch_app", side_effect=fake_launch))
+            patches.enter_context(patch.object(smoke, "wait_for_interactive", side_effect=fake_wait_for_interactive))
+            patches.enter_context(patch.object(smoke, "stop_process"))
+            code = smoke.main()
+            data = json.loads(evidence.read_text(encoding="utf-8"))
+            self.assertEqual(code, 1)
+            self.assertEqual(data["status"], "failed")
+            self.assertEqual(data["failedStage"], "unexpected")
+            self.assertEqual(data["error"], "ValueError")
+            diag = data["checks"]["headlessDiagnostics"]
+            self.assertEqual(diag["westonStatus"], "running")
+            self.assertEqual(diag["appExitCode"], 139)
+            self.assertEqual(len(diag["stderrTail"]), 1)
+            self.assertNotIn("mysecretbearertoken12345", diag["stderrTail"][0])
+            self.assertNotIn("startup-home", diag["stderrTail"][0])
+
+    def test_ci_live_receipt_maps_smoke_stages_and_uses_receipt_verification_only_for_receipts(self) -> None:
+        import io
+        valid_sha = "a" * 64
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            hist = root / "hist"
+            hist.mkdir()
+            for stage in ("resources", "tools", "media", "provider", "unexpected"):
+                with self.subTest(stage=stage):
+                    src = root / f"{stage}.json"
+                    dst = root / f"{stage}-out.json"
+                    payload = {
+                        "status": "failed",
+                        "sourceCommit": "sha1",
+                        "sourceRunId": "run1",
+                        "binarySha256": valid_sha,
+                        "failedStage": stage,
+                        "checks": {
+                            "headlessDiagnostics": {
+                                "westonStatus": "exited",
+                                "westonExitCode": 1,
+                                "appExitCode": 134,
+                                "stderrTail": ["/home/runner/work/file failed Bearer secrettoken12345"],
+                            }
+                        },
+                    }
+                    if stage == "unexpected":
+                        payload["error"] = "AttributeError"
+                    src.write_text(json.dumps(payload), encoding="utf-8")
+                    stderr = io.StringIO()
+                    with patch.object(receipt.sys, "argv", [
+                        "ci-live-receipt.py", str(src), str(dst), "sha1", "run1", "1", str(hist),
+                    ]), patch.object(receipt.sys, "stderr", stderr):
+                        code = receipt.main()
+                    self.assertEqual(code, 1)
+                    out = json.loads(dst.read_text(encoding="utf-8"))
+                    self.assertEqual(out["failedStage"], stage)
+                    if stage == "unexpected":
+                        self.assertEqual(out["errorClass"], "AttributeError")
+                        self.assertIn("errorClass=AttributeError", stderr.getvalue())
+                    self.assertNotIn("/home/runner", stderr.getvalue())
+                    self.assertNotIn("secrettoken12345", stderr.getvalue())
+                    self.assertIn(f"failedStage={stage}", stderr.getvalue())
+
+            # Missing/malformed and inconsistent passed receipt must map to receipt verification.
+            missing_dst = root / "missing-out.json"
+            with patch.object(receipt.sys, "argv", [
+                "ci-live-receipt.py", str(root / "does-not-exist.json"), str(missing_dst), "sha1", "run1", "1", str(hist),
+            ]), patch.object(receipt.sys, "stderr", io.StringIO()):
+                self.assertEqual(receipt.main(), 1)
+            self.assertEqual(json.loads(missing_dst.read_text())["failedStage"], "receipt verification")
+
+            inconsistent_src = root / "inconsistent.json"
+            inconsistent_dst = root / "inconsistent-out.json"
+            inconsistent_src.write_text(json.dumps({
+                "status": "passed",
+                "sourceCommit": "sha1",
+                "sourceRunId": "run1",
+                "binarySha256": valid_sha,
+                "checks": {},
+            }), encoding="utf-8")
+            with patch.object(receipt.sys, "argv", [
+                "ci-live-receipt.py", str(inconsistent_src), str(inconsistent_dst), "sha1", "run1", "0", str(hist),
+            ]), patch.object(receipt.sys, "stderr", io.StringIO()):
+                self.assertEqual(receipt.main(), 1)
+            self.assertEqual(json.loads(inconsistent_dst.read_text())["failedStage"], "receipt verification")
+
+    def test_ci_workflow_live_only_dispatch_runs_only_linux_bundles_and_live(self) -> None:
+        workflow = (SCRIPT.parents[2] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("live_only:", workflow)
+        self.assertIn("!(github.event_name == 'workflow_dispatch' && inputs.live_only)", workflow)
+        self.assertIn("inputs.live_only && !inputs.tests_only && needs.changes.result == 'success'", workflow)
+        self.assertIn("!cancelled() && needs.linux-bundles.result == 'success'", workflow)
 
 
 if __name__ == "__main__":

@@ -52,7 +52,7 @@ Current facts:
 
 ## Phase 4: cheaper dev/test builds (dev/test profiles only)
 - Measure baseline, mold, dependency opt-level 1, test line tables, and mold plus dependency opt-level 1 in one parallel Linux benchmark. Each job measures cold compilation, a full suite, recompilation after a source touch, and a second full suite.
-- On `ci-speed` only, dispatch `ci.yml` with `profile_benchmark=true` to call the temporary `ci-bench.yml` workflow. Use the benchmark dispatch as the sole trigger for its SHA. Remove the benchmark workflow, caller, and helper before the merge request.
+- The temporary benchmark used a single `ci.yml` dispatch on `ci-speed` to call `ci-bench.yml`. Its workflow, caller, and helper were removed after the run.
 - Linux Checks linker candidate: use `rui314/setup-mold@v1` in CI and verify the linker stamp with `readelf -p .comment`. Measure it in the parallel Phase 4 benchmark after Phase 3a.
 - `[profile.dev]` and `[profile.test]`: `debug = "line-tables-only"`. Keep backtrace usefulness.
 - `[profile.dev.package."*"] opt-level = 1`, for dependencies only. Measure the test runtime effect; ffmpeg and decoding tests may speed up.
@@ -108,3 +108,46 @@ Both Linux runs 46560722312 and 46562748922 reported 3,488 library tests: 3,412 
 A write to a watched Tauri resource during the suite could invalidate the same Cargo unit before the decode invocation. The locked `tauri-build` 2.7.2 source confirms that `copy_resources` emits `rerun-if-changed` for bundled resource paths, and Burrata configures `resources/**/*`. A read-only search of Rust test references to `resources/` and `CARGO_MANIFEST_DIR` found resource reads and test writes under temporary fixture roots (for example the Burrata MCP resource fixture), with no identified write to the source resource tree. The fpcalc and helper staging steps named in the review are in `release.yml`, ahead of its Cargo tests. The hypothesis remains unconfirmed.
 
 The Phase 1 validation uses one CI trigger per SHA. A push that starts `ci.yml` is sufficient. Use the resulting run for SHA and timing verification.
+
+## Phase 3a and Phase 4 results
+
+The Phase 3a code push (run 46565792554, `1e6839f`) passed in 9m 14s of Linux Checks. The other platforms and bundles did not run. The preceding decode-only push (run 46565261668, `8e75983`) passed Linux Checks in 6m 33s. Its decode assertion took under one second and matched one fixture pass. The library suite still reported 3,412 passed and 76 ignored. End-to-end times include cache restore and unrelated checks, so the decode assertion itself is the direct measurement.
+
+The single parallel benchmark (run 46566225693, `d5b6527`) used Rust 1.100.1 and Ubuntu image 20261122.372.1 for the completed variants. Each completed variant reported identical test counts and passed the fixture in both suites. Times below are seconds. Peak RSS is the largest GNU time peak across the four measured commands.
+
+| Variant | Cold compile | Cold suite | Warm compile | Warm suite | Peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 327.10 | 284.32 | 166.46 | 109.64 | 7,581 |
+| Dependencies at opt-level 1 | 339.75 | 169.37 | 100.94 | 68.33 | 7,559 |
+| Test line tables | 374.04 | 315.59 | 199.29 | 113.58 | 8,040 |
+
+Keep dependency opt-level 1. Combined warm time fell 38.7% and combined cold time fell 16.7%, with peak RSS 0.3% lower. Cold compilation alone was 12.65 s slower. The first suite measurement includes any compilation Cargo performed after `--no-run`. Test line tables increased both totals.
+
+Both mold variants linked with mold 3.0.0, as confirmed by the executable comment section. The benchmark guard expected the older `Linker: mold` prefix and stopped those jobs after compilation, before they could produce comparable receipts. Mold was not pursued because Rust already defaults to LLD on this runner and the expected additional gain is low. The release profile is unchanged.
+
+The Phase 4 winner push (run 46568636902, `9a20d4d`) passed in 19m 10s of Linux Checks versus 9m 14s for Phase 3a. The Rust cache restored a fallback key with no full match. The native suite took 9m 58s, including an 8m 21s compile, and the compatibility check took 4m 53s. The decode assertion passed in under one second and the library count remained 3,412 passed and 76 ignored. The Phase 5 push will show the warmed CI path.
+
+## Phase 5 fixture changes
+
+The 0.1.66 release-run flakes are addressed by test readiness signals. The native HTTP fixture starts its range accept deadline once the seek begins and explicitly closes the withheld-handshake channel. The BgUtils retry fixture signals its replacement bind before the HTTP probe. The loudness cancellation test already waits for child readiness before cancelling. The Linux gate checks all three in the normal suite with no retry overrides.
+
+Run 46571180238 (`7053824`) passed all three named fixtures without retries, with 3,412 library tests passing and 76 ignored. The decode assertion passed. The Rust cache was a full match. Linux Checks took 9m 22s, eight seconds longer than Phase 3a and 9m 48s faster than the first Phase 4 push. The warm profile benchmark showed a compile-and-test gain, while these runs did not show a reduction in end-to-end warm CI time.
+
+| Warm Linux step | Phase 3a 46565792554 | Phase 5 46571180238 |
+| --- | ---: | ---: |
+| Native suite | 289 s | 242 s |
+| Compatibility Cargo check | 25 s | 68 s |
+| Rust-cache restore | 26 s | 44 s |
+| Linux Checks | 9m 14s | 9m 22s |
+
+The native suite was 16% faster on the warmed profile. The compatibility check and cache restore absorbed the gain. The 38.7% benchmark came from an isolated matrix without shared CI caches. The compatibility Cargo check now runs in the full tier, removing its measured 68 s from ordinary pushes on the new profile.
+
+## Phase 6 installed qualification
+
+The full tier reuses its verified Linux bundle for a 15-minute live job. Interactive startup, local PCM, and local Queue Undo C gate the job. Provider cases and remote Queue Undo A are informational. The job writes only sanitized receipts with commit, run and executable SHA-256.
+
+Full-matrix run 46573033300 passed Linux and Windows Checks. macOS reported 3,363 library tests passed, 69 ignored, and one failure. The replacement BgUtils fixture never signaled a successful bind. Because bundling depends on the matrix, the Linux bundle and installed qualification jobs were skipped. The fixture now reports the bind errno and allows a brief retry for an occupied ephemeral port. CI still needs to verify this hypothesis.
+
+Run 46578566329 again passed Linux and Windows. macOS repeated the readiness timeout without recording a socket error, so the bind-contention hypothesis remains unproven. The exit-and-retry test now synchronizes on the first child's actual exit and serves the replacement endpoint from the Rust test runtime. The separate helper test still covers a real child serving its own endpoint.
+
+The cause of the macOS fixture timeout is unexplained. macOS release builds' installed smoke checks the real helper. The remaining child-served fixture now reports stderr and exit status on failure. If it starts flaking on macOS, investigate production helper readiness on that platform.

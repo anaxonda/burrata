@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from contextlib import closing
 import hashlib
+import http.client
 import json
 import os
 import pathlib
@@ -13,12 +14,14 @@ import signal
 import math
 import plistlib
 import re
+import shlex
 import sqlite3
 import struct
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import uuid
 import stat
 import platform
@@ -715,7 +718,7 @@ def bundled_media_checks(resource_root: pathlib.Path, target: str, env: dict[str
 
 def build_native_audio_fixture(resource_root: pathlib.Path, target: str,
                                 env: dict[str, str], temp: pathlib.Path,
-                                app_data: pathlib.Path) -> dict[str, str | float]:
+                                app_data: pathlib.Path, *, queue_copy: bool = False) -> dict[str, str | float]:
     """Generate and register a short AAC asset for installed Native playback."""
     ext = ".exe" if sys.platform == "win32" else ""
     tools = resource_root / "tools" / target
@@ -724,10 +727,11 @@ def build_native_audio_fixture(resource_root: pathlib.Path, target: str,
     if not ffmpeg.is_file() or not ffprobe.is_file():
         raise SmokeFailure("Native audio setup", "packaged AAC encoder or probe is missing")
     fixture_dir = temp / "native-audio-fixture"
-    fixture_dir.mkdir()
-    audio = fixture_dir / "installed-smoke.m4a"
+    fixture_dir.mkdir(exist_ok=queue_copy)
+    audio = fixture_dir / ("queue-next.m4a" if queue_copy else "installed-smoke.m4a")
+    left, right = (554, 831) if queue_copy else (440, 660)
     run([ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-f", "lavfi",
-         "-i", "aevalsrc=0.15*sin(2*PI*440*t)|0.12*sin(2*PI*660*t):s=48000:d=12", "-ac", "2",
+         "-i", f"aevalsrc=0.15*sin(2*PI*{left}*t)|0.12*sin(2*PI*{right}*t):s=48000:d=12", "-ac", "2",
          "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", audio],
         timeout=30, env=env)
     probed = run([ffprobe, "-v", "error", "-select_streams", "a:0", "-show_entries",
@@ -743,13 +747,16 @@ def build_native_audio_fixture(resource_root: pathlib.Path, target: str,
         raise SmokeFailure("Native audio setup", "packaged FFmpeg did not encode AAC")
     if not math.isfinite(duration) or not 11.5 <= duration <= 13.0:
         raise SmokeFailure("Native audio setup", "AAC fixture is too short for sustained playback qualification")
-    fixture = register_native_audio_fixture(app_data, audio, duration, temp)
+    fixture = register_native_audio_fixture(
+        app_data, audio, duration, temp, extractor_target=tools / "yt-dlp" if queue_copy else None
+    )
     return {"trackId": fixture["trackId"], "codec": codec, "mimeType": "audio/mp4", "durationSeconds": fixture["durationSeconds"],
             "registered": "isolated local asset"}
 
 
 def register_native_audio_fixture(app_data: pathlib.Path, audio_path: pathlib.Path,
-                                   duration_seconds: float, temp_root: pathlib.Path) -> dict[str, str | float]:
+                                   duration_seconds: float, temp_root: pathlib.Path, *,
+                                   extractor_target: pathlib.Path | None = None) -> dict[str, str | float]:
     """Register one generated AAC file in the smoke-owned, isolated app database."""
     root = temp_root.resolve(strict=True)
     path = audio_path.resolve(strict=True)
@@ -761,7 +768,8 @@ def register_native_audio_fixture(app_data: pathlib.Path, audio_path: pathlib.Pa
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     track_id = f"local:{digest}"
     asset_id = str(uuid.uuid4())
-    title = "Burrata Installed Native Audio Fixture"
+    queue_copy = extractor_target is not None
+    title = "Burrata Local Queue Next Fixture" if queue_copy else "Burrata Installed Native Audio Fixture"
     artist = "Burrata Test"
     track = {
         "id": track_id, "provider": "local", "providerId": digest,
@@ -786,13 +794,38 @@ def register_native_audio_fixture(app_data: pathlib.Path, audio_path: pathlib.Pa
         "processing": "existing-local-file", "track": track,
     }
     database = app_data / "burrata.sqlite"
-    if database.exists():
-        raise SmokeFailure("Native audio setup", "smoke app database already exists")
+    if database.exists() != queue_copy:
+        raise SmokeFailure("Native audio setup", "unexpected smoke app database state")
     app_data.mkdir(parents=True, exist_ok=True)
     try:
         with closing(sqlite3.connect(database)) as connection:
-            connection.executescript(SCHEMA.read_text(encoding="utf-8"))
+            if not queue_copy:
+                connection.executescript(SCHEMA.read_text(encoding="utf-8"))
             with connection:
+                if extractor_target is not None:
+                    if not extractor_target.is_file():
+                        raise SmokeFailure("live fixture setup", "installed yt-dlp runtime is missing")
+                    extractor = temp_root / "ci-yt-dlp"
+                    fault = shlex.quote(str(temp_root / "deny-youtube"))
+                    hit = shlex.quote(str(temp_root / "youtube-fault-hit"))
+                    target = shlex.quote(str(extractor_target))
+                    extractor.write_text(
+                        f'#!/bin/sh\nif [ -f {fault} ]; then\n'
+                        f'  case "$*" in *youtube.com/watch*|*youtu.be/*) : > {hit}; exit 1;; esac\n'
+                        f'fi\nexec {target} "$@"\n',
+                        encoding="utf-8",
+                    )
+                    extractor.chmod(0o700)
+                    settings = {
+                        "musicDirectory": str(path.parent), "autoPreview": False, "previewDelayMs": 1500,
+                        "theme": "midnight", "ytDlpPath": str(extractor), "ffmpegPath": "", "ffprobePath": "",
+                        "jsRuntimePath": "", "crossfadeEnabled": True, "crossfadeSeconds": 4,
+                        "softNextEnabled": True,
+                        "streamingFallbackEnabled": True, "streamingFallbackPolicyVersion": 1,
+                        "streamingFallbackSources": ["bandcamp"], "playlistMirroringEnabled": False,
+                    }
+                    connection.execute("INSERT INTO settings(key,value) VALUES('application',?1)",
+                                       (json.dumps(settings),))
                 connection.execute("INSERT INTO works(id,title,artist) VALUES(?,?,?)",
                                    (f"work:{track_id}", title, artist))
                 connection.execute("INSERT INTO recordings(id,work_id,version) VALUES(?,?,?)",
@@ -814,14 +847,18 @@ def register_native_audio_fixture(app_data: pathlib.Path, audio_path: pathlib.Pa
     return {"trackId": track_id, "durationSeconds": duration_seconds, "codec": "aac", "mimeType": "audio/mp4"}
 
 
-def safe_media_log_tail(path: pathlib.Path) -> list[str]:
-    """Bounded media-platform log lines from the isolated synthetic smoke only."""
+def _read_log_tail_lines(path: pathlib.Path) -> list[str]:
     try:
         with path.open("rb") as source:
             source.seek(max(0, path.stat().st_size - 65_536))
-            lines = source.read(65_536).decode("utf-8", errors="replace").splitlines()
+            return source.read(65_536).decode("utf-8", errors="replace").splitlines()
     except OSError:
         return []
+
+
+def safe_media_log_tail(path: pathlib.Path) -> list[str]:
+    """Bounded media-platform log lines from the isolated synthetic smoke only."""
+    lines = _read_log_tail_lines(path)
     selected = []
     for line in lines:
         if not re.search(r"gstreamer|gst[_.:]|webkit|pulse(?:audio)?|alsa", line, re.I):
@@ -833,6 +870,67 @@ def safe_media_log_tail(path: pathlib.Path) -> list[str]:
             line = "[redacted media diagnostic line]"
         selected.append(line[:200])
     return selected[-20:]
+
+
+def safe_headless_log_tail(path: pathlib.Path, temp: pathlib.Path,
+                           home: pathlib.Path | None = None, limit: int = 12) -> list[str]:
+    """Bounded stderr lines for headless Weston failures with home paths and tokens stripped."""
+    prefixes = [str(temp)]
+    if home is not None:
+        prefixes.append(str(home))
+    for var in ("HOME", "RUNNER_TEMP", "TMPDIR"):
+        value = os.environ.get(var)
+        if value:
+            prefixes.append(value)
+    prefixes = sorted({prefix for prefix in prefixes if prefix}, key=len, reverse=True)
+    selected = []
+    for raw in _read_log_tail_lines(path):
+        line = re.sub(r"[\x00-\x1f\x7f]", " ", raw)
+        for prefix in prefixes:
+            line = re.sub(re.escape(prefix) + r"[^\s:,'\")\]]*", "<PATH>", line)
+        line = re.sub(r"/(?:home|Users)/[^\s:,'\")\]]*", "<HOME>", line)
+        line = re.sub(r"(Bearer\s+)[A-Za-z0-9._~+/=-]+", r"\1<TOKEN>", line, flags=re.I)
+        line = re.sub(
+            r"((?:token|access[_-]?token|refresh[_-]?token|authorization|cookie|password|secret|signature|api[_-]?key)[\"']?\s*[:=]\s*[\"']?)[^\s\"',}]+",
+            r"\1<TOKEN>",
+            line,
+            flags=re.I,
+        )
+        line = re.sub(r"\b[a-fA-F0-9]{24,}\b|\b[A-Za-z0-9_-]{32,}\b", "<TOKEN>", line)
+        line = line.strip()
+        if line:
+            selected.append(line[:200])
+    return selected[-limit:]
+
+
+def collect_headless_diagnostics(temp: pathlib.Path, home: pathlib.Path | None = None, *,
+                                 compositor_process: subprocess.Popen | None = None,
+                                 app_process: subprocess.Popen | None = None,
+                                 weston_exit: int | None = None,
+                                 weston_timed_out: bool = False) -> dict:
+    exited = weston_exit if weston_exit is not None else (
+        compositor_process.poll() if compositor_process is not None else None
+    )
+    if exited is not None:
+        weston_status = "exited"
+    elif weston_timed_out:
+        weston_status = "socket_timeout"
+    elif compositor_process is not None:
+        weston_status = "running"
+    else:
+        weston_status = "not_started"
+    app_exit = app_process.poll() if app_process is not None else None
+    summary: dict = {
+        "westonStatus": weston_status,
+        "westonExitCode": exited,
+        "appExitCode": app_exit,
+        "stderrTail": safe_headless_log_tail(temp / "installed-app.stderr.log", temp, home),
+    }
+    if weston_status in ("exited", "socket_timeout"):
+        weston_tail = safe_headless_log_tail(temp / "weston.log", temp, home)
+        if weston_tail:
+            summary["westonStderrTail"] = weston_tail
+    return summary
 
 
 def linux_private_monitor_context(app: pathlib.Path, app_process: subprocess.Popen,
@@ -1231,13 +1329,22 @@ def start_linux_audio(env: dict[str, str], temp: pathlib.Path, registry: RpmRunt
         raise
 
 
-def launch_app(app: pathlib.Path, env: dict[str, str], temp: pathlib.Path, registry: RpmRuntimeRegistry | None = None) -> subprocess.Popen:
+def launch_app(app: pathlib.Path, env: dict[str, str], temp: pathlib.Path,
+               registry: RpmRuntimeRegistry | None = None, *,
+               headless_weston: bool = False) -> subprocess.Popen:
     if sys.platform == "linux":
         dbus = shutil.which("dbus-run-session")
-        xvfb = shutil.which("xvfb-run")
-        if not dbus or not xvfb:
-            raise SmokeFailure("launch", "Linux smoke requires dbus-run-session and xvfb-run")
-        command = [dbus, "--", xvfb, "-a", "--server-args=-screen 0 1280x800x24", app]
+        if not dbus:
+            raise SmokeFailure("launch", "Linux smoke requires dbus-run-session")
+        if headless_weston:
+            command = [dbus, "--", "sh", "-c",
+                       'umask 077; printf "%s\\n" "$DBUS_SESSION_BUS_ADDRESS" > "$1"; exec "$2"',
+                       "burrata-ci-live", temp / "private-session-bus", app]
+        else:
+            xvfb = shutil.which("xvfb-run")
+            if not xvfb:
+                raise SmokeFailure("launch", "Linux X11 smoke requires xvfb-run")
+            command = [dbus, "--", xvfb, "-a", "--server-args=-screen 0 1280x800x24", app]
     else:
         command = [app]
     stdout_log = (temp / "installed-app.stdout.log").open("wb")
@@ -1281,6 +1388,238 @@ def wait_for_app(app_process: subprocess.Popen, discovery: pathlib.Path,
             pass
         time.sleep(0.5)
     raise SmokeFailure("launch", "installed GUI did not publish authenticated automation discovery within 75s")
+
+
+def start_headless_weston(env: dict[str, str], temp: pathlib.Path) -> subprocess.Popen:
+    weston = shutil.which("weston")
+    if not weston:
+        raise SmokeFailure("launch", "Linux headless smoke requires weston")
+    runtime = pathlib.Path(env["XDG_RUNTIME_DIR"])
+    socket_name = "burrata-ci-wayland"
+    env.update(GDK_BACKEND="wayland", WAYLAND_DISPLAY=socket_name, LIBGL_ALWAYS_SOFTWARE="1")
+    env.pop("DISPLAY", None)
+    command = [weston, "--backend=headless-backend.so", "--use-pixman",
+               "--width=1280", "--height=800", f"--socket={socket_name}", "--idle-time=0"]
+    try:
+        with (temp / "weston.log").open("wb") as log:
+            process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
+                                       stdout=log, stderr=log, start_new_session=True)
+    except OSError as error:
+        raise SmokeFailure("launch", f"could not start private headless Weston: {type(error).__name__}") from error
+    deadline = time.monotonic() + 10
+    while process.poll() is None and time.monotonic() < deadline:
+        if (runtime / socket_name).is_socket():
+            return process
+        time.sleep(0.05)
+    exited = process.poll()
+    stop_process(process, temp)
+    detail = f"weston exited ({exited})" if exited is not None else "weston socket timeout"
+    failure = SmokeFailure("launch", f"private headless Weston did not become ready ({detail})")
+    failure.diagnostics = collect_headless_diagnostics(
+        temp,
+        pathlib.Path(env["HOME"]) if "HOME" in env else None,
+        weston_exit=exited,
+        weston_timed_out=exited is None,
+    )
+    raise failure
+
+
+def private_automation(discovery: pathlib.Path, name: str, arguments: dict, timeout: float) -> dict:
+    """Call only the fresh profile's loopback endpoint and keep raw replies private."""
+    endpoint = json.loads(discovery.read_text(encoding="utf-8"))
+    if not isinstance(endpoint, dict) or not isinstance(endpoint.get("url"), str) or not isinstance(endpoint.get("token"), str):
+        raise SmokeFailure("automation", "discovery did not provide a valid JSON object")
+    url = urllib.parse.urlsplit(endpoint["url"])
+    if url.scheme != "http" or url.hostname != "127.0.0.1" or url.port is None:
+        raise SmokeFailure("automation", "discovery did not provide a private IPv4 endpoint")
+    with closing(http.client.HTTPConnection("127.0.0.1", url.port, timeout=timeout)) as connection:
+        connection.request("POST", "/automation/call", body=json.dumps({"name": name, "arguments": arguments}),
+                           headers={"Authorization": "Bearer " + endpoint["token"], "Content-Type": "application/json"})
+        response = connection.getresponse()
+        result = json.loads(response.read(512 * 1024))
+    if not isinstance(result, dict):
+        raise SmokeFailure("automation", f"private fixture operation {name} returned non-object JSON")
+    if result.get("isError"):
+        structured_error = result.get("structuredContent") if isinstance(result.get("structuredContent"), dict) else {}
+        detail = structured_error.get("error") or {}
+        message = detail.get("message", "") if isinstance(detail, dict) else str(detail)
+        if re.search(r"429|403|503|rate.limit|blocked|sign.in|network|provider unavailable", message, re.I):
+            raise SmokeFailure("provider", "public provider was unavailable")
+        raise SmokeFailure("automation", f"private fixture operation {name} failed")
+    structured = result.get("structuredContent")
+    if not isinstance(structured, dict) or "result" not in structured:
+        raise SmokeFailure("automation", f"private fixture operation {name} returned malformed content")
+    return structured["result"]
+
+
+def wait_for_interactive(app_process: subprocess.Popen, discovery: pathlib.Path,
+                         started_at: float) -> dict[str, float]:
+    deadline = started_at + 15
+    while app_process.poll() is None and time.monotonic() < deadline:
+        try:
+            timings = private_automation(discovery, "get_app_status", {}, 0.5)["startupTimings"]
+            interactive = timings["shell.interactive"]
+            if type(interactive) in (float, int) and math.isfinite(interactive) and interactive >= 0:
+                return {"launchToInteractiveMs": round((time.monotonic() - started_at) * 1000),
+                        "pageToInteractiveMs": interactive}
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+            pass
+        time.sleep(0.05)
+    raise SmokeFailure("startup", "empty-profile frontend did not report interactive readiness")
+
+
+def check_local_queue_undo(discovery: pathlib.Path, original: str, incoming: str) -> dict:
+    """Use a natural local crossfade to exercise Undo after the fade has started."""
+    def state() -> dict:
+        return private_automation(discovery, "playback_state", {"offset": 0, "limit": 8}, 2)
+
+    private_automation(discovery, "play_tracks", {"trackIds": [original]}, 20)
+    before = state()
+    if before.get("trackId") != original or before.get("status") != "playing" or not before.get("entryId"):
+        raise SmokeFailure("queue Undo", "original local fixture was not playing")
+    private_automation(discovery, "queue_tracks", {"trackIds": [incoming, original], "mode": "append"}, 5)
+    appended = state()
+    entries = appended.get("queueEntryIds", [])
+    undo = appended.get("queueUndo") or {}
+    if len(entries) != 3 or entries[0] != before["entryId"] or not undo.get("token"):
+        raise SmokeFailure("queue Undo", "local fixture did not produce an undoable queue addition")
+    deadline = time.monotonic() + 18
+    while time.monotonic() < deadline:
+        during = state()
+        transition = during.get("transition") or {}
+        if transition.get("toEntryId") == entries[1]:
+            break
+        time.sleep(0.05)
+    else:
+        raise SmokeFailure("queue Undo", "local fixture did not observe the incoming transition")
+    private_automation(discovery, "restore_queue", {"token": undo["token"]}, 5)
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        after = state()
+        if after.get("trackId") == incoming and not after.get("transition"):
+            break
+        time.sleep(0.05)
+    else:
+        raise SmokeFailure("queue Undo", "local fixture did not settle on the retained incoming track")
+    revision = appended.get("queueRevision")
+    if (type(revision) is not int or after.get("queueRevision") != revision + 1
+            or after.get("queueEntryIds") != entries[:2] or after.get("queueUndo") is not None):
+        raise SmokeFailure("queue Undo", "branch C did not retain only the claimed incoming entry")
+    pcm = private_automation(discovery, "inspect_native_output", {}, 6)
+    measurements = pcm.get("measurements", [])
+    if (pcm.get("channels") != 2 or not 2.9 <= pcm.get("capturedSeconds", 0) <= 3.1
+            or len(measurements) != 2 or any(sample.get("rms", 0) <= 0.001 for sample in measurements)):
+        raise SmokeFailure("queue Undo", "branch C did not keep feeding the native mixer")
+    private_automation(discovery, "pause_playback", {}, 5)
+    return {"observedBranch": "C", "localFixtures": True, "queueRevisionAdvancedOnce": True,
+            "claimedIncomingRetained": True, "tokenConsumed": True, "mixerPcmObserved": True}
+
+
+def check_public_live_cases(discovery: pathlib.Path, temp: pathlib.Path, original: str) -> dict:
+    """Collect fixed result categories even if a provider blocks a hosted runner."""
+    cases = {}
+    bandcamp_ids = []
+
+    def playback_state() -> dict:
+        return private_automation(discovery, "playback_state", {"offset": 0, "limit": 20}, 2)
+
+    def play(track_ids: list[str]) -> dict:
+        private_automation(discovery, "play_tracks", {"trackIds": track_ids}, 27)
+        return playback_state()
+
+    def exact_recording(recording: str) -> str:
+        track_id = f"musicbrainz:{recording}"
+        result = private_automation(discovery, "search_tracks",
+                                    {"query": f"rid:{recording}", "providers": ["musicbrainz"]}, 10)
+        if not any(item.get("id") == track_id for item in result.get("items", [])):
+            raise SmokeFailure("provider", "public recording was unavailable")
+        return track_id
+
+    def exact_playback(recording: str, provider: str, expected: str) -> bool:
+        track_id = exact_recording(recording)
+        state = play([track_id])
+        candidate = state.get("candidate") or {}
+        assessment = (candidate.get("matching") or {}).get("assessment") or {}
+        first_audio = (state.get("diagnostics") or {}).get("firstAudioMs")
+        return (state.get("status") == "playing" and state.get("trackId") == track_id
+                and candidate.get("provider") == provider and candidate.get("id") == expected
+                and assessment.get("action") == "accept" and assessment.get("relationship") == "exact"
+                and type(first_audio) in (float, int) and math.isfinite(first_audio))
+
+    def bandcamp_album() -> bool:
+        artist = {"provider": "bandcamp", "id": "https://hermanosgutierrez.bandcamp.com"}
+        releases = private_automation(discovery, "get_artist_discography", {"artist": artist}, 10)
+        album = next((row for row in releases.get("items", []) if row.get("release", {}).get("id") == "album:1033854780"), None)
+        if album is None:
+            raise SmokeFailure("provider", "public album was unavailable")
+        result = private_automation(discovery, "get_release_tracks", {"artist": artist, "release": album}, 12)
+        ids = [item["id"] for item in result.get("tracks", []) if item.get("provider") == "bandcamp"]
+        if len(ids) != 12 or len(set(ids)) != 12:
+            return False
+        bandcamp_ids.extend(ids)
+        state = play(ids)
+        return state.get("status") == "playing" and [item.get("id") for item in state.get("queue", [])] == ids
+
+    def strict_fallback() -> bool:
+        marker = temp / "deny-youtube"
+        try:
+            marker.touch()
+            accepted = exact_playback("a845986f-715a-4c42-b685-dae69a68724b", "bandcamp", "bandcamp:2118825239")
+            return accepted and (temp / "youtube-fault-hit").is_file()
+        finally:
+            marker.unlink(missing_ok=True)
+
+    def remote_queue_undo() -> bool:
+        if not bandcamp_ids:
+            raise SmokeFailure("provider", "remote queue fixture was unavailable")
+        remote = bandcamp_ids[-1]
+        before = play([original])
+        private_automation(discovery, "queue_tracks", {"trackIds": [remote, original], "mode": "append"}, 5)
+        appended = playback_state()
+        undo = appended.get("queueUndo") or {}
+        if not undo.get("token"):
+            return False
+        address = (temp / "private-session-bus").read_text().strip()
+        if not address.startswith("unix:"):
+            return False
+        run(["gdbus", "call", "--address", address, "--dest", "org.mpris.MediaPlayer2.burrata",
+             "--object-path", "/org/mpris/MediaPlayer2", "--method", "org.mpris.MediaPlayer2.Player.Next"],
+            timeout=5)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            pending = playback_state()
+            if pending.get("pendingSelectionTrackId") == remote and not pending.get("transition"):
+                break
+            time.sleep(0.05)
+        else:
+            return False
+        private_automation(discovery, "restore_queue", {"token": undo["token"]}, 5)
+        after = playback_state()
+        return (after.get("queueEntryIds") == before.get("queueEntryIds")
+                and after.get("trackId") == original and after.get("entryId") == before.get("entryId")
+                and after.get("generation") == before.get("generation") and after.get("queueUndo") is None
+                and not after.get("pendingSelectionTrackId") and not after.get("transition"))
+
+    for name, check in (
+        ("gojiraExact", lambda: exact_playback("bda5e235-d138-47d4-9921-e75ab4ef5e0e", "youtube", "youtube:zgychWIo6UA")),
+        ("bandcampAlbum", bandcamp_album),
+        ("strictFaultFallback", strict_fallback),
+        ("queueUndoA", remote_queue_undo),
+    ):
+        try:
+            cases[name] = "observed" if check() else "unexpected result"
+        except SmokeFailure as failure:
+            cases[name] = "provider unavailable" if failure.stage == "provider" else "inconclusive"
+        except TimeoutError:
+            cases[name] = "provider unavailable"
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+            cases[name] = "inconclusive"
+        finally:
+            try:
+                private_automation(discovery, "pause_playback", {}, 3)
+            except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException, SmokeFailure):
+                pass
+    return cases
 
 
 def run_mcp_status(resource_root: pathlib.Path, target: str, discovery: pathlib.Path,
@@ -1368,6 +1707,7 @@ def main() -> int:
     parser.add_argument("--source-commit")
     parser.add_argument("--source-version")
     parser.add_argument("--harness-commit")
+    parser.add_argument("--headless-weston", action="store_true", help="Use private headless Weston and time empty-profile startup")
     parser.add_argument("--windows-diagnostic", action="store_true", help="Muted Windows diagnosis only; never package qualification")
     parser.add_argument("--defer-windows-audio-output", action="store_true", help="Windows only: explicitly defer unavailable output devices; never report audio verified")
     args = parser.parse_args()
@@ -1375,6 +1715,13 @@ def main() -> int:
         parser.error("Windows audio output deferral requires Windows and cannot be combined with diagnostic-only mode")
     if args.windows_diagnostic and sys.platform != "win32":
         parser.error("Windows diagnostic is Windows only")
+    if args.headless_weston and (sys.platform != "linux" or pathlib.Path(args.installer).suffix.lower() != ".deb"):
+        parser.error("headless Weston qualification requires a Linux DEB")
+    if args.headless_weston:
+        def terminate_qualification(_signal, _frame):
+            raise SmokeFailure("timeout", "installed qualification exceeded its time budget")
+
+        signal.signal(signal.SIGTERM, terminate_qualification)
     installer = args.installer.resolve()
     evidence_path = args.evidence.resolve()
     evidence: dict = {"schemaVersion": 1, "platform": sys.platform,
@@ -1396,6 +1743,7 @@ def main() -> int:
             evidence["installerSha256"] = hashlib.file_digest(rpm_source, "sha256").hexdigest()
     app_process = None
     audio_process = None
+    compositor_process = None
     package_name = None
     rpm_registry = None
     mount = None
@@ -1439,17 +1787,47 @@ def main() -> int:
             evidence["checks"]["transportSecurity"] = macos_transport_security_check(pathlib.Path(installed_path))
 
         target = TARGETS[sys.platform]
+        if args.headless_weston:
+            with app.open("rb") as executable:
+                evidence["binarySha256"] = hashlib.file_digest(executable, "sha256").hexdigest()
         evidence["checks"]["packagedTools"] = bundled_tool_checks(resource_root, target, env)
         evidence["checks"]["mediaFixtures"] = bundled_media_checks(resource_root, target, env, temp)
+        if args.headless_weston:
+            audio_process = start_linux_audio(env, temp)
+            compositor_process = start_headless_weston(env, temp)
+            startup_home = temp / "startup-home"
+            (startup_home / "tmp").mkdir(parents=True)
+            startup_app_data = startup_home / "appdata" / "org.burrata.discovery"
+            startup_app_data.mkdir(parents=True)
+            startup_env = platform_environment(startup_home, startup_app_data)
+            for key in ("XDG_RUNTIME_DIR", "GDK_BACKEND", "WAYLAND_DISPLAY", "LIBGL_ALWAYS_SOFTWARE",
+                        "PULSE_SERVER", "PULSE_SINK", "PULSE_SOURCE"):
+                startup_env[key] = env[key]
+            startup_env.pop("DISPLAY", None)
+            started_at = time.monotonic()
+            app_process = launch_app(app, startup_env, temp, headless_weston=True)
+            discovery = startup_app_data / "automation.json"
+            startup = wait_for_interactive(app_process, discovery, started_at)
+            evidence["checks"]["startupTiming"] = startup
+            stop_process(app_process, temp)
+            app_process = None
         audio_fixture = build_native_audio_fixture(resource_root, target, env, temp, app_data)
+        queue_fixture = (build_native_audio_fixture(resource_root, target, env, temp, app_data, queue_copy=True)
+                         if args.headless_weston else None)
         evidence["checks"]["nativeAudioFixture"] = {
             key: value for key, value in audio_fixture.items() if key != "trackId"
         }
         env["BURRATA_NATIVE_OUTPUT_QUALIFICATION"] = "1"
         if sys.platform == "linux":
-            audio_process = start_linux_audio(env, temp, rpm_registry) if rpm_registry is not None else start_linux_audio(env, temp)
+            if audio_process is None:
+                audio_process = start_linux_audio(env, temp, rpm_registry) if rpm_registry is not None else start_linux_audio(env, temp)
             evidence["checks"]["linuxAudioEndpoint"] = {"private": True, "maximumBlockMs": 50, "rewinds": False}
-        app_process = launch_app(app, env, temp, rpm_registry) if rpm_registry is not None else launch_app(app, env, temp)
+        if args.headless_weston:
+            app_process = launch_app(app, env, temp, headless_weston=True)
+        elif rpm_registry is not None:
+            app_process = launch_app(app, env, temp, rpm_registry)
+        else:
+            app_process = launch_app(app, env, temp)
         discovery = app_data / "automation.json"
         wait_for_app(app_process, discovery, temp / "installed-app.stderr.log")
         if rpm_registry is not None:
@@ -1473,6 +1851,11 @@ def main() -> int:
             evidence.update(qualificationStatus="WINDOWS_NATIVE_AUDIO_OUTPUT_UNVERIFIED", deferredChecks=["nativeAudio"])
         if evidence["checks"]["nativeAudio"].get("status") != "deferred":
             evidence["checks"]["nativeAudio"]["proofScope"] = ("Linux private OS monitor after Player gain; no physical hardware" if sys.platform == "linux" else "Muted pre-Player-gain mixer PCM; no OS loopback/physical proof")
+        if queue_fixture is not None:
+            evidence["checks"]["queueUndo"] = check_local_queue_undo(
+                discovery, str(audio_fixture["trackId"]), str(queue_fixture["trackId"])
+            )
+            evidence["checks"]["informational"] = check_public_live_cases(discovery, temp, str(audio_fixture["trackId"]))
         if isinstance(package_name, RpmInstallation):
             evidence["checks"]["rpmRuntimeCleanup"] = verify_rpm_profile_stopped(temp, rpm_registry)
             app_process = None
@@ -1499,7 +1882,32 @@ def main() -> int:
             evidence["checks"]["nativeAudio"] = {"status": "failed", "diagnostics": error.diagnostics}
         if error.stage == "RPM cleanup" and error.diagnostics is not None:
             evidence["checks"]["rpmRuntimeCleanup"] = error.diagnostics
+        if args.headless_weston and error.stage in (
+            "launch", "startup", "automation", "resources", "tools", "media", "provider"
+        ):
+            evidence["checks"]["headlessDiagnostics"] = (
+                error.diagnostics if error.diagnostics is not None
+                else collect_headless_diagnostics(
+                    temp,
+                    home,
+                    compositor_process=compositor_process,
+                    app_process=app_process,
+                )
+            )
         print(f"Installed smoke failed at {error.stage}: {error}", file=sys.stderr)
+        return 1
+    except Exception as error:
+        error_class = type(error).__name__
+        evidence["failedStage"] = "unexpected"
+        evidence["error"] = error_class
+        if args.headless_weston:
+            evidence["checks"]["headlessDiagnostics"] = collect_headless_diagnostics(
+                temp,
+                home,
+                compositor_process=compositor_process,
+                app_process=app_process,
+            )
+        print(f"Installed smoke failed unexpectedly ({error_class})", file=sys.stderr)
         return 1
     finally:
         if sys.platform == "linux" and app_process is not None:
@@ -1541,6 +1949,8 @@ def main() -> int:
             uninstaller = next(install_dir.glob("*uninstall*.exe"), None) if install_dir.is_dir() else None
             if uninstaller:
                 run([uninstaller, "/S"], timeout=120, check=False)
+        if compositor_process is not None:
+            stop_process(compositor_process, temp)
         stop_process(audio_process, temp)
         evidence_path.parent.mkdir(parents=True, exist_ok=True)
         evidence_path.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
