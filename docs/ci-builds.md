@@ -7,7 +7,7 @@ Use GitHub Actions for heavy builds. Local runs on the development host are for 
 | Work | Where |
 |---|---|
 | Optimized release builds and installers | **CI**: `release.yml`, non-publishing `workflow_dispatch` |
-| Full native test suite (`cargo test`) and full frontend suite | **CI**: `ci.yml` on push. Locally only for a focused filter, or when CI isn't available |
+| Full native test suite (`cargo test`) and full frontend suite | **CI**: `ci.yml` for code pushes and pull requests, and nightly on main. Locally only for a focused filter, or when CI isn't available |
 | Focused unit or regression tests while developing | Local, serialized, within the resource rules below |
 | Live playback qualification (private audio sink, PCM receipts, UI checks) | Local, against the **CI-built artifact** |
 
@@ -38,6 +38,19 @@ Use GitHub Actions for heavy builds. Local runs on the development host are for 
    Record the commit, the run ID and each file's SHA-256 in the plan. The binary hash is the identity that every live-qualification receipt must carry.
 5. **Run live qualification locally** on the downloaded build: the isolated-profile, private-sink harness under `.cache` and `/tmp`, as described in `docs/nov-todo-plan.md`. Don't rebuild locally to test the same commit.
 6. **Full tests:** rely on the `ci.yml` run for the same commit. Record its run ID and result alongside the build.
+
+## CI coverage and triggers
+
+- Ordinary branch code pushes run Linux Checks. Main and release branch code pushes, code pull requests, and tag pushes run Linux, macOS, Windows, and Linux bundles. The nightly schedule runs that full coverage on main regardless of path changes. Integration branch pushes (`codex/integration-*`) use Linux Checks. Before tagging, run `ci.yml` with `full_matrix=true` on the release SHA and verify the full result. The tagged release workflow keeps its existing checks.
+- On branch pushes and pull requests, changes confined to `docs/**` and Markdown files skip test jobs. Changes confined to the extension and documentation run the extension tests and version guard. Other changes select the normal coverage for the event.
+- Manual runs default to Linux Checks. Set `full_matrix=true` for all platforms and Linux bundles. `linux_only` limits the platform matrix and `tests_only` omits bundles. Set `test_filter` to run matching library tests on Linux. Set `test_all_targets=true` to include binary and integration targets. Set `vitest_files` to run a space-separated list of frontend test files on its own or alongside a native filter. A focused result does not replace full coverage before merge or release.
+- Use one trigger per SHA. If a push triggers `ci.yml`, use that run and verify its `headSha`. Use a manual dispatch when intentionally selecting different coverage. New runs supersede older runs of the same event on the same ref. Pushes and dispatches have separate concurrency groups.
+
+## CI caching
+
+- `Swatinem/rust-cache@v2` uses per-OS/arch `shared-key` values (`ci-test-*`, `ci-release-*`, `ci-prepare-*`) with `save-if` restricted to `main`, release/integration branches, tags, and `ci-speed`, so new branches and tagged releases start warm.
+- `src-tauri/build.rs` watches `../env` only when it already exists so builds without `env` do not rerun `build.rs` on every step; after adding `env`, `touch src-tauri/build.rs`.
+- Test and debug CI steps use `mozilla-actions/sccache-action` (`SCCACHE_GHA_ENABLED=true`, `RUSTC_WRAPPER=sccache`, `CARGO_INCREMENTAL=0`) and log `sccache --show-stats`. Release builds (`cargo build --release` and `npm run tauri -- build`) omit `sccache` so shipped artifact hashes stay untouched.
 
 ## Releases
 
