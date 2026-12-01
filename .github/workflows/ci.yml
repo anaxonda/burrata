@@ -144,7 +144,7 @@ jobs:
         if: ${{ inputs.test_filter || !inputs.vitest_files }}
         with:
           workspaces: src-tauri -> target
-          shared-key: "ci-test-${{ runner.os }}-${{ runner.arch }}"
+          shared-key: "ci-test-${{ runner.os }}-${{ runner.arch }}${{ runner.os == 'Linux' && '-mold' || '' }}"
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/codex/integration-') || startsWith(github.ref, 'refs/tags/') }}
           cache-on-failure: true
       - name: Install Linux build prerequisites
@@ -152,6 +152,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake curl ffmpeg file gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav libasound2-dev libdbus-1-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf rpm libfuse2
+      - name: Select and verify mold for Linux native tests
+        if: runner.os == 'Linux' && (inputs.test_filter || !inputs.vitest_files)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y mold
+          linker_dir="$RUNNER_TEMP/burrata-mold"
+          mkdir -p "$linker_dir"
+          # GCC 11 recognizes bfd but not mold as a -fuse-ld value.
+          # Its -B search directory supplies our actual linker for that name.
+          ln -s "$(command -v mold)" "$linker_dir/ld.bfd"
+          printf 'fn main() {}\n' | rustc -C "link-arg=-B$linker_dir/" -C link-arg=-fuse-ld=bfd -o "$linker_dir/probe" -
+          readelf -p .comment "$linker_dir/probe" | grep -i mold
+          printf 'RUSTFLAGS=-C link-arg=-B%s/ -C link-arg=-fuse-ld=bfd\n' "$linker_dir" >> "$GITHUB_ENV"
       - name: Diagnose FFmpeg Opus output timestamp trimming
         if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Linux' }}
         run: python scripts/performance/diagnose_ffmpeg_opus_trim.py
