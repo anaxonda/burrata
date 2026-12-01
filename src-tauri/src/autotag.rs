@@ -3238,7 +3238,10 @@ mod tests {
         assert!(fresh_job.candidates.is_empty());
         assert!(fresh_job.chosen.is_none());
         assert!(fresh_job.approved_fields.is_empty());
-        assert_eq!(loaded.track.provenance, track.provenance);
+        assert_eq!(loaded.track.duration_seconds, Some(180.0));
+        let mut expected_provenance = track.provenance.clone();
+        expected_provenance["durationSource"] = json!("asset");
+        assert_eq!(loaded.track.provenance, expected_provenance);
 
         store
             .save_autotag_record(

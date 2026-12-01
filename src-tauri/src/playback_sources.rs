@@ -16969,11 +16969,12 @@ mod tests {
             assert_eq!(prepared.provenance["durationSource"], "asset");
             assert!(prepared.local_path.is_none());
             let candidate_id = "424242";
+            let source_title = "Mi Gente (Extended Mix)";
             let mut candidate = Candidate {
                 provider: "soundcloud".into(),
                 id: format!("soundcloud:{candidate_id}"),
                 url: "https://soundcloud.com/cekuji/mi-gente-extended-mix".into(),
-                title: "Mi Gente (Extended Mix)".into(),
+                title: source_title.into(),
                 uploader: Some("UNIBÄL".into()),
                 ..Candidate::default()
             };
@@ -16983,7 +16984,7 @@ mod tests {
                 codec: None, bitrate_kbps: None,
                 duration_seconds: Some(306.9),
                 source_metadata: Some(json!({"provider":"soundcloud","uploader":"UNIBÄL","track":"Mi Gente (Extended Mix)","artist":"UNIBÄL"})),
-                resolved_title: Some("Mi Gente (Extended Mix)".into()),
+                resolved_title: Some(source_title.into()),
                 resolved_provider_id: Some(candidate_id.into()),
                 chapters: None,
                 selected_format_id: None,
@@ -16996,6 +16997,9 @@ mod tests {
             wrong.resolved_title = Some("Mi Gente (Radio Edit)".into());
             wrong.source_metadata.as_mut().unwrap()["track"] = json!("Mi Gente (Radio Edit)");
             assert!(verify_resolved_identity(&prepared, &mut candidate.clone(), &wrong, true).is_none());
+            let mut without_duration = prepared.clone();
+            without_duration.duration_seconds = None;
+            assert!(verify_resolved_identity(&without_duration, &mut candidate.clone(), &audio, true).is_none());
             assert!(verify_resolved_identity(&prepared, &mut candidate, &audio, true).is_some());
             Ok(())
         }).await.unwrap();
