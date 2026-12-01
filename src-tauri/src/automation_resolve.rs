@@ -339,7 +339,7 @@ mod tests {
 
     #[test]
     fn bandcamp_uses_provider_confirmed_page_type_and_id() {
-        let html = r#"<div data-tralbum='{&quot;current&quot;:{&quot;type&quot;:&quot;album&quot;,&quot;id&quot;:99}}'></div>"#;
+        let html = r#"<div data-tralbum='{&quot;current&quot;:{&quot;type&quot;:&quot;album&quot;,&quot;id&quot;:99},&quot;trackinfo&quot;:[{&quot;track_id&quot;:42}]}'></div>"#;
         assert_eq!(bandcamp_page_id(html, "album"), Some(99));
         assert_eq!(bandcamp_page_id(html, "track"), None);
         assert!(matches!(
