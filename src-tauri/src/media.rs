@@ -3213,6 +3213,16 @@ fn tag_media(path: &Path, track: &Track, cover: Option<Vec<u8>>) -> Result<(), S
         && track.provenance["sourceKind"] == "soulseekFolder")
         .then(|| tagged.tag(tag_type).cloned())
         .flatten();
+    let saved_original_date = tagged
+        .tag(tag_type)
+        .and_then(|tag| tag.get_string(&ItemKey::OriginalReleaseDate))
+        .or_else(|| {
+            tagged
+                .tags()
+                .iter()
+                .find_map(|tag| tag.get_string(&ItemKey::OriginalReleaseDate))
+        })
+        .map(str::to_owned);
     // Remove stale upload metadata for other source kinds. Recording identity
     // and mix review belong to source selection, not this writer.
     let types: Vec<_> = tagged.tags().iter().map(|t| t.tag_type()).collect();
@@ -3337,12 +3347,12 @@ fn tag_media(path: &Path, track: &Track, cover: Option<Vec<u8>>) -> Result<(), S
             append_date_kind_marker(&mut tag, "recording");
         }
     }
-    if let Some(original_date) = track.provenance["originalDate"]
-        .as_str()
-        .or_else(|| track.provenance["originalReleaseDate"].as_str())
-        .or_else(|| track.provenance["firstReleaseDate"].as_str())
+    if let Some(original_date) = ["originalDate", "originalReleaseDate", "firstReleaseDate"]
+        .iter()
+        .filter_map(|key| track.provenance[*key].as_str())
         .map(str::trim)
-        .filter(|value| !value.is_empty())
+        .find(|value| !value.is_empty())
+        .or(saved_original_date.as_deref())
     {
         tag.insert_text(ItemKey::OriginalReleaseDate, original_date.to_string());
     }

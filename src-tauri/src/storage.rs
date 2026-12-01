@@ -18120,7 +18120,7 @@ mod tests {
                 std::time::Duration::from_millis(100),
                 || {
                     let current = elapsed_ms.get();
-                    elapsed_ms.set(current + 60);
+                    elapsed_ms.set(current + 100);
                     std::time::Duration::from_millis(current)
                 },
             )
