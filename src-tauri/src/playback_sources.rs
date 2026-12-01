@@ -4015,7 +4015,9 @@ where
     Fut: std::future::Future<Output = Result<T, String>> + Send,
 {
     let prepared_track = run_store_on_blocking_worker(|| {
-        let mut prepared = reconcile_stale_local_asset(store, incoming, explicit_source)?;
+        let mut chapter_checked = incoming.clone();
+        chapter_checked.hydrate_chapter_range()?;
+        let mut prepared = reconcile_stale_local_asset(store, &chapter_checked, explicit_source)?;
         if prepared.duration_seconds.is_none()
             && prepared.provenance["manualFields"]["durationSeconds"] != true
         {
@@ -4112,7 +4114,9 @@ pub(crate) fn reconcile_stale_local_asset(
             return Ok(without_stale_local_asset(incoming));
         }
     }
-    if Path::new(path).is_file() || incoming.playback_range.is_some() {
+    if Path::new(path).is_file()
+        || incoming.playback_range.is_some() && !incoming.provenance["chapter"].is_object()
+    {
         return Ok(incoming.clone());
     }
 

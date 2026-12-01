@@ -66,6 +66,92 @@ pub struct PlaybackRange {
     pub parent_duration_seconds: Option<f64>,
 }
 
+impl Track {
+    /// Restore legacy download bounds without interpreting a chapter as its parent.
+    pub(crate) fn hydrate_chapter_range(&mut self) -> Result<(), String> {
+        const BOUNDS_TOLERANCE_SECONDS: f64 = 0.5;
+        const PARENT_SLACK_SECONDS: f64 = 1.0;
+
+        let chapter = &self.provenance["chapter"];
+        let invalid = || "This chapter has no valid playback range".to_owned();
+        let valid_bounds = |start: f64, end: f64, parent_duration: Option<f64>| {
+            start.is_finite()
+                && end.is_finite()
+                && start >= 0.0
+                && end > start
+                && parent_duration.is_none_or(|length| {
+                    length.is_finite() && length > 0.0 && end <= length + PARENT_SLACK_SECONDS
+                })
+        };
+        let provenance_bounds = chapter["startSeconds"]
+            .as_f64()
+            .zip(chapter["endSeconds"].as_f64());
+        if let Some(range) = self.playback_range.as_ref() {
+            if self.provider != "chapter" && !chapter.is_object() {
+                return Ok(());
+            }
+            if !valid_bounds(
+                range.start_time,
+                range.end_time,
+                range.parent_duration_seconds,
+            ) {
+                return Err(invalid());
+            }
+            if provenance_bounds.is_some_and(|(start, end)| {
+                (range.start_time - start).abs() > BOUNDS_TOLERANCE_SECONDS
+                    || (range.end_time - end).abs() > BOUNDS_TOLERANCE_SECONDS
+            }) && crate::playback_diagnostics::is_enabled()
+            {
+                eprintln!(
+                    "Chapter provenance differs from saved playback bounds by more than {BOUNDS_TOLERANCE_SECONDS} s; keeping saved bounds"
+                );
+            }
+            self.duration_seconds = Some(range.end_time - range.start_time);
+            return Ok(());
+        }
+        if !chapter.is_object() {
+            return if self.provider == "chapter" {
+                Err("This chapter has no playable range".into())
+            } else {
+                Ok(())
+            };
+        }
+        let (start, end) = provenance_bounds.ok_or_else(invalid)?;
+        let parent_duration = chapter["parentDurationSeconds"].as_f64();
+        if !valid_bounds(start, end, parent_duration) {
+            return Err(invalid());
+        }
+        let field = |name: &str| {
+            chapter[name]
+                .as_str()
+                .filter(|value| !value.trim().is_empty())
+        };
+        let split = self.provider_id.rsplit_once(':');
+        let parent_id = field("parentTrackId")
+            .or_else(|| split.map(|(parent, _)| parent))
+            .filter(|value| !value.is_empty())
+            .ok_or_else(invalid)?;
+        let chapter_id = field("id")
+            .or_else(|| split.map(|(_, id)| id))
+            .filter(|value| !value.is_empty())
+            .ok_or_else(invalid)?;
+        if self.source_url.trim().is_empty() {
+            return Err(invalid());
+        }
+        self.playback_range = Some(PlaybackRange {
+            parent_track_id: parent_id.to_owned(),
+            chapter_id: chapter_id.to_owned(),
+            source_url: self.source_url.clone(),
+            start_time: start,
+            end_time: end,
+            parent_title: field("parentTitle").unwrap_or_default().to_owned(),
+            parent_duration_seconds: parent_duration,
+        });
+        self.duration_seconds = Some(end - start);
+        Ok(())
+    }
+}
+
 fn no_local_availability() -> String {
     "none".into()
 }

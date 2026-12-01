@@ -1521,6 +1521,9 @@ fn validate_activation_track(
     track: &Track,
     resolved: Option<&ResolvedActivationProof>,
 ) -> Result<(), String> {
+    if track.provider == "chapter" || track.provenance["chapter"].is_object() {
+        track.clone().hydrate_chapter_range()?;
+    }
     if track.id.trim().is_empty() || track.title.trim().is_empty() {
         return Err("Track identity or title is missing".into());
     }
@@ -4930,9 +4933,14 @@ impl PlaybackService {
         let (tx, rx) = watch::channel(false);
         let (g, track, session, initial_radio_metadata, recovery, startup_deadline, album_context) = {
             let mut s = self.inner.state.lock().unwrap();
-            let Some(track) = s.track().cloned() else {
+            let Some(mut track) = s.track().cloned() else {
                 return;
             };
+            if track.hydrate_chapter_range().is_ok() && track.provenance["chapter"].is_object() {
+                let index = s.index;
+                s.queue[index].playback_range = track.playback_range.clone();
+                s.queue[index].duration_seconds = track.duration_seconds;
+            }
             let initial_radio_metadata = if resume {
                 serde_json::from_value(s.radio_now["metadata"].clone()).ok()
             } else {
@@ -5215,17 +5223,15 @@ impl PlaybackService {
                     if let Some(candidate) = candidate.as_mut() {
                         attach_search_chapters(&track, candidate, duration);
                     }
-                    let known_duration = duration
-                        .or_else(|| {
-                            track
-                                .playback_range
-                                .as_ref()
-                                .map(|range| range.end_time - range.start_time)
-                        })
+                    let known_duration = track
+                        .playback_range
+                        .as_ref()
+                        .map(|range| range.end_time - range.start_time)
+                        .or(duration)
                         .or(track.duration_seconds);
                     let steady_http_stream =
                         steady_http_stream(&source.input, station.is_some(), known_duration);
-                    let (offset, end) = service.source_bounds(&track);
+                    let (offset, end) = service.resolved_source_bounds(&track, &source.input);
                     let loudness_settings =
                         crate::loudness_manager::load_settings(&service.inner.store)
                             .unwrap_or_default();
@@ -5647,8 +5653,22 @@ impl PlaybackService {
     /// A queued chapter inherits its parent's path for immediate UI playback. If a
     /// chapter-specific excerpt has since been saved, prefer that registered asset.
     fn track_with_registered_chapter_asset(&self, track: &Track) -> Track {
-        if track.provider != "chapter" || track.playback_range.is_none() {
-            return track.clone();
+        let mut track = track.clone();
+        if track.hydrate_chapter_range().is_err()
+            || track.provider != "chapter"
+            || track.playback_range.is_none()
+        {
+            return track;
+        }
+        if track.provenance["chapter"].is_object()
+            && track
+                .local_path
+                .as_deref()
+                .is_some_and(|path| !Path::new(path).is_file())
+        {
+            track.local_path = None;
+            track.asset_id = None;
+            track.local_availability = "missing".into();
         }
         if let Ok(Some(registered)) = self.inner.store.get_track(&track.id) {
             if registered.local_path.is_some() {
@@ -5659,7 +5679,7 @@ impl PlaybackService {
                 return effective;
             }
         }
-        track.clone()
+        track
     }
 
     /// Return source-file bounds and classify cropped excerpt assets explicitly.
@@ -5669,6 +5689,14 @@ impl PlaybackService {
             .local_path
             .as_deref()
             .and_then(|path| self.inner.store.get_asset_by_path(path).ok().flatten());
+        source_bounds_for_asset(track, asset.as_ref())
+    }
+
+    fn resolved_source_bounds(&self, track: &Track, input: &str) -> (f64, Option<f64>) {
+        let asset = Path::new(input)
+            .is_absolute()
+            .then(|| self.inner.store.get_asset_by_path(input).ok().flatten())
+            .flatten();
         source_bounds_for_asset(track, asset.as_ref())
     }
 
@@ -6855,7 +6883,10 @@ impl PlaybackService {
                 "other",
                 json!({"ok":resolved_ok}),
             );
-            let (offset, end) = service.source_bounds(&track);
+            let (offset, end) = resolved.as_ref().map_or_else(
+                |_| service.source_bounds(&track),
+                |source| service.resolved_source_bounds(&track, &source.source.input),
+            );
             let loudness_settings =
                 crate::loudness_manager::load_settings(&service.inner.store).unwrap_or_default();
             // Never await codec probing under PlaybackService::state. Check the
@@ -6963,14 +6994,11 @@ impl PlaybackService {
                     status,
                 )
             };
-            let known_duration = resolved
-                .duration
-                .or_else(|| {
-                    track
-                        .playback_range
-                        .as_ref()
-                        .map(|range| range.end_time - range.start_time)
-                })
+            let known_duration = track
+                .playback_range
+                .as_ref()
+                .map(|range| range.end_time - range.start_time)
+                .or(resolved.duration)
                 .or(track.duration_seconds);
             let steady_http_stream = steady_http_stream(
                 &resolved.source.input,
@@ -15053,6 +15081,61 @@ mod tests {
         state.position = 39.339;
         state.steady_http_stream = false;
         assert!(!ended_prematurely(&state));
+    }
+
+    #[test]
+    fn legacy_el_diapazon_uses_parent_bounds_and_chapter_duration() {
+        let mut chapter = Track {
+            id: "chapter:youtube:G2SCdfq4ZvA:chapter-5".into(),
+            provider: "chapter".into(),
+            provider_id: "youtube:G2SCdfq4ZvA:chapter-5".into(),
+            source_url: "https://www.youtube.com/watch?v=G2SCdfq4ZvA".into(),
+            title: "El Diapazón".into(),
+            duration_seconds: Some(2804.0),
+            local_availability: "missing".into(),
+            provenance: json!({"chapter":{"startSeconds":1556,"endSeconds":1835,"parentTitle":"Gia Fu — Sueño Afro-Cubano","parentDurationSeconds":2804}}),
+            ..Track::default()
+        };
+        chapter.hydrate_chapter_range().unwrap();
+        let candidate = crate::playback_sources::linked_candidate_for_tests(&chapter).unwrap();
+        assert_eq!(candidate.id, "youtube:G2SCdfq4ZvA");
+        assert_eq!(
+            source_bounds_for_asset(&chapter, None),
+            (1556.0, Some(1835.0))
+        );
+        assert_eq!(chapter.duration_seconds, Some(279.0));
+        assert_eq!(
+            source_bounds_for_asset(&chapter, Some(&chapter_asset(&chapter, "excerpt"))),
+            (0.0, Some(279.0))
+        );
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("legacy-chapter.sqlite")).unwrap();
+        for start in [1556.04, 1557.0] {
+            chapter.provenance["chapter"]["startSeconds"] = json!(start);
+            assert!(validate_activation_track(&store, &chapter, None).is_ok());
+            chapter.hydrate_chapter_range().unwrap();
+            assert_eq!(
+                source_bounds_for_asset(&chapter, None),
+                (1556.0, Some(1835.0))
+            );
+            assert_eq!(chapter.duration_seconds, Some(279.0));
+        }
+
+        chapter.playback_range = None;
+        chapter.provenance["chapter"]["startSeconds"] = json!(1556);
+        chapter.provenance["chapter"]["parentDurationSeconds"] = json!(1834.6);
+        assert!(validate_activation_track(&store, &chapter, None).is_ok());
+        chapter.hydrate_chapter_range().unwrap();
+        assert_eq!(
+            source_bounds_for_asset(&chapter, None),
+            (1556.0, Some(1835.0))
+        );
+        assert!(validate_activation_track(&store, &chapter, None).is_ok());
+
+        chapter.playback_range = None;
+        chapter.provenance["chapter"]["endSeconds"] = json!(1556);
+        assert!(validate_activation_track(&store, &chapter, None).is_err());
     }
 
     #[test]
