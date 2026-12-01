@@ -2096,6 +2096,34 @@ fn bound_creation_receipt(value: &Value, expected_request_id: &str) -> Option<Va
     })
 }
 
+fn parse_legacy_worker_response(output: &[u8]) -> Result<Value, String> {
+    let response: Value = serde_json::from_slice(output)
+        .map_err(|_| "Spotify worker returned invalid data".to_owned())?;
+    if response.get("ok").and_then(Value::as_bool) == Some(true) {
+        response
+            .get("result")
+            .cloned()
+            .ok_or_else(|| "Spotify worker returned no result".into())
+    } else {
+        let code = response
+            .pointer("/error/code")
+            .and_then(Value::as_str)
+            .filter(|code| {
+                code.len() <= 64
+                    && code
+                        .bytes()
+                        .all(|byte| byte.is_ascii_uppercase() || byte == b'_')
+            });
+        let message = response
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .unwrap_or("Spotify request failed");
+        Err(code
+            .map(|code| format!("{code}: {message}"))
+            .unwrap_or_else(|| message.to_owned()))
+    }
+}
+
 async fn run_worker_process(
     node: PathBuf,
     worker: PathBuf,
@@ -2153,31 +2181,7 @@ async fn run_worker_process(
             if !status.success() {
                 return Err("Spotify worker failed".into());
             }
-            let response: Value = serde_json::from_slice(&output)
-                .map_err(|_| "Spotify worker returned invalid data".to_owned())?;
-            if response.get("ok").and_then(Value::as_bool) == Some(true) {
-                response
-                    .get("result")
-                    .cloned()
-                    .ok_or_else(|| "Spotify worker returned no result".into())
-            } else {
-                let code = response
-                    .pointer("/error/code")
-                    .and_then(Value::as_str)
-                    .filter(|code| {
-                        code.len() <= 64
-                            && code
-                                .bytes()
-                                .all(|byte| byte.is_ascii_uppercase() || byte == b'_')
-                    });
-                let message = response
-                    .pointer("/error/message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Spotify request failed");
-                Err(code
-                    .map(|code| format!("{code}: {message}"))
-                    .unwrap_or_else(|| message.to_owned()))
-            }
+            parse_legacy_worker_response(&output)
         };
         tokio::pin!(operation);
         tokio::select! {
@@ -5727,24 +5731,14 @@ mod tests {
         assert_eq!(error.kind, NativeWorkerFailureKind::Cancelled);
     }
 
-    #[tokio::test]
-    async fn legacy_youtube_worker_keeps_its_provider_message_and_phase() {
-        let temp = tempfile::tempdir().unwrap();
-        let worker = temp.path().join("youtube-error.mjs");
-        fs::write(&worker, "process.stdout.write(JSON.stringify({ok:false,error:{code:'RATE_LIMITED',message:'YouTube temporarily limited this request. Try again shortly. (phase=innertube, HTTP 429)',phase:'innertube',httpStatus:429}}));").unwrap();
-        let error = run_worker_process(
-            "node".into(),
-            worker,
-            SecretBytes(b"{}".to_vec()),
-            None,
-            Arc::new(AtomicBool::new(false)),
-            Duration::from_secs(5),
-        )
-        .await
-        .unwrap_err();
-        assert!(error.contains("YouTube temporarily limited this request"));
-        assert!(error.contains("phase=innertube"));
-        assert!(error.contains("HTTP 429"));
+    #[test]
+    fn legacy_youtube_worker_keeps_its_provider_message_and_phase() {
+        let response = br#"{"ok":false,"error":{"code":"RATE_LIMITED","message":"YouTube temporarily limited this request. Try again shortly. (phase=innertube, HTTP 429)","phase":"innertube","httpStatus":429}}"#;
+        let error = parse_legacy_worker_response(response).unwrap_err();
+        assert_eq!(
+            error,
+            "RATE_LIMITED: YouTube temporarily limited this request. Try again shortly. (phase=innertube, HTTP 429)"
+        );
     }
     #[test]
     fn spotify_keyring_store_failure_does_not_read_or_confirm() {
