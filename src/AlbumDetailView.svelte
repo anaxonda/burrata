@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
   import ArtistBanner from "./ArtistBanner.svelte";
   import { musicBrainzCover } from "./lib/catalog-artwork";
   import type { ComponentProps, Snippet } from "svelte";
@@ -15,7 +16,7 @@
 
   type SharedTrackListProps = Omit<ComponentProps<typeof TrackList>, "presentation">;
   let {
-    metadata, artworkLookup, albumTracks, resolveAlbumTracks, actionTrackCount = albumTracks.length, analysisScopeComplete = true, analysisUnavailableReason = "Album analysis requires the complete album track list.", analysisIdentity, loading = false, ownsScroll = true, onArtistClick,
+    metadata, artworkLookup, albumTracks, resolveAlbumTracks, actionTrackCount = albumTracks.length, ownershipTotal = actionTrackCount, analysisScopeComplete = true, analysisUnavailableReason = "Album analysis requires the complete album track list.", analysisIdentity, loading = false, ownsScroll = true, onArtistClick,
     onPlayAlbum, onQueueAlbum, playAlbumLabel = "▶ Play album", queueAlbumLabel = "＋ Queue album", onDownloadAlbum, downloadAlbumLabel = "Download album", onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false,
     onAddAlbumToPlaylist, onSaveAlbum, saveAlbumLabel = "Save album", onSaveLoadedTracks, saveLoadedTracksLabel = "Save loaded tracks", saving = false,
     onAnalyzeLoudness, analysisTargetLabel = "this album", trackListProps,
@@ -24,7 +25,7 @@
     minDuration = "", maxDuration = "", onDurationChange,
     headerActions, moreActions, scopeHelp, notices, actionStatus = "", visibleTrackCount = 0, loadingMessage = "Loading tracks…", emptyMessage = "No tracks are available.",
   }: {
-    metadata: AlbumDetailMetadata; albumTracks: Track[]; resolveAlbumTracks?: () => Promise<Track[]>; actionTrackCount?: number; analysisScopeComplete?: boolean; analysisUnavailableReason?: string; analysisIdentity: string; loading?: boolean; ownsScroll?: boolean;
+    metadata: AlbumDetailMetadata; albumTracks: Track[]; resolveAlbumTracks?: () => Promise<Track[]>; actionTrackCount?: number; ownershipTotal?: number | null; analysisScopeComplete?: boolean; analysisUnavailableReason?: string; analysisIdentity: string; loading?: boolean; ownsScroll?: boolean;
     artworkLookup?: ArtworkLookup;
     onArtistClick?: (artist: string) => void;
     onPlayAlbum: (tracks: Track[], resource: LoudnessResourceIdentity | null) => void | Promise<void>;
@@ -46,6 +47,9 @@
     visibleTrackCount?: number; loadingMessage?: string; emptyMessage?: string;
   } = $props();
 
+  const ownership = albumOwnershipCounts(() => loading ? [] : [{
+    key: analysisIdentity, tracks: albumTracks, total: ownershipTotal,
+  }]);
   let downloadActions = $state<HTMLDetailsElement | null>(null);
   let moreMenu = $state<HTMLDetailsElement | null>(null);
   let loudnessAnalysisJobId = $state("");
@@ -250,6 +254,7 @@
     {#snippet details()}
       {#if metadata.artistNames?.length}<p class="artists">{#each metadata.artistNames as artist, index}<span>{#if index > 0}<span aria-hidden="true"> · </span>{/if}{#if onArtistClick}<button class="artist-credit" onclick={() => onArtistClick?.(artist)}>{artist}</button>{:else}{artist}{/if}</span>{/each}</p>{:else if metadata.artist}<p class="artists">{#if onArtistClick}<button class="artist-credit" onclick={() => onArtistClick?.(metadata.artist!)}>{metadata.artist}</button>{:else}{metadata.artist}{/if}</p>{/if}
       {#if metadata.year || metadata.scopeLabel}<p class="album-meta release-meta">{metadata.year ?? ""}{#if metadata.scopeLabel}<span>{metadata.year ? " · " : ""}{metadata.scopeLabel}</span>{/if}</p>{/if}
+      {#if ownership.label(analysisIdentity)}<p class="album-meta">{ownership.label(analysisIdentity)}</p>{/if}
       {@render headerActions?.()}
       <div class="hero-actions">
         <button class="primary" disabled={actionTrackCount < 1 || loading} onclick={() => void playAlbum()}>{playAlbumLabel}</button>
@@ -305,7 +310,7 @@
     {/if}
   </div>
   {@render notices?.()}
-  {#if trackListProps.tracks.length}<TrackList {...trackListProps} orderedRows={workRows ?? trackListProps.orderedRows} onPlayWork={playWork} presentation="playlist" />{:else}<p class="empty-message" role={loading ? "status" : undefined}>{loading ? loadingMessage : emptyMessage}</p>{/if}
+  {#if trackListProps.tracks.length}<TrackList {...trackListProps} showLibraryStatus libraryMembership={ownership.ids(analysisIdentity)} orderedRows={workRows ?? trackListProps.orderedRows} onPlayWork={playWork} presentation="playlist" />{:else}<p class="empty-message" role={loading ? "status" : undefined}>{loading ? loadingMessage : emptyMessage}</p>{/if}
 </section>
 
 <style>

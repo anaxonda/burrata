@@ -2,7 +2,9 @@
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   import { onDestroy, onMount, tick, untrack } from "svelte";
-  import { readLibraryTrackMembership } from "./lib/library-track-membership";
+  import { createOwnershipVisibility, observeOwnershipCard } from "./lib/ownership-visibility.svelte";
+  import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
+  import { createOwnershipCache, ownedTrackIds, readOwnedLocalCopies, releaseRecordingIdentities } from "./lib/local-ownership";
   import type { ArtistRef, ArtistReleaseRef, ArtistSearchResult } from "./lib/artist-types";
   import { nativeBandcampArtist } from "./lib/artist-catalog";
   import { territoryLabel } from "./lib/territory-label";
@@ -1397,26 +1399,58 @@
     const group = mergedGroupByRow.get(identity(row));
     return group ? preferredPlaybackRow(group.items) : row;
   }
+  const ownershipVisibility = createOwnershipVisibility();
+  const albumOwnership = albumOwnershipCounts(() => displayedSources.flatMap(source =>
+    (rowsBySource[source.id] ?? []).flatMap(row => {
+      const release = row.kind === "album" ? rowAlbum(row) : null;
+      if (!release || !ownershipVisibility.has(release.sourceUrl)) return [];
+      const tracks = releaseRecordingIdentities(release);
+      return tracks.length ? [{ key: release.sourceUrl, tracks, total: release.trackCount }] : [];
+    })), 150);
+  const searchOwnership = createOwnershipCache(call);
   let searchLibraryMembership = $state<Set<string>>(new Set());
+  let ownedLocalCopies = $state<Track[]>([]);
+  let preferredLocalByTrack = $state(new Map<string, Track>());
   let searchLibraryRevision = $state(0);
-  let searchLibrarySignature = "";
   $effect(() => {
-    const revision = searchLibraryRevision;
-    const rows = mergedMode ? mergedRows : displayedSources.flatMap(source => displayedRowsBySource[source.id] ?? []);
-    const tracks = rows.flatMap(row => row.track ? [row.track] : []);
-    const signature = JSON.stringify([revision, tracks]);
-    if (signature === searchLibrarySignature) return;
-    searchLibrarySignature = signature;
-    searchLibraryMembership = new Set();
-    const current = () => searchLibrarySignature === signature && !navigationDestroyed;
-    if (desktop() && tracks.length) void readLibraryTrackMembership(tracks, call, current).then(ids => {
-      if (current()) searchLibraryMembership = ids;
-    }).catch(() => {});
+    void searchLibraryRevision;
+    const mode = searchMode;
+    const tracks = displayedSources.flatMap(source =>
+      (rowsBySource[source.id] ?? []).flatMap(row => row.track ? [row.track] : []));
+    let current = true;
+    if (!tracks.length) {
+      searchLibraryMembership = new Set();
+      ownedLocalCopies = [];
+      preferredLocalByTrack = new Map();
+    } else if (desktop()) {
+      void searchOwnership.read(tracks).then(async decisions => {
+        if (!current) return;
+        searchLibraryMembership = ownedTrackIds(tracks, decisions);
+        const copies = mode === "online" ? await readOwnedLocalCopies(call, decisions) : [];
+        if (!current) return;
+        ownedLocalCopies = copies;
+        const byAsset = new Map(copies.map(copy => [copy.assetId, copy]));
+        preferredLocalByTrack = new Map(decisions.flatMap((decision, index) => {
+          const local = decision?.status === "owned" ? byAsset.get(decision.localAssetId) : null;
+          return local ? [[tracks[index].id, local] as const] : [];
+        }));
+      }).catch(() => {
+        if (current) {
+          ownedLocalCopies = [];
+          preferredLocalByTrack = new Map();
+        }
+      });
+    }
+    return () => { current = false; };
   });
   $effect(() => {
-    const refresh = () => { searchLibraryRevision++; };
+    const refresh = () => { searchOwnership.clear(); searchLibraryRevision++; };
     window.addEventListener("library-changed", refresh);
-    return () => window.removeEventListener("library-changed", refresh);
+    window.addEventListener("ownership-changed", refresh);
+    return () => {
+      window.removeEventListener("library-changed", refresh);
+      window.removeEventListener("ownership-changed", refresh);
+    };
   });
   const playableOccurrences = $derived(mergedMode
     ? mergedRows.map(resolvePlaybackRow).flatMap(row => row.track && !upcomingOnlineResult(row.sourceId, row.track)
@@ -1548,6 +1582,8 @@
     if (explicitSource && sourceId === "youtube-music" && playing.provider === "youtube") {
       playing = { ...playing, provenance: { ...(playing.provenance ?? {}), userSelectedSource: true } };
     }
+    const selection = playing.provenance as { userSelectedSource?: boolean } | null;
+    if (!explicitSource && !selection?.userSelectedSource) playing = preferredLocalByTrack.get(track.id) ?? playing;
     if (!continueSearch) { onPlay?.(playing); return; }
     let index = sourceId && row ? playableOccurrences.findIndex(item => item.sourceId === sourceId && item.row === row) : -1;
     if (index < 0 && row && mergedMode) { const group = mergedGroupByRow.get(identity(row)); index = playableOccurrences.findIndex(item => group?.items.includes(item.row)); }
@@ -2102,7 +2138,16 @@
   {#if selectedSourceUnsupported && !(youtubeCollectionSearchUnavailable && (kind === "playlists" || kind === "channels"))}<p class="scope-hint" role="status">{selectedSourceUnsupported.name} does not support {kinds.find(item => item.id === kind)?.label.toLocaleLowerCase()}. Choose another source or change the result type.</p>{/if}
 
   <div class="source-results" aria-live="polite">
-    {#each resultSections as source (source.id)}
+    {#if searchMode === "online" && (kind === "tracks" || kind === "all") && ownedLocalCopies.length}
+    <section class="results-section" aria-label="Your local copies">
+      <h3>Your local copies</h3>
+      <TrackList tracks={ownedLocalCopies} presentation="playlist" listLabel="Your local copies"
+        onPlay={onPlay} onFavorite={onFavorite} onArtist={onArtistTrack}
+        onAlbum={onTrackAlbum} onNext={onNext} onQueue={onQueue}
+        {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
+    </section>
+  {/if}
+  {#each resultSections as source (source.id)}
       {@const rows = mergedMode ? mergedRows : displayedRowsBySource[source.id] ?? []}
       {@const groupId = `search-results-${source.id.replace(/[^a-zA-Z0-9_-]/g, "-")}`}
       {@const sourceStatus = statuses[source.id] ?? "Ready"}
@@ -2148,16 +2193,18 @@
             {@const artwork = safeArtworkUrls([lazyImage, row.artworkUrl,
               ...(Array.isArray(albumArtwork) ? albumArtwork.slice(0, 6) : []),
               row.kind === "album" ? musicBrainzCover(row.url) : null])}
-            <article class="result-row" data-merged-row-key={mergedMode ? resultKey(row) : undefined} onfocusin={() => noteMergedFocus(row)} use:observeMusicBrainzArtwork={row} class:expanded={expanded[identity(row)]} oncontextmenu={track && onContext ? (event) => { event.preventDefault(); openResultActions(track, row, event); } : (event) => openAlbumSourceMenu(row, event)}>
+            {@const ownershipRelease = row.kind === "album" ? rowAlbum(row) : null}
+            <article class="result-row" use:observeOwnershipCard={ownershipRelease ? { key: ownershipRelease.sourceUrl, observe: ownershipVisibility.observe } : undefined} data-merged-row-key={mergedMode ? resultKey(row) : undefined} onfocusin={() => noteMergedFocus(row)} use:observeMusicBrainzArtwork={row} class:expanded={expanded[identity(row)]} oncontextmenu={track && onContext ? (event) => { event.preventDefault(); openResultActions(track, row, event); } : (event) => openAlbumSourceMenu(row, event)}>
               <div class="result-main">
                 {#if !track}<div class="result-title">{#if artwork.length}<span class="search-result-art" class:portrait={["artist", "profile", "channel"].includes(row.kind)} aria-hidden="true"><ArtworkImage urls={artwork} /></span>{/if}<span class="kind-badge">{row.kind === "video" || row.kind === "set" ? "Video / set" : row.kind}</span>{#if nonTrackAction(row)}<button class="open-result" aria-label={`${nonTrackAction(row)}: ${row.title}`} title={row.title} aria-keyshortcuts={hasSourceMenu(row) ? "Shift+F10" : undefined} onkeydown={(event) => {
                   if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) openAlbumSourceMenu(row, event);
                 }} onclick={() => openNonTrackResult(row)}><strong>{row.title}</strong><span>{nonTrackAction(row)} →</span></button>{:else}<strong class="result-row-title" title={row.title}>{row.title}</strong>{/if}{#if hasSourceMenu(row)}<button type="button" aria-label={`More actions for ${row.title}`} onclick={(event) => openAlbumSourceMenu(row, event)}>…</button>{/if}</div>{/if}
+                {#if row.kind === "album"}{@const release = rowAlbum(row)}{#if release && albumOwnership.label(release.sourceUrl)}<small>{albumOwnership.label(release.sourceUrl)}</small>{/if}{/if}
                 {#if !track && (row.subtitle || mergedMode)}<p class="subtitle">{#if row.kind === "album" && rowAlbum(row)?.credits.length}{#each rowAlbum(row)!.credits as credit, index}{#if index}, {/if}{#if credit.artist}<button class="artist-credit" onclick={() => onArtist(credit.artist!, credit.name)}>{credit.name}</button>{:else}<button class="artist-credit" onclick={() => void openArtistByName(credit.name)}>{credit.name}</button>{/if}{/each}{mergedMode ? ` · ${providerName}` : ""}{:else if row.kind === "album" && row.subtitle}<button class="artist-credit" onclick={() => void openArtistByName(row.subtitle!)}>{row.subtitle}</button>{mergedMode ? ` · ${providerName}` : ""}{:else}{[row.subtitle, mergedMode ? providerName : null].filter(Boolean).join(" · ")}{/if}</p>{/if}
                 {#if bandcampAliasUrl(row)}<a href={bandcampAliasUrl(row)} target="_blank" rel="noreferrer">Open Bandcamp source ↗</a>{/if}
                 {#if track}
                   {#if onPlaylistTracks && searchSelectionMode}<label class="search-track-select"><input type="checkbox" aria-label={`Select ${track.title} for playlist`} checked={isSearchTrackSelected(row)} onchange={() => toggleSelectedSearchTrack(row)} />Select</label>{/if}
-                  <div class="compact-track"><TrackList {showProviderCounts} showLibraryStatus libraryMembership={searchLibraryMembership} showUpcomingAvailability={searchMode === "online" && row.sourceId === "youtube"} tracks={[track]} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${providerName} track result`} onPlay={() => playSearchResult(track, row.sourceId, row)} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext ? (item) => onNext(queueSearchTrack(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(queueSearchTrack(item, row)) : undefined} onArtist={onArtistTrack} onAlbum={onTrackAlbum ? (item) => onTrackAlbum(item, searchMode === "library" && row.sourceId === "library") : undefined} onContext={onContext ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={() => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => [providerName, playbackRow.track?.localAvailability === "available" ? "In library" : playbackRow.sourceId !== row.sourceId ? `Play from ${sourceName(playbackRow.sourceId)}` : track.provider === "slskd" ? "Download to play" : null, track.releaseDate, track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null].filter(Boolean).join(" · ")} playingTrack={playbackDisplayTrack(playingTrack, playingTrackId, track, alternatives)} bufferingTrack={playbackDisplayTrack(bufferingTrack, bufferingTrackId, track, alternatives)} {playingTrackId} {bufferingTrackId} {paused} /></div>
+                  <div class="compact-track"><TrackList {showProviderCounts} showLibraryStatus libraryMembership={searchLibraryMembership} showUpcomingAvailability={searchMode === "online" && row.sourceId === "youtube"} tracks={[track]} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${providerName} track result`} onPlay={() => playSearchResult(track, row.sourceId, row)} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext ? (item) => onNext(queueSearchTrack(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(queueSearchTrack(item, row)) : undefined} onArtist={onArtistTrack} onAlbum={onTrackAlbum ? (item) => onTrackAlbum(item, searchMode === "library" && row.sourceId === "library") : undefined} onContext={onContext ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={() => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => [providerName, playbackRow.sourceId !== row.sourceId ? `Play from ${sourceName(playbackRow.sourceId)}` : track.provider === "slskd" ? "Download to play" : null, track.releaseDate, track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null].filter(Boolean).join(" · ")} playingTrack={playbackDisplayTrack(playingTrack, playingTrackId, track, alternatives)} bufferingTrack={playbackDisplayTrack(bufferingTrack, bufferingTrackId, track, alternatives)} {playingTrackId} {bufferingTrackId} {paused} /></div>
                   {@const cachedChapterState = chapterState(row)}
                   {@const pendingRecordingCredits = row.sourceId === "musicbrainz" ? recordingCredits[track.providerId] : undefined}
                   {#if canLookUpChapters(row) && cachedChapterState && typeof cachedChapterState === "object"}

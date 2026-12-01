@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
   import SaveArtistButton from "./SaveArtistButton.svelte";
   import type { LibraryEntity } from "./lib/library";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
@@ -355,6 +356,13 @@
     inlineAlbumReads.cancelAll();
   }
 
+  const loadedOwnershipAlbums = $state<Record<string, Track[]>>({});
+  const ownership = albumOwnershipCounts(() => [
+    ...albums.flatMap(album => loadedOwnershipAlbums[album.id] ? [{ key: album.id, tracks: loadedOwnershipAlbums[album.id], total: album.totalTracks }] : []),
+    ...(albumPage && !loadedOwnershipAlbums[albumPage.album.id]
+      ? [{ key: albumPage.album.id, tracks, total: albumPage.album.totalTracks, partial: !albumTracksComplete }] : []),
+  ], 150);
+
   async function showInlineAlbum(album: Album) {
     clearInlineAlbum();
     const request = inlineAlbumRequest;
@@ -363,7 +371,10 @@
     inlineAlbum = { id: album.id, tracks: [], loading: true, error: "" };
     try {
       const rows = await resolveCompleteAlbum(album.id, isCurrent, inlineAlbumReads);
-      if (isCurrent() && rows) inlineAlbum = { id: album.id, tracks: rows, loading: false, error: "" };
+      if (isCurrent() && rows) {
+        inlineAlbum = { id: album.id, tracks: rows, loading: false, error: "" };
+        loadedOwnershipAlbums[album.id] = rows;
+      }
     } catch (cause) {
       if (isCurrent()) inlineAlbum = { id: album.id, tracks: [], loading: false, error: cause instanceof Error ? cause.message : String(cause) };
     }
@@ -387,6 +398,7 @@
       const collected = loadedDetail ?? loadedInline ?? await resolveCompleteAlbum(album.id, isCurrent);
       if (!collected || !isCurrent()) return;
       if (!collected.length) throw new Error("This album has no playable tracks.");
+      loadedOwnershipAlbums[album.id] = collected;
       if (action === "play") onPlay(collected[0], collected, 0);
       else if (action === "playlist") await onAddAlbumToPlaylist?.(collected, album.title);
       else if (action === "queue") await onQueueSelected?.(collected);
@@ -576,6 +588,7 @@
         <p>{date}{#if date && artists.length}{" · "}{/if}{#each artists as artist, index}{#if index > 0}{", "}{/if}{#if onArtist || onBrowseArtistProvider}<button class="album-artist-link" type="button" onclick={() => openAlbumArtist(artist)}>{artist}</button>{:else}{artist}{/if}{/each}</p>
       {/snippet}
       {#snippet actions()}
+        {#if albumPage && ownership.label(albumPage.album.id)}<small>{ownership.label(albumPage.album.id)}</small>{/if}
         {#if onSearchAlbumYouTube || onDownloadAlbum || onSearchAlbumSoulseek}
           <button type="button" aria-label="More album actions" onclick={event => {
             if (!albumPage) return;
@@ -603,7 +616,7 @@
     </div>
     <p class="collection-scope">Sorting and duration filters apply to collected tracks ({tracks.length}{albumPage.total != null ? ` of ${albumPage.total}` : ""}).{#if trackCursor} Load more to include additional tracks.{/if}</p>
     {#if librarySaveStatus?.albumId === albumPage.album.id}<p class={librarySaveStatus.kind === "error" ? "error" : "notice"} role={librarySaveStatus.kind === "error" ? "alert" : "status"}>{librarySaveStatus.text}</p>{/if}
-    <TrackList {showProviderCounts} showLibraryStatus={true} presentation="playlist" position={(_track, index) => (visibleTrackOccurrences[index]?.sourceIndex ?? index) + 1} tracks={visibleTracks} selectionContext={`album:${artistId}:${albumPage.album.id}`} selectionKeys={visibleTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={tracks} selectionTrackKeys={tracks.map((_, index) => String(index))} listLabel={`${albumPage.album.title} tracks`} onPlay={(track, list, index) => onPlay(track, list, index)} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext} onQueue={onQueue} onPlaylist={onPlaylist} onArtist={onArtist} onAlbum={onTrackAlbum} onContext={onContext} {onAddSelectedToPlaylist} {onQueueSelected} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
+    <TrackList {showProviderCounts} showLibraryStatus libraryMembership={ownership.ids(albumPage.album.id)} presentation="playlist" position={(_track, index) => (visibleTrackOccurrences[index]?.sourceIndex ?? index) + 1} tracks={visibleTracks} selectionContext={`album:${artistId}:${albumPage.album.id}`} selectionKeys={visibleTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={tracks} selectionTrackKeys={tracks.map((_, index) => String(index))} listLabel={`${albumPage.album.title} tracks`} onPlay={(track, list, index) => onPlay(track, list, index)} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext} onQueue={onQueue} onPlaylist={onPlaylist} onArtist={onArtist} onAlbum={onTrackAlbum} onContext={onContext} {onAddSelectedToPlaylist} {onQueueSelected} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
     {#if trackCursor}<button disabled={busy} onclick={() => { cancelRestore(); void moreTracks(); }}>Load more tracks</button>{/if}
   {:else if page}
     <ArtistBanner class="hero" heading="h1" name={page.artist.name} label="Spotify artist" artworkUrl={artistArtworkUrl} onArtworkError={rejectArtistArtwork}>
@@ -626,7 +639,7 @@
           <TrackDurationFilter bind:minDuration={topTrackMinDuration} bind:maxDuration={topTrackMaxDuration} minLabel="Minimum top track duration" maxLabel="Maximum top track duration" /><TrackDownloadFilter bind:value={downloadAvailability} />
           <span>{visibleTopTracks.length} matching · {topTracks.length} loaded{topTracksTotal != null ? ` of ${topTracksTotal}` : ""}</span>
         </div>
-        <TrackList {showProviderCounts} presentation="playlist" tracks={visibleTopTracks} selectionContext={`artist-top:${artistId}`} selectionKeys={visibleTopTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={topTracks} selectionTrackKeys={topTracks.map((_, index) => String(index))} listLabel={`${page.artist.name} top tracks`} onPlay={onPlay} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext} onQueue={onQueue} onPlaylist={onPlaylist} onArtist={onArtist} onAlbum={onTrackAlbum} onContext={onContext} {onAddSelectedToPlaylist} {onQueueSelected} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
+        <TrackList {showProviderCounts} showLibraryStatus presentation="playlist" tracks={visibleTopTracks} selectionContext={`artist-top:${artistId}`} selectionKeys={visibleTopTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={topTracks} selectionTrackKeys={topTracks.map((_, index) => String(index))} listLabel={`${page.artist.name} top tracks`} onPlay={onPlay} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext} onQueue={onQueue} onPlaylist={onPlaylist} onArtist={onArtist} onAlbum={onTrackAlbum} onContext={onContext} {onAddSelectedToPlaylist} {onQueueSelected} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
       {:else if topTracksBusy}<p class="notice" role="status">Loading Spotify top tracks…</p>
       {:else if topTracksError}<p class="notice error" role="alert">{topTracksError}</p>
       {:else}<p class="notice" role="status">{page.topTracksUnavailable || "No top tracks are available for this artist."}</p>{/if}
@@ -653,10 +666,13 @@
           playDisabled={Boolean(albumQueueStatus?.loading)} onPlay={() => void runAlbumAction(album, "play")}
           onTitle={() => { cancelRestore(); void openAlbum(album); }} onTracks={() => toggleInlineAlbum(album)}>
           {#snippet metadata()}
-            <small class="album-card-meta">{formatReleaseDate(album.releaseDate, album.albumType)}{#if album.totalTracks != null}{` · ${album.totalTracks} ${album.totalTracks === 1 ? "track" : "tracks"}`}{/if}</small>
+            <small class="album-card-meta">{formatReleaseDate(album.releaseDate, album.albumType)}{#if ownership.label(album.id)} · {ownership.label(album.id)}{/if}{#if album.totalTracks != null}{` · ${album.totalTracks} ${album.totalTracks === 1 ? "track" : "tracks"}`}{/if}</small>
           {/snippet}
           {#snippet menu()}
             <button type="button" onclick={() => { cancelRestore(); void openAlbum(album); }}>Open album</button>
+            {#if !ownership.label(album.id) && !loadedOwnershipAlbums[album.id]}
+              <button type="button" disabled={disclosure?.loading} onclick={() => void showInlineAlbum(album)}>Check ownership</button>
+            {/if}
             {#if onQueueSelected}<button type="button" disabled={albumQueueStatus?.loading} onclick={() => void runAlbumAction(album, "queue")}>Queue album</button>{/if}
             {#if onAddAlbumToPlaylist}<button type="button" disabled={albumQueueStatus?.loading} onclick={() => void runAlbumAction(album, "playlist")}>Add to playlist</button>{/if}
             {#if onDownloadAlbum}<button type="button" disabled={albumQueueStatus?.loading} onclick={() => void runAlbumAction(album, "download")}>Download album</button>{/if}
@@ -671,7 +687,7 @@
             {#if disclosure?.loading}<p class="notice" role="status">Loading Spotify album tracks…</p>
             {:else if disclosure?.error}<p class="error" role="alert">{disclosure.error}</p><button type="button" onclick={() => void showInlineAlbum(album)}>Retry</button>
             {:else if disclosure?.tracks.length}
-              <TrackList {showProviderCounts} showLibraryStatus presentation="playlist" tracks={disclosure.tracks} position={(_, index) => index + 1}
+              <TrackList {showProviderCounts} showLibraryStatus libraryMembership={ownership.ids(album.id)} presentation="playlist" tracks={disclosure.tracks} position={(_, index) => index + 1}
                 selectionContext={`spotify-inline-album:${album.id}`} listLabel={`${album.title} tracks`}
                 {onPlay} {onDownload} {onFavorite} {onNext} {onQueue} {onPlaylist} {onArtist} onAlbum={onTrackAlbum} {onContext}
                 {onAddSelectedToPlaylist} {onQueueSelected} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />

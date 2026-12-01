@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
   import ListGridToggle from "./ListGridToggle.svelte";
   import CompactAlbumCard from "./CompactAlbumCard.svelte";
   import { tick, onMount, onDestroy, untrack } from 'svelte';
@@ -85,6 +86,12 @@
       (entry.provider === 'subsonic' || entry.provider === 'jellyfin') && browserState.entitySource !== '__saved__' ? null : entry.trackCount
     );
   }
+
+  const listedOwnership = albumOwnershipCounts(() => {
+    if (!expandedAlbum?.tracks.length) return [];
+    const entry = items.find(item => item.id === expandedAlbum?.editionId);
+    return [{ key: expandedAlbum.editionId, tracks: expandedAlbum.tracks, total: entry?.totalTracks }];
+  });
 
   function listedAlbumCount(entry: LibraryEntity) {
     const saved = knownSavedCount(entry);
@@ -526,7 +533,7 @@
           {#snippet metadata()}
             <small class="album-card-meta">{[
               artistSourceLabel(edition.provider), edition.releaseDate?.slice(0, 4),
-              listedAlbumCount(edition), edition.explicitlySaved ? 'Saved album' : null,
+              listedAlbumCount(edition), listedOwnership.label(edition.id), edition.explicitlySaved ? 'Saved album' : null,
               group.entries.length > 1 ? `${countLabel(group.entries.length, 'version')} · ${countLabel(sourceCount, 'source')}` : null,
             ].filter(Boolean).join(' · ')}</small>
           {/snippet}
@@ -557,7 +564,7 @@
             {#if openAlbum?.loading}<p class="album-status" role="status">Loading saved tracks…</p>
             {:else if openAlbum?.error}<p class="album-status" role="alert">{openAlbum.error}</p><button onclick={() => void showListedAlbumTracks(group, edition)}>Retry</button>
             {:else if openAlbum?.tracks.length}
-              <TrackList presentation="playlist" tracks={openAlbum.tracks} position={(_, index) => index + 1}
+              <TrackList showLibraryStatus libraryMembership={listedOwnership.ids(edition.id)} presentation="playlist" tracks={openAlbum.tracks} position={(_, index) => index + 1}
                 {onPlay} {onDownload} {onFavorite} {onPlaylist} {onArtist} {onAlbum} {onContext} {onAddSelectedToPlaylist}
                 onNext={track => onQueue([track], 'next')} onQueue={track => onQueue([track], 'append')} onQueueSelected={rows => onQueue(rows, 'append')}
                 {playingTrack} {bufferingTrack} {bufferingTrackId} {playbackFailed} {paused}
