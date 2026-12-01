@@ -9560,6 +9560,16 @@ fn finish_hydration(
             track.provenance["autotag"] = asset.track.provenance["autotag"].clone();
         }
         let is_available = Path::new(&path).is_file();
+        if !is_available
+            && !cross_recording
+            && !track.provenance["acquisition"].is_object()
+            && asset.track.provenance["acquisition"].is_object()
+        {
+            if !track.provenance.is_object() {
+                track.provenance = serde_json::json!({});
+            }
+            track.provenance["acquisition"] = asset.track.provenance["acquisition"].clone();
+        }
         track.asset_id = Some(asset_id.clone());
         track.local_availability = if is_available { "available" } else { "missing" }.into();
         if is_available {
