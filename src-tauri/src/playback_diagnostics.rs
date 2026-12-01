@@ -1294,6 +1294,20 @@ fn enum_values(key: &str) -> Option<&'static [&'static str]> {
         "sharedRelationship" => Some(&["exact", "probable", "alternative", "unresolved"]),
         "alternativeKind" => Some(&["release", "performance", "remix", "otherArtist"]),
         "proofStrength" => Some(&["metadataOnly", "recordingIdentifier", "audioFingerprint"]),
+        "orderReason" => Some(&[
+            "policy_exact_topic",
+            "policy_exact",
+            "policy_probable_topic",
+            "policy_probable_verified",
+            "policy_probable",
+            "policy_inspect_version_conflict",
+            "policy_inspect_runtime_conflict",
+            "policy_inspect_topic",
+            "policy_inspect",
+            "policy_alternative",
+            "provisional",
+            "rejected",
+        ]),
         "gate" => Some(&[
             "policy_exact",
             "policy_probable",
@@ -2005,7 +2019,7 @@ mod tests {
     #[test]
     fn shared_matching_diagnostics_keep_decisions_but_never_free_text() {
         let safe = sanitize_details(json!({"rows":[{
-            "gate":"policy_inspect", "sharedAction":"inspect",
+            "gate":"policy_inspect", "orderReason":"policy_inspect_runtime_conflict", "sharedAction":"inspect",
             "sharedRelationship":"unresolved",
             "sharedReasons":["artistConflict","extractorNeedsInspection","private token=secret"],
             "sharedDimensions":{"title":"agree","artists":"unknown","guests":"agree",
@@ -2015,6 +2029,7 @@ mod tests {
         }]}));
         let row = &safe["rows"][0];
         assert_eq!(row["gate"], "policy_inspect");
+        assert_eq!(row["orderReason"], "policy_inspect_runtime_conflict");
         assert_eq!(row["sharedAction"], "inspect");
         assert_eq!(row["sharedRelationship"], "unresolved");
         assert_eq!(

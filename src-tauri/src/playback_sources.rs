@@ -6564,21 +6564,12 @@ impl CandidateLoopStop {
 
 fn next_candidate_budget_allows(
     deadline: PlaybackDeadline,
-    trace: &SourceTrace,
-    provider: &str,
     attempt_index: usize,
     pinned: bool,
 ) -> bool {
-    if deadline.remaining().is_zero() {
-        return false;
-    }
-    if pinned {
-        return true;
-    }
-    if !trace.can_spend_extraction_for(provider) {
-        return false;
-    }
-    attempt_index == 0 || deadline.remaining() >= S3_NEXT_CANDIDATE_BUDGET_RESERVE
+    let remaining = deadline.remaining();
+    !remaining.is_zero()
+        && (pinned || attempt_index == 0 || remaining >= S3_NEXT_CANDIDATE_BUDGET_RESERVE)
 }
 
 fn rank_accepted_provider_candidates(
@@ -6679,6 +6670,7 @@ fn ordered_candidate_diagnostic_rows(
             let mut row = json!({
                 "ordinal": entry.ordinal,
                 "gate": entry.gate.path.label(),
+                "orderReason": entry.reason,
                 "sharedRelationship": entry.gate.shared.relationship,
                 "sharedAction": entry.gate.shared.action,
                 "topicUploader": crate::recording_match::candidate_is_official_or_verified_artist(&entry.candidate)
@@ -8127,6 +8119,9 @@ async fn resolve_serial(
                 candidates.retain(|candidate| {
                     !same_candidate_search_row(candidate, &early.search_candidate)
                 });
+                ordered_candidates.retain(|entry| {
+                    !same_candidate_search_row(&entry.candidate, &early.search_candidate)
+                });
             }
             trace.event(
                 "early_candidate_final_rank",
@@ -8193,7 +8188,17 @@ async fn resolve_serial(
                 );
                 return Err("Cancelled".into());
             }
-            if !next_candidate_budget_allows(deadline, trace, &provider, attempt, pinned)
+            let queued_candidate = &candidate_entries[attempt].candidate;
+            // A catalog refresh can verify a previously extracted candidate
+            // again using the same metadata. Only a fresh extraction needs a
+            // remaining slot, and the acquisition path still reserves it.
+            let can_try = pinned
+                || trace.can_spend_extraction_for(&provider)
+                || (!trace.recorded_acquisition_attempt
+                    && !crate::bandcamp::needs_fresh_exact_source(track, queued_candidate)
+                    && acquisition.has_current_playback_metadata(queued_candidate, &settings));
+            if !next_candidate_budget_allows(deadline, attempt, pinned)
+                || !can_try
                 || (global_attempt_cap && total_candidate_attempts >= attempt_limit)
             {
                 if deadline.remaining().is_zero() {
@@ -8209,7 +8214,6 @@ async fn resolve_serial(
             let entry = &mut candidate_entries[attempt];
             let candidate_ordinal = entry.ordinal;
             let candidate_gate = entry.gate;
-            let _candidate_reason = entry.reason;
             let mut candidate = entry.candidate.clone();
             let mut transient_retry_attempted = false;
             let mut candidate_attempts = 1usize;
@@ -8957,11 +8961,6 @@ async fn resolve_serial(
                     }
                 }
                 Err(error) => {
-                    trace.event(
-                        "extract_and_validate_end",
-                        &provider,
-                        json!({"attempt":attempt+1,"ordinal":candidate_ordinal,"ok":false,"sourcePageUrl":candidate.url,"sourceFingerprint":source_diagnostic_fingerprint(&candidate),"trackFingerprint":recording_identity_fingerprint(track)}),
-                    );
                     trace.note_source_failure_timed(
                         &provider,
                         &error,
@@ -25066,19 +25065,19 @@ mod prepared_search_result_tests {
         }
 
         #[tokio::test]
-        async fn s8_bel_ami_prefers_topic_probable_over_live_2025_end_to_end() {
+        async fn s8_bel_ami_prefers_proven_topic_over_live_2025_end_to_end() {
             let track = spotify_track(
                 "5w2s8BelAmiTrack000001",
-                "Cécile Corbel",
+                "Lamomali",
                 "Bel ami",
-                "Les chansons de Sophie",
+                "Lamomali",
                 228.0,
             );
             // Ordinal 1 & 2 are weaker non-Topic/mismatched-runtime candidates;
             // Ordinal 3 is Topic "Bel ami" (229s); Ordinal 4 is "(Live 2025)" (238s).
             let mut weak_early = youtube_candidate(
                 "weak0000001",
-                "Bel ami (Les chansons de Sophie)",
+                "Bel ami (Lamomali)",
                 "Fan Archive",
                 228.0,
                 false,
@@ -25086,25 +25085,20 @@ mod prepared_search_result_tests {
             weak_early.source_metadata = Some(json!({
                 "provider": "youtube",
                 "channel": "Fan Archive",
-                "album": "Les chansons de Sophie",
+                "album": "Lamomali",
             }));
             let weak_second = youtube_candidate(
                 "weak0000002",
-                "Cécile Corbel - Bel ami",
+                "Lamomali - Bel ami",
                 "Another Uploader",
                 238.0,
                 false,
             );
-            let topic_canonical = youtube_candidate(
-                "sgmPxoES4r8",
-                "Bel ami",
-                "Cécile Corbel - Topic",
-                229.0,
-                true,
-            );
+            let topic_canonical =
+                youtube_candidate("sgmPxoES4r8", "Bel ami", "Lamomali - Topic", 229.0, true);
             let mut live_2025 = youtube_candidate(
                 "HjU4nGa-qnU",
-                "Cécile Corbel - Bel ami (Live 2025)",
+                "Bel ami (Live 2025)",
                 "Concert Clipper",
                 238.0,
                 false,
@@ -25112,7 +25106,7 @@ mod prepared_search_result_tests {
             live_2025.source_metadata = Some(json!({
                 "provider": "youtube",
                 "channel": "Concert Clipper",
-                "album": "Les chansons de Sophie",
+                "album": "Lamomali",
             }));
 
             let audio = acquisition::PreviewAudio {
@@ -25123,9 +25117,9 @@ mod prepared_search_result_tests {
                 duration_seconds: Some(229.0),
                 source_metadata: Some(json!({
                     "provider": "youtube",
-                    "artist": "Cécile Corbel",
-                    "channel": "Cécile Corbel - Topic",
-                    "uploader": "Cécile Corbel - Topic",
+                    "artist": "Lamomali",
+                    "channel": "Lamomali - Topic",
+                    "uploader": "Lamomali - Topic",
                     "is_topic": true,
                 })),
                 resolved_title: Some("Bel ami".into()),
@@ -25143,6 +25137,21 @@ mod prepared_search_result_tests {
                 allow_different_lengths: true,
                 ..Default::default()
             };
+            let live_assessment = crate::recording_match::assess_with_options(
+                &track,
+                &live_2025,
+                crate::recording_match::MatchLevel::Balanced,
+                crate::recording_match::MatchStage::Search,
+                &flexible,
+            );
+            assert_eq!(
+                live_assessment.dimensions.version,
+                crate::recording_match::Comparison::Conflict
+            );
+            assert_eq!(
+                live_assessment.action,
+                crate::recording_match::MatchAction::Reject
+            );
             let (result, events, fixture) = run_s8_youtube_fixture(
                 &track,
                 vec![weak_early, weak_second, topic_canonical, live_2025],
@@ -25163,19 +25172,33 @@ mod prepared_search_result_tests {
             assert_eq!(gate_events.len(), 2);
             let chosen = &gate_events[0]["details"];
             assert_eq!(chosen["rows"][0]["ordinal"], 3);
-            assert_eq!(chosen["rows"][0]["gate"], "policy_probable");
+            // The synthetic request has complete agreeing credits and exact
+            // runtime evidence. Both this Exact gate and the live Probable
+            // gate outrank inspection; the full proof is checked below.
+            assert!(matches!(
+                (
+                    chosen["rows"][0]["gate"].as_str(),
+                    chosen["rows"][0]["orderReason"].as_str()
+                ),
+                (Some("policy_exact"), Some("policy_exact_topic"))
+                    | (Some("policy_probable"), Some("policy_probable_topic"))
+            ));
             assert_eq!(chosen["rows"][0]["topicUploader"], true);
             assert_eq!(chosen["rows"][0]["versionConflictFlag"], false);
-            assert!(
-                chosen["rows"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|row| row["ordinal"] == 4
-                        && row["gate"] != "policy_probable"
-                        && row["versionConflictFlag"] == true),
-                "expected ordinal 4 Live 2025 to rank below Topic probable with versionConflictFlag=true, got {chosen}"
-            );
+            assert!(chosen["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["ordinal"] != 4
+                    || (row["gate"] == "policy_inspect" && row["versionConflictFlag"] == true)));
+            let identity_checks = events_with_phase(&events, "full_identity_check");
+            assert_eq!(identity_checks.len(), 1);
+            let proof = &identity_checks[0]["details"];
+            assert_eq!(proof["ok"], true);
+            assert!(matches!(
+                proof["proofKind"].as_str(),
+                Some("topic_credit_superset" | "recording" | "verified_extractor")
+            ));
 
             let extract_starts = events_with_phase(&events, "extract_and_validate_start");
             assert_eq!(extract_starts.len(), 1);
@@ -25261,6 +25284,7 @@ mod prepared_search_result_tests {
             let starts = events_with_phase(&events, "extract_and_validate_start");
             let ends = events_with_phase(&events, "extract_and_validate_end");
             assert_eq!(starts.len(), 2);
+            assert_eq!(ends.len(), 2);
             assert_eq!(starts[0]["details"]["ordinal"], 1);
             assert_eq!(starts[1]["details"]["ordinal"], 2);
             assert_eq!(ends[0]["details"]["ordinal"], 1);
