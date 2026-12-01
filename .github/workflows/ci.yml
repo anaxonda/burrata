@@ -210,6 +210,9 @@ jobs:
         if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os != 'Windows' }}
       - run: python scripts/check_contracts.py
         if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Windows' }}
+      - name: Test standalone matching audit
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Linux' }}
+        run: cargo test --locked --manifest-path scripts/matching-audit/Cargo.toml
       - name: Check playback benchmark statistics
         if: ${{ !inputs.test_filter && !inputs.vitest_files }}
         run: python -m unittest discover -s scripts/performance -p "test_*.py"
