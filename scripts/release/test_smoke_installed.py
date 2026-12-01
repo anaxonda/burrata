@@ -1366,6 +1366,7 @@ class HeadlessWestonAndLiveReceiptTests(unittest.TestCase):
         self.assertIn("live_only:", workflow)
         self.assertIn("!(github.event_name == 'workflow_dispatch' && inputs.live_only)", workflow)
         self.assertIn("inputs.live_only && !inputs.tests_only && needs.changes.result == 'success'", workflow)
+        self.assertIn("!cancelled() && needs.linux-bundles.result == 'success'", workflow)
 
 
 if __name__ == "__main__":

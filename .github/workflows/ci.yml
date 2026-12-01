@@ -532,6 +532,7 @@ jobs:
   linux-live:
     name: Linux installed live qualification
     needs: linux-bundles
+    if: ${{ !cancelled() && needs.linux-bundles.result == 'success' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     permissions:
