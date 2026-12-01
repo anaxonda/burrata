@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack, type ComponentProps } from "svelte";
+  import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
   import TrackList from "./TrackList.svelte";
   import ArtistBanner from "./ArtistBanner.svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
@@ -11,15 +12,16 @@
     isLocalTrack, loadClassicalLibrary, movementLabel, resolveClassicalComposerKey, resolveClassicalWorkKey, CLASSICAL_MAX_TRACKS,
     type ClassicalLibrarySnapshot, type ClassicalRecording, type ComposerArtistTarget, type LibraryComposer, type LibraryWork,
   } from "./lib/classical-library";
-  import { saveLibraryEntityLayouts, type LibraryBrowserState } from "./lib/library";
+  import { matchesLibraryCopySource, saveLibraryEntityLayouts, type LibraryBrowserState } from "./lib/library";
   import type { Track } from "./lib/types";
 
   type TrackActions = Pick<ComponentProps<typeof TrackList>,
     "onPlay" | "onQueue" | "onNext" | "onDownload" | "onFavorite" | "onArtist" | "onAlbum" | "onPlaylist" | "onContext"
     | "playingTrack" | "bufferingTrack" | "bufferingTrackId" | "playbackFailed" | "paused" | "showProviderCounts">;
-  let { call, browserState, onStateChange, onNavigate, trackActions, onOpenComposerArtist, onQueueRecordings }: {
+  let { call, browserState, libraryServers = { jellyfin: false, subsonic: false }, onStateChange, onNavigate, trackActions, onOpenComposerArtist, onQueueRecordings }: {
     call: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
     browserState: LibraryBrowserState;
+    libraryServers?: { jellyfin: boolean; subsonic: boolean };
     /** Filter and sort changes (no history entry). */
     onStateChange: (next: LibraryBrowserState) => void;
     /** Opening a composer or work (adds a history entry). */
@@ -58,9 +60,10 @@
   // Filters narrow recordings, so composers and works recount from the matching tracks.
   const index = $derived.by(() => {
     if (!snapshot) return null;
-    if (availability === "all" && !source) return snapshot.index;
+    if (availability === "all" && !source && !browserState.entitySource) return snapshot.index;
     return buildClassicalIndex(snapshot.entries.filter(({ track }) =>
       (availability === "all" || isLocalTrack(track) === (availability === "local"))
+      && matchesLibraryCopySource(track.provider, browserState.entitySource)
       && (!source || sourceKey(track.provider) === source)), snapshot.index.grouping);
   });
   const workKey = $derived(browserState.workKey ?? null);
@@ -217,9 +220,10 @@
     <option value="local">On this device</option>
     <option value="not-local">Not on this device</option>
   </select>
+  <LibrarySourcePicker entity value={browserState.entitySource} servers={libraryServers} onchange={entitySource => change({ entitySource })} />
   {#if sources.length > 1 || source}
-    <select aria-label="Filter classical recordings by source" value={source} onchange={event => change({ classicalSource: event.currentTarget.value })}>
-      <option value="">All sources</option>
+    <select aria-label="Added from" value={source} onchange={event => change({ classicalSource: event.currentTarget.value })}>
+      <option value="">Added from: All</option>
       {#each sources as provider (provider)}<option value={provider}>{sourceLabel(provider)}</option>{/each}
     </select>
   {/if}

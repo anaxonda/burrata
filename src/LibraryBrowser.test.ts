@@ -422,18 +422,20 @@ describe('saved library views', () => {
 
   it('sends explicit source, year, and sort filters to the album query', async () => {
     const call = vi.fn(async () => ({ items: [], total: 0 }));
-    const { target } = render({ showCatalogProviderFilter: true, browserState: { ...initialLibraryBrowserState(), tab: 'albums', entitySource: 'musicbrainz', entityYear: '1998', entitySort: 'year' }, call }); await settle();
+    const { target } = render({ showCatalogProviderFilter: true, browserState: { ...initialLibraryBrowserState(), tab: 'albums', entitySource: '__saved__', entityAddedFrom: 'musicbrainz', entityYear: '1998', entitySort: 'year' }, call }); await settle();
     expect(target.querySelector('[aria-label="Filter albums by source"]')).not.toBeNull();
     expect(target.querySelector('[aria-label="Filter albums by year"]')).not.toBeNull();
     expect(target.querySelector('[aria-label="Sort saved albums and artists"]')).not.toBeNull();
-    expect(call).toHaveBeenLastCalledWith('list_library_entities', expect.objectContaining({ source: 'musicbrainz', year: '1998', sort: 'year', descending: false }));
+    expect(call).toHaveBeenLastCalledWith('list_library_entities', expect.objectContaining({ source: '__saved__', addedFrom: 'musicbrainz', year: '1998', sort: 'year', descending: false }));
   });
 
-  it('hides the source controls without a server or the optional catalog filter', async () => {
+  it('offers only the local library when no media server is configured', async () => {
     const call = vi.fn(async () => ({ items: [], total: 0 }));
     const { target } = render({ browserState: { ...initialLibraryBrowserState(), tab: 'artists', entitySource: 'musicbrainz' }, call });
     await settle();
-    expect(target.querySelector('.library-source-filter')).toBeNull();
+    target.querySelector<HTMLButtonElement>('.library-source-filter button')!.click(); await settle();
+    expect(target.querySelector('.source-menu')?.textContent).toContain('Local library');
+    expect(target.querySelectorAll('.source-menu input')).toHaveLength(1);
     expect(call).toHaveBeenCalledWith('list_library_entities', expect.objectContaining({ source: null }));
   });
 

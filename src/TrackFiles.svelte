@@ -1,13 +1,22 @@
 <script lang="ts">
+  import { deduplicateTrackFiles, filePresence } from "./lib/library-availability";
   import type { LocalAsset } from "./lib/types";
 
-  let { assets = [], onPreferred, onReplace, preferredAssetId = null, compact = false }: {
+  let { assets = [], onPreferred, onReplace, onLocate, onRedownload, onRemoveRecord, verifyPresence = false, preferredAssetId = null, compact = false }: {
     assets?: LocalAsset[];
     onPreferred?: (assetId: string) => void;
     onReplace?: (assetId: string) => void;
+    onLocate?: (assetId: string) => void;
+    onRedownload?: () => void;
+    onRemoveRecord?: (assetId: string) => void;
+    verifyPresence?: boolean;
     preferredAssetId?: string | null;
     compact?: boolean;
   } = $props();
+  const distinct = $derived(verifyPresence ? deduplicateTrackFiles(assets) : assets);
+  const present = $derived(verifyPresence ? distinct.filter(asset => filePresence(asset) === "present") : distinct);
+  const missing = $derived(verifyPresence ? distinct.filter(asset => filePresence(asset) === "missing") : []);
+  const unverified = $derived(verifyPresence ? distinct.filter(asset => filePresence(asset) === "unverified") : []);
   function details(asset: LocalAsset) {
     const facts = asset as LocalAsset & { sizeBytes?: number; sampleRate?: number; channels?: number; bitDepth?: number; durationSeconds?: number; bitrateOrigin?: string };
     const parts = [asset.finalCodec?.toUpperCase() || "Audio"];
@@ -23,10 +32,10 @@
   function fileName(path: string) { const parts=path.split(/[\\/]/).filter(Boolean); return parts[parts.length-1] || path; }
 </script>
 
-{#if assets.length}
+{#if present.length}
   <section class="track-files" class:compact aria-label="Files on this device">
-    <header><div><h3>On this device</h3><span>{assets.length} {assets.length === 1 ? "file" : "files"}</span></div></header>
-    {#each assets as asset (asset.id)}
+    <header><div><h3>On this device</h3><span>{present.length} {present.length === 1 ? "file" : "files"}</span></div></header>
+    {#each present as asset (asset.id)}
       <article class="file-row">
         <div class="file-copy"><strong title={fileName(asset.path)}>{fileName(asset.path)}</strong><span>{details(asset)}</span><small>{asset.processing === "complete" ? "Available" : asset.processing}</small></div>
         <div class="file-actions">
@@ -37,6 +46,23 @@
     {/each}
   </section>
 {/if}
+
+{#if missing.length}
+  <section class="track-files" class:compact aria-label="Previously downloaded files">
+    <header><h3>Previously downloaded (no longer on disk)</h3></header>
+    {#each missing as asset (asset.id)}
+      <article class="file-row">
+        <div class="file-copy"><strong title={fileName(asset.path)}>{fileName(asset.path)}</strong><span>{details(asset)}</span></div>
+        <div class="file-actions">
+          {#if onLocate}<button type="button" onclick={() => onLocate?.(asset.id)}>Locate</button>{/if}
+          {#if onRedownload}<button type="button" onclick={onRedownload}>Re-download</button>{/if}
+          {#if onRemoveRecord}<button type="button" onclick={() => onRemoveRecord?.(asset.id)}>Remove record</button>{/if}
+        </div>
+      </article>
+    {/each}
+  </section>
+{/if}
+{#if unverified.length}<p role="status">Could not check {unverified.length} {unverified.length === 1 ? "file" : "files"} on this device.</p>{/if}
 
 <style>
   .track-files{display:grid;gap:6px;min-width:0;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--raised);color:var(--text)}header{display:flex;align-items:center;justify-content:space-between}header>div{display:flex;align-items:baseline;gap:8px}h3{margin:0;font-size:12px}header span{color:var(--muted);font-size:10px}.file-row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;padding-top:6px;border-top:1px solid var(--line)}.file-copy{display:grid;gap:3px;min-width:0}.file-copy strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:600}.file-copy span,.file-copy small{color:var(--muted);font-size:10px}.file-actions{display:flex;flex:0 0 auto;flex-wrap:wrap;justify-content:flex-end;gap:5px}.file-actions button{min-height:32px;padding:5px 8px;font-size:10px}.file-actions .replace{color:var(--accent)}.compact{padding:8px;border-radius:8px}.compact h3{font-size:11px}.compact .file-copy span{font-size:9px}

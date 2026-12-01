@@ -94,6 +94,7 @@ export interface LibraryBrowserState {
   minDuration: string;
   maxDuration: string;
   entitySource: string;
+  entityAddedFrom?: string;
   entityYear: string;
   entitySort: 'name' | 'artist' | 'year' | 'source' | 'tracks';
   entityDescending: boolean;
@@ -121,4 +122,11 @@ export async function saveCompleteLibraryAlbum(
   }
   await call('save_library_album', { entry: { ...entry, totalTracks: total }, tracks, expectedCount: total });
   window.dispatchEvent(new Event('library-changed'));
+}
+
+
+export function matchesLibraryCopySource(provider: string | undefined, selection: string): boolean {
+  if (!selection || selection === "all") return true;
+  const source = provider === "jellyfin" || provider === "subsonic" ? provider : "saved";
+  return (selection === "__saved__" ? "saved" : selection).split(",").includes(source);
 }

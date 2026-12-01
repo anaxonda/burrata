@@ -54,6 +54,10 @@ import { trackSource } from "./lib/source-link";
     asset = null,
     streamQuality = null,
     availableFiles = [],
+    verifyFilePresence = false,
+    onLocateFile,
+    onRedownloadFile,
+    onRemoveFileRecord,
     preferredAssetId = asset?.id ?? null,
     onPreferredFile,
     onPlaylist,
@@ -105,6 +109,10 @@ import { trackSource } from "./lib/source-link";
     asset?: LocalAsset | null;
     streamQuality?: { codec?: string; bitrateKbps?: number; bitrateOrigin?: string; sampleRate?: number; channels?: number; bitDepth?: number; live?: boolean } | null;
     availableFiles?: LocalAsset[];
+    verifyFilePresence?: boolean;
+    onLocateFile?: (assetId: string) => void;
+    onRedownloadFile?: () => void;
+    onRemoveFileRecord?: (assetId: string) => void;
     preferredAssetId?: string | null;
     onPreferredFile?: (assetId: string) => void;
     onPlaylist: () => void;
@@ -496,7 +504,7 @@ import { trackSource } from "./lib/source-link";
     {/if}
 
     <PlaybackQuality {track} {asset} {streamQuality} />
-    {#if availableFiles.length}<TrackFiles assets={availableFiles} {preferredAssetId} onPreferred={onPreferredFile} compact />{/if}
+    {#if availableFiles.length}<TrackFiles assets={availableFiles} {preferredAssetId} onPreferred={onPreferredFile} verifyPresence={verifyFilePresence} onLocate={onLocateFile} onRedownload={onRedownloadFile} onRemoveRecord={onRemoveFileRecord} compact />{/if}
     {#if loudnessMode !== "off" && loudnessStatus?.mode !== "off" && loudnessStatus?.status !== "off"}<section class="loudness-details" aria-label="Loudness normalization playback details">
       <strong>Loudness normalization</strong>
       <p>{loudnessStatusText()}</p>

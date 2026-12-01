@@ -488,6 +488,27 @@ describe("PlayingInfo compact metadata", () => {
     expect(target.textContent).not.toContain("Find higher-quality download");
   });
 
+  it("groups missing downloads, hides Use this file, and offers recovery actions", async () => {
+    const asset = { id: "asset-1", recordingId: radioTrack.id, path: "/music/radio.flac", hash: "h", sourceCodec: "flac", finalCodec: "FLAC", processing: "complete", track: radioTrack, presence: "missing" };
+    const duplicate = { ...asset, id: "asset-2", path: "/music/radio (2).flac" };
+    const onLocateFile = vi.fn(), onRedownloadFile = vi.fn(), onRemoveFileRecord = vi.fn();
+    const target = render(radioTrack, {
+      availableFiles: [asset, duplicate], verifyFilePresence: true, onPreferredFile: vi.fn(),
+      onLocateFile, onRedownloadFile, onRemoveFileRecord,
+    });
+    await settle();
+    const section = target.querySelector('[aria-label="Previously downloaded files"]')!;
+    expect(target.querySelector('[aria-label="Files on this device"]')).toBeNull();
+    expect(section.querySelectorAll("article")).toHaveLength(1);
+    expect(section.textContent).not.toContain("Use this file");
+    for (const label of ["Locate", "Re-download", "Remove record"]) {
+      [...section.querySelectorAll("button")].find(button => button.textContent?.trim() === label)!.click();
+    }
+    expect(onLocateFile).toHaveBeenCalledWith(asset.id);
+    expect(onRedownloadFile).toHaveBeenCalledOnce();
+    expect(onRemoveFileRecord).toHaveBeenCalledWith(asset.id);
+  });
+
   it("shows the available on-device files and disables selection for the current one", async () => {
     const asset = { id: "asset-1", recordingId: radioTrack.id, path: "/music/radio.flac", hash: "h", sourceCodec: "flac", finalCodec: "FLAC", finalBitrate: 900, processing: "complete", track: radioTrack };
     const onPreferredFile = vi.fn();

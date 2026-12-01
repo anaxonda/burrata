@@ -64,6 +64,18 @@ describe("AlbumDetailView", () => {
     expect(menu.querySelector("a")?.getAttribute("href")).toBe(sourceUrl);
   });
 
+  it("keeps search actions in More and the album download in Download", async () => {
+    const onSearchAlbumYouTube = vi.fn();
+    const target = render({ onDownloadAlbum: vi.fn(), onSearchAlbumYouTube, onSearchAlbumSoulseek: vi.fn(), soulseekSearchAvailable: true });
+    await settle();
+    expect(target.querySelector(".download-menu")?.textContent).not.toContain("Search");
+    const more = target.querySelector<HTMLDetailsElement>(".more-menu")!;
+    more.querySelector("summary")!.click();
+    [...more.querySelectorAll("button")].find(button => button.textContent?.trim() === "Search YouTube")!.click();
+    expect(onSearchAlbumYouTube).toHaveBeenCalledOnce();
+    expect(more.open).toBe(false);
+  });
+
   it("resolves full canonical scope for album-wide play, queue, and download despite a one-row page", async () => {
     const resolveAlbumTracks = vi.fn(async () => [trackB, trackA]);
     const onPlayAlbum = vi.fn(); const onQueueAlbum = vi.fn(); const onDownloadAlbum = vi.fn();

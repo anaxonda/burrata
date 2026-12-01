@@ -7659,6 +7659,75 @@ impl Store {
         Ok(files)
     }
 
+    /// Confirm a Track Info edit still refers to a missing, registered copy.
+    fn missing_track_file(conn: &Connection, track_id: &str, asset_id: &str) -> Result<LocalAsset> {
+        let raw: String = conn.query_row(
+            "SELECT a.payload FROM local_assets a JOIN catalog_listings l ON l.recording_id=a.recording_id
+             WHERE l.id=?1 AND a.id=?2",
+            params![track_id, asset_id],
+            |row| row.get(0),
+        ).optional().map_err(err)?.ok_or("This file record no longer belongs to the track")?;
+        let asset: LocalAsset = decode(raw)?;
+        match std::fs::metadata(&asset.path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(asset),
+            Ok(_) => Err("The original path is present again. Refresh Track Info.".into()),
+            Err(error) => Err(format!(
+                "Could not verify that the original file is gone: {error}"
+            )),
+        }
+    }
+
+    pub(crate) fn locate_missing_track_file(
+        &self,
+        track_id: &str,
+        asset_id: &str,
+        path: &str,
+        hash: &str,
+    ) -> Result<()> {
+        let _permit = self.try_library_write()?;
+        let conn = self.lock_connection()?;
+        let mut asset = Self::missing_track_file(&conn, track_id, asset_id)?;
+        if asset.hash != hash || !Path::new(path).is_file() {
+            return Err("Choose a copy of the original downloaded file".into());
+        }
+        asset.path = path.into();
+        asset.track.local_path = Some(path.into());
+        conn.execute(
+            "UPDATE local_assets SET path=?1,payload=?2 WHERE id=?3",
+            params![path, encode(&asset)?, asset_id],
+        )
+        .map_err(err)?;
+        Ok(())
+    }
+
+    pub(crate) fn remove_missing_track_file_record(
+        &self,
+        track_id: &str,
+        asset_id: &str,
+    ) -> Result<()> {
+        let _permit = self.try_library_write()?;
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let asset = Self::missing_track_file(&tx, track_id, asset_id)?;
+        tx.execute("DELETE FROM asset_analyses WHERE asset_id=?1", [asset_id])
+            .map_err(err)?;
+        tx.execute("DELETE FROM asset_autotags WHERE asset_id=?1", [asset_id])
+            .map_err(err)?;
+        tx.execute(
+            "DELETE FROM settings WHERE key=?1 AND value=?2",
+            params![
+                format!("preferredAsset.{}", asset.recording_id),
+                encode(&asset_id)?
+            ],
+        )
+        .map_err(err)?;
+        tx.execute("DELETE FROM local_assets WHERE id=?1", [asset_id])
+            .map_err(err)?;
+        tx.commit().map_err(err)
+    }
+
     /// Return active named collections that actually contain this listing's recording.
     /// The system Downloads collection is exposed separately as local-file availability.
     pub fn track_collection_memberships(&self, track_id: &str) -> Result<Vec<(String, String)>> {
@@ -16735,6 +16804,53 @@ mod tests {
             processing: "managed copy".into(),
             track: track.clone(),
         }
+    }
+
+    #[test]
+    fn track_info_relinks_only_the_original_copy_and_removes_only_a_missing_record() {
+        let (dir, store) = db();
+        let saved = track("track-info-file", "");
+        let other = track("track-info-other", "");
+        store.save_track(&saved).unwrap();
+        store.save_track(&other).unwrap();
+        let old = dir.path().join("old.flac");
+        let found = dir.path().join("found.flac");
+        std::fs::write(&old, b"fixture audio").unwrap();
+        std::fs::write(&found, b"fixture audio").unwrap();
+        let file = asset("track-info-asset", &saved, &old, "original-hash");
+        store.save_asset(&file).unwrap();
+
+        assert!(store
+            .remove_missing_track_file_record(&saved.id, &file.id)
+            .is_err());
+        std::fs::remove_file(&old).unwrap();
+        assert!(store
+            .remove_missing_track_file_record(&other.id, &file.id)
+            .is_err());
+        assert!(store
+            .locate_missing_track_file(&saved.id, &file.id, &found.to_string_lossy(), "different")
+            .is_err());
+        store
+            .locate_missing_track_file(
+                &saved.id,
+                &file.id,
+                &found.to_string_lossy(),
+                "original-hash",
+            )
+            .unwrap();
+        assert_eq!(
+            store.get_asset_by_id(&file.id).unwrap().unwrap().path,
+            found.to_string_lossy()
+        );
+        assert!(store
+            .remove_missing_track_file_record(&saved.id, &file.id)
+            .is_err());
+        std::fs::remove_file(&found).unwrap();
+        store
+            .remove_missing_track_file_record(&saved.id, &file.id)
+            .unwrap();
+        assert!(store.get_asset_by_id(&file.id).unwrap().is_none());
+        assert!(store.get_track(&saved.id).unwrap().is_some());
     }
 
     #[test]

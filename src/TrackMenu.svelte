@@ -7,11 +7,11 @@
   import MenuIcon from "./MenuIcon.svelte";
   import { trackSource } from "./lib/source-link";
   import type { Track } from "./lib/types";
-  let { track, onClose, onNext, onQueue, onPlaylist, onFavorite, onDownload, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, catalogAlternatives = [], onSelect, onRemove, onRadio, onMoreInfo, onOpenMpv, onGoToAlbum, onArtist, onSearchYouTube, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, anchor = null, playerHeight = 90 }: {
+  let { track, onClose, onNext, onQueue, onPlaylist, onFavorite, onDownload, onLocate, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, catalogAlternatives = [], onSelect, onRemove, onRadio, onMoreInfo, onOpenMpv, onGoToAlbum, onArtist, onSearchYouTube, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, anchor = null, playerHeight = 90 }: {
     track: Track; onClose: () => void; onNext?: () => void; onQueue?: () => void;
     catalogAlternatives?: readonly { label: string; title: string; subtitle?: string | null; play: () => void }[];
     albumActionLabel?: "Go to album" | "Find album";
-    onPlaylist?: () => void; onFavorite?: () => void; onDownload?: () => void; onUpgrade?: () => void;
+    onPlaylist?: () => void; onFavorite?: () => void; onDownload?: () => void; onLocate?: () => void; onUpgrade?: () => void;
     onDetails?: () => void; onCheckChapters?: () => void; onShowRecordingCredits?: () => void; onSelect?: () => void; onArtist?: () => void; onSearchYouTube?: () => void; onOpenSource?: () => void; onRemove?: () => void; onRadio?: () => void; onMoreInfo?: () => void; onOpenMpv?: () => void; onGoToAlbum?: () => void; onGoToAlbumUnavailable?: boolean; radioBusy?: boolean; anchor?: { x: number; y: number } | null; playerHeight?: number;
   } = $props();
   let showCatalogAlternatives = $state(false);
@@ -44,7 +44,8 @@
       {/each}
     {/if}
   {/if}
-  {#if onDownload}<button onclick={() => action(onDownload!)}><MenuIcon name="download"/><span>Download options…</span></button>{/if}
+  {#if onLocate}<button type="button" onclick={() => action(onLocate!)}><MenuIcon name="search"/><span>Locate file…</span></button>{/if}
+  {#if onDownload}<button onclick={() => action(onDownload!)}><MenuIcon name="download"/><span>{track.localAvailability === "missing" ? "Re-download…" : "Download options…"}</span></button>{/if}
   {#if onDetails}<button onclick={() => action(onDetails!)}><MenuIcon name="info"/><span>Track information</span></button>{/if}
   {#if onShowRecordingCredits}<button onclick={() => action(onShowRecordingCredits!)}><MenuIcon name="info"/><span>Recording credits</span></button>{/if}
   {#if onCheckChapters}<button onclick={() => action(onCheckChapters!)}><MenuIcon name="search"/><span>Check for chapters</span></button>{/if}

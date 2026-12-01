@@ -970,7 +970,7 @@ it("uses compact numbered playlist rows without putting listening dates on a thi
 
   it.each([
     ["available", "Downloaded"],
-    ["missing", "Missing file"],
+    ["missing", "Not available"],
     ["none", null],
     ["", null],
     [undefined, null],
@@ -979,7 +979,7 @@ it("uses compact numbered playlist rows without putting listening dates on a thi
     const badge = target.querySelector<HTMLElement>(".local-asset-status");
     if (expected) {
       expect(badge?.textContent).toBe(expected);
-      expect(badge?.classList.contains("local-asset-missing")).toBe(expected === "Missing file");
+      expect(badge?.classList.contains("local-asset-missing")).toBe(expected === "Not available");
     } else {
       expect(badge).toBeNull();
     }

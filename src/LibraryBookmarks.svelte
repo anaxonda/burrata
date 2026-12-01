@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
+  import { matchesLibraryCopySource } from "./lib/library";
   import ActionMenu from "./ActionMenu.svelte";
   import BookmarkEditDialog from "./BookmarkEditDialog.svelte";
   import type { SeekBookmarkMarker } from "./lib/track-bookmarks";
@@ -7,9 +9,12 @@
   import { shortArtistCredit } from "./lib/track-display";
   import { groupBookmarksByTrack, type TrackBookmark, type TrackBookmarkPage } from "./lib/track-bookmarks";
 
-  let { call, query = "", onQuery, onPlayBookmark, onSaveBookmark }: {
+  let { call, query = "", entitySource = "", libraryServers = { jellyfin: false, subsonic: false }, onEntitySource, onQuery, onPlayBookmark, onSaveBookmark }: {
     call: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
     query?: string;
+    entitySource?: string;
+    libraryServers?: { jellyfin: boolean; subsonic: boolean };
+    onEntitySource?: (selection: string) => void;
     onQuery: (query: string) => void;
     onPlayBookmark: (bookmark: TrackBookmark) => void | Promise<void>;
     onSaveBookmark?: (bookmark: SeekBookmarkMarker, name: string, note: string) => Promise<unknown>;
@@ -49,7 +54,7 @@
   const recency = (bookmark: TrackBookmark) => bookmark.updatedAt || bookmark.createdAt || "";
   const titleKey = (bookmark: TrackBookmark) => (bookmark.track?.title || "").toLocaleLowerCase();
   const visible = $derived.by(() => {
-    const rows = items.filter(item => !source || item.track?.provider === source);
+    const rows = items.filter(item => matchesLibraryCopySource(item.track?.provider, entitySource) && (!source || item.track?.provider === source));
     const compare = (left: TrackBookmark, right: TrackBookmark) =>
       sort === "recent" ? recency(right).localeCompare(recency(left)) || left.positionSeconds - right.positionSeconds
         : sort === "title" ? titleKey(left).localeCompare(titleKey(right)) || left.positionSeconds - right.positionSeconds
@@ -137,9 +142,10 @@
 <section class="library-bookmarks" aria-label="Bookmarks">
   <div class="controls">
     <input type="search" aria-label="Filter bookmarks" placeholder="Filter by name, note, title or artist…" value={query} oninput={event => onQuery(event.currentTarget.value)} />
+    {#if onEntitySource}<LibrarySourcePicker entity value={entitySource} servers={libraryServers} onchange={onEntitySource} />{/if}
     {#if sources.length > 1 || source}
-      <select aria-label="Filter bookmarks by source" bind:value={source}>
-        <option value="">All sources</option>
+      <select aria-label="Added from" bind:value={source}>
+        <option value="">Added from: All</option>
         {#each sources as provider (provider)}<option value={provider}>{sourceLabel(provider)}</option>{/each}
       </select>
     {/if}
@@ -157,7 +163,7 @@
   {#if error}<p role="alert">{error}</p><button onclick={() => void load(query)}>Retry</button>{/if}
   {#if loading && !items.length}<p role="status">Loading bookmarks…</p>{/if}
   {#if !loading && !error && !visible.length}
-    <p>{query.trim() || source ? "No bookmarks match this filter." : "No bookmarks yet. Right-click the seek bar while a track plays to add one."}</p>
+    <p>{query.trim() || source || entitySource ? "No bookmarks match this filter." : "No bookmarks yet. Right-click the seek bar while a track plays to add one."}</p>
   {/if}
   {#if grouped}
     <ul class="bookmark-groups">

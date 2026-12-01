@@ -2892,6 +2892,7 @@ async fn list_library_entities(
     artist_grouping: Option<storage::library::ArtistGrouping>,
     query: Option<String>,
     source: Option<String>,
+    added_from: Option<String>,
     year: Option<String>,
     sort: Option<String>,
     descending: Option<bool>,
@@ -2900,7 +2901,7 @@ async fn list_library_entities(
 ) -> Result<storage::library::LibraryEntityPage> {
     let store = state.store.clone();
     tokio::task::spawn_blocking(move || {
-        store.list_library_entities_filtered(
+        store.list_library_entities_by_source(
             &kind,
             artist_id.as_deref(),
             query.as_deref().unwrap_or(""),
@@ -2911,6 +2912,7 @@ async fn list_library_entities(
             limit,
             offset,
             artist_grouping.unwrap_or_default(),
+            added_from.as_deref(),
         )
     })
     .await
@@ -9332,6 +9334,78 @@ async fn list_track_files(state: State<'_, AppState>, track_id: String) -> Resul
         .await
         .map_err(|error| error.to_string())?
 }
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TrackInfoFile {
+    #[serde(flatten)]
+    asset: LocalAsset,
+    presence: &'static str,
+}
+
+#[tauri::command]
+async fn list_track_info_files(
+    state: State<'_, AppState>,
+    track_id: String,
+) -> Result<Vec<TrackInfoFile>> {
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || {
+        store.list_track_files(&track_id).map(|files| {
+            files
+                .into_iter()
+                .map(|asset| {
+                    let presence = match std::fs::metadata(&asset.path) {
+                        Ok(metadata) if metadata.is_file() => "present",
+                        Ok(_) => "missing",
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "missing",
+                        Err(_) => "unverified",
+                    };
+                    TrackInfoFile { asset, presence }
+                })
+                .collect()
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn locate_missing_track_file(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    track_id: String,
+    asset_id: String,
+    path: String,
+) -> Result<()> {
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || {
+        let path = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
+        if !path.is_file() || !is_supported_import_audio(&path) {
+            return Err("Choose an audio file".into());
+        }
+        let hash = hash_path(&path)?;
+        store.locate_missing_track_file(&track_id, &asset_id, &path.to_string_lossy(), &hash)?;
+        app.asset_protocol_scope()
+            .allow_file(&path)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn remove_missing_track_file_record(
+    state: State<'_, AppState>,
+    track_id: String,
+    asset_id: String,
+) -> Result<()> {
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || {
+        store.remove_missing_track_file_record(&track_id, &asset_id)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 fn set_preferred_track_file(
     app: tauri::AppHandle,
@@ -11087,7 +11161,7 @@ pub fn run() {
             submit_backup_checkpoint,
             inspect_backup_settings,
             apply_backup_settings,
-            list_track_files,set_preferred_track_file,set_remote_playlist_write_sync_enabled,remote_playlist_connection_status,connect_remote_playlist_provider,disconnect_remote_playlist_provider,list_remote_playlists,browse_remote_playlist,browse_youtube_channel_videos,browse_remote_artist,browse_remote_artist_tracks,browse_remote_album_tracks,browse_spotify_track,prepare_spotify_recording_crosswalk,search_remote_playlists,cancel_remote_read,repair_spotify_durations_public,cancel_public_spotify_duration_repair,public_spotify_duration_repair_running,list_remote_playlist_bindings,import_remote_playlists,get_remote_playlist_import_job,cancel_remote_playlist_import,refresh_remote_playlist_binding,get_remote_playlist_sync_preview,search_remote_playlist_writeback_candidates,apply_remote_playlist_sync_preview,get_managed_provider_session_status,start_managed_provider_login,start_managed_provider_background,stop_managed_provider_session,confirm_managed_provider_account,create_verification_playlist,create_youtube_handoff_pairing_code,
+            list_track_files,list_track_info_files,locate_missing_track_file,remove_missing_track_file_record,set_preferred_track_file,set_remote_playlist_write_sync_enabled,remote_playlist_connection_status,connect_remote_playlist_provider,disconnect_remote_playlist_provider,list_remote_playlists,browse_remote_playlist,browse_youtube_channel_videos,browse_remote_artist,browse_remote_artist_tracks,browse_remote_album_tracks,browse_spotify_track,prepare_spotify_recording_crosswalk,search_remote_playlists,cancel_remote_read,repair_spotify_durations_public,cancel_public_spotify_duration_repair,public_spotify_duration_repair_running,list_remote_playlist_bindings,import_remote_playlists,get_remote_playlist_import_job,cancel_remote_playlist_import,refresh_remote_playlist_binding,get_remote_playlist_sync_preview,search_remote_playlist_writeback_candidates,apply_remote_playlist_sync_preview,get_managed_provider_session_status,start_managed_provider_login,start_managed_provider_background,stop_managed_provider_session,confirm_managed_provider_account,create_verification_playlist,create_youtube_handoff_pairing_code,
             inspect_backup, consume_import_drop, create_backup, estimate_backup, get_backup_job, get_active_backup_job, cancel_backup_job, restore_backup, get_restore_work_policy, review_restored_automatic_work, choose_backup_restore_root, get_backup_schedule, set_backup_schedule, choose_backup_schedule_destination, get_backup_frontend_preferences, ack_backup_frontend_preferences, get_backup_playback_restore, ack_backup_playback_restore,
             get_release_setup, complete_release_setup, get_radio_recognition, set_radio_recognition, choose_music_directory,
             migrate_native_playback, get_playback_snapshot, playback_command,

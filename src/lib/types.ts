@@ -400,6 +400,8 @@ export interface LocalAsset {
   processing: string;
   track: Track;
 }
+export type TrackInfoFile = LocalAsset & { presence: "present" | "missing" | "unverified" };
+
 export interface ChartMembership {
   provider: string;
   title: string;

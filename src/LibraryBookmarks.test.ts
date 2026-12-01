@@ -70,7 +70,7 @@ it("shows compact one-line rows, filters by source, sorts, switches to a flat li
   chorus.querySelector<HTMLButtonElement>(".note-toggle")!.click();
   await settle();
   expect(chorus.querySelector(".bookmark-note-full")?.textContent).toBe("Line one\nLine two");
-  await choose("Filter bookmarks by source", "youtube");
+  await choose("Added from", "youtube");
   expect(names()).toEqual(["Chorus"]);
   document.querySelector<HTMLButtonElement>(".bookmark-row")!.click();
   expect(onPlayBookmark).toHaveBeenCalledWith(items[0]);

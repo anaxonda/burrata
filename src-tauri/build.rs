@@ -1,6 +1,9 @@
 mod keyfinder_build;
 const COMMANDS: &[&str] = &[
     "list_track_files",
+    "list_track_info_files",
+    "locate_missing_track_file",
+    "remove_missing_track_file_record",
     "reset_application_settings",
     "factory_reset",
     "get_factory_reset_status",

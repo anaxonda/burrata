@@ -2045,6 +2045,35 @@ impl Store {
         offset: usize,
         artist_grouping: ArtistGrouping,
     ) -> Result<LibraryEntityPage> {
+        self.list_library_entities_by_source(
+            kind,
+            artist_id,
+            query,
+            source,
+            year,
+            sort,
+            descending,
+            limit,
+            offset,
+            artist_grouping,
+            None,
+        )
+    }
+
+    pub fn list_library_entities_by_source(
+        &self,
+        kind: &str,
+        artist_id: Option<&str>,
+        query: &str,
+        source: Option<&str>,
+        year: Option<&str>,
+        sort: &str,
+        descending: bool,
+        limit: usize,
+        offset: usize,
+        artist_grouping: ArtistGrouping,
+        added_from: Option<&str>,
+    ) -> Result<LibraryEntityPage> {
         if !matches!(kind, "artist" | "album") {
             return Err("Unknown library entity kind".into());
         }
@@ -2071,13 +2100,13 @@ impl Store {
             let members = "FROM library_entity_tracks t JOIN catalog_listings l ON l.id=t.listing_id WHERE t.entity_id=e.id";
             (
                     format!("OR EXISTS(SELECT 1 {members} AND instr({track_source},?2)>0)"),
-                    format!("EXISTS(SELECT 1 {members} AND ((?4='__metadata__' AND {track_source} IS NULL) OR {track_source}=unicode_lower(?4)))"),
+                    format!("EXISTS(SELECT 1 {members} AND ((?6='__metadata__' AND {track_source} IS NULL) OR {track_source}=unicode_lower(?6)))"),
                     format!("COALESCE((SELECT MIN({track_source}) {members}),'')"),
                 )
         } else {
             (
                     String::new(),
-                    format!("(?4='__metadata__' AND {catalog_source} IS NULL) OR {catalog_source}=unicode_lower(?4)"),
+                    format!("(?6='__metadata__' AND {catalog_source} IS NULL) OR {catalog_source}=unicode_lower(?6)"),
                     format!("COALESCE({catalog_source},'')"),
                 )
         };
@@ -2089,7 +2118,21 @@ impl Store {
             album_match
         };
         let saved_members = "FROM library_entity_tracks t JOIN catalog_listings l ON l.id=t.listing_id WHERE t.entity_id=e.id AND l.in_library=1";
-        let selection = source.and_then(server_library::SourceSelection::combined);
+        let source = source.filter(|value| !value.trim().is_empty());
+        let selection = source.and_then(|value| match value {
+            "jellyfin" => Some(server_library::SourceSelection {
+                jellyfin: true,
+                ..Default::default()
+            }),
+            "subsonic" => Some(server_library::SourceSelection {
+                subsonic: true,
+                ..Default::default()
+            }),
+            _ => server_library::SourceSelection::combined(value),
+        });
+        let uses_location = source.is_none() || source == Some("__saved__") || selection.is_some();
+        let added_from = if uses_location { added_from } else { source };
+        let source = if uses_location { source } else { None };
         let source_condition = if let Some(selection) = selection {
             let mut conditions = vec!["0".to_owned()];
             if selection.saved {
@@ -2112,11 +2155,10 @@ impl Store {
             }
             conditions.join(" OR ")
         } else {
-            format!("(?4='__saved__' AND (json_extract(e.payload,'$.explicitlySaved')=1 OR EXISTS(SELECT 1 {saved_members}))) OR {source_filter}")
+            format!("(?4='__saved__' AND (json_extract(e.payload,'$.explicitlySaved')=1 OR EXISTS(SELECT 1 {saved_members})))")
         };
-        let filter = format!("e.kind=?1 {grouping_filter} AND ({text_match} {search_sources}) AND (?3 IS NULL OR EXISTS(SELECT 1 FROM library_artist_albums membership WHERE membership.artist_id=?3 AND membership.album_id=e.id)) AND (?4 IS NULL OR {source_condition}) AND (?5 IS NULL OR substr(COALESCE(json_extract(e.payload,'$.releaseDate'),''),1,4)=?5)");
+        let filter = format!("e.kind=?1 {grouping_filter} AND ({text_match} {search_sources}) AND (?3 IS NULL OR EXISTS(SELECT 1 FROM library_artist_albums membership WHERE membership.artist_id=?3 AND membership.album_id=e.id)) AND (?4 IS NULL OR {source_condition}) AND (?5 IS NULL OR substr(COALESCE(json_extract(e.payload,'$.releaseDate'),''),1,4)=?5) AND (?6 IS NULL OR {source_filter})");
         let query = normalized(query);
-        let source = source.filter(|value| !value.trim().is_empty());
         let year = year
             .filter(|value| value.len() == 4 && value.bytes().all(|byte| byte.is_ascii_digit()));
         let track_count = if source == Some("__saved__") {
@@ -2142,11 +2184,11 @@ impl Store {
         let total = conn
             .query_row(
                 &format!("SELECT COUNT(*) FROM library_entities e WHERE {filter}"),
-                params![kind, query, artist_id, source, year],
+                params![kind, query, artist_id, source, year, added_from],
                 |r| r.get(0),
             )
             .map_err(err)?;
-        let mut stmt = conn.prepare(&format!("SELECT e.payload,COALESCE(json_extract(e.payload,'$.explicitlySaved'),0),{track_count},{album_count} FROM library_entities e WHERE {filter} ORDER BY {order} {direction},unicode_lower(json_extract(e.payload,'$.name')),e.id LIMIT ?6 OFFSET ?7")).map_err(err)?;
+        let mut stmt = conn.prepare(&format!("SELECT e.payload,COALESCE(json_extract(e.payload,'$.explicitlySaved'),0),{track_count},{album_count} FROM library_entities e WHERE {filter} ORDER BY {order} {direction},unicode_lower(json_extract(e.payload,'$.name')),e.id LIMIT ?7 OFFSET ?8")).map_err(err)?;
         let rows = stmt
             .query_map(
                 params![
@@ -2155,6 +2197,7 @@ impl Store {
                     artist_id,
                     source,
                     year,
+                    added_from,
                     limit.clamp(1, 200) as i64,
                     offset as i64
                 ],
