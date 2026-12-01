@@ -2687,7 +2687,7 @@ mod tests {
         let manager = helper_test_manager(
             dir.path(),
             r#"
-import http.server, json, pathlib, sys
+import errno, http.server, json, pathlib, sys, time
 
 assert sys.argv[1] == '--port'
 assert sys.argv[3:] == ['--host', '127.0.0.1']
@@ -2711,25 +2711,44 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(json.dumps({'version': '2.0.2'}).encode())
 
-with http.server.HTTPServer(address, Handler) as server:
+# The manager releases its ephemeral-port reservation before spawning.
+# A concurrent local socket can briefly acquire that port on the CI runner.
+deadline = time.monotonic() + 3
+while True:
+    try:
+        server = http.server.HTTPServer(address, Handler)
+        break
+    except OSError as error:
+        if error.errno != errno.EADDRINUSE or time.monotonic() >= deadline:
+            pathlib.Path(__file__).with_name('helper-bind-error').write_text(str(error.errno))
+            raise
+        time.sleep(0.025)
+
+with server:
     pathlib.Path(__file__).with_name('helper-ready').touch()
     server.serve_forever()
 "#,
         );
         let ready_file = dir.path().join("helper-ready");
         let ready_file = ready_file.as_path();
+        let bind_error = dir.path().join("helper-bind-error");
+        let bind_error = bind_error.as_path();
         let ready = manager
             .ensure_provider_with_probe_gate(move |retried| async move {
                 if retried {
                     tokio::time::timeout(Duration::from_secs(10), async {
                         while !ready_file.is_file() {
+                            if let Ok(code) = fs::read_to_string(bind_error) {
+                                return Err(format!("Replacement BgUtils fixture bind failed: {code}"));
+                            }
                             tokio::time::sleep(Duration::from_millis(10)).await;
                         }
+                        Ok(())
                     })
                     .await
                     .map_err(|_| {
                         "Replacement BgUtils fixture did not signal a successful bind".to_owned()
-                    })?;
+                    })??;
                 }
                 Ok(())
             })
