@@ -403,8 +403,8 @@ pub(crate) struct SourceTrace {
     other_failed_sources: std::sync::Arc<std::sync::Mutex<Vec<FailedPlaybackCandidate>>>,
     provider_attempts:
         std::sync::Arc<std::sync::Mutex<Vec<crate::playback_failure::ProviderAttemptSummary>>>,
-    youtube_startup:
-        Option<Arc<std::sync::Mutex<crate::playback_failure::YouTubeMusicStartupEvidence>>>,
+    startup_evidence:
+        Option<Arc<std::sync::Mutex<crate::playback_failure::PlaybackStartupEvidence>>>,
     source_rescue: std::sync::Arc<std::sync::Mutex<(Option<String>, bool)>>,
     fresh_exact_catalog_track: std::sync::Arc<std::sync::Mutex<Option<Track>>>,
     lastfm_catalog_leads: Arc<std::sync::Mutex<Vec<Candidate>>>,
@@ -488,7 +488,7 @@ impl SourceTrace {
             identity_rejected_sources: Default::default(),
             other_failed_sources: Default::default(),
             provider_attempts: Default::default(),
-            youtube_startup: None,
+            startup_evidence: None,
             source_rescue: Default::default(),
             fresh_exact_catalog_track: Default::default(),
             lastfm_catalog_leads: Default::default(),
@@ -1725,7 +1725,7 @@ pub(crate) async fn resolve_excluding_with_failure_collectors(
         std::sync::Mutex<Vec<crate::playback_failure::ProviderAttemptSummary>>,
     >,
     failed_sources: std::sync::Arc<std::sync::Mutex<Vec<FailedPlaybackCandidate>>>,
-    youtube_startup: Arc<std::sync::Mutex<crate::playback_failure::YouTubeMusicStartupEvidence>>,
+    startup_evidence: Arc<std::sync::Mutex<crate::playback_failure::PlaybackStartupEvidence>>,
 ) -> Result<ResolvedSource, String> {
     resolve_with_trace_context_excluding_until_attempt_limit_collecting(
         store,
@@ -1743,7 +1743,7 @@ pub(crate) async fn resolve_excluding_with_failure_collectors(
         false,
         Some(provider_attempts),
         Some(failed_sources),
-        Some(youtube_startup),
+        Some(startup_evidence),
     )
     .await
 }
@@ -1805,8 +1805,8 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
         std::sync::Arc<std::sync::Mutex<Vec<crate::playback_failure::ProviderAttemptSummary>>>,
     >,
     failed_sources: Option<std::sync::Arc<std::sync::Mutex<Vec<FailedPlaybackCandidate>>>>,
-    youtube_startup: Option<
-        Arc<std::sync::Mutex<crate::playback_failure::YouTubeMusicStartupEvidence>>,
+    startup_evidence: Option<
+        Arc<std::sync::Mutex<crate::playback_failure::PlaybackStartupEvidence>>,
     >,
 ) -> Result<ResolvedSource, String> {
     if (native_operation_id
@@ -1828,7 +1828,7 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
     if let Some(provider_attempts) = provider_attempts {
         trace.provider_attempts = provider_attempts;
     }
-    trace.youtube_startup = youtube_startup;
+    trace.startup_evidence = startup_evidence;
     let preload = preparation.is_some();
     if let Some(preparation) = preparation {
         trace = trace.with_preload_resolution(preparation);
@@ -1860,12 +1860,15 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
         result = resolve_inner(store, acquisition, track, selected, cancel.clone(), &trace, failed, deadline, attempt_limit, bypass_local) => result,
     };
     if let Some(evidence) = trace
-        .youtube_startup
+        .startup_evidence
         .as_ref()
         .and_then(|evidence| evidence.lock().ok())
     {
         let mut evidence = evidence;
         evidence.deadline_elapsed |= deadline.remaining().is_zero();
+        evidence.verified_stream |= result
+            .as_ref()
+            .is_ok_and(|source| source.candidate.is_some());
     }
     let result = normalize_resolver_deadline(result, deadline, *cancel.borrow());
     if result.is_err() {
@@ -2835,6 +2838,16 @@ async fn resolve_inner(
     let use_saved_local = selected.is_none() && exact_youtube_music_selection(track);
     let result = resolve_after_local_preflight(store, track, (explicit_source && !soulseek_file && !use_saved_local) || bypass_local, |prepared_track| {
         Box::pin(async move {
+            if prepared_track.local_availability == "missing"
+                && prepared_track.local_path.is_none()
+                && track.local_path.as_deref().is_none_or(|path| {
+                    std::path::Path::new(path).try_exists().is_ok_and(|exists| !exists)
+                })
+            {
+                if let Some(mut evidence) = trace.startup_evidence.as_ref().and_then(|item| item.lock().ok()) {
+                    evidence.missing_download = true;
+                }
+            }
             if selected.is_none() && recently_observed_youtube_premiere(&prepared_track, chrono::Utc::now().timestamp()) {
                 return Err(crate::playback_failure::YOUTUBE_PREMIERE_PENDING.into());
             }
@@ -3150,10 +3163,13 @@ async fn resolve_inner(
             let background_allowed = automatic_source
                 && !*cancel.borrow()
                 && !trace.native_operation_id.as_deref().is_some_and(|id| id.starts_with("preparation:"));
-            let exact_youtube_music = selected.is_none() && exact_youtube_music_selection(&effective_track)
-                && effective_track.local_path.is_none();
+            let exact_youtube_music = exact_youtube_music_selection(&effective_track)
+                && effective_track.local_path.is_none()
+                && selected.as_ref().is_none_or(|candidate| {
+                    candidate.provider == "youtube" && candidate.id == effective_track.id
+                });
             if exact_youtube_music {
-                if let Some(mut evidence) = trace.youtube_startup.as_ref().and_then(|item| item.lock().ok()) {
+                if let Some(mut evidence) = trace.startup_evidence.as_ref().and_then(|item| item.lock().ok()) {
                     evidence.attempted = true;
                 }
             }
@@ -3181,7 +3197,7 @@ async fn resolve_inner(
                     if let Ok(source) = attempt {
                         if source.candidate.as_ref().is_some_and(|candidate| candidate.id == counterpart.id)
                         {
-                            if let Some(mut evidence) = trace.youtube_startup.as_ref().and_then(|item| item.lock().ok()) {
+                            if let Some(mut evidence) = trace.startup_evidence.as_ref().and_then(|item| item.lock().ok()) {
                                 evidence.verified_candidate = true;
                             }
                             return Ok(source);
@@ -3212,7 +3228,7 @@ async fn resolve_inner(
             let mut result = resolve_inner_prepared(store, acquisition, &effective_track, selected.clone(), cancel.clone(),
                 settings.clone(), &effective_trace, failed, exact_deadline, attempt_limit).await;
             if exact_youtube_music {
-                if let Some(mut evidence) = trace.youtube_startup.as_ref().and_then(|item| item.lock().ok()) {
+                if let Some(mut evidence) = trace.startup_evidence.as_ref().and_then(|item| item.lock().ok()) {
                     evidence.exact_failed |= result.is_err();
                     evidence.verified_candidate |= result.as_ref().is_ok_and(|source| source.candidate.as_ref()
                         .is_some_and(|candidate| candidate.provider == "youtube" && candidate.id == effective_track.id));
@@ -5332,7 +5348,7 @@ fn note_youtube_music_verified_alternate(
         .is_some_and(|candidate| candidate.id != track.id)
     {
         if let Some(mut evidence) = trace
-            .youtube_startup
+            .startup_evidence
             .as_ref()
             .and_then(|item| item.lock().ok())
         {
@@ -7967,6 +7983,10 @@ async fn resolve_serial(
                     id: candidate.id.clone(),
                 });
             }
+            let exact_selected_attempt = pinned
+                && !trace.exact_album_audio_counterpart_attempt
+                && exact_youtube_music_selection(track)
+                && candidate.id == track.id;
             let requires_identity_check = !pinned || candidate.provider == "bandcamp";
             if !trace.recorded_acquisition_attempt
                 && direct_youtube_enabled()
@@ -8036,6 +8056,7 @@ async fn resolve_serial(
             );
             let prepared_alternate = std::sync::Arc::new(std::sync::Mutex::new(None));
             let mut extracted_identity_rejected = false;
+            let mut extracted_audio = false;
             let split_eligible = split_extraction_eligible(
                 track,
                 &candidate,
@@ -8113,6 +8134,7 @@ async fn resolve_serial(
                         )
                         .await?
                 };
+                    extracted_audio = true;
                     let mut audio = audio;
                     if trace.exact_album_audio_counterpart_attempt {
                         if !track.duration_seconds.zip(audio.duration_seconds)
@@ -8351,12 +8373,32 @@ async fn resolve_serial(
                         }
                         return Err("The resolved audio source identity does not match this recording".to_owned());
                     }
+                    if exact_selected_attempt {
+                        if let Some(mut evidence) = trace.startup_evidence.as_ref().and_then(|item| item.lock().ok()) {
+                            evidence.verified_candidate = true;
+                        }
+                    }
                     let audio = validate_or_recover_denied_source(
                         acquisition, track, &settings, &candidate, audio, proof,
                         pinned, selected_candidate_present, attempt_limit, cancel.clone(), trace, deadline,
                     ).await?;
                     Ok::<_, String>((audio, proof))
             }.await;
+            if !extracted_audio
+                && exact_selected_attempt
+                && resolved.as_ref().is_err_and(|error| {
+                    crate::playback_failure::classify(error).category
+                        == crate::playback_failure::FailureCategory::Timeout
+                })
+            {
+                if let Some(mut evidence) = trace
+                    .startup_evidence
+                    .as_ref()
+                    .and_then(|item| item.lock().ok())
+                {
+                    evidence.exact_extraction_timed_out = true;
+                }
+            }
             trace.event(
                 "extract_and_validate_end",
                 &provider,
@@ -8833,7 +8875,7 @@ fn verify_with_playback_alias_context_traced(
         && candidate.id == track.id
     {
         if let Some(mut evidence) = trace
-            .and_then(|trace| trace.youtube_startup.as_ref())
+            .and_then(|trace| trace.startup_evidence.as_ref())
             .and_then(|item| item.lock().ok())
         {
             evidence.verified_candidate = true;

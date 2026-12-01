@@ -2315,7 +2315,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   function nativeSkipMessage(failure: NativePlaybackFailure): string {
     const artist = safeNativeFailurePart(failure.artist, "");
     const title = safeNativeFailurePart(failure.title, "Unknown recording");
-    const reason = safeNativeFailurePart(failure.reason, "No playable audio source was found.")
+    const reason = safeNativeFailurePart(failure.terminalMessage ?? failure.reason, "No playable audio source was found.")
       .replace(/(?:[.;]\s*|\s+)choose another source\.?$/i, "")
       .trim();
     return plainSkipMessage(title, artist || null, reason);
@@ -5203,13 +5203,24 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
 
   });
   const playingFromStream = $derived(Boolean(playingTrack && (preview?.kind === "native" ? nativeSnapshot?.quality?.sourceKind !== "localAsset" : preview?.kind === "audio" || !playingTrack.localPath || playingTrack.localAvailability === "missing")));
-  const missingDownloadPlaybackFailure = $derived.by(() => {
-    if (playingTrack?.localAvailability !== "missing") return false;
+  const currentPlaybackSourceFailure = $derived.by(() => {
     const failure = nativeSnapshot?.diagnostics?.lastSourceFailure;
-    if (failure && failure.trackId && failure.trackId !== playingTrack.id) return false;
+    return failure && (!failure.trackId || failure.trackId === playingTrack?.id) ? failure : null;
+  });
+  const exactYoutubeTerminalMessage = $derived.by(() => {
+    if (!playingTrack || !exactYouTubeMusicTrack(playingTrack)) return "";
+    const failure = currentPlaybackSourceFailure;
+    return safeNativeFailurePart(failure?.terminalMessage ?? failure?.reason ?? nativeSnapshot?.playerMessage, "");
+  });
+  const missingDownloadPlaybackFailure = $derived.by(() => {
+    if (!playingTrack) return false;
+    const failure = currentPlaybackSourceFailure;
+    if (typeof failure?.missingDownloadWithoutVerifiedSource === "boolean") return failure.missingDownloadWithoutVerifiedSource;
+    if (playingTrack.localAvailability !== "missing") return false;
+    if (nativeSnapshot?.diagnostics?.lastSourceFailure && !failure) return false;
     const reason = failure?.reason ?? playerErrorMessage;
     if (!reason) return false;
-    const category = classifyPlaybackFailure(reason).category;
+    const category = nativeSnapshot?.failure?.category ?? classifyPlaybackFailure(reason).category;
     return category === "no_match" || category === "recording_identity_mismatch";
   });
   let dismissedPlayerErrorKey = $state("");
@@ -9199,16 +9210,16 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       {/if}
       {#if showPlaybackError}
         {#key playerErrorKey}
-          {@const awaitingPremiere = playerErrorMessage === FIXED_RESOLVER_FAILURES.youtubePremierePending}
+          {@const awaitingPremiere = (currentPlaybackSourceFailure?.reason ?? playerErrorMessage) === FIXED_RESOLVER_FAILURES.youtubePremierePending}
           <div class="banner error player-error" role="alert">
-            <span>{missingDownloadPlaybackFailure ? "Your downloaded file is no longer on disk, and no matching online source was found." : awaitingPremiere ? playerErrorMessage : playingTrack ? `Could not play ${playingTrack.title}.` : "Playback unavailable."}</span>
+            <span>{missingDownloadPlaybackFailure ? "Your downloaded file is no longer on disk, and no matching online source was found." : awaitingPremiere ? FIXED_RESOLVER_FAILURES.youtubePremierePending : exactYoutubeTerminalMessage || (playingTrack ? `Could not play ${playingTrack.title}.` : "Playback unavailable.")}</span>
             <div class="player-error-actions">
               {#if failureNeedsYtDlpUpdate(nativeSnapshot?.diagnostics?.lastSourceFailure?.reason)}<button class="player-error-update" type="button" onclick={openYtDlpTroubleshooting}>Update yt-dlp</button>{/if}
               {#if playerErrorPlayAnyway}{@const choice = playerErrorPlayAnyway}<button class="player-error-play-anyway" type="button" disabled={playAnywayBusy} title={playAnywayDescription(choice.offer)} onclick={() => void playAnyway(choice.trackId, choice.offer, false)}>Play anyway</button>{/if}
               {#if missingDownloadPlaybackFailure && playingTrack}
                 {@const chooseSourceQuery = currentFailureYouTubeQuery || youtubeSearchText(playingTrack.title, playingTrack.artist, playingTrack.version)}
                 <button type="button" onclick={() => { if (playingTrack) void openDownloadChooser(playingTrack); }}>Re-download</button>
-                <button type="button" onclick={() => { if (playingTrack) openPlayerPanel("info", playingTrack); }}>Locate file</button>
+                <button type="button" onclick={() => { if (playingTrack?.assetId) void locateTrackInfoFile(playingTrack, playingTrack.assetId); else if (playingTrack) openPlayerPanel("info", playingTrack); }}>Locate file</button>
                 {#if chooseSourceQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(chooseSourceQuery)}>Choose a source</button>{/if}
               {:else if currentFailureYouTubeQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(currentFailureYouTubeQuery)}>Search YouTube</button>{/if}
               {#if !awaitingPremiere}<button class="player-error-retry" type="button" aria-label="Retry playback" onclick={() => { if (playingTrack) void nativeCommand({action:"resume"}); }}>Retry</button>{/if}

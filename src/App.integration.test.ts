@@ -12020,12 +12020,12 @@ async function openTestTrackAlbum(track: Track, source: string) {
   expect(action).toBeTruthy();expect(action.disabled).toBe(false);action.click();await settle();await settle();
 }
 
-it("shows the honest failure message and recovery actions when a missing download has no matching stream", async () => {
-  const missing = { ...savedTrack, id: "missing-playback", title: "Gone Cut", artist: "Lamomali", localAvailability: "missing" as const };
+it.each(["missing", "available"] as const)("shows the missing-download failure and actions when the queued availability is %s", async localAvailability => {
+  const missing = { ...savedTrack, id: "missing-playback", title: "Gone Cut", artist: "Lamomali", localAvailability, assetId: "missing-asset" };
   nativePlaybackSnapshot = makeNativeSnapshot({
     revision: 80, generation: 25, status: "failed", trackId: missing.id, track: missing, queue: [missing], currentIndex: 0, paused: false,
     playerMessage: FIXED_RESOLVER_FAILURES.noAudioResults,
-    diagnostics: { lastSourceFailure: { trackId: missing.id, title: missing.title, artist: missing.artist, reason: FIXED_RESOLVER_FAILURES.noAudioResults } },
+    diagnostics: { lastSourceFailure: { trackId: missing.id, title: missing.title, artist: missing.artist, reason: FIXED_RESOLVER_FAILURES.noAudioResults, ...(localAvailability === "available" ? { missingDownloadWithoutVerifiedSource: true } : {}) } },
   });
   const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
   const banner = document.querySelector<HTMLElement>(".player-error")!;
@@ -12035,4 +12035,26 @@ it("shows the honest failure message and recovery actions when a missing downloa
   expect(buttons).toContain("Re-download");
   expect(buttons).toContain("Locate file");
   expect(buttons).toContain("Choose a source");
+  [...banner.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Locate file")!.click();
+  await settle();
+  expect(mocks.call).toHaveBeenCalledWith("pick_import_audio_sources", { sourceKind: "files" });
+});
+
+it.each([
+  ["yt-dlp operation timed out", "Audio extraction for the selected YouTube Music upload timed out."],
+  ["Native HTTP audio stream ended before the recording finished", "The selected YouTube Music stream ended before its expected length."],
+])("shows the exact YouTube Music terminal reason for %s", async (reason, terminalMessage) => {
+  const id = "kCaRsCZSlXQ";
+  const track = { ...savedTrack, id: `youtube:${id}`, provider: "youtube", providerId: id,
+    sourceUrl: `https://www.youtube.com/watch?v=${id}`, title: "De Tu Casa a la Mía", artist: "Uxía, Javier Ruibal",
+    localAvailability: "missing" as const, provenance: { catalogProvider: "youtube-music", albumBrowseId: "MPREb_fixture" } };
+  nativePlaybackSnapshot = makeNativeSnapshot({
+    revision: 81, generation: 26, status: "failed", trackId: track.id, track, queue: [track], currentIndex: 0, paused: false,
+    playerMessage: reason,
+    diagnostics: { lastSourceFailure: { trackId: track.id, title: track.title, artist: track.artist, reason, terminalMessage, missingDownloadWithoutVerifiedSource: false } },
+  });
+  const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
+  const banner = document.querySelector<HTMLElement>(".player-error")!;
+  expect(banner.querySelector(":scope > span")?.textContent).toBe(terminalMessage);
+  expect(banner.textContent).not.toContain("no matching online source");
 });

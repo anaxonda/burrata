@@ -203,6 +203,8 @@ export interface NativePlaybackFailure {
   title: string;
   artist: string;
   reason: string;
+  terminalMessage?: string;
+  missingDownloadWithoutVerifiedSource?: boolean;
   playAnyway?: PlayAnywayOffer | null;
 }
 /** Ephemeral bounded failure history; entryId identifies duplicate queue occurrences. */

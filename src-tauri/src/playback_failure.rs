@@ -57,23 +57,29 @@ pub struct PlaybackFailure {
     pub provider_attempts: Vec<ProviderAttemptSummary>,
 }
 
-/// Evidence about one explicitly identified YouTube Music startup, carried across retries.
+/// Source facts observed during one playback startup, carried across retries.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct YouTubeMusicStartupEvidence {
+pub(crate) struct PlaybackStartupEvidence {
     pub attempted: bool,
     pub exact_failed: bool,
     pub verified_candidate: bool,
     pub verified_alternate: bool,
     pub deadline_elapsed: bool,
+    pub missing_download: bool,
+    pub verified_stream: bool,
+    pub exact_extraction_timed_out: bool,
 }
 
-impl YouTubeMusicStartupEvidence {
+impl PlaybackStartupEvidence {
     pub(crate) fn include(&mut self, later: Self) {
         self.attempted |= later.attempted;
         self.exact_failed |= later.exact_failed;
         self.verified_candidate |= later.verified_candidate;
         self.verified_alternate |= later.verified_alternate;
         self.deadline_elapsed |= later.deadline_elapsed;
+        self.missing_download |= later.missing_download;
+        self.verified_stream |= later.verified_stream;
+        self.exact_extraction_timed_out |= later.exact_extraction_timed_out;
     }
 
     /// Presentation only. Retry and queue policy must still use the original error.
@@ -83,34 +89,50 @@ impl YouTubeMusicStartupEvidence {
         deadline_elapsed: bool,
     ) -> Option<&'static str> {
         use FailureCategory::*;
-        if !self.attempted {
+        if !self.attempted || reason == YOUTUBE_PREMIERE_PENDING {
             return None;
         }
         let category = classify(reason).category;
-        if !matches!(
-            category,
-            Timeout
-                | Network
-                | RateLimited
-                | SourceAccess
-                | SourceUnavailable
-                | SourcePrivate
-                | SourceDeleted
-                | NoMatch
-        ) {
-            return None;
+        if [
+            crate::playback_policy::INCOMPLETE_HTTP_AUDIO,
+            "Audio stream ended before the recording finished",
+        ]
+        .contains(&reason)
+        {
+            return Some(if self.verified_alternate {
+                "The verified alternate stream ended before its expected length."
+            } else {
+                "The selected YouTube Music stream ended before its expected length."
+            });
         }
-        if self.deadline_elapsed || deadline_elapsed || category == Timeout {
+        if category == Timeout
+            || (category == NoMatch && (self.deadline_elapsed || deadline_elapsed))
+        {
             return Some(if self.verified_alternate {
                 "The selected YouTube Music upload could not be streamed. Startup of a verified alternate timed out."
             } else if self.verified_candidate {
                 "Playback of the selected YouTube Music upload timed out before audio could start."
+            } else if self.exact_extraction_timed_out {
+                "Audio extraction for the selected YouTube Music upload timed out."
             } else {
                 "YouTube Music playback timed out before a recording could be verified."
             });
         }
-        self.exact_failed
-            .then_some("Burrata could not stream the selected YouTube Music upload.")
+        if self.verified_alternate {
+            return None;
+        }
+        match category {
+            SourcePrivate => Some("The selected YouTube Music upload is private."),
+            SourceDeleted => Some("The selected YouTube Music upload was removed."),
+            SourceAccess => Some("YouTube denied access to audio for the selected upload."),
+            SourceUnavailable => Some("Audio for the selected YouTube Music upload is unavailable."),
+            RateLimited => Some("YouTube rate-limited the request for the selected upload."),
+            Network => Some("A network error prevented streaming the selected YouTube Music upload."),
+            UnsupportedAudio => Some("The selected YouTube Music upload has no supported audio stream."),
+            RecordingIdentityMismatch => Some("The selected YouTube Music upload could not be verified as the requested recording and version."),
+            NoMatch if self.exact_failed => Some("No playable audio was found for the selected YouTube Music upload."),
+            _ => None,
+        }
     }
 }
 
@@ -744,20 +766,20 @@ pub fn sanitize_extractor_failure(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn exact_youtube_music_startup_distinguishes_same_video_from_verified_alternate() {
+    fn exact_playback_startup_evidence_distinguishes_same_video_from_verified_alternate() {
         let no_results = "No audio results were returned by the available providers. Open the catalog source or choose another source.";
         assert_eq!(
-            YouTubeMusicStartupEvidence::default().terminal_message(no_results, true),
+            PlaybackStartupEvidence::default().terminal_message(no_results, true),
             None
         );
-        let mut evidence = YouTubeMusicStartupEvidence {
+        let mut evidence = PlaybackStartupEvidence {
             attempted: true,
             exact_failed: true,
             ..Default::default()
         };
         assert_eq!(
             evidence.terminal_message(no_results, false),
-            Some("Burrata could not stream the selected YouTube Music upload.")
+            Some("No playable audio was found for the selected YouTube Music upload.")
         );
         assert!(evidence
             .terminal_message(no_results, true)
@@ -768,7 +790,7 @@ mod tests {
             .terminal_message(no_results, true)
             .unwrap()
             .contains("alternate"));
-        evidence.include(YouTubeMusicStartupEvidence {
+        evidence.include(PlaybackStartupEvidence {
             verified_alternate: true,
             ..Default::default()
         });
@@ -782,6 +804,32 @@ mod tests {
                 "The resolved audio source identity does not match this recording",
                 true
             ),
+            None
+        );
+    }
+
+    #[test]
+    fn exact_youtube_music_startup_names_an_observed_extraction_timeout_or_short_stream() {
+        let evidence = PlaybackStartupEvidence {
+            attempted: true,
+            exact_failed: true,
+            exact_extraction_timed_out: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            evidence.terminal_message("yt-dlp operation timed out", true),
+            Some("Audio extraction for the selected YouTube Music upload timed out.")
+        );
+        assert_eq!(
+            evidence.terminal_message("Video is private", true),
+            Some("The selected YouTube Music upload is private.")
+        );
+        assert_eq!(
+            evidence.terminal_message(crate::playback_policy::INCOMPLETE_HTTP_AUDIO, false),
+            Some("The selected YouTube Music stream ended before its expected length.")
+        );
+        assert_eq!(
+            evidence.terminal_message("Audio output device is unavailable", true),
             None
         );
     }

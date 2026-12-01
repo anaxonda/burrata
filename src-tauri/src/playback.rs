@@ -966,7 +966,7 @@ struct State {
     last_source_failure: Option<Value>,
     last_skipped_track_failure: Option<Value>,
     failure_attempt_generation: Option<u64>,
-    youtube_music_startup: crate::playback_failure::YouTubeMusicStartupEvidence,
+    playback_startup_evidence: crate::playback_failure::PlaybackStartupEvidence,
     failure_provider_attempts: Vec<crate::playback_failure::ProviderAttemptSummary>,
     recent_track_failures: Vec<Value>,
     handoff_id: Option<String>,
@@ -1077,7 +1077,7 @@ impl Default for State {
             last_source_failure: None,
             last_skipped_track_failure: None,
             failure_attempt_generation: None,
-            youtube_music_startup: Default::default(),
+            playback_startup_evidence: Default::default(),
             failure_provider_attempts: Vec::new(),
             recent_track_failures: Vec::new(),
             handoff_id: None,
@@ -4999,7 +4999,7 @@ impl PlaybackService {
                     .and_then(|deadline| deadline.checked_sub(startup_budget))
                     .unwrap_or_else(Instant::now);
                 s.first_audio_ms = None;
-                s.youtube_music_startup = Default::default();
+                s.playback_startup_evidence = Default::default();
                 s.source_ready_ms = None;
                 s.operation_source_ready_ms = None;
                 s.operation_first_audio_ms = None;
@@ -5575,8 +5575,8 @@ impl PlaybackService {
         // The source resolver binds reviewed online identities after validating
         // local assets, so downloaded recordings never need an online lookup.
         let provider_attempts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let youtube_music_startup = Arc::new(Mutex::new(
-            crate::playback_failure::YouTubeMusicStartupEvidence::default(),
+        let playback_startup_evidence = Arc::new(Mutex::new(
+            crate::playback_failure::PlaybackStartupEvidence::default(),
         ));
         let failed_sources = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let excluded = {
@@ -5600,14 +5600,14 @@ impl PlaybackService {
             crate::playback_sources::PlaybackDeadline::at(tokio::time::Instant::from_std(deadline)),
             provider_attempts.clone(),
             failed_sources.clone(),
-            youtube_music_startup.clone(),
+            playback_startup_evidence.clone(),
         )
         .await;
-        if let Ok(evidence) = youtube_music_startup.lock() {
-            if evidence.attempted {
+        if let Ok(evidence) = playback_startup_evidence.lock() {
+            if evidence.attempted || evidence.missing_download || evidence.verified_stream {
                 if let Ok(mut state) = self.inner.state.lock() {
                     if state.generation == g && state.first_audio_ms.is_none() {
-                        state.youtube_music_startup.include(*evidence);
+                        state.playback_startup_evidence.include(*evidence);
                     }
                 }
             }
@@ -5833,9 +5833,9 @@ impl PlaybackService {
         } else if let Some(next) = self.failed_track_skip(g, message) {
             let failure = {
                 let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-                state.track().map(|track| {
-                    source_failure_snapshot(track, startup_failure_message(&state, message))
-                })
+                state
+                    .track()
+                    .map(|track| startup_source_failure_snapshot(&state, track, message))
             };
             self.cancel();
             self.change(|s| {
@@ -5914,11 +5914,10 @@ impl PlaybackService {
         s.crossfade_transition = None;
         s.status = "failed".into();
         s.natural_queue_end = false;
-        let display_error = startup_failure_message(&s, error);
-        s.message = clean_error(display_error);
+        s.message = clean_error(error);
         s.last_source_failure = s
             .track()
-            .map(|track| source_failure_snapshot(track, display_error));
+            .map(|track| startup_source_failure_snapshot(&s, track, error));
         s.revision += 1;
         drop(s);
         self.publish();
@@ -7144,7 +7143,7 @@ impl PlaybackService {
         s.buffered_audio = p.buffered_audio;
         s.last_buffering = None;
         s.index = p.index;
-        s.youtube_music_startup = Default::default();
+        s.playback_startup_evidence = Default::default();
         s.position = 0.;
         s.offset = p.offset;
         s.end = p.end;
@@ -9490,18 +9489,48 @@ fn begin_operation(
     state.operation_click_to_ipc_ms = click_to_ipc_ms;
     state.operation_command_bytes = command_bytes;
     state.operation_source_ready_ms = None;
-    state.youtube_music_startup = Default::default();
+    state.playback_startup_evidence = Default::default();
     state.operation_first_audio_ms = None;
 }
 
-fn startup_failure_message<'a>(state: &State, error: &'a str) -> &'a str {
-    if state.first_audio_ms.is_some() {
-        return error;
+fn startup_source_failure_snapshot(state: &State, track: &Track, error: &str) -> Value {
+    use crate::playback_failure::FailureCategory;
+    let mut snapshot = source_failure_snapshot(track, error);
+    let evidence = state.playback_startup_evidence;
+    if state.first_audio_ms.is_none() {
+        if let Some(message) =
+            evidence.terminal_message(error, Instant::now() >= restart_deadline(state))
+        {
+            snapshot["terminalMessage"] = json!(message);
+        }
+        if evidence.missing_download {
+            snapshot["missingDownloadWithoutVerifiedSource"] = json!(
+                !evidence.verified_stream
+                    && matches!(
+                        crate::playback_failure::classify(error).category,
+                        FailureCategory::NoMatch | FailureCategory::RecordingIdentityMismatch
+                    )
+            );
+        }
     }
-    state
-        .youtube_music_startup
-        .terminal_message(error, Instant::now() >= restart_deadline(state))
-        .unwrap_or(error)
+    snapshot
+}
+
+#[cfg(test)]
+#[test]
+fn startup_snapshot_preserves_failure_policy_and_reports_missing_download_evidence() {
+    let track = Track::default();
+    let mut state = State::default();
+    state.playback_startup_evidence.missing_download = true;
+    let no_match = crate::playback_sources::SOURCE_IDENTITY_REJECTED;
+    let snapshot = startup_source_failure_snapshot(&state, &track, no_match);
+    assert_eq!(snapshot["reason"], no_match);
+    assert_eq!(snapshot["missingDownloadWithoutVerifiedSource"], true);
+    let snapshot = startup_source_failure_snapshot(&state, &track, "yt-dlp operation timed out");
+    assert_eq!(snapshot["missingDownloadWithoutVerifiedSource"], false);
+    state.playback_startup_evidence.verified_stream = true;
+    let snapshot = startup_source_failure_snapshot(&state, &track, no_match);
+    assert_eq!(snapshot["missingDownloadWithoutVerifiedSource"], false);
 }
 
 fn source_failure_snapshot(track: &Track, reason: &str) -> Value {
