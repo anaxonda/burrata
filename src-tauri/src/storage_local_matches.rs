@@ -538,7 +538,7 @@ impl Store {
     }
 }
 
-type AssetQuality = (bool, bool, u8, u32, u32);
+type AssetQuality = (bool, bool, u32, u32, u32);
 
 struct OwnedCopy {
     id: String,
