@@ -12119,6 +12119,16 @@ it("checks library roots after interactive startup and wires missing-root banner
     if (command === "pick_directory") {
       return "/Volumes/Moved/Music";
     }
+    if (command === "repair_soulseek_metadata") {
+      return {
+        scannedCount: 0,
+        repairedCount: 0,
+        fileTaggedCount: 0,
+        storedFallbackCount: 0,
+        completed: true,
+        budgetExhausted: false,
+      };
+    }
     if (command === "preview_relocate_assets") {
       return {
         oldRoot: "/Volumes/External/Music",
@@ -12142,8 +12152,10 @@ it("checks library roots after interactive startup and wires missing-root banner
 
   const readyIndex = callOrder.indexOf("set_automation_frontend_ready");
   const checkIndex = callOrder.indexOf("check_library_files");
+  const repairIndex = callOrder.indexOf("repair_soulseek_metadata");
   expect(readyIndex).toBeGreaterThanOrEqual(0);
   expect(checkIndex).toBeGreaterThan(readyIndex);
+  expect(repairIndex).toBeGreaterThan(readyIndex);
 
   const banner = document.querySelector<HTMLElement>(".missing-root-banner");
   expect(banner?.textContent).toContain("Many downloaded files are missing from /Volumes/External/Music.");
@@ -12207,6 +12219,16 @@ it("previews, applies, and undoes bulk folder relinking from the missing-root ba
     }
     if (command === "pick_directory") {
       return "/Volumes/Moved/Music";
+    }
+    if (command === "repair_soulseek_metadata") {
+      return {
+        scannedCount: 0,
+        repairedCount: 0,
+        fileTaggedCount: 0,
+        storedFallbackCount: 0,
+        completed: true,
+        budgetExhausted: false,
+      };
     }
     if (command === "preview_relocate_assets") {
       return {

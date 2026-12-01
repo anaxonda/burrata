@@ -416,6 +416,7 @@
     "allow-relocate-assets",
     "allow-undo-relocate-assets",
     "allow-get-relocate-assets-undo",
+    "allow-repair-soulseek-metadata",
     "allow-resolve-portable-playback-candidate"
   ]
 }

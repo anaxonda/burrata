@@ -8557,6 +8557,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             if (!disposed) relocateUndoSummary = undo;
           })
           .catch(() => {});
+        void call<{ repairedCount?: number } | null>("repair_soulseek_metadata")
+          .then(report => {
+            if (!disposed && report && (report.repairedCount ?? 0) > 0) {
+              void refreshAfterRelocate();
+            }
+          })
+          .catch(() => {});
       }
     });
     const automationTimer = setInterval(() => { void queuedPlaybackOutbox.flush();  }, 1000);

@@ -9610,6 +9610,486 @@ fn backfill_asset_durations(conn: &Connection) -> Result<()> {
     tx.commit().map_err(err)
 }
 
+pub(crate) const SOULSEEK_REPAIR_MARKER: &str = "migration.soulseekMetadataRepair.v1";
+pub(crate) const SOULSEEK_REPAIR_CURSOR_KEY: &str = "migration.soulseekMetadataRepair.cursor.v1";
+pub(crate) const SOULSEEK_REPAIR_BATCH_LIMIT: usize = 50;
+pub(crate) const SOULSEEK_REPAIR_TIME_BUDGET: std::time::Duration =
+    std::time::Duration::from_secs(2);
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoulseekMetadataRepairReport {
+    pub scanned_count: usize,
+    pub repaired_count: usize,
+    pub file_tagged_count: usize,
+    pub stored_fallback_count: usize,
+    pub completed: bool,
+    pub budget_exhausted: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SoulseekRepairCursor {
+    last_rowid: i64,
+}
+
+struct PendingSoulseekRepairRow {
+    rowid: i64,
+    listing_id: String,
+    listing_track: Track,
+    manual_overrides: serde_json::Value,
+    assets: Vec<LocalAsset>,
+}
+
+struct ComputedSoulseekRepairUpdate {
+    listing_id: String,
+    repaired_track: Option<Track>,
+    repaired_assets: Vec<LocalAsset>,
+    used_file_tags: bool,
+    used_stored_fallback: bool,
+}
+
+impl Store {
+    /// Fill only missing fields on an existing `catalog_listings` row from a completed Soulseek download,
+    /// preserving manual overrides and source identity.
+    pub(crate) fn merge_missing_listing_metadata(&self, merged: &Track) -> Result<bool> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let Some((metadata_raw, manual_raw)): Option<(String, String)> = tx
+            .query_row(
+                "SELECT l.metadata, COALESCE(r.manual_metadata, '{}')
+                 FROM catalog_listings l
+                 JOIN recordings r ON r.id = l.recording_id
+                 WHERE l.id = ?1",
+                [&merged.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(err)?
+        else {
+            return Ok(false);
+        };
+        let mut listing_track: Track = decode(metadata_raw)?;
+        let manual_value: serde_json::Value = decode(manual_raw).unwrap_or_default();
+        let manual_map = manual_value.as_object();
+        if !crate::media::merge_missing_track_fields_with_overrides(
+            &mut listing_track,
+            merged,
+            manual_map,
+        ) {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE catalog_listings SET metadata=?1, updated_at=?2 WHERE id=?3",
+            params![
+                encode(&listing_track)?,
+                chrono::Utc::now().to_rfc3339(),
+                listing_track.id
+            ],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(true)
+    }
+
+    /// Deferred, batched, resumable, time-capped background repair for existing
+    /// Soulseek rows missing `artist` or `album`. Never blocks startup or holds
+    /// the database lock during disk tag reads.
+    pub fn repair_soulseek_missing_metadata_job(&self) -> Result<SoulseekMetadataRepairReport> {
+        let started = std::time::Instant::now();
+        let report = self.repair_soulseek_missing_metadata_with_budget(
+            SOULSEEK_REPAIR_BATCH_LIMIT,
+            SOULSEEK_REPAIR_TIME_BUDGET,
+            || started.elapsed(),
+        )?;
+        record_soulseek_repair_diagnostics(&report);
+        Ok(report)
+    }
+
+    pub(crate) fn repair_soulseek_missing_metadata_with_budget(
+        &self,
+        batch_limit: usize,
+        budget: std::time::Duration,
+        mut elapsed: impl FnMut() -> std::time::Duration,
+    ) -> Result<SoulseekMetadataRepairReport> {
+        let batch_limit = batch_limit.clamp(1, 500);
+        let mut report = SoulseekMetadataRepairReport::default();
+
+        loop {
+            let Some((last_rowid, candidates)) = self.next_soulseek_repair_batch(batch_limit)?
+            else {
+                report.completed = true;
+                return Ok(report);
+            };
+            if candidates.is_empty() {
+                self.finish_soulseek_repair_marker()?;
+                report.completed = true;
+                return Ok(report);
+            }
+
+            let read_count = candidates.len();
+            let mut processed_last_rowid = last_rowid;
+            let mut processed_count = 0usize;
+            let mut updates = Vec::new();
+            let mut budget_exhausted = false;
+
+            for mut row in candidates {
+                if elapsed() >= budget {
+                    budget_exhausted = true;
+                    break;
+                }
+                processed_count += 1;
+                processed_last_rowid = row.rowid;
+                report.scanned_count += 1;
+                let manual_map = row.manual_overrides.as_object();
+
+                let present_file_tags = row
+                    .assets
+                    .iter()
+                    .find(|asset| Path::new(&asset.path).is_file())
+                    .map(|asset| {
+                        let probe_seed = Track {
+                            id: row.listing_track.id.clone(),
+                            provider: row.listing_track.provider.clone(),
+                            provider_id: row.listing_track.provider_id.clone(),
+                            ..Track::default()
+                        };
+                        crate::media::merge_embedded_tags_from_path(
+                            &probe_seed,
+                            Path::new(&asset.path),
+                            asset.duration_seconds,
+                        )
+                    });
+
+                let mut listing_changed = false;
+                let mut used_file_tags = false;
+                let mut used_stored_fallback = false;
+                let mut updated_assets = Vec::new();
+
+                if let Some(ref file_tags) = present_file_tags {
+                    if crate::media::merge_missing_track_fields_with_overrides(
+                        &mut row.listing_track,
+                        file_tags,
+                        manual_map,
+                    ) {
+                        listing_changed = true;
+                        used_file_tags = true;
+                    }
+                    for asset in &mut row.assets {
+                        if crate::media::merge_missing_track_fields_with_overrides(
+                            &mut asset.track,
+                            file_tags,
+                            manual_map,
+                        ) {
+                            updated_assets.push(asset.clone());
+                            used_file_tags = true;
+                        }
+                    }
+                }
+                for asset in &row.assets {
+                    let mut stored_source = asset.track.clone();
+                    if stored_source.duration_seconds.is_none() {
+                        stored_source.duration_seconds = asset.duration_seconds;
+                    }
+                    if crate::media::merge_missing_track_fields_with_overrides(
+                        &mut row.listing_track,
+                        &stored_source,
+                        manual_map,
+                    ) {
+                        listing_changed = true;
+                        if present_file_tags.is_none() {
+                            used_stored_fallback = true;
+                        }
+                    }
+                }
+
+                if listing_changed || !updated_assets.is_empty() {
+                    updates.push(ComputedSoulseekRepairUpdate {
+                        listing_id: row.listing_id,
+                        repaired_track: listing_changed.then_some(row.listing_track),
+                        repaired_assets: updated_assets,
+                        used_file_tags,
+                        used_stored_fallback,
+                    });
+                }
+            }
+
+            let reached_end = !budget_exhausted && read_count < batch_limit;
+            let committed =
+                self.commit_soulseek_repair_batch(processed_last_rowid, reached_end, &updates)?;
+            report.repaired_count += committed.0;
+            report.file_tagged_count += committed.1;
+            report.stored_fallback_count += committed.2;
+
+            if reached_end {
+                report.completed = true;
+                break;
+            }
+            if budget_exhausted || processed_count == 0 {
+                report.budget_exhausted = true;
+                break;
+            }
+        }
+
+        Ok(report)
+    }
+
+    fn next_soulseek_repair_batch(
+        &self,
+        batch_limit: usize,
+    ) -> Result<Option<(i64, Vec<PendingSoulseekRepairRow>)>> {
+        let conn = self.lock_connection()?;
+        let applied: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM settings WHERE key=?1)",
+                [SOULSEEK_REPAIR_MARKER],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        if applied {
+            return Ok(None);
+        }
+        let cursor = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key=?1",
+                [SOULSEEK_REPAIR_CURSOR_KEY],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(err)?
+            .and_then(|raw| decode::<SoulseekRepairCursor>(raw).ok())
+            .unwrap_or_default();
+
+        let mut listing_stmt = conn
+            .prepare(
+                "SELECT l.rowid, l.id, l.recording_id, l.metadata, COALESCE(r.manual_metadata, '{}')
+                 FROM catalog_listings l
+                 JOIN recordings r ON r.id = l.recording_id
+                 WHERE l.rowid > ?1
+                   AND (
+                       l.provider = 'slskd'
+                       OR json_extract(l.metadata, '$.provenance.sourceKind') = 'soulseekFolder'
+                       OR json_extract(l.metadata, '$.provenance.acquisition.provider') = 'slskd'
+                       OR EXISTS(
+                           SELECT 1 FROM local_assets a
+                           WHERE a.recording_id = l.recording_id
+                             AND (
+                                 json_extract(a.payload, '$.track.provider') = 'slskd'
+                                 OR json_extract(a.payload, '$.track.provenance.sourceKind') = 'soulseekFolder'
+                             )
+                       )
+                   )
+                   AND (
+                       TRIM(COALESCE(json_extract(l.metadata, '$.artist'), '')) = ''
+                       OR TRIM(COALESCE(json_extract(l.metadata, '$.album'), '')) = ''
+                       OR EXISTS(
+                           SELECT 1 FROM local_assets a
+                           WHERE a.recording_id = l.recording_id
+                             AND (
+                                 TRIM(COALESCE(json_extract(a.payload, '$.track.artist'), '')) = ''
+                                 OR TRIM(COALESCE(json_extract(a.payload, '$.track.album'), '')) = ''
+                             )
+                       )
+                   )
+                 ORDER BY l.rowid ASC
+                 LIMIT ?2",
+            )
+            .map_err(err)?;
+        let rows = listing_stmt
+            .query_map(params![cursor.last_rowid, batch_limit as i64], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(err)?;
+        drop(listing_stmt);
+
+        let mut asset_stmt = conn
+            .prepare("SELECT payload FROM local_assets WHERE recording_id=?1 ORDER BY rowid DESC")
+            .map_err(err)?;
+        let mut pending = Vec::with_capacity(rows.len());
+        for (rowid, listing_id, recording_id, metadata_raw, manual_raw) in rows {
+            let Ok(listing_track) = decode::<Track>(metadata_raw) else {
+                continue;
+            };
+            let manual_overrides: serde_json::Value = decode(manual_raw).unwrap_or_default();
+            let asset_payloads = asset_stmt
+                .query_map([&recording_id], |row| row.get::<_, String>(0))
+                .map_err(err)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(err)?;
+            let assets = asset_payloads
+                .into_iter()
+                .filter_map(|raw| decode::<LocalAsset>(raw).ok())
+                .collect::<Vec<_>>();
+            pending.push(PendingSoulseekRepairRow {
+                rowid,
+                listing_id,
+                listing_track,
+                manual_overrides,
+                assets,
+            });
+        }
+        Ok(Some((cursor.last_rowid, pending)))
+    }
+
+    fn finish_soulseek_repair_marker(&self) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO settings(key,value) VALUES(?1,'true')",
+            [SOULSEEK_REPAIR_MARKER],
+        )
+        .map_err(err)?;
+        tx.execute(
+            "DELETE FROM settings WHERE key=?1",
+            [SOULSEEK_REPAIR_CURSOR_KEY],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)
+    }
+
+    fn commit_soulseek_repair_batch(
+        &self,
+        last_rowid: i64,
+        mark_complete: bool,
+        updates: &[ComputedSoulseekRepairUpdate],
+    ) -> Result<(usize, usize, usize)> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut repaired_rows = 0usize;
+        let mut file_tagged_rows = 0usize;
+        let mut stored_fallback_rows = 0usize;
+
+        for item in updates {
+            let mut row_repaired = false;
+            if let Some(ref merged_source) = item.repaired_track {
+                if let Some((current_meta_raw, manual_raw)) = tx
+                    .query_row(
+                        "SELECT l.metadata, COALESCE(r.manual_metadata, '{}')
+                         FROM catalog_listings l
+                         JOIN recordings r ON r.id = l.recording_id
+                         WHERE l.id=?1",
+                        [&item.listing_id],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                    )
+                    .optional()
+                    .map_err(err)?
+                {
+                    if let Ok(mut current_listing) = decode::<Track>(current_meta_raw) {
+                        let manual_value: serde_json::Value =
+                            decode(manual_raw).unwrap_or_default();
+                        if crate::media::merge_missing_track_fields_with_overrides(
+                            &mut current_listing,
+                            merged_source,
+                            manual_value.as_object(),
+                        ) {
+                            tx.execute(
+                                "UPDATE catalog_listings SET metadata=?1, updated_at=?2 WHERE id=?3",
+                                params![encode(&current_listing)?, &now, &item.listing_id],
+                            )
+                            .map_err(err)?;
+                            row_repaired = true;
+                        }
+                    }
+                }
+            }
+            for merged_asset in &item.repaired_assets {
+                if let Some((current_asset_raw, manual_raw)) = tx
+                    .query_row(
+                        "SELECT a.payload, COALESCE(r.manual_metadata, '{}')
+                         FROM local_assets a
+                         JOIN recordings r ON r.id = a.recording_id
+                         WHERE a.id=?1",
+                        [&merged_asset.id],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                    )
+                    .optional()
+                    .map_err(err)?
+                {
+                    if let Ok(mut current_asset) = decode::<LocalAsset>(current_asset_raw) {
+                        let manual_value: serde_json::Value =
+                            decode(manual_raw).unwrap_or_default();
+                        if crate::media::merge_missing_track_fields_with_overrides(
+                            &mut current_asset.track,
+                            &merged_asset.track,
+                            manual_value.as_object(),
+                        ) {
+                            tx.execute(
+                                "UPDATE local_assets SET payload=?1 WHERE id=?2",
+                                params![encode(&current_asset)?, &merged_asset.id],
+                            )
+                            .map_err(err)?;
+                            row_repaired = true;
+                        }
+                    }
+                }
+            }
+            if row_repaired {
+                repaired_rows += 1;
+                if item.used_file_tags {
+                    file_tagged_rows += 1;
+                } else if item.used_stored_fallback {
+                    stored_fallback_rows += 1;
+                }
+            }
+        }
+
+        if mark_complete {
+            tx.execute(
+                "INSERT OR IGNORE INTO settings(key,value) VALUES(?1,'true')",
+                [SOULSEEK_REPAIR_MARKER],
+            )
+            .map_err(err)?;
+            tx.execute(
+                "DELETE FROM settings WHERE key=?1",
+                [SOULSEEK_REPAIR_CURSOR_KEY],
+            )
+            .map_err(err)?;
+        } else {
+            tx.execute(
+                "INSERT INTO settings(key,value) VALUES(?1,?2)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![
+                    SOULSEEK_REPAIR_CURSOR_KEY,
+                    encode(&SoulseekRepairCursor { last_rowid })?
+                ],
+            )
+            .map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
+        Ok((repaired_rows, file_tagged_rows, stored_fallback_rows))
+    }
+}
+
+fn record_soulseek_repair_diagnostics(report: &SoulseekMetadataRepairReport) {
+    if !crate::playback_diagnostics::is_enabled() {
+        return;
+    }
+    crate::playback_diagnostics::record_safe_event(serde_json::json!({
+        "phase": "library_soulseek_metadata_repair",
+        "details": {
+            "scannedCount": report.scanned_count,
+            "repairedCount": report.repaired_count,
+            "fileTaggedCount": report.file_tagged_count,
+            "storedFallbackCount": report.stored_fallback_count,
+            "repairCompleted": report.completed,
+            "budgetExhausted": report.budget_exhausted,
+        }
+    }));
+}
+
 fn recover_asset_duration(track: &mut Track, asset: &LocalAsset) {
     if track.duration_seconds.is_some()
         || track.provenance["manualFields"]["durationSeconds"] == true
@@ -17499,6 +17979,201 @@ mod tests {
         let raw: Track = decode(metadata).unwrap();
         assert_eq!(raw.duration_seconds, Some(306.9));
         assert_eq!(raw.provenance["durationSource"], "asset");
+    }
+
+    #[tokio::test]
+    async fn f4_one_time_repair_fills_soulseek_rows_from_file_or_stored_asset_tags() {
+        let (dir, store) = db();
+
+        // 1. Existing file on disk -> fill missing artist & album from embedded audio tags,
+        //    while respecting manual edits and keeping source identity.
+        let file_path = dir.path().join("repaired.flac");
+        let recording_mbid = "33333333-3333-4333-8333-333333333333";
+        let generated = tokio::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:a",
+                "flac",
+                "-metadata",
+                "artist=File Artist",
+                "-metadata",
+                "album=File Album",
+                "-metadata",
+                "album_artist=File Album Artist",
+                "-metadata",
+                "track=4/10",
+                "-metadata",
+                "date=2019",
+                "-metadata",
+                &format!("MUSICBRAINZ_TRACKID={recording_mbid}"),
+                "-y",
+            ])
+            .arg(&file_path)
+            .output()
+            .await
+            .unwrap();
+        assert!(generated.status.success());
+
+        let file_track = Track {
+            id: "slskd:repair-from-file".into(),
+            provider: "slskd".into(),
+            provider_id: "repair-from-file".into(),
+            source_url: "slskd://peer/repair.flac".into(),
+            title: "Track One".into(),
+            provenance: serde_json::json!({
+                "sourceKind": "soulseekFolder",
+                "manualFields": { "albumArtist": true }
+            }),
+            album_artist: Some("Manual AA".into()),
+            ..Track::default()
+        };
+        store.save_track(&file_track).unwrap();
+        let file_asset = asset(
+            "asset-repair-file",
+            &file_track,
+            &file_path,
+            "hash-repair-file",
+        );
+        store.save_asset(&file_asset).unwrap();
+
+        // 2. Missing file on disk -> fill missing artist & album from the asset record's stored tags.
+        let missing_path = dir.path().join("missing-on-disk.flac");
+        let missing_listing_track = Track {
+            id: "slskd:repair-from-asset".into(),
+            provider: "slskd".into(),
+            provider_id: "repair-from-asset".into(),
+            source_url: "slskd://peer/missing.flac".into(),
+            title: "Track Two".into(),
+            ..Track::default()
+        };
+        store.save_track(&missing_listing_track).unwrap();
+        let mut stored_asset_track = missing_listing_track.clone();
+        stored_asset_track.artist = "Stored Asset Artist".into();
+        stored_asset_track.album = Some("Stored Asset Album".into());
+        stored_asset_track.track_number = Some(5);
+        let missing_asset = LocalAsset {
+            id: "asset-repair-stored".into(),
+            recording_id: missing_listing_track.id.clone(),
+            path: missing_path.to_string_lossy().into_owned(),
+            hash: "hash-repair-stored".into(),
+            source_codec: "flac".into(),
+            final_codec: "flac".into(),
+            source_bitrate: None,
+            final_bitrate: None,
+            sample_rate: Some(44_100),
+            channels: Some(2),
+            bit_depth: Some(16),
+            duration_seconds: Some(180.0),
+            size_bytes: Some(2048),
+            bitrate_origin: None,
+            processing: "fixture".into(),
+            track: stored_asset_track,
+        };
+        store.save_asset(&missing_asset).unwrap();
+
+        // 1. Opening Store::open MUST NOT run the repair or read embedded disk tags.
+        drop(store);
+        let reopen_db_path = dir.path().join("legacy-soulseek.sqlite");
+        {
+            let seeded_store = Store::open(&reopen_db_path).unwrap();
+            seeded_store.save_track(&file_track).unwrap();
+            seeded_store.save_asset(&file_asset).unwrap();
+            seeded_store.save_track(&missing_listing_track).unwrap();
+            seeded_store.save_asset(&missing_asset).unwrap();
+            let conn = seeded_store.lock_connection().unwrap();
+            conn.execute(
+                "DELETE FROM settings WHERE key IN (?1, ?2)",
+                params![SOULSEEK_REPAIR_MARKER, SOULSEEK_REPAIR_CURSOR_KEY],
+            )
+            .unwrap();
+        }
+        let reopened = Store::open(&reopen_db_path).unwrap();
+        // Store::open left the rows un-repaired and did not set the completion marker.
+        assert!(reopened
+            .get_track(&file_track.id)
+            .unwrap()
+            .unwrap()
+            .artist
+            .is_empty());
+        assert!(reopened
+            .get_track(&missing_listing_track.id)
+            .unwrap()
+            .unwrap()
+            .artist
+            .is_empty());
+
+        // 2. First job run hits the time budget after processing 1 row -> resumable cursor saved, marker still unset!
+        let elapsed_ms = std::cell::Cell::new(0u64);
+        let first_pass = reopened
+            .repair_soulseek_missing_metadata_with_budget(
+                1,
+                std::time::Duration::from_millis(100),
+                || {
+                    let current = elapsed_ms.get();
+                    elapsed_ms.set(current + 60);
+                    std::time::Duration::from_millis(current)
+                },
+            )
+            .unwrap();
+        assert!(!first_pass.completed);
+        assert!(first_pass.budget_exhausted);
+        assert_eq!(first_pass.scanned_count, 1);
+        assert_eq!(first_pass.repaired_count, 1);
+
+        // Second row was NOT repaired yet; first row WAS repaired from disk tags.
+        let after_first = reopened.get_track(&file_track.id).unwrap().unwrap();
+        assert_eq!(after_first.artist, "File Artist");
+        assert!(reopened
+            .get_track(&missing_listing_track.id)
+            .unwrap()
+            .unwrap()
+            .artist
+            .is_empty());
+
+        // 3. Resumed job finishes the remaining row (missing file -> stored asset tags fallback) and sets marker!
+        let second_pass = reopened.repair_soulseek_missing_metadata_job().unwrap();
+        assert!(second_pass.completed);
+        assert!(!second_pass.budget_exhausted);
+        assert_eq!(second_pass.scanned_count, 1);
+        assert_eq!(second_pass.repaired_count, 1);
+        assert_eq!(second_pass.stored_fallback_count, 1);
+
+        // 4. Subsequent run is an immediate no-op.
+        let third_pass = reopened.repair_soulseek_missing_metadata_job().unwrap();
+        assert!(third_pass.completed);
+        assert_eq!(third_pass.scanned_count, 0);
+        assert_eq!(third_pass.repaired_count, 0);
+
+        let repaired_file = reopened.get_track(&file_track.id).unwrap().unwrap();
+        assert_eq!(repaired_file.artist, "File Artist");
+        assert_eq!(repaired_file.album.as_deref(), Some("File Album"));
+        assert_eq!(repaired_file.album_artist.as_deref(), Some("Manual AA"));
+        assert_eq!(repaired_file.track_number, Some(4));
+        assert_eq!(repaired_file.release_date.as_deref(), Some("2019"));
+        assert_eq!(
+            repaired_file.provenance["recordingId"].as_str(),
+            Some(recording_mbid)
+        );
+        assert_eq!(repaired_file.id, "slskd:repair-from-file");
+        assert_eq!(repaired_file.provider, "slskd");
+
+        let repaired_missing = reopened
+            .get_track(&missing_listing_track.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(repaired_missing.artist, "Stored Asset Artist");
+        assert_eq!(
+            repaired_missing.album.as_deref(),
+            Some("Stored Asset Album")
+        );
+        assert_eq!(repaired_missing.track_number, Some(5));
+        assert_eq!(repaired_missing.duration_seconds, Some(180.0));
     }
 
     #[test]

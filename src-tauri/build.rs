@@ -54,6 +54,7 @@ const COMMANDS: &[&str] = &[
     "relocate_assets",
     "undo_relocate_assets",
     "get_relocate_assets_undo",
+    "repair_soulseek_metadata",
     "set_radio_recognition",
     "get_radio_recognition",
     "choose_music_directory",

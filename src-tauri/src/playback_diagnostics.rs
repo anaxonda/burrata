@@ -807,6 +807,7 @@ fn bool_key(key: &str) -> bool {
             | "resolvedArtistMetadataPresent"
             | "configuredRootMissing"
             | "budgetExhausted"
+            | "repairCompleted"
             | "candidateTitleArtistCreditPresent"
             | "resolvedTitleArtistCreditPresent"
             | "resolvedIdentityMetadataUncertain"
@@ -888,6 +889,10 @@ fn number_key(key: &str) -> bool {
             | "flaggedRoots"
             | "sampledCount"
             | "missingCount"
+            | "scannedCount"
+            | "repairedCount"
+            | "fileTaggedCount"
+            | "storedFallbackCount"
             | "fileCount"
             | "candidateCount"
             | "eligible"
@@ -1615,6 +1620,7 @@ pub(crate) fn phase_is_allowed(value: &str) -> bool {
             | "full_identity_check"
             | "exact_selection_length_mismatch"
             | "library_root_self_check"
+            | "library_soulseek_metadata_repair"
             | "resolved_recording_assessment"
             | "dns_source_start"
             | "dns_source_end"
@@ -2226,6 +2232,30 @@ mod tests {
         assert_eq!(check_event.details["budgetExhausted"], true);
         assert!(check_event.details.get("root").is_none());
         assert!(check_event.details.get("path").is_none());
+
+        let mut repair_payload = event(3);
+        repair_payload["phase"] = json!("library_soulseek_metadata_repair");
+        repair_payload["details"] = json!({
+            "scannedCount": 12,
+            "repairedCount": 7,
+            "fileTaggedCount": 5,
+            "storedFallbackCount": 2,
+            "repairCompleted": false,
+            "budgetExhausted": true,
+            "path": "/home/private/Music/soulseek/secret.flac",
+            "artist": "Private Artist",
+            "title": "Private Track",
+        });
+        let repair_event = sanitize_event(repair_payload).expect("repair counts preserved");
+        assert_eq!(repair_event.details["scannedCount"], 12);
+        assert_eq!(repair_event.details["repairedCount"], 7);
+        assert_eq!(repair_event.details["fileTaggedCount"], 5);
+        assert_eq!(repair_event.details["storedFallbackCount"], 2);
+        assert_eq!(repair_event.details["repairCompleted"], false);
+        assert_eq!(repair_event.details["budgetExhausted"], true);
+        assert!(repair_event.details.get("path").is_none());
+        assert!(repair_event.details.get("artist").is_none());
+        assert!(repair_event.details.get("title").is_none());
     }
 
     #[test]
