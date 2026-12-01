@@ -402,7 +402,11 @@ const COMMANDS: &[&str] = &[
 /// keys simply disable the built-in default.
 fn embed_acoustid_application_key() {
     println!("cargo:rerun-if-env-changed=BURRATA_ACOUSTID_CLIENT_KEY");
-    println!("cargo:rerun-if-changed=../env");
+    // Only emit rerun-if-changed when ../env exists; Cargo treats a missing
+    // rerun-if-changed path as perpetually modified and reruns build.rs every step.
+    if std::path::Path::new("../env").exists() {
+        println!("cargo:rerun-if-changed=../env");
+    }
     let key = std::env::var("BURRATA_ACOUSTID_CLIENT_KEY")
         .ok()
         .or_else(|| {

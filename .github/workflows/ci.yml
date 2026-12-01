@@ -32,6 +32,10 @@ jobs:
   test:
     name: Checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+      CARGO_INCREMENTAL: "0"
     strategy:
       fail-fast: false
       matrix:
@@ -54,9 +58,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
+      - uses: mozilla-actions/sccache-action@v0.0.9
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+          shared-key: "ci-test-${{ runner.os }}-${{ runner.arch }}"
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci-speed' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/codex/integration-') || startsWith(github.ref, 'refs/tags/') }}
           cache-on-failure: true
       - name: Install Linux build prerequisites
         if: runner.os == 'Linux'
@@ -212,6 +219,9 @@ jobs:
         # Keep the compatibility-feature flag compiling without duplicating the test suite.
         timeout-minutes: 15
         run: cargo check --locked --manifest-path src-tauri/Cargo.toml --features playback-direct-youtube-experiment --lib
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats
       - name: Diagnose Windows native loader failure
         timeout-minutes: 10
         if: failure() && runner.os == 'Windows'
@@ -247,6 +257,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+          shared-key: "ci-release-${{ runner.os }}-${{ runner.arch }}"
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci-speed' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/codex/integration-') || startsWith(github.ref, 'refs/tags/') }}
           cache-on-failure: true
       - name: Install Linux bundle prerequisites
         run: |

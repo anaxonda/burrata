@@ -39,6 +39,11 @@ Use GitHub Actions for heavy builds. Local runs on the development host are for 
 5. **Run live qualification locally** on the downloaded build: the isolated-profile, private-sink harness under `.cache` and `/tmp`, as described in `docs/nov-todo-plan.md`. Don't rebuild locally to test the same commit.
 6. **Full tests:** rely on the `ci.yml` run for the same commit. Record its run ID and result alongside the build.
 
+## CI caching
+
+- `Swatinem/rust-cache@v2` uses per-OS/arch `shared-key` values (`ci-test-*`, `ci-release-*`, `ci-prepare-*`) with `save-if` restricted to `main`, release/integration branches, tags, and `ci-speed`, so new branches and tagged releases start warm.
+- Test and debug CI steps use `mozilla-actions/sccache-action` (`SCCACHE_GHA_ENABLED=true`, `RUSTC_WRAPPER=sccache`, `CARGO_INCREMENTAL=0`) and log `sccache --show-stats`. Release builds (`cargo build --release` and `npm run tauri -- build`) omit `sccache` so shipped artifact hashes stay untouched.
+
 ## Releases
 
 Tagged releases (`push` of a `v*` tag, or a dispatch with `tag`) run the same workflow and create a **draft** prerelease only.
