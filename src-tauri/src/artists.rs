@@ -9857,7 +9857,7 @@ mod tests {
         let seen_discogs = Arc::new(std::sync::Mutex::new(String::new()));
         let observed_path = seen_discogs.clone();
         let server = tokio::spawn(async move {
-            for index in 0..2 {
+            for _ in 0..2 {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut request = Vec::new();
                 let mut chunk = [0u8; 1024];
@@ -9873,11 +9873,7 @@ mod tests {
                 }
                 let request = String::from_utf8_lossy(&request);
                 let route = request.lines().next().unwrap_or_default().to_owned();
-                let (status, body) = if index == 0 {
-                    assert!(
-                        route.starts_with("GET /ws/2/artist?"),
-                        "unexpected MusicBrainz URL: {route}"
-                    );
+                let (status, body) = if route.starts_with("GET /ws/2/artist?") {
                     (
                         "200 OK",
                         json!({
@@ -9886,6 +9882,10 @@ mod tests {
                         }),
                     )
                 } else {
+                    assert!(
+                        route.starts_with("GET /database/search?"),
+                        "unexpected fixture URL: {route}"
+                    );
                     *observed_path.lock().unwrap() = route.clone();
                     ("404 Not Found", json!({"message":"Not Found"}))
                 };
