@@ -177,16 +177,76 @@ fn client_item(
     })
 }
 
+fn single_release_path_kind(page: &Url) -> Option<BandcampItemKind> {
+    let path = page.path().strip_prefix('/')?;
+    let (prefix, _slug) = path.split_once('/')?;
+    let kind = BandcampItemKind::parse(prefix)?;
+    item_url(page, kind, page.path()).map(|_| kind)
+}
+
+fn single_release_item(
+    page: &Url,
+    html: &str,
+    kind: BandcampItemKind,
+    band_id: u64,
+    band_name: &str,
+) -> Result<BandcampListingItem, String> {
+    let data = crate::collection_sources::extract_tralbum_data(html)
+        .ok_or("Bandcamp release page has no readable release data")?;
+    if data["current"]["band_id"]
+        .as_u64()
+        .is_some_and(|id| id != band_id)
+        || data["current"]["type"]
+            .as_str()
+            .is_some_and(|kind_str| kind_str != kind.as_str())
+    {
+        return Err("Bandcamp release data does not match the artist page".into());
+    }
+    let id = data["current"]["id"]
+        .as_u64()
+        .or_else(|| data["id"].as_u64())
+        .filter(|id| *id > 0)
+        .ok_or("Missing Bandcamp release ID")?;
+    let title = data["current"]["title"]
+        .as_str()
+        .or_else(|| data["title"].as_str())
+        .and_then(text)
+        .ok_or("Missing Bandcamp release title")?;
+    let artist = data["artist"]
+        .as_str()
+        .or_else(|| data["artist_name"].as_str())
+        .and_then(text)
+        .unwrap_or_else(|| band_name.to_owned());
+    let artwork_url = data["art_id"]
+        .as_u64()
+        .filter(|id| (1..=9_999_999_999).contains(id))
+        .map(|id| format!("https://f4.bcbits.com/img/a{id:010}_3.jpg"));
+    let source_url = item_url(page, kind, page.path()).ok_or("Invalid Bandcamp release URL")?;
+    Ok(BandcampListingItem {
+        id,
+        kind,
+        title,
+        artist,
+        source_url,
+        artwork_url,
+    })
+}
+
 /// Parse the public music grid after the caller has checked its transport and
 /// destination. Long grids have two parts on the same page, rather than a
 /// second fetch: the rendered items and an embedded array for client rendering.
+/// Single-release Bandcamp artists redirect `/music` to `/album/...` or `/track/...`.
 pub(crate) fn parse_artist_listing(
     page: &Url,
     html: &str,
 ) -> Result<BandcampArtistListing, String> {
-    if !safe_https(page) || !matches!(page.path(), "/" | "/music" | "/music/") {
+    let single_kind = if safe_https(page) && matches!(page.path(), "/" | "/music" | "/music/") {
+        None
+    } else if safe_https(page) {
+        Some(single_release_path_kind(page).ok_or("Invalid Bandcamp artist listing URL")?)
+    } else {
         return Err("Invalid Bandcamp artist listing URL".into());
-    }
+    };
     if html.len() > MAX_HTML_BYTES {
         return Err("Bandcamp artist page exceeds the size limit".into());
     }
@@ -232,6 +292,18 @@ pub(crate) fn parse_artist_listing(
     let canonical_origin = native_origin
         .or(hinted_origin)
         .ok_or("Bandcamp band data has no valid native origin")?;
+
+    if let Some(kind) = single_kind {
+        let item = single_release_item(page, html, kind, band_id, &name)?;
+        return Ok(BandcampArtistListing {
+            band_id,
+            name,
+            canonical_origin,
+            is_label: band["is_label"] == true,
+            items: vec![item],
+            incomplete: false,
+        });
+    }
 
     let grid_selector = Selector::parse("ol#music-grid").unwrap();
     let row_selector = Selector::parse("li.music-grid-item[data-item-id]").unwrap();
@@ -436,5 +508,48 @@ mod tests {
         assert!(listing.incomplete);
         assert_eq!(listing.items.len(), 500);
         assert_eq!(listing.items.last().unwrap().id, 500);
+    }
+
+    #[test]
+    fn single_release_redirect_to_album_or_track_parses_one_item_listing() {
+        let album_html = r#"
+            <script data-band='{"id":777,"name":"Solo Project","url_hints":{"subdomain":"soloproject"},"is_label":false}'></script>
+            <script>var TralbumData = {"id":123456,"artist":"Solo Project","art_id":987654,"current":{"id":123456,"band_id":777,"type":"album","title":"Debut LP"}};</script>"#;
+        let album_url = Url::parse("https://soloproject.bandcamp.com/album/debut-lp").unwrap();
+        let listing = parse_artist_listing(&album_url, album_html).unwrap();
+        assert_eq!(listing.band_id, 777);
+        assert_eq!(listing.name, "Solo Project");
+        assert!(!listing.is_label);
+        assert!(!listing.incomplete);
+        assert_eq!(listing.items.len(), 1);
+        assert_eq!(listing.items[0].kind, BandcampItemKind::Album);
+        assert_eq!(listing.items[0].id, 123456);
+        assert_eq!(listing.items[0].title, "Debut LP");
+        assert_eq!(listing.items[0].artist, "Solo Project");
+        assert_eq!(
+            listing.items[0].source_url.as_str(),
+            "https://soloproject.bandcamp.com/album/debut-lp"
+        );
+        assert_eq!(
+            listing.items[0].artwork_url.as_deref(),
+            Some("https://f4.bcbits.com/img/a0000987654_3.jpg")
+        );
+
+        let track_html = r#"
+            <script data-band='{"id":777,"name":"Solo Project","url_hints":{"subdomain":"soloproject"},"is_label":false}'></script>
+            <script>var TralbumData = {"id":654321,"artist":"Solo Project & Guest","current":{"id":654321,"band_id":777,"type":"track","title":"One Off"}};</script>"#;
+        let track_url = Url::parse("https://soloproject.bandcamp.com/track/one-off").unwrap();
+        let listing = parse_artist_listing(&track_url, track_html).unwrap();
+        assert_eq!(listing.items.len(), 1);
+        assert_eq!(listing.items[0].kind, BandcampItemKind::Track);
+        assert_eq!(listing.items[0].id, 654321);
+        assert_eq!(listing.items[0].artist, "Solo Project & Guest");
+
+        let wrong_band = album_html.replace("\"band_id\":777", "\"band_id\":888");
+        assert!(parse_artist_listing(&album_url, &wrong_band).is_err());
+        let wrong_type = album_html.replace("\"type\":\"album\"", "\"type\":\"track\"");
+        assert!(parse_artist_listing(&album_url, &wrong_type).is_err());
+        let fan_url = Url::parse("https://soloproject.bandcamp.com/fans/solo").unwrap();
+        assert!(parse_artist_listing(&fan_url, album_html).is_err());
     }
 }

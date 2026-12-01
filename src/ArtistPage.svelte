@@ -1237,7 +1237,7 @@
       if (bandcampLabel || (result.artist.artist.provider === "bandcamp" && section === "overview")) section = "releases";
       if (section === "releases" || section === "tracks") await loadSection(section);
       if (section === "local" && onLoadLocalAssetsPage) resetLocalArtistQuery();
-    } catch (cause) { if (generation === requestGeneration) error = message(cause); }
+    } catch (cause) { if (generation === requestGeneration) error = friendlyProfileError(cause, artist); }
     finally { if (generation === requestGeneration) busy = false; }
   }
 
@@ -1423,6 +1423,13 @@
   }
 
   function message(cause: unknown): string { return cause instanceof Error ? cause.message : String(cause); }
+  function friendlyProfileError(cause: unknown, artist: ArtistSearchResult | null): string {
+    const raw = message(cause);
+    if (artist?.artist.provider === "bandcamp" && /^(?:Invalid Bandcamp artist listing URL|Bandcamp (?:artist|release) page (?:has no|does not|exceeds)|Missing Bandcamp|Bandcamp music grid is missing)/i.test(raw)) {
+      return "Couldn't read this Bandcamp page. Open it in the browser or retry.";
+    }
+    return raw;
+  }
 </script>
 
 <section bind:this={pageElement} class="artist-page" aria-label="Artist discovery" onscroll={(event) => onScroll?.(event.currentTarget.scrollTop)}>
@@ -1436,7 +1443,19 @@
     <button class="primary" type="submit" disabled={busy || !query.trim()}>{busy ? "Loading…" : "Search"}</button>
   </form>
   {/if}
-  {#if error}<p class="notice error" role="alert">{error}</p>{/if}
+  {#if error}
+    <div class="notice error" role="alert">
+      <p>{error}</p>
+      {#if selectedArtist && !profile}
+        <div class="error-actions">
+          <button class="secondary" type="button" onclick={() => void openArtist(selectedArtist!, catalogTrackQuery, false)}>Retry</button>
+          {#if selectedArtist.sourceUrl || artistCatalogUrl(selectedArtist.artist)}
+            <a class="secondary" href={selectedArtist.sourceUrl || artistCatalogUrl(selectedArtist.artist)} target="_blank" rel="noreferrer">Open in browser ↗</a>
+          {/if}
+        </div>
+      {/if}
+    </div>
+  {/if}
   {#if searchWarnings.length}<div class="notice">{#each searchWarnings as warning}<p>{warning}</p>{/each}</div>{/if}
 
   {#if !selectedArtist}
@@ -1798,7 +1817,7 @@
   input:not([type=checkbox]){background:var(--input,#22262b);border:1px solid var(--border,#383d43);color:inherit;border-radius:7px;padding:.65rem}
   .back{background:transparent;color:var(--text);border:1px solid var(--line);align-self:start}
   .results,.release-list{display:flex;flex-direction:column;gap:.5rem;min-width:0}.artist-result{width:100%;min-width:0;text-align:left;background:var(--input,#22262b);color:inherit;border:1px solid var(--border,#383d43);padding:.8rem;border-radius:8px;overflow-wrap:anywhere}.artist-result span{min-width:0;overflow-wrap:anywhere}.artist-result span:first-child{display:flex;flex-direction:column;gap:.2rem}.artist-result .source{text-align:right}
-  .artist-provider-action{display:block;margin-top:.5rem}.notice{padding:.65rem .8rem;border-left:3px solid var(--accent,#67c3a5);background:var(--input,#22262b);border-radius:4px}.error{border-color:var(--danger)}.artist-details{margin:1.25rem 0}.artist-details>summary{cursor:pointer;color:var(--muted);font-size:13px}.artist-details[open]>summary{margin-bottom:.75rem}.artist-details .links{margin-top:.75rem}.top-tracks h2{font-size:20px;margin:0 0 .5rem}.overview-grid{display:grid;align-items:start;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.75rem}.overview-grid article,.review{padding:.8rem;border:1px solid var(--border,#383d43);border-radius:8px}.bio{white-space:pre-wrap;max-height:20rem;overflow:auto;line-height:1.6;overflow-wrap:anywhere}.bio a{color:var(--accent)}.artist-biography{margin-bottom:1.25rem}.links{display:flex;gap:.75rem;flex-wrap:wrap}.review{display:flex;flex-direction:column;gap:.6rem}.field{display:flex;gap:.65rem;align-items:flex-start;padding:.5rem;border:1px solid var(--border,#383d43);border-radius:6px}.field>span{display:flex;flex-direction:column;gap:.2rem}.candidate{justify-content:space-between;padding:.5rem 0}
+  .artist-provider-action{display:block;margin-top:.5rem}.notice{padding:.65rem .8rem;border-left:3px solid var(--accent,#67c3a5);background:var(--input,#22262b);border-radius:4px}.error{border-color:var(--danger)}.error-actions{display:flex;gap:.5rem;margin-top:.5rem;align-items:center}.artist-details{margin:1.25rem 0}.artist-details>summary{cursor:pointer;color:var(--muted);font-size:13px}.artist-details[open]>summary{margin-bottom:.75rem}.artist-details .links{margin-top:.75rem}.top-tracks h2{font-size:20px;margin:0 0 .5rem}.overview-grid{display:grid;align-items:start;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.75rem}.overview-grid article,.review{padding:.8rem;border:1px solid var(--border,#383d43);border-radius:8px}.bio{white-space:pre-wrap;max-height:20rem;overflow:auto;line-height:1.6;overflow-wrap:anywhere}.bio a{color:var(--accent)}.artist-biography{margin-bottom:1.25rem}.links{display:flex;gap:.75rem;flex-wrap:wrap}.review{display:flex;flex-direction:column;gap:.6rem}.field{display:flex;gap:.65rem;align-items:flex-start;padding:.5rem;border:1px solid var(--border,#383d43);border-radius:6px}.field>span{display:flex;flex-direction:column;gap:.2rem}.candidate{justify-content:space-between;padding:.5rem 0}
   .artist-provider-menu{position:relative}.artist-provider-menu summary{box-sizing:border-box;display:grid;place-items:center;min-width:34px;min-height:34px;cursor:pointer;list-style:none;background:var(--surface,#202328);border:1px solid var(--border,#383d43);border-radius:6px;padding:0 .4rem;font-size:1.2rem}.artist-provider-menu summary::-webkit-details-marker{display:none}.release-menu-content{position:absolute;z-index:5;right:0;top:100%;display:flex;flex-direction:column;gap:.25rem;min-width:10rem;padding:.4rem;background:var(--input,#22262b);border:1px solid var(--border,#383d43);border-radius:6px;box-shadow:0 4px 12px #0008}.release-menu-content button,.release-menu-content a{text-align:left}.release-menu-content a{padding:.43rem .58rem;font-size:.8rem;border-radius:6px;color:inherit;text-decoration:none}.release-menu-content a:hover{background:var(--raised,#30363a)}.album-load-status{margin:0}
   .release-list.discography-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr)); align-items:start; }
   .edition-select { display:flex; flex-direction:column; align-items:stretch; gap:.2rem; }

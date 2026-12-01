@@ -1598,3 +1598,23 @@ describe("artist discography ordering", () => {
    expect(rows[0]?.textContent).toContain('genre, tag · MusicBrainz');
    expect(rows[1]?.textContent).toContain('tag · Last.fm');
  });
+
+ it("shows a friendly Bandcamp error with retry and browser fallback when listing fails", async () => {
+   const bandcampRef: ArtistRef = { provider: "bandcamp", id: "https://soloproject.bandcamp.com" };
+   const bandcampResult: ArtistSearchResult = { artist: bandcampRef, name: "Solo Project", sourceUrl: "https://soloproject.bandcamp.com" };
+   const getArtistProfile = vi.fn()
+     .mockRejectedValueOnce(new Error("Invalid Bandcamp artist listing URL"))
+     .mockResolvedValueOnce(profile(bandcampResult));
+   const target = render({ initialArtistRef: bandcampRef, artistName: "Solo Project", getArtistProfile });
+   await settle();
+   const alert = target.querySelector('[role="alert"]');
+   expect(alert?.textContent).toContain("Couldn't read this Bandcamp page.");
+   expect(alert?.textContent).not.toContain("Invalid Bandcamp artist listing URL");
+   expect(alert?.querySelector('a[href="https://soloproject.bandcamp.com"]')?.textContent).toContain("Open in browser");
+   const retry = [...target.querySelectorAll('[role="alert"] button')].find(button => button.textContent?.trim() === "Retry") as HTMLButtonElement;
+   expect(retry).toBeTruthy();
+   retry.click();
+   await settle();
+   expect(getArtistProfile).toHaveBeenCalledTimes(2);
+   expect(target.querySelector('[role="alert"]')).toBeNull();
+ });
