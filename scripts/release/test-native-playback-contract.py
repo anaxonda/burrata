@@ -19,6 +19,15 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_TEST = "native_output::tests::decodes_generated_wav_without_audio_device"
 
 
+def assert_suite_passed(path: pathlib.Path) -> None:
+    prefix = f"test {DEFAULT_TEST} ... "
+    with path.open(encoding="utf-8", errors="replace") as output:
+        reports = [line.rstrip("\r\n") for line in output if line.startswith(prefix)]
+    if reports != [f"{prefix}ok"]:
+        raise SystemExit(f"Expected exactly one passing report for {DEFAULT_TEST}, got {reports!r}")
+    print("Native playback fixture decoded successfully without opening an audio device.")
+
+
 def make_fixture(path: pathlib.Path) -> None:
     sample_rate = 48_000
     frames = bytearray()
@@ -34,8 +43,18 @@ def make_fixture(path: pathlib.Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cargo-test", default=DEFAULT_TEST, help="focused Rust test filter")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--cargo-test", default=DEFAULT_TEST, help="focused Rust test filter")
+    modes.add_argument("--write-fixture", type=pathlib.Path, help="generate the WAV for the full suite")
+    modes.add_argument("--assert-suite-output", type=pathlib.Path, help="check saved full-suite output")
     args = parser.parse_args()
+
+    if args.write_fixture is not None:
+        make_fixture(args.write_fixture)
+        return 0
+    if args.assert_suite_output is not None:
+        assert_suite_passed(args.assert_suite_output)
+        return 0
 
     with tempfile.TemporaryDirectory(prefix="burrata-native-playback-") as temporary:
         fixture = pathlib.Path(temporary) / "sine-440hz.wav"

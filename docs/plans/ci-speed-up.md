@@ -88,3 +88,20 @@ After each phase, record in `docs/nov-todo-plan.md`:
 - anything reverted.
 
 Ask Claude for the merge decision once Phases 1–5 are green, so the user can approve one merge.
+
+## Phase 1 Linux results
+
+| Run | Total Checks | cargo test | Decode fixture | Compatibility step |
+| --- | ---: | ---: | ---: | ---: |
+| Phase 0 baseline (46467137395) | 1020 s | 265 s | 278 s | 256 s |
+| Phase 1a (46556215964) | 638 s | 271 s | 90 s | 113 s |
+| Phase 1b cold (46558051114) | 1099 s | — | — | — |
+| Phase 1b warm (46560722312) | 743 s | 286 s | 140 s | 80 s |
+
+The warm run fully restored the rust-cache entry. sccache reported 35 compile requests, with 3 hits and 5 misses. The Linux diagnostic run (46562748922, `d1a1f5e`) passed, but the decode invocation compiled Burrata again for 121 s. Both test invocations reported the same library test executable path. Cargo's fingerprint INFO logging supplied no dirty reason.
+
+### Decode rebuild hypothesis
+
+A write to a watched Tauri resource during the suite could invalidate the same Cargo unit before the decode invocation. The locked `tauri-build` 2.7.2 source confirms that `copy_resources` emits `rerun-if-changed` for bundled resource paths, and Burrata configures `resources/**/*`. A read-only search of Rust test references to `resources/` and `CARGO_MANIFEST_DIR` found resource reads and test writes under temporary fixture roots (for example the Burrata MCP resource fixture), with no identified write to the source resource tree. The fpcalc and helper staging steps named in the review are in `release.yml`, ahead of its Cargo tests. The hypothesis remains unconfirmed.
+
+The Phase 1 validation uses one CI trigger per SHA. A push that starts `ci.yml` is sufficient. Use the resulting run for SHA and timing verification.

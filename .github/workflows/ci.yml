@@ -190,8 +190,10 @@ jobs:
           name: playback-redteam-${{ github.sha }}
           path: .cache/playback-redteam-native/
           if-no-files-found: warn
-      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Run native test suite with the decode fixture
+        id: native_suite
         timeout-minutes: 45
+        shell: bash
         # Public-provider qualification is an explicit live run. Unit fixtures
         # must not fall through to YouTube when they exercise fake helpers.
         env:
@@ -201,15 +203,26 @@ jobs:
           BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
           BURRATA_DIRECT_YOUTUBE: '0'
           BURRATA_BANDCAMP_PLAYBACK: '0'
+        run: |
+          runner_temp="$RUNNER_TEMP"
+          if [[ "$RUNNER_OS" == Windows ]]; then runner_temp="$(cygpath -m "$runner_temp")"; fi
+          fixture_dir="$runner_temp/burrata-native-playback"
+          mkdir -p "$fixture_dir"
+          trap 'rm -f -- "$fixture_dir/sine-440hz.wav"' EXIT
+          python scripts/release/test-native-playback-contract.py --write-fixture "$fixture_dir/sine-440hz.wav"
+          BURRATA_NATIVE_PLAYBACK_FIXTURE="$fixture_dir/sine-440hz.wav" \
+            cargo test --locked --manifest-path src-tauri/Cargo.toml --color never | tee "$fixture_dir/suite.log"
       - name: Decode native playback fixture without audio hardware
-        # Run after cargo test with identical env/features to reuse the compiled lib test binary.
-        env:
-          CARGO_LOG: cargo::core::compiler::fingerprint=info
-          RUST_MIN_STACK: '16777216'
-          BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
-          BURRATA_DIRECT_YOUTUBE: '0'
-          BURRATA_BANDCAMP_PLAYBACK: '0'
-        run: python3 scripts/release/test-native-playback-contract.py
+        shell: bash
+        if: ${{ !cancelled() && steps.native_suite.outcome != 'skipped' }}
+        run: |
+          runner_temp="$RUNNER_TEMP"
+          if [[ "$RUNNER_OS" == Windows ]]; then runner_temp="$(cygpath -m "$runner_temp")"; fi
+          fixture_dir="$runner_temp/burrata-native-playback"
+          if [[ -d "$fixture_dir" ]]; then
+            trap 'rm -f -- "$fixture_dir/suite.log" "$fixture_dir/sine-440hz.wav"; rmdir -- "$fixture_dir"' EXIT
+          fi
+          python scripts/release/test-native-playback-contract.py --assert-suite-output "$fixture_dir/suite.log"
       - name: Test vendored CPAL macOS default-output disconnect callback
         if: runner.os == 'macOS'
         timeout-minutes: 10
