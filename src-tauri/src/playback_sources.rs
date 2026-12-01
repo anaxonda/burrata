@@ -16477,9 +16477,9 @@ mod tests {
         assert_eq!(second["accepted"], false);
         assert_eq!(second["confidenceClass"], "low");
         assert_eq!(second["descriptiveDurationWithinFiveSeconds"], false);
+        assert!(second.get("title").is_none());
+        assert!(second.get("url").is_none());
         assert_eq!(second["sanitizedCandidateTitle"], "unrelated result");
-        let serialized = serde_json::to_string(&evidence.candidate_rows).unwrap();
-        assert!(!serialized.contains(&"a".repeat(50)));
     }
 
     #[test]

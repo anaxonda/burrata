@@ -5083,12 +5083,14 @@ where
     if catalog_result.is_none() {
         // Collect a catalog search that finished alongside flat without waiting
         // past flat when no optional research budget remains above the reserve.
-        tokio::select! {
-            biased;
-            result = &mut catalog => {
-                catalog_result = Some(result);
-            }
-            else => {}
+        if let Some(result) =
+            std::future::poll_fn(|cx| match std::future::Future::poll(catalog.as_mut(), cx) {
+                std::task::Poll::Ready(result) => std::task::Poll::Ready(Some(result)),
+                std::task::Poll::Pending => std::task::Poll::Ready(None),
+            })
+            .await
+        {
+            catalog_result = Some(result);
         }
     }
     if found.iter().any(|candidate| {
@@ -15966,7 +15968,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn youtube_overlap_never_waits_past_flat_below_reserve_and_caps_above_reserve() {
         let track = Track {
             artist: "Uxía, Javier Ruibal".into(),
