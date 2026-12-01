@@ -32,6 +32,18 @@ function render(props: Record<string, unknown> = {}) {
 }
 
 describe("AlbumDetailView", () => {
+  it("uses one evidence batch for an album count and track badges", async () => {
+    vi.mocked(call).mockResolvedValueOnce([
+      { kind: "track", status: "owned", localAssetId: "a-local", copies: 2 },
+      { kind: "track", status: "ambiguous" },
+    ]);
+    const tracks = [trackA, trackB];
+    const target = render({ albumTracks: tracks, trackListProps: { tracks } });
+    await vi.waitFor(() => expect(target.textContent).toContain("1 of 2 owned"));
+    expect(target.querySelectorAll('[aria-label="In library"]')).toHaveLength(1);
+    expect(vi.mocked(call).mock.calls.filter(([command]) => command === "local_ownership")).toHaveLength(1);
+  });
+
   it("plays a tagged work's movements in order without changing individual track actions", async () => {
     const movements = [trackA, trackB].map((track, index): Track => ({
       ...track, album: "Example Album", localPath: `/music/example/${index + 1}.flac`,

@@ -288,18 +288,28 @@ describe("SearchPanel", () => {
     }
   });
 
-  it("batches saved-library membership for Search rows and keeps download status distinct", async () => {
+  it("batches ownership for Search results and groups evidence-backed local copies", async () => {
     const tracks = ["Saved", "Downloaded"].map((title, index) => ({ id: `t${index}`, provider: "youtube", providerId: `t${index}`, artist: "Artist", title, favorite: false, localAvailability: index ? "available" : undefined, provenance: {} }));
-    apiCall.mockImplementation((command) => Promise.resolve(command === "get_library_track_membership" ? ["t0"] : {}));
+    apiCall.mockImplementation(async command => {
+      if (command === "local_ownership") return [{kind:"track",status:"owned",localAssetId:"asset-1",copies:1}, {kind:"track",status:"ambiguous"}];
+      if (command === "list_assets_by_ids") return [{id:"asset-1",path:"/music/owned.flac",track:{ ...tracks[0], title:"Owned local copy" }}];
+      return {};
+    });
     const target = render({ query: "Artist", initialSources: ["youtube-music"], availableSources: [{ id: "youtube-music", name: "YouTube Music", kinds: ["track"] }], searchSource: async () => ({ complete: true, results: tracks.map(track => ({ id: track.id, kind: "track", sourceId: "youtube-music", title: track.title, track })) }) });
     await settle();
-    const reads = apiCall.mock.calls.filter(([command]) => command === "get_library_track_membership");
+    const reads = apiCall.mock.calls.filter(([command]) => command === "local_ownership");
     expect(reads).toHaveLength(1);
-    expect(reads[0]![1].tracks.map((track: { id: string }) => track.id)).toEqual(["t0", "t1"]);
+    expect(reads[0]![1].items.map((track: { title: string }) => track.title)).toEqual(["Saved", "Downloaded"]);
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="Your local copies"]')?.textContent).toContain("Owned local copy"));
     const rows = target.querySelectorAll(".compact-track");
     expect(rows[0]!.querySelector('[aria-label="In library"]')).not.toBeNull();
     expect(rows[1]!.querySelector('[aria-label="In library"]')).toBeNull();
     expect(rows[1]!.textContent).toContain("Downloaded");
+    const query = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    query.value = "Artist draft";
+    query.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(apiCall.mock.calls.filter(([command]) => command === "local_ownership")).toHaveLength(1);
   });
 
   it("retries a failed matched catalog-link batch only once", async () => {

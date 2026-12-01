@@ -139,13 +139,13 @@ describe("TrackList", () => {
     expect(target.querySelector(".source-count")).toBeNull();
   });
 
-  it("shows green saved marks only for confirmed library members and refreshes after a save", async () => {
-    const membership = vi.spyOn(api, "call").mockResolvedValue([tracks[0]!.id]);
+  it("shows badges only for confirmed ownership and refreshes after a library change", async () => {
+    const membership = vi.spyOn(api, "call").mockResolvedValue([{kind: "track", status: "owned", localAssetId: "asset-1", copies: 1}, {kind: "track", status: "ambiguous"}]);
     const target = render({ showLibraryStatus: true });
     for (let i = 0; i < 8; i++) await tick();
     expect(target.querySelectorAll('[aria-label="In library"]')).toHaveLength(1);
     expect(target.querySelector('[aria-label="In library"]')?.closest("li")?.textContent).toContain(tracks[0]!.title);
-    membership.mockResolvedValue(tracks.map(track => track.id));
+    membership.mockResolvedValue(tracks.map((_, index) => ({kind: "track", status: "owned", localAssetId: `asset-${index}`, copies: 1})));
     window.dispatchEvent(new Event("library-changed"));
     for (let i = 0; i < 8; i++) await tick();
     expect(target.querySelectorAll('[aria-label="In library"]')).toHaveLength(2);

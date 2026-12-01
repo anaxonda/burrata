@@ -1054,6 +1054,7 @@ beforeEach(() => {
       case "get_chart_memberships": return [];
       case "get_chart": return chart;
       case "list_assets": return savedAssets;
+      case "filter_owned_for_download": return [];
       case "list_assets_for_paths": if (unsupportedScopedAssetCommands) throw new Error("unknown Tauri command list_assets_for_paths"); return savedAssets.filter(asset => ((args?.paths ?? []) as string[]).includes(asset.path));
       case "list_assets_by_ids": if (unsupportedScopedAssetCommands) throw new Error("unknown Tauri command list_assets_by_ids"); return savedAssets.filter(asset => ((args?.assetIds ?? []) as string[]).includes(asset.id));
       case "list_track_files_for_recordings": if (unsupportedScopedAssetCommands) throw new Error("unknown Tauri command list_track_files_for_recordings"); return ((args?.recordingIds ?? []) as string[]).map(trackId => ({ trackId, files: filesForRequestedTrack(trackId) }));
@@ -1360,7 +1361,7 @@ describe("saved library navigation", () => {
       if (command === "get_managed_provider_session_status") return { running: false, spotifyAccountId: null };
       if (command === "search_source" && (args?.sourceIds as string[] | undefined)?.includes("library")) return { sourceId: "library", complete: true, results: [{ id: track.id, kind: "track", sourceId: "library", title: track.title, track }] };
       if (command === "resolve_track_album") return { status: "resolved", destination: { release, artist, reason: "Verified recording membership", evidence: "recordingOccurrence" } };
-      if (command === "get_library_track_membership") return ["catalog:mac-11"];
+      if (command === "local_ownership") return [{kind:"track",status:"owned",localAssetId:"asset-1",copies:1}];
       return originalCall(command, args);
     });
     const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
@@ -7574,7 +7575,7 @@ describe("saved recording navigation", () => {
     expect(starts[starts.length-1]?.[1]?.command).toMatchObject({loudnessAlbumResource:null});
   });
 
-  it("downloads every album track through the automatic fallback path", async () => {
+  it.each([false, true])("uses the album fallback path with a verified owned row: %s", async (hasOwnedTrack) => {
     configuredMusicDirectory = "/saved/music";
     configuredPreferredDownloadSource = "soundcloud";
     downloadFallbackEnabled = true;
@@ -7589,6 +7590,10 @@ describe("saved recording navigation", () => {
       { ...savedTrack, id: "download-album-track-1", title: "Album Song One", album: "Download Album", trackNumber: 1 },
       { ...secondTrack, id: "download-album-track-2", title: "Album Song Two", album: "Download Album", trackNumber: 2 },
     ];
+    const baseline = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => command === "filter_owned_for_download"
+      ? hasOwnedTrack ? [{ itemIndex: 0 }] : []
+      : baseline(command, args));
     for (const track of discoveryAlbumTracks) batchCandidateOverrides.set(`${track.id}:soundcloud`, []);
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
@@ -7606,10 +7611,19 @@ describe("saved recording navigation", () => {
     [...document.querySelectorAll<HTMLButtonElement>(".hero-actions button")].find(button => button.textContent?.includes("Download album"))!.click();
     await settle();
 
-    const queued = mocks.call.mock.calls.filter(([command]) => command === "enqueue_download");
+    const queueCalls = () => mocks.call.mock.calls.filter(([command]) => command === "enqueue_download");
+    if (hasOwnedTrack) {
+      expect(queueCalls()).toHaveLength(1);
+      expect(queueCalls()[0]?.[1]?.request.track.id).toBe(discoveryAlbumTracks[1].id);
+      const override = [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Download anyway")!;
+      expect(override.parentElement?.textContent).toContain("Skipping 1 you already own");
+      override.click();
+      await settle();
+    }
+    const queued = queueCalls();
     expect(queued).toHaveLength(2);
     expect(queued.map(([, args]) => (args as { request: { track: Track; candidate: Candidate } }).request.track.id))
-      .toEqual(discoveryAlbumTracks.map(track => track.id));
+      .toEqual((hasOwnedTrack ? [...discoveryAlbumTracks].reverse() : discoveryAlbumTracks).map(track => track.id));
     expect(queued.every(([, args]) => (args as { request: { candidate: Candidate } }).request.candidate.provider === "youtube")).toBe(true);
     expect(queued.map(([, args]) => (args as { request: { track: Track } }).request.track.album))
       .toEqual(["Download Album", "Download Album"]);
