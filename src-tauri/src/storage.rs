@@ -9620,7 +9620,7 @@ pub(crate) const SOULSEEK_REPAIR_BATCH_LIMIT: usize = 50;
 pub(crate) const SOULSEEK_REPAIR_TIME_BUDGET: std::time::Duration =
     std::time::Duration::from_secs(2);
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SoulseekMetadataRepairReport {
     pub scanned_count: usize,
@@ -9631,7 +9631,7 @@ pub struct SoulseekMetadataRepairReport {
     pub budget_exhausted: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SoulseekRepairCursor {
     last_rowid: i64,

@@ -2721,8 +2721,12 @@ fn merge_soulseek_file_tags(track: &Track, tag: &Tag) -> Track {
     merge_embedded_tags_missing_only(track, tag, None)
 }
 
-fn is_manual_field(track: &Track, field: &str) -> bool {
-    track.provenance["manualFields"][field] == true
+fn is_manual_or_override(
+    track: &Track,
+    manual_overrides: Option<&serde_json::Map<String, serde_json::Value>>,
+    field: &str,
+) -> bool {
+    is_manual_field(track, field) || manual_overrides.is_some_and(|map| map.contains_key(field))
 }
 
 /// Fill only missing fields on `target` from `source`, respecting `manualFields`
@@ -2732,18 +2736,17 @@ pub(crate) fn merge_missing_track_fields_with_overrides(
     source: &Track,
     manual_overrides: Option<&serde_json::Map<String, serde_json::Value>>,
 ) -> bool {
-    let manual = |field: &str| {
-        is_manual_field(target, field)
-            || manual_overrides.is_some_and(|map| map.contains_key(field))
-    };
     let mut changed = false;
-    if !manual("artist") && target.artist.trim().is_empty() && !source.artist.trim().is_empty() {
+    if !is_manual_or_override(target, manual_overrides, "artist")
+        && target.artist.trim().is_empty()
+        && !source.artist.trim().is_empty()
+    {
         target.artist = source.artist.trim().to_owned();
         changed = true;
     }
     macro_rules! fill_opt_text {
         ($field:ident, $name:literal) => {
-            if !manual($name)
+            if !is_manual_or_override(target, manual_overrides, $name)
                 && target
                     .$field
                     .as_deref()
@@ -2771,7 +2774,7 @@ pub(crate) fn merge_missing_track_fields_with_overrides(
     fill_opt_text!(isrc, "isrc");
     macro_rules! fill_opt_num {
         ($field:ident, $name:literal) => {
-            if !manual($name) && target.$field.is_none() {
+            if !is_manual_or_override(target, manual_overrides, $name) && target.$field.is_none() {
                 if let Some(value) = source.$field.filter(|v| *v > 0 && *v <= 10_000) {
                     target.$field = Some(value);
                     changed = true;
@@ -2783,7 +2786,7 @@ pub(crate) fn merge_missing_track_fields_with_overrides(
     fill_opt_num!(track_total, "trackTotal");
     fill_opt_num!(disc_number, "discNumber");
     fill_opt_num!(disc_total, "discTotal");
-    if !manual("durationSeconds")
+    if !is_manual_or_override(target, manual_overrides, "durationSeconds")
         && target
             .duration_seconds
             .is_none_or(|d| !d.is_finite() || d <= 0.0)
@@ -2807,7 +2810,7 @@ pub(crate) fn merge_missing_track_fields_with_overrides(
         "musicbrainzReleaseArtistId",
         "musicbrainzArtistId",
     ] {
-        if manual(key) {
+        if is_manual_or_override(target, manual_overrides, key) {
             continue;
         }
         let target_missing = target.provenance[key]
