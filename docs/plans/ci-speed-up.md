@@ -52,7 +52,7 @@ Current facts:
 
 ## Phase 4: cheaper dev/test builds (dev/test profiles only)
 - Measure baseline, mold, dependency opt-level 1, test line tables, and mold plus dependency opt-level 1 in one parallel Linux benchmark. Each job measures cold compilation, a full suite, recompilation after a source touch, and a second full suite.
-- On `ci-speed` only, dispatch `ci.yml` with `profile_benchmark=true` to call the temporary `ci-bench.yml` workflow. Use the benchmark dispatch as the sole trigger for its SHA. Remove the benchmark workflow, caller, and helper before the merge request.
+- The temporary benchmark used a single `ci.yml` dispatch on `ci-speed` to call `ci-bench.yml`. Its workflow, caller, and helper were removed after the run.
 - Linux Checks linker candidate: use `rui314/setup-mold@v1` in CI and verify the linker stamp with `readelf -p .comment`. Measure it in the parallel Phase 4 benchmark after Phase 3a.
 - `[profile.dev]` and `[profile.test]`: `debug = "line-tables-only"`. Keep backtrace usefulness.
 - `[profile.dev.package."*"] opt-level = 1`, for dependencies only. Measure the test runtime effect; ffmpeg and decoding tests may speed up.
@@ -108,3 +108,19 @@ Both Linux runs 46560722312 and 46562748922 reported 3,488 library tests: 3,412 
 A write to a watched Tauri resource during the suite could invalidate the same Cargo unit before the decode invocation. The locked `tauri-build` 2.7.2 source confirms that `copy_resources` emits `rerun-if-changed` for bundled resource paths, and Burrata configures `resources/**/*`. A read-only search of Rust test references to `resources/` and `CARGO_MANIFEST_DIR` found resource reads and test writes under temporary fixture roots (for example the Burrata MCP resource fixture), with no identified write to the source resource tree. The fpcalc and helper staging steps named in the review are in `release.yml`, ahead of its Cargo tests. The hypothesis remains unconfirmed.
 
 The Phase 1 validation uses one CI trigger per SHA. A push that starts `ci.yml` is sufficient. Use the resulting run for SHA and timing verification.
+
+## Phase 3a and Phase 4 results
+
+The Phase 3a code push (run 46565792554, `1e6839f`) passed in 9m 14s of Linux Checks. The other platforms and bundles did not run. The preceding decode-only push (run 46565261668, `8e75983`) passed Linux Checks in 6m 33s. Its decode assertion took under one second and matched one fixture pass. The library suite still reported 3,412 passed and 76 ignored. End-to-end times include cache restore and unrelated checks, so the decode assertion itself is the direct measurement.
+
+The single parallel benchmark (run 46566225693, `d5b6527`) used Rust 1.100.1 and Ubuntu image 20261122.372.1 for the completed variants. Each completed variant reported identical test counts and passed the fixture in both suites. Times below are seconds. Peak RSS is the largest GNU time peak across the four measured commands.
+
+| Variant | Cold compile | Cold suite | Warm compile | Warm suite | Peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 327.10 | 284.32 | 166.46 | 109.64 | 7,581 |
+| Dependencies at opt-level 1 | 339.75 | 169.37 | 100.94 | 68.33 | 7,559 |
+| Test line tables | 374.04 | 315.59 | 199.29 | 113.58 | 8,040 |
+
+Keep dependency opt-level 1. Combined warm time fell 38.7% and combined cold time fell 16.7%, with peak RSS 0.3% lower. Cold compilation alone was 12.65 s slower. The first suite measurement includes any compilation Cargo performed after `--no-run`. Test line tables increased both totals.
+
+Both mold variants linked with mold 3.0.0, as confirmed by the executable comment section. The benchmark guard expected the older `Linker: mold` prefix and stopped those jobs after compilation, before they could produce comparable receipts. Keep the existing linker on the strength of the complete measurements. The release profile is unchanged.

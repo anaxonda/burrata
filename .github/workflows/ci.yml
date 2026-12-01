@@ -33,10 +33,6 @@ on:
         description: Optional space-separated Vitest file paths for a focused run
         type: string
         default: ''
-      profile_benchmark:
-        description: Run the temporary Linux profile benchmark on ci-speed
-        type: boolean
-        default: false
       playback_redteam:
         description: Run bounded offline playback fault and recovery fixtures on Linux
         type: boolean
@@ -51,14 +47,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  profile-benchmark:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ci-speed' && inputs.profile_benchmark
-    uses: ./.github/workflows/ci-bench.yml
-
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
-    if: (github.event_name != 'schedule' || github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ci-speed' && inputs.profile_benchmark)
+    if: github.event_name != 'schedule' || github.ref == 'refs/heads/main'
     permissions:
       contents: read
       pull-requests: read
