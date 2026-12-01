@@ -86,6 +86,8 @@ The optimized build's thin-LTO peak is about 8–10 GB, including swap headroom.
 
 ## Local resource rules (when you must build or test locally)
 
+- Run `scripts/burrata-dev check --worktree PATH` before requesting a Rust push. A warm `cargo check --tests --locked` with one build job took 124 s and peaked at 5.0 GiB without swap. Four jobs exceeded 7.5 GiB, and a 3.5 GiB cap caused an OOM kill. The helper takes the shared lock, checks for 6 GiB available RAM and 3 GiB free on `/home`, and stops below 2 GiB free. On exit 3, use a focused CI `test_filter` dispatch as the single trigger for that SHA.
+- A disposable check worktree needs the generated Tauri resources. Stage them from the prepared Burrata checkout, then remove the disposable worktree after the check.
 - Run one heavy job at a time, and never run a native build at the same time as another native build or a full Vitest run.
 - Use `CARGO_BUILD_JOBS=1` (or `-j1`) and `CARGO_INCREMENTAL=0`. For Vitest, use `--maxWorkers=1`.
 - Run inside a memory-capped scope sized from the measured `MemAvailable` minus about 1 GiB. Set `MemoryHigh` about 0.5 GiB lower. Allow bounded swap (`MemorySwapMax`) only when it is needed to complete, and record `MemoryPeak`.
@@ -102,4 +104,4 @@ Run `scripts/burrata-dev` from a Burrata checkout with an authenticated GitHub C
 - `scripts/burrata-dev ci "$(git branch --show-current)"` dispatches `ci.yml` and verifies the run against the branch SHA published on origin. Use `--filter NAME`, `--vitest FILE [FILE ...]`, or `--full` to select coverage. For a push-triggered run, use `ci-watch` with its existing run ID.
 - `scripts/burrata-dev ci-watch RUN` waits for that run and extracts panic and error lines when it fails.
 - `scripts/burrata-dev artifact RUN` downloads that run’s artifacts to `.cache/ci-artifacts/<sha>-<run>/` and writes `SHA256SUMS` for the files it downloaded.
-- `scripts/burrata-dev check` is reserved for a serialized local Cargo check once the measured limits are available.
+- `scripts/burrata-dev check [--worktree PATH]` runs the measured local check with the shared Cargo target, a 15-minute lock wait and a systemd memory cap. It prints compiler error blocks and exits 0 for a pass, 1 for a failure or 3 when resources prevent the check.
