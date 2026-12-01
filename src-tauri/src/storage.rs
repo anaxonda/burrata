@@ -252,6 +252,7 @@ fn reject_asset_path_owner(owner: Option<&str>, recording_id: &str) -> Result<()
 pub struct Store {
     playback_settings: std::sync::RwLock<Option<Settings>>,
     pub(crate) playlist_incremental: Mutex<crate::playlist_incremental::Cache>,
+    change_feed: Mutex<crate::change_feed::Ring>,
     connection: Mutex<Connection>,
     read_connections: Vec<Mutex<Connection>>,
     next_reader: AtomicU64,
@@ -1645,6 +1646,7 @@ impl Store {
         conn.execute_batch("CREATE INDEX IF NOT EXISTS collection_members_recording_sync ON collection_members(recording_id,collection_id);").map_err(err)?;
         local_matches::install(&conn)?;
         crate::playlist_incremental::install(&conn)?;
+        crate::change_feed::install(&conn).map_err(err)?;
         // An in-memory database has no shared filename. If a filesystem
         // cannot open WAL readers, keep using the primary connection there.
         let read_connections = conn
@@ -1667,6 +1669,7 @@ impl Store {
         let store = Self {
             playback_settings: std::sync::RwLock::new(None),
             playlist_incremental: Mutex::new(crate::playlist_incremental::Cache::default()),
+            change_feed: Mutex::new(crate::change_feed::Ring::default()),
             connection: Mutex::new(conn),
             read_connections,
             next_reader: AtomicU64::new(0),
@@ -2254,6 +2257,16 @@ impl Store {
             .map_err(err)?;
         Ok((global, external, revision))
     }
+    pub(crate) fn automation_changes(
+        &self,
+        since: u64,
+        limit: usize,
+    ) -> Result<crate::change_feed::Page> {
+        let conn = self.lock_connection()?;
+        let mut cache = self.change_feed.lock().map_err(err)?;
+        cache.page(&conn, since, limit).map_err(err)
+    }
+
     pub(crate) fn playlist_sync_revisions(&self) -> Result<crate::playlist_incremental::Revisions> {
         crate::playlist_incremental::revisions(&*self.lock_connection()?)
     }
@@ -2905,9 +2918,23 @@ impl Store {
         }
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
+        let ids_json = if crate::change_feed::worth_bulk_library(unique.len()) {
+            Some(encode(
+                &unique.iter().map(|track| &track.id).collect::<Vec<_>>(),
+            )?)
+        } else {
+            None
+        };
+        let journal_bulk = match ids_json.as_deref() {
+            Some(ids) => crate::change_feed::mute_for_bulk_library(&tx, ids).map_err(err)?,
+            None => false,
+        };
         for track in &unique {
             upsert_track(&tx, track, false)?;
             promote_track(&tx, &track.id)?;
+        }
+        if let Some(ids) = ids_json.as_deref().filter(|_| journal_bulk) {
+            crate::change_feed::record_bulk_library(&tx, ids).map_err(err)?;
         }
         tx.commit().map_err(err)?;
         Ok(unique.into_iter().map(|track| track.id.clone()).collect())
@@ -9008,7 +9035,7 @@ fn ensure_track(conn: &Connection, track: &Track) -> Result<()> {
 }
 fn promote_track(conn: &Connection, track_id: &str) -> Result<()> {
     let changed = conn
-        .execute(
+        .prepare_cached(
             "UPDATE catalog_listings
              SET in_library=1,
                  metadata=CASE WHEN COALESCE(
@@ -9024,8 +9051,9 @@ fn promote_track(conn: &Connection, track_id: &str) -> Result<()> {
                     json_extract((SELECT manual_metadata FROM recordings WHERE id=catalog_listings.recording_id),'$.provenance.createdAt')
                  ) IS NULL THEN json_set(metadata,'$.dateAdded',?1) ELSE metadata END
              WHERE id=(SELECT recording_id FROM catalog_listings WHERE id=?2)",
-            params![chrono::Utc::now().to_rfc3339(), track_id],
         )
+        .map_err(err)?
+        .execute(params![chrono::Utc::now().to_rfc3339(), track_id])
         .map_err(err)?;
     if changed == 0 {
         return Err("Cannot add a missing track to the Library".into());
@@ -9124,7 +9152,7 @@ fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
             }
         }
     }
-    conn.execute("INSERT INTO catalog_listings(id,provider,provider_id,recording_id,source_url,metadata,updated_at,in_library) VALUES(?1,?2,?3,?1,?4,?5,?6,?7) ON CONFLICT(provider,provider_id) DO UPDATE SET metadata=excluded.metadata,source_url=excluded.source_url,updated_at=excluded.updated_at,in_library=MAX(catalog_listings.in_library,excluded.in_library)", params![track.id,track.provider,track.provider_id,track.source_url,encode(&metadata)?,now,promote]).map_err(err)?;
+    conn.prepare_cached("INSERT INTO catalog_listings(id,provider,provider_id,recording_id,source_url,metadata,updated_at,in_library) VALUES(?1,?2,?3,?1,?4,?5,?6,?7) ON CONFLICT(provider,provider_id) DO UPDATE SET metadata=excluded.metadata,source_url=excluded.source_url,updated_at=excluded.updated_at,in_library=MAX(catalog_listings.in_library,excluded.in_library)").map_err(err)?.execute(params![track.id,track.provider,track.provider_id,track.source_url,encode(&metadata)?,now,promote]).map_err(err)?;
     if promote {
         promote_track(conn, &track.id)?;
     }
@@ -14020,6 +14048,31 @@ mod tests {
             .iter()
             .filter(|(field, _)| field.as_str() != "sourceOrder")
             .all(|(_, available)| !available));
+    }
+
+    #[test]
+    fn change_feed_reports_the_committed_library_import_tail() {
+        let (_dir, store) = db();
+        let baseline = serde_json::to_value(store.automation_changes(0, 1).unwrap()).unwrap()
+            ["currentRevision"]
+            .as_u64()
+            .unwrap();
+        let tracks = (0..1_001)
+            .map(|index| track(&format!("change-feed-{index}"), ""))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            store.save_library_tracks(&tracks).unwrap().len(),
+            tracks.len()
+        );
+
+        let stale = serde_json::to_value(store.automation_changes(baseline, 500).unwrap()).unwrap();
+        assert_eq!(stale["resetRequired"], true);
+        assert_eq!(stale["currentRevision"], baseline + 1_001);
+        let head =
+            serde_json::to_value(store.automation_changes(baseline + 1, 1).unwrap()).unwrap();
+        assert_eq!(head["events"][0]["entityId"], tracks[1].id);
+        assert_eq!(head["events"][0]["kind"], "library");
+        assert_eq!(head["nextRevision"], baseline + 2);
     }
 
     #[test]
