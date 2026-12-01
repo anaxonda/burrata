@@ -1,8 +1,11 @@
 # November todo: working checklist
 
+**Current focus (2026-11-30):** app speed and basic functionality working. Defer new features and polish that don't serve that.
+
 Status: `[ ]` open, `[~]` in progress, `[i]` implemented but not yet verified live on a qualified build, `[x]` done and verified for the stated scope.
 
 History and evidence: [November 24–26 history](nov-todo-history-2026-11-24-to-26.md) · [November 26–28 history](nov-todo-history-2026-11-26-to-28.md) · [November 28–30 history](nov-todo-history-2026-11-28-to-30.md) (0.1.66 integration, qualification, review closure, and public release record) · plan before the 2026-11-28 restructure: commit `ef688e2`. External audits: [Claude](claudesuggestions.md) · [Gemini](geminisuggestions.md).
+Plan hygiene: navigation is folded into the matching-contract item (#2); archive completed items at each release.
 
 ## Agent rules & CI workflow
 
@@ -20,9 +23,21 @@ History and evidence: [November 24–26 history](nov-todo-history-2026-11-24-to-
 
 ## Next (ordered by the user 2026-11-30)
 
-2. [ ] **Navigation and identity, together with the shared matching contract.** Define the shared matching comparison and edition-proof contract ([shared-matching-audit.md](shared-matching-audit.md#implementation-order)) together with the artist/album navigation improvements in [navigation-identity.md](plans/navigation-identity.md) (MusicBrainz URL reverse lookup, Bandcamp `/music` single-release redirect handling and label vs. artist separation, track-aware links, federated search suggestions, and origin-first merged artist views). Unblocks Backlog items marked *Blocked on matching contract*.
-3. [ ] **Post-0.1.66 follow-ups:** Soulseek library metadata, then Now Playing artwork, then populated-profile startup and profile-lock wait (acceptance criteria in Backlog below).
-4. [ ] **0.1.67 feature tracks (held).** Server work, headless downloads, and Lidarr downloads — still held until the user explicitly releases them.
+2. [ ] **Basic functionality: navigation and identity, with the shared matching contract.** Kept as one item ([shared-matching-audit.md](shared-matching-audit.md#implementation-order) + [navigation-identity.md](plans/navigation-identity.md)): fix artist and album links from Library, Bandcamp playlists, and search suggestions landing on MusicBrainz-only pages; Bandcamp single-release redirect error; and Spotify-origin artist merging. Unblocks Backlog items marked *Blocked on matching contract*.
+3. [ ] **Basic functionality: library and downloads correctness.** Soulseek library metadata, accent-insensitive library search, Downloads ordered-list membership, and embedded artwork in library rows (detailed in Backlog below).
+4. [ ] **App speed.** Define measurable targets for each using the existing timing hooks:
+   - Populated-profile startup and the profile-lock wait.
+   - Lidarr metadata API work (existing `Lidarr metadata` section: Lidarr-first lookups, fallback, latency, routing audit, Bach-sized qualification — active as a latency win).
+   - Search time to first result and time to a verified merge.
+   - Artist page load and discography settle.
+   - UI performance items already in Backlog (`Artist-page edition pairing`, `Memoize merged Search identities`, `Stop reads waiting behind writes`) and `Playback speed`.
+5. [ ] **"You already have this" everywhere.** Treat the local library as a provider in the shared views: mark owned tracks and editions on artist, album, and search pages, and prefer the local copy.
+6. [ ] **Engineering:**
+   - a) **Cheaper automation API.** `get_app_status` returns ~58k characters; add a summary mode (status, current track, queue length, revision, sign-ins) and use it in agent workflows.
+   - b) **Split the giant files.** Start with `App.svelte` (~9k lines) navigation and routing alongside item 2, then design the Rust crate split (CI Phase 7).
+   - c) **Release hardening.** Add the extension version guard in `release.yml` comparing against the previous tag; add a weekly `linux_only` release dry run; default dispatch docs and scripts to `--ref <current branch>`.
+   - d) **Schema compatibility notes.** Each stored-setting or format change declares the minimum version that can read it so the update flow and release notes warn automatically (following 0.1.65 not reading 0.1.66 Lidarr/Jellyfin layout values).
+7. [ ] **Held: server-backed work only.** 0.1.67 server library, headless/server-side downloads, and Lidarr *server* integration (Lidarr instance, downloads, and library sync) stay held until the user explicitly releases them. (Existing shipped Lidarr-first metadata and active Lidarr metadata API work continue under item 4.)
 
 ## Backlog
 
@@ -37,12 +52,19 @@ History and evidence: [November 24–26 history](nov-todo-history-2026-11-24-to-
 
 Observed in 0.1.66: the completed Rita Payés *In New York* track “What Can I Say Dear After I Say I'm Sorry” has the artist and album in its file tags and local asset, but its existing Soulseek library listing has neither. The file contains embedded 500 × 491 artwork, while that listing has no artwork URL. The player has an embedded-artwork extraction path; library-row and album-view behavior has not yet been verified. At the time of inspection one track was complete and nine were waiting for the peer. Download activity is accessible from Downloads, but does not open automatically or show an album-wide total. A later check found the completed track in legacy Downloads membership but not in the ordered entries used by the visible playlist: 97 legacy memberships versus 72 ordered entries. The filtered view showed “This playlist is empty.”
 
-### Now Playing artwork follow-up
+### Now Playing artwork follow-up (functional missing-cover bugs)
 
 - [ ] When the current track has no usable artwork, fetch an appropriate cover automatically using available local embedded art, its provider/server and verified catalog release information. Avoid assigning art from an unverified edition; show a placeholder if no reliable cover is found. Run lookups asynchronously so playback is not delayed, and share the result with Now Playing and relevant library views.
 - [ ] Investigate missing artwork for server-backed tracks in Now Playing. Walter Huston's “September Song” in Jellyfin history had a server cover ID but no artwork URL; track rows support server artwork lookup, while the fullscreen artwork component does not receive that lookup. Verify the server returns the correct cover and show it in the player without relying on a track-row lookup having happened first.
-- [ ] Restore large Now Playing artwork that uses the available viewport space, rather than a small cover surrounded by a large border. Remove the current 45%-of-frame small-source cap for this view; prefer a verified higher-resolution image when available, and enlarge the available image when it is not. Preserve the separate whole-image versus cropped-fill option. Verify square and non-square covers, low-resolution images, baked-in bars and different window sizes.
-- [ ] Move “Show full artwork” from the hover control in the upper corner to a `…` menu below the artwork. Make clear that the fit mode controls cropping inside the frame, not the frame's size relative to the viewport, and keep the fullscreen control accessible.
+
+### Deferred (deferred by user 2026-11-30)
+
+- [ ] Explain why a track didn't play, plus a "play anyway (probable match)" option.
+- [ ] In-app updates with automatic backup and rollback.
+- [ ] Visible rate-limit status with backoff.
+- [ ] Soulseek connectivity check.
+- [ ] Restore large Now Playing artwork that uses the available viewport space, rather than a small cover surrounded by a large border. Remove the current 45%-of-frame small-source cap for this view; prefer a verified higher-resolution image when available, and enlarge the available image when it is not. Preserve the separate whole-image versus cropped-fill option. Verify square and non-square covers, low-resolution images, baked-in bars and different window sizes. *(polish)*
+- [ ] Move “Show full artwork” from the hover control in the upper corner to a `…` menu below the artwork. Make clear that the fit mode controls cropping inside the frame, not the frame's size relative to the viewport, and keep the fullscreen control accessible. *(polish)*
 
 ### Startup, lock-release & test hardening (post-0.1.66)
 
@@ -85,6 +107,8 @@ See [Claude audit §5](claudesuggestions.md#5-speed-and-merging-opportunities-co
 - [ ] **Evaluate barcode/UPC as edition evidence.** MusicBrainz release listings include barcodes; Spotify and Deezer albums expose UPCs. Check how often barcodes are reused across reissues before using a match to corroborate or short-cut tracklist proof.
 
 ### Lidarr metadata
+
+*(Active under **App speed** #4 as a latency win; Lidarr server/instance/downloads integration remains held under #7.)*
 
 - [~] **Lidarr first, MusicBrainz fallback.** Use the official Lidarr metadata API first for supported MusicBrainz-backed search and artist/release lookups. Prefer cached verified links, apply exact provider URLs returned in search results immediately, and fall back to direct MusicBrainz for timeouts, unavailable responses, or fields Lidarr does not provide. Done: search and artist lookups, bounded release-group representative selection, 2 MiB and 1.5 s limits, and fallback for malformed, partial, joint-credit or mismatched responses. Exact edition detail still comes from MusicBrainz for relationships and ISRCs. Lidarr does not report an authoritative total-edition count, so a complete response can still omit editions. Lidarr `/search` returns HTTP 400 for recordings, so recording search stays on MusicBrainz.
 - [~] **Avoid paying Lidarr and MusicBrainz latency in turn.** Known joint-credit and various-artist release-group rows skip the Lidarr edition lookup and go directly to MusicBrainz. Album search can still discover unsupported credits only after it receives the Lidarr response. Measure combined fallback latency for those album search cases, mixed-credit compilations, and oversized classical responses.
