@@ -12293,7 +12293,7 @@ it("previews, applies, and undoes bulk folder relinking from the missing-root ba
   };
   await settle();
 
-  const locateBtn = Array.from(document.querySelectorAll(".missing-root-banner button"))
+  const locateBtn = Array.from(document.querySelectorAll<HTMLButtonElement>(".missing-root-banner button"))
     .find((button) => button.textContent?.includes("Locate moved folder"));
   locateBtn!.click();
   await settle();
