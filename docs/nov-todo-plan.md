@@ -67,6 +67,17 @@ Plan hygiene: navigation is folded into the matching-contract item (#2); archive
      - [ ] **"Search YouTube" doesn't belong in the "Download saved tracks" menu.** On the Library album page (*Actual Life 2*, Fred again..), the Download menu lists "Download saved tracks", "Search YouTube" and "Search album on Soulseek". "Search YouTube" isn't a download action. Move it to the album's … menu, or a "Find elsewhere" group, and keep the Download menu to download actions only. Keep it consistent with the menu-audit item.
      - [ ] **The album artist isn't clickable.** On the Library album page banner, the artist name ("Fred again..") can't be clicked, and neither can the artist names in the Library Albums list. Make them artist links that open the **shared artist view**, using the navigation and identity resolver (Next item 2): exact refs from the saved tracks first, never a provider-only Search page. Implement in navigation Step 3b.
 4. [ ] **App speed.** Define measurable targets for each using the existing timing hooks:
+   - **Startup target (~1 s, user 2026-12-01: "ideally we want the app to open very fast, ~1s"):**
+     - [ ] **Target:** a usable window in **about 1 s warm** on the user's populated profile: first meaningful paint <= 0.5 s, interactive <= 1.0 s. Cold stays <= 2 s.
+       - *Feasibility from the measurements* (empty profile, CI build `23321aa`): launch -> interactive ~ 1.40 s; native setup is only 12-19 ms; launch -> automation endpoint ~ 0.5 s (process plus WebKit start); **page -> interactive ~ 0.77-0.86 s**, which is the bulk. So 1 s needs the frontend boot cut roughly in half (plausible, unproven on a populated profile).
+     - **Levers:**
+       1. **Code-split** `App.svelte` and the heavy views (Search, Artist page, Library tables, Now Playing); load only the shell and the last view first, lazy-loading the rest.
+       2. **Paint a cached shell immediately:** restore the last route, queue, and Now Playing from a small snapshot; hydrate data after paint.
+       3. **Defer everything non-essential until after interactive:** provider sign-in checks, catalog refreshes, enrichment, analysis, server staleness checks, and discovery warm-ups.
+       4. **Cheap first queries:** first library page via the WAL reader pool, with no full-table work at boot.
+       5. **Measure WebKit and process start** on the user's machine (GTK/WebKit init share); investigate preloading or pre-warming only if it dominates.
+       6. **Bundle size and parse budget:** a JS size budget in CI.
+     - **Measurement:** existing startup spans plus frontend timing markers on a populated-profile fixture. Add a **CI performance budget** (accepted in item 6 E) once the target is met so it cannot regress, and record before/after on the user's real profile using a read-only launch timing.
    - Populated-profile startup and the profile-lock wait.
    - Lidarr metadata API work (existing `Lidarr metadata` section: Lidarr-first lookups, fallback, latency, routing audit, Bach-sized qualification — active as a latency win).
    - Search time to first result and time to a verified merge.
