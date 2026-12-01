@@ -1692,27 +1692,31 @@ mod compatible_download_layout_tests {
     }
 
     #[test]
-    fn f5_tag_media_writes_originaldate_when_known() {
+    fn f5_tag_media_writes_originaldate_only_for_true_first_release_and_preserves_existing() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("originaldate.flac");
-        let generated = std::process::Command::new("ffmpeg")
-            .args([
-                "-nostdin",
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=440:duration=1",
-                "-c:a",
-                "flac",
-                "-y",
-            ])
-            .arg(&file)
-            .output()
-            .unwrap();
-        assert!(generated.status.success());
+        let make_flac = |name: &str| {
+            let file = dir.path().join(name);
+            let generated = std::process::Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:duration=1",
+                    "-c:a",
+                    "flac",
+                    "-y",
+                ])
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert!(generated.status.success());
+            file
+        };
 
+        let first_release_file = make_flac("originaldate.flac");
         let track = Track {
             artist: "Band".into(),
             title: "Song".into(),
@@ -1722,8 +1726,8 @@ mod compatible_download_layout_tests {
             }),
             ..Track::default()
         };
-        tag_media(&file, &track, None).unwrap();
-        let tagged = Probe::open(&file)
+        tag_media(&first_release_file, &track, None).unwrap();
+        let tagged = Probe::open(&first_release_file)
             .unwrap()
             .guess_file_type()
             .unwrap()
@@ -1734,6 +1738,57 @@ mod compatible_download_layout_tests {
         assert_eq!(
             tag.get_string(&ItemKey::OriginalReleaseDate),
             Some("1998-03-14")
+        );
+
+        let reissue_file = make_flac("reissue-no-originaldate.flac");
+        let reissue = Track {
+            artist: "Band".into(),
+            title: "Song".into(),
+            release_date: Some("2021-01-01".into()),
+            recording_date: Some("2020-02-02".into()),
+            ..Track::default()
+        };
+        tag_media(&reissue_file, &reissue, None).unwrap();
+        let reissue_tagged = Probe::open(&reissue_file)
+            .unwrap()
+            .guess_file_type()
+            .unwrap()
+            .read()
+            .unwrap();
+        let reissue_tag = reissue_tagged.primary_tag().unwrap();
+        assert_eq!(
+            reissue_tag.get_string(&ItemKey::ReleaseDate),
+            Some("2021-01-01")
+        );
+        assert_eq!(reissue_tag.get_string(&ItemKey::OriginalReleaseDate), None);
+
+        // Pre-existing ORIGINALDATE must never be cleared when a later tag write has none.
+        let mut preserve_tagged = Probe::open(&reissue_file)
+            .unwrap()
+            .guess_file_type()
+            .unwrap()
+            .read()
+            .unwrap();
+        preserve_tagged
+            .primary_tag_mut()
+            .unwrap()
+            .insert_text(ItemKey::OriginalReleaseDate, "1977-01-01".to_string());
+        preserve_tagged
+            .save_to_path(&reissue_file, lofty::config::WriteOptions::default())
+            .unwrap();
+        tag_media(&reissue_file, &reissue, None).unwrap();
+        let after_preserve = Probe::open(&reissue_file)
+            .unwrap()
+            .guess_file_type()
+            .unwrap()
+            .read()
+            .unwrap();
+        assert_eq!(
+            after_preserve
+                .primary_tag()
+                .unwrap()
+                .get_string(&ItemKey::OriginalReleaseDate),
+            Some("1977-01-01")
         );
     }
 
@@ -3188,7 +3243,6 @@ fn tag_media(path: &Path, track: &Track, cover: Option<Vec<u8>>) -> Result<(), S
         ItemKey::CatalogNumber,
         ItemKey::ReleaseDate,
         ItemKey::RecordingDate,
-        ItemKey::OriginalReleaseDate,
     ] {
         tag.remove_key(&key);
     }
@@ -3287,8 +3341,6 @@ fn tag_media(path: &Path, track: &Track, cover: Option<Vec<u8>>) -> Result<(), S
         .as_str()
         .or_else(|| track.provenance["originalReleaseDate"].as_str())
         .or_else(|| track.provenance["firstReleaseDate"].as_str())
-        .or(track.recording_date.as_deref())
-        .or(track.release_date.as_deref())
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
