@@ -15,9 +15,12 @@ TOOLS = {
     'patchelf-0.19.2-x86_64.tar.gz': (
         'https://github.com/NixOS/patchelf/releases/download/0.19.2/patchelf-0.19.2-x86_64.tar.gz',
         '2abdc34fbe949c995a1baa4ec310896a085588a45a99cd0d726851bdfac2a4bb'),
+    # Upstream rebuilds the continuous asset monthly. Before repinning, verify
+    # the build still uses source commit 536b0687 and the SHA-256 matches
+    # the asset digest published by GitHub.
     'linuxdeploy-plugin-appimage.AppImage': (
         'https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage',
-        '49d6a17160675a6bd1781699aae6bdf7692d98552e02a3671d2183d10547842e'),
+        '31e9f25d8f6169cd27cf443facf36232f95a47dd890b007adcda375cacc1b098'),
 }
 
 

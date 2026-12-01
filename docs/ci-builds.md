@@ -74,6 +74,10 @@ Tagged releases (`push` of a `v*` tag, or a dispatch with `tag`) run the same wo
 - The draft fails before contacting GitHub if the `BURRATA_ACOUSTID_CLIENT_KEY` repository secret is missing or invalid.
 - Version notes come from `docs/releases/<version>.md` **in the tagged commit**. Commit them before tagging.
 
+## Bundling tool checksum mismatch
+
+The upstream `linuxdeploy-plugin-appimage` continuous asset is rebuilt monthly. Before updating its SHA-256 in `scripts/release/finalize-appimage.py`, check the upstream build record for the unchanged source commit and verify the downloaded SHA-256 against the digest GitHub publishes for that asset. A different source commit requires review before repinning.
+
 ## If a CI build runs out of memory
 
 The optimized build's thin-LTO peak is about 8–10 GB, including swap headroom. If a hosted runner is killed or fails for lack of memory, add a swap-file step to the build job before the Cargo build, or move to a larger runner. **Never** change `[profile.release]` (`lto`, `codegen-units`, `strip`) to make a build fit. That changes the shipped artifact.
