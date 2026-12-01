@@ -4863,6 +4863,25 @@ describe("saved recording navigation", () => {
     expect(notice).toContain("Catalog lookup failed");expect(notice).not.toContain("private.invalid");expect(notice).not.toContain("secret-token");
   });
 
+  it("opens an imported Bandcamp label track by artist name and retains the label link", async () => {
+    const origin = { provider: "bandcamp", id: "https://fixture-label.bandcamp.com" };
+    const track: Track = { ...savedTrack, id: "import:fulu-miziki", provider: "import",
+      providerId: "fulu-miziki", artist: "Fulu Miziki", sourceUrl: `${origin.id}/track/fixture`, provenance: {} };
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_artist_profile" && (args?.artist as { provider?: string })?.provider === "bandcamp")
+        return { artist: { artist: origin, name: "Fixture Label", artistType: "Label", sourceUrl: origin.id } };
+      return originalCall(command, args);
+    });
+    mountNative(makeNativeSnapshot({ status: "paused", trackId: track.id, track, queue: [track], paused: true }));
+    await settle();
+    document.querySelector<HTMLButtonElement>(".artist-link")!.click();
+    await vi.waitFor(() => expect(document.querySelector(`.artist-page a[href="${origin.id}"]`)?.textContent)
+      .toContain("Label: Fixture Label"));
+    expect(mocks.call.mock.calls.some(([command, args]) => command === "search_artists"
+      && String(args?.query).includes("Fulu Miziki"))).toBe(true);
+  });
+
   it("opens a Spotify track's exact single-artist credit at Spotify and preserves the search route", async () => {
     const artistId = "aaaaaaaaaaaaaaaaaaaaaa";
     const spotifyTrack: Track = { ...savedTrack, id: "spotify:track:cccccccccccccccccccccc", provider: "spotify", providerId: "cccccccccccccccccccccc", artist: "Exact Spotify Artist", title: "Spotify search track", sourceUrl: "https://open.spotify.com/track/cccccccccccccccccccccc", provenance: { catalog: { provider: "spotify", providerId: "cccccccccccccccccccccc", verified: true, artistCount: 1, artists: [{ provider: "spotify", id: artistId, name: "Exact Spotify Artist" }] } } };
@@ -4905,7 +4924,7 @@ describe("saved recording navigation", () => {
     expect(mocks.call).toHaveBeenCalledWith("browse_remote_artist", expect.objectContaining({ artistId: featuredId }));
   });
 
-  it("deduplicates exact Spotify credits and searches Spotify when credits are incomplete or mismatched", async () => {
+  it("uses exact Spotify track reads for incomplete credits and stays in the shared view on mismatch", async () => {
     const artistId = "aaaaaaaaaaaaaaaaaaaaaa";
     const duplicate: Track = { ...savedTrack, id: "spotify:track:eeeeeeeeeeeeeeeeeeeeee", provider: "spotify", providerId: "eeeeeeeeeeeeeeeeeeeeee", artist: "Repeated Artist, Repeated Artist", title: "Duplicate credit", sourceUrl: "https://open.spotify.com/track/eeeeeeeeeeeeeeeeeeeeee", provenance: { catalog: { provider: "spotify", providerId: "eeeeeeeeeeeeeeeeeeeeee", artistCount: 2, artists: [{ provider: "spotify", id: artistId, name: "Repeated Artist" }, { provider: "spotify", id: artistId, name: "Repeated Artist" }] } } };
     const incomplete: Track = { ...duplicate, id: "spotify:track:ffffffffffffffffffffff", providerId: "ffffffffffffffffffffff", artist: "Incomplete Artist", title: "Incomplete credit", sourceUrl: "https://open.spotify.com/track/ffffffffffffffffffffff", provenance: { catalog: { provider: "spotify", providerId: "ffffffffffffffffffffff", artistCount: 2, artists: [{ provider: "spotify", id: artistId, name: "Incomplete Artist" }, { provider: "spotify", id: "not-a-spotify-id", name: "Incomplete Artist" }] } } };
@@ -4922,8 +4941,19 @@ describe("saved recording navigation", () => {
       if (command === "search_source") {
         const sourceId = String((args?.sourceIds as string[] | undefined)?.[0] ?? "");
         const kinds = args?.kinds as string[] | undefined;
-        if (sourceId === "spotify" && kinds?.includes("artist")) return { sourceId, complete: args?.query === "Incomplete Artist", results: [{ id: `spotify:artist:${artistId}`, kind: "artist", sourceId, title: String(args?.query ?? "Artist"), url: `https://open.spotify.com/artist/${artistId}`, data: { id: artistId } }] };
+        if (sourceId === "spotify" && kinds?.includes("artist")) {
+          return { sourceId, complete: true, results: [artistId, "bbbbbbbbbbbbbbbbbbbbbb"].map(id => ({
+            id: `spotify:artist:${id}`, kind: "artist", sourceId, title: current.artist,
+          })) };
+        }
         return { sourceId: "spotify", complete: true, results: [{ id: current.id, kind: "track", sourceId: "spotify", title: current.title, track: current }] };
+      }
+      if (command === "browse_spotify_track") {
+        if (current === incomplete) {
+          return { ...incomplete, provenance: { catalog: { provider: "spotify", providerId: incomplete.providerId,
+            artistCount: 1, artists: [{ provider: "spotify", id: artistId, name: incomplete.artist }] } } };
+        }
+        return current;
       }
       if (command === "browse_remote_artist") return { artist: { id: String(args?.artistId ?? ""), name: "Repeated Artist", url: `https://open.spotify.com/artist/${String(args?.artistId ?? "")}`, genres: [] }, albums: [], totalAlbums: 0, topTracksUnavailable: "No tracks" };
       return originalCall(command, args);
@@ -4943,7 +4973,9 @@ describe("saved recording navigation", () => {
     document.querySelector<HTMLButtonElement>(".compact-track .artist-link")!.click(); await settle();
     expect(document.querySelector('[aria-label="Choose Spotify artist"]')).toBeNull();
     expect(document.querySelector(".artist-page")).not.toBeNull();
-    expect(mocks.call).toHaveBeenCalledWith("search_source", expect.objectContaining({ query: "Incomplete Artist", sourceIds: ["spotify"], kinds: ["artist"] }));
+    expect(mocks.call).toHaveBeenCalledWith("browse_spotify_track", {
+      trackId: incomplete.providerId, listingId: incomplete.id, artistName: incomplete.artist,
+    });
     expect(mocks.call.mock.calls.some(([command]) => command === "search_artists")).toBe(false);
     expect(mocks.call.mock.calls.filter(([command]) => command === "browse_remote_artist")).toHaveLength(2);
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click(); await settle();
@@ -4952,21 +4984,26 @@ describe("saved recording navigation", () => {
     [...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Tracks")!.click(); await settle();
     await searchDiscovery("Edited metadata credit", ["spotify"]);
     document.querySelector<HTMLButtonElement>(".compact-track .artist-link")!.click(); await settle();
-    expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Edited Artist Name");
-    expect(selectedSearchSource()).toBe("spotify");
-    expect(mocks.call).toHaveBeenCalledWith("search_source", expect.objectContaining({ query: "Edited Artist Name", sourceIds: ["spotify"], kinds: ["artist"] }));
-    expect(mocks.call.mock.calls.some(([command]) => command === "search_artists")).toBe(false);
+    expect(document.querySelector(".artist-page")).not.toBeNull();
+    expect(document.querySelector(".artist-page")?.textContent).toContain("Spotify artist not resolved");
+    expect(mocks.call).toHaveBeenCalledWith("browse_spotify_track", {
+      trackId: mismatched.providerId, listingId: mismatched.id, artistName: mismatched.artist,
+    });
     expect(mocks.call.mock.calls.filter(([command]) => command === "browse_remote_artist")).toHaveLength(2);
+    document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click(); await settle();
 
     current = staleCatalogIdentity;
     [...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Tracks")!.click(); await settle();
     await searchDiscovery("Stale catalog identity", ["spotify"]);
     document.querySelector<HTMLButtonElement>(".compact-track .artist-link")!.click(); await settle();
-    expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Repeated Artist");
-    expect(selectedSearchSource()).toBe("spotify");
-    expect(mocks.call).toHaveBeenCalledWith("search_source", expect.objectContaining({ query: "Repeated Artist", sourceIds: ["spotify"], kinds: ["artist"] }));
-    expect(mocks.call.mock.calls.some(([command]) => command === "search_artists")).toBe(false);
+    expect(document.querySelector(".artist-page")).not.toBeNull();
+    expect(document.querySelector(".artist-page")?.textContent).toContain("Spotify artist not resolved");
+    expect(mocks.call).toHaveBeenCalledWith("browse_spotify_track", {
+      trackId: staleCatalogIdentity.providerId, listingId: staleCatalogIdentity.id, artistName: staleCatalogIdentity.artist,
+    });
     expect(mocks.call.mock.calls.filter(([command]) => command === "browse_remote_artist")).toHaveLength(2);
+    expect(mocks.call.mock.calls.some(([command, args]) => command === "search_source"
+      && (args?.kinds as string[] | undefined)?.includes("artist"))).toBe(false);
   });
 
   it("opens an explicit MusicBrainz artist search from Spotify and restores the Spotify page with Back", async () => {

@@ -2838,6 +2838,30 @@ impl Store {
         }
     }
 
+    /// Record navigation-only artist credits on the still-matching saved listing.
+    pub(crate) fn cache_spotify_artist_navigation(
+        &self,
+        id: &str,
+        provider_id: &str,
+        artist_name: &str,
+        credits: &serde_json::Value,
+    ) -> Result<()> {
+        self.lock_connection()?
+            .execute(
+                "UPDATE catalog_listings
+                 SET metadata=json_set(
+                      CASE WHEN json_type(metadata,'$.provenance')='object' THEN metadata
+                           ELSE json_set(metadata,'$.provenance',json_object()) END,
+                      '$.provenance.spotifyNavigationCredits',json(?1))
+                 WHERE id=?2 AND in_library=1 AND provider='spotify' AND provider_id=?3
+                   AND json_extract(metadata,'$.artist')=?4
+                   AND COALESCE(json_type(metadata,'$.provenance'),'null') IN ('object','null')",
+                params![credits.to_string(), id, provider_id, artist_name],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
     pub fn save_verified_playback_source(
         &self,
         track_id: &str,

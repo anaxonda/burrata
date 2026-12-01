@@ -338,21 +338,11 @@ pub(crate) fn parse_artist_listing(
         }
     }
 
-    let name_key = crate::recording_identity::artist_search_fold(&name);
-    let credited_names = items
-        .iter()
-        .map(|item| crate::recording_identity::artist_search_fold(&item.artist))
-        .collect::<HashSet<_>>();
-    // A collaboration alone cannot make a label. Some active label storefronts
-    // lack the label flag, but have several distinct item credits and no
-    // recording credited to the storefront itself.
-    let is_label = band["is_label"] == true
-        || (credited_names.len() > 1 && !credited_names.contains(&name_key));
     Ok(BandcampArtistListing {
         band_id,
         name,
         canonical_origin,
-        is_label,
+        is_label: band["is_label"] == true,
         items,
         incomplete,
     })
@@ -412,9 +402,15 @@ mod tests {
     }
 
     #[test]
-    fn label_grid_combines_rendered_and_embedded_items_and_keeps_distinct_credits() {
+    fn grid_preserves_distinct_credits_and_uses_explicit_label_flag() {
         let listing = parse_artist_listing(&page("intlanthem.bandcamp.com"), LABEL).unwrap();
-        assert!(listing.is_label);
+        assert!(!listing.is_label);
+        let explicit_label = LABEL.replace("\"is_label\":false", "\"is_label\":true");
+        assert!(
+            parse_artist_listing(&page("intlanthem.bandcamp.com"), &explicit_label)
+                .unwrap()
+                .is_label
+        );
         assert!(!listing.incomplete);
         assert_eq!(listing.items.len(), 2);
         assert_eq!(listing.items[0].artist, "Damon Locks & D-Composed");

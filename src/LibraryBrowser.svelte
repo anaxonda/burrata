@@ -1,7 +1,7 @@
 <script lang="ts">
   import ListGridToggle from "./ListGridToggle.svelte";
   import CompactAlbumCard from "./CompactAlbumCard.svelte";
-  import { tick, onMount, untrack } from 'svelte';
+  import { tick, onMount, onDestroy, untrack } from 'svelte';
   import ArtworkImage from './ArtworkImage.svelte';
   import type { ArtworkLookup } from './lib/visible-artwork';
   import ArtistBanner from './ArtistBanner.svelte';
@@ -20,9 +20,10 @@
   import { groupLibraryEntities, initialLibraryBrowserState, saveLibraryArtistGrouping, saveLibraryEntityLayouts, type LibraryArtistGrouping, type LibraryBrowserState, type LibraryEntity, type LibraryEntityGroup, type LibraryEntityPage } from './lib/library';
   import type { Track } from './lib/types';
   import type { LoudnessResourceIdentity } from './lib/loudness-normalization';
-  let { browserState, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, call, onNavigate, onStateChange, onBrowse, onPlay, onQueue, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onDownloadAlbum, onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false, onAddAlbumToPlaylist, onAnalyzeLoudness, playingTrack, bufferingTrack, bufferingTrackId = '', playbackFailed = false, paused = false, showProviderCounts = true, onPlayBookmark, onSaveBookmark, onOpenComposerArtist }: {
+  let { browserState, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, call, onNavigate, onStateChange, onBrowse, onPlay, onQueue, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onDownloadAlbum, onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false, onAddAlbumToPlaylist, onAnalyzeLoudness, playingTrack, bufferingTrack, bufferingTrackId = '', playbackFailed = false, paused = false, showProviderCounts = true, onPlayBookmark, onSaveBookmark, onOpenComposerArtist, onOpenAlbumArtist }: {
     onPlayBookmark?: (bookmark: TrackBookmark) => void | Promise<void>;
     onSaveBookmark?: (bookmark: SeekBookmarkMarker, name: string, note: string) => Promise<unknown>;
+    onOpenAlbumArtist?: (name: string, tracks: readonly Track[]) => void | Promise<void>;
     onOpenComposerArtist?: (name: string, target: ComposerArtistTarget, ids: { musicbrainz?: string | null; spotify?: string | null }) => void | Promise<void>;
     browserState: LibraryBrowserState;
     libraryServers?: { jellyfin: boolean; subsonic: boolean };
@@ -60,6 +61,20 @@
   let listedAlbumAction = $state<{ groupKey: string; busy: boolean; error: string } | null>(null);
   let albumDisclosureRequest = 0;
   let albumActionRequest = 0;
+  let albumArtistRequest = 0;
+  onDestroy(() => { albumArtistRequest++; });
+
+  async function openAlbumArtist(
+    entry: LibraryEntity,
+    load: (isCurrent: () => boolean) => Promise<readonly Track[] | null | undefined>,
+  ) {
+    if (!onOpenAlbumArtist || !entry.artist.trim()) return;
+    const request = ++albumArtistRequest;
+    const key = queryKey;
+    const isCurrent = () => request === albumArtistRequest && key === queryKey;
+    const candidates = await load(isCurrent).catch(() => undefined);
+    if (isCurrent()) await onOpenAlbumArtist(entry.artist, candidates ?? []);
+  }
 
   function listedAlbumEdition(group: LibraryEntityGroup) {
     return group.entries.find(edition => edition.id === albumChoices[group.key]) ?? group.entries[0];
@@ -470,7 +485,9 @@
       moreActions={album.explicitlySaved ? removeAlbumAction : undefined}
       metadata={{ title: album.name, artist: album.artist, year: album.releaseDate?.slice(0, 4), artworkUrl: album.artworkUrl, sourceLabel: providerLabel, sourceUrl: album.sourceUrl, scopeLabel: serverAlbum ? null : album.explicitlySaved ? 'Saved album' : inferredSpotifyFamily && !hasSpotifyAlbumId ? 'Saved tracks · Spotify album identity not linked' : 'Saved tracks from catalog album', trackCountLabel: `${countLabel(album.trackCount, serverAlbum ? 'track' : 'saved track')}${total !== album.trackCount ? ` · ${tracks.length} of ${total} matching tracks loaded` : ` · ${tracks.length} loaded`}${album.totalTracks != null && album.trackCount < album.totalTracks ? ` · ${album.trackCount} of ${countLabel(album.totalTracks, 'catalog track')} saved` : ''}` }}
       artworkLookup={serverAlbumArtwork}
-      onArtistClick={albumArtistTrack ? () => onArtist(albumArtistTrack) : undefined}
+      onArtistClick={serverAlbum
+        ? albumArtistTrack ? () => onArtist(albumArtistTrack) : undefined
+        : onOpenAlbumArtist ? () => void openAlbumArtist(album, () => resolveAlbumTracks()) : undefined}
       albumTracks={tracks} actionTrackCount={album.trackCount} resolveAlbumTracks={resolveAlbumTracks} analysisScopeComplete={fullySaved} analysisIdentity={`${album.id}:${album.trackCount}:${album.totalTracks ?? 'unknown'}:${scopeRevision}`}
       ownsScroll={false} loading={loading} visibleTrackCount={total} loadingMessage="Loading saved tracks…" emptyMessage="No saved tracks match this filter. Album actions still use the full saved scope."
       playAlbumLabel={fullySaved || completeServerView ? '▶ Play album' : '▶ Play saved tracks'} queueAlbumLabel={fullySaved || completeServerView ? '＋ Queue album' : '＋ Queue saved tracks'} downloadAlbumLabel={fullySaved || completeServerView ? 'Download album' : 'Download saved tracks'}
@@ -509,7 +526,9 @@
           artwork={[edition, ...group.entries.filter(item => item.id !== edition.id)].flatMap(item => [item.artworkUrl, musicBrainzCover(item.sourceUrl)])}
           artworkLookup={entityArtworkLookup(edition) ?? group.entries.map(entityArtworkLookup).find(Boolean)}
           playDisabled={cannotAct} playLabel="Play" playAccessibleName={`Play saved tracks for ${edition.name}`} onPlay={() => void runListedAlbumAction(group, edition, rows => onPlay(rows[0], rows, 0))}
-          onTitle={() => open(edition)} onTracks={() => toggleListedAlbum(group, edition)}>
+          onTitle={() => open(edition)} onTracks={() => toggleListedAlbum(group, edition)}
+          onArtist={onOpenAlbumArtist && edition.provider !== 'jellyfin' && edition.provider !== 'subsonic'
+            ? () => void openAlbumArtist(edition, isCurrent => readSavedAlbum(edition, isCurrent)) : undefined}>
           {#snippet metadata()}
             <small class="album-card-meta">{[
               artistSourceLabel(edition.provider), edition.releaseDate?.slice(0, 4),

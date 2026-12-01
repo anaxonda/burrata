@@ -29,6 +29,13 @@ export function nativeBandcampArtist(input: string): ArtistRef | null {
   return { provider: "bandcamp", id: url.origin };
 }
 
+/** Mirror the native Bandcamp release URL boundary before extracting its storefront. */
+export function bandcampReleaseArtist(input: string): ArtistRef | null {
+  const page = /^https:\/\/([a-z\d.-]+)\/(track|album)\/([a-z\d-]{1,200})$/i.exec(input);
+  if (!page || page[0] !== input || !/^(?:track|album)$/.test(page[2]!) || !/^[a-z\d-]+$/.test(page[3]!)) return null;
+  return nativeBandcampArtist(`https://${page[1]}`);
+}
+
 /**
  * Spotify's artist-album listing can omit album artists. In that case, retain
  * the exact artist-page relation as candidate evidence; release merging still

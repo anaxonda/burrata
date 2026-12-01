@@ -98,6 +98,38 @@ pub(crate) fn alias_hydration_key(track: &Track) -> Result<String> {
         .map(|b| format!("{b:02x}"))
         .collect())
 }
+pub(crate) fn spotify_navigation_catalog<'a>(
+    catalog: &'a Value,
+    track_id: &str,
+    artist_name: &str,
+) -> Option<&'a Value> {
+    if !valid_spotify_id(track_id)
+        || catalog["provider"].as_str() != Some("spotify")
+        || catalog["providerId"].as_str() != Some(track_id)
+    {
+        return None;
+    }
+    let credits = catalog["artists"].as_array()?;
+    if credits.is_empty() || catalog["artistCount"].as_u64() != Some(credits.len() as u64) {
+        return None;
+    }
+    let names = credits
+        .iter()
+        .map(|credit| {
+            if credit["provider"].as_str() != Some("spotify")
+                || !valid_spotify_id(credit["id"].as_str()?)
+            {
+                return None;
+            }
+            credit["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (names.join(", ").to_lowercase() == artist_name.trim().to_lowercase()).then_some(catalog)
+}
+
 fn merge_alias_hydration(original: &Track, provider: &Track) -> Option<Track> {
     if original.id != provider.id
         || original.provider != provider.provider

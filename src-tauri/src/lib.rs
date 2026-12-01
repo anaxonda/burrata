@@ -9384,11 +9384,48 @@ async fn browse_remote_artist_tracks(
         .await
 }
 #[tauri::command]
-async fn browse_spotify_track(state: State<'_, AppState>, track_id: String) -> Result<Track> {
-    state
+async fn browse_spotify_track(
+    state: State<'_, AppState>,
+    track_id: String,
+    listing_id: Option<String>,
+    artist_name: Option<String>,
+) -> Result<Track> {
+    let navigation = listing_id.as_deref().zip(artist_name.as_deref());
+    if let Some((listing_id, artist_name)) = navigation {
+        if let Some(saved) = state.store.get_library_track(listing_id)? {
+            if saved.provider == "spotify"
+                && saved.provider_id == track_id
+                && saved.artist == artist_name
+                && remote_playlists::spotify_navigation_catalog(
+                    &saved.provenance["spotifyNavigationCredits"],
+                    &track_id,
+                    artist_name,
+                )
+                .is_some()
+            {
+                return Ok(saved);
+            }
+        }
+    }
+    let remote = state
         .remote_playlists
         .get_remote_track("spotify", &track_id)
-        .await
+        .await?;
+    if let Some((listing_id, artist_name)) = navigation {
+        if let Some(credits) = remote_playlists::spotify_navigation_catalog(
+            &remote.provenance["catalog"],
+            &track_id,
+            artist_name,
+        ) {
+            let _ = state.store.cache_spotify_artist_navigation(
+                listing_id,
+                &track_id,
+                artist_name,
+                credits,
+            );
+        }
+    }
+    Ok(remote)
 }
 #[tauri::command]
 async fn browse_remote_album_tracks(

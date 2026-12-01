@@ -3,7 +3,14 @@ import type { Track } from "./types";
 import { normalizeArtistLookup } from "./album-navigation";
 import { composerIdentity } from "./classical-works";
 
-export type SpotifyTrackArtistRef = { provider: "spotify"; id: string; name: string };
+export type SpotifyTrackArtistRef = {
+  provider: "spotify";
+  id: string;
+  name: string;
+  artworkUrl?: string | null;
+  followers?: number;
+  topRelease?: string;
+};
 
 export type SearchSourceState = {
   id: string;
@@ -43,36 +50,79 @@ export function singleCatalogCreditedArtist(
   return { provider: credit.provider as ArtistRef["provider"], id: credit.id };
 }
 
-/** Extract unique Spotify credits only when `provenance.catalog` carries the full matching track credit set. */
-export function completeSpotifyTrackCredits(track: Track): SpotifyTrackArtistRef[] {
-  const provenance = track.provenance as { catalog?: TrackCatalogProvenance } | undefined;
-  const catalog = provenance?.catalog;
-  const spotifyCredits = catalog?.artists?.filter((artist): artist is SpotifyTrackArtistRef =>
-    artist.provider === "spotify" && /^[A-Za-z0-9]{22}$/.test(artist.id) && Boolean(artist.name?.trim()),
-  ) ?? [];
-  const complete = track.provider === "spotify"
-    && catalog !== undefined
-    && catalog.provider === "spotify"
-    && catalog.providerId === track.providerId
-    && catalog.artistCount === catalog.artists?.length
-    && spotifyCredits.length === catalog.artistCount
-    && spotifyCredits.map(artist => artist.name.trim()).join(", ").toLocaleLowerCase() === track.artist.trim().toLocaleLowerCase();
-  if (!complete) return [];
-  return [...new Map(spotifyCredits.map(artist => [artist.id, artist])).values()];
+/** Extract an ordered, complete set for this track and the clicked credit. */
+export function completeSpotifyTrackCredits(track: Track, artistName = track.artist): SpotifyTrackArtistRef[] {
+  if (track.provider !== "spotify" || !isSpotifyTrackId(track.providerId)) return [];
+  const provenance = track.provenance as {
+    catalog?: TrackCatalogProvenance;
+    spotifyNavigationCredits?: TrackCatalogProvenance;
+  } | undefined;
+  for (const catalog of [provenance?.catalog, provenance?.spotifyNavigationCredits]) {
+    if (catalog?.provider !== "spotify" || catalog.providerId !== track.providerId || !catalog.artists?.length
+      || catalog.artistCount !== catalog.artists.length) continue;
+    const credits = catalog.artists.filter((artist): artist is SpotifyTrackArtistRef =>
+      artist.provider === "spotify" && isSpotifyTrackId(artist.id) && Boolean(artist.name?.trim()),
+    );
+    if (credits.length === catalog.artistCount
+      && credits.map(artist => artist.name.trim()).join(", ").toLowerCase() === artistName.trim().toLowerCase()) {
+      return [...new Map(credits.map(artist => [artist.id, artist])).values()];
+    }
+  }
+  return [];
 }
 
-/** Return the single exact Spotify artist search row when normalized name matches uniquely. */
-export function findExactSpotifyArtistSearchRow<
-  T extends { id?: string | null; sourceId?: string; kind?: string; title: string },
->(results: readonly T[] | undefined, artistName: string): T | null {
-  const exact = new Map(
-    (results ?? [])
-      .filter(row => row.sourceId === "spotify" && row.kind === "artist"
-        && /^spotify:(?:artist:)?[a-zA-Z0-9]{22}$/.test(row.id ?? "")
-        && normalizeArtistLookup(row.title) === normalizeArtistLookup(artistName))
-      .map(row => [(row.id ?? "").replace(/^spotify:(?:artist:)?/, ""), row]),
-  );
-  return exact.size === 1 ? exact.values().next().value! : null;
+export function isSpotifyTrackId(id: string): boolean {
+  return /^[A-Za-z0-9]{22}$/.test(id);
+}
+
+/** Fetch exact track credits when the saved row has no complete set. */
+export async function resolveSpotifyTrackCredits(
+  track: Track,
+  getTrack: (track: Track) => Promise<Track>,
+): Promise<SpotifyTrackArtistRef[]> {
+  const saved = completeSpotifyTrackCredits(track);
+  if (saved.length || track.provider !== "spotify" || !isSpotifyTrackId(track.providerId)) return saved;
+  const remote = await getTrack(track);
+  if (remote.providerId !== track.providerId) return [];
+  return completeSpotifyTrackCredits(remote, track.artist);
+}
+
+/** Return distinct exact-name candidates for tracks without a usable Spotify ID. */
+export function exactSpotifyArtistCandidates(
+  results: readonly { id?: string | null; sourceId?: string; kind?: string; title: string; artworkUrl?: string | null; data?: unknown }[] | undefined,
+  artistName: string,
+): SpotifyTrackArtistRef[] {
+  const exact = new Map<string, SpotifyTrackArtistRef>();
+  for (const row of results ?? []) {
+    const id = row.id?.match(/^spotify:(?:artist:)?([a-zA-Z0-9]{22})$/)?.[1];
+    if (!id || row.sourceId !== "spotify" || row.kind !== "artist"
+      || normalizeArtistLookup(row.title) !== normalizeArtistLookup(artistName)) continue;
+    const data = row.data as { followers?: number; topRelease?: string } | undefined;
+    exact.set(id, {
+      provider: "spotify", id, name: row.title, artworkUrl: row.artworkUrl,
+      followers: typeof data?.followers === "number" ? data.followers : undefined,
+      topRelease: typeof data?.topRelease === "string" ? data.topRelease : undefined,
+    });
+  }
+  return [...exact.values()];
+}
+
+export function savedAlbumArtistRef(
+  name: string,
+  tracks: readonly Track[],
+  availableSources: readonly SearchSourceState[],
+): ArtistRef | null {
+  const matching = tracks.filter(track => normalizeArtistLookup(track.artist) === normalizeArtistLookup(name));
+  const refs = new Map<string, ArtistRef>();
+  for (const track of matching) {
+    const credited = track.provider === "spotify"
+      ? completeSpotifyTrackCredits(track).filter(credit => normalizeArtistLookup(credit.name) === normalizeArtistLookup(name))
+      : [singleCatalogCreditedArtist(track, availableSources)];
+    for (const ref of credited) {
+      if (ref) refs.set(`${ref.provider}:${ref.id}`, ref);
+    }
+  }
+  return refs.size === 1 ? refs.values().next().value! : null;
 }
 
 /** Match composer name spellings when opening a composer's MusicBrainz or Spotify artist view. */

@@ -59,7 +59,7 @@ describe("ArtistPage", () => {
     };
   }
 
-  it("shows only credited releases when an artist links a Bandcamp label", async () => {
+  it("keeps a confirmed Bandcamp label outside the shared artist discography", async () => {
     const ref = artist("fixture", "Hermanos Gutiérrez");
     const related = labelRelease("1", "Credited release", "Hermanos Gutierrez");
     const other = labelRelease("2", "Another artist’s release", "Someone Else");
@@ -73,17 +73,10 @@ describe("ArtistPage", () => {
     });
     await settle();
     expect(getArtistReleases).toHaveBeenCalledWith(storefront, null);
-    expect([...target.querySelectorAll(".release-card .album-title")].map(item => item.textContent)).toEqual(["Credited release"]);
+    expect(target.querySelectorAll(".release-card .album-title")).toHaveLength(0);
     expect(target.querySelector('.artist-provider-menu a[href="https://fixture.bandcamp.com"]')).not.toBeNull();
     expect([...target.querySelectorAll(".artist-provider-menu button")].some(button => button.textContent === "Open in Bandcamp")).toBe(false);
-    target.querySelector<HTMLButtonElement>('[aria-label="Shared discography"]')!.click();
-    await settle();
-    const source = target.querySelector<HTMLSelectElement>('[aria-label="Source provider"]')!;
-    expect(source.querySelector('option[value="bandcamp"]')?.textContent).toBe("Bandcamp");
-    source.value = "bandcamp";
-    source.dispatchEvent(new Event("change", { bubbles: true }));
-    await settle();
-    expect([...target.querySelectorAll(".release-card .album-title")].map(item => item.textContent)).toEqual(["Credited release"]);
+
   });
 
   it("opens a Bandcamp label directly without exposing artist actions", async () => {

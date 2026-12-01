@@ -6,7 +6,7 @@
 
   let {
     title, artist, artwork, artworkLookup, layout, expanded, loading = false, playDisabled = false, playLabel = "Play album", playAccessibleName,
-    class: className = "", metadata, menu, tracks, status, onPlay, onTracks, onTitle,
+    class: className = "", metadata, menu, tracks, status, onPlay, onTracks, onTitle, onArtist,
   }: {
     title: string;
     artist: string;
@@ -26,6 +26,7 @@
     onPlay: () => void;
     onTracks: () => void;
     onTitle?: () => void;
+    onArtist?: () => void;
   } = $props();
 
   const trackRegion = $props.id();
@@ -67,7 +68,10 @@
     <div class="card-art" aria-hidden="true"><ArtworkImage urls={artwork} {artworkLookup} /></div>
     <div class="album-copy release-info">
       <button class="album-title" type="button" aria-expanded={onTitle ? undefined : expanded} aria-controls={onTitle ? undefined : trackRegion} onclick={onTitle ?? onTracks} onkeydown={handleShortcut}><strong title={title}>{title}</strong></button>
-      {#if artist}<span class="album-artist">{artist}</span>{/if}
+      {#if artist}
+        {#if onArtist}<button type="button" class="album-artist" onclick={onArtist}>{artist}</button>
+        {:else}<span class="album-artist">{artist}</span>{/if}
+      {/if}
       {@render metadata?.()}
     </div>
     <div class="album-actions release-actions">
@@ -99,6 +103,7 @@
   .album-copy { display:grid; flex:1 1 8rem; gap:.15rem; min-width:0; overflow-wrap:anywhere; }
   .album-title { width:fit-content; max-width:100%; padding:0; border:0; background:transparent; color:inherit; text-align:left; white-space:normal; overflow-wrap:anywhere; }
   .album-artist { color:var(--muted); font-size:.82rem; }
+  button.album-artist { justify-self:start; padding:0; border:0; background:none; text-align:left; text-decoration:underline; }
   .album-actions { display:flex; align-items:center; flex-wrap:wrap; gap:.3rem; min-width:0; }
   .album-actions > button { min-height:34px; padding-inline:.5rem; font-size:.78rem; }
   .release-menu summary { display:grid; place-items:center; box-sizing:border-box; min-width:34px; min-height:34px; padding-inline:.35rem; border:1px solid var(--border,var(--line)); border-radius:6px; background:var(--surface); cursor:pointer; list-style:none; }

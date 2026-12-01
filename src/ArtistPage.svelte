@@ -35,6 +35,8 @@
     activeTrack,
     artistName = null,
     initialArtistRef = null,
+    bandcampTrackOrigin = null,
+    onRetrySpotifyArtist,
     linkedArtistRefs = [],
     artistProviderOnly = false,
     initialSection = "overview",
@@ -312,6 +314,7 @@
     ...supplementalArtists.flatMap(artist => {
       const items = linkedReleasePages[artistCatalogKey(artist)]?.items ?? [];
       if (artist.provider !== "bandcamp") return items;
+      if (items.some(item => item.label)) return [];
       return items.filter(item => item.credits.some(credit => {
         const agreement = compareArtistNames(credit.name, selectedArtist?.name);
         return agreement === "canonical" || agreement === "accent-folded";
@@ -1461,6 +1464,14 @@
         </div>
       {/if}
     </div>
+  {/if}
+  {#if bandcampTrackOrigin}
+    <a class="secondary" href={bandcampTrackOrigin.url} target="_blank" rel="noreferrer">
+      {bandcampTrackOrigin.label ? `Label: ${bandcampTrackOrigin.name}` : `From ${bandcampTrackOrigin.name} on Bandcamp`} ↗
+    </a>
+  {/if}
+  {#if onRetrySpotifyArtist}
+    <button class="secondary" type="button" onclick={onRetrySpotifyArtist}>Spotify artist not resolved · Retry</button>
   {/if}
   {#if searchWarnings.length}<div class="notice">{#each searchWarnings as warning}<p>{warning}</p>{/each}</div>{/if}
 

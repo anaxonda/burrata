@@ -10,7 +10,7 @@ use crate::{
 
 pub(crate) const PROVIDER: &str = "bandcamp";
 const ALIAS_CACHE: &str = "artists.bandcamp.alias.v1";
-const PROFILE_CACHE: &str = "artists.bandcamp.catalog.v1";
+const PROFILE_CACHE: &str = "artists.bandcamp.catalog.v2";
 const NOMINATED_ALIAS_CACHE: &str = "artists.bandcamp.nominated-alias.v1";
 const VERIFIED_ALIAS_CACHE: &str = "artists.bandcamp.verified-alias.v1";
 const TTL: u64 = 30 * 60;

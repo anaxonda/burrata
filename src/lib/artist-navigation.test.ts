@@ -1,0 +1,56 @@
+import { describe, expect, it, vi } from "vitest";
+import { exactSpotifyArtistCandidates, resolveSpotifyTrackCredits, savedAlbumArtistRef } from "./artist-navigation";
+import { bandcampReleaseArtist } from "./artist-catalog";
+import type { Track } from "./types";
+
+const trackId = "1111111111111111111111";
+const wanted = "2222222222222222222222";
+const namesake = "3333333333333333333333";
+const track = {
+  id: `spotify:${trackId}`, provider: "spotify", providerId: trackId,
+  sourceUrl: `https://open.spotify.com/track/${trackId}`,
+  artist: "Gipsy Kings", title: "La Rumba de Nicolas", favorite: false, provenance: {},
+} satisfies Track;
+const verifiedCredits = {
+  provider: "spotify", providerId: trackId, artistCount: 1,
+  artists: [{ provider: "spotify", id: wanted, name: track.artist }],
+};
+const namesakes = [namesake, wanted].map(id => ({
+  id: `spotify:artist:${id}`, sourceId: "spotify", kind: "artist", title: track.artist,
+}));
+
+describe("artist navigation", () => {
+  it("accepts exact Bandcamp release links without accepting lookalikes or credentials", () => {
+    const origin = { provider: "bandcamp", id: "https://fixture-label.bandcamp.com" };
+    for (const kind of ["track", "album"]) {
+      expect(bandcampReleaseArtist(`${origin.id}/${kind}/fixture`)).toEqual(origin);
+    }
+    for (const url of [
+      "https://fixture-label.bandcamp.com:443/track/fixture",
+      "https://fixture-label.bandcamp.com/track/a/../fixture",
+      "https://fixture-label.bandcamp.com/track/fixture?",
+      "https://fixture-label.bandcamp.com/track/fixture#",
+      "https://fixture-label.bandcamp.com@other.example/track/fixture",
+      "https://fixture-label.bandcamp.com.other.example/track/fixture",
+      "https://fixture-label.bandcamp.com/music",
+    ]) expect(bandcampReleaseArtist(url)).toBeNull();
+  });
+
+  it("uses the exact track credit even when the artist name has two Spotify identities", async () => {
+    expect(exactSpotifyArtistCandidates(namesakes, track.artist).map(artist => artist.id)).toEqual([namesake, wanted]);
+    const readTrack = vi.fn(async () => ({ ...track, provenance: { catalog: verifiedCredits } }));
+    const choices = await resolveSpotifyTrackCredits(track, readTrack);
+    expect(readTrack).toHaveBeenCalledExactlyOnceWith(track);
+    expect(choices.map(artist => artist.id)).toEqual([wanted]);
+  });
+
+  it("uses matching cached navigation credits and rejects a changed saved name", async () => {
+    const cached = { ...track, provenance: { spotifyNavigationCredits: verifiedCredits } };
+    const readTrack = vi.fn(async () => cached);
+    expect((await resolveSpotifyTrackCredits(cached, readTrack)).map(artist => artist.id)).toEqual([wanted]);
+    expect(readTrack).not.toHaveBeenCalled();
+    expect(await resolveSpotifyTrackCredits({ ...track, artist: "Different Artist" }, readTrack)).toEqual([]);
+    expect(savedAlbumArtistRef(track.artist, [cached], [])?.id).toBe(wanted);
+    expect(savedAlbumArtistRef("Different Artist", [cached], [])).toBeNull();
+  });
+});

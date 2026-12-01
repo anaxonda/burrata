@@ -44,6 +44,27 @@ describe('saved library views', () => {
     expect(target.querySelector('[aria-label="Filter saved artists"]')).not.toBeNull();
   });
 
+  it('passes saved track credits from the album list and banner to the shared artist action', async () => {
+    const album = { ...albumVersion('album:fixture:credited', 'Saved album', saved.artist, 'musicbrainz', '2000'), trackCount: 1 };
+    const onOpenAlbumArtist = vi.fn();
+    const call = vi.fn(async (command: string) => command === 'list_library_entity_tracks'
+      ? { tracks: [saved], total: 1 } : { items: [album], total: 1 });
+    const browserState = { ...initialLibraryBrowserState(), tab: 'albums' as const };
+    const list = render({ browserState, call, onOpenAlbumArtist });
+    await settle();
+    list.target.querySelector<HTMLButtonElement>('button.album-artist')!.click();
+    await settle();
+    expect(onOpenAlbumArtist).toHaveBeenLastCalledWith(saved.artist, [saved]);
+    clearRendered();
+
+    const detail = render({ browserState: { ...browserState, entity: album }, call, onOpenAlbumArtist });
+    await settle();
+    detail.target.querySelector<HTMLButtonElement>('.artists button.artist-credit')!.click();
+    await settle();
+    expect(onOpenAlbumArtist).toHaveBeenCalledTimes(2);
+    expect(onOpenAlbumArtist).toHaveBeenLastCalledWith(saved.artist, [saved]);
+  });
+
   it('keeps a non-own-scrolling album in the outer scroll flow so Load more remains below it', async () => {
     const pageTracks = Array.from({ length: 200 }, (_, index) => ({
       ...saved, id: `fixture:page:${index + 1}`, providerId: `page:${index + 1}`, title: `Fixture track ${index + 1}`,
