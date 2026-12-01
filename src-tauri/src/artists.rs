@@ -446,6 +446,53 @@ impl ArtistService {
         }
     }
 
+    async fn lidarr_release_group(&self, id: &str) -> Option<Value> {
+        const CACHE: &str = "artists.release-group.lidarr.v1";
+        if let Ok(Some(data)) = self.store.get_provider_cache(CACHE, id) {
+            if data["id"].as_str() == Some(id) {
+                return Some(data);
+            }
+        }
+        let data = self.lidarr_get(&format!("album/{id}"), &[]).await.ok()?;
+        let group = crate::lidarr_metadata::release_group(&data, id)?;
+        let _ = self.store.set_provider_cache(CACHE, id, &group, LIST_TTL);
+        Some(group)
+    }
+
+    async fn aggregate_discogs_search(
+        &self,
+        query: &str,
+        kind: &str,
+        page_size: u32,
+        page: u32,
+        cache_key: &str,
+        token: Option<&str>,
+    ) -> Option<Result<Value, String>> {
+        let token = token.filter(|value| !value.trim().is_empty())?;
+        let query = [
+            ("q", query.to_owned()),
+            ("type", kind.into()),
+            ("per_page", page_size.to_string()),
+            ("page", page.to_string()),
+        ];
+        let namespace = if kind == "artist" {
+            "artists.search.discogs"
+        } else {
+            "albums.search.discogs"
+        };
+        Some(
+            self.discogs_json(
+                "database/search",
+                &query,
+                namespace,
+                cache_key,
+                SEARCH_TTL,
+                token,
+            )
+            .await,
+        )
+    }
+
     async fn lidarr_artist_search(&self, query: &str, limit: u32) -> Option<Value> {
         let cache_key = format!("{}:{limit}", query.to_lowercase());
         let cached = self
@@ -828,10 +875,18 @@ impl ArtistService {
         let mut total = None;
         let mut more = false;
         let mut provider_succeeded = false;
-        match self
-            .search_artists_for("musicbrainz", query, page, page_size, credentials)
-            .await
-        {
+        let (musicbrainz, discogs) = tokio::join!(
+            self.search_artists_for("musicbrainz", query, page, page_size, credentials),
+            self.aggregate_discogs_search(
+                query,
+                "artist",
+                page_size,
+                page,
+                &cache_id,
+                credentials.discogs_token.as_deref()
+            ),
+        );
+        match musicbrainz {
             Ok(data) => {
                 provider_succeeded = true;
                 total = data.total;
@@ -845,28 +900,8 @@ impl ArtistService {
             }
             Err(error) => warnings.push(format!("MusicBrainz artist search failed: {error}")),
         }
-        if let Some(token) = credentials
-            .discogs_token
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-        {
-            let discogs_query = vec![
-                ("q", query.to_owned()),
-                ("type", "artist".into()),
-                ("per_page", page_size.to_string()),
-                ("page", page.to_string()),
-            ];
-            match self
-                .discogs_json(
-                    "database/search",
-                    &discogs_query,
-                    "artists.search.discogs",
-                    &cache_id,
-                    SEARCH_TTL,
-                    token,
-                )
-                .await
-            {
+        if let Some(discogs) = discogs {
+            match discogs {
                 Ok(data) => {
                     provider_succeeded = true;
                     if let Some(items) = data["results"].as_array() {
@@ -1116,45 +1151,33 @@ impl ArtistService {
         let mut warnings = credentials.warnings.clone();
         // Paginated callers need authoritative MusicBrainz totals. A one-page
         // candidate lookup can use Lidarr but must retain its incompleteness.
-        match self
-            .search_albums_for_impl(
+        let (musicbrainz, discogs) = tokio::join!(
+            self.search_albums_for_impl(
                 "musicbrainz",
                 query,
                 page,
                 credentials,
                 !candidate_mode,
-                candidate_mode,
-            )
-            .await
-        {
+                candidate_mode
+            ),
+            self.aggregate_discogs_search(
+                query,
+                "release",
+                PAGE_SIZE,
+                page,
+                &cache_key,
+                credentials.discogs_token.as_deref()
+            ),
+        );
+        match musicbrainz {
             Ok(data) => {
                 has_more |= data.next_page.is_some();
                 items.extend(data.items);
             }
             Err(error) => warnings.push(format!("MusicBrainz album search failed: {error}")),
         }
-        if let Some(token) = credentials
-            .discogs_token
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-        {
-            let discogs_query = vec![
-                ("q", query.to_owned()),
-                ("type", "release".into()),
-                ("per_page", PAGE_SIZE.to_string()),
-                ("page", page.to_string()),
-            ];
-            match self
-                .discogs_json(
-                    "database/search",
-                    &discogs_query,
-                    "albums.search.discogs",
-                    &cache_key,
-                    SEARCH_TTL,
-                    token,
-                )
-                .await
-            {
+        if let Some(discogs) = discogs {
+            match discogs {
                 Ok(data) => {
                     if let Some(results) = data["results"].as_array() {
                         items.extend(results.iter().filter_map(parse_discogs_release));
@@ -3092,15 +3115,7 @@ impl ArtistService {
                         // the edition. Skip the request when the catalog row
                         // already identifies a joint or various-artist release.
                         let lidarr = if lidarr_supports_release_credits(&release.credits) {
-                            self.lidarr_get(&format!("album/{}", release.release.id), &[])
-                                .await
-                                .ok()
-                                .and_then(|data| {
-                                    crate::lidarr_metadata::release_group(
-                                        &data,
-                                        &release.release.id,
-                                    )
-                                })
+                            self.lidarr_release_group(&release.release.id).await
                         } else {
                             None
                         };
@@ -7957,6 +7972,84 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn lidarr_release_group_reuses_validated_response_and_searches_in_parallel() {
+        use axum::{routing::get, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::Barrier;
+
+        const GROUP: &str = "00000000-0000-4000-8000-000000000001";
+        let album_calls = Arc::new(AtomicUsize::new(0));
+        let calls = album_calls.clone();
+        let both_requests = Arc::new(Barrier::new(2));
+        let lidarr_barrier = both_requests.clone();
+        let app = Router::new()
+            .route("/lidarr/album/{id}", get(move || {
+                let calls = calls.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    Json(json!({
+                        "id": GROUP, "title": "Fixture Album",
+                        "artistid": "00000000-0000-4000-8000-000000000002",
+                        "artists": [{"id":"00000000-0000-4000-8000-000000000002","artistname":"Artist","links":[]}],
+                        "Releases": [{"Id":"00000000-0000-4000-8000-000000000003","Status":"Official",
+                            "ReleaseDate":"2020-01-01","TrackCount":1,"Media":[{"Position":1}],
+                            "Tracks":[{"Id":"00000000-0000-4000-8000-000000000004",
+                                "RecordingId":"00000000-0000-4000-8000-000000000005",
+                                "ArtistId":"00000000-0000-4000-8000-000000000002",
+                                "TrackName":"Song","MediumNumber":1,"TrackPosition":1}]}]
+                    }))
+                }
+            }))
+            .route("/lidarr/search/album", get(move || {
+                let barrier = lidarr_barrier.clone();
+                async move {
+                    barrier.wait().await;
+                    Json(json!([{"id":GROUP,"title":"Fixture Album",
+                        "artistid":"00000000-0000-4000-8000-000000000002",
+                        "artists":[{"id":"00000000-0000-4000-8000-000000000002","artistname":"Artist","links":[]}]}]))
+                }
+            }))
+            .route("/database/search", get(move || {
+                let barrier = both_requests.clone();
+                async move {
+                    barrier.wait().await;
+                    Json(json!({"results":[],"pagination":{"pages":1}}))
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&temp.path().join("lidarr.sqlite")).unwrap());
+        let mut service = ArtistService::new(store).unwrap();
+        service.endpoints.lidarr = format!("http://{address}/lidarr/");
+        service.endpoints.discogs = format!("http://{address}");
+        let started = std::time::Instant::now();
+        let cold = service.lidarr_release_group(GROUP).await.unwrap();
+        let cold_ms = started.elapsed().as_millis();
+        let started = std::time::Instant::now();
+        let warm = service.lidarr_release_group(GROUP).await.unwrap();
+        let warm_ms = started.elapsed().as_millis();
+        assert_eq!(cold, warm);
+        assert_eq!(album_calls.load(Ordering::Relaxed), 1);
+        eprintln!("lidarr release-group fixture cold_ms={cold_ms} warm_ms={warm_ms}");
+        let credentials = ArtistCredentials {
+            discogs_token: Some("fixture".into()),
+            ..ArtistCredentials::default()
+        };
+        let page = tokio::time::timeout(
+            Duration::from_secs(3),
+            service.search_album_candidates("concurrent candidate", &credentials),
+        )
+        .await
+        .expect("both independent requests must be admitted together")
+        .unwrap();
+        assert_eq!(page.items.len(), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn album_search_routes_complete_aggregate_and_reuses_warm_musicbrainz() {
         use axum::{extract::Query, routing::get, Json, Router};
         use std::collections::HashMap;
@@ -9764,7 +9857,7 @@ mod tests {
         let seen_discogs = Arc::new(std::sync::Mutex::new(String::new()));
         let observed_path = seen_discogs.clone();
         let server = tokio::spawn(async move {
-            for index in 0..2 {
+            for _ in 0..2 {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut request = Vec::new();
                 let mut chunk = [0u8; 1024];
@@ -9780,11 +9873,7 @@ mod tests {
                 }
                 let request = String::from_utf8_lossy(&request);
                 let route = request.lines().next().unwrap_or_default().to_owned();
-                let (status, body) = if index == 0 {
-                    assert!(
-                        route.starts_with("GET /ws/2/artist?"),
-                        "unexpected MusicBrainz URL: {route}"
-                    );
+                let (status, body) = if route.starts_with("GET /ws/2/artist?") {
                     (
                         "200 OK",
                         json!({
@@ -9793,6 +9882,10 @@ mod tests {
                         }),
                     )
                 } else {
+                    assert!(
+                        route.starts_with("GET /database/search?"),
+                        "unexpected fixture URL: {route}"
+                    );
                     *observed_path.lock().unwrap() = route.clone();
                     ("404 Not Found", json!({"message":"Not Found"}))
                 };

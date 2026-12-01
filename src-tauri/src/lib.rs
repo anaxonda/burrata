@@ -146,6 +146,7 @@ mod source_preparation;
 mod spotify_catalog_identity;
 mod spotify_mb_crosswalk;
 mod staged_recognition;
+mod startup_phases;
 pub mod storage;
 pub mod stream_analysis;
 mod subsonic;
@@ -1696,12 +1697,33 @@ async fn scan_local_playlists(
         .await
         .map_err(|e| e.to_string())?
 }
+#[derive(Default)]
+struct StartupPlaylistWatcher {
+    stopping: bool,
+    watcher: Option<playlist_watch::PlaylistWatcher>,
+}
+
+async fn wait_for_startup_readiness(readiness: &std::sync::atomic::AtomicBool) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !readiness.load(std::sync::atomic::Ordering::Acquire)
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    startup_phases::mark(startup_phases::Phase::DeferredWorkStarted);
+}
+
 #[tauri::command]
 fn playlist_watcher_running(state: State<'_, AppState>) -> bool {
     let running = state
         .playlist_watcher
         .lock()
-        .map(|watcher| watcher.as_ref().is_some_and(|watcher| watcher.is_running()))
+        .map(|state| {
+            state
+                .watcher
+                .as_ref()
+                .is_some_and(|watcher| watcher.is_running())
+        })
         .unwrap_or(false);
     if std::env::var_os("BURRATA_PERF_TRACE").is_some() {
         eprintln!("[perf] playlist_sync.watcher_health running={running}");
@@ -4079,7 +4101,7 @@ pub(crate) struct AppState {
     loudness_analysis_jobs: Arc<loudness_manager::LoudnessAnalysisJobs>,
     waveform_analysis_jobs: Arc<waveform_analysis::WaveformAnalysisJobs>,
     history: Arc<playback_history::PlaybackHistory>,
-    playlist_watcher: std::sync::Mutex<Option<playlist_watch::PlaylistWatcher>>,
+    playlist_watcher: Arc<std::sync::Mutex<StartupPlaylistWatcher>>,
     provider_reads: Arc<provider_read_requests::ProviderReadRequests>,
     sort_availability_backfill: Arc<SortAvailabilityBackfill>,
     backup_frontend_preference_session_id: String,
@@ -10817,7 +10839,14 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
     }))
 }
 
+/// Mark entry into the desktop executable before CLI mode selection.
+#[doc(hidden)]
+pub fn mark_process_start() {
+    startup_phases::begin();
+}
+
 pub fn run() {
+    startup_phases::begin();
     // Opt-in diagnostic; default builds install no logger and alter no protocol behavior.
     artwork_protocol_trace::initialize();
     if let Some(link) = launch_spotify_link(std::env::args().skip(1)) {
@@ -10851,6 +10880,7 @@ pub fn run() {
             startup_mark("setup.begin");
             let import_drops = Arc::new(import_drop::ImportDropRegistry::default());
             if let Some(main_window) = app.get_webview_window("main") {
+                startup_phases::mark(startup_phases::Phase::WindowCreated);
                 let registry = import_drops.clone();
                 let event_window = main_window.clone();
                 main_window.on_window_event(move |event| {
@@ -10934,7 +10964,7 @@ pub fn run() {
 
             startup_mark("store.open.begin");
             let store =
-                Arc::new(Store::open(&dir.join("burrata.sqlite")).map_err(std::io::Error::other)?);
+                Arc::new(Store::open_observed(&dir.join("burrata.sqlite"), startup_phases::mark).map_err(std::io::Error::other)?);
             if let factory_reset::Startup::ApplyCredentials { quarantine } = reset_at_startup {
                 let mut warnings = connections::reset_profile_credentials(&store, default_profile)
                     .map_err(std::io::Error::other)?;
@@ -11144,13 +11174,7 @@ pub fn run() {
                     let worker_started = std::time::Instant::now();
                     // The UI readiness signal starts deferred maintenance. A bounded
                     // fallback keeps headless/API-only launches from starving forever.
-                    let readiness_deadline = tokio::time::Instant::now()
-                        + std::time::Duration::from_secs(30);
-                    while !readiness.load(std::sync::atomic::Ordering::Acquire)
-                        && tokio::time::Instant::now() < readiness_deadline
-                    {
-                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                    }
+                    wait_for_startup_readiness(&readiness).await;
                     let mut playback_updates = playback_state.subscribe();
                     let selection_store = facts_store.clone();
                     let selected = run_after_foreground_idle(
@@ -11231,12 +11255,13 @@ pub fn run() {
             jellyfin.set_base_url(browser.base_url());
             webview_audio_transport.set_base_url(browser.base_url());
             webview_audio_transcoder.set_base_url(browser.base_url());
-            let playlist_watcher = match playlist_watch::PlaylistWatcher::start(app.handle().clone(), store.clone(), history.clone()) { Ok(watcher) => Some(watcher), Err(error) => { diagnostics.push(error); None } };
+            let playlist_watcher = Arc::new(std::sync::Mutex::new(StartupPlaylistWatcher::default()));
             // Opening the app must not enqueue a bulk file-retag pass. Current
             // playback analysis uses resource-bound caches; explicit tagging
             // and newly acquired-file processing keep their separate actions.
             let startup_diagnostics = Arc::new(std::sync::Mutex::new(diagnostics));
             {
+<<<<<<< HEAD
                 let store = store.clone();
                 let automation = automation.clone();
                 let readiness = startup_readiness.clone();
@@ -11263,6 +11288,37 @@ pub fn run() {
                 });
             }
 
+=======
+                let app = app.handle().clone();
+                let store = store.clone();
+                let history = history.clone();
+                let readiness = startup_readiness.clone();
+                let watcher_state = playlist_watcher.clone();
+                let diagnostics = startup_diagnostics.clone();
+                tauri::async_runtime::spawn(async move {
+                    wait_for_startup_readiness(&readiness).await;
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if watcher_state.lock().map_or(true, |state| state.stopping) {
+                            return;
+                        }
+                        match playlist_watch::PlaylistWatcher::start(app, store, history) {
+                            Ok(watcher) => {
+                                if let Ok(mut state) = watcher_state.lock() {
+                                    if !state.stopping {
+                                        state.watcher = Some(watcher);
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                if let Ok(mut diagnostics) = diagnostics.lock() {
+                                    diagnostics.push(error);
+                                }
+                            }
+                        }
+                    }).await;
+                });
+            }
+>>>>>>> 402b984
             let sort_availability_backfill = Arc::new(SortAvailabilityBackfill::new(store.clone(), playback.clone(), playback_resolution.clone(), app.handle().clone()));
             // Fill library search text for listings saved before it existed; the
             // worker yields to playback startup and stops once nothing is stale.
@@ -11357,7 +11413,11 @@ pub fn run() {
             }
             // Throttled, pausable; waits well after startup before its first lookup.
             playlist_enrichment::start(acquisition.clone());
+<<<<<<< HEAD
             app.manage(AppState { discovery, autotag, store, organize_download_jobs: Arc::default(), _profile_lock: profile_lock, profile_dir: dir, factory_reset_freeze: Arc::default(), backup_manager, import_drops, directory_browser, automation, playback, _system_media: system_media, #[cfg(target_os = "linux")] _mpris: mpris, local_audio, subsonic, jellyfin, webview_audio_transport, webview_audio_transcoder, acquisition, diagnostics: startup_diagnostics, browser, managed_provider_session, playback_provider_session_status, remote_playlists, preview_warmup_cancel:std::sync::Mutex::new(None), playback_resolution, startup_readiness, webview_identification: webview_identification::WebViewIdentification::default(), connections, artists, analysis, analysis_selection_jobs: analysis_selection::AnalysisSelectionJobs::new(), stream_analysis_selection_jobs: analysis_stream_selection::SelectedStreamAnalysisJobs::new(), loudness_analysis_jobs: Arc::default(), waveform_analysis_jobs: Arc::default(), history, playlist_watcher: std::sync::Mutex::new(playlist_watcher), provider_reads: Arc::new(provider_read_requests::ProviderReadRequests::default()), sort_availability_backfill, backup_frontend_preference_session_id });
+=======
+            app.manage(AppState { discovery, autotag, store, _profile_lock: profile_lock, profile_dir: dir, factory_reset_freeze: Arc::default(), backup_manager, import_drops, directory_browser, automation, playback, _system_media: system_media, #[cfg(target_os = "linux")] _mpris: mpris, local_audio, subsonic, jellyfin, webview_audio_transport, webview_audio_transcoder, acquisition, diagnostics: startup_diagnostics, browser, managed_provider_session, playback_provider_session_status, remote_playlists, preview_warmup_cancel:std::sync::Mutex::new(None), playback_resolution, startup_readiness, webview_identification: webview_identification::WebViewIdentification::default(), connections, artists, analysis, analysis_selection_jobs: analysis_selection::AnalysisSelectionJobs::new(), stream_analysis_selection_jobs: analysis_stream_selection::SelectedStreamAnalysisJobs::new(), loudness_analysis_jobs: Arc::default(), waveform_analysis_jobs: Arc::default(), history, playlist_watcher, provider_reads: Arc::new(provider_read_requests::ProviderReadRequests::default()), sort_availability_backfill, backup_frontend_preference_session_id });
+>>>>>>> 402b984
             startup_mark("setup.end");
             Ok(())
         })
@@ -11522,15 +11582,18 @@ pub fn run() {
             // main thread, so a slow one here is UI-freezing work to move off it.
             let trace = std::env::var("BURRATA_STARTUP_TRACE").is_ok_and(|value| value == "1");
             move |invoke: tauri::ipc::Invoke| {
-                if !trace {
-                    return handler(invoke);
-                }
-                let command = invoke.message.command().to_owned();
-                let started = std::time::Instant::now();
+                let trace_start = trace.then(|| {
+                    (invoke.message.command().to_owned(), std::time::Instant::now())
+                });
                 let handled = handler(invoke);
-                let elapsed = started.elapsed().as_millis();
-                if elapsed >= 50 {
-                    eprintln!("[startup] main_thread_command command={command} elapsed_ms={elapsed}");
+                if handled {
+                    startup_phases::mark_ipc_served();
+                }
+                if let Some((command, started)) = trace_start {
+                    let elapsed = started.elapsed().as_millis();
+                    if elapsed >= 50 {
+                        eprintln!("[startup] main_thread_command command={command} elapsed_ms={elapsed}");
+                    }
                 }
                 handled
             }
@@ -11545,7 +11608,11 @@ pub fn run() {
                 if let Err(error) = tauri::async_runtime::block_on(state.playback.shutdown_identification_for_exit()) { eprintln!("Recognition shutdown: {error}"); }
                 if let Err(error) = tauri::async_runtime::block_on(state.webview_identification.shutdown_for_exit()) { eprintln!("WebView recognition shutdown: {error}"); }
                 state.managed_provider_session.shutdown();
-                if let Ok(mut watcher) = state.playlist_watcher.lock() { watcher.take(); }
+                let watcher = state.playlist_watcher.lock().ok().and_then(|mut state| {
+                    state.stopping = true;
+                    state.watcher.take()
+                });
+                drop(watcher);
                 state.browser.shutdown();
                 if let Some(manager)=youtube_support::global(){tauri::async_runtime::block_on(manager.shutdown_for_exit()).ok();}
             }
