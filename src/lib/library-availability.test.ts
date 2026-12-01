@@ -7,8 +7,11 @@ const baseTrack: Track = {
   id: "spotify:track-1",
   provider: "spotify",
   providerId: "track-1",
+  sourceUrl: "https://open.spotify.com/track/track-1",
   artist: "Lamomali",
   title: "Bel ami",
+  favorite: false,
+  provenance: {},
   localAvailability: "available",
 };
 

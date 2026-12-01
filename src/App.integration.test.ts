@@ -8,6 +8,7 @@ import type { TrackSortAvailability } from "./lib/track-sort-availability";
 import { streamAudioVariantIdentity, streamSourceIdentitySha256 } from "./lib/stream-media-analysis";
 import { prepareObservedWaveformBinding } from "./lib/observed-waveform-cache";
 import { LIVE_MEASUREMENT_CACHE_NAMESPACE, liveMeasurementCacheKey, type LiveMeasurementCacheRecord } from "./lib/live-measurement-cache";
+import { FIXED_RESOLVER_FAILURES } from "./lib/playback-failure";
 
 const mocks = vi.hoisted(() => ({ call: vi.fn(), listen: vi.fn(), captureRadioPcm: vi.fn(), isDesktop: true }));
 vi.mock("./lib/api", () => ({
