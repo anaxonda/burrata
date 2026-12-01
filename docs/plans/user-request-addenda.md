@@ -178,3 +178,21 @@ A playlist "Gia Fu // Sueño Afro-Cubano (vinyl session) — Chapters (82b3247d)
   - Animate with transform or width only. Content reflows without jank, there's no layout shift in the player bar, and focus moves sensibly with correct aria-expanded/aria-controls.
 - **Owner:** agy, together with the item 4 frontend `App.svelte` work (it's the shell layout). Fixtures cover a wide-window collapse and expand, persistence across reload, narrow auto-collapse, keyboard shortcut and accessibility.
 - **Order revision (user, 2026-12-01):** the crate split starts once the in-flight Rust branches are merged (a Rust-only freeze). Frontend work runs in parallel. Item 4's Rust part is already done (backend speed, in integration-2).
+
+## Addendum 12: Mi Gente 28 s start, diagnosis and fix (2026-12-01; codex4, approved)
+- **Cause:**
+  - the initial startup used nearly the whole 20 s window;
+  - a startup "source rescue" then granted a **fresh 10 s window** (`playback.rs` `restart_deadline`) instead of using the original deadline;
+  - the rescue's new generation was also reported to the automation waiter as **"superseded"**, because the rescue doesn't count as a recovery.
+  - The S4 recorded-acquisition attempt (a cap of min(6 s, a third of the remaining time)) and a possible late Beatport refresh add seconds, but don't explain the ~25 s outside extraction.
+- **Fix (in progress, codex4, branch `codex4-mi-gente`):**
+  1. **One absolute first-audio deadline** carried from the play through the resolver, rescue and decoder. For missing-download automatic playback, **reserve part of the window for an alternate provider** and hand off early when the primary stalls. Explicit sources and post-first-audio recovery are unchanged.
+  2. **The rescue is an owned restart of the same operation**, so the original waiter gets the real first-audio or terminal receipt, never a false "superseded". A genuine new play still supersedes.
+  3. **S4 is tried at most once per operation**, using a per-operation marker, and keeps its sub-budget. Beatport refresh happens only when it can still help within the budget.
+  4. **Phase timestamps** per operation and generation: preflight, S4, searches, catalog refresh, extraction, verification, source ready, rescue, first PCM.
+  5. **Matching policy is unchanged.** For the low-confidence SoundCloud accept, record the evidence origin (uploader versus structured credit) in the sanitized receipt, as diagnostics only.
+- **Fixtures:**
+  - an offline Mi Gente case (deleted file, 307 s asset duration, a stalled first source, then SoundCloud with ~3 s extraction) → **first PCM within the original 20 s**;
+  - all sources stalled → one deadline result, with no fresh window and no late audio;
+  - a real rescue transition → no false "superseded", while a genuine new play still supersedes.
+- **Acceptance:** a live re-check of Mi Gente on the installed app, with first audio well under 20 s.
