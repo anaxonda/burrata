@@ -2,13 +2,12 @@
 use crate::{
     artists::{ArtistCredentials, ArtistRef, ArtistReleaseRef, ArtistSearchResult},
     catalog_artist_corroboration::{
-        self as corroboration, ArtistLinkingSettings, Candidate, CandidatePreview,
-        CatalogEvidence, Proof, RecordingEvidence, ReleaseEvidence, Resolution,
+        self as corroboration, ArtistLinkingSettings, Candidate, CandidatePreview, CatalogEvidence,
+        Proof, RecordingEvidence, ReleaseEvidence, Resolution,
     },
     catalog_artist_crosswalk,
     discovery::DiscoveryRequest,
     models::Track,
-    storage::artist_links::AutoArtistLinkRecord,
     AppState,
 };
 use futures_util::{stream, StreamExt};
@@ -20,7 +19,6 @@ const DAY: u64 = 24 * 60 * 60;
 const REVERIFY_INTERVAL_SECONDS: u64 = 7 * DAY;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const EVIDENCE_CONCURRENCY: usize = 4;
-const MATCH_CACHE: &str = "artists.navigation.corroboration.v2";
 const EVIDENCE_CACHE: &str = "artists.navigation.corroboration-evidence.v2";
 
 const PROVIDERS: &[&str] = &[
@@ -61,6 +59,7 @@ pub(crate) struct ArtistLinkPreview {
     pub anchor: ArtistRef,
     pub name: String,
     pub providers: BTreeMap<String, Vec<CandidatePreview>>,
+    pub unavailable_providers: Vec<String>,
 }
 
 fn provider_identity(provider: &str, id: &str) -> bool {
@@ -106,19 +105,27 @@ async fn candidates(
     state: &AppState,
     provider: &str,
     query: &str,
-) -> Result<Vec<ArtistSearchResult>, String> {
+) -> Result<(Vec<ArtistSearchResult>, bool), String> {
     if !PROVIDERS.contains(&provider) || query.trim().is_empty() || query.chars().count() > 120 {
         return Err("Invalid artist navigation search".into());
     }
     match provider {
-        "spotify" => Ok(bounded(
-            "Spotify artist search",
-            state.remote_playlists.navigation_artist_search(query),
-        )
-        .await?
-        .into_iter()
-        .map(|row| search_row(provider, row.id, row.name, row.url, row.artwork_url, false))
-        .collect()),
+        "spotify" => {
+            let rows = bounded(
+                "Spotify artist search",
+                state.remote_playlists.navigation_artist_search(query),
+            )
+            .await?;
+            let complete = rows.len() < 5;
+            Ok((
+                rows.into_iter()
+                    .map(|row| {
+                        search_row(provider, row.id, row.name, row.url, row.artwork_url, false)
+                    })
+                    .collect(),
+                complete,
+            ))
+        }
         "bandcamp" => {
             let page = bounded(
                 "Bandcamp artist search",
@@ -136,23 +143,26 @@ async fn candidates(
                 ),
             )
             .await?;
-            Ok(page
-                .results
-                .into_iter()
-                .filter_map(|row| {
-                    let url = row.url?;
-                    let origin = crate::bandcamp_artist_http::native_artist_origin(&url)?;
-                    Some(search_row(
-                        provider,
-                        origin.origin().ascii_serialization(),
-                        row.title,
-                        url,
-                        row.artwork_url,
-                        row.data["isLabel"].as_bool().unwrap_or(false),
-                    ))
-                })
-                .take(5)
-                .collect())
+            let complete = page.results.len() < 5;
+            Ok((
+                page.results
+                    .into_iter()
+                    .filter_map(|row| {
+                        let url = row.url?;
+                        let origin = crate::bandcamp_artist_http::native_artist_origin(&url)?;
+                        Some(search_row(
+                            provider,
+                            origin.origin().ascii_serialization(),
+                            row.title,
+                            url,
+                            row.artwork_url,
+                            row.data["isLabel"].as_bool().unwrap_or(false),
+                        ))
+                    })
+                    .take(5)
+                    .collect(),
+                complete,
+            ))
         }
         _ => {
             let credentials = if provider == "discogs" {
@@ -160,14 +170,25 @@ async fn candidates(
             } else {
                 ArtistCredentials::default()
             };
-            Ok(bounded(
+            let page = bounded(
                 "Catalog artist search",
-                state
-                    .artists
-                    .search_artists_for(provider, query, 1, 5, &credentials),
+                state.artists.search_artists_for(
+                    provider,
+                    query,
+                    1,
+                    if provider == "musicbrainz" { 25 } else { 5 },
+                    &credentials,
+                ),
             )
-            .await?
-            .results)
+            .await?;
+            if !page.warnings.is_empty() && page.results.is_empty() {
+                return Err("Artist search is unavailable".into());
+            }
+            let complete = !page.has_more
+                && page.total.map_or(page.results.len() < 5, |total| {
+                    total as usize == page.results.len()
+                });
+            Ok((page.results, complete))
         }
     }
 }
@@ -179,6 +200,7 @@ pub(crate) async fn suggestions(
 ) -> Result<Vec<Suggestion>, String> {
     Ok(candidates(state, provider, query)
         .await?
+        .0
         .into_iter()
         .take(5)
         .filter(|row| row.artist_type.as_deref() != Some("Label"))
@@ -228,24 +250,6 @@ fn recording(track: Track) -> RecordingEvidence {
     }
 }
 
-fn proof_from_auto_record(record: &AutoArtistLinkRecord) -> Proof {
-    let titles = record.matched_titles.clone();
-    match record.evidence_kind.as_str() {
-        "X" => Proof::X { sources: titles },
-        "I" | "E1" => Proof::I { isrcs: titles },
-        "R1" => Proof::R1 { releases: titles },
-        "R2" | "E2" => Proof::R2 { releases: titles },
-        "T2" => Proof::T2 { recordings: titles },
-        "T3" | "E3" => Proof::T3 { recordings: titles },
-        _ => Proof::U {
-            reason: titles
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| "cached_auto_link".into()),
-        },
-    }
-}
-
 async fn evidence(state: &AppState, artist: &ArtistRef) -> Result<CachedEvidence, String> {
     let provider = artist.provider.as_str();
     let mut catalog = CatalogEvidence::default();
@@ -254,7 +258,9 @@ async fn evidence(state: &AppState, artist: &ArtistRef) -> Result<CachedEvidence
         "spotify" => {
             catalog.releases = bounded(
                 "Spotify artist releases",
-                state.remote_playlists.navigation_artist_releases(&artist.id),
+                state
+                    .remote_playlists
+                    .navigation_artist_releases(&artist.id),
             )
             .await?
             .into_iter()
@@ -335,11 +341,9 @@ async fn evidence(state: &AppState, artist: &ArtistRef) -> Result<CachedEvidence
         "monochrome" => {
             let page = bounded(
                 "Monochrome releases",
-                state.artists.get_artist_discography(
-                    artist,
-                    None,
-                    &ArtistCredentials::default(),
-                ),
+                state
+                    .artists
+                    .get_artist_discography(artist, None, &ArtistCredentials::default()),
             )
             .await?;
             catalog.releases = releases(page.items, provider);
@@ -352,34 +356,23 @@ async fn evidence(state: &AppState, artist: &ArtistRef) -> Result<CachedEvidence
     Ok(CachedEvidence { is_label, catalog })
 }
 
-async fn check_musicbrainz_name_uniqueness(
-    state: &AppState,
-    name: &str,
-    aliases: &[String],
-) -> Option<bool> {
-    let key = format!("mb-unique:{}", crate::recording_identity::search_fold(name));
-    if let Ok(Some(cached)) = state.store.get_provider_cache(EVIDENCE_CACHE, &key) {
-        if let Some(unique) = cached["unique"].as_bool() {
-            return Some(unique);
-        }
-    }
-    let rows = candidates(state, "musicbrainz", name).await.ok()?;
-    let matching = rows
+async fn check_musicbrainz_name_uniqueness(state: &AppState, seed: &Seed) -> Result<bool, String> {
+    let (rows, complete) = bounded(
+        "MusicBrainz artist name search",
+        state.artists.navigation_musicbrainz_name_search(&seed.name),
+    )
+    .await?;
+    let matches = rows
         .iter()
-        .filter(|row| {
-            row.artist.provider == "musicbrainz"
-                && row.artist_type.as_deref() != Some("Label")
-                && corroboration::name_matches(name, aliases, &row.name)
-        })
-        .count();
-    let unique = matching == 1;
-    let _ = state
-        .store
-        .set_provider_cache(EVIDENCE_CACHE, &key, &json!({ "unique": unique }), DAY);
-    Some(unique)
+        .filter(|row| corroboration::name_matches(&seed.name, &[], &row.name))
+        .map(|row| row.artist.id.as_str())
+        .collect::<std::collections::HashSet<_>>();
+    Ok(complete
+        && matches.len() == 1
+        && (seed.artist.provider != "musicbrainz" || matches.contains(seed.artist.id.as_str())))
 }
 
-fn direct_cross_ref_candidate(provider: &str, seed: &Seed) -> Option<Candidate> {
+fn direct_cross_ref_artist(provider: &str, seed: &Seed) -> Option<ArtistRef> {
     let expected = match provider {
         "discogs" => seed.catalog.external_urls.iter().find_map(|raw| {
             let url = url::Url::parse(raw).ok()?;
@@ -394,14 +387,13 @@ fn direct_cross_ref_candidate(provider: &str, seed: &Seed) -> Option<Candidate> 
         }),
         "spotify" => seed.catalog.external_urls.iter().find_map(|raw| {
             let url = url::Url::parse(raw).ok()?;
-            (url.host_str() == Some("open.spotify.com"))
-                .then(|| {
-                    url.path()
-                        .trim_end_matches('/')
-                        .strip_prefix("/artist/")
-                        .filter(|id| !id.is_empty())
-                        .map(str::to_owned)
-                })?
+            (url.host_str() == Some("open.spotify.com")).then(|| {
+                url.path()
+                    .trim_end_matches('/')
+                    .strip_prefix("/artist/")
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+            })?
         }),
         "bandcamp" => seed.catalog.external_urls.iter().find_map(|raw| {
             crate::bandcamp_artist_http::native_artist_origin(raw)
@@ -424,16 +416,9 @@ fn direct_cross_ref_candidate(provider: &str, seed: &Seed) -> Option<Candidate> 
         }),
         _ => None,
     }?;
-    Some(Candidate {
-        artist: ArtistRef {
-            provider: provider.to_owned(),
-            id: expected,
-        },
-        name: seed.name.clone(),
-        is_label: false,
-        official_channel: false,
-        same_name_count_in_provider: 1,
-        catalog: None,
+    Some(ArtistRef {
+        provider: provider.to_owned(),
+        id: expected,
     })
 }
 
@@ -442,22 +427,42 @@ async fn gather_provider_candidates(
     seed: &Seed,
     provider: &str,
     write_cache: bool,
-) -> Result<(Vec<Candidate>, Option<bool>), String> {
-    let rows = candidates(state, provider, &seed.name).await?;
+) -> Result<(Vec<Candidate>, bool), String> {
+    let (mut rows, complete) = candidates(state, provider, &seed.name).await?;
+    let direct = direct_cross_ref_artist(provider, seed);
+    let mut evidence_budget = 1;
+    if let Some(direct) = direct {
+        if !rows.iter().any(|row| row.artist == direct) {
+            let credentials = crate::artist_credentials(state.connections.clone()).await?;
+            let profile = bounded(
+                "Linked artist profile",
+                state.artists.get_artist_profile(&direct, &credentials),
+            )
+            .await?;
+            if profile.artist.artist != direct {
+                return Err("Linked profile returned a different artist ID".into());
+            }
+            evidence_budget = 0;
+            rows.push(profile.artist);
+        }
+    }
     let mut seen = std::collections::HashSet::new();
     let mut matching = Vec::new();
-    for row in rows.into_iter().take(5) {
+    for row in rows {
         if row.artist.provider != provider
             || !provider_identity(provider, &row.artist.id)
-            || row.artist_type.as_deref() == Some("Label")
-            || !corroboration::name_matches(&seed.name, &seed.aliases, &row.name)
+            || (write_cache && row.artist_type.as_deref() == Some("Label"))
+            || (write_cache && !corroboration::name_matches(&seed.name, &[], &row.name))
             || !seen.insert(row.artist.id.clone())
         {
             continue;
         }
         matching.push(row);
     }
-    let same_name_count = matching.len();
+    let same_name_count = matching
+        .iter()
+        .filter(|row| corroboration::name_matches(&seed.name, &[], &row.name))
+        .count();
     let mut roster: Vec<Candidate> = Vec::new();
 
     // Cached reads for all matching rows first, plus at most one uncached read
@@ -478,7 +483,14 @@ async fn gather_provider_candidates(
     }
 
     // Spec: at most one uncached request per candidate provider on page corroboration.
-    let fetch_targets = uncached_indices.into_iter().take(1).collect::<Vec<_>>();
+    let fetch_targets = uncached_indices
+        .into_iter()
+        .take(if write_cache {
+            evidence_budget
+        } else {
+            matching.len()
+        })
+        .collect::<Vec<_>>();
     let fetched_rows = stream::iter(fetch_targets.into_iter().map(|idx| {
         let artist = matching[idx].artist.clone();
         async move { (idx, evidence(state, &artist).await) }
@@ -488,7 +500,12 @@ async fn gather_provider_candidates(
     .await;
 
     for (idx, result) in fetched_rows {
-        if let Ok(fetched) = result {
+        {
+            let fetched = match result {
+                Ok(fetched) => fetched,
+                Err(error) if write_cache => return Err(error),
+                Err(_) => continue,
+            };
             if write_cache {
                 let evidence_key = json!(matching[idx].artist).to_string();
                 let _ = state.store.set_provider_cache(
@@ -509,24 +526,19 @@ async fn gather_provider_candidates(
         roster.push(Candidate {
             artist: row.artist,
             name: row.name,
-            is_label: cached.as_ref().is_some_and(|item| item.is_label),
+            is_label: row.artist_type.as_deref() == Some("Label")
+                || cached.as_ref().is_some_and(|item| item.is_label),
             official_channel,
-            same_name_count_in_provider: same_name_count,
+            same_name_count_in_provider: if complete {
+                same_name_count
+            } else {
+                same_name_count.max(2)
+            },
             catalog: cached.map(|item| item.catalog),
         });
     }
 
-    let mb_unique = if same_name_count == 1 && seed.catalog.unique_in_anchor_search.is_none() {
-        if seed.artist.provider == "musicbrainz" {
-            check_musicbrainz_name_uniqueness(state, &seed.name, &seed.aliases).await
-        } else {
-            None
-        }
-    } else {
-        seed.catalog.unique_in_anchor_search
-    };
-
-    Ok((roster, mb_unique))
+    Ok((roster, complete && same_name_count == 1))
 }
 
 pub(crate) async fn resolve(
@@ -572,86 +584,40 @@ pub(crate) async fn resolve(
         {
             return Ok(Resolution::Linked {
                 artist: record.artist.clone(),
-                evidence: proof_from_auto_record(record),
+                evidence: record.evidence.clone(),
             });
         }
     }
 
-    if !seed.catalog.readable() {
+    if !seed.catalog.readable() && seed.catalog.external_urls.is_empty() {
         return Ok(Resolution::NotLinked);
     }
 
-    // Immediate direct cross-reference (X) from explicit anchor URL relations
-    // without needing a provider search (fixes MusicBrainz -> Discogs "Possible match").
-    if let Some(direct) = direct_cross_ref_candidate(&provider, &seed) {
-        if !overrides.unlinks.contains(&direct.artist)
-            && !state
-                .store
-                .target_linked_to_different_anchor(&seed.artist, &direct.artist)?
-        {
-            let res = corroboration::resolve_with_settings(
-                &seed.name,
-                &seed.aliases,
-                Some(&seed.artist),
-                &provider,
-                true,
-                false,
-                &seed.catalog,
-                &[direct],
-                &linking_settings,
-            );
-            if let Resolution::Linked {
-                ref artist,
-                ref evidence,
-            } = res
-            {
-                let _ = state.store.save_auto_artist_link(
-                    &seed.artist,
-                    artist,
-                    evidence.kind_code(),
-                    evidence.matched_titles(),
-                    &settings_sig,
-                );
-                return Ok(res);
-            }
-        } else if overrides.unlinks.contains(&direct.artist) {
-            return Ok(Resolution::ManuallyUnlinked);
-        }
+    let (roster, provider_unique) =
+        gather_provider_candidates(state, &seed, &provider, true).await?;
+    let decide = |catalog: &CatalogEvidence| {
+        corroboration::resolve_with_settings(
+            &seed.name,
+            &seed.aliases,
+            Some(&seed.artist),
+            &provider,
+            true,
+            false,
+            catalog,
+            &roster,
+            &linking_settings,
+        )
+    };
+    seed.catalog.unique_in_anchor_search = None;
+    let mut result = decide(&seed.catalog);
+    if provider_unique
+        && matches!(result, Resolution::Possible { .. })
+        && linking_settings.effective_rules().allow_unique_name
+    {
+        seed.catalog.unique_in_anchor_search =
+            Some(check_musicbrainz_name_uniqueness(state, &seed).await?);
+        result = decide(&seed.catalog);
     }
-
-    let key = json!([seed.artist, provider, settings_sig]).to_string();
-    if existing_auto.is_none() {
-        if let Some(cached) = state
-            .store
-            .get_provider_cache(MATCH_CACHE, &key)?
-            .and_then(|value| serde_json::from_value::<Resolution>(value).ok())
-        {
-            if let Resolution::Linked { ref artist, .. } = cached {
-                if state
-                    .store
-                    .target_linked_to_different_anchor(&seed.artist, artist)?
-                {
-                    return Ok(Resolution::NotLinked);
-                }
-            }
-            return Ok(apply_unlinks(cached, &overrides.unlinks));
-        }
-    }
-
-    let (roster, mb_unique) = gather_provider_candidates(state, &seed, &provider, true).await?;
-    seed.catalog.unique_in_anchor_search = mb_unique;
-
-    let result = corroboration::resolve_with_settings(
-        &seed.name,
-        &seed.aliases,
-        Some(&seed.artist),
-        &provider,
-        true,
-        false,
-        &seed.catalog,
-        &roster,
-        &linking_settings,
-    );
 
     let result = match result {
         Resolution::Linked {
@@ -669,8 +635,7 @@ pub(crate) async fn resolve(
                 let saved = state.store.save_auto_artist_link(
                     &seed.artist,
                     artist,
-                    evidence.kind_code(),
-                    evidence.matched_titles(),
+                    evidence,
                     &settings_sig,
                 )?;
                 if saved {
@@ -681,22 +646,21 @@ pub(crate) async fn resolve(
             }
         }
         Resolution::ContradictionAutoUnlinked { ref artist, .. } => {
-            let _ = state
-                .store
-                .remove_auto_artist_link_on_contradiction(&seed.artist, artist);
-            result
+            if existing_auto.as_ref().is_some_and(|record| {
+                record.artist == *artist && matches!(record.evidence, Proof::U { .. })
+            }) {
+                state
+                    .store
+                    .remove_auto_artist_link_on_contradiction(&seed.artist, artist)?;
+                result
+            } else {
+                Resolution::Possible {
+                    artists: vec![artist.clone()],
+                }
+            }
         }
         other => other,
     };
-
-    let ttl = if matches!(result, Resolution::Linked { .. }) {
-        REVERIFY_INTERVAL_SECONDS
-    } else {
-        DAY
-    };
-    state
-        .store
-        .set_provider_cache(MATCH_CACHE, &key, &json!(result), ttl)?;
 
     let latest_overrides = state.store.artist_overrides(&seed.artist)?;
     if let Some(artist) = latest_overrides
@@ -724,11 +688,6 @@ pub(crate) async fn preview_artist_links(
         state.artists.get_artist_profile(&anchor, &credentials),
     )
     .await?;
-    let mb_unique = if anchor.provider == "musicbrainz" {
-        check_musicbrainz_name_uniqueness(state, &profile.artist.name, &profile.aliases).await
-    } else {
-        None
-    };
     let seed = Seed {
         artist: anchor.clone(),
         name: profile.artist.name.clone(),
@@ -744,7 +703,7 @@ pub(crate) async fn preview_artist_links(
             external_urls: profile.links.into_iter().map(|l| l.url).take(64).collect(),
             country: profile.artist.country,
             genres: profile.genres.into_iter().take(32).collect(),
-            unique_in_anchor_search: mb_unique,
+            unique_in_anchor_search: None,
         },
     };
     let target_providers = PROVIDERS
@@ -756,19 +715,28 @@ pub(crate) async fn preview_artist_links(
         let seed_ref = &seed;
         let custom_ref = custom_settings.as_ref();
         async move {
-            let (roster, _) = gather_provider_candidates(state, seed_ref, provider, false)
-                .await
-                .unwrap_or_default();
+            let Ok((roster, provider_unique)) =
+                gather_provider_candidates(state, seed_ref, provider, false).await
+            else {
+                return (provider.to_owned(), None);
+            };
+            let mut catalog = seed_ref.catalog.clone();
+            if provider_unique {
+                catalog.unique_in_anchor_search =
+                    check_musicbrainz_name_uniqueness(state, seed_ref)
+                        .await
+                        .ok();
+            }
             let rows = corroboration::preview_candidates(
                 &seed_ref.name,
                 &seed_ref.aliases,
                 Some(&seed_ref.artist),
                 provider,
-                &seed_ref.catalog,
+                &catalog,
                 &roster,
                 custom_ref,
             );
-            (provider.to_owned(), rows)
+            (provider.to_owned(), Some(rows))
         }
     }))
     .buffer_unordered(EVIDENCE_CONCURRENCY)
@@ -776,13 +744,20 @@ pub(crate) async fn preview_artist_links(
     .await;
 
     let mut providers = BTreeMap::new();
+    let mut unavailable_providers = Vec::new();
     for (provider, rows) in evaluated {
-        providers.insert(provider, rows);
+        if let Some(rows) = rows {
+            providers.insert(provider, rows);
+        } else {
+            unavailable_providers.push(provider);
+        }
     }
+    unavailable_providers.sort();
     Ok(ArtistLinkPreview {
         anchor,
         name: seed.name,
         providers,
+        unavailable_providers,
     })
 }
 

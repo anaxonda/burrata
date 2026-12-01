@@ -1210,7 +1210,7 @@ impl Store {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(err)?;
-        if version > 16 {
+        if version > 17 {
             return Err("Database was created by a newer Burrata version".into());
         }
         if version == 0 {
@@ -1452,6 +1452,15 @@ impl Store {
                  CREATE INDEX IF NOT EXISTS artist_manual_unlinks_reverse
                     ON artist_manual_unlinks(second_provider,second_id,first_provider,first_id);
                  PRAGMA user_version=16;
+                 COMMIT;",
+            )
+            .map_err(err)?;
+        }
+        if version < 17 {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE artist_manual_links ADD COLUMN automatic_evidence TEXT;
+                 PRAGMA user_version=17;
                  COMMIT;",
             )
             .map_err(err)?;
@@ -19343,7 +19352,7 @@ mod tests {
         assert_eq!(
             c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            16
+            17
         );
         let occurrence_column: bool = c.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('playlist_ordered_entries') WHERE name='occurrence_id')",
@@ -19462,7 +19471,7 @@ mod tests {
             connection
                 .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                 .unwrap(),
-            16
+            17
         );
         drop(connection);
         let migrated_occurrences = migrated

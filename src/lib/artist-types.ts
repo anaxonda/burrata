@@ -218,6 +218,7 @@ export interface ArtistPageProps {
   bandcampTrackOrigin?: { name: string; url: string; label: boolean } | null;
   onRetrySpotifyArtist?: () => void;
   corroborateArtist?: ArtistCorroborationLookup;
+  artistLinkingRevision?: number;
   /** Artist identities verified by the catalog result that opened this page. */
   linkedArtistRefs?: readonly ArtistRef[];
   artistProviderOnly?: boolean;

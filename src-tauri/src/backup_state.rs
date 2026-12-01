@@ -285,7 +285,7 @@ struct TableSpec {
 
 // Never take identifiers or executable SQL from the archive. Column lists are
 // explicit and are intersected with the source and current target schemas.
-const LIBRARY_SCHEMA_MIN_READERS: &[(i64, &str)] = &[(15, "0.1.66"), (16, "0.1.67")];
+const LIBRARY_SCHEMA_MIN_READERS: &[(i64, &str)] = &[(15, "0.1.66"), (16, "0.1.67"), (17, "0.1.67")];
 
 fn validate_library_schema(version: i64, supported: i64) -> Result<()> {
     if (1..=supported).contains(&version) {
@@ -447,6 +447,7 @@ const LIBRARY_TABLES: &[TableSpec] = &[
             "source_id",
             "target_provider",
             "target_id",
+            "automatic_evidence",
         ],
     },
     TableSpec {
@@ -488,6 +489,7 @@ const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
     "searchSuggestionsEnabled",
     "showLibraryCatalogFilter",
     "groupUnspecifiedReleaseTypes",
+    "artistLinking",
     "autoPreview",
     "playRadioOnClick",
     "liveBpmEnabled",
@@ -2329,7 +2331,7 @@ fn merge_library(
         return Err("Library schema v11 is missing playlist occurrence IDs".into());
     }
     if user_version >= 16 {
-        merge_artist_overrides(source, target, summary)?;
+        merge_artist_overrides(source, target, summary, user_version >= 17)?;
     }
     let incoming_collections = read_rows(source, "collections", &["id", "name", "deleted_at"])?;
     let mut collection_stmt = target.prepare("SELECT id FROM collections").map_err(err)?;
@@ -2645,9 +2647,15 @@ fn merge_artist_overrides(
     source: &Connection,
     target: &Connection,
     summary: &mut RestoreStateSummary,
+    has_automatic_evidence: bool,
 ) -> Result<()> {
     use crate::{artists::ArtistRef, storage::artist_links};
 
+    if has_automatic_evidence
+        && !table_columns(source, "artist_manual_links")?.contains("automatic_evidence")
+    {
+        return Err("Library schema v17 is missing automatic artist link evidence".into());
+    }
     for (table, columns, unlink) in [
         (
             "artist_manual_links",
@@ -2696,7 +2704,18 @@ fn merge_artist_overrides(
             } else if unlink {
                 artist_links::insert_unlink(target, &first, &second)?;
             } else {
+                let automatic = if has_automatic_evidence {
+                    artist_links::read_auto_meta_tx(source, &first, &second.provider)?
+                } else {
+                    None
+                };
+                if automatic.as_ref().is_some_and(|record| record.artist != second) {
+                    return Err("Backup automatic artist evidence refers to a different artist".into());
+                }
                 artist_links::insert_link(target, &first, &second)?;
+                if let Some(record) = automatic {
+                    artist_links::write_auto_meta_tx(target, &first, &record)?;
+                }
             }
         }
     }
@@ -5321,6 +5340,8 @@ fn safe_setting_value(key: &str, value: &Value) -> bool {
         "preferredDownloadSource" | "preferredStreamingSource" => {
             value.as_str().is_some_and(portable_provider_id)
         }
+        "artistLinking" => value.is_object()
+            && serde_json::from_value::<crate::models::ArtistLinkingSettings>(value.clone()).is_ok(),
         "autoPreview"
         | "playRadioOnClick"
         | "liveBpmEnabled"

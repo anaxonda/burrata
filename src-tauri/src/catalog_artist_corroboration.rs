@@ -41,10 +41,7 @@ impl ArtistLinkingSettings {
             min_shared_releases: self.min_shared_releases.unwrap_or(min_releases).min(3),
             min_shared_tracks: self.min_shared_tracks.unwrap_or(min_tracks).min(5),
             allow_unique_name: self.allow_unique_name.unwrap_or(allow_unique),
-            distinctive_min_words: self
-                .distinctive_min_words
-                .unwrap_or(min_words)
-                .clamp(1, 6),
+            distinctive_min_words: self.distinctive_min_words.unwrap_or(min_words).clamp(1, 6),
             distinctive_min_letters: self
                 .distinctive_min_letters
                 .unwrap_or(min_letters)
@@ -109,9 +106,7 @@ pub(crate) struct CatalogEvidence {
 
 impl CatalogEvidence {
     pub(crate) fn readable(&self) -> bool {
-        !self.releases.is_empty()
-            || !self.recordings.is_empty()
-            || !self.external_urls.is_empty()
+        !self.releases.is_empty() || !self.recordings.is_empty() || !self.external_urls.is_empty()
     }
 
     pub(crate) fn bounded(&self) -> bool {
@@ -120,10 +115,7 @@ impl CatalogEvidence {
             && self.external_urls.len() <= 64
             && self.genres.len() <= 32
             && self.country.as_ref().is_none_or(|c| c.len() <= 64)
-            && self
-                .external_urls
-                .iter()
-                .all(|url| url.len() <= 512)
+            && self.external_urls.iter().all(|url| url.len() <= 512)
             && self.genres.iter().all(|genre| genre.len() <= 128)
             && self
                 .releases
@@ -137,7 +129,7 @@ impl CatalogEvidence {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct Candidate {
     pub artist: ArtistRef,
     pub name: String,
@@ -150,16 +142,30 @@ pub(crate) struct Candidate {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "rule")]
 pub(crate) enum Proof {
-    X { sources: Vec<String> },
+    X {
+        sources: Vec<String>,
+    },
     #[serde(alias = "E1")]
-    I { isrcs: Vec<String> },
-    R1 { releases: Vec<String> },
+    I {
+        isrcs: Vec<String>,
+    },
+    R1 {
+        releases: Vec<String>,
+    },
     #[serde(alias = "E2")]
-    R2 { releases: Vec<String> },
-    T2 { recordings: Vec<String> },
+    R2 {
+        releases: Vec<String>,
+    },
+    T2 {
+        recordings: Vec<String>,
+    },
     #[serde(alias = "E3")]
-    T3 { recordings: Vec<String> },
-    U { reason: String },
+    T3 {
+        recordings: Vec<String>,
+    },
+    U {
+        reason: String,
+    },
 }
 
 impl Proof {
@@ -172,16 +178,6 @@ impl Proof {
             Self::T2 { .. } => "T2",
             Self::T3 { .. } => "T3",
             Self::U { .. } => "U",
-        }
-    }
-
-    pub(crate) fn matched_titles(&self) -> &[String] {
-        match self {
-            Self::X { sources } => sources,
-            Self::I { isrcs } => isrcs,
-            Self::R1 { releases } | Self::R2 { releases } => releases,
-            Self::T2 { recordings } | Self::T3 { recordings } => recordings,
-            Self::U { .. } => &[],
         }
     }
 }
@@ -215,6 +211,7 @@ pub(crate) struct CandidatePreview {
     pub name: String,
     pub is_label: bool,
     pub official_channel: bool,
+    pub catalog_available: bool,
     pub cross_references: Vec<String>,
     pub shared_isrcs: Vec<String>,
     pub shared_releases: Vec<String>,
@@ -230,6 +227,8 @@ pub(crate) struct CandidatePreview {
 }
 
 fn name_key(name: &str) -> String {
+    let name = name.trim();
+    let name = name.strip_suffix(" - Topic").unwrap_or(name);
     let compatible = icu_normalizer::ComposingNormalizerBorrowed::new_nfkc().normalize(name);
     let folded = search_fold(
         &compatible
@@ -479,9 +478,12 @@ fn canonical_external_url(raw: &str) -> Option<String> {
     }
     let host = url.host_str()?.to_ascii_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host).to_owned();
-    let path = url.path().trim_end_matches('/').to_ascii_lowercase();
+    let path = url.path().trim_end_matches('/');
     if host == "discogs.com" {
-        if let Some(id) = path.strip_prefix("/artist/").and_then(|rest| rest.split('-').next()) {
+        if let Some(id) = path
+            .strip_prefix("/artist/")
+            .and_then(|rest| rest.split('-').next())
+        {
             if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
                 return Some(format!("discogs:artist:{id}"));
             }
@@ -522,10 +524,16 @@ fn artist_canonical_key(artist: &ArtistRef) -> Option<String> {
     }
     match artist.provider.as_str() {
         "discogs" => Some(format!("discogs:artist:{}", artist.id)),
-        "musicbrainz" => Some(format!("musicbrainz:artist:{}", artist.id.to_ascii_lowercase())),
-        "spotify" => Some(format!("spotify:artist:{}", artist.id.to_ascii_lowercase())),
-        "youtube-music" => Some(format!("youtube-music:channel:{}", artist.id.to_ascii_lowercase())),
-        "monochrome" => Some(format!("monochrome:artist:{}", artist.id.to_ascii_lowercase())),
+        "musicbrainz" => Some(format!(
+            "musicbrainz:artist:{}",
+            artist.id.to_ascii_lowercase()
+        )),
+        "spotify" => Some(format!("spotify:artist:{}", artist.id)),
+        "youtube-music" => Some(format!("youtube-music:channel:{}", artist.id)),
+        "monochrome" => Some(format!(
+            "monochrome:artist:{}",
+            artist.id.to_ascii_lowercase()
+        )),
         "bandcamp" => canonical_external_url(&artist.id),
         _ => None,
     }
@@ -740,8 +748,18 @@ pub(crate) fn contradiction_signals(
     {
         return Vec::new();
     }
-    let (isrcs, releases, tracks) = shared_title_counts(name, aliases, seed, candidate, 1, 1);
-    if !isrcs.is_empty() || !releases.is_empty() || !tracks.is_empty() {
+    let (isrcs, _, _) = shared_title_counts(name, aliases, seed, candidate, 1, 1);
+    let titles = |catalog: &CatalogEvidence| {
+        catalog
+            .releases
+            .iter()
+            .map(|row| row.title.as_str())
+            .chain(catalog.recordings.iter().map(|row| row.title.as_str()))
+            .map(|title| search_fold(&strip_bracketed_suffixes(title)))
+            .filter(|title| !title.is_empty())
+            .collect::<BTreeSet<_>>()
+    };
+    if !isrcs.is_empty() || !titles(seed).is_disjoint(&titles(candidate)) {
         return Vec::new();
     }
 
@@ -827,7 +845,12 @@ fn corroborate_candidate(
         // Still allow direct X link when seed explicitly cross-references candidate.artist!
         let cross_refs = cross_reference_sources(name, aliases, seed_artist, seed, candidate, 0);
         if !cross_refs.is_empty() {
-            return (Some(Proof::X { sources: cross_refs }), Vec::new());
+            return (
+                Some(Proof::X {
+                    sources: cross_refs,
+                }),
+                Vec::new(),
+            );
         }
         return (None, Vec::new());
     };
@@ -849,7 +872,12 @@ fn corroborate_candidate(
         strict_releases_for_topic.len(),
     );
     if !cross_refs.is_empty() {
-        return (Some(Proof::X { sources: cross_refs }), Vec::new());
+        return (
+            Some(Proof::X {
+                sources: cross_refs,
+            }),
+            Vec::new(),
+        );
     }
     if !isrcs.is_empty() {
         return (Some(Proof::I { isrcs }), Vec::new());
@@ -890,7 +918,7 @@ fn corroborate_candidate(
         && same_name_count == 1
         && seed.unique_in_anchor_search == Some(true)
         && unique_name_eligible(name, rules.unique_min_words, rules.unique_min_letters)
-        && name_matches(name, aliases, &candidate.name)
+        && name_matches(name, &[], &candidate.name)
     {
         return (
             Some(Proof::U {
@@ -911,7 +939,13 @@ pub(crate) fn corroborate(
     let wrapped = Candidate {
         name: name.to_owned(),
         catalog: Some(candidate.clone()),
-        ..Candidate::default()
+        artist: ArtistRef {
+            provider: String::new(),
+            id: String::new(),
+        },
+        is_label: false,
+        official_channel: false,
+        same_name_count_in_provider: 0,
     };
     corroborate_candidate(
         name,
@@ -969,11 +1003,11 @@ pub(crate) fn resolve_with_settings(
     let mut possible = Vec::new();
     let mut seen = BTreeSet::new();
     let mut matching_rows = Vec::new();
-    for candidate in candidates.iter().take(5) {
+    for candidate in candidates.iter() {
         if candidate.is_label
             || candidate.artist.provider != provider
             || candidate.artist.id.is_empty()
-            || !name_matches(name, aliases, &candidate.name)
+            || !name_matches(name, &[], &candidate.name)
             || !seen.insert(&candidate.artist.id)
         {
             continue;
@@ -1011,7 +1045,7 @@ pub(crate) fn resolve_with_settings(
         }
     }
 
-    if qualified.len() == 1 {
+    if complete && qualified.len() == 1 {
         let (artist, evidence) = qualified.pop().expect("one qualified artist");
         return Resolution::Linked { artist, evidence };
     }
@@ -1045,21 +1079,19 @@ pub(crate) fn preview_candidates(
     let mut seen = BTreeSet::new();
     let matching_rows = candidates
         .iter()
-        .take(5)
-        .filter(|candidate| {
-            !candidate.is_label
-                && candidate.artist.provider == provider
-                && !candidate.artist.id.is_empty()
-                && name_matches(name, aliases, &candidate.name)
-                && seen.insert(candidate.artist.id.clone())
-        })
+        .filter(|candidate| seen.insert(candidate.artist.id.clone()))
         .collect::<Vec<_>>();
     let same_name_count = matching_rows
         .iter()
         .map(|row| row.same_name_count_in_provider)
         .max()
         .unwrap_or(0)
-        .max(matching_rows.len());
+        .max(
+            matching_rows
+                .iter()
+                .filter(|row| name_matches(name, &[], &row.name))
+                .count(),
+        );
 
     let decide = |settings: &ArtistLinkingSettings| {
         let res = resolve_with_settings(
@@ -1074,10 +1106,9 @@ pub(crate) fn preview_candidates(
             settings,
         );
         match res {
-            Resolution::Linked { artist, evidence } => BTreeMap::from([(
-                artist.id,
-                format!("link:{}", evidence.kind_code()),
-            )]),
+            Resolution::Linked { artist, evidence } => {
+                BTreeMap::from([(artist.id, format!("link:{}", evidence.kind_code()))])
+            }
             Resolution::ContradictionAutoUnlinked { artist, .. } => {
                 BTreeMap::from([(artist.id, "auto_unlink_contradiction".into())])
             }
@@ -1085,7 +1116,9 @@ pub(crate) fn preview_candidates(
             Resolution::ManuallyUnlinked | Resolution::ManuallyLinked { .. } => BTreeMap::new(),
         }
     };
-    let strict_map = decide(&ArtistLinkingSettings::for_preset(ArtistLinkingPreset::Strict));
+    let strict_map = decide(&ArtistLinkingSettings::for_preset(
+        ArtistLinkingPreset::Strict,
+    ));
     let balanced_map = decide(&ArtistLinkingSettings::for_preset(
         ArtistLinkingPreset::Balanced,
     ));
@@ -1114,11 +1147,13 @@ pub(crate) fn preview_candidates(
                 name: candidate.name.clone(),
                 is_label: candidate.is_label,
                 official_channel: candidate.official_channel,
+                catalog_available: candidate.catalog.is_some(),
                 cross_references: cross_refs,
                 shared_isrcs: isrcs,
                 shared_releases: releases,
                 shared_tracks: tracks,
-                unique_in_provider: same_name_count == 1,
+                unique_in_provider: same_name_count == 1
+                    && name_matches(name, &[], &candidate.name),
                 unique_in_musicbrainz: seed.unique_in_anchor_search == Some(true),
                 unique_name_eligible: unique_name_eligible(name, 2, 8),
                 contradiction_reasons: contradictions,
@@ -1226,7 +1261,11 @@ mod tests {
                 true,
                 false,
                 &seed,
-                &[candidate("one", "Nipsey Hussle", vec![release("Crenshaw", 2013, 21)])],
+                &[candidate(
+                    "one",
+                    "Nipsey Hussle",
+                    vec![release("Crenshaw", 2013, 21)]
+                )],
                 &strict
             ),
             Resolution::Possible { .. }
@@ -1253,11 +1292,7 @@ mod tests {
             ],
             ..CatalogEvidence::default()
         };
-        let r1_match = candidate(
-            "ytm-1",
-            "Javier Ruibal",
-            vec![release("Sueno", 1998, 10)],
-        );
+        let r1_match = candidate("ytm-1", "Javier Ruibal", vec![release("Sueno", 1998, 10)]);
         assert!(matches!(
             resolve_fixture("Javier Ruibal", &seed, &[r1_match]),
             Resolution::Linked { artist, evidence: Proof::R1 { .. } } if artist.id == "ytm-1"
@@ -1296,7 +1331,10 @@ mod tests {
                 }],
                 &ArtistLinkingSettings::default()
             ),
-            Resolution::Linked { evidence: Proof::T2 { .. }, .. }
+            Resolution::Linked {
+                evidence: Proof::T2 { .. },
+                ..
+            }
         ));
     }
 
@@ -1331,8 +1369,16 @@ mod tests {
         ));
 
         // Two same-name candidates: never link U.
-        let a = candidate("jr-a", "Javier Ruibal", vec![release("Otro Disco A", 2020, 8)]);
-        let b = candidate("jr-b", "Javier Ruibal", vec![release("Otro Disco B", 2020, 8)]);
+        let a = candidate(
+            "jr-a",
+            "Javier Ruibal",
+            vec![release("Otro Disco A", 2020, 8)],
+        );
+        let b = candidate(
+            "jr-b",
+            "Javier Ruibal",
+            vec![release("Otro Disco B", 2020, 8)],
+        );
         assert!(matches!(
             resolve_fixture("Javier Ruibal", &seed, &[a, b]),
             Resolution::Possible { artists } if artists.len() == 2
@@ -1350,7 +1396,11 @@ mod tests {
         };
         let mut wrong_country_year = Candidate {
             same_name_count_in_provider: 1,
-            ..candidate("wrong-1", "Javier Ruibal", vec![release("Tokyo Drift", 2024, 10)])
+            ..candidate(
+                "wrong-1",
+                "Javier Ruibal",
+                vec![release("Tokyo Drift", 2024, 10)],
+            )
         };
         if let Some(cat) = wrong_country_year.catalog.as_mut() {
             cat.country = Some("JP".into());
@@ -1399,13 +1449,19 @@ mod tests {
     #[test]
     fn generic_only_overlap_never_links_even_under_relaxed_preset() {
         let seed = CatalogEvidence {
-            releases: vec![release("Grandes Éxitos", 2010, 14), release("Live", 2012, 10)],
+            releases: vec![
+                release("Grandes Éxitos", 2010, 14),
+                release("Live", 2012, 10),
+            ],
             ..CatalogEvidence::default()
         };
         let cand = candidate(
             "namesake",
             "Javier Ruibal",
-            vec![release("Grandes Éxitos", 2010, 14), release("Live", 2012, 10)],
+            vec![
+                release("Grandes Éxitos", 2010, 14),
+                release("Live", 2012, 10),
+            ],
         );
         for preset in [
             ArtistLinkingPreset::Strict,
@@ -1423,7 +1479,10 @@ mod tests {
                 &[cand.clone()],
                 &ArtistLinkingSettings::for_preset(preset),
             );
-            assert!(matches!(res, Resolution::Possible { .. }), "{preset:?}: {res:?}");
+            assert!(
+                matches!(res, Resolution::Possible { .. }),
+                "{preset:?}: {res:?}"
+            );
         }
     }
 
@@ -1462,7 +1521,10 @@ mod tests {
                 &[short_release],
                 &ArtistLinkingSettings::for_preset(ArtistLinkingPreset::Relaxed)
             ),
-            Resolution::Linked { evidence: Proof::R1 { .. }, .. }
+            Resolution::Linked {
+                evidence: Proof::R1 { .. },
+                ..
+            }
         ));
 
         let empty_overlap_six = Candidate {
@@ -1492,7 +1554,13 @@ mod tests {
             &ArtistLinkingSettings::for_preset(ArtistLinkingPreset::Relaxed),
         );
         assert!(matches!(balanced, Resolution::Possible { .. }));
-        assert!(matches!(relaxed, Resolution::Linked { evidence: Proof::U { .. }, .. }));
+        assert!(matches!(
+            relaxed,
+            Resolution::Linked {
+                evidence: Proof::U { .. },
+                ..
+            }
+        ));
     }
 
     #[test]

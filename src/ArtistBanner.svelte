@@ -7,7 +7,7 @@
     name, label, artworkUrl, artworkFallback, artworkLookup, heading = "h2", class: className = "", details, actions, onArtworkError, ariaLabel, oncontextmenu,
   }: {
     name: string;
-    label: string;
+    label?: string;
     artworkUrl?: string | null;
     artworkFallback?: string | null;
     artworkLookup?: ArtworkLookup;
@@ -42,7 +42,7 @@
     {#if source}<img src={source} alt="" onerror={rejectArtwork} />{:else}<span class="placeholder">♫</span>{/if}
   </div>
   <div class="identity">
-    <p class="eyebrow">{label}</p>
+    {#if label}<p class="eyebrow">{label}</p>{/if}
     <svelte:element this={heading} class="artist-name">{name}</svelte:element>
     {@render details?.()}
     {#if actions}<div class="artist-actions">{@render actions()}</div>{/if}

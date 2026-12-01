@@ -322,6 +322,8 @@ impl ArtistService {
             Some("musicbrainz")
         } else if namespace.contains("discogs") {
             Some("discogs")
+        } else if namespace.ends_with(".lastfm") {
+            Some("lastfm")
         } else {
             None
         };
@@ -397,6 +399,22 @@ impl ArtistService {
                 continue;
             }
             if !status.is_success() {
+                if rate_target == Some("lastfm") {
+                    const ERROR_BODY_LIMIT: usize = 4096;
+                    let mut body = Vec::new();
+                    let code = tokio::time::timeout(Duration::from_millis(500), async {
+                        while let Some(chunk) = response.chunk().await.ok()? {
+                            if chunk.len() > ERROR_BODY_LIMIT.saturating_sub(body.len()) {
+                                return None;
+                            }
+                            body.extend_from_slice(&chunk);
+                        }
+                        serde_json::from_slice::<Value>(&body).ok()?["error"].as_u64()
+                    }).await.ok().flatten();
+                    if let Some(code) = code.filter(|code| matches!(*code, 2..=18 | 26 | 29)) {
+                        log::warn!("Last.fm returned HTTP {} (API code {})", status.as_u16(), code);
+                    }
+                }
                 let message = if monochrome_error_label {
                     format!("Monochrome catalog returned HTTP {status}")
                 } else {
@@ -3443,12 +3461,33 @@ impl ArtistService {
         ))
     }
 
+    pub(crate) async fn navigation_musicbrainz_name_search(
+        &self,
+        name: &str,
+    ) -> Result<(Vec<ArtistSearchResult>, bool), String> {
+        let escaped = name.replace('\\', r"\\").replace('"', r#"\""#);
+        let query = format!("artist:\"{escaped}\"");
+        let cache_key = format!("artist-name:{query}");
+        let data = self.musicbrainz_json(
+            "artist",
+            &[("query", query), ("limit", "25".into())],
+            "artists.navigation.name-search.v1",
+            &cache_key,
+            SEARCH_TTL,
+        ).await?;
+        let items = data["artists"].as_array().ok_or("MusicBrainz did not return artist results")?;
+        let rows = items.iter().filter_map(parse_musicbrainz_artist).collect::<Vec<_>>();
+        let complete = data["count"].as_u64() == Some(items.len() as u64)
+            && items.len() == rows.len();
+        Ok((rows, complete))
+    }
+
     pub(crate) async fn navigation_musicbrainz_releases(
         &self,
         artist: &ArtistRef,
     ) -> Result<Vec<ArtistReleaseRef>, String> {
         validate_artist_ref(artist)?;
-        self.fetch_musicbrainz_releases(&artist.id, 0, artist)
+        self.fetch_musicbrainz_album_index(&artist.id, 0)
             .await
             .map(|(items, _, _, _)| items)
     }
@@ -3463,7 +3502,7 @@ impl ArtistService {
             .discogs_token
             .as_deref()
             .ok_or("Discogs is unavailable")?;
-        self.fetch_discogs_releases(&artist.id, 1, token, false)
+        self.fetch_discogs_releases(&artist.id, 1, token, true)
             .await
             .map(|(items, _)| items)
     }

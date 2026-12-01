@@ -15,10 +15,11 @@
   import TrackList from "./TrackList.svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
   import ArtistBanner from "./ArtistBanner.svelte";
+  import ProviderLogo from "./ProviderLogo.svelte";
   import { dismissDetails } from "./lib/dismiss-details";
 
   import { musicBrainzCover, trackArtworkSources } from "./lib/catalog-artwork";
-  import { artistCatalogKey, artistCatalogUrl, linkedCatalogArtist } from "./lib/artist-catalog";
+  import { artistCatalogKey, artistCatalogUrl } from "./lib/artist-catalog";
   import { groupCatalogItems, releaseCatalogIdentity } from "./lib/catalog-identity";
   import { compareArtistNames } from "./lib/matching-text";
   import { filterConflictingReleaseEditionPairs, possibleReleaseEdition, releaseEditionBucket, releaseEditionCandidatePairs, releaseEditionProof } from "./lib/release-edition-proof";
@@ -29,7 +30,7 @@
     ArtistLocalAssetsPageRequest, ArtistLocalAssetsPage, MetadataFieldKey,
   } from "./lib/artist-types";
   import ArtistIdentityChip from "./ArtistIdentityChip.svelte";
-  import { artistCorroborationSeed, corroborationMatchesRoute, identityProviders, type ArtistCorroboration, type ArtistOverrideDecision, type ArtistOverrides } from "./lib/artist-corroboration";
+  import { artistCorroborationSeed, corroborationMatchesRoute, evidenceTooltip, identityProviders, type ArtistCorroboration, type ArtistOverrideDecision, type ArtistOverrides } from "./lib/artist-corroboration";
   import { onMount, onDestroy, tick, untrack } from "svelte";
   import { providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
 
@@ -40,6 +41,7 @@
     bandcampTrackOrigin = null,
     onRetrySpotifyArtist,
     corroborateArtist,
+    artistLinkingRevision,
     loadArtistOverrides,
     setArtistOverride,
     linkedArtistRefs = [],
@@ -348,10 +350,10 @@
     const routeRefs = initialArtistRef && artistCatalogKey(initialArtistRef) === artistCatalogKey(primary)
       ? linkedArtistRefs
       : [];
-    const profileRefs = profile?.links.map(linkedCatalogArtist).filter((ref): ref is ArtistRef => ref !== null) ?? [];
     const artists = new Map<string, ArtistRef>();
-    for (const ref of [...routeRefs, ...profileRefs]) {
+    for (const ref of routeRefs) {
       if (currentOverrides?.links.some(link => link.provider === ref.provider)
+        || currentOverrides?.autoLinks?.some(link => link.artist.provider === ref.provider)
         || currentOverrides?.unlinks.some(unlink => artistCatalogKey(unlink) === artistCatalogKey(ref))) continue;
       if (artistCatalogKey(ref) === artistCatalogKey(primary) || (primary.provider === "musicbrainz" && ref.provider === "discogs")) continue;
       artists.set(artistCatalogKey(ref), ref);
@@ -363,48 +365,97 @@
     return result && !currentOverrides?.links.some(artist => artist.provider === provider)
       && !tierOneArtists.some(artist => artist.provider === provider) ? [{ provider, result }] : [];
   }));
-  const supplementalArtists = $derived([
-    ...tierOneArtists,
-    ...(!artistProviderOnly && !bandcampLabel ? currentOverrides?.links ?? [] : []),
-    ...missingArtistResolutions.flatMap(({ result }) =>
-      (result.status === "linked" || result.status === "manuallyLinked")
-      && !currentOverrides?.unlinks.some(unlink => artistCatalogKey(unlink) === artistCatalogKey(result.artist))
-        ? [result.artist] : []),
-  ]);
+  const linkedArtistSources = $derived.by(() => {
+    if (artistProviderOnly || bandcampLabel) return [];
+    const sources = new Map<ArtistProvider, { artist: ArtistRef; evidence: string }>();
+    for (const artist of tierOneArtists) sources.set(artist.provider, { artist, evidence: "X" });
+    for (const { artist, evidence } of currentOverrides?.autoLinks ?? []) {
+      sources.set(artist.provider, { artist, evidence: evidence.rule });
+    }
+    for (const [provider, result] of Object.entries(artistCorroboration)) {
+      const source = provider as ArtistProvider;
+      if (result.status === "linked") sources.set(source, { artist: result.artist, evidence: result.evidence.rule });
+      if (result.status === "manuallyLinked") sources.set(source, { artist: result.artist, evidence: "manual" });
+      if (result.status === "contradictionAutoUnlinked" && sources.get(source)?.artist.id === result.artist.id) {
+        sources.delete(source);
+      }
+    }
+    for (const artist of currentOverrides?.links ?? []) sources.set(artist.provider, { artist, evidence: "manual" });
+    return [...sources.values()].filter(({ artist }) => !currentOverrides?.unlinks.some(unlink =>
+      artistCatalogKey(unlink) === artistCatalogKey(artist)));
+  });
+  const supplementalArtists = $derived(linkedArtistSources.map(({ artist }) => artist));
 
   $effect(() => {
-    artistCorroboration = {};
     const current = selectedArtist?.artist;
     const currentProfile = profile;
     const lookup = untrack(() => corroborateArtist);
     const overrides = currentOverrides;
+    const enabled = new Set(artistSearchProviders.filter(source => source.enabled !== false).map(source => source.id));
+    artistLinkingRevision;
+    artistCorroboration = {};
     if (loadArtistOverrides && !overrides) return;
     if (!lookup || !current || !currentProfile || artistProviderOnly || !corroborationMatchesRoute(currentProfile, current)) return;
-    const seed = artistCorroborationSeed(currentProfile);
-    if (!seed.catalog.releases.length && !seed.catalog.recordings.length) return;
+
     const request = new AbortController();
-    let secondFrame = 0;
-    const frame = requestAnimationFrame(() => {
-      secondFrame = requestAnimationFrame(() => {
-        const enabled = new Set(artistSearchProviders.filter(source => source.enabled !== false).map(source => source.id));
-        const linked = new Set([...tierOneArtists, ...(overrides?.links ?? [])].map(artist => artist.provider));
-        for (const provider of identityProviders) {
-          if (provider === current.provider || linked.has(provider) || !enabled.has(provider)) continue;
-          void lookup(seed, provider, request.signal).then(result => {
-            if (!request.signal.aborted && result) artistCorroboration = { ...artistCorroboration, [provider]: result };
-          }).catch(() => { /* Tier 2 cannot interrupt the origin catalog. */ });
-        }
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const pending = identityProviders.filter(provider => provider !== current.provider
+      && enabled.has(provider) && !overrides?.links.some(artist => artist.provider === provider));
+    let active = 0;
+
+    function launch() {
+      while (active < 4 && pending.length && !request.signal.aborted) verify(pending.shift()!, true);
+    }
+
+    function verify(provider: ArtistProvider, canRetry: boolean) {
+      active++;
+      const seed = artistCorroborationSeed(currentProfile!);
+      const trusted = new Set([current!.provider, ...supplementalArtists.map(artist => artist.provider)]);
+      const knownReleases = [...(releases?.items ?? []), ...Object.values(linkedReleasePages).flatMap(page => page.items)]
+        .filter(row => row.release.provider !== provider && trusted.has(row.release.provider));
+      seed.catalog.releases = [...new Map([...seed.catalog.releases, ...knownReleases.map(row => ({
+        title: row.title, year: row.year, trackCount: row.trackCount,
+        single: row.primaryType?.toLowerCase() === "single",
+      }))].map(row => [JSON.stringify([row.title, row.year]), row])).values()].slice(0, 100);
+      void lookup!(seed, provider, request.signal).then(result => {
+        if (!request.signal.aborted && result) artistCorroboration = { ...artistCorroboration, [provider]: result };
+      }).catch(() => {
+        if (!canRetry || request.signal.aborted) return;
+        const timer = setTimeout(() => {
+          timers.delete(timer);
+          retryQueue.push(provider);
+          launchRetries();
+        }, 60_000);
+        timers.add(timer);
+      }).finally(() => {
+        active--;
+        launch();
+        launchRetries();
       });
+    }
+
+    const retryQueue: ArtistProvider[] = [];
+    function launchRetries() {
+      while (active < 4 && retryQueue.length && !request.signal.aborted) verify(retryQueue.shift()!, false);
+    }
+
+    const frame = requestAnimationFrame(() => {
+      const start = setTimeout(() => {
+        timers.delete(start);
+        launch();
+      }, 0);
+      timers.add(start);
     });
     return () => {
       request.abort();
       cancelAnimationFrame(frame);
-      cancelAnimationFrame(secondFrame);
+      for (const timer of timers) clearTimeout(timer);
     };
   });
 
   const combinedReleaseItems = $derived(dedupeReleases([
-    ...(releases?.items ?? []),
+    ...(releases?.items ?? []).filter(item => item.release.provider === selectedArtist?.artist.provider
+      || supplementalArtists.some(artist => artist.provider === item.release.provider)),
     ...supplementalArtists.flatMap(artist => {
       const items = linkedReleasePages[artistCatalogKey(artist)]?.items ?? [];
       if (artist.provider !== "bandcamp") return items;
@@ -448,11 +499,6 @@
     ...combinedReleaseItems.map(item => item.release.provider),
     ...supplementalArtists.map(artist => artist.provider),
   ])]);
-  const releaseWarnings = $derived([...new Set([
-    ...(releases?.warnings ?? []),
-    ...supplementalArtists.flatMap(artist => linkedReleasePages[artistCatalogKey(artist)]?.warnings ?? []),
-  ])]);
-
   $effect(() => {
     if (section !== "releases") return;
     for (const artist of supplementalArtists) {
@@ -710,6 +756,36 @@
     releaseIdentityRequest = undefined;
   }
 
+  function preserveReleasePosition() {
+    const scroller = pageElement;
+    if (!scroller || section !== "releases") return () => {};
+    const top = scroller.getBoundingClientRect().top;
+    const marker = [...scroller.querySelectorAll<HTMLElement>("[data-release-editions]")].find(node =>
+      (node.closest(".release-card") ?? node).getBoundingClientRect().bottom > top);
+    const anchor = marker?.dataset.releaseEditions;
+    const offset = (marker?.closest(".release-card") ?? marker)?.getBoundingClientRect().top;
+    const focused = document.activeElement;
+    const activeMarker = focused?.closest(".release-card")?.querySelector<HTMLElement>("[data-release-editions]");
+    const activeEditions = activeMarker?.dataset.releaseEditions;
+    const focusLabel = focused?.getAttribute("aria-label");
+    const generation = requestGeneration;
+    const findCard = (editions: string) => {
+      const urls = new Set<string>(JSON.parse(editions));
+      return [...scroller.querySelectorAll<HTMLElement>("[data-release-editions]")].find(node =>
+        (JSON.parse(node.dataset.releaseEditions!) as string[]).some(url => urls.has(url)))?.closest(".release-card");
+    };
+    return () => void tick().then(() => {
+      if (generation !== requestGeneration || !scroller.isConnected) return;
+      const replacement = anchor && findCard(anchor);
+      if (replacement && offset !== undefined) scroller.scrollTop += replacement.getBoundingClientRect().top - offset;
+      if (activeEditions && focused && !focused.isConnected && document.activeElement === document.body) {
+        const card = findCard(activeEditions);
+        const controls = [...(card?.querySelectorAll<HTMLElement>("button, select, a") ?? [])];
+        (controls.find(control => focusLabel && control.getAttribute("aria-label") === focusLabel) ?? controls[0])?.focus({ preventScroll: true });
+      }
+    });
+  }
+
   async function loadLinkedReleasePage(artist: ArtistRef, cursor: string | null = null) {
     const generation = requestGeneration;
     const key = artistCatalogKey(artist);
@@ -720,11 +796,13 @@
     try {
       const page = await getArtistReleases(artist, cursor);
       if (generation !== requestGeneration) return;
+      const restorePosition = preserveReleasePosition();
       linkedReleasePages[key] = {
         ...page,
         items: dedupeReleases([...(previous?.items ?? []), ...page.items]),
         nextCursor: page.nextCursor === cursor && !page.warnings.length ? null : page.nextCursor,
       };
+      restorePosition();
     } catch (cause) {
       if (generation === requestGeneration) linkedReleaseErrors[key] = message(cause);
     } finally {
@@ -821,10 +899,18 @@
   const releaseIdentityKey = ({release}: ArtistReleaseRef) => `${release.provider}:${release.id}`;
   const editionPairKey = (a: ArtistReleaseRef, b: ArtistReleaseRef) => [a.sourceUrl, b.sourceUrl].sort().join("\0");
   const editionOptions = $derived({ allowUnspecifiedReleaseType: groupUnspecifiedReleaseTypes });
-  const releaseIdentity = (item: ArtistReleaseRef, editionProofKeys?: string[]) => releaseCatalogIdentity({
+  function verifiedReleaseTitleYear(item: ArtistReleaseRef): string | undefined {
+    const title = item.title.replace(/(?:\s*\([^()]*\)|\s*\[[^\[\]]*\])+$|^\s+|\s+$/g, "")
+      .normalize("NFKD").replace(/\p{M}/gu, "").toLocaleLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    const year = item.year ?? Number(item.releaseDate?.slice(0, 4));
+    return title && year > 0 ? JSON.stringify([title, year]) : undefined;
+  }
+
+  const releaseIdentity = (item: ArtistReleaseRef, additionalProofs: string[] = []) => releaseCatalogIdentity({
     ...item,
     identityLinks: [...(item.identityLinks ?? []), ...(releaseIdentityLinks[releaseIdentityKey(item)] ?? [])],
-    editionProofKeys,
+    editionProofKeys: [...additionalProofs, ...[verifiedReleaseTitleYear(item)].filter((key): key is string => Boolean(key))],
   });
   const identityReleaseGroups = $derived(groupCatalogItems(combinedReleaseItems, item => releaseIdentity(item)));
   const identityReleaseGroupByUrl = $derived(new Map(identityReleaseGroups.flatMap(({ key, items }) =>
@@ -1562,42 +1648,6 @@
     </div>
   {/if}
   {#if overrideError}<p role="status">{overrideError}</p>{/if}
-  {#if selectedArtist && !artistProviderOnly && !bandcampLabel}
-    <div class="artist-link-status" aria-label="Artist links">
-      {#each tierOneArtists as artist (artistCatalogKey(artist))}
-        <ArtistIdentityChip label={`${providerLabel(artist.provider)}: Linked via MusicBrainz`}
-          disabled={overrideBusy} action={setArtistOverride ? "Unlink" : undefined}
-          onAction={() => void changeArtistOverride(artist, "unlink")} />
-      {/each}
-      {#each currentOverrides?.links ?? [] as artist (artistCatalogKey(artist))}
-        <ArtistIdentityChip label={`${providerLabel(artist.provider)}: Linked manually`}
-          disabled={overrideBusy} action={setArtistOverride ? "Unlink" : undefined}
-          onAction={() => void changeArtistOverride(artist, "unlink")}
-          onClear={setArtistOverride ? () => void changeArtistOverride(artist, "clear") : undefined} />
-      {/each}
-      {#each currentOverrides?.unlinks ?? [] as artist (artistCatalogKey(artist))}
-        <ArtistIdentityChip label={`${providerLabel(artist.provider)}: Unlinked manually`}
-          disabled={overrideBusy} onClear={setArtistOverride ? () => void changeArtistOverride(artist, "clear") : undefined} />
-      {/each}
-      {#each missingArtistResolutions as { provider, result } (provider)}
-        {#if result.status === "linked"}
-          <ArtistIdentityChip label={`${providerLabel(provider)}: ${result.evidence.rule === "E1" ? "Matched by ISRC" : result.evidence.rule === "E2" ? "Matched by shared releases" : "Matched by shared recordings"}`}
-            disabled={overrideBusy} action={setArtistOverride ? "Unlink" : undefined}
-            onAction={() => void changeArtistOverride(result.artist, "unlink")} />
-        {:else if result.status === "possible"}
-          {#each result.artists as artist (artistCatalogKey(artist))}
-            <ArtistIdentityChip label={`${providerLabel(provider)}: Possible match`} href={artistCatalogUrl(artist)}
-              disabled={overrideBusy} action={setArtistOverride ? "Link this artist" : undefined}
-              onAction={() => void changeArtistOverride(artist, "link")} />
-          {/each}
-          {#if onBrowseArtistProvider}<button type="button" class="secondary" onclick={() => onBrowseArtistProvider?.(selectedArtist!.name, provider)}>Find</button>{/if}
-        {:else if result.status === "notLinked"}
-          <span>{providerLabel(provider)}: not linked</span>
-          {#if onBrowseArtistProvider}<button type="button" class="secondary" onclick={() => onBrowseArtistProvider?.(selectedArtist!.name, provider)}>Find</button>{/if}
-        {/if}
-      {/each}
-    </div>
-  {/if}
   {#if bandcampTrackOrigin}
     <a class="secondary" href={bandcampTrackOrigin.url} target="_blank" rel="noreferrer">
       {bandcampTrackOrigin.label ? `Label: ${bandcampTrackOrigin.name}` : `From ${bandcampTrackOrigin.name} on Bandcamp`} ↗
@@ -1620,7 +1670,7 @@
     {#if searchHasMore}<button class="secondary" onclick={() => void moreSearchResults()} disabled={busy}>Load more artists</button>{/if}
   {:else}
     {#if showSearchResultsButton}<button class="back" onclick={backToResults}>← Search results</button>{/if}
-    <ArtistBanner class="artist-heading" name={selectedArtist.name || (busy ? "Loading artist…" : "Artist")} label={bandcampLabel ? "Bandcamp label" : `${providerLabel(selectedArtist.artist.provider)} identity`} artworkUrl={profile?.imageUrl}>
+    <ArtistBanner class="artist-heading" name={selectedArtist.name || (busy ? "Loading artist…" : "Artist")} label={bandcampLabel ? "Bandcamp label" : undefined} artworkUrl={profile?.imageUrl}>
       {#snippet details()}
         {#if selectedArtist?.artist.provider !== "discogs" && selectedArtist?.disambiguation}<p class="muted">{selectedArtist.disambiguation}</p>{/if}
       {/snippet}
@@ -1629,18 +1679,51 @@
           {#if !bandcampLabel && (selectedArtist.artist.provider !== "bandcamp" || profile)}
             <SaveArtistButton name={selectedArtist.name} provider={selectedArtist.artist.provider} providerId={selectedArtist.artist.id} sourceUrl={selectedArtist.sourceUrl} artworkUrl={profile?.imageUrl} />
           {/if}
+          {#if linkedArtistSources.length}
+            <div class="linked-provider-icons" aria-label="Linked providers">
+              {#each linkedArtistSources as { artist, evidence } (artistCatalogKey(artist))}
+                {@const tooltip = evidenceTooltip(providerLabel(artist.provider), evidence)}
+                <a href={artistCatalogUrl(artist)} title={tooltip} aria-label={tooltip} target="_blank" rel="noreferrer">
+                  <ProviderLogo provider={artist.provider === "youtube-music" ? "youtube" : artist.provider} size={16} />
+                </a>
+              {/each}
+            </div>
+          {/if}
           <details class="artist-provider-menu" use:dismissDetails><summary aria-label={`More actions for ${selectedArtist.name}`}>⋯</summary><div class="release-menu-content">
             {#if !bandcampLabel && artistProviderOnly && onShowMergedArtist}<button onclick={() => { releaseProvider = "All sources"; void onShowMergedArtist?.(); }}>Show merged artist</button>{/if}
             {#each [selectedArtist.artist, ...supplementalArtists] as ref (artistCatalogKey(ref))}
               {#if !bandcampLabel && onOpenArtistProvider && canOpenLinkedArtist(ref)}<button onclick={() => void onOpenArtistProvider?.(ref, selectedArtist!.name)}>Open in {providerLabel(ref.provider)}</button>{/if}
               <a href={artistCatalogKey(ref) === artistCatalogKey(selectedArtist.artist) ? selectedArtist.sourceUrl : artistCatalogUrl(ref)} target="_blank" rel="noreferrer">{artistCatalogKey(ref) === artistCatalogKey(selectedArtist.artist) ? "Open source profile" : `Open ${providerLabel(ref.provider)} profile`} ↗</a>
             {/each}
-            {#if !bandcampLabel && onBrowseArtistProvider}
-              {#each artistSearchProviders as provider (provider.id)}
-                {#if ![selectedArtist.artist, ...supplementalArtists].some(ref => ref.provider === provider.id)}
-                  <button onclick={() => void onBrowseArtistProvider?.(selectedArtist!.name, provider.id)}>Find on {provider.name}</button>
+            {#if !bandcampLabel && !artistProviderOnly}
+              <details class="artist-source-options"><summary>Sources</summary>
+                {#each linkedArtistSources as { artist, evidence } (artistCatalogKey(artist))}
+                  <ArtistIdentityChip label={evidenceTooltip(providerLabel(artist.provider), evidence)}
+                    disabled={overrideBusy} action={setArtistOverride ? "Unlink" : undefined}
+                    onAction={() => void changeArtistOverride(artist, "unlink")} />
+                {/each}
+                {#each currentOverrides?.unlinks ?? [] as artist (artistCatalogKey(artist))}
+                  <ArtistIdentityChip label={`${providerLabel(artist.provider)} · Not this artist`}
+                    disabled={overrideBusy} onClear={setArtistOverride ? () => void changeArtistOverride(artist, "clear") : undefined} />
+                {/each}
+                {#each missingArtistResolutions as { provider, result } (provider)}
+                  {#if result.status === "possible"}
+                    {#each result.artists as artist (artistCatalogKey(artist))}
+                      <ArtistIdentityChip label={`${providerLabel(provider)} · Possible match`} href={artistCatalogUrl(artist)}
+                        disabled={overrideBusy} action={setArtistOverride ? "Link this artist" : undefined}
+                        onAction={() => void changeArtistOverride(artist, "link")} />
+                      {#if setArtistOverride}<button disabled={overrideBusy} onclick={() => void changeArtistOverride(artist, "unlink")}>Not this artist</button>{/if}
+                    {/each}
+                  {/if}
+                {/each}
+                {#if onBrowseArtistProvider}
+                  {#each artistSearchProviders.filter(provider => provider.enabled !== false) as provider (provider.id)}
+                    {#if provider.id !== selectedArtist.artist.provider}
+                      <button onclick={() => void onBrowseArtistProvider?.(selectedArtist!.name, provider.id)}>Find on {provider.name}</button>
+                    {/if}
+                  {/each}
                 {/if}
-              {/each}
+              </details>
             {/if}
           </div></details>
         {/if}
@@ -1653,7 +1736,6 @@
         {/if}
       {/each}
     </nav>
-    {#if profile?.warnings.length}<div class="notice">{#each profile.warnings.filter(warning => section !== "releases" || !releases?.warnings.includes(warning)) as warning}<p>{warning}</p>{/each}</div>{/if}
     {#if section === "overview"}
       {@const lastfmCoverage = profile?.sourceCoverage?.find(coverage => coverage.provider === "lastfm")}
       {@const topSortSources = topProvider === "lastfm" ? ["lastfm-top-tracks"] : [topProvider === "youtube-music" ? "youtube" : "spotify"]}
@@ -1706,7 +1788,7 @@
           {/if}
         {/if}
         {#if activeTopRef && (!activeTopPage || activeTopPage.loading)}<p role="status">{topTracks.length ? "Loading more" : "Loading"} {providerLabel(topProvider)} top tracks…</p>{/if}
-        {#if activeTopPage?.error}<p role="alert">{activeTopPage.error}</p>{/if}
+        {#if activeTopPage?.error}<p role="alert">Top tracks unavailable.</p>{/if}
         {#if activeTopRef && activeTopPage && !activeTopPage.loading && !autoTopPagePending && (activeTopPage.error || activeTopPage.nextCursor)}
           {@const ref = activeTopRef}
           {@const cursor = activeTopPage.nextCursor}
@@ -1719,13 +1801,12 @@
         <div class="overview-grid">
           <article><h3>Genres and tags by source</h3>{#if sourceTags.length}<ul class="source-tags">{#each sourceTags as tag (tag.provider + tag.name)}<li><span>{tag.name}</span><small>{tag.kinds.join(", ")} · {providerLabel(tag.provider)}</small></li>{/each}</ul>{:else}<p>No source tags available.</p>{/if}</article>
           <article><h3>Aliases</h3><p>{profile.aliases.join(" · ") || "No aliases listed."}</p></article>
-          <article><h3>Provider coverage</h3><ul class="source-coverage">{#each profile.sourceCoverage ?? [] as coverage (coverage.provider)}<li><strong>{providerLabel(coverage.provider)}</strong><span>{coverageLabel(coverage.status)}</span><small>{coverage.detail}</small>{#if coverage.sourceUrl}<a href={coverage.sourceUrl} target="_blank" rel="noreferrer">Source ↗</a>{/if}</li>{/each}</ul></article>
+          <article><h3>Provider coverage</h3><ul class="source-coverage">{#each profile.sourceCoverage ?? [] as coverage (coverage.provider)}<li><strong>{providerLabel(coverage.provider)}</strong><span>{coverageLabel(coverage.status)}</span>{#if coverage.status !== "unavailable" && coverage.status !== "partial"}<small>{coverage.detail}</small>{/if}{#if coverage.sourceUrl}<a href={coverage.sourceUrl} target="_blank" rel="noreferrer">Source ↗</a>{/if}</li>{/each}</ul></article>
         </div>
         {#if profile.links.length}<div class="links">{#each profile.links as link}<a href={link.url} target="_blank" rel="noreferrer">{link.label} ↗</a>{/each}</div>{/if}
         </details>
       {:else}<p class="muted">Loading artist profile…</p>{/if}
     {:else if section === "releases"}
-      {#if releaseWarnings.length}<div class="notice">{#each releaseWarnings as warning}<p>{warning}</p>{/each}</div>{/if}
       <div class="catalog-controls" aria-label="Discography filters">
         <input bind:value={releaseQuery} placeholder="Search releases and loaded tracks" aria-label="Search discography" />
         <select bind:value={releaseFilter} aria-label="Release type"><option>Albums</option><option>EPs</option><option>Singles</option><option>All</option></select>
@@ -1747,7 +1828,7 @@
           <summary class="secondary" aria-label="Catalog source status" title="Catalog source status">⋯</summary>
           <ul class="source-coverage">
             {#each releaseCoverage as coverage (coverage.provider)}
-              <li><strong>{providerLabel(coverage.provider)}</strong><span>{coverageLabel(coverage.status)}</span><small>{coverage.detail}</small></li>
+              <li><strong>{providerLabel(coverage.provider)}</strong><span>{coverageLabel(coverage.status)}</span>{#if coverage.status !== "unavailable" && coverage.status !== "partial"}<small>{coverage.detail}</small>{/if}</li>
             {/each}
           </ul>
         </details>
@@ -1776,7 +1857,7 @@
           playDisabled={!getReleaseTracks || !onPlayTrack || !canUseReleasePlayback(release)} onPlay={() => void playRelease(release)}
           onTracks={() => void toggleRelease(group)}>
           {#snippet metadata()}
-            <small class="album-card-meta">{[
+            <small class="album-card-meta" data-release-editions={JSON.stringify(group.editions.map(edition => edition.sourceUrl))}>{[
               providerLabel(release.release.provider), releaseDate, release.country ? territoryLabel(release.country) : null,
               release.label, release.format ?? release.primaryType, release.catalogNumber,
               release.trackCount == null ? null : `${release.trackCount} ${release.trackCount === 1 ? "track" : "tracks"}`,
@@ -1869,9 +1950,7 @@
           {@const key = artistCatalogKey(artist)}
           {@const cursor = linkedReleasePages[key]?.nextCursor}
           {#if releaseProvider === "All sources" || releaseProvider === artist.provider}
-            {#if linkedReleaseLoading[key]}
-              <span class="muted" role="status">Loading {providerLabel(artist.provider)} releases…</span>
-            {:else if linkedReleaseErrors[key] || cursor}
+            {#if !linkedReleaseLoading[key] && (linkedReleaseErrors[key] || cursor)}
               <button class="secondary" onclick={() => void loadLinkedReleasePage(artist, cursor)}>{linkedReleaseErrors[key] ? "Retry" : "Load more"} {providerLabel(artist.provider)} releases</button>
             {/if}
           {/if}
@@ -1892,7 +1971,7 @@
       {#if tracks?.nextCursor}<button class="secondary" onclick={() => void moreTracks()} disabled={busy}>Load more tracks</button>{/if}
       {#if tracks?.warnings.length}<div class="notice">{#each tracks.warnings as warning}<p>{warning}</p>{/each}</div>{/if}
     {:else if section === "collaborations"}
-      {#if collaborations?.sourceCoverage?.length}<ul class="source-coverage">{#each collaborations.sourceCoverage ?? [] as coverage (coverage.provider)}<li><strong>{providerLabel(coverage.provider)}</strong><span>{coverageLabel(coverage.status)}</span><small>{coverage.detail}</small></li>{/each}</ul>{/if}
+      {#if collaborations?.sourceCoverage?.length}<ul class="source-coverage">{#each collaborations.sourceCoverage ?? [] as coverage (coverage.provider)}<li><strong>{providerLabel(coverage.provider)}</strong><span>{coverageLabel(coverage.status)}</span>{#if coverage.status !== "unavailable" && coverage.status !== "partial"}<small>{coverage.detail}</small>{/if}</li>{/each}</ul>{/if}
       <div class="release-list">{#each collaborations?.items ?? [] as item (item.sourceUrl + item.credits[1]?.artist?.id + item.credits[1]?.role)}<article><div><strong>{item.title ?? item.description ?? "Credit"}</strong><p>{item.date ?? "Date unknown"}</p><small>{item.credits.map((credit) => `${credit.name} — ${credit.role}`).join(" · ")}</small></div><div class="links"><a href={item.sourceUrl} target="_blank" rel="noreferrer">Source ↗</a>{#each item.credits as credit (credit.name + credit.role)}{#if credit.artist && credit.artist.id !== selectedArtist?.artist.id && onArtistNavigate}<button class="secondary" onclick={() => void onArtistNavigate?.(credit.artist!, credit.name)}>{credit.name}</button>{/if}{/each}</div></article>{/each}</div>
       {#if collaborations?.nextCursor}<button class="secondary" onclick={() => void moreCollaborations()} disabled={busy}>Load more collaborations</button>{/if}
       {#if collaborations?.warnings.length}<div class="notice">{#each collaborations.warnings as warning}<p>{warning}</p>{/each}</div>{/if}
@@ -1952,6 +2031,10 @@
 </section>
 
 <style>
+  .linked-provider-icons { display:flex; flex-wrap:nowrap; gap:.35rem; }
+  .linked-provider-icons a { display:grid; place-items:center; width:1.65rem; height:1.65rem; border-radius:50%; background:var(--surface); color:inherit; text-decoration:none; }
+  .artist-source-options { display:grid; }
+
   /* .artist-page is the scroller and has 1.25rem padding; a sticky bar at top:0 would
      leave that strip open, so scrolled rows showed above it. Stick to the edge instead
      and fill the strip with the bar's own background. */

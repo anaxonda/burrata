@@ -1,10 +1,7 @@
-use super::{decode, encode, err, Result, Store};
-use crate::artists::ArtistRef;
+use super::{err, Result, Store};
+use crate::{artists::ArtistRef, catalog_artist_corroboration::Proof};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-
-const AUTO_LINK_META_NAMESPACE: &str = "artists.auto-link.metadata.v1";
-const AUTO_LINK_META_TTL_DAYS: i64 = 90;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,9 +15,7 @@ pub(crate) enum Decision {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AutoArtistLinkRecord {
     pub artist: ArtistRef,
-    pub evidence_kind: String,
-    #[serde(default)]
-    pub matched_titles: Vec<String>,
+    pub evidence: Proof,
     pub verified_at: u64,
     #[serde(default)]
     pub settings_signature: String,
@@ -35,55 +30,41 @@ pub(crate) struct Overrides {
     pub auto_links: Vec<AutoArtistLinkRecord>,
 }
 
-fn auto_meta_key(source: &ArtistRef, target_provider: &str) -> String {
-    format!("v1:{}:{}:{}", source.provider, source.id, target_provider)
-}
-
-fn read_auto_meta_tx(
+pub(crate) fn read_auto_meta_tx(
     conn: &Connection,
     source: &ArtistRef,
     target_provider: &str,
 ) -> Result<Option<AutoArtistLinkRecord>> {
-    let key = auto_meta_key(source, target_provider);
-    let row: Option<Vec<u8>> = conn
+    let row: Option<String> = conn
         .query_row(
-            "SELECT payload FROM provider_cache WHERE namespace=?1 AND key=?2",
-            params![AUTO_LINK_META_NAMESPACE, key],
-            |row| row.get(0),
+            "SELECT automatic_evidence FROM artist_manual_links
+             WHERE source_provider=?1 AND source_id=?2 AND target_provider=?3",
+            params![source.provider, source.id, target_provider],
+            |row| row.get::<_, Option<String>>(0),
         )
         .optional()
-        .map_err(err)?;
-    Ok(row.and_then(|bytes| {
-        decode::<serde_json::Value>(&bytes)
-            .ok()
-            .and_then(|value| serde_json::from_value::<AutoArtistLinkRecord>(value).ok())
-    }))
+        .map_err(err)?
+        .flatten();
+    row.map(|value| serde_json::from_str(&value).map_err(err))
+        .transpose()
 }
 
-fn write_auto_meta_tx(
+pub(crate) fn write_auto_meta_tx(
     conn: &Connection,
     source: &ArtistRef,
     record: &AutoArtistLinkRecord,
 ) -> Result<()> {
-    let key = auto_meta_key(source, &record.artist.provider);
-    let value = serde_json::to_value(record).map_err(|error| error.to_string())?;
-    let encoded = encode(&value)?;
-    let expires_at =
-        (chrono::Utc::now() + chrono::Duration::days(AUTO_LINK_META_TTL_DAYS)).to_rfc3339();
+    let encoded = serde_json::to_string(record).map_err(err)?;
     conn.execute(
-        "INSERT INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,?2,?3,?4)
-         ON CONFLICT(namespace,key) DO UPDATE SET payload=excluded.payload,expires_at=excluded.expires_at",
-        params![AUTO_LINK_META_NAMESPACE, key, encoded, expires_at],
-    )
-    .map_err(err)?;
-    Ok(())
-}
-
-fn delete_auto_meta_tx(conn: &Connection, source: &ArtistRef, target_provider: &str) -> Result<()> {
-    let key = auto_meta_key(source, target_provider);
-    conn.execute(
-        "DELETE FROM provider_cache WHERE namespace=?1 AND key=?2",
-        params![AUTO_LINK_META_NAMESPACE, key],
+        "UPDATE artist_manual_links SET automatic_evidence=?5
+         WHERE source_provider=?1 AND source_id=?2 AND target_provider=?3 AND target_id=?4",
+        params![
+            source.provider,
+            source.id,
+            record.artist.provider,
+            record.artist.id,
+            encoded
+        ],
     )
     .map_err(err)?;
     Ok(())
@@ -161,7 +142,7 @@ pub(crate) fn insert_link(
     conn.execute(
         "INSERT INTO artist_manual_links(source_provider,source_id,target_provider,target_id)
          VALUES (?1,?2,?3,?4)
-         ON CONFLICT(source_provider,source_id,target_provider) DO UPDATE SET target_id=excluded.target_id",
+         ON CONFLICT(source_provider,source_id,target_provider) DO UPDATE SET target_id=excluded.target_id,automatic_evidence=NULL",
         params![source.provider, source.id, target.provider, target.id],
     ).map_err(err)
 }
@@ -245,8 +226,6 @@ impl Store {
         if matches!(decision, Decision::Unlink) {
             delete_link(&tx, source, target)?;
             delete_link(&tx, target, source)?;
-            delete_auto_meta_tx(&tx, source, &target.provider)?;
-            delete_auto_meta_tx(&tx, target, &source.provider)?;
             insert_unlink(&tx, source, target)?;
         } else {
             let (first, second) = ordered_pair(source, target);
@@ -258,11 +237,9 @@ impl Store {
             .map_err(err)?;
             match decision {
                 Decision::Link => {
-                    delete_auto_meta_tx(&tx, source, &target.provider)?;
                     insert_link(&tx, source, target)?;
                 }
                 Decision::Clear => {
-                    delete_auto_meta_tx(&tx, source, &target.provider)?;
                     delete_link(&tx, source, target)?;
                 }
                 Decision::Unlink => unreachable!(),
@@ -291,17 +268,7 @@ impl Store {
                 "SELECT EXISTS(
                     SELECT 1 FROM artist_manual_links
                     WHERE target_provider=?1 AND target_id=?2 AND source_provider=?3 AND source_id!=?4
-                )",
-                params![target.provider, target.id, anchor.provider, anchor.id],
-                |row| row.get(0),
-            )
-            .map_err(err)?;
-        if linked_elsewhere {
-            return Ok(true);
-        }
-        let forward_elsewhere: bool = conn
-            .query_row(
-                "SELECT EXISTS(
+                    UNION ALL
                     SELECT 1 FROM artist_manual_links
                     WHERE source_provider=?1 AND source_id=?2 AND target_provider=?3 AND target_id!=?4
                 )",
@@ -309,15 +276,14 @@ impl Store {
                 |row| row.get(0),
             )
             .map_err(err)?;
-        Ok(forward_elsewhere)
+        Ok(linked_elsewhere)
     }
 
     pub(crate) fn save_auto_artist_link(
         &self,
         source: &ArtistRef,
         target: &ArtistRef,
-        evidence_kind: &str,
-        matched_titles: &[String],
+        evidence: &Proof,
         settings_signature: &str,
     ) -> Result<bool> {
         validate_pair(source, target)?;
@@ -341,6 +307,9 @@ impl Store {
                 "SELECT EXISTS(
                     SELECT 1 FROM artist_manual_links
                     WHERE target_provider=?1 AND target_id=?2 AND source_provider=?3 AND source_id!=?4
+                    UNION ALL
+                    SELECT 1 FROM artist_manual_links
+                    WHERE source_provider=?1 AND source_id=?2 AND target_provider=?3 AND target_id!=?4
                 )",
                 params![target.provider, target.id, source.provider, source.id],
                 |row| row.get(0),
@@ -352,8 +321,7 @@ impl Store {
         insert_link(&tx, source, target)?;
         let record = AutoArtistLinkRecord {
             artist: target.clone(),
-            evidence_kind: evidence_kind.to_owned(),
-            matched_titles: matched_titles.iter().take(5).cloned().collect(),
+            evidence: evidence.clone(),
             verified_at: chrono::Utc::now().timestamp().max(0) as u64,
             settings_signature: settings_signature.to_owned(),
         };
@@ -374,11 +342,10 @@ impl Store {
         let Some(meta) = read_auto_meta_tx(&tx, source, &target.provider)? else {
             return Ok(false);
         };
-        if meta.artist != *target {
+        if meta.artist != *target || !matches!(meta.evidence, Proof::U { .. }) {
             return Ok(false);
         }
         delete_link(&tx, source, target)?;
-        delete_auto_meta_tx(&tx, source, &target.provider)?;
         tx.commit().map_err(err)?;
         Ok(true)
     }
@@ -396,11 +363,11 @@ mod tests {
     }
 
     #[test]
-    fn fresh_library_starts_at_schema_16() {
+    fn fresh_library_starts_at_schema_17() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("library.sqlite");
         let _store = Store::open(&path).unwrap();
-        assert_eq!(schema_version(&path), 16);
+        assert_eq!(schema_version(&path), 17);
     }
 
     #[test]
@@ -424,7 +391,7 @@ mod tests {
         assert_eq!(schema_version(&path), 15);
 
         let upgraded = Store::open(&path).unwrap();
-        assert_eq!(schema_version(&path), 16);
+        assert_eq!(schema_version(&path), 17);
         let conn = Connection::open(&path).unwrap();
         let collection: String = conn
             .query_row(
@@ -457,7 +424,7 @@ mod tests {
             .unwrap();
         drop(upgraded);
         let reopened = Store::open(&path).unwrap();
-        assert_eq!(schema_version(&path), 16);
+        assert_eq!(schema_version(&path), 17);
         assert_eq!(reopened.artist_overrides(&b).unwrap().unlinks, vec![a]);
     }
 
@@ -478,16 +445,30 @@ mod tests {
             id: "UCaaaaaaaaaaaaaaaaaaaaaa".into(),
         };
         assert!(store
-            .save_auto_artist_link(&mb1, &ytm, "R1", &["sueno".into()], "Balanced")
+            .save_auto_artist_link(
+                &mb1,
+                &ytm,
+                &Proof::U {
+                    reason: "unique_name".into()
+                },
+                "Balanced"
+            )
             .unwrap());
         let overrides = store.artist_overrides(&mb1).unwrap();
         assert!(overrides.links.is_empty());
         assert_eq!(overrides.auto_links.len(), 1);
-        assert_eq!(overrides.auto_links[0].evidence_kind, "R1");
+        assert_eq!(overrides.auto_links[0].evidence.kind_code(), "U");
 
         // Cross-anchor conflict: same target cannot auto-link to mb2.
         assert!(!store
-            .save_auto_artist_link(&mb2, &ytm, "R1", &["sueno".into()], "Balanced")
+            .save_auto_artist_link(
+                &mb2,
+                &ytm,
+                &Proof::U {
+                    reason: "unique_name".into()
+                },
+                "Balanced"
+            )
             .unwrap());
 
         // Contradiction removes auto-link without inserting permanent manual unlink.
@@ -499,13 +480,24 @@ mod tests {
         assert!(after.unlinks.is_empty());
 
         // Permanent manual unlink blocks future auto-linking.
-        store.set_artist_override(&mb1, &ytm, Decision::Unlink).unwrap();
+        store
+            .set_artist_override(&mb1, &ytm, Decision::Unlink)
+            .unwrap();
         assert!(!store
-            .save_auto_artist_link(&mb1, &ytm, "R1", &["sueno".into()], "Balanced")
+            .save_auto_artist_link(
+                &mb1,
+                &ytm,
+                &Proof::U {
+                    reason: "unique_name".into()
+                },
+                "Balanced"
+            )
             .unwrap());
 
         // Manual link is never removed by contradiction auto-unlink.
-        store.set_artist_override(&mb2, &ytm, Decision::Link).unwrap();
+        store
+            .set_artist_override(&mb2, &ytm, Decision::Link)
+            .unwrap();
         assert!(!store
             .remove_auto_artist_link_on_contradiction(&mb2, &ytm)
             .unwrap());

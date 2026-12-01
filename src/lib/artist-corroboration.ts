@@ -21,8 +21,7 @@ export type ArtistCorroboration =
 
 export interface AutoArtistLinkRecord {
   artist: ArtistRef;
-  evidenceKind: string;
-  matchedTitles?: string[];
+  evidence: ArtistLinkingEvidence;
   verifiedAt?: number;
   settingsSignature?: string;
 }
