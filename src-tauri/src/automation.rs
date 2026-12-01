@@ -5640,7 +5640,7 @@ impl AutomationService {
                     job.is_some() && !crate::storage::download_move_job_is_active(status),
                 ))
             }
-            WaitCondition::AnalysisIdle => {
+            WaitCondition::AnalysisIdle {} => {
                 let active = self.store.with_backup_connection(|connection| connection.query_row(
                     "SELECT COUNT(DISTINCT asset_id) FROM asset_analyses WHERE status IN ('queued','running')",
                     [], |row| row.get::<_, u64>(0),
@@ -8168,7 +8168,7 @@ enum WaitCondition {
     PlaybackState { state: WaitPlaybackState },
     OperationTerminal { operation_id: Uuid },
     DownloadJob { job_id: Uuid },
-    AnalysisIdle,
+    AnalysisIdle {},
 }
 
 #[derive(Debug, serde::Deserialize)]
