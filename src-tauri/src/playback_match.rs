@@ -1329,6 +1329,13 @@ pub(super) fn verify_with_discogs_credit_variant_and_options_traced(
     };
     if let Some(trace) = trace {
         trace.record_resolved_assessment(&resolved.provider, &a);
+        if resolved.provider == "soundcloud" && trace.is_enabled() {
+            trace.event(
+                "soundcloud_credit_evidence",
+                "soundcloud",
+                soundcloud_credit_details(track, &resolved, &a),
+            );
+        }
     }
     // A Deezer nominee's metadata is a retrieval hint. Even an acceptable
     // fresh assessment needs a fingerprint before any success evidence.
@@ -1462,6 +1469,44 @@ fn finish_accepted_verification(
             RecordingProofKind::Recording
         },
     }
+}
+
+fn soundcloud_credit_details(
+    track: &Track,
+    resolved: &Candidate,
+    assessment: &MatchAssessment,
+) -> Value {
+    let metadata = resolved.source_metadata.as_ref().unwrap_or(&Value::Null);
+    let expected = crate::source_fallback::normalize_artist_credit(&track.artist);
+    let matches = |value: &str| {
+        !expected.is_empty() && crate::source_fallback::normalize_artist_credit(value) == expected
+    };
+    let structured_artist_matches = metadata["artist"].as_str().is_some_and(matches)
+        || ["artists", "artistNames"].iter().any(|field| {
+            metadata[*field].as_array().is_some_and(|artists| {
+                artists
+                    .iter()
+                    .filter_map(|value| value.as_str())
+                    .any(matches)
+            })
+        });
+    let origin = match metadata["sourceMetadataOrigin"].as_str() {
+        Some("ytDlpFullInfo") => "fullExtractor",
+        Some("ytDlpCandidateMetadata") => "candidateExtractor",
+        _ if metadata.is_null() => "missing",
+        _ => "other",
+    };
+    json!({
+        "creditEvidenceOrigin":origin,
+        "structuredArtistMatches":structured_artist_matches,
+        "uploaderMatches":resolved.uploader.as_deref().is_some_and(matches),
+        "sharedDimensions":assessment.dimensions,
+        "sharedAction":assessment.action,
+        "proofStrength":assessment.proof_strength,
+        "requestedVersion":track.version.as_deref().is_some_and(|version| !version.trim().is_empty()),
+        "catalogDuration":track.duration_seconds,
+        "resolvedDuration":resolved.duration_seconds,
+    })
 }
 
 pub(super) fn resolved_assessment_diagnostic_details(assessment: &MatchAssessment) -> Value {
@@ -4336,6 +4381,87 @@ mod retained_locator_tests {
             .get_provider_cache(LOCATORS, &format!("{key}:youtube"))
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn mi_gente_soundcloud_credit_receipt_distinguishes_provider_fields_without_affecting_decision()
+    {
+        let track = Track {
+            artist: "UNIBĀL".into(),
+            title: "Mi Gente (Extended Mix)".into(),
+            version: Some("Extended Mix".into()),
+            duration_seconds: Some(307.0),
+            ..Track::default()
+        };
+        for (structured, uploader, title, runtime, origin, expected_origin) in [
+            (
+                "UNIBĀL",
+                "Label",
+                "Mi Gente (Extended Mix)",
+                306.9,
+                "ytDlpFullInfo",
+                "fullExtractor",
+            ),
+            (
+                "",
+                "UNIBĀL",
+                "Mi Gente (Extended Mix)",
+                306.9,
+                "ytDlpFullInfo",
+                "fullExtractor",
+            ),
+            (
+                "",
+                "Other",
+                "Mi Gente (Extended Mix)",
+                306.9,
+                "ytDlpCandidateMetadata",
+                "candidateExtractor",
+            ),
+            (
+                "UNIBĀL",
+                "Other",
+                "Mi Gente (Radio Edit)",
+                180.0,
+                "private-canary",
+                "other",
+            ),
+        ] {
+            let candidate = Candidate {
+                provider: "soundcloud".into(),
+                title: title.into(),
+                uploader: Some(uploader.into()),
+                duration_seconds: Some(runtime),
+                source_metadata: Some(json!({
+                    "artist":structured, "sourceMetadataOrigin":origin, "private":"private-canary",
+                })),
+                ..Candidate::default()
+            };
+            for level in [
+                MatchLevel::Flexible,
+                MatchLevel::Balanced,
+                MatchLevel::Exact,
+            ] {
+                let assessment =
+                    crate::recording_match::assess(&track, &candidate, level, MatchStage::Resolved);
+                let details = crate::playback_diagnostics::sanitize_details(
+                    soundcloud_credit_details(&track, &candidate, &assessment),
+                );
+                assert_eq!(details["creditEvidenceOrigin"], expected_origin);
+                assert_eq!(
+                    details["structuredArtistMatches"],
+                    structured == track.artist
+                );
+                assert_eq!(details["uploaderMatches"], uploader == track.artist);
+                assert_eq!(details["sharedAction"], json!(assessment.action));
+                if runtime == 180.0 {
+                    assert_ne!(assessment.action, MatchAction::Accept);
+                }
+                assert_eq!(details["sharedDimensions"], json!(assessment.dimensions));
+                assert_eq!(details["resolvedDuration"], runtime);
+                assert!(!json!(details).to_string().contains("private-canary"));
+            }
+        }
     }
 
     #[test]

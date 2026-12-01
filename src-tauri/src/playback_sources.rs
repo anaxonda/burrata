@@ -397,6 +397,7 @@ pub(crate) struct SourceTrace {
     extraction_ceiling: usize,
     original_playlist_youtube_link: Option<OriginalPlaylistYoutubeLink>,
     recorded_acquisition_attempt: bool,
+    native_startup: Option<NativeStartupResolution>,
     exact_album_audio_counterpart_attempt: bool,
     attempted_sources: std::sync::Arc<std::sync::Mutex<Vec<FailedPlaybackCandidate>>>,
     identity_rejected_sources: std::sync::Arc<std::sync::Mutex<Vec<FailedPlaybackCandidate>>>,
@@ -483,6 +484,7 @@ impl SourceTrace {
             extraction_ceiling: ORDINARY_EXTRACTION_LIMIT,
             original_playlist_youtube_link: None,
             recorded_acquisition_attempt: false,
+            native_startup: None,
             exact_album_audio_counterpart_attempt: false,
             attempted_sources: Default::default(),
             identity_rejected_sources: Default::default(),
@@ -1186,6 +1188,10 @@ impl SourceTrace {
         } else {
             "other"
         };
+        let mut details = crate::playback_diagnostics::sanitize_details(details);
+        if let Some(startup) = &self.native_startup {
+            details.insert("generation".into(), json!(startup.generation));
+        }
         json!({"resolutionId":self.id.to_string(),
             "nativeOperationId":self.native_operation_id,
             "nativeSeekOperationId":self.native_seek_operation_id,
@@ -1193,7 +1199,7 @@ impl SourceTrace {
             "sharedLookupId":self.shared_lookup_id.map(|id| id.to_string()),
             "preparationKind":self.native_operation_id.as_deref().and_then(crate::playback_diagnostics::preparation_kind),
             "atUnixMs":chrono::Utc::now().timestamp_millis(),"elapsedMs":self.started.elapsed().as_millis(),
-            "phase":phase,"provider":provider,"details":crate::playback_diagnostics::sanitize_details(details)})
+            "phase":phase,"provider":provider,"details":details})
     }
 }
 
@@ -1702,6 +1708,22 @@ pub(crate) async fn resolve_for_preload_until(
     .await
 }
 
+#[derive(Clone)]
+pub(crate) struct NativeStartupResolution {
+    pub generation: u64,
+    pub rescue: bool,
+    pub recorded_acquisition_attempted: Arc<std::sync::atomic::AtomicBool>,
+    pub primary_deadline: Arc<std::sync::OnceLock<tokio::time::Instant>>,
+}
+
+impl NativeStartupResolution {
+    fn claim_recorded_acquisition(&self) -> bool {
+        !self
+            .recorded_acquisition_attempted
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// Playback-state entrypoint that retains bounded attempt summaries for the
 /// same operation. The caller owns the collectors, so attempts cannot leak
 /// between concurrent tracks or playback generations.
@@ -1726,6 +1748,7 @@ pub(crate) async fn resolve_excluding_with_failure_collectors(
     >,
     failed_sources: std::sync::Arc<std::sync::Mutex<Vec<FailedPlaybackCandidate>>>,
     startup_evidence: Arc<std::sync::Mutex<crate::playback_failure::PlaybackStartupEvidence>>,
+    native_startup: Option<NativeStartupResolution>,
 ) -> Result<ResolvedSource, String> {
     resolve_with_trace_context_excluding_until_attempt_limit_collecting(
         store,
@@ -1744,6 +1767,7 @@ pub(crate) async fn resolve_excluding_with_failure_collectors(
         Some(provider_attempts),
         Some(failed_sources),
         Some(startup_evidence),
+        native_startup,
     )
     .await
 }
@@ -1783,6 +1807,7 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
         provider_attempts,
         None,
         None,
+        None,
     )
     .await
 }
@@ -1808,6 +1833,7 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
     startup_evidence: Option<
         Arc<std::sync::Mutex<crate::playback_failure::PlaybackStartupEvidence>>,
     >,
+    native_startup: Option<NativeStartupResolution>,
 ) -> Result<ResolvedSource, String> {
     if (native_operation_id
         .as_deref()
@@ -1829,6 +1855,7 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
         trace.provider_attempts = provider_attempts;
     }
     trace.startup_evidence = startup_evidence;
+    trace.native_startup = native_startup;
     let preload = preparation.is_some();
     if let Some(preparation) = preparation {
         trace = trace.with_preload_resolution(preparation);
@@ -2836,18 +2863,32 @@ async fn resolve_inner(
             .as_ref()
             .is_none_or(|candidate| candidate.provider == "slskd");
     let use_saved_local = selected.is_none() && exact_youtube_music_selection(track);
+    let local_preflight_started = Instant::now();
+    trace.event("local_asset_preflight_start", &track.provider, json!({}));
     let result = resolve_after_local_preflight(store, track, (explicit_source && !soulseek_file && !use_saved_local) || bypass_local, |prepared_track| {
-        Box::pin(async move {
-            if prepared_track.local_availability == "missing"
-                && prepared_track.local_path.is_none()
-                && track.local_path.as_deref().is_none_or(|path| {
-                    std::path::Path::new(path).try_exists().is_ok_and(|exists| !exists)
-                })
-            {
-                if let Some(mut evidence) = trace.startup_evidence.as_ref().and_then(|item| item.lock().ok()) {
-                    evidence.missing_download = true;
-                }
+        let missing_download = prepared_track.local_availability == "missing"
+            && prepared_track.local_path.is_none()
+            && track.local_path.as_deref().is_none_or(|path| {
+                std::path::Path::new(path).try_exists().is_ok_and(|exists| !exists)
+            });
+        trace.event("local_asset_preflight_end", &track.provider, json!({
+            "durationMs":local_preflight_started.elapsed().as_millis(),
+            "missingDownload":missing_download,
+            "catalogDuration":prepared_track.duration_seconds,
+        }));
+        if missing_download {
+            if let Some(mut evidence) = trace.startup_evidence.as_ref().and_then(|item| item.lock().ok()) {
+                evidence.missing_download = true;
             }
+        }
+        let deadline_for_pass = missing_download_startup_deadline(
+            deadline,
+            trace.native_startup.as_ref().filter(|_| missing_download && automatic_source && !bypass_local),
+            &prepared_track,
+            &settings,
+        );
+        let resolve = Box::pin(async move {
+            let deadline = deadline_for_pass;
             if selected.is_none() && recently_observed_youtube_premiere(&prepared_track, chrono::Utc::now().timestamp()) {
                 return Err(crate::playback_failure::YOUTUBE_PREMIERE_PENDING.into());
             }
@@ -3137,16 +3178,26 @@ async fn resolve_inner(
             if automatic_source && !bypass_local && selected.is_none() && effective_track.local_path.is_none() {
                 if let Some(candidate) = recorded_acquisition_candidate(
                     &prepared_track, failed, acquisition.bandcamp_playback_enabled(),
-                ).filter(|candidate| trace.can_spend_extraction_for(&candidate.provider)) {
+                ).filter(|candidate| trace.can_spend_extraction_for(&candidate.provider))
+                 .filter(|_| !deadline.remaining().is_zero() && !*cancel.borrow())
+                 .filter(|_| trace.native_startup.as_ref().is_none_or(NativeStartupResolution::claim_recorded_acquisition)) {
                     let mut attempt_trace = effective_trace.clone();
                     attempt_trace.recorded_acquisition_attempt = true;
                     let attempt_deadline = recorded_acquisition_deadline(deadline);
+                    let started = Instant::now();
+                    trace.event("recorded_acquisition_start", &candidate.provider, json!({
+                        "remainingMs":attempt_deadline.remaining().as_millis(),
+                    }));
                     let pass = AliasResolutionPass::default();
                     let result = within_shared_deadline(attempt_deadline, Box::pin(resolve_serial(
                         store, acquisition, &effective_track, Some(candidate.clone()),
                         cancel.clone(), settings.clone(), &attempt_trace, failed,
                         attempt_deadline, 1, &pass,
                     ))).await;
+                    trace.event("recorded_acquisition_end", &candidate.provider, json!({
+                        "durationMs":started.elapsed().as_millis(), "ok":result.is_ok(),
+                        "deadline":attempt_deadline.remaining().is_zero(),
+                    }));
                     match result {
                         Ok(source) => return Ok(source),
                         Err(error) if implicit_link_error_is_terminal(&error, deadline) => {
@@ -3296,6 +3347,10 @@ async fn resolve_inner(
                 && late_catalog_refresh_allowed(early_catalog_refresh, &effective_track)
                 && automatic_source && !*cancel.borrow() && !deadline.remaining().is_zero()
             {
+                let started = Instant::now();
+                trace.event("catalog_request_refresh_start", &effective_track.provider, json!({
+                    "remainingMs":deadline.remaining().as_millis(),
+                }));
                 let fresh = tokio::select! {
                     biased;
                     _ = wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
@@ -3308,19 +3363,16 @@ async fn resolve_inner(
                             );
                             Some(fresh)
                         } else {
-                            let (progress, partial) = watch::channel(None);
-                            let result = tokio::time::timeout_at(
-                                deadline.cap(Duration::from_secs(4)),
-                                acquisition.refresh_playback_catalog_track(&effective_track, Some(&progress)),
-                            )
-                            .await
-                            .ok()
-                            .and_then(Result::ok)
-                            .flatten();
-                            result.or_else(|| partial.borrow().clone())
+                            let refresh_track = &effective_track;
+                            fetch_late_catalog_refresh(deadline, |progress| async move {
+                                acquisition.refresh_playback_catalog_track(refresh_track, Some(&progress)).await
+                            }).await
                         }
                     } => fresh,
                 };
+                trace.event("catalog_request_refresh_end", &effective_track.provider, json!({
+                    "durationMs":started.elapsed().as_millis(), "ok":fresh.is_some(),
+                }));
                 if effective_track.provider == "lastfm" {
                     lastfm_has_normal_hints |= fresh.as_ref().is_some_and(|fresh| {
                         fresh.provenance["playbackLastfmCandidates"].is_object()
@@ -3525,6 +3577,13 @@ async fn resolve_inner(
                 );
             }
             result
+        });
+        Box::pin(async move {
+            if deadline_for_pass.instant() < deadline.instant() {
+                within_shared_deadline(deadline_for_pass, resolve).await
+            } else {
+                resolve.await
+            }
         })
     })
     .await;
@@ -3760,6 +3819,20 @@ fn should_refresh_incomplete_catalog(
 fn late_catalog_refresh_allowed(early_attempted: bool, track: &Track) -> bool {
     !early_attempted
         || (track.provider == "lastfm" && crate::isrc_crosswalk::request_isrc(track).is_none())
+}
+
+async fn fetch_late_catalog_refresh<F, Fut>(deadline: PlaybackDeadline, fetch: F) -> Option<Track>
+where
+    F: FnOnce(watch::Sender<Option<Track>>) -> Fut,
+    Fut: std::future::Future<Output = Result<Option<Track>, String>>,
+{
+    let (progress, partial) = watch::channel(None);
+    tokio::time::timeout_at(deadline.cap(Duration::from_secs(4)), fetch(progress))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten()
+        .or_else(|| partial.borrow().clone())
 }
 
 async fn refresh_incomplete_catalog<F, Fut>(
@@ -5167,7 +5240,7 @@ async fn resolve_ordinary_streaming_sources(
     track: &Track,
     selected: Option<Candidate>,
     cancel: watch::Receiver<bool>,
-    settings: Settings,
+    mut settings: Settings,
     trace: &SourceTrace,
     failed: &[FailedPlaybackCandidate],
     deadline: PlaybackDeadline,
@@ -5175,6 +5248,25 @@ async fn resolve_ordinary_streaming_sources(
     alias_pass: &AliasResolutionPass,
 ) -> Result<ResolvedSource, String> {
     let pinned = source_resolution_is_pinned(track, selected.is_some(), &settings, true);
+    let reserved_startup = !pinned
+        && trace
+            .native_startup
+            .as_ref()
+            .is_some_and(|startup| startup.primary_deadline.get().is_some());
+    if reserved_startup
+        && trace
+            .native_startup
+            .as_ref()
+            .is_some_and(|startup| startup.rescue)
+    {
+        let alternate_first = startup_fallback_order(track, &settings);
+        if let Some((alternate, remaining)) = alternate_first.split_first() {
+            // Only reprioritize ordinary discovery. Explicit links, matching,
+            // and the enabled provider set keep their existing policy.
+            settings.preferred_streaming_source = alternate.clone();
+            settings.streaming_fallback_sources = remaining.to_vec();
+        }
+    }
     let primary = match settings.preferred_streaming_source.as_str() {
         "monochrome" | "soundcloud" | "bandcamp" => settings.preferred_streaming_source.as_str(),
         _ => "youtube",
@@ -5230,6 +5322,11 @@ async fn resolve_ordinary_streaming_sources(
     let fallback = ordered_fallback_settings(&settings, &fallbacks);
     let (stop, child) = watch::channel(false);
     let grace = trace.fallback_grace(&settings);
+    let grace = if reserved_startup {
+        grace.min(deadline.remaining().saturating_sub(Duration::from_secs(1)))
+    } else {
+        grace
+    };
     let result = tokio::select! {
         biased;
         _ = wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
@@ -12667,6 +12764,50 @@ fn linked_candidate_with_bandcamp(track: &Track, bandcamp_enabled: bool) -> Opti
     linked_candidate_from_url(track, raw, bandcamp_enabled)
 }
 
+fn startup_fallback_order(track: &Track, settings: &Settings) -> Vec<String> {
+    let primary = match settings.preferred_streaming_source.as_str() {
+        "soundcloud" | "monochrome" | "bandcamp" => settings.preferred_streaming_source.as_str(),
+        _ => "youtube",
+    };
+    let mut alternatives = crate::source_fallback::provider_order(
+        primary,
+        settings.streaming_fallback_enabled,
+        &settings.streaming_fallback_sources,
+        false,
+    );
+    alternatives.retain(|provider| {
+        provider != "bandcamp"
+            || crate::bandcamp_fallback::eligible_in_order(track, settings, false, 2)
+    });
+    if !alternatives.is_empty() {
+        alternatives.push(primary.to_owned());
+    }
+    alternatives
+}
+
+/// Leave a bounded portion of the original window for another configured
+/// provider and output startup. The decoder keeps the original deadline.
+fn missing_download_startup_deadline(
+    deadline: PlaybackDeadline,
+    startup: Option<&NativeStartupResolution>,
+    track: &Track,
+    settings: &Settings,
+) -> PlaybackDeadline {
+    let Some(startup) = startup.filter(|startup| !startup.rescue) else {
+        return deadline;
+    };
+    if startup_fallback_order(track, settings).is_empty() {
+        return deadline;
+    }
+    // The observed successful retry took about eight seconds including output.
+    let reserve = (deadline.remaining() / 2).min(Duration::from_secs(9));
+    let cutoff = deadline.instant() - reserve;
+    if !reserve.is_zero() {
+        let _ = startup.primary_deadline.set(cutoff);
+    }
+    PlaybackDeadline::at(cutoff)
+}
+
 fn recorded_acquisition_deadline(deadline: PlaybackDeadline) -> PlaybackDeadline {
     let now = tokio::time::Instant::now();
     let remaining = deadline.instant().saturating_duration_since(now);
@@ -17804,6 +17945,183 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(fixture.extractions.load(Ordering::SeqCst), 2);
         assert_eq!(fixture.validations.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mi_gente_startup_partitions_one_deadline_and_tries_the_saved_locator_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("mi-gente.sqlite")).unwrap();
+        let path = directory.path().join("deleted.flac");
+        std::fs::write(&path, b"registered audio").unwrap();
+        let track = Track {
+            id: "beatport:30573340".into(),
+            provider: "beatport".into(),
+            provider_id: "30573340".into(),
+            source_url: "https://www.beatport.com/track/mi-gente/30573340".into(),
+            artist: "UNIBĀL".into(),
+            title: "Mi Gente (Extended Mix)".into(),
+            version: Some("Extended Mix".into()),
+            local_path: Some(path.to_string_lossy().into_owned()),
+            provenance: json!({"acquisition":{"provider":"soundcloud","id":"soundcloud:42",
+                "url":"https://soundcloud.com/fixture/mi-gente"}}),
+            ..Track::default()
+        };
+        store.save_track(&track).unwrap();
+        let mut asset = stored_asset("mi-gente", &track, &path);
+        asset.duration_seconds = Some(307.0);
+        store.save_asset(&asset).unwrap();
+        let queued = store.get_track(&track.id).unwrap().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let prepared = resolve_after_local_preflight(&store, &queued, false, |prepared| async {
+            Ok(prepared)
+        })
+        .await
+        .unwrap();
+        assert_eq!(prepared.local_availability, "missing");
+        assert_eq!(prepared.duration_seconds, Some(307.0));
+        assert!(prepared.local_path.is_none());
+
+        for (has_locator, ready_hint) in [(true, false), (false, false), (true, true)] {
+            let mut prepared = prepared.clone();
+            if !has_locator {
+                prepared.provenance = Value::Null;
+            }
+            let startup = NativeStartupResolution {
+                generation: 10,
+                rescue: false,
+                recorded_acquisition_attempted: Default::default(),
+                primary_deadline: Default::default(),
+            };
+            let started = tokio::time::Instant::now();
+            let deadline = PlaybackDeadline::at(started + Duration::from_secs(20));
+            let mut settings = Settings::default();
+            settings.preferred_streaming_source = "youtube".into();
+            settings.streaming_fallback_enabled = true;
+            settings.streaming_fallback_sources = vec!["soundcloud".into()];
+            let primary =
+                missing_download_startup_deadline(deadline, Some(&startup), &prepared, &settings);
+            assert_eq!(primary.instant(), started + Duration::from_secs(11));
+            assert_eq!(startup.primary_deadline.get(), Some(&primary.instant()));
+            assert!(!duration_prepass_needed(&prepared, false, &settings));
+            assert!(!should_refresh_incomplete_catalog(
+                &prepared,
+                false,
+                &settings,
+                Some(&store)
+            ));
+
+            let recorded = recorded_acquisition_candidate(&prepared, &[], true);
+            assert_eq!(recorded.is_some(), has_locator);
+            if recorded.is_some() {
+                assert!(startup.claim_recorded_acquisition());
+                let hint_deadline = recorded_acquisition_deadline(primary);
+                assert_eq!(
+                    hint_deadline.instant(),
+                    started + Duration::from_secs(11) / 3,
+                );
+                let result = within_shared_deadline(
+                    hint_deadline,
+                    Box::pin(async {
+                        if !ready_hint {
+                            std::future::pending::<()>().await;
+                        }
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        Ok(())
+                    }),
+                )
+                .await;
+                if ready_hint {
+                    assert!(result.is_ok());
+                    assert!(tokio::time::Instant::now() < primary.instant());
+                    continue;
+                }
+                assert_eq!(result.unwrap_err(), PLAYBACK_DEADLINE_MESSAGE);
+            }
+
+            let stalled: Result<(), String> =
+                within_shared_deadline(primary, Box::pin(std::future::pending())).await;
+            assert_eq!(stalled.unwrap_err(), PLAYBACK_DEADLINE_MESSAGE);
+            let rescue = NativeStartupResolution {
+                generation: 11,
+                rescue: true,
+                ..startup
+            };
+            let remaining =
+                missing_download_startup_deadline(deadline, Some(&rescue), &prepared, &settings);
+            assert_eq!(remaining.instant(), deadline.instant());
+            assert_eq!(
+                startup_fallback_order(&prepared, &settings),
+                ["soundcloud", "youtube"]
+            );
+            if has_locator {
+                assert!(!rescue.claim_recorded_acquisition());
+            }
+
+            // Exercise the provider race and retain time for first PCM.
+            let source = within_shared_deadline(
+                remaining,
+                Box::pin(prefer_with_grace(
+                    Box::pin(async {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        Ok("soundcloud")
+                    }),
+                    Box::pin(std::future::pending()),
+                    Duration::from_secs(1),
+                )),
+            )
+            .await
+            .unwrap();
+            assert_eq!(source, "soundcloud");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(tokio::time::Instant::now() < deadline.instant());
+            let stalled: Result<(), String> =
+                within_shared_deadline(remaining, Box::pin(std::future::pending())).await;
+            assert_eq!(stalled.unwrap_err(), PLAYBACK_DEADLINE_MESSAGE);
+            assert!(remaining.remaining().is_zero());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mi_gente_late_beatport_refresh_respects_the_current_pass_cutoff() {
+        let request = Track {
+            provider: "beatport".into(),
+            provider_id: "30573340".into(),
+            title: "Mi Gente (Extended Mix)".into(),
+            artist: "UNIBĀL".into(),
+            version: Some("Extended Mix".into()),
+            duration_seconds: Some(307.0),
+            ..Track::default()
+        };
+        assert!(supports_catalog_playback_refresh(&request));
+        assert!(late_catalog_refresh_allowed(false, &request));
+
+        let long = PlaybackDeadline::after(Duration::from_secs(9));
+        assert!(fetch_late_catalog_refresh(long, |_| std::future::pending())
+            .await
+            .is_none());
+        assert!(long.remaining() <= Duration::from_secs(5));
+        assert!(long.remaining() >= Duration::from_millis(4990));
+
+        let short = PlaybackDeadline::after(Duration::from_secs(2));
+        assert!(
+            fetch_late_catalog_refresh(short, |_| std::future::pending())
+                .await
+                .is_none()
+        );
+        assert!(short.remaining().is_zero());
+
+        let budget = PlaybackDeadline::after(Duration::from_secs(2));
+        let mut fresh = request.clone();
+        fresh.duration_seconds = Some(306.885);
+        let fresh = fetch_late_catalog_refresh(budget, |_| async {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            Ok(Some(fresh))
+        })
+        .await
+        .unwrap();
+        let refreshed = refreshed_request_track(&request, &fresh, None).unwrap();
+        assert_eq!(refreshed.duration_seconds, Some(306.885));
+        assert!(!budget.remaining().is_zero());
     }
 
     #[tokio::test]

@@ -810,6 +810,9 @@ fn bool_key(key: &str) -> bool {
             | "repairCompleted"
             | "candidateTitleArtistCreditPresent"
             | "resolvedTitleArtistCreditPresent"
+            | "missingDownload"
+            | "structuredArtistMatches"
+            | "uploaderMatches"
             | "resolvedIdentityMetadataUncertain"
             | "resolvedChannelIdPresent"
             | "candidateRowsTruncated"
@@ -1035,6 +1038,9 @@ fn bounded_number(key: &str, number: &Number) -> Option<Number> {
 
 fn enum_values(key: &str) -> Option<&'static [&'static str]> {
     match key {
+        "creditEvidenceOrigin" => {
+            Some(&["fullExtractor", "candidateExtractor", "other", "missing"])
+        }
         "classicalProofGate" => Some(&[
             "catalog_context",
             "source_context",
@@ -1547,6 +1553,8 @@ pub(crate) fn phase_is_allowed(value: &str) -> bool {
             | "settings_read_start"
             | "settings_read_end"
             | "identifier_lookup_end"
+            | "catalog_request_refresh_start"
+            | "catalog_request_refresh_end"
             | "catalog_request_refresh"
             | "catalog_duration_lookup_start"
             | "catalog_duration_lookup_end"
@@ -1617,6 +1625,13 @@ pub(crate) fn phase_is_allowed(value: &str) -> bool {
             | "provider_prepare_start"
             | "provider_prepare_end"
             | "provider_helper_ready_end"
+            | "local_asset_preflight_start"
+            | "local_asset_preflight_end"
+            | "recorded_acquisition_start"
+            | "recorded_acquisition_end"
+            | "startup_watchdog_expired"
+            | "startup_source_rescue"
+            | "soundcloud_credit_evidence"
             | "full_identity_check"
             | "exact_selection_length_mismatch"
             | "library_root_self_check"
