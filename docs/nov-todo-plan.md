@@ -7,6 +7,35 @@ Status: `[ ]` open, `[~]` in progress, `[i]` implemented but not yet verified li
 History and evidence: [November 24–26 history](nov-todo-history-2026-11-24-to-26.md) · [November 26–28 history](nov-todo-history-2026-11-26-to-28.md) · [November 28–30 history](nov-todo-history-2026-11-28-to-30.md) (0.1.66 integration, qualification, review closure, and public release record) · plan before the 2026-11-28 restructure: commit `ef688e2`. External audits: [Claude](claudesuggestions.md) · [Gemini](geminisuggestions.md).
 Plan hygiene: navigation is folded into the matching-contract item (#2); archive completed items at each release.
 
+## Current state (2026-12-01)
+
+> **Taking over?** Read [orchestration.md](orchestration.md) first. Binding specs are in [specs/](specs/), and the user request addenda are in [plans/user-request-addenda.md](plans/user-request-addenda.md). The sections below this one are the historical checklist from 2026-11-30.
+
+**Main** is at `0a049bb`. It has the CI speed-up (Phases 0–6), navigation and identity (Steps 1–5), library batch A, and playback S1–S7, and it's installed locally and live-checked. **The release is held until the whole plan is done** (pre-approved at that point: public release plus local install).
+
+| # | Item | Status | Where |
+|---|---|---|---|
+| 1 | CI speed-up | ✅ on main, plus parallel Linux jobs, mold trial, runtime budgets and the matching preflight in CI (integration-2) | `docs/plans/ci-speed-up.md` |
+| 2 | Navigation and identity | ✅ on main | `specs/navigation-identity-matcher.md` |
+| 3 | Library and downloads correctness | ✅ code complete. F1 root check, F2 relink, F3 organize, F4 Soulseek tags, F5 layout, Downloads playlist reconciliation, legacy chapter playlists, playbar display menu, all in **integration-2** | `specs/library-files-f1-f5.md`, addenda 1–8 |
+| 3b | Playback acceptance | ✅ S1–S7 on main (live: El Diapazón, Pilentze Pee and De Tu Casa pass). **S8** (Bel ami candidate order) is approved and in CI on `playback-s8`. **Mi Gente** plays but its first audio comes at about 28 s (follow-up under item 4) | `specs/playback-acceptance-s1-s7.md`, `specs/playback-s8-candidate-order.md`, addendum 10 |
+| 4 | App speed | 🔄 backend done (`startupPhasesMs`, deferred watcher, Lidarr concurrency and cache) in integration-2. **Frontend next:** warm interactive is 2451 ms against a target of about 1 s (slow pre-interactive IPCs of about 1 s each: backup prefs, playback restore, native migrate), plus navigation timing and the sidebar (addendum 11) | addenda 9–11 |
+| 5 | "You already have this" | ✅ backend (`local_ownership`, download preflight) in integration-2; UI green on `codex-ownership-ui` | addendum 9 |
+| 6a | Control surfaces | 🔄 done: compact status, `explain_playback_failure`, `wait_for`, `get_capabilities`, read-only token, typed errors, dryRun, `query_tracks` (paths opt-in, full token only), audit log, `burrata-dev` and its check. **In progress:** change feed, schema min-reader table, `resolve_any`. **Deferred:** `replay_operation` needs matcher-input capture | `plans/control-surfaces.md` |
+| 6b | Crate split | ⏳ analysis done; Codex is writing the step plan. **Starts once in-flight Rust branches merge** (a Rust freeze; frontend continues) | `plans/crate-split-analysis.md` |
+| 6c | Release hardening | ✅ extension guard in `release.yml`, weekly dry run, AppImage tool checksum procedure | `ci-builds.md` |
+| 6d | Schema notes | 🔄 migration 16 min-reader 0.1.67 is done; the full table and contract test are in progress | — |
+| — | Artist auto-link and clean header | 🔄 (user priority) silent linking on cross-refs, ISRC or distinctive shared titles, with presets and a preview tool; linked-only icons | `specs/artist-auto-link.md` |
+| — | Server-backed work | ⏸ held | — |
+
+**Integration flow:**
+1. Green branches merge into `integration-N` (from main) and get one `full_matrix`.
+2. Then a `release.yml` linux_only build.
+3. Then main fast-forwards.
+4. Then the installed live check.
+
+`integration-2` was in its final full matrix at f8ff1dd (Windows path-alias fixes).
+
 ## Agent rules & CI workflow
 
 - **CI is the build host.** Follow [ci-builds.md](ci-builds.md). The local machine has limited RAM and a nearly full `/home`, so never run `cargo build`, `cargo test`, `npm run build`, or full test suites locally. GitHub Actions (`ci.yml`, `release.yml`) runs builds and full suites.
