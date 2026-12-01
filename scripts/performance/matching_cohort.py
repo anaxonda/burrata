@@ -99,8 +99,9 @@ def source_snapshot(repo: Path) -> dict:
     diff = git("diff", "--binary", "HEAD", "--", binary=True)
     status = git("status", "--porcelain", "--untracked-files=normal")
     untracked = git("ls-files", "--others", "--exclude-standard", "-z", binary=True)
-    prefixes = (b"src-tauri/src/", b"src-tauri/examples/", b"scripts/performance/")
-    build_files = [b"src-tauri/Cargo.toml", b"src-tauri/Cargo.lock", b"src-tauri/build.rs",
+    prefixes = (b"crates/burrata-core/", b"src-tauri/src/", b"src-tauri/examples/", b"scripts/performance/")
+    build_files = [b"Cargo.toml", b"Cargo.lock", b".cargo/config.toml",
+                   b"src-tauri/Cargo.toml", b"src-tauri/build.rs",
                    b"scripts/performance/matching_cohort.py"]
     untracked_source_digests = []
     for raw_path in untracked.split(b"\0"):

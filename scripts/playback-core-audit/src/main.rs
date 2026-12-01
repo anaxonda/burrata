@@ -18,10 +18,8 @@ mod output_progress;
 mod pcm_tap;
 #[path = "../../../src-tauri/src/playback_diagnostics_context.rs"]
 mod playback_diagnostics_context;
-#[path = "../../../src-tauri/src/playback_failure.rs"]
-mod playback_failure;
-#[path = "../../../src-tauri/src/playback_policy.rs"]
-mod playback_policy;
+use burrata_core::playback_failure;
+use burrata_core::playback_policy;
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {

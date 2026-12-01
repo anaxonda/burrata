@@ -9,8 +9,7 @@ mod matching;
 mod models;
 #[path = "../standalone_playback_diagnostics.rs"]
 mod playback_diagnostics;
-#[path = "../../src-tauri/src/recording_filename.rs"]
-mod recording_filename;
+use burrata_core::recording_filename;
 #[path = "../../src-tauri/src/recording_identity.rs"]
 mod recording_identity;
 #[path = "../../src-tauri/src/classical_movement_title.rs"]

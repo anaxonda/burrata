@@ -1,0 +1,13 @@
+[package]
+name = "burrata-core"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+icu_collator.workspace = true
+icu_locale_core.workspace = true

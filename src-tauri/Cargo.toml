@@ -28,26 +28,27 @@ cc = "1"
 cmake = "0.1"
 
 [dependencies]
+burrata-core.workspace = true
 tauri = { version = "2", features = ["protocol-asset"] }
 log = "=0.4.34"
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 base64 = "0.22"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde.workspace = true
+serde_json.workspace = true
 regex = "=1.13.1"
 reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }
 tokio = { version = "1", features = ["full"] }
 tempfile = "3"
 rusqlite = { version = "0.32", features = ["bundled", "collation", "functions", "backup", "hooks"] }
-icu_collator = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
+icu_collator.workspace = true
 icu_normalizer = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
-icu_locale_core = { version = "=2.3.0", features = ["alloc"] }
+icu_locale_core.workspace = true
 scraper = "0.22"
 async-trait = "0.1"
 uuid = { version = "1", features = ["v4"] }
-chrono = { version = "0.4", features = ["serde"] }
+chrono.workspace = true
 sha2 = "0.10"
 same-file = "1"
 thiserror = "2"
@@ -79,26 +80,6 @@ zbus = { version = "4.4", default-features = false, features = ["tokio"] }
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 souvlaki = { version = "=0.8.3", default-features = false }
 
-[profile.release]
-strip = "debuginfo"
-lto = "thin"
-
-[profile.dev]
-debug = 1
-
-[profile.dev.package."*"]
-opt-level = 1
-
-[profile.test]
-debug = 0
-
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 tauri = { version = "2", features = ["test"] }
-
-[patch.crates-io]
-# Keep strict byte-range validation while fixing upstream's sparse-seek gap selection.
-stream-download = { path = "vendor/stream-download" }
-# Preserve CPAL 0.17.3's public API while forwarding macOS default-output
-# disconnects to the existing application recovery callback.
-cpal = { path = "vendor/cpal" }

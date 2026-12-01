@@ -7,6 +7,7 @@ Set CARGO_TARGET_DIR to a writable cache outside /tmp for local qualification.
 """
 from pathlib import Path
 import argparse
+import os
 import subprocess
 import sys
 
@@ -18,7 +19,7 @@ def commands():
         [sys.executable, "scripts/check_contracts.py"],
         [sys.executable, "scripts/test_matching_stage5.py"],
         [sys.executable, "scripts/matching_stage5.py", "validate-matrix"],
-        ["cargo", "fmt", "--manifest-path", "src-tauri/Cargo.toml", "--", "--check"],
+        ["cargo", "fmt", "--all", "--", "--check"],
         ["cargo", "test", "--locked", "--manifest-path", "scripts/matching-audit/Cargo.toml"],
         ["cargo", "test", "--locked", "--manifest-path", "scripts/heldout-matching/Cargo.toml"],
         ["cargo", "run", "--locked", "--manifest-path", "scripts/matching-audit/Cargo.toml", "--bin", "stage5-matrix", "--", "src-tauri/tests/fixtures/recording-match-stage5-matrix-v1.json"],
@@ -34,7 +35,11 @@ def main():
     for command in commands():
         print("+ " + " ".join(command), flush=True)
         if not args.dry_run:
-            subprocess.run(command, cwd=ROOT, check=True)
+            env = os.environ.copy()
+            if "--manifest-path" in command:
+                manifest = Path(command[command.index("--manifest-path") + 1])
+                env.setdefault("CARGO_TARGET_DIR", str(ROOT / manifest.parent / "target"))
+            subprocess.run(command, cwd=ROOT, env=env, check=True)
     return 0
 
 

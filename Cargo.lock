@@ -476,6 +476,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "burrata-core",
  "cairo-rs",
  "cc",
  "chrono",
@@ -519,6 +520,17 @@ dependencies = [
  "windows-sys 0.61.2",
  "zbus 4.4.0",
  "zip",
+]
+
+[[package]]
+name = "burrata-core"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "icu_collator",
+ "icu_locale_core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

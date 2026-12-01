@@ -16,7 +16,7 @@ args = parser.parse_args()
 workspace = tempfile.TemporaryDirectory(prefix='burrata-stream-fault-')
 root = pathlib.Path(workspace.name)
 decoder = args.ffmpeg
-policy = pathlib.Path(__file__).resolve().parents[2] / 'src-tauri/src/playback_policy.rs'
+policy = pathlib.Path(__file__).resolve().parents[2] / 'crates/burrata-core/src/playback_policy.rs'
 policy_us = re.search(r'NETWORK_READ_TIMEOUT_US: &str = "(\d+)"', policy.read_text())
 if not policy_us:
     raise RuntimeError('Missing production network timeout policy')

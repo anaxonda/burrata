@@ -197,10 +197,10 @@ jobs:
           components: rustfmt
       - uses: mozilla-actions/sccache-action@v0.0.9
       - name: Check Rust formatting
-        run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+        run: cargo fmt --all -- --check
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
+          workspaces: . -> src-tauri/target
           shared-key: "ci-release-${{ runner.os }}-${{ runner.arch }}"
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/codex/integration-') || startsWith(github.ref, 'refs/tags/') }}
           cache-on-failure: true
@@ -315,7 +315,7 @@ jobs:
         run: |
           npm run build
           cargo build --locked --release --target "$TARGET" --features custom-protocol --manifest-path src-tauri/Cargo.toml --bin burrata-browser-host --bin burrata-mcp
-          cargo build --locked --release --target "$TARGET" --manifest-path src-tauri/recognizer/Cargo.toml --bin burrata-recognize
+          cargo build --locked --release --target "$TARGET" --target-dir src-tauri/recognizer/target --manifest-path src-tauri/recognizer/Cargo.toml --bin burrata-recognize
           node scripts/build_mcp.mjs
           bash scripts/release/prepare-native-resources.sh
       - name: Audit source and contracts
@@ -347,9 +347,9 @@ jobs:
           CARGO_INCREMENTAL: "0"
         run: |
           node --test scripts/performance/full_track_reliability.test.mjs
-          cargo run --locked --manifest-path scripts/playback-core-audit/Cargo.toml
+          cargo run --locked --target-dir scripts/playback-core-audit/target --manifest-path scripts/playback-core-audit/Cargo.toml
           python3 scripts/performance/playback_stream_faults.py --ffmpeg "src-tauri/resources/tools/${{ matrix.target }}/ffmpeg" --output .cache/playback-stream-faults.json
-      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - run: cargo test --workspace --locked
         timeout-minutes: 45
         # Public-provider qualification is an explicit live run. Unit fixtures
         # must not fall through to YouTube when they exercise fake helpers.
