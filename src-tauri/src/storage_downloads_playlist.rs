@@ -54,7 +54,7 @@ pub(super) fn reconcile_ordered_downloads(tx: &Transaction<'_>) -> Result<usize>
              JOIN catalog_listings l ON l.id=(
                  SELECT candidate.id FROM catalog_listings candidate
                  WHERE candidate.recording_id=m.recording_id
-                 ORDER BY (candidate.id<>m.recording_id), candidate.rowid LIMIT 1
+                 ORDER BY (candidate.id<>candidate.recording_id), candidate.rowid LIMIT 1
              )
              WHERE m.collection_id=?1 AND NOT EXISTS(
                  SELECT 1 FROM playlist_ordered_entries e JOIN catalog_listings other ON other.id=e.listing_id
