@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Run documented Burrata CI and artifact tasks from a checkout."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+
+class TaskError(Exception):
+    """An actionable task failure."""
+
+
+def command(*args, cwd=None):
+    result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise TaskError(result.stderr.strip() or result.stdout.strip() or f"{args[0]} exited {result.returncode}")
+    return result.stdout
+
+
+def repository_root():
+    return Path(command("git", "rev-parse", "--show-toplevel").strip())
+
+
+def published_branch_sha(root, branch):
+    # Use the exact branch advertised by origin, rather than a potentially stale
+    # local remote-tracking ref or a same-named tag.
+    command("git", "check-ref-format", "--branch", branch, cwd=root)
+    ref = f"refs/heads/{branch}"
+    rows = command("git", "ls-remote", "--exit-code", "origin", ref, cwd=root).splitlines()
+    shas = [sha for sha, name in (row.split("\t", 1) for row in rows) if name == ref]
+    if len(shas) != 1 or not re.fullmatch(r"[0-9a-f]{40}", shas[0]):
+        raise TaskError(f"Could not resolve the exact published branch {branch!r}")
+    return shas[0]
+
+
+def dispatched_runs(root, branch, sha):
+    return json.loads(command(
+        "gh", "run", "list", "--workflow", "ci.yml", "--branch", branch,
+        "--event", "workflow_dispatch", "--commit", sha, "--limit", "30",
+        "--json", "databaseId,headSha,url", cwd=root,
+    ))
+
+
+def dispatch_ci(root, branch, test_filter=None, vitest=None, full=False):
+    if full and (test_filter or vitest):
+        raise TaskError("--full requires an unfiltered run")
+    if test_filter is not None and (not test_filter.strip() or test_filter.startswith("-")):
+        raise TaskError("--filter must be a test-name substring")
+    if vitest and any(not name or any(char.isspace() for char in name) for name in vitest):
+        raise TaskError("--vitest accepts separate repository-relative file paths without whitespace")
+    sha = published_branch_sha(root, branch)
+    previous = {run["databaseId"] for run in dispatched_runs(root, branch, sha)}
+    inputs = []
+    if test_filter:
+        inputs += ["-f", f"test_filter={test_filter}"]
+    if vitest:
+        inputs += ["-f", f"vitest_files={' '.join(vitest)}"]
+    if full:
+        inputs += ["-f", "full_matrix=true"]
+    response = command("gh", "workflow", "run", "ci.yml", "--ref", branch, *inputs, cwd=root)
+    # Recent gh versions can return the exact dispatched run URL.
+    exact_run = re.search(r"/actions/runs/([0-9]+)\b", response)
+    if exact_run:
+        run = json.loads(command("gh", "run", "view", exact_run[1],
+                                 "--json", "databaseId,headSha,url", cwd=root))
+        if run["headSha"] != sha:
+            raise TaskError(f"Dispatched run {run['databaseId']} targets {run['headSha']}, expected {sha}")
+        return run
+    for attempt in range(16):
+        new = [run for run in dispatched_runs(root, branch, sha) if run["databaseId"] not in previous]
+        if len(new) > 1:
+            raise TaskError(f"Several new runs match {sha}. Inspect them before choosing a gate")
+        if new:
+            if new[0]["headSha"] != sha:
+                raise TaskError(f"Run {new[0]['databaseId']} did not match the published SHA {sha}")
+            return new[0]
+        if attempt < 15:
+            time.sleep(2)
+    raise TaskError(f"Dispatch accepted, but its run was not found for {sha}. Inspect GitHub Actions before retrying")
+
+
+FAILURE_LINE = re.compile(
+    r"panicked at|^error(?:\[E\d+\])?:|##\[error\]|\b(?:FAILED|FAIL)\b|AssertionError|assertion .* failed",
+    re.IGNORECASE,
+)
+
+
+def failure_excerpt(raw, limit=40):
+    lines = []
+    for line in raw.splitlines():
+        # gh log lines begin with job, step, and timestamp separated by tabs.
+        fields = line.split("\t", 2)
+        payload = fields[2] if len(fields) == 3 else line
+        payload = re.sub(r"^\d{4}-\d{2}-\d{2}T\S+\s*", "", payload)
+        lines.append(payload)
+    selected = []
+    seen = set()
+    for index, line in enumerate(lines):
+        if not FAILURE_LINE.search(line) or line in seen:
+            continue
+        seen.add(line)
+        selected.append(line)
+        if "panicked at" in line:
+            for extra in lines[index + 1:index + 5]:
+                if not extra.strip():
+                    break
+                selected.append(extra)
+        if len(selected) >= limit:
+            break
+    return selected[:limit]
+
+
+def watch_ci(root, run_id):
+    try:
+        command("gh", "run", "watch", run_id, "--exit-status", "--compact", cwd=root)
+    except TaskError as watch_error:
+        run = json.loads(command("gh", "run", "view", run_id, "--json", "status,conclusion,url", cwd=root))
+        if run["status"] != "completed":
+            raise TaskError(f"Could not finish watching {run_id}: {watch_error}") from watch_error
+        print(f"{run_id} {run['conclusion']} {run['url']}")
+        if run["conclusion"] == "failure":
+            excerpt = failure_excerpt(command("gh", "run", "view", run_id, "--log-failed", cwd=root))
+            if excerpt:
+                print("\n".join(excerpt))
+            else:
+                print("No panic or error lines matched. See the failed job log.")
+        return 0 if run["conclusion"] == "success" else 1
+    run = json.loads(command("gh", "run", "view", run_id, "--json", "conclusion,url", cwd=root))
+    print(f"{run_id} {run['conclusion']} {run['url']}")
+    return 0 if run["conclusion"] == "success" else 1
+
+
+def artifact_hashes(directory):
+    checksums = []
+    for file in sorted(directory.rglob("*")):
+        if file.is_symlink():
+            raise TaskError("Artifact download contains a symlink")
+        if file.is_file():
+            relative = file.relative_to(directory).as_posix()
+            if "\n" in relative or "\r" in relative or "\\" in relative:
+                raise TaskError("Artifact filename cannot be represented safely in SHA256SUMS")
+            with file.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            checksums.append(f"{digest}  {relative}")
+    if not checksums:
+        raise TaskError("No artifact files were downloaded")
+    return "\n".join(checksums) + "\n"
+
+
+def download_artifact(root, run_id):
+    run = json.loads(command("gh", "run", "view", run_id, "--json", "headSha", cwd=root))
+    sha = run.get("headSha", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise TaskError("Run did not report a valid head SHA")
+    base = root / ".cache" / "ci-artifacts"
+    base.mkdir(parents=True, exist_ok=True)
+    target = base / f"{sha[:12]}-{run_id}"
+    if target.exists():
+        raise TaskError(f"Artifacts already exist at {target}")
+    with tempfile.TemporaryDirectory(prefix=f".{run_id}-", dir=base) as scratch:
+        staged = Path(scratch) / "artifacts"
+        downloads = staged / "files"
+        downloads.mkdir(parents=True)
+        command("gh", "run", "download", run_id, "-D", str(downloads), cwd=root)
+        (staged / "SHA256SUMS").write_text(artifact_hashes(staged), encoding="utf-8")
+        staged.rename(target)
+    return target
+
+
+def run_number(value):
+    if not re.fullmatch(r"[1-9][0-9]*", value):
+        raise argparse.ArgumentTypeError("run must be a positive GitHub Actions run ID")
+    return value
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest="action", required=True)
+    ci = actions.add_parser("ci", help="dispatch CI and verify its published commit")
+    ci.add_argument("branch")
+    ci.add_argument("--filter", dest="test_filter")
+    ci.add_argument("--vitest", nargs="+", metavar="FILE")
+    ci.add_argument("--full", action="store_true")
+    actions.add_parser("ci-watch", help="watch CI and extract failure lines").add_argument("run", type=run_number)
+    actions.add_parser("artifact", help="download artifacts and write SHA256SUMS").add_argument("run", type=run_number)
+    actions.add_parser("check", help="reserved for the measured local Cargo check")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    if args.action == "check":
+        print("Local Cargo check awaits the measured resource limits and flock parameters.", file=sys.stderr)
+        return 2
+    try:
+        root = repository_root()
+        if args.action == "ci":
+            run = dispatch_ci(root, args.branch, args.test_filter, args.vitest, args.full)
+            print(f"{run['databaseId']} {run['headSha']} {run['url']}")
+        elif args.action == "ci-watch":
+            return watch_ci(root, args.run)
+        else:
+            target = download_artifact(root, args.run)
+            print(f"Downloaded artifacts to {target}\nChecksums: {target / 'SHA256SUMS'}")
+    except (TaskError, OSError, ValueError, KeyError) as error:
+        print(f"burrata-dev: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
