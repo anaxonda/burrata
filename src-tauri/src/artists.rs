@@ -358,7 +358,7 @@ impl ArtistService {
                 discogs_rate_limit().await;
             }
             let mut request = self.client.get(url.clone());
-            if monochrome_error_label {
+            if monochrome_error_label || rate_target == Some("lastfm") || url.host_str() == Some("ws.audioscrobbler.com") {
                 request = request.header(header::ACCEPT, "application/json");
             }
             if let Some(token) = discogs_token.filter(|token| !token.trim().is_empty()) {
@@ -2031,12 +2031,12 @@ impl ArtistService {
                                 top_tracks = parse_lastfm_tracks(&tracks, &base_artist.name, artist)
                             }
                             Err(error) => {
-                                warnings.push(format!("Last.fm top tracks unavailable: {error}"))
+                                log::warn!("Last.fm top tracks unavailable: {error}");
                             }
                         }
                     }
                     Err(error) => {
-                        warnings.push(format!("Last.fm artist details unavailable: {error}"))
+                        log::warn!("Last.fm artist details unavailable: {error}");
                     }
                 }
             }
@@ -2861,9 +2861,12 @@ impl ArtistService {
                         };
                         let has_cached = !cached.is_empty();
                         items.extend(cached);
+                        log::warn!("MusicBrainz release lookup failed: {error}");
                         warnings.push(if has_cached {
-                            format!("MusicBrainz album index unavailable: {error}. Showing previously loaded editions; retry to refresh.")
-                        } else { format!("MusicBrainz releases unavailable: {error}") });
+                            "MusicBrainz album index is temporarily unavailable. Showing previously loaded editions; retry to refresh.".into()
+                        } else {
+                            "MusicBrainz releases are temporarily unavailable.".into()
+                        });
                         source_coverage.push(ArtistSourceCoverage {
                             provider: "musicbrainz".into(),
                             status: if has_cached { "partial" } else { "unavailable" }.into(),
@@ -2909,7 +2912,8 @@ impl ArtistService {
                             });
                         }
                         Err(error) => {
-                            warnings.push(format!("Discogs releases unavailable: {error}"));
+                            log::warn!("Discogs releases unavailable: {error}");
+                            warnings.push("Discogs releases are temporarily unavailable.".into());
                             source_coverage.push(ArtistSourceCoverage {
                                 provider: "discogs".into(),
                                 status: "unavailable".into(),

@@ -330,6 +330,16 @@ export interface FlexibleMatching {
 }
 export const DEFAULT_FLEXIBLE_MATCHING: FlexibleMatching = { version: 1, allowOtherReleases: true, allowOtherPerformances: false, allowOtherMixes: false, allowOtherArtists: false, allowDifferentLengths: false, allowUnknownLength: false, maxShorterBySeconds: 30, maxLongerBySeconds: 30 };
 export interface PlaybackTransition { fromEntryId: string; toEntryId: string; progress: number }
+export type ArtistLinkingPreset = "strict" | "balanced" | "relaxed";
+export interface ArtistLinkingSettings {
+  preset: ArtistLinkingPreset;
+  minSharedReleases?: number | null;
+  minSharedTracks?: number | null;
+  allowUniqueName?: boolean | null;
+  distinctiveMinWords?: number | null;
+  distinctiveMinLetters?: number | null;
+  autoUnlinkOnContradiction?: boolean | null;
+}
 export interface Settings {
   musicDirectory: string;
   autoPreview: boolean;
@@ -377,6 +387,7 @@ export interface Settings {
   playlistMirroringEnabled?: boolean;
   djXmlTargetMusicRoot?: string;
   compactPlaybackBar?: boolean;
+  artistLinking?: ArtistLinkingSettings;
 }
 export interface Dependency {
   name: string;
