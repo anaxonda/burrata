@@ -1,0 +1,90 @@
+<!-- Source: .cache/claude-ci-speed-brief-20261130.md (2026-11-30, verbatim copy) -->
+
+# Brief: drastically faster Burrata dev loop on GitHub-hosted CI only (2026-11-30)
+
+**From the user, via Claude:** "proceed with guiding codex through those changes". The constraints:
+- There is no usable local build machine and no rented VM. GitHub-hosted runners are the only build machines.
+- The repo is PUBLIC, so standard runners are free. Use parallelism freely.
+
+**Priority (updated 2026-11-30): APPROVED by the user. "all of that work you mention, get to it. first ci speed up." This is now the first active item. Start once the plan restructure (Task 2) is submitted for review.** Implementing agent: agy (Gemini 4 Hydrogen); review requests go to `.cache/agy-ci-speed-<phase>-review-request-<date>.md`.
+
+## Ground rules
+- Work on branch `codex/ci-speed` off the released tag. Pushes to that branch are pre-approved, because they're test-only CI branches.
+  - **Merging into main or the release branch needs the user's approval.** Claude will ask.
+- **Never change `[profile.release]`** (`lto = "thin"`, `strip`). Release artifacts must stay byte-for-byte equivalent in build configuration. Change dev/test profiles only.
+- No loss of coverage. Every test that runs today must still run somewhere before a release tag: on push, nightly, or pre-release.
+- Each phase goes to Claude for review: a `.cache/codex-ci-speed-<phase>-review-request-<date>.md`, then a pane message. Include before/after wall-clock numbers taken from real runs.
+- Keep `docs/ci-builds.md` current with each phase.
+
+## Baseline (measure first; Phase 0)
+Record the wall-clock of a recent push CI run and a tagged release run, per job and per major step:
+- cold vs warm compile;
+- `cargo test` duration (about 270–320 s for the suite of about 3,400 tests);
+- the npm suites;
+- packaging.
+
+Current facts:
+- `ci.yml` runs Linux, macOS and Windows on every push.
+- `release.yml` re-runs the full `cargo test` per platform.
+- Swatinem/rust-cache has no shared key. The largest files are `acquisition.rs` (24.7k lines), `playback_sources.rs` (23.6k), `storage.rs` (19.9k), `playback.rs` (16.8k) and `automation.rs` (14.2k).
+
+## Phase 1: caching (expected large win, low risk)
+- Give `Swatinem/rust-cache@v2` a `shared-key` per OS and target, plus `save-if` on main, the release branch and tags, so tag runs start warm.
+- Add **sccache** with the GitHub Actions cache backend (`mozilla-actions/sccache-action`, `SCCACHE_GHA_ENABLED=true`, `RUSTC_WRAPPER=sccache`) for test and debug builds.
+  - Decide with evidence whether release builds use sccache too. If they do, prove that artifact hashes are unaffected beyond normal nondeterminism.
+- **Acceptance:** a second push with a one-line change shows the compile step at least 60% faster than the baseline, and sccache hit rates are logged.
+
+## Phase 2: sharded tests with cargo-nextest
+- Build once (`cargo nextest archive`), upload the archive, and run `cargo nextest run --archive-file … --partition count:${i}/N` with N=6–8 on parallel Linux jobs.
+- Keep the special env per suite (`RUST_MIN_STACK=16777216` for debug, the `BURRATA_*` switches). Port any `--ignored` or `--exact` special steps as explicit nextest filters.
+- Add `.config/nextest.toml` with:
+  - per-test timeouts;
+  - `retries = 1` **only** for a named list of known timing-sensitive tests (below), with flaky-pass reporting turned on, so a retry is visible and never silent;
+  - JUnit output uploaded as an artifact.
+- **Acceptance:** the test wall-clock on Linux is about 1–2 min per shard, and every test is accounted for. Compare test counts with a plain `cargo test --list`; any mismatch blocks the phase.
+
+## Phase 3: tiered workflows
+- **`ci.yml` on push/PR:** Linux only, with format, clippy (if used), the build, sharded tests, the npm suites and the extension version guard. Add path filters: `extension/**`-only changes run the extension tests, and `docs/**`-only changes skip the native work. **Target: 10–15 min.**
+- **New `nightly.yml`:** schedule plus `workflow_dispatch`. The full Linux, macOS and Windows matrix and the installer smoke tests, with results pinned to the SHA.
+- **Pre-release gate:** `release.yml` packages from a SHA that has a green nightly or full-matrix run. Prefer verifying that run's status by SHA over re-running the whole suite.
+  - If you keep a reduced test step in `release.yml`, justify it.
+  - Keep the Windows `defer_windows_audio_output` dispatch input as it is.
+- **Acceptance:** the documented flow shows that every test still runs before a tag, and a dry-run release dispatch (`linux_only`) passes.
+
+## Phase 4: cheaper dev/test builds (dev/test profiles only)
+- Linux: the mold linker (`-C link-arg=-fuse-ld=mold` via `.cargo/config.toml`, scoped to the CI target), installed in CI.
+- `[profile.dev]` and `[profile.test]`: `debug = "line-tables-only"`. Keep backtrace usefulness.
+- `[profile.dev.package."*"] opt-level = 1`, for dependencies only. Measure the test runtime effect; ffmpeg and decoding tests may speed up.
+- macOS: `split-debuginfo = "unpacked"` for dev/test.
+- **Acceptance:** compile and link time measured against Phase 1. Revert any item that doesn't help.
+
+## Phase 5: flaky tests made deterministic
+Convert these from fixed deadlines to ready signals (keep their assertions):
+- `native_http::tests::missing_range_handshake_cleanup_cancels_seek_and_releases_fixture`: start the accept deadline from the seek, and make the timeout error self-describing.
+- `youtube_support::tests::readiness_uses_ipv4_and_retries_one_failed_bind`: the helper writes a ready file after `bind`, and the probe waits for it.
+- `loudness_analysis::tests::analysis_cancellation_kills_a_running_ffmpeg_child`: already uses a readiness file. Check it.
+- Any test that nextest flags as flaky during Phases 2–3.
+
+Remove each one from the retry list once it's deterministic.
+
+## Phase 6: live qualification in CI (Linux)
+- A job after the Linux build runs the existing private harness on a hosted runner, using headless Weston and a null sink, with no secrets in logs. It covers:
+  - the Bandcamp album smoke;
+  - the Gojira MusicBrainz exact case;
+  - the Strict fallback, using fault injection;
+  - queue Undo branches A and C;
+  - startup timing, with an explicit isolated profile.
+- Upload the receipts as artifacts.
+- **Network-dependent cases** (live Bandcamp, YouTube Music) may be flaky on hosted runners. Mark them as informational on push and required only in the pre-release gate, and record the reason for each.
+- **Acceptance:** receipts match the schema used in the 0.1.66 live gates, so Claude can review them directly.
+
+## Phase 7 (larger, after 1–6): crate split for incremental builds
+Propose a workspace split before writing any code: for example `burrata-storage`, `burrata-acquisition`, `burrata-playback` and `burrata-providers`, with the Tauri app crate on top. Include the dependency graph and the migration order. Claude reviews the design first. This is a multi-day refactor; don't start it without approval.
+
+## Reporting
+After each phase, record in `docs/nov-todo-plan.md`:
+- the before and after times;
+- what changed;
+- anything reverted.
+
+Ask Claude for the merge decision once Phases 1–5 are green, so the user can approve one merge.
