@@ -9711,6 +9711,7 @@ fn accept_resolved_identity_with_aliases_and_proofs(
 enum RecordingProofKind {
     Recording,
     VerifiedExtractor,
+    TopicCreditSuperset,
     YoutubeMusicCatalog,
     ExplicitSource,
 }
@@ -9720,6 +9721,7 @@ impl RecordingProofKind {
         match self {
             Self::Recording => "recording",
             Self::VerifiedExtractor => "verified_extractor",
+            Self::TopicCreditSuperset => "topic_credit_superset",
             Self::YoutubeMusicCatalog => "youtube_music_catalog",
             Self::ExplicitSource => "explicit_source",
         }
@@ -9779,6 +9781,7 @@ impl VerifiedRecordingProof {
         let kind = match self.kind {
             RecordingProofKind::Recording => "recording",
             RecordingProofKind::VerifiedExtractor => "verified_extractor",
+            RecordingProofKind::TopicCreditSuperset => "topic_credit_superset",
             RecordingProofKind::YoutubeMusicCatalog => "youtube_music_catalog",
             RecordingProofKind::ExplicitSource => return None,
         };
@@ -9827,6 +9830,7 @@ fn persisted_v2_youtube_recording_anchors(
     let proof_kind = match kind {
         RecordingProofKind::Recording => "recording",
         RecordingProofKind::VerifiedExtractor => "verified_extractor",
+        RecordingProofKind::TopicCreditSuperset => "topic_credit_superset",
         RecordingProofKind::YoutubeMusicCatalog => "youtube_music_catalog",
         RecordingProofKind::ExplicitSource => return None,
     };
@@ -9869,6 +9873,7 @@ fn parse_v2_youtube_recording_anchors(
     let kind = match value["kind"].as_str()? {
         "recording" => RecordingProofKind::Recording,
         "verified_extractor" => RecordingProofKind::VerifiedExtractor,
+        "topic_credit_superset" => RecordingProofKind::TopicCreditSuperset,
         "youtube_music_catalog" => RecordingProofKind::YoutubeMusicCatalog,
         _ => return None,
     };
@@ -10453,6 +10458,7 @@ async fn verify_early_playback_candidate(
             match proof.kind {
                 RecordingProofKind::Recording => "recording",
                 RecordingProofKind::VerifiedExtractor => "verified_extractor",
+                RecordingProofKind::TopicCreditSuperset => "topic_credit_superset",
                 RecordingProofKind::YoutubeMusicCatalog => "youtube_music_catalog",
                 RecordingProofKind::ExplicitSource => "explicit_source",
             },
@@ -21257,6 +21263,7 @@ mod tests {
         for kind in [
             RecordingProofKind::Recording,
             RecordingProofKind::VerifiedExtractor,
+            RecordingProofKind::TopicCreditSuperset,
         ] {
             let proof = VerifiedRecordingProof { kind };
             let persisted = proof.persisted(&candidate, &audio).unwrap();
@@ -21266,10 +21273,13 @@ mod tests {
                 match kind {
                     RecordingProofKind::Recording => "recording",
                     RecordingProofKind::VerifiedExtractor => "verified_extractor",
+                    RecordingProofKind::TopicCreditSuperset => "topic_credit_superset",
                     _ => unreachable!(),
                 }
             );
-            assert!(parse_v2_youtube_recording_anchors(&persisted, "uZGRATckoBM").is_some());
+            let parsed = parse_v2_youtube_recording_anchors(&persisted, "uZGRATckoBM")
+                .expect("persisted v2 proof parses cleanly");
+            assert_eq!(parsed.kind, kind);
             assert!(!VerifiedRecordingProof::catalog_locator(
                 Some(&persisted),
                 "uZGRATckoBM"

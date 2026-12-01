@@ -1115,7 +1115,13 @@ pub(super) fn verify_with_discogs_credit_variant(
     }
     *candidate = resolved;
     Some(VerifiedRecordingProof {
-        kind: if extractor {
+        kind: if a
+            .evidence
+            .as_ref()
+            .is_some_and(|evidence| evidence.topic_credit_superset)
+        {
+            RecordingProofKind::TopicCreditSuperset
+        } else if extractor {
             RecordingProofKind::VerifiedExtractor
         } else {
             RecordingProofKind::Recording
@@ -1444,7 +1450,13 @@ fn finish_accepted_verification(
     }
     *candidate = resolved;
     VerifiedRecordingProof {
-        kind: if extractor {
+        kind: if a
+            .evidence
+            .as_ref()
+            .is_some_and(|evidence| evidence.topic_credit_superset)
+        {
+            RecordingProofKind::TopicCreditSuperset
+        } else if extractor {
             RecordingProofKind::VerifiedExtractor
         } else {
             RecordingProofKind::Recording
@@ -1455,6 +1467,9 @@ fn finish_accepted_verification(
 pub(super) fn resolved_assessment_diagnostic_details(assessment: &MatchAssessment) -> Value {
     let evidence = assessment.evidence.as_ref();
     let count = |items: Option<usize>| items.map(|count| count.min(1_000_000));
+    let incomplete_parsing_sources: &[String] = evidence
+        .map(|value| value.incomplete_parsing_sources.as_slice())
+        .unwrap_or(&[]);
     json!({
         "sharedAction":assessment.action,
         "sharedRelationship":assessment.relationship,
@@ -1465,6 +1480,7 @@ pub(super) fn resolved_assessment_diagnostic_details(assessment: &MatchAssessmen
         "missingPerformerCount":count(evidence.map(|value| value.missing_performers.len())),
         "extraPerformerCount":count(evidence.map(|value| value.extra_performers.len())),
         "unresolvedAnnotationCount":count(evidence.map(|value| value.unresolved_annotations.len())),
+        "incompleteParsingSources":incomplete_parsing_sources,
     })
 }
 
@@ -2525,6 +2541,8 @@ mod tests {
             scoped_artist_name_alias: None,
             scoped_artist_credit_set_alias: None,
             parsing_incomplete: false,
+            incomplete_parsing_sources: Vec::new(),
+            topic_credit_superset: false,
             conflicting_version_observations: false,
             recording_scoped_runtime_variant: None,
             recording_scoped_credit_variant: None,
@@ -4318,5 +4336,112 @@ mod retained_locator_tests {
             .get_provider_cache(LOCATORS, &format!("{key}:youtube"))
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn s2_topic_credit_superset_returns_proof_kind_and_records_incomplete_parsing_sources() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("superset.sqlite")).unwrap();
+        let track = Track {
+            id: "spotify:bel-ami-proof-fixture".into(),
+            provider: "spotify".into(),
+            provider_id: "bel-ami-proof-fixture".into(),
+            artist: "Lamomali".into(),
+            title: "Bel ami".into(),
+            album: Some("Bel ami".into()),
+            duration_seconds: Some(228.001),
+            provenance: json!({
+                "recordingContext": {
+                    "artistCredits": "malformed-string-not-array"
+                }
+            }),
+            ..Track::default()
+        };
+        let artists = [
+            "Lamomali",
+            "-M-",
+            "Fatoumata Diawara",
+            "Toumani Diabaté",
+            "Balla Diabaté",
+        ];
+        let mut candidate = Candidate {
+            id: "youtube:sgmPxoES4r8".into(),
+            provider: "youtube".into(),
+            url: "https://www.youtube.com/watch?v=sgmPxoES4r8".into(),
+            title: "Bel ami".into(),
+            uploader: Some("Lamomali - Topic".into()),
+            duration_seconds: Some(228.0),
+            ..Candidate::default()
+        };
+        let audio = acquisition::PreviewAudio {
+            provider_session: None,
+            url: "https://example.invalid/stream".into(),
+            mime_type: "audio/mp4".into(),
+            codec: None,
+            bitrate_kbps: None,
+            duration_seconds: Some(228.0),
+            selected_format_id: None,
+            selected_format_has_video: false,
+            resolved_title: Some("Bel ami".into()),
+            resolved_provider_id: Some("sgmPxoES4r8".into()),
+            chapters: None,
+            expected_content_length: None,
+            headers: Vec::new(),
+            source_metadata: Some(json!({
+                "provider": "youtube",
+                "resolvedProviderId": "sgmPxoES4r8",
+                "sourceMetadataOrigin": "ytDlpFullInfo",
+                "channel": "Lamomali - Topic",
+                "channelId": "UCaZGksbpcGaap9KaMHyqgLQ",
+                "track": "Bel ami",
+                "artist": artists.join(", "),
+                "artists": artists,
+                "duration": 228.0,
+            })),
+        };
+
+        assert!(verify_with_discogs_credit_variant_and_options(
+            &track,
+            &[],
+            &[],
+            None,
+            &mut candidate.clone(),
+            &audio,
+            true,
+            MatchLevel::Exact,
+            &store,
+            None,
+            Default::default(),
+        )
+        .is_none());
+
+        let proof = verify_with_discogs_credit_variant_and_options(
+            &track,
+            &[],
+            &[],
+            None,
+            &mut candidate,
+            &audio,
+            true,
+            MatchLevel::Flexible,
+            &store,
+            None,
+            Default::default(),
+        )
+        .expect("Topic credit superset verifies in Flexible");
+        assert_eq!(proof.kind, RecordingProofKind::TopicCreditSuperset);
+        assert_eq!(proof.diagnostic_label(), "topic_credit_superset");
+
+        let assessment = crate::recording_match::assess(
+            &track,
+            &candidate,
+            MatchLevel::Balanced,
+            MatchStage::Resolved,
+        );
+        let details = resolved_assessment_diagnostic_details(&assessment);
+        assert_eq!(
+            details["incompleteParsingSources"],
+            json!(["request:provenance.artistCredits"])
+        );
     }
 }

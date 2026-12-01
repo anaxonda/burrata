@@ -2272,6 +2272,88 @@ fn catalog_metadata_bound(candidate: &Candidate, meta: &Value) -> bool {
     identity_bound_catalog_title(candidate, meta).is_some() && !field_artist_names(meta).is_empty()
 }
 
+fn is_youtube_channel_id(id: &str) -> bool {
+    id.len() == 24
+        && id.starts_with("UC")
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn official_youtube_credit_superset_source(
+    candidate: &Candidate,
+    meta: &Value,
+    topic_full: bool,
+    request_primary_credits: &[String],
+) -> bool {
+    if candidate.provider != "youtube" || meta["provider"].as_str() != Some("youtube") {
+        return false;
+    }
+    let Some(video_id) = candidate
+        .id
+        .strip_prefix("youtube:")
+        .filter(|id| !id.is_empty())
+    else {
+        return false;
+    };
+    if meta["resolvedProviderId"].as_str() != Some(video_id) {
+        return false;
+    }
+    if topic_full {
+        return true;
+    }
+    if meta["sourceMetadataOrigin"].as_str() != Some("ytDlpFullInfo") {
+        return false;
+    }
+    if !meta["channelId"]
+        .as_str()
+        .is_some_and(is_youtube_channel_id)
+    {
+        return false;
+    }
+    let Some(channel) = meta["channel"].as_str().map(str::trim) else {
+        return false;
+    };
+    channel.ends_with(" - Topic")
+        || meta["channelIsVerified"].as_bool() == Some(true)
+            && request_primary_credits
+                .iter()
+                .any(|primary| uploader_matches_request_artist(channel, primary))
+}
+
+fn candidate_version_is_plain(
+    candidate: &Candidate,
+    meta: &Value,
+    actual_version: &str,
+    actual_kind: &str,
+    observations: &[String],
+    conflicting_candidate_versions: bool,
+) -> bool {
+    if !actual_version.is_empty()
+        || !actual_kind.is_empty()
+        || !observations.is_empty()
+        || conflicting_candidate_versions
+    {
+        return false;
+    }
+    const FORBIDDEN_MARKERS: [&str; 6] = ["live", "remix", "edit", "acoustic", "cover", "karaoke"];
+    [
+        Some(candidate.title.as_str()),
+        meta["track"].as_str(),
+        meta["catalogTitle"].as_str(),
+        meta["version"].as_str(),
+        meta["mix"].as_str(),
+        meta["performanceVersion"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    .all(|text| {
+        !norm(text)
+            .split_whitespace()
+            .any(|word| FORBIDDEN_MARKERS.contains(&word))
+    })
+}
+
 fn topic_metadata_complete(track: &Track, candidate: &Candidate, meta: &Value) -> bool {
     if candidate.provider != "youtube"
         || meta["provider"].as_str() != Some("youtube")
@@ -2297,13 +2379,7 @@ fn topic_metadata_complete(track: &Track, candidate: &Candidate, meta: &Value) -
         .map(str::trim)
         .unwrap_or_default();
     let channel_id = meta["channelId"].as_str().unwrap_or_default();
-    if topic_artist.is_empty()
-        || channel_id.len() != 24
-        || !channel_id.starts_with("UC")
-        || !channel_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-    {
+    if topic_artist.is_empty() || !is_youtube_channel_id(channel_id) {
         return false;
     }
     let expected_title = parse_title(&track.title).title;
@@ -3082,6 +3158,9 @@ struct ComparisonFacts {
     lexical_credit_override: bool,
     exact_recording_bound: bool,
     topic_full: bool,
+    topic_credit_superset_official: bool,
+    topic_credit_superset_credits_covered: bool,
+    candidate_version_is_plain: bool,
     contextual_game_title: bool,
     requires_fresh_credit_evidence: bool,
     linked: bool,
@@ -3104,6 +3183,7 @@ struct ComparisonFacts {
     conflicting_candidate_versions: bool,
     request_identifier_conflict: bool,
     parsing_incomplete: bool,
+    incomplete_parsing_sources: Vec<String>,
     unverified_credit_hint: bool,
     filename_observations_used: bool,
     accent_folded_performer_match: bool,
@@ -3146,6 +3226,10 @@ pub struct ComparedEvidence {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scoped_artist_credit_set_alias: Option<ScopedArtistCreditSetAliasEvidence>,
     pub parsing_incomplete: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub incomplete_parsing_sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub topic_credit_superset: bool,
     pub conflicting_version_observations: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording_scoped_runtime_variant: Option<RecordingScopedRuntimeVariantEvidence>,
@@ -3672,6 +3756,8 @@ pub fn compare_prepared(input: &PreparedMatchInput) -> ComparedEvidence {
         scoped_artist_name_alias: None,
         scoped_artist_credit_set_alias: facts.scoped_artist_credit_set_alias.clone(),
         parsing_incomplete: facts.parsing_incomplete,
+        incomplete_parsing_sources: facts.incomplete_parsing_sources.clone(),
+        topic_credit_superset: false,
         conflicting_version_observations: facts.conflicting_request_versions
             || facts.conflicting_candidate_versions,
         recording_scoped_runtime_variant: None,
@@ -5056,6 +5142,91 @@ fn build_comparison(
             captured_edition,
             &artist_array_observation.names,
         );
+    let mut incomplete_parsing_sources = Vec::new();
+    for text in &request_evidence.texts {
+        if text.parsed.parsing_incomplete {
+            let source = format!("request:{}", text.origin.field);
+            if !incomplete_parsing_sources.contains(&source) {
+                incomplete_parsing_sources.push(source);
+            }
+        }
+    }
+    if request_credit_source_uncertain {
+        let source = "request:provenance.artistCredits".to_owned();
+        if !incomplete_parsing_sources.contains(&source) {
+            incomplete_parsing_sources.push(source);
+        }
+    }
+    for text in &candidate_evidence.texts {
+        if text.parsed.parsing_incomplete {
+            let source = format!("candidate:{}", text.origin.field);
+            if !incomplete_parsing_sources.contains(&source) {
+                incomplete_parsing_sources.push(source);
+            }
+        }
+    }
+    for (field, label) in [
+        ("artist", "candidate:sourceMetadata.artist"),
+        (
+            "descriptionCreditLine",
+            "candidate:sourceMetadata.descriptionCreditLine",
+        ),
+    ] {
+        if meta[field]
+            .as_str()
+            .is_some_and(|text| parse_text(text).parsing_incomplete)
+        {
+            let source = label.to_owned();
+            if !incomplete_parsing_sources.contains(&source) {
+                incomplete_parsing_sources.push(source);
+            }
+        }
+    }
+    if meta["identityMetadataUncertain"] == true {
+        let source = "candidate:sourceMetadata.identityMetadata".to_owned();
+        if !incomplete_parsing_sources.contains(&source) {
+            incomplete_parsing_sources.push(source);
+        }
+    }
+    let structured_candidate_credits = {
+        let mut base = field_artist_names(meta);
+        if base.is_empty() {
+            if let Some(items) = meta["youtubeGeneratedArtistCredits"].as_array() {
+                base = items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+            }
+        }
+        expanded_credits(&base, &comparison_credit_parts)
+    };
+    let structured_candidate_keys = structured_candidate_credits
+        .iter()
+        .map(|name| norm_artist(name))
+        .filter(|key| !key.is_empty())
+        .collect::<std::collections::HashSet<_>>();
+    let topic_credit_superset_official = official_youtube_credit_superset_source(
+        candidate,
+        meta,
+        topic_full,
+        &request_primary_credits,
+    );
+    let topic_credit_superset_credits_covered = !structured_candidate_keys.is_empty()
+        && !expected.is_empty()
+        && expected
+            .iter()
+            .all(|credit| structured_candidate_keys.contains(credit));
+    let candidate_version_is_plain = candidate_version_is_plain(
+        candidate,
+        meta,
+        &actual_version,
+        &actual_kind,
+        &observations,
+        conflicting_candidate_versions,
+    );
     ComparisonFacts {
         dimensions,
         proof_strength,
@@ -5136,13 +5307,8 @@ fn build_comparison(
         request_identifier_conflict: request_identity.identifier_conflict,
         filename_observations_used: filename_observations.is_some(),
         accent_folded_performer_match,
-        parsing_incomplete: request_evidence
-            .texts
-            .iter()
-            .chain(&candidate_evidence.texts)
-            .any(|text| text.parsed.parsing_incomplete)
-            || meta["identityMetadataUncertain"] == true
-            || request_credit_source_uncertain,
+        parsing_incomplete: !incomplete_parsing_sources.is_empty(),
+        incomplete_parsing_sources,
         unverified_credit_hint,
         missing_performers,
         extra_performers,
@@ -5687,6 +5853,54 @@ fn assess_prepared_inner(
     if catalog_id_conflict {
         reasons.push(MatchReason::SourceIdentityConflict);
     }
+    let only_credit_line_or_request_credit_incomplete =
+        !facts.incomplete_parsing_sources.is_empty()
+            && facts.incomplete_parsing_sources.iter().all(|source| {
+                matches!(
+                    source.as_str(),
+                    "request:provenance.artistCredits"
+                        | "candidate:sourceMetadata.artist"
+                        | "candidate:sourceMetadata.descriptionCreditLine"
+                        | "candidate:sourceMetadata.identityMetadata"
+                )
+            });
+    let superset_runtime_close =
+        target_runtime
+            .zip(candidate_runtime)
+            .is_some_and(|(target, actual)| {
+                let tolerance = if target > 200.0 {
+                    (target * 0.01).max(2.0)
+                } else {
+                    2.0
+                };
+                (actual - target).abs() <= tolerance
+            });
+    let topic_credit_superset = matches!(level, MatchLevel::Balanced | MatchLevel::Flexible)
+        && stage == MatchStage::Resolved
+        && facts.parsing_incomplete
+        && only_credit_line_or_request_credit_incomplete
+        && facts.topic_credit_superset_official
+        && title == Comparison::Agree
+        && facts.topic_credit_superset_credits_covered
+        && facts.missing_performers.is_empty()
+        && (requested_guests.is_empty() || guests == Comparison::Agree)
+        && guests != Comparison::Conflict
+        && superset_runtime_close
+        && !alternative
+        && version != Comparison::Conflict
+        && (!version_is_requested || version == Comparison::Agree)
+        && isrc != Comparison::Conflict
+        && !facts.request_identifier_conflict
+        && !facts.catalog_id_conflict
+        && !facts.full_album_content
+        && !facts.restricted
+        && !facts.preview_too_short
+        && !unresolved_annotation
+        && !facts.empty_title
+        && !facts.empty_artist
+        && !facts.conflicting_request_versions
+        && !facts.conflicting_candidate_versions
+        && (facts.extra_performers.is_empty() || facts.candidate_version_is_plain);
     let hard_conflict = catalog_id_conflict
         || facts.full_album_content
         || facts.restricted
@@ -5695,13 +5909,14 @@ fn assess_prepared_inner(
         || explicit_edition_length_conflict
         || title == Comparison::Conflict
         || work == Comparison::Conflict
-        || (artists == Comparison::Conflict && !alternative)
+        || (artists == Comparison::Conflict && !alternative && !topic_credit_superset)
         || (guests == Comparison::Conflict && !alternative)
         || (runtime == Comparison::Conflict
             && !alternative
             && !flexible_runtime_close
             && !balanced_runtime_variance
-            && !balanced_search_variance)
+            && !balanced_search_variance
+            && !topic_credit_superset)
         || (isrc == Comparison::Conflict && !alternative)
         || (version == Comparison::Conflict
             && !alternative
@@ -5798,6 +6013,8 @@ fn assess_prepared_inner(
     } else if runtime_only_extension && !identity_exact {
         MatchRelationship::Probable
     } else if filename_caption_match && level != MatchLevel::Exact {
+        MatchRelationship::Probable
+    } else if topic_credit_superset {
         MatchRelationship::Probable
     } else if enough
         && identity_exact
@@ -5912,6 +6129,7 @@ fn assess_prepared_inner(
             MatchRelationship::Probable if filename_caption_match && level != MatchLevel::Exact => {
                 MatchAction::Accept
             }
+            MatchRelationship::Probable if topic_credit_superset => MatchAction::Accept,
             MatchRelationship::Probable
                 if policy.allow_missing_guest_evidence
                     && (flexible_evidence
@@ -5935,7 +6153,7 @@ fn assess_prepared_inner(
     {
         action = MatchAction::Enrich;
     }
-    let uncertainty = facts.parsing_incomplete
+    let uncertainty = (facts.parsing_incomplete && !topic_credit_superset)
         || unresolved_annotation && !unresolved_gloss_identity
         || empty_title
         || empty_artist
@@ -6003,11 +6221,13 @@ fn assess_prepared_inner(
     };
     let mut evidence = compare_prepared(input);
     evidence.dimensions.version = version;
+    evidence.topic_credit_superset = topic_credit_superset;
     // Report the same-release performer superset that Flexible accepted.
     if level == MatchLevel::Flexible
         && facts.same_release
         && artists == Comparison::Agree
         && evidence.dimensions.artists == Comparison::Conflict
+        || topic_credit_superset && evidence.dimensions.artists == Comparison::Conflict
     {
         evidence.dimensions.artists = Comparison::Agree;
     }

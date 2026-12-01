@@ -1974,3 +1974,305 @@ fn captured_mulemba_xangola_requires_verified_presenter_and_full_lineup() {
         "the accent-folded caption does not satisfy the Exact credit requirement"
     );
 }
+
+#[test]
+fn s2_topic_credit_superset_accepts_bel_ami_and_rejects_live_namesake_missing_unofficial_and_title_incomplete(
+) {
+    let base_request = Track {
+        provider: "spotify".into(),
+        provider_id: "bel-ami-s2-fixture".into(),
+        artist: "Lamomali".into(),
+        title: "Bel ami".into(),
+        album: Some("Bel ami".into()),
+        duration_seconds: Some(228.001),
+        // Uncertain request artistCredits format triggers ParsingIncomplete on the request credit source.
+        provenance: json!({
+            "recordingContext": {
+                "artistCredits": "malformed-string-not-array"
+            }
+        }),
+        ..Track::default()
+    };
+    let sgm_artists = [
+        "Lamomali",
+        "-M-",
+        "Fatoumata Diawara",
+        "Toumani Diabaté",
+        "Balla Diabaté",
+    ];
+    let topic_candidate = |title: &str, channel: &str, artists: &[&str], duration: f64| Candidate {
+        id: "youtube:sgmPxoES4r8".into(),
+        provider: "youtube".into(),
+        url: "https://www.youtube.com/watch?v=sgmPxoES4r8".into(),
+        title: title.into(),
+        uploader: Some(channel.into()),
+        duration_seconds: Some(duration),
+        source_metadata: Some(json!({
+            "provider": "youtube",
+            "resolvedProviderId": "sgmPxoES4r8",
+            "sourceMetadataOrigin": "ytDlpFullInfo",
+            "channel": channel,
+            "channelId": "UCaZGksbpcGaap9KaMHyqgLQ",
+            "track": title,
+            "artist": artists.join(", "),
+            "artists": artists,
+            "duration": duration,
+        })),
+        ..Candidate::default()
+    };
+
+    // 1. Exact Bel ami Topic trace -> Accepted (Probable + topic_credit_superset) at Balanced and Flexible.
+    let bel_ami = topic_candidate("Bel ami", "Lamomali - Topic", &sgm_artists, 228.0);
+    for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
+        let assessment = assess(&base_request, &bel_ami, level, MatchStage::Resolved);
+        assert_eq!(
+            assessment.relationship,
+            MatchRelationship::Probable,
+            "{level:?}: {assessment:?}"
+        );
+        assert_eq!(
+            assessment.action,
+            MatchAction::Accept,
+            "{level:?}: {assessment:?}"
+        );
+        let evidence = assessment.evidence.as_ref().expect("evidence attached");
+        assert!(evidence.topic_credit_superset, "{level:?}");
+        assert_eq!(
+            evidence.incomplete_parsing_sources,
+            vec!["request:provenance.artistCredits".to_owned()]
+        );
+    }
+    // Exact mode remains conservative without topic_credit_superset.
+    let exact = assess(
+        &base_request,
+        &bel_ami,
+        MatchLevel::Exact,
+        MatchStage::Resolved,
+    );
+    assert_ne!(exact.action, MatchAction::Accept);
+    assert!(
+        !exact
+            .evidence
+            .as_ref()
+            .expect("evidence")
+            .topic_credit_superset
+    );
+
+    // 1b. Candidate multi-artist credit line incomplete (without request incompleteness) also accepts at Balanced/Flexible.
+    let clean_request = Track {
+        provenance: json!({}),
+        ..base_request.clone()
+    };
+    let long_credit_line = format!(
+        "Lamomali · -M- · Fatoumata Diawara · Toumani Diabaté · Balla Diabaté · {}",
+        "a".repeat(2100)
+    );
+    let mut incomplete_credit_candidate = bel_ami.clone();
+    incomplete_credit_candidate
+        .source_metadata
+        .as_mut()
+        .unwrap()["descriptionCreditLine"] = json!(long_credit_line);
+    for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
+        let assessment = assess(
+            &clean_request,
+            &incomplete_credit_candidate,
+            level,
+            MatchStage::Resolved,
+        );
+        assert_eq!(assessment.relationship, MatchRelationship::Probable);
+        assert_eq!(assessment.action, MatchAction::Accept);
+        let evidence = assessment.evidence.as_ref().expect("evidence");
+        assert!(evidence.topic_credit_superset);
+        assert_eq!(
+            evidence.incomplete_parsing_sources,
+            vec!["candidate:sourceMetadata.descriptionCreditLine".to_owned()]
+        );
+    }
+
+    // 1c. Verified official artist channel matching requested performer also qualifies.
+    let verified_artist_channel = Candidate {
+        id: "youtube:sgmPxoES4r8".into(),
+        provider: "youtube".into(),
+        url: "https://www.youtube.com/watch?v=sgmPxoES4r8".into(),
+        title: "Bel ami".into(),
+        uploader: Some("Lamomali".into()),
+        duration_seconds: Some(228.0),
+        source_metadata: Some(json!({
+            "provider": "youtube",
+            "resolvedProviderId": "sgmPxoES4r8",
+            "sourceMetadataOrigin": "ytDlpFullInfo",
+            "channel": "Lamomali",
+            "channelId": "UCaZGksbpcGaap9KaMHyqgLQ",
+            "channelIsVerified": true,
+            "track": "Bel ami",
+            "artist": sgm_artists.join(", "),
+            "artists": sgm_artists,
+            "duration": 228.0,
+        })),
+        ..Candidate::default()
+    };
+    for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
+        let assessment = assess(
+            &base_request,
+            &verified_artist_channel,
+            level,
+            MatchStage::Resolved,
+        );
+        assert_eq!(assessment.action, MatchAction::Accept, "{level:?}");
+        assert!(assessment.evidence.as_ref().unwrap().topic_credit_superset);
+    }
+
+    // 2. "(Live)" (and remix/edit/acoustic/cover/karaoke markers) reject when extra performers exist.
+    for variant_title in [
+        "Bel ami (Live)",
+        "Bel ami (Acoustic)",
+        "Bel ami (Remix)",
+        "Bel ami (Radio Edit)",
+        "Bel ami (Cover)",
+        "Bel ami (Karaoke)",
+    ] {
+        let live = topic_candidate(variant_title, "Lamomali - Topic", &sgm_artists, 228.0);
+        for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
+            let assessment = assess(&base_request, &live, level, MatchStage::Resolved);
+            assert_eq!(
+                assessment.action,
+                MatchAction::Reject,
+                "{variant_title} {level:?}: {assessment:?}"
+            );
+            assert!(!assessment.evidence.as_ref().unwrap().topic_credit_superset);
+        }
+    }
+
+    // 3. Namesake artist with the same title -> reject.
+    let namesake = topic_candidate(
+        "Bel ami",
+        "Other Lamomali - Topic",
+        &["Other Lamomali", "-M-", "Fatoumata Diawara"],
+        228.0,
+    );
+    for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
+        let assessment = assess(&base_request, &namesake, level, MatchStage::Resolved);
+        assert_eq!(assessment.action, MatchAction::Reject, "{level:?}");
+        assert!(!assessment.evidence.as_ref().unwrap().topic_credit_superset);
+    }
+
+    // 4. Missing primary performer -> reject.
+    let two_primary_request = Track {
+        artist: "Lamomali, -M-".into(),
+        ..base_request.clone()
+    };
+    let missing_primary = topic_candidate(
+        "Bel ami",
+        "Lamomali - Topic",
+        &["Lamomali", "Fatoumata Diawara", "Toumani Diabaté"],
+        228.0,
+    );
+    for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
+        let assessment = assess(
+            &two_primary_request,
+            &missing_primary,
+            level,
+            MatchStage::Resolved,
+        );
+        assert_eq!(assessment.action, MatchAction::Reject, "{level:?}");
+        assert!(!assessment.evidence.as_ref().unwrap().topic_credit_superset);
+    }
+
+    // 5. Non-official uploader (arbitrary channelId without Topic, auto-gen, or verified artist channel) -> NOT accepted.
+    let unofficial = Candidate {
+        id: "youtube:sgmPxoES4r8".into(),
+        provider: "youtube".into(),
+        url: "https://www.youtube.com/watch?v=sgmPxoES4r8".into(),
+        title: "Bel ami".into(),
+        uploader: Some("Fan Uploads HD".into()),
+        duration_seconds: Some(228.0),
+        source_metadata: Some(json!({
+            "provider": "youtube",
+            "resolvedProviderId": "sgmPxoES4r8",
+            "sourceMetadataOrigin": "ytDlpFullInfo",
+            "channel": "Fan Uploads HD",
+            "channelId": "UCaZGksbpcGaap9KaMHyqgLQ",
+            "channelIsVerified": false,
+            "track": "Bel ami",
+            "artist": sgm_artists.join(", "),
+            "artists": sgm_artists,
+            "duration": 228.0,
+        })),
+        ..Candidate::default()
+    };
+    let mut verified_non_artist = unofficial.clone();
+    verified_non_artist.source_metadata.as_mut().unwrap()["channelIsVerified"] = json!(true);
+    let mut spoofed_description = unofficial.clone();
+    spoofed_description.source_metadata.as_mut().unwrap()["description"] =
+        json!("Provided to YouTube by Wagram\n\nAuto-generated by YouTube.");
+    for candidate in [&unofficial, &verified_non_artist, &spoofed_description] {
+        for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
+            let assessment = assess(&base_request, candidate, level, MatchStage::Resolved);
+            assert_ne!(assessment.action, MatchAction::Accept, "{level:?}");
+            assert!(!assessment.evidence.as_ref().unwrap().topic_credit_superset);
+        }
+    }
+
+    // 6. Title/version incompleteness still blocks even for an official Topic upload.
+    let mut incomplete_title_request = clean_request.clone();
+    incomplete_title_request.title = format!("Bel ami {}", "x".repeat(2100));
+    let blocked_req = assess(
+        &incomplete_title_request,
+        &bel_ami,
+        MatchLevel::Flexible,
+        MatchStage::Resolved,
+    );
+    assert_ne!(blocked_req.action, MatchAction::Accept);
+    assert!(blocked_req
+        .evidence
+        .as_ref()
+        .unwrap()
+        .incomplete_parsing_sources
+        .contains(&"request:title".to_owned()));
+
+    let mut incomplete_title_candidate = bel_ami.clone();
+    incomplete_title_candidate.title = format!("Bel ami {}", "x".repeat(2100));
+    incomplete_title_candidate.source_metadata.as_mut().unwrap()["track"] =
+        json!(format!("Bel ami {}", "x".repeat(2100)));
+    let blocked_cand = assess(
+        &clean_request,
+        &incomplete_title_candidate,
+        MatchLevel::Balanced,
+        MatchStage::Resolved,
+    );
+    assert_ne!(blocked_cand.action, MatchAction::Accept);
+    assert!(blocked_cand
+        .evidence
+        .as_ref()
+        .unwrap()
+        .incomplete_parsing_sources
+        .contains(&"candidate:title".to_owned()));
+
+    // 7. 1% runtime rule for tracks > 200 s.
+    let long_request = Track {
+        duration_seconds: Some(400.0),
+        ..base_request
+    };
+    let within_one_pct = topic_candidate("Bel ami", "Lamomali - Topic", &sgm_artists, 403.5);
+    assert_eq!(
+        assess(
+            &long_request,
+            &within_one_pct,
+            MatchLevel::Balanced,
+            MatchStage::Resolved
+        )
+        .action,
+        MatchAction::Accept
+    );
+    let over_one_pct = topic_candidate("Bel ami", "Lamomali - Topic", &sgm_artists, 405.0);
+    assert_ne!(
+        assess(
+            &long_request,
+            &over_one_pct,
+            MatchLevel::Balanced,
+            MatchStage::Resolved
+        )
+        .action,
+        MatchAction::Accept
+    );
+}

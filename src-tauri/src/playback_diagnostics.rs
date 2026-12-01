@@ -678,6 +678,23 @@ fn sanitize_detail_value(key: &str, value: &Value, depth: usize) -> Option<Value
     if key == "sanitizedCandidateTitle" && depth >= 2 {
         return sanitize_candidate_title(value.as_str()?).map(Value::String);
     }
+    if key == "incompleteParsingSources" {
+        let sources = value
+            .as_array()?
+            .iter()
+            .take(16)
+            .filter_map(|item| {
+                let text = item.as_str()?.trim();
+                ((text.starts_with("request:") || text.starts_with("candidate:"))
+                    && text.len() <= 80
+                    && text.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-')
+                    }))
+                .then(|| Value::String(text.to_owned()))
+            })
+            .collect::<Vec<_>>();
+        return Some(Value::Array(sources));
+    }
     if key == "extractorErrorSummary" {
         return Some(Value::String(extractor_error_summary(value.as_str()?)));
     }
@@ -2097,6 +2114,11 @@ mod tests {
             "missingPerformerCount":2,
             "extraPerformerCount":1,
             "unresolvedAnnotationCount":3,
+            "incompleteParsingSources":[
+                "request:provenance.artistCredits",
+                "candidate:sourceMetadata.descriptionCreditLine",
+                "ignored:unsafe value with space"
+            ],
             "requestedTitle":"private requested title",
             "candidateTitle":"private candidate title",
             "artist":"private artist",
@@ -2119,6 +2141,13 @@ mod tests {
         assert_eq!(native_event.details["missingPerformerCount"], 2);
         assert_eq!(native_event.details["extraPerformerCount"], 1);
         assert_eq!(native_event.details["unresolvedAnnotationCount"], 3);
+        assert_eq!(
+            native_event.details["incompleteParsingSources"],
+            json!([
+                "request:provenance.artistCredits",
+                "candidate:sourceMetadata.descriptionCreditLine"
+            ])
+        );
         let encoded = serde_json::to_string(&native_event).unwrap();
         for private in [
             "private requested title",
