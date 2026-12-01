@@ -130,3 +130,18 @@ The Phase 4 winner push (run 46568636902, `9a20d4d`) passed in 19m 10s of Linux 
 ## Phase 5 fixture changes
 
 The 0.1.66 release-run flakes are addressed by test readiness signals. The native HTTP fixture starts its range accept deadline once the seek begins and explicitly closes the withheld-handshake channel. The BgUtils retry fixture signals its replacement bind before the HTTP probe. The loudness cancellation test already waits for child readiness before cancelling. The Linux gate checks all three in the normal suite with no retry overrides.
+
+Run 46571180238 (`7053824`) passed all three named fixtures without retries, with 3,412 library tests passing and 76 ignored. The decode assertion passed. The Rust cache was a full match. Linux Checks took 9m 22s, eight seconds longer than Phase 3a and 9m 48s faster than the first Phase 4 push. The warm profile benchmark showed a compile-and-test gain, while these runs did not show a reduction in end-to-end warm CI time.
+
+| Warm Linux step | Phase 3a 46565792554 | Phase 5 46571180238 |
+| --- | ---: | ---: |
+| Native suite | 289 s | 242 s |
+| Compatibility Cargo check | 25 s | 68 s |
+| Rust-cache restore | 26 s | 44 s |
+| Linux Checks | 9m 14s | 9m 22s |
+
+The native suite was 16% faster on the warmed profile. The compatibility check and cache restore absorbed the gain. The 38.7% benchmark came from an isolated matrix without shared CI caches. The compatibility Cargo check now runs in the full tier, removing its measured 68 s from ordinary pushes on the new profile.
+
+## Phase 6 installed qualification
+
+The full tier reuses its verified Linux bundle for a 15-minute live job. Interactive startup, local PCM, and local Queue Undo C gate the job. Provider cases and remote Queue Undo A are informational. The job writes only sanitized receipts with commit, run and executable SHA-256.
