@@ -4114,6 +4114,36 @@ impl AutomationService {
         }
         status
     }
+    fn status_summary(&self) -> Result<Value, ToolError> {
+        let state = self.playback_tracking_snapshot();
+        let accounts = self
+            .app
+            .try_state::<crate::AppState>()
+            .map(|app| app.managed_provider_session.status());
+        let (downloads, analyses) = self.store.with_backup_connection(|connection| {
+            let downloads = connection.query_row(
+                "SELECT COUNT(*) FROM download_jobs WHERE state NOT IN ('completed','failed','interrupted','cancelled')",
+                [], |row| row.get::<_, u64>(0),
+            ).map_err(|error| error.to_string())?;
+            let analyses = connection.query_row(
+                "SELECT COUNT(DISTINCT asset_id) FROM asset_analyses WHERE status IN ('queued','running')",
+                [], |row| row.get::<_, u64>(0),
+            ).map_err(|error| error.to_string())?;
+            Ok((downloads, analyses))
+        }).map_err(ToolError::failed)?;
+        Ok(compact_app_status(
+            &state,
+            accounts
+                .as_ref()
+                .is_some_and(|status| status.spotify_account_id.is_some()),
+            accounts
+                .as_ref()
+                .is_some_and(|status| status.youtube_account_id.is_some()),
+            downloads,
+            analyses,
+        ))
+    }
+
     pub fn update_playback_state(&self, state: Value) -> Value {
         if self.native_playback_enabled() {
             return playback_update_ack(false, false, None);
@@ -6832,7 +6862,13 @@ impl AutomationService {
                     .collect::<std::result::Result<Vec<_>, _>>()?;
                 json!(result)
             }
-            "get_app_status" => self.status(),
+            "get_app_status" => {
+                if app_status_summary_requested(&a)? {
+                    self.status_summary()?
+                } else {
+                    self.status()
+                }
+            }
             "resize_app_window" => self.resize_app_window(&a).await?,
             "library_stats" => {
                 let (tracks, assets, playlists) =
@@ -7492,6 +7528,11 @@ impl AutomationService {
             "get_playback_diagnostics_report" => {
                 playback_diagnostics_report(&a, crate::playback_diagnostics::export)?
             }
+            "explain_playback_failure" => {
+                let selector = playback_failure_selector(&a)?;
+                let snapshot = self.playback_snapshot_page(0, 1);
+                explain_playback_failure(selector, &snapshot, crate::playback_diagnostics::export())
+            }
             "clear_playback_diagnostics" => json!(crate::playback_diagnostics::clear()),
             "get_youtube_support_status" => {
                 require_no_arguments(&a, name)?;
@@ -8053,6 +8094,274 @@ fn playback_diagnostics_report(
     }))
 }
 
+fn app_status_summary_requested(arguments: &Value) -> Result<bool, ToolError> {
+    if arguments.is_null() {
+        return Ok(false);
+    }
+    let object = arguments
+        .as_object()
+        .ok_or_else(|| ToolError::bad("Status arguments must be an object"))?;
+    match (object.len(), object.get("detail").and_then(Value::as_str)) {
+        (0, None) | (1, Some("full")) => Ok(false),
+        (1, Some("summary")) => Ok(true),
+        _ => Err(ToolError::bad("detail must be summary or full")),
+    }
+}
+
+fn compact_app_status(
+    state: &Value,
+    spotify: bool,
+    youtube: bool,
+    downloads: u64,
+    analyses: u64,
+) -> Value {
+    let track = state["trackId"].as_str()
+        .or_else(|| state["track"]["id"].as_str())
+        .map(|id| json!({
+            "id": crate::playback::safe_failure_identity(id),
+            "title": state["track"]["title"].as_str().map(|text| crate::playback::safe_failure_text(text, 96)),
+            "artist": state["track"]["artist"].as_str().map(|text| crate::playback::safe_failure_text(text, 96)),
+            "position": state["position"].as_f64(),
+            "duration": state["duration"].as_f64(),
+        }));
+    let status = state["status"]
+        .as_str()
+        .filter(|status| {
+            matches!(
+                *status,
+                "idle"
+                    | "resolving"
+                    | "playing"
+                    | "paused"
+                    | "buffering"
+                    | "ended"
+                    | "failed"
+                    | "stopped"
+            )
+        })
+        .unwrap_or("unknown");
+    json!({
+        "running": true, "status":status, "currentTrack":track,
+        "queueLength":state["queueTotal"].as_u64().unwrap_or(0),
+        "revision":state["revision"].as_u64().map(|revision| json!(revision))
+            .or_else(|| state["queueRevision"].as_u64().map(|revision| json!(revision)))
+            .or_else(|| state["queueRevision"].as_str().and_then(crate::playback::safe_failure_identity).map(|revision| json!(revision))),
+        "providerSignedIn":{"spotify":spotify,"youtube":youtube},
+        "activeJobs":{"downloads":downloads,"analysis":analyses},
+    })
+}
+
+enum PlaybackFailureSelector<'a> {
+    Operation(&'a str),
+    HistoryEntry(&'a str),
+}
+
+fn playback_failure_selector(arguments: &Value) -> Result<PlaybackFailureSelector<'_>, ToolError> {
+    let object = arguments
+        .as_object()
+        .filter(|object| object.len() == 1)
+        .ok_or_else(|| ToolError::bad("Provide exactly one operationId or historyEntryId"))?;
+    let (key, value) = object.iter().next().unwrap();
+    let id = value
+        .as_str()
+        .filter(|id| {
+            !id.is_empty()
+                && id.len() <= 128
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        })
+        .ok_or_else(|| ToolError::bad("Invalid playback failure identifier"))?;
+    match key.as_str() {
+        "operationId" => Ok(PlaybackFailureSelector::Operation(id)),
+        "historyEntryId" => Ok(PlaybackFailureSelector::HistoryEntry(id)),
+        _ => Err(ToolError::bad(
+            "Provide exactly one operationId or historyEntryId",
+        )),
+    }
+}
+
+fn explain_playback_failure(
+    selector: PlaybackFailureSelector<'_>,
+    snapshot: &Value,
+    report: crate::playback_diagnostics::PlaybackDiagnosticsExport,
+) -> Value {
+    let recent = snapshot["diagnostics"]["recentTrackFailures"]
+        .as_array()
+        .into_iter()
+        .flatten();
+    let (operation, history_id, historical) = match selector {
+        PlaybackFailureSelector::Operation(id) => (
+            Some(id),
+            None,
+            recent.rev().find(|event| event["operationId"] == id),
+        ),
+        PlaybackFailureSelector::HistoryEntry(id) => {
+            // Queue failure history and native diagnostics carry exact occurrence
+            // IDs. A saved successful play's session ID has no such mapping.
+            let row = recent.rev().find(|row| row["entryId"] == id);
+            let operation = row.and_then(|row| row["operationId"].as_str()).or_else(|| {
+                report
+                    .native_playback
+                    .iter()
+                    .rev()
+                    .find(|event| {
+                        event.playback["entryId"] == id && event.playback["status"] == "failed"
+                    })
+                    .and_then(|event| event.playback["operationId"].as_str())
+            });
+            (operation, Some(id), row)
+        }
+    };
+    let Some(operation) = operation else {
+        return json!({"historyEntryId":history_id,"status":"evidence_unavailable",
+            "suggestedAction":"Use the exact operation ID from recorded playback diagnostics."});
+    };
+    let snapshot_owned = ["operationId", "seekOperationId"]
+        .iter()
+        .any(|key| snapshot["diagnostics"][key].as_str() == Some(operation));
+    let native = report
+        .native_playback
+        .iter()
+        .rev()
+        .find(|event| {
+            ["operationId", "seekOperationId"]
+                .iter()
+                .any(|key| event.playback[key].as_str() == Some(operation))
+        })
+        .map(|event| &event.playback);
+    let events = report
+        .events
+        .iter()
+        .filter(|event| {
+            event.native_operation_id.as_deref() == Some(operation)
+                || event.native_seek_operation_id.as_deref() == Some(operation)
+                || event.resolution_id == operation
+        })
+        .collect::<Vec<_>>();
+    let end = events
+        .iter()
+        .rev()
+        .find(|event| event.phase == "resolution_end");
+    let current_failure = (snapshot_owned && snapshot["status"] == "failed").then_some(snapshot);
+    let retained_failure = native.filter(|value| value["status"] == "failed");
+    let raw_message = current_failure
+        .and_then(|state| {
+            let failure = &state["diagnostics"]["lastSourceFailure"];
+            failure["terminalMessage"]
+                .as_str()
+                .or_else(|| failure["reason"].as_str())
+                .or_else(|| state["playerMessage"].as_str())
+        })
+        .or_else(|| historical.and_then(|row| row["reason"].as_str()));
+    let terminal = current_failure
+        .and_then(|state| state["failure"]["category"].as_str())
+        .or_else(|| {
+            retained_failure.and_then(|state| state["lastSourceFailure"]["category"].as_str())
+        })
+        .or_else(|| {
+            end.filter(|event| event.details.get("ok").and_then(Value::as_bool) == Some(false))
+                .and_then(|event| event.details.get("category"))
+                .and_then(Value::as_str)
+        });
+    let category = terminal
+        .and_then(|value| {
+            serde_json::from_value::<crate::playback_failure::FailureCategory>(json!(value)).ok()
+        })
+        .or_else(|| raw_message.map(|reason| crate::playback_failure::classify(reason).category));
+    let attempts = events.iter().flat_map(|event| {
+        let rows = if event.phase == "candidate_gate_evidence_rows" {
+            event.details.get("rows").and_then(Value::as_array).map(|rows| rows.iter().map(|row| {
+                json!({"stage":"search_gate","provider":event.provider,"elapsedMs":event.elapsed_ms,
+                    "sourcePageUrl":row["sourcePageUrl"],"accepted":row["accepted"],"gate":row["gate"],
+                    "action":row["sharedAction"],"reasons":row["sharedReasons"]})
+            }).collect::<Vec<_>>()).unwrap_or_default()
+        } else if matches!(event.phase.as_str(), "extract_and_validate_start" | "extract_and_validate_end" | "full_identity_check" | "resolved_recording_assessment" | "provider_attempt") {
+            vec![json!({"stage":event.phase,"provider":event.provider,"elapsedMs":event.elapsed_ms,
+                "sourcePageUrl":event.details.get("sourcePageUrl"),"sourceFingerprint":event.details.get("sourceFingerprint"),
+                "ok":event.details.get("ok"),"category":event.details.get("category"),
+                "attemptPhase":event.details.get("attemptPhase"),"action":event.details.get("sharedAction"),
+                "reasons":event.details.get("sharedReasons"),"reason":event.details.get("reason"),"proofKind":event.details.get("proofKind")})]
+        } else { Vec::new() };
+        rows
+    }).collect::<Vec<_>>();
+    let truncated = attempts.len() > 100;
+    let budget = native
+        .and_then(|value| value["startupBudgetMs"].as_u64())
+        .or_else(|| {
+            snapshot_owned
+                .then(|| snapshot["diagnostics"]["startupTimeoutSeconds"].as_u64())
+                .flatten()
+                .and_then(|seconds| seconds.checked_mul(1000))
+        });
+    let elapsed = native
+        .and_then(|value| value["requestElapsedMs"].as_u64())
+        .or_else(|| end.map(|event| event.elapsed_ms))
+        .or_else(|| events.last().map(|event| event.elapsed_ms));
+    let (message, action) = playback_failure_guidance(category);
+    json!({"operationId":operation,"historyEntryId":history_id,
+        "status":if category.is_some() {"failed"} else if end.and_then(|event| event.details.get("ok")).and_then(Value::as_bool) == Some(true) {"resolved"} else {"evidence_unavailable"},
+        "terminalReasonCode":category,"message":raw_message.map(|reason| crate::playback::safe_failure_text(reason, 250)).or(message.map(str::to_owned)),
+        "elapsedMs":elapsed,"budgetMs":budget,"suggestedAction":action,
+        "candidatesTried":attempts.into_iter().rev().take(100).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>(),
+        "candidateEvidenceTruncated":truncated})
+}
+
+fn playback_failure_guidance(
+    category: Option<crate::playback_failure::FailureCategory>,
+) -> (Option<&'static str>, &'static str) {
+    use crate::playback_failure::FailureCategory::*;
+    let (message, action) = match category {
+        Some(Timeout) => (
+            "Playback exceeded its time budget.",
+            "Retry or choose another source.",
+        ),
+        Some(RecordingIdentityMismatch | NoMatch) => (
+            "No matching recording was verified.",
+            "Choose a source for the requested recording and version.",
+        ),
+        Some(SourcePrivate | SourceAccess) => (
+            "The source denied access.",
+            "Check the provider sign-in or choose another source.",
+        ),
+        Some(SourceDeleted | SourceUnavailable | UnsupportedAudio) => (
+            "The source could not supply playable audio.",
+            "Choose another source.",
+        ),
+        Some(Network | RateLimited) => (
+            "The provider request failed.",
+            "Check the connection and retry.",
+        ),
+        Some(Storage) => (
+            "A local storage operation failed.",
+            "Check the file, free space and permissions.",
+        ),
+        Some(Output) => (
+            "The audio output could not start or continue.",
+            "Check the selected audio output and retry.",
+        ),
+        Some(Parser) => (
+            "The audio helper could not read the source.",
+            "Check the installed playback helper.",
+        ),
+        Some(Cancelled) => (
+            "Playback was cancelled.",
+            "Start playback again if intended.",
+        ),
+        Some(Unknown) => (
+            "Playback failed without a classified reason.",
+            "Inspect the recorded diagnostic details.",
+        ),
+        None => {
+            return (
+                None,
+                "Use a recorded failed operation ID for a terminal explanation.",
+            )
+        }
+    };
+    (Some(message), action)
+}
+
 fn require_no_arguments(arguments: &Value, tool_name: &str) -> Result<(), ToolError> {
     if arguments
         .as_object()
@@ -8484,6 +8793,7 @@ fn tool_scope(name: &str) -> Option<&'static str> {
         | "assess_download_source"
         | "get_playback_diagnostics_status"
         | "get_playback_diagnostics_report"
+        | "explain_playback_failure"
         | "get_acquisition_preferences"
         | "get_youtube_support_status"
         | "check_youtube_support_update"
@@ -9611,7 +9921,7 @@ fn tool_definitions() -> Vec<Value> {
  ("return_youtube_login_to_music","After completing Google sign-in, return the owned YouTube window to Music; requires the Google sign-in origin and a valid YouTube authentication cookie", "control"),
  ("start_managed_provider_background","Enable the confirmed provider session without reopening login", "control"),
  ("stop_managed_provider_session","Stop provider jobs and close the owned login window", "control"),
- ("search_library","Search local library", "read"),("list_tracks_page","Read one filtered and sorted page from a saved library view", "read"),("get_track","Get a library track", "read"),("library_stats","Get library counts", "read"),("list_playlists","List playlists and browser snapshot versions", "read"),("get_playlist","Get playlist tracks and browser versions", "read"),("search_tracks","Search catalog providers", "read"),("search_artists","Search artists", "read"),("get_artist_discography","Get paginated artist discography", "read"),("get_release_editions","Get editions of an artist release", "read"),("get_release_tracks","Get ordered tracks for an artist release", "read"),("get_artist_tracks","Get paginated recordings for an artist", "read"),("get_artist_collaborations","Get paginated artist relationships", "read"),("get_artist_profile","Get public artist profile and saved top tracks", "read"),("get_app_status","Get application and playback status", "read"),("capture_main_ui","Capture only the main Burrata UI as a bounded PNG, without desktop capture or focus changes", "read"),("inspect_playback_layout","Inspect visible player UI geometry and report layout overlaps; read-only, returns no playback metadata", "read"),("inspect_native_output","Inspect consumed PCM statistics for the explicitly enabled synthetic installed-artifact fixture", "read"),("get_live_bpm","Read the opt-in approximate tempo estimate from the latest native playback PCM window; returns null when disabled or unavailable and never edits track metadata", "read"),("resize_app_window","Resize the main application in logical pixels", "control"),("get_song_radio","Get bounded YouTube autoplay Mix recommendations for a track; does not alter playback", "read"),("search_playback_history","Search recent playback history", "read"),("list_playback_history","List recent playback history", "read"),("get_playback_history_entry","Get a playback history entry by session ID", "read"),
+ ("search_library","Search local library", "read"),("list_tracks_page","Read one filtered and sorted page from a saved library view", "read"),("get_track","Get a library track", "read"),("library_stats","Get library counts", "read"),("list_playlists","List playlists and browser snapshot versions", "read"),("get_playlist","Get playlist tracks and browser versions", "read"),("search_tracks","Search catalog providers", "read"),("search_artists","Search artists", "read"),("get_artist_discography","Get paginated artist discography", "read"),("get_release_editions","Get editions of an artist release", "read"),("get_release_tracks","Get ordered tracks for an artist release", "read"),("get_artist_tracks","Get paginated recordings for an artist", "read"),("get_artist_collaborations","Get paginated artist relationships", "read"),("get_artist_profile","Get public artist profile and saved top tracks", "read"),("get_app_status","Get application and playback status. Use detail=summary for a compact response.", "read"),("capture_main_ui","Capture only the main Burrata UI as a bounded PNG, without desktop capture or focus changes", "read"),("inspect_playback_layout","Inspect visible player UI geometry and report layout overlaps; read-only, returns no playback metadata", "read"),("inspect_native_output","Inspect consumed PCM statistics for the explicitly enabled synthetic installed-artifact fixture", "read"),("get_live_bpm","Read the opt-in approximate tempo estimate from the latest native playback PCM window; returns null when disabled or unavailable and never edits track metadata", "read"),("resize_app_window","Resize the main application in logical pixels", "control"),("get_song_radio","Get bounded YouTube autoplay Mix recommendations for a track; does not alter playback", "read"),("search_playback_history","Search recent playback history", "read"),("list_playback_history","List recent playback history", "read"),("get_playback_history_entry","Get a playback history entry by session ID", "read"),
  ("discover_music","Search selected music sources with independent result pages", "read"),("poll_music_search","Poll a Soulseek discovery search", "read"),("inspect_source_chapters","Inspect source chapters and register stable chapter tracks", "read"),("get_autotag_status","Get paginated autotag review jobs", "read"),("retry_autotag","Retry an autotag job", "manage"),("repair_download_source_tags","Fill missing tags from the exact completed download source; local-only, no recognition or catalog lookup, identity remains unverified", "manage"),("review_autotag_candidate","Select a catalog candidate for autotag review", "manage"),("apply_autotag_review","Apply approved autotag fields", "manage"),("play_chapter","Play a registered chapter track", "control"),
  ("inspect_spotify_artist_page","Inspect fixed Spotify artist-list guard counts and enums without content or identifiers", "read"),
  ("inspect_spotify_profile_page","Inspect one bounded Spotify profile page or full-profile summary; returns ordered playlist-ID hashes and counts only", "read"),
@@ -9626,7 +9936,7 @@ fn tool_definitions() -> Vec<Value> {
  ("cancel_playing_track_identification","Cancel one native or WebView audio identification request by its captureId UUID", "control"),
  ("play_tracks_queued","Accept an exact playback queue without waiting for sound; caller UUID permits receipt recovery", "control"),("get_playback_operation","Get queued playback operation status by caller UUID", "control"),("cancel_playback_operation","Cancel only the named playback operation; supports pre-cancel", "control"),
  ("playback_state","Get player state", "control"),("play_tracks","Play specific track IDs and wait for playback to start. Use play_tracks_queued for an immediate queue acceptance receipt and operation ID.", "control"),("pause_playback","Pause playback", "control"),("resume_playback","Resume playback", "control"),("queue_tracks","Queue specific track IDs. They are user-queued (Next up) by default: mode append adds them after the last Next up track, next puts them first in Next up, replace replaces the whole queue (offering queueUndo when enough tracks are dropped). origin context instead continues the current context: append adds at the end of the whole queue", "control"),("restore_queue","Undo a queue replacement: restore the discarded queue, its order, Next up tracks, current track and position from playback_state queueUndo.token (single use, expires)", "control"),("seek_playback","Seek in seconds", "control"),("set_volume","Set volume from 0 to 1", "control"),("create_playlist","Create a playlist", "control"),("add_tracks_to_playlist","Append track IDs to a playlist", "control"),
- ("search_audio_sources","Search audio sources for a track or query", "read"),("inspect_audio_source","Inspect formats and chapters for an explicit source candidate", "read"),("assess_download_source","Assess an explicit source against a saved track using shared recording match policy; read-only", "read"),("browse_soulseek_directory","List exact audio files in a Soulseek peer directory; source-reported metadata", "read"),("get_playback_diagnostics_status","Read bounded playback diagnostic logging status", "read"),("get_playback_diagnostics_report","Read sanitized playback diagnostics. Supply operationId or a limit for a bounded page of recent events. Empty arguments export the full report.", "read"),("get_acquisition_preferences","Read only the live BPM toggle and download folder layout", "read"),("set_live_bpm_enabled","Set whether live BPM analysis is enabled", "manage"),("get_youtube_support_status","Read the installed yt-dlp version and YouTube support state", "read"),("check_youtube_support_update","Check for a newer yt-dlp on the recommended, stable or nightly channel", "read"),("update_youtube_support","Install a newer yt-dlp like the Troubleshooting update button; refuses while downloads are active", "manage"),("list_library_entities","Read one page of saved library artists or albums", "read"),("create_track_bookmark","Add a named seek-bar bookmark to a saved track at a position", "manage"),("set_download_layout","Set the download folder layout", "manage"),("set_playback_diagnostics_enabled","Enable or disable opt-in playback diagnostic logging", "manage"),("clear_playback_diagnostics","Clear captured playback diagnostic events", "manage"),("start_slskd_search","Start a Soulseek search", "read"),("get_slskd_search","Poll a Soulseek search", "read"),("cancel_slskd_search","Cancel a Soulseek search", "read"),("download_candidate","Download one explicitly selected candidate", "manage"),("download_jobs","List download jobs", "read"),("retry_download","Retry a failed download", "manage"),("cancel_download","Cancel a download", "manage"),("analyze_library","Queue library analysis", "manage"),("analysis_status","Get analysis status", "read"),("export_mixxx_playlist","Export playlist for Mixxx", "manage")].into_iter().filter(|(name,_,_)| *name != "capture_webview_stereo_diagnostic" || webview_stereo_diagnostic_environment_enabled()).map(|(name,description,_scope)|{
+ ("search_audio_sources","Search audio sources for a track or query", "read"),("inspect_audio_source","Inspect formats and chapters for an explicit source candidate", "read"),("assess_download_source","Assess an explicit source against a saved track using shared recording match policy; read-only", "read"),("browse_soulseek_directory","List exact audio files in a Soulseek peer directory; source-reported metadata", "read"),("get_playback_diagnostics_status","Read bounded playback diagnostic logging status", "read"),("explain_playback_failure","Explain an exact recorded playback operation or recent queue failure entry without changing playback", "read"),("get_playback_diagnostics_report","Read sanitized playback diagnostics. Supply operationId or a limit for a bounded page of recent events. Empty arguments export the full report.", "read"),("get_acquisition_preferences","Read only the live BPM toggle and download folder layout", "read"),("set_live_bpm_enabled","Set whether live BPM analysis is enabled", "manage"),("get_youtube_support_status","Read the installed yt-dlp version and YouTube support state", "read"),("check_youtube_support_update","Check for a newer yt-dlp on the recommended, stable or nightly channel", "read"),("update_youtube_support","Install a newer yt-dlp like the Troubleshooting update button; refuses while downloads are active", "manage"),("list_library_entities","Read one page of saved library artists or albums", "read"),("create_track_bookmark","Add a named seek-bar bookmark to a saved track at a position", "manage"),("set_download_layout","Set the download folder layout", "manage"),("set_playback_diagnostics_enabled","Enable or disable opt-in playback diagnostic logging", "manage"),("clear_playback_diagnostics","Clear captured playback diagnostic events", "manage"),("start_slskd_search","Start a Soulseek search", "read"),("get_slskd_search","Poll a Soulseek search", "read"),("cancel_slskd_search","Cancel a Soulseek search", "read"),("download_candidate","Download one explicitly selected candidate", "manage"),("download_jobs","List download jobs", "read"),("retry_download","Retry a failed download", "manage"),("cancel_download","Cancel a download", "manage"),("analyze_library","Queue library analysis", "manage"),("analysis_status","Get analysis status", "read"),("export_mixxx_playlist","Export playlist for Mixxx", "manage")].into_iter().filter(|(name,_,_)| *name != "capture_webview_stereo_diagnostic" || webview_stereo_diagnostic_environment_enabled()).map(|(name,description,_scope)|{
  let scope=tool_scope(name).unwrap_or("read");
  let (properties,required)=match name{
  "preview_verification_playlist_intent"=>(json!({"provider":{"type":"string","enum":["spotify","youtube"]}}),json!(["provider"])),
@@ -9701,6 +10011,8 @@ fn tool_definitions() -> Vec<Value> {
  "search_artists"=>(json!({"query":{"type":"string"},"page":{"type":"integer","minimum":1,"maximum":200}}),json!(["query"])),"get_artist_discography"|"get_artist_tracks"|"get_artist_collaborations"=>(json!({"artist":{"type":"object","properties":{"provider":{"type":"string","enum":["musicbrainz","discogs","youtube-music","bandcamp"]},"id":{"type":"string"}},"required":["provider","id"],"additionalProperties":false},"cursor":{"type":"string"}}),json!(["artist"])),"get_artist_profile"=>(json!({"artist":{"type":"object","properties":{"provider":{"type":"string","enum":["musicbrainz","discogs","youtube-music","bandcamp"]},"id":{"type":"string"}},"required":["provider","id"],"additionalProperties":false}}),json!(["artist"])),"get_release_tracks"=>(json!({"release":release_ref_schema(),"artist":artist_ref_schema()}),json!(["release","artist"])),"get_release_editions"=>(json!({"release":release_ref_schema(),"artist":artist_ref_schema(),"cursor":{"type":"string"}}),json!(["release","artist"])),
  "playback_state"=>(json!({"offset":{"type":"integer","minimum":0,"maximum":1000000},"limit":{"type":"integer","minimum":1,"maximum":200}}),json!([])),
  "inspect_native_output"|"get_live_bpm"|"get_acquisition_preferences"=>(json!({}),json!([])),
+ "get_app_status"=>(json!({"detail":{"type":"string","enum":["summary","full"],"default":"full"}}),json!([])),
+ "explain_playback_failure"=>(json!({"operationId":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"historyEntryId":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$","description":"Exact recent failed queue occurrence ID"}}),json!([])),
  "get_playback_diagnostics_report"=>(json!({"operationId":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0,"maximum":2000,"description":"Offset from the newest event in the current buffer"},"includeDetails":{"type":"boolean"}}),json!([])),
  "set_live_bpm_enabled"=>(json!({"enabled":{"type":"boolean"}}),json!(["enabled"])),
  "get_youtube_support_status"=>(json!({}),json!([])),
@@ -9716,6 +10028,7 @@ fn tool_definitions() -> Vec<Value> {
  "search_audio_sources"=>(json!({"trackId":{"type":"string"},"query":{"type":"string"},"providers":{"type":"array","items":{"type":"string","enum":["youtube","soundcloud","monochrome","bandcamp"]}}}),json!(["providers"])),"inspect_audio_source"=>(json!({"trackId":{"type":"string"},"candidate":{"type":"object"}}),json!(["trackId","candidate"])),"assess_download_source"=>(json!({"trackId":{"type":"string","minLength":1,"maxLength":300},"candidate":{"type":"object","description":"Explicit provider candidate; track identity is loaded from the saved library entry"}}),json!(["trackId","candidate"])),"browse_soulseek_directory"=>(json!({"username":{"type":"string","minLength":1,"maxLength":128},"directory":{"type":"string","minLength":1,"maxLength":2048}}),json!(["username","directory"])),"set_playback_diagnostics_enabled"=>(json!({"enabled":{"type":"boolean"}}),json!(["enabled"])),"start_slskd_search"=>(json!({"query":{"type":"string"}}),json!(["query"])),"get_slskd_search"|"cancel_slskd_search"=>(json!({"searchId":{"type":"string"}}),json!(["searchId"])),"download_candidate"=>(json!({"trackId":{"type":"string"},"candidate":{"type":"object"},"formatId":{"type":"string"},"outputProfile":{"type":"string","enum":["source","mp3"]},"chapterIds":{"type":"array","items":{"type":"string"}},"playlistContext":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":300},"name":{"type":"string","minLength":1,"maxLength":160}},"required":["id","name"],"additionalProperties":false},"disposition":{"type":"object","properties":{"mode":{"type":"string","enum":["keep","replace"]},"targetAssetId":{"type":"string"},"expectedHash":{"type":"string"}},"required":["mode"],"additionalProperties":false},"idempotencyKey":{"type":"string"}}),json!(["trackId","candidate"])),
  "retry_download"|"cancel_download"=>(json!({"jobId":{"type":"string"}}),json!(["jobId"])),"download_jobs"|"analysis_status"=>(json!({"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!([])),"export_mixxx_playlist"=>(json!({"playlistId":{"type":"string"}}),json!(["playlistId"])),"analyze_library"=>(json!({"assetIds":{"type":"array","items":{"type":"string"}},"force":{"type":"boolean"}}),json!([])),_ => (json!({}),json!([]))};
  let mut input_schema=json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
+ if name=="explain_playback_failure" { input_schema["oneOf"]=json!([{"required":["operationId"]},{"required":["historyEntryId"]}]); }
  if name=="search_radio_stations" { input_schema["properties"]["query"]["maxLength"]=json!(100); input_schema["anyOf"]=json!([{"required":["query"]},{"required":["country"]},{"required":["tag"]}]); }
  if name=="interact_queue_ui" { let index=json!({"type":"integer","minimum":0,"maximum":199});input_schema=json!({"type":"object","oneOf":[
  {"type":"object","properties":{"action":{"const":"select"},"index":index,"modifier":{"enum":["none","ctrl","shift"]}},"required":["action","index","modifier"],"additionalProperties":false},
@@ -9799,6 +10112,109 @@ mod tests {
             ))
             .is_err());
         }
+    }
+
+    #[test]
+    fn compact_status_preserves_default_full_and_bounds_serialized_summary() {
+        for args in [Value::Null, json!({}), json!({"detail":"full"})] {
+            assert!(!app_status_summary_requested(&args).unwrap());
+        }
+        assert!(app_status_summary_requested(&json!({"detail":"summary"})).unwrap());
+        for args in [
+            json!({"detail":null}),
+            json!({"detail":"invalid"}),
+            json!({"other":true}),
+        ] {
+            assert!(app_status_summary_requested(&args).is_err());
+        }
+        let state = json!({"status":"playing","revision":15,"queueTotal":700,
+            "track":{"id":"youtube:source","title":"💿".repeat(300),"artist":"音".repeat(300),
+                "provenance":{"private":true}, "localPath":"/home/user/private.wav"},
+            "position":12.5,"duration":235.0,"queue":[{"secret":"must not appear"}]});
+        let summary = compact_app_status(&state, true, false, 3, 2);
+        assert_eq!(summary["currentTrack"]["id"], "youtube:source");
+        assert_eq!(summary["currentTrack"]["position"], 12.5);
+        assert_eq!(summary["currentTrack"]["duration"], 235.0);
+        assert_eq!(summary["queueLength"], 700);
+        assert_eq!(summary["revision"], 15);
+        assert_eq!(
+            summary["providerSignedIn"],
+            json!({"spotify":true,"youtube":false})
+        );
+        assert_eq!(summary["activeJobs"], json!({"downloads":3,"analysis":2}));
+        let bytes = serde_json::to_string(&summary).unwrap();
+        assert!(bytes.len() <= 2048);
+        assert!(!bytes.contains("private") && !bytes.contains("secret"));
+    }
+
+    #[test]
+    fn failure_explanation_binds_exact_owners_and_uses_only_diagnostic_evidence() {
+        let fixture = || {
+            serde_json::from_value(json!({
+            "schemaVersion":1,"status":{"enabled":true,"eventCount":4,"maxEvents":2000,"droppedEvents":0},
+            "events":[
+                {"resolutionId":"r","nativeOperationId":"old","atUnixMs":1,"elapsedMs":1,"phase":"extract_and_validate_start","provider":"youtube","details":{"sourceFingerprint":"other-operation"}},
+                {"resolutionId":"r","nativeOperationId":"play-a","atUnixMs":2,"elapsedMs":30,"phase":"candidate_gate_evidence_rows","provider":"youtube","details":{"rows":[{"accepted":false,"gate":"rejected","sharedAction":"reject","sharedReasons":["titleConflict"],"sourcePageUrl":"https://www.youtube.com/watch?v=abcdefghijk","path":"/home/private/track"}]}},
+                {"resolutionId":"r","nativeOperationId":"play-a","atUnixMs":3,"elapsedMs":40,"phase":"resolved_recording_assessment","provider":"youtube","details":{"sharedAction":"reject","sharedReasons":["artistConflict"]}},
+                {"resolutionId":"r","nativeOperationId":"play-a","atUnixMs":4,"elapsedMs":45,"phase":"resolution_end","provider":"youtube","details":{"ok":false,"category":"recording_identity_mismatch"}}
+            ],
+            "nativePlayback":[{"sequence":1,"atUnixMs":4,"elapsedMs":46,"moment":"snapshot","playback":{"operationId":"play-a","entryId":"failed-entry","status":"failed","startupBudgetMs":20000,"requestElapsedMs":45}}]
+        })).unwrap()
+        };
+        let current = json!({"status":"failed","diagnostics":{"operationId":"new-operation",
+            "lastSourceFailure":{"reason":"wrong owner"},"recentTrackFailures":[{"entryId":"failed-entry",
+                "operationId":"play-a","reason":"Could not verify recording at /home/private/audio"}]}});
+        let by_operation = explain_playback_failure(
+            PlaybackFailureSelector::Operation("play-a"),
+            &current,
+            fixture(),
+        );
+        let by_history = explain_playback_failure(
+            PlaybackFailureSelector::HistoryEntry("failed-entry"),
+            &current,
+            fixture(),
+        );
+        assert_eq!(
+            by_operation["terminalReasonCode"],
+            "recording_identity_mismatch"
+        );
+        assert_eq!(by_history["operationId"], "play-a");
+        assert_eq!(by_history["budgetMs"], 20000);
+        assert_eq!(by_history["elapsedMs"], 45);
+        assert_eq!(
+            by_history["candidatesTried"][0]["reasons"],
+            json!(["titleConflict"])
+        );
+        assert_eq!(
+            by_history["candidatesTried"][1]["reasons"],
+            json!(["artistConflict"])
+        );
+        assert!(!by_history.to_string().contains("private"));
+        assert!(!by_history.to_string().contains("wrong owner"));
+        assert!(!by_history.to_string().contains("other-operation"));
+        assert_eq!(
+            explain_playback_failure(
+                PlaybackFailureSelector::HistoryEntry("unbound"),
+                &current,
+                fixture()
+            )["status"],
+            "evidence_unavailable"
+        );
+        for invalid in [
+            json!({}),
+            json!({"operationId":"a","historyEntryId":"b"}),
+            json!({"operationId":"/private"}),
+        ] {
+            assert!(playback_failure_selector(&invalid).is_err());
+        }
+        let tools = tool_definitions();
+        let tool = tools
+            .iter()
+            .find(|row| row["name"] == "explain_playback_failure")
+            .unwrap();
+        assert_eq!(tool["scope"], "read");
+        assert_eq!(tool["inputSchema"]["oneOf"].as_array().unwrap().len(), 2);
+        assert_eq!(tool_scope("explain_playback_failure"), Some("read"));
     }
 
     fn release_download_arguments() -> Value {
