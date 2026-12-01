@@ -145,7 +145,7 @@ jobs:
         with:
           workspaces: src-tauri -> target
           shared-key: "ci-test-${{ runner.os }}-${{ runner.arch }}${{ runner.os == 'Linux' && '-mold' || '' }}"
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/codex/integration-') || startsWith(github.ref, 'refs/tags/') }}
+          save-if: ${{ github.ref == 'refs/heads/codex-release-hardening' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/codex/integration-') || startsWith(github.ref, 'refs/tags/') }}
           cache-on-failure: true
       - name: Install Linux build prerequisites
         if: runner.os == 'Linux' && (inputs.test_filter || !inputs.vitest_files)
