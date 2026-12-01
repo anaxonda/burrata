@@ -163,8 +163,6 @@ jobs:
       - run: npm run build
       - run: npm run build:mcp
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-      - name: Decode native playback fixture without audio hardware
-        run: python3 scripts/release/test-native-playback-contract.py
       - name: Install isolated playback fault test endpoints
         if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && inputs.playback_redteam
         run: sudo apt-get install -y xvfb dbus-x11 pulseaudio pulseaudio-utils libasound2-plugins
@@ -196,22 +194,24 @@ jobs:
           BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
           BURRATA_DIRECT_YOUTUBE: '0'
           BURRATA_BANDCAMP_PLAYBACK: '0'
+      - name: Decode native playback fixture without audio hardware
+        # Run after cargo test with identical env/features to reuse the compiled lib test binary.
+        env:
+          RUST_MIN_STACK: '16777216'
+          BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
+          BURRATA_DIRECT_YOUTUBE: '0'
+          BURRATA_BANDCAMP_PLAYBACK: '0'
+        run: python3 scripts/release/test-native-playback-contract.py
       - name: Test vendored CPAL macOS default-output disconnect callback
         if: runner.os == 'macOS'
         timeout-minutes: 10
         env:
           CARGO_TARGET_DIR: src-tauri/target
         run: cargo test --locked --manifest-path src-tauri/vendor/cpal/Cargo.toml --lib host::coreaudio::macos::disconnect_tests::disconnect_pauses_before_default_output_error_callback -- --exact
-      - name: Check experimental direct resolver without provider requests
-        # Keep the compatibility-feature build and full library suite bounded.
-        # Direct resolution is now part of the default build; live probes stay ignored.
-        timeout-minutes: 45
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --features playback-direct-youtube-experiment --lib
-        env:
-          RUST_MIN_STACK: '16777216'
-          BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
-          BURRATA_DIRECT_YOUTUBE: '0'
-          BURRATA_BANDCAMP_PLAYBACK: '0'
+      - name: Check experimental direct resolver compatibility feature
+        # Keep the compatibility-feature flag compiling without duplicating the test suite.
+        timeout-minutes: 15
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml --features playback-direct-youtube-experiment --lib
       - name: Diagnose Windows native loader failure
         timeout-minutes: 10
         if: failure() && runner.os == 'Windows'

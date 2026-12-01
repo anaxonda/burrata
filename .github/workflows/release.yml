@@ -316,8 +316,6 @@ jobs:
           bash scripts/dev/tests/process-profile-guard.test.sh
           bash scripts/dev/tests/automation-ready.test.sh
           bash scripts/dev/tests/isolated-music-root.test.sh
-      - name: Decode deterministic native playback fixture without audio hardware
-        run: python3 scripts/release/test-native-playback-contract.py
       - name: Check playback recovery and full-track measurement regressions
         if: runner.os == 'Linux'
         timeout-minutes: 5
@@ -336,6 +334,14 @@ jobs:
           BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
           BURRATA_DIRECT_YOUTUBE: '0'
           BURRATA_BANDCAMP_PLAYBACK: '0'
+      - name: Decode deterministic native playback fixture without audio hardware
+        # Run after cargo test with matching env/features to reuse the compiled lib test binary.
+        env:
+          RUST_MIN_STACK: '16777216'
+          BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
+          BURRATA_DIRECT_YOUTUBE: '0'
+          BURRATA_BANDCAMP_PLAYBACK: '0'
+        run: python3 scripts/release/test-native-playback-contract.py
       - name: Verify continuous audio across repeated interrupted reads
         if: runner.os != 'Windows'
         timeout-minutes: 20
