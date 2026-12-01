@@ -12,7 +12,50 @@ import sys
 SMOKE_STAGES = (
     "install", "launch", "startup", "command", "Native audio setup", "Native audio",
     "native-host", "mcp", "queue Undo", "automation", "live fixture setup", "timeout",
+    "resources", "tools", "media", "provider", "unexpected",
 )
+WESTON_STATUSES = ("exited", "socket_timeout", "running", "not_started")
+
+
+def sanitize_diagnostic_line(line: str) -> str:
+    line = re.sub(r"[\x00-\x1f\x7f]", " ", line)
+    line = re.sub(r"/(?:home|Users|tmp|var/folders)/[^\s:,'\")]*", "<PATH>", line)
+    line = re.sub(r"[A-Za-z]:\\Users\\[^\s:,'\")]*", "<PATH>", line)
+    line = re.sub(r"(Bearer\s+)[A-Za-z0-9._~+/=-]+", r"\1<TOKEN>", line, flags=re.I)
+    line = re.sub(
+        r"((?:token|access[_-]?token|refresh[_-]?token|authorization|cookie|password|secret|signature|api[_-]?key)[\"']?\s*[:=]\s*[\"']?)[^\s\"',}]+",
+        r"\1<TOKEN>",
+        line,
+        flags=re.I,
+    )
+    line = re.sub(r"\b[a-fA-F0-9]{24,}\b|\b[A-Za-z0-9_-]{32,}\b", "<TOKEN>", line)
+    return line.strip()[:200]
+
+
+def sanitize_headless_diagnostics(raw: object) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    status = raw.get("westonStatus")
+    weston_exit = raw.get("westonExitCode")
+    app_exit = raw.get("appExitCode")
+    stderr_tail = [
+        cleaned for item in (raw.get("stderrTail") or [])[-12:]
+        if isinstance(item, str) and (cleaned := sanitize_diagnostic_line(item))
+    ] if isinstance(raw.get("stderrTail"), list) else []
+    summary = {
+        "westonStatus": status if status in WESTON_STATUSES else "unknown",
+        "westonExitCode": weston_exit if type(weston_exit) is int else None,
+        "appExitCode": app_exit if type(app_exit) is int else None,
+        "stderrTail": stderr_tail,
+    }
+    if isinstance(raw.get("westonStderrTail"), list):
+        weston_tail = [
+            cleaned for item in raw["westonStderrTail"][-12:]
+            if isinstance(item, str) and (cleaned := sanitize_diagnostic_line(item))
+        ]
+        if weston_tail:
+            summary["westonStderrTail"] = weston_tail
+    return summary
 
 def measurements(data: dict, names: tuple[str, ...]) -> dict:
     return {
@@ -25,21 +68,28 @@ def measurements(data: dict, names: tuple[str, ...]) -> dict:
 def main() -> int:
     source, destination, commit, run_id, exit_status, history_directory = sys.argv[1:]
     private = Path(source)
+    receipt_valid = True
     try:
-        data = json.loads(private.read_text())
+        parsed = json.loads(private.read_text())
     except (OSError, ValueError):
+        parsed = None
+    if not isinstance(parsed, dict):
         data = {}
-    checksum = data.get("binarySha256", "")
-    checks = data.get("checks", {})
-    native = checks.get("nativeAudio", {})
-    queue = checks.get("queueUndo", {})
+        receipt_valid = False
+    else:
+        data = parsed
+    checksum = data.get("binarySha256") if isinstance(data.get("binarySha256"), str) else ""
+    checks = data.get("checks") if isinstance(data.get("checks"), dict) else {}
+    native = checks.get("nativeAudio") if isinstance(checks.get("nativeAudio"), dict) else {}
+    queue = checks.get("queueUndo") if isinstance(checks.get("queueUndo"), dict) else {}
     queue_checks = ("localFixtures", "queueRevisionAdvancedOnce", "claimedIncomingRetained",
                     "tokenConsumed", "mixerPcmObserved")
     queue_passed = queue.get("observedBranch") == "C" and all(queue.get(key) is True for key in queue_checks)
-    informational = checks.get("informational", {})
+    informational = checks.get("informational") if isinstance(checks.get("informational"), dict) else {}
     public_cases = ("gojiraExact", "bandcampAlbum", "strictFaultFallback", "queueUndoA")
     informational_statuses = ("observed", "unexpected result", "provider unavailable", "inconclusive")
-    timing = measurements(checks.get("startupTiming", {}), ("launchToInteractiveMs", "pageToInteractiveMs"))
+    raw_timing = checks.get("startupTiming") if isinstance(checks.get("startupTiming"), dict) else {}
+    timing = measurements(raw_timing, ("launchToInteractiveMs", "pageToInteractiveMs"))
     history = []
     for path in sorted(Path(history_directory).glob("*/installed-smoke.json"),
                        key=lambda path: int(path.parent.name), reverse=True):
@@ -89,14 +139,41 @@ def main() -> int:
     }
     if not passed:
         stage = data.get("failedStage")
-        output["failedStage"] = (
-            stage if stage in SMOKE_STAGES
-            else "startup regression" if timing.get("launchToInteractiveMs", 0) > limit
-            else "receipt verification"
-        )
+        if not receipt_valid:
+            output["failedStage"] = "receipt verification"
+        elif data.get("status") == "passed":
+            output["failedStage"] = (
+                "startup regression" if timing.get("launchToInteractiveMs", 0) > limit
+                else "receipt verification"
+            )
+        else:
+            output["failedStage"] = (
+                stage if stage in SMOKE_STAGES
+                else "startup regression" if timing.get("launchToInteractiveMs", 0) > limit
+                else "receipt verification"
+            )
+        raw_error = data.get("error")
+        if output["failedStage"] == "unexpected" and isinstance(raw_error, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,63}", raw_error):
+            output["errorClass"] = raw_error
+        headless_summary = sanitize_headless_diagnostics(checks.get("headlessDiagnostics"))
+        if headless_summary is not None:
+            output["checks"]["headlessDiagnostics"] = headless_summary
     Path(destination).write_text(json.dumps(output, indent=2) + "\n")
     if not passed:
-        print("Installed startup or local PCM qualification failed. See the sanitized receipt.", file=sys.stderr)
+        summary = [f"failedStage={output['failedStage']}"]
+        if "errorClass" in output:
+            summary.append(f"errorClass={output['errorClass']}")
+        diag = output["checks"].get("headlessDiagnostics")
+        if isinstance(diag, dict):
+            summary.append(f"westonStatus={diag.get('westonStatus')}")
+            summary.append(f"westonExitCode={diag.get('westonExitCode')}")
+            summary.append(f"appExitCode={diag.get('appExitCode')}")
+        print(f"Installed startup or local PCM qualification failed ({', '.join(summary)}).", file=sys.stderr)
+        if isinstance(diag, dict):
+            for line in diag.get("stderrTail") or []:
+                print(f"  app-stderr: {line}", file=sys.stderr)
+            for line in diag.get("westonStderrTail") or []:
+                print(f"  weston-stderr: {line}", file=sys.stderr)
     return int(not passed)
 
 

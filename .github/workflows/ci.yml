@@ -38,6 +38,11 @@ on:
         type: boolean
         required: false
         default: false
+      live_only:
+        description: Build Linux bundles and run only Linux installed live qualification
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -102,7 +107,7 @@ jobs:
 
   test:
     needs: changes
-    if: needs.changes.outputs.native == 'true'
+    if: needs.changes.outputs.native == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.live_only)
     name: Checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     env:
@@ -387,7 +392,7 @@ jobs:
 
   linux-bundles:
     name: Linux configured bundle targets
-    if: needs.changes.outputs.full == 'true' && !inputs.tests_only
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.live_only && !inputs.tests_only && needs.changes.result == 'success') || (needs.changes.outputs.full == 'true' && !inputs.tests_only && needs.changes.result == 'success' && needs.test.result == 'success')) }}
     runs-on: ubuntu-22.04
     needs: [changes, test]
     steps:

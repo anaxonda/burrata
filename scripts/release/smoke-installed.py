@@ -847,14 +847,18 @@ def register_native_audio_fixture(app_data: pathlib.Path, audio_path: pathlib.Pa
     return {"trackId": track_id, "durationSeconds": duration_seconds, "codec": "aac", "mimeType": "audio/mp4"}
 
 
-def safe_media_log_tail(path: pathlib.Path) -> list[str]:
-    """Bounded media-platform log lines from the isolated synthetic smoke only."""
+def _read_log_tail_lines(path: pathlib.Path) -> list[str]:
     try:
         with path.open("rb") as source:
             source.seek(max(0, path.stat().st_size - 65_536))
-            lines = source.read(65_536).decode("utf-8", errors="replace").splitlines()
+            return source.read(65_536).decode("utf-8", errors="replace").splitlines()
     except OSError:
         return []
+
+
+def safe_media_log_tail(path: pathlib.Path) -> list[str]:
+    """Bounded media-platform log lines from the isolated synthetic smoke only."""
+    lines = _read_log_tail_lines(path)
     selected = []
     for line in lines:
         if not re.search(r"gstreamer|gst[_.:]|webkit|pulse(?:audio)?|alsa", line, re.I):
@@ -866,6 +870,67 @@ def safe_media_log_tail(path: pathlib.Path) -> list[str]:
             line = "[redacted media diagnostic line]"
         selected.append(line[:200])
     return selected[-20:]
+
+
+def safe_headless_log_tail(path: pathlib.Path, temp: pathlib.Path,
+                           home: pathlib.Path | None = None, limit: int = 12) -> list[str]:
+    """Bounded stderr lines for headless Weston failures with home paths and tokens stripped."""
+    prefixes = [str(temp)]
+    if home is not None:
+        prefixes.append(str(home))
+    for var in ("HOME", "RUNNER_TEMP", "TMPDIR"):
+        value = os.environ.get(var)
+        if value:
+            prefixes.append(value)
+    prefixes = sorted({prefix for prefix in prefixes if prefix}, key=len, reverse=True)
+    selected = []
+    for raw in _read_log_tail_lines(path):
+        line = re.sub(r"[\x00-\x1f\x7f]", " ", raw)
+        for prefix in prefixes:
+            line = re.sub(re.escape(prefix) + r"[^\s:,'\")\]]*", "<PATH>", line)
+        line = re.sub(r"/(?:home|Users)/[^\s:,'\")\]]*", "<HOME>", line)
+        line = re.sub(r"(Bearer\s+)[A-Za-z0-9._~+/=-]+", r"\1<TOKEN>", line, flags=re.I)
+        line = re.sub(
+            r"((?:token|access[_-]?token|refresh[_-]?token|authorization|cookie|password|secret|signature|api[_-]?key)[\"']?\s*[:=]\s*[\"']?)[^\s\"',}]+",
+            r"\1<TOKEN>",
+            line,
+            flags=re.I,
+        )
+        line = re.sub(r"\b[a-fA-F0-9]{24,}\b|\b[A-Za-z0-9_-]{32,}\b", "<TOKEN>", line)
+        line = line.strip()
+        if line:
+            selected.append(line[:200])
+    return selected[-limit:]
+
+
+def collect_headless_diagnostics(temp: pathlib.Path, home: pathlib.Path | None = None, *,
+                                 compositor_process: subprocess.Popen | None = None,
+                                 app_process: subprocess.Popen | None = None,
+                                 weston_exit: int | None = None,
+                                 weston_timed_out: bool = False) -> dict:
+    exited = weston_exit if weston_exit is not None else (
+        compositor_process.poll() if compositor_process is not None else None
+    )
+    if exited is not None:
+        weston_status = "exited"
+    elif weston_timed_out:
+        weston_status = "socket_timeout"
+    elif compositor_process is not None:
+        weston_status = "running"
+    else:
+        weston_status = "not_started"
+    app_exit = app_process.poll() if app_process is not None else None
+    summary: dict = {
+        "westonStatus": weston_status,
+        "westonExitCode": exited,
+        "appExitCode": app_exit,
+        "stderrTail": safe_headless_log_tail(temp / "installed-app.stderr.log", temp, home),
+    }
+    if weston_status in ("exited", "socket_timeout"):
+        weston_tail = safe_headless_log_tail(temp / "weston.log", temp, home)
+        if weston_tail:
+            summary["westonStderrTail"] = weston_tail
+    return summary
 
 
 def linux_private_monitor_context(app: pathlib.Path, app_process: subprocess.Popen,
@@ -1326,42 +1391,65 @@ def wait_for_app(app_process: subprocess.Popen, discovery: pathlib.Path,
 
 
 def start_headless_weston(env: dict[str, str], temp: pathlib.Path) -> subprocess.Popen:
+    weston = shutil.which("weston")
+    if not weston:
+        raise SmokeFailure("launch", "Linux headless smoke requires weston")
     runtime = pathlib.Path(env["XDG_RUNTIME_DIR"])
     socket_name = "burrata-ci-wayland"
     env.update(GDK_BACKEND="wayland", WAYLAND_DISPLAY=socket_name, LIBGL_ALWAYS_SOFTWARE="1")
     env.pop("DISPLAY", None)
-    command = ["weston", "--backend=headless-backend.so", "--use-pixman",
+    command = [weston, "--backend=headless-backend.so", "--use-pixman",
                "--width=1280", "--height=800", f"--socket={socket_name}", "--idle-time=0"]
-    with (temp / "weston.log").open("wb") as log:
-        process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
-                                   stdout=log, stderr=log, start_new_session=True)
+    try:
+        with (temp / "weston.log").open("wb") as log:
+            process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
+                                       stdout=log, stderr=log, start_new_session=True)
+    except OSError as error:
+        raise SmokeFailure("launch", f"could not start private headless Weston: {type(error).__name__}") from error
     deadline = time.monotonic() + 10
     while process.poll() is None and time.monotonic() < deadline:
         if (runtime / socket_name).is_socket():
             return process
         time.sleep(0.05)
+    exited = process.poll()
     stop_process(process, temp)
-    raise SmokeFailure("launch", "private headless Weston did not become ready")
+    detail = f"weston exited ({exited})" if exited is not None else "weston socket timeout"
+    failure = SmokeFailure("launch", f"private headless Weston did not become ready ({detail})")
+    failure.diagnostics = collect_headless_diagnostics(
+        temp,
+        pathlib.Path(env["HOME"]) if "HOME" in env else None,
+        weston_exit=exited,
+        weston_timed_out=exited is None,
+    )
+    raise failure
 
 
 def private_automation(discovery: pathlib.Path, name: str, arguments: dict, timeout: float) -> dict:
     """Call only the fresh profile's loopback endpoint and keep raw replies private."""
     endpoint = json.loads(discovery.read_text(encoding="utf-8"))
+    if not isinstance(endpoint, dict) or not isinstance(endpoint.get("url"), str) or not isinstance(endpoint.get("token"), str):
+        raise SmokeFailure("automation", "discovery did not provide a valid JSON object")
     url = urllib.parse.urlsplit(endpoint["url"])
     if url.scheme != "http" or url.hostname != "127.0.0.1" or url.port is None:
         raise SmokeFailure("automation", "discovery did not provide a private IPv4 endpoint")
-    with closing(http.client.HTTPConnection("127.0.0.1", url.port, timeout=timeout)) as http:
-        http.request("POST", "/automation/call", body=json.dumps({"name": name, "arguments": arguments}),
-                     headers={"Authorization": "Bearer " + endpoint["token"], "Content-Type": "application/json"})
-        response = http.getresponse()
+    with closing(http.client.HTTPConnection("127.0.0.1", url.port, timeout=timeout)) as connection:
+        connection.request("POST", "/automation/call", body=json.dumps({"name": name, "arguments": arguments}),
+                           headers={"Authorization": "Bearer " + endpoint["token"], "Content-Type": "application/json"})
+        response = connection.getresponse()
         result = json.loads(response.read(512 * 1024))
+    if not isinstance(result, dict):
+        raise SmokeFailure("automation", f"private fixture operation {name} returned non-object JSON")
     if result.get("isError"):
-        detail = (result.get("structuredContent") or {}).get("error") or {}
+        structured_error = result.get("structuredContent") if isinstance(result.get("structuredContent"), dict) else {}
+        detail = structured_error.get("error") or {}
         message = detail.get("message", "") if isinstance(detail, dict) else str(detail)
         if re.search(r"429|403|503|rate.limit|blocked|sign.in|network|provider unavailable", message, re.I):
             raise SmokeFailure("provider", "public provider was unavailable")
         raise SmokeFailure("automation", f"private fixture operation {name} failed")
-    return result["structuredContent"]["result"]
+    structured = result.get("structuredContent")
+    if not isinstance(structured, dict) or "result" not in structured:
+        raise SmokeFailure("automation", f"private fixture operation {name} returned malformed content")
+    return structured["result"]
 
 
 def wait_for_interactive(app_process: subprocess.Popen, discovery: pathlib.Path,
@@ -1794,7 +1882,32 @@ def main() -> int:
             evidence["checks"]["nativeAudio"] = {"status": "failed", "diagnostics": error.diagnostics}
         if error.stage == "RPM cleanup" and error.diagnostics is not None:
             evidence["checks"]["rpmRuntimeCleanup"] = error.diagnostics
+        if args.headless_weston and error.stage in (
+            "launch", "startup", "automation", "resources", "tools", "media", "provider"
+        ):
+            evidence["checks"]["headlessDiagnostics"] = (
+                error.diagnostics if error.diagnostics is not None
+                else collect_headless_diagnostics(
+                    temp,
+                    home,
+                    compositor_process=compositor_process,
+                    app_process=app_process,
+                )
+            )
         print(f"Installed smoke failed at {error.stage}: {error}", file=sys.stderr)
+        return 1
+    except Exception as error:
+        error_class = type(error).__name__
+        evidence["failedStage"] = "unexpected"
+        evidence["error"] = error_class
+        if args.headless_weston:
+            evidence["checks"]["headlessDiagnostics"] = collect_headless_diagnostics(
+                temp,
+                home,
+                compositor_process=compositor_process,
+                app_process=app_process,
+            )
+        print(f"Installed smoke failed unexpectedly ({error_class})", file=sys.stderr)
         return 1
     finally:
         if sys.platform == "linux" and app_process is not None:
