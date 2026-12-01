@@ -193,15 +193,12 @@ fn single_release_item(
 ) -> Result<BandcampListingItem, String> {
     let data = crate::collection_sources::extract_tralbum_data(html)
         .ok_or("Bandcamp release page has no readable release data")?;
-    if data["current"]["band_id"]
-        .as_u64()
-        .is_some_and(|id| id != band_id)
-        || data["current"]["type"]
-            .as_str()
-            .is_some_and(|kind_str| kind_str != kind.as_str())
+    if data["current"]["band_id"].as_u64() != Some(band_id)
+        || data["current"]["type"].as_str() != Some(kind.as_str())
     {
         return Err("Bandcamp release data does not match the artist page".into());
     }
+    // `current.id` identifies the displayed album/track even if a page includes a different top-level ID.
     let id = data["current"]["id"]
         .as_u64()
         .or_else(|| data["id"].as_u64())
@@ -547,9 +544,26 @@ mod tests {
 
         let wrong_band = album_html.replace("\"band_id\":777", "\"band_id\":888");
         assert!(parse_artist_listing(&album_url, &wrong_band).is_err());
+        let missing_band_id = album_html.replace("\"band_id\":777,", "");
+        assert!(parse_artist_listing(&album_url, &missing_band_id).is_err());
         let wrong_type = album_html.replace("\"type\":\"album\"", "\"type\":\"track\"");
         assert!(parse_artist_listing(&album_url, &wrong_type).is_err());
+        let missing_type = album_html.replace("\"type\":\"album\",", "");
+        assert!(parse_artist_listing(&album_url, &missing_type).is_err());
+        let nested_url =
+            Url::parse("https://soloproject.bandcamp.com/album/debut-lp/extra").unwrap();
+        assert!(parse_artist_listing(&nested_url, album_html).is_err());
         let fan_url = Url::parse("https://soloproject.bandcamp.com/fans/solo").unwrap();
         assert!(parse_artist_listing(&fan_url, album_html).is_err());
+
+        let label_html = r#"
+            <script data-band='{"id":900,"name":"Label Imprint","url_hints":{"subdomain":"labelimprint"},"is_label":true}'></script>
+            <script>var TralbumData = {"id":111,"artist":"Actual Band","current":{"id":222,"band_id":900,"type":"album","title":"Label Debut"}};</script>"#;
+        let label_url = Url::parse("https://labelimprint.bandcamp.com/album/label-debut").unwrap();
+        let label_listing = parse_artist_listing(&label_url, label_html).unwrap();
+        assert!(label_listing.is_label);
+        assert_eq!(label_listing.items.len(), 1);
+        assert_eq!(label_listing.items[0].id, 222);
+        assert_eq!(label_listing.items[0].artist, "Actual Band");
     }
 }
