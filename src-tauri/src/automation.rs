@@ -3849,6 +3849,7 @@ pub struct AutomationService {
     history: Arc<PlaybackHistory>,
     data_dir: PathBuf,
     token: Mutex<String>,
+    read_only_token: Mutex<String>,
     playback_state: Mutex<WebViewPlaybackState>,
     playback_publisher: Mutex<PlaybackPublisherProtocol>,
     playback_updates: tokio::sync::watch::Sender<Value>,
@@ -3918,6 +3919,7 @@ impl AutomationService {
             history,
             data_dir,
             token: Mutex::new(Uuid::new_v4().to_string()),
+            read_only_token: Mutex::new(Uuid::new_v4().to_string()),
             playback_state: Mutex::new(WebViewPlaybackState::default()),
             playback_publisher: Mutex::new(PlaybackPublisherProtocol::default()),
             playback_updates: tokio::sync::watch::channel(json!({"status":"idle","queueTotal":0}))
@@ -4003,50 +4005,46 @@ impl AutomationService {
             .lock()
             .map_err(|_| "Automation token lock unavailable")?
             .clone();
-        let payload = serde_json::to_vec(&AutomationFile {
-            url: url.to_string(),
-            token,
-        })
-        .map_err(|e| e.to_string())?;
-        std::fs::create_dir_all(&self.data_dir).map_err(|e| e.to_string())?;
-        let target = self.data_dir.join("automation.json");
-        let temp = self
-            .data_dir
-            .join(format!("automation.{}.tmp", Uuid::new_v4()));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut f = std::fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&temp)
-                .map_err(|e| e.to_string())?;
-            use std::io::Write;
-            f.write_all(&payload).map_err(|e| e.to_string())?;
-            f.sync_all().map_err(|e| e.to_string())?;
+        write_automation_discovery(&self.data_dir, "automation.json", &url, token.clone())?;
+        let read_only_token = self
+            .read_only_token
+            .lock()
+            .map_err(|_| "Automation read-only token lock unavailable")?
+            .clone();
+        if read_only_token.is_empty() || read_only_token == token {
+            return Err("Automation read-only token is invalid".into());
         }
-        #[cfg(not(unix))]
-        std::fs::write(&temp, &payload).map_err(|e| e.to_string())?;
-        #[cfg(windows)]
-        if target.exists() {
-            std::fs::remove_file(&target).map_err(|error| error.to_string())?;
-        }
-        std::fs::rename(temp, target).map_err(|e| e.to_string())?;
-        Ok(())
+        write_automation_discovery(
+            &self.data_dir,
+            "automation-read.json",
+            &url,
+            read_only_token,
+        )
     }
+
     fn load_or_create_token(&self) -> Result<(), String> {
-        let path = self.data_dir.join("automation.json");
-        if let Ok(bytes) = std::fs::read(path) {
-            if let Ok(file) = serde_json::from_slice::<AutomationFile>(&bytes) {
-                if !file.token.is_empty() {
-                    *self.token.lock().map_err(|_| "token lock unavailable")? = file.token;
-                    return Ok(());
-                }
-            }
+        let load = |name| {
+            std::fs::read(self.data_dir.join(name))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<AutomationFile>(&bytes).ok())
+                .map(|file| file.token)
+                .filter(|token| !token.is_empty())
+        };
+        let mut full = self.token.lock().map_err(|_| "token lock unavailable")?;
+        if let Some(token) = load("automation.json") {
+            *full = token;
         }
+        // Read-only credentials are rotated at process startup, including
+        // after a factory reset. A stale discovery file cannot regrant access.
         Ok(())
     }
+
+    fn credential_scope(&self, headers: &HeaderMap) -> Option<AutomationCredentialScope> {
+        let full = self.token.lock().ok()?;
+        let read_only = self.read_only_token.lock().ok()?;
+        automation_credential_scope(headers, &full, &read_only)
+    }
+
     pub fn permissions(&self) -> Result<AutomationPermissions, String> {
         let raw = self
             .store
@@ -5588,6 +5586,101 @@ impl AutomationService {
             }
         }
     }
+    fn observe_wait_condition(
+        &self,
+        condition: &WaitCondition,
+    ) -> Result<(Value, bool), ToolError> {
+        match condition {
+            WaitCondition::PlaybackState { state } => {
+                let snapshot = self.playback_tracking_snapshot();
+                let observed = observed_wait_playback_state(&snapshot);
+                Ok((json!({"status": observed}), observed == state.as_str()))
+            }
+            WaitCondition::OperationTerminal { operation_id } => {
+                let id = operation_id.to_string();
+                let queued = self
+                    .queued_playback
+                    .lock()
+                    .map_err(|_| ToolError::failed("Playback operation registry unavailable"))?;
+                if let Some(operation) = queued.get(&id) {
+                    return Ok((
+                        json!({"operationId":id,"status":operation.status.as_str()}),
+                        operation.status.terminal(),
+                    ));
+                }
+                drop(queued);
+                let operations = self
+                    .release_download_operations
+                    .lock()
+                    .map_err(|_| ToolError::failed("Release operation registry unavailable"))?;
+                let status = operations
+                    .get(&id)
+                    .and_then(|row| row["status"].as_str())
+                    .unwrap_or("unknown_or_expired");
+                Ok((
+                    json!({"operationId":id,"status":status}),
+                    matches!(
+                        status,
+                        "completed" | "failed" | "cancelled" | "busy" | "empty"
+                    ),
+                ))
+            }
+            WaitCondition::DownloadJob { job_id } => {
+                let id = job_id.to_string();
+                let job = self
+                    .store
+                    .get_job_if_exists(&id)
+                    .map_err(ToolError::failed)?;
+                let status = job
+                    .as_ref()
+                    .map(|job| job.state.as_str())
+                    .unwrap_or("unknown_or_expired");
+                Ok((
+                    json!({"jobId":id,"status":status}),
+                    job.is_some() && !crate::storage::download_move_job_is_active(status),
+                ))
+            }
+            WaitCondition::AnalysisIdle => {
+                let active = self.store.with_backup_connection(|connection| connection.query_row(
+                    "SELECT COUNT(DISTINCT asset_id) FROM asset_analyses WHERE status IN ('queued','running')",
+                    [], |row| row.get::<_, u64>(0),
+                ).map_err(|error| error.to_string())).map_err(ToolError::failed)?;
+                Ok((json!({"activeJobs":active,"idle":active == 0}), active == 0))
+            }
+        }
+    }
+
+    async fn capabilities(&self) -> Result<Value, ToolError> {
+        let managed = self
+            .app
+            .try_state::<crate::AppState>()
+            .is_some_and(|app| app.managed_provider_session.status().enabled);
+        let soulseek = self
+            .connections
+            .settings()
+            .map_err(ToolError::failed)?
+            .slskd
+            .enabled;
+        let youtube_support = match crate::youtube_support::global() {
+            Some(manager) => manager.status().await.active_version.filter(|version| {
+                !version.is_empty()
+                    && version.len() <= 64
+                    && version.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')
+                    })
+            }),
+            None => None,
+        };
+        let tools = tool_definitions()
+            .iter()
+            .map(|tool| json!({"name":tool["name"],"scope":tool["scope"]}))
+            .collect::<Vec<_>>();
+        Ok(
+            json!({"contractVersion":1,"schemaVersion":1,"playbackPublisherProtocol":PLAYBACK_PUBLISHER_PROTOCOL,
+            "tools":tools, "features":{"managedSessions":managed,"soulseekConfigured":soulseek,"youtubeSupportVersion":youtube_support}}),
+        )
+    }
+
     async fn execute(&self, name: &str, a: Value) -> Result<Value, ToolError> {
         let permissions = self.permissions().map_err(ToolError::failed)?;
         let scope = tool_scope(name).ok_or_else(|| ToolError {
@@ -6832,6 +6925,17 @@ impl AutomationService {
                     .collect::<std::result::Result<Vec<_>, _>>()?;
                 json!(result)
             }
+            "wait_for" => {
+                let request = parse_wait_request(a)?;
+                wait_for_observation(request.timeout_ms, || {
+                    self.observe_wait_condition(&request.condition)
+                })
+                .await?
+            }
+            "get_capabilities" => {
+                require_no_arguments(&a, name)?;
+                self.capabilities().await?
+            }
             "get_app_status" => self.status(),
             "resize_app_window" => self.resize_app_window(&a).await?,
             "library_stats" => {
@@ -8053,6 +8157,90 @@ fn playback_diagnostics_report(
     }))
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum WaitCondition {
+    PlaybackState { state: WaitPlaybackState },
+    OperationTerminal { operation_id: Uuid },
+    DownloadJob { job_id: Uuid },
+    AnalysisIdle,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum WaitPlaybackState {
+    Playing,
+    Paused,
+    Stopped,
+}
+
+impl WaitPlaybackState {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Playing => "playing",
+            Self::Paused => "paused",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WaitRequest {
+    condition: WaitCondition,
+    timeout_ms: u64,
+}
+
+fn observed_wait_playback_state(snapshot: &Value) -> &str {
+    match snapshot["status"].as_str() {
+        Some("idle")
+            if snapshot["playerMessage"].as_str().is_some_and(|message| {
+                message
+                    .trim_end_matches('.')
+                    .eq_ignore_ascii_case("stopped")
+            }) =>
+        {
+            "stopped"
+        }
+        Some(
+            "idle" | "resolving" | "playing" | "paused" | "stopped" | "buffering" | "ended"
+            | "failed",
+        ) => snapshot["status"].as_str().unwrap(),
+        _ => "unknown",
+    }
+}
+
+fn parse_wait_request(arguments: Value) -> Result<WaitRequest, ToolError> {
+    let request: WaitRequest = serde_json::from_value(arguments)
+        .map_err(|_| ToolError::bad("Invalid wait condition or timeoutMs"))?;
+    if request.timeout_ms > 60_000 {
+        return Err(ToolError::bad("timeoutMs must be at most 60000"));
+    }
+    Ok(request)
+}
+
+async fn wait_for_observation(
+    timeout_ms: u64,
+    mut observe: impl FnMut() -> Result<(Value, bool), ToolError>,
+) -> Result<Value, ToolError> {
+    let started = tokio::time::Instant::now();
+    let deadline = started + std::time::Duration::from_millis(timeout_ms);
+    loop {
+        let (state, matched) = observe()?;
+        let now = tokio::time::Instant::now();
+        if matched || now >= deadline {
+            return Ok(json!({"matched":matched,"timedOut":!matched,"state":state,
+                "elapsedMs":now.duration_since(started).as_millis() as u64}));
+        }
+        tokio::time::sleep_until(deadline.min(now + std::time::Duration::from_millis(250))).await;
+    }
+}
+
 fn require_no_arguments(arguments: &Value, tool_name: &str) -> Result<(), ToolError> {
     if arguments
         .as_object()
@@ -8474,6 +8662,8 @@ fn tool_scope(name: &str) -> Option<&'static str> {
         | "search_radio_stations"
         | "get_station_details"
         | "get_app_status"
+        | "wait_for"
+        | "get_capabilities"
         | "get_managed_provider_session_status"
         | "discover_music"
         | "poll_music_search"
@@ -9494,8 +9684,75 @@ fn origin_allowed(headers: &HeaderMap) -> bool {
         })
     })
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AutomationCredentialScope {
+    Full,
+    ReadOnly,
+}
+
+impl AutomationCredentialScope {
+    fn allows(self, scope: Option<&str>) -> bool {
+        self == Self::Full || scope == Some("read")
+    }
+}
+
+fn automation_credential_scope(
+    headers: &HeaderMap,
+    full: &str,
+    read_only: &str,
+) -> Option<AutomationCredentialScope> {
+    if authorized(headers, full) {
+        Some(AutomationCredentialScope::Full)
+    } else if read_only != full && authorized(headers, read_only) {
+        Some(AutomationCredentialScope::ReadOnly)
+    } else {
+        None
+    }
+}
+
+fn write_automation_discovery(
+    data_dir: &std::path::Path,
+    name: &str,
+    url: &url::Url,
+    token: String,
+) -> Result<(), String> {
+    let payload = serde_json::to_vec(&AutomationFile {
+        url: url.to_string(),
+        token,
+    })
+    .map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
+    let target = data_dir.join(name);
+    let temp = data_dir.join(format!("automation.{}.tmp", Uuid::new_v4()));
+    let result = (|| {
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut file = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&temp)?;
+            file.write_all(&payload)?;
+            file.sync_all()?;
+        }
+        #[cfg(not(unix))]
+        std::fs::write(&temp, &payload)?;
+        #[cfg(windows)]
+        if target.exists() {
+            std::fs::remove_file(&target)?;
+        }
+        std::fs::rename(&temp, target)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result.map_err(|e| e.to_string())
+}
+
 fn authorized(headers: &HeaderMap, token: &str) -> bool {
-    if !origin_allowed(headers) {
+    if token.is_empty() || !origin_allowed(headers) {
         return false;
     }
     headers
@@ -9514,28 +9771,37 @@ async fn list_tools(
     State(s): State<Arc<AutomationService>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let token = s.token.lock().map(|t| t.clone()).unwrap_or_default();
-    if !authorized(&headers, &token) {
+    let Some(scope) = s.credential_scope(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(
                 json!({"error":{"code":"UNAUTHORIZED","message":"Invalid local automation credentials"}}),
             ),
         );
-    }
-    (StatusCode::OK, Json(json!({"tools":tool_definitions()})))
+    };
+    let mut tools = tool_definitions();
+    tools.retain(|tool| scope.allows(tool["scope"].as_str()));
+    (StatusCode::OK, Json(json!({"tools":tools})))
 }
 async fn call_tool(
     State(s): State<Arc<AutomationService>>,
     headers: HeaderMap,
     Json(call): Json<ToolCall>,
 ) -> impl IntoResponse {
-    let token = s.token.lock().map(|t| t.clone()).unwrap_or_default();
-    if !authorized(&headers, &token) {
+    let Some(scope) = s.credential_scope(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(
                 json!({"content":[{"type":"text","text":"Unauthorized"}],"structuredContent":{"error":{"code":"UNAUTHORIZED"}},"isError":true}),
+            ),
+        );
+    };
+    if !scope.allows(tool_scope(&call.name)) {
+        return (
+            StatusCode::OK,
+            Json(
+                json!({"content":[{"type":"text","text":"This credential can only call read-scoped tools"}],
+            "structuredContent":{"error":{"code":"TOKEN_SCOPE_DENIED","message":"This credential can only call read-scoped tools"}},"isError":true}),
             ),
         );
     }
@@ -9544,6 +9810,17 @@ async fn call_tool(
     let response = match s.execute(&name, call.arguments).await {
         Ok(mut result) => {
             s.log(&name, "ok", started.elapsed().as_millis());
+            if name == "get_capabilities" {
+                if let Some(tools) = result["tools"].as_array_mut() {
+                    tools.retain(|tool| scope.allows(tool["scope"].as_str()));
+                }
+                result["credentialScope"] =
+                    json!(if scope == AutomationCredentialScope::ReadOnly {
+                        "read"
+                    } else {
+                        "full"
+                    });
+            }
             if name == "capture_main_ui" {
                 let data = result
                     .as_object_mut()
@@ -9611,7 +9888,7 @@ fn tool_definitions() -> Vec<Value> {
  ("return_youtube_login_to_music","After completing Google sign-in, return the owned YouTube window to Music; requires the Google sign-in origin and a valid YouTube authentication cookie", "control"),
  ("start_managed_provider_background","Enable the confirmed provider session without reopening login", "control"),
  ("stop_managed_provider_session","Stop provider jobs and close the owned login window", "control"),
- ("search_library","Search local library", "read"),("list_tracks_page","Read one filtered and sorted page from a saved library view", "read"),("get_track","Get a library track", "read"),("library_stats","Get library counts", "read"),("list_playlists","List playlists and browser snapshot versions", "read"),("get_playlist","Get playlist tracks and browser versions", "read"),("search_tracks","Search catalog providers", "read"),("search_artists","Search artists", "read"),("get_artist_discography","Get paginated artist discography", "read"),("get_release_editions","Get editions of an artist release", "read"),("get_release_tracks","Get ordered tracks for an artist release", "read"),("get_artist_tracks","Get paginated recordings for an artist", "read"),("get_artist_collaborations","Get paginated artist relationships", "read"),("get_artist_profile","Get public artist profile and saved top tracks", "read"),("get_app_status","Get application and playback status", "read"),("capture_main_ui","Capture only the main Burrata UI as a bounded PNG, without desktop capture or focus changes", "read"),("inspect_playback_layout","Inspect visible player UI geometry and report layout overlaps; read-only, returns no playback metadata", "read"),("inspect_native_output","Inspect consumed PCM statistics for the explicitly enabled synthetic installed-artifact fixture", "read"),("get_live_bpm","Read the opt-in approximate tempo estimate from the latest native playback PCM window; returns null when disabled or unavailable and never edits track metadata", "read"),("resize_app_window","Resize the main application in logical pixels", "control"),("get_song_radio","Get bounded YouTube autoplay Mix recommendations for a track; does not alter playback", "read"),("search_playback_history","Search recent playback history", "read"),("list_playback_history","List recent playback history", "read"),("get_playback_history_entry","Get a playback history entry by session ID", "read"),
+ ("search_library","Search local library", "read"),("list_tracks_page","Read one filtered and sorted page from a saved library view", "read"),("get_track","Get a library track", "read"),("library_stats","Get library counts", "read"),("list_playlists","List playlists and browser snapshot versions", "read"),("get_playlist","Get playlist tracks and browser versions", "read"),("search_tracks","Search catalog providers", "read"),("search_artists","Search artists", "read"),("get_artist_discography","Get paginated artist discography", "read"),("get_release_editions","Get editions of an artist release", "read"),("get_release_tracks","Get ordered tracks for an artist release", "read"),("get_artist_tracks","Get paginated recordings for an artist", "read"),("get_artist_collaborations","Get paginated artist relationships", "read"),("get_artist_profile","Get public artist profile and saved top tracks", "read"),("wait_for","Wait for an observed playback, operation, download, or analysis condition without changing app state","read"),("get_capabilities","Get agent protocol versions, read-safe feature availability, and tool scopes","read"),("get_app_status","Get application and playback status", "read"),("capture_main_ui","Capture only the main Burrata UI as a bounded PNG, without desktop capture or focus changes", "read"),("inspect_playback_layout","Inspect visible player UI geometry and report layout overlaps; read-only, returns no playback metadata", "read"),("inspect_native_output","Inspect consumed PCM statistics for the explicitly enabled synthetic installed-artifact fixture", "read"),("get_live_bpm","Read the opt-in approximate tempo estimate from the latest native playback PCM window; returns null when disabled or unavailable and never edits track metadata", "read"),("resize_app_window","Resize the main application in logical pixels", "control"),("get_song_radio","Get bounded YouTube autoplay Mix recommendations for a track; does not alter playback", "read"),("search_playback_history","Search recent playback history", "read"),("list_playback_history","List recent playback history", "read"),("get_playback_history_entry","Get a playback history entry by session ID", "read"),
  ("discover_music","Search selected music sources with independent result pages", "read"),("poll_music_search","Poll a Soulseek discovery search", "read"),("inspect_source_chapters","Inspect source chapters and register stable chapter tracks", "read"),("get_autotag_status","Get paginated autotag review jobs", "read"),("retry_autotag","Retry an autotag job", "manage"),("repair_download_source_tags","Fill missing tags from the exact completed download source; local-only, no recognition or catalog lookup, identity remains unverified", "manage"),("review_autotag_candidate","Select a catalog candidate for autotag review", "manage"),("apply_autotag_review","Apply approved autotag fields", "manage"),("play_chapter","Play a registered chapter track", "control"),
  ("inspect_spotify_artist_page","Inspect fixed Spotify artist-list guard counts and enums without content or identifiers", "read"),
  ("inspect_spotify_profile_page","Inspect one bounded Spotify profile page or full-profile summary; returns ordered playlist-ID hashes and counts only", "read"),
@@ -9701,6 +9978,12 @@ fn tool_definitions() -> Vec<Value> {
  "search_artists"=>(json!({"query":{"type":"string"},"page":{"type":"integer","minimum":1,"maximum":200}}),json!(["query"])),"get_artist_discography"|"get_artist_tracks"|"get_artist_collaborations"=>(json!({"artist":{"type":"object","properties":{"provider":{"type":"string","enum":["musicbrainz","discogs","youtube-music","bandcamp"]},"id":{"type":"string"}},"required":["provider","id"],"additionalProperties":false},"cursor":{"type":"string"}}),json!(["artist"])),"get_artist_profile"=>(json!({"artist":{"type":"object","properties":{"provider":{"type":"string","enum":["musicbrainz","discogs","youtube-music","bandcamp"]},"id":{"type":"string"}},"required":["provider","id"],"additionalProperties":false}}),json!(["artist"])),"get_release_tracks"=>(json!({"release":release_ref_schema(),"artist":artist_ref_schema()}),json!(["release","artist"])),"get_release_editions"=>(json!({"release":release_ref_schema(),"artist":artist_ref_schema(),"cursor":{"type":"string"}}),json!(["release","artist"])),
  "playback_state"=>(json!({"offset":{"type":"integer","minimum":0,"maximum":1000000},"limit":{"type":"integer","minimum":1,"maximum":200}}),json!([])),
  "inspect_native_output"|"get_live_bpm"|"get_acquisition_preferences"=>(json!({}),json!([])),
+ "wait_for"=>(json!({"condition":{"oneOf":[
+     {"type":"object","properties":{"type":{"const":"playbackState"},"state":{"enum":["playing","paused","stopped"]}},"required":["type","state"],"additionalProperties":false},
+     {"type":"object","properties":{"type":{"const":"operationTerminal"},"operationId":{"type":"string","format":"uuid"}},"required":["type","operationId"],"additionalProperties":false},
+     {"type":"object","properties":{"type":{"const":"downloadJob"},"jobId":{"type":"string","format":"uuid"}},"required":["type","jobId"],"additionalProperties":false},
+     {"type":"object","properties":{"type":{"const":"analysisIdle"}},"required":["type"],"additionalProperties":false}
+ ]},"timeoutMs":{"type":"integer","minimum":0,"maximum":60000}}),json!(["condition","timeoutMs"])),
  "get_playback_diagnostics_report"=>(json!({"operationId":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0,"maximum":2000,"description":"Offset from the newest event in the current buffer"},"includeDetails":{"type":"boolean"}}),json!([])),
  "set_live_bpm_enabled"=>(json!({"enabled":{"type":"boolean"}}),json!(["enabled"])),
  "get_youtube_support_status"=>(json!({}),json!([])),
@@ -9799,6 +10082,80 @@ mod tests {
             ))
             .is_err());
         }
+    }
+
+    #[test]
+    fn wait_requests_are_bounded_and_use_public_playback_conditions() {
+        for condition in [
+            json!({"type":"playbackState","state":"stopped"}),
+            json!({"type":"operationTerminal","operationId":"123e4567-e89b-42d3-a456-426614174000"}),
+            json!({"type":"downloadJob","jobId":"123e4567-e89b-42d3-a456-426614174000"}),
+            json!({"type":"analysisIdle"}),
+        ] {
+            assert!(parse_wait_request(json!({"condition":condition,"timeoutMs":60000})).is_ok());
+        }
+        assert!(
+            parse_wait_request(json!({"condition":{"type":"analysisIdle"},"timeoutMs":60001}))
+                .is_err()
+        );
+        assert!(parse_wait_request(
+            json!({"condition":{"type":"playbackState","state":"idle"},"timeoutMs":1})
+        )
+        .is_err());
+        assert!(parse_wait_request(
+            json!({"condition":{"type":"analysisIdle","jobId":"x"},"timeoutMs":1})
+        )
+        .is_err());
+        assert_eq!(
+            observed_wait_playback_state(&json!({"status":"idle","playerMessage":"Stopped"})),
+            "stopped"
+        );
+        assert_eq!(
+            observed_wait_playback_state(&json!({"status":"idle"})),
+            "idle"
+        );
+        assert_eq!(tool_scope("wait_for"), Some("read"));
+        assert_eq!(tool_scope("get_capabilities"), Some("read"));
+    }
+
+    #[tokio::test]
+    async fn wait_observes_once_on_zero_timeout_and_returns_the_matching_state() {
+        let mut calls = 0;
+        let timed_out = wait_for_observation(0, || {
+            calls += 1;
+            Ok((json!({"status":"idle"}), false))
+        })
+        .await
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(timed_out["timedOut"], true);
+        assert_eq!(timed_out["state"]["status"], "idle");
+        let matched = wait_for_observation(500, || Ok((json!({"status":"playing"}), true)))
+            .await
+            .unwrap();
+        assert_eq!(matched["matched"], true);
+        assert_eq!(matched["state"]["status"], "playing");
+    }
+
+    #[test]
+    fn read_only_credential_cannot_call_control_or_manage_tools() {
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer read-token".parse().unwrap());
+        let scope = automation_credential_scope(&headers, "full-token", "read-token").unwrap();
+        assert_eq!(scope, AutomationCredentialScope::ReadOnly);
+        assert!(scope.allows(tool_scope("wait_for")));
+        for tool in tool_definitions()
+            .iter()
+            .filter(|tool| tool["scope"] != "read")
+        {
+            assert!(!scope.allows(tool_scope(tool["name"].as_str().unwrap())));
+        }
+        assert!(!scope.allows(tool_scope("unknown-tool")));
+        headers.insert("origin", "https://example.invalid".parse().unwrap());
+        assert_eq!(
+            automation_credential_scope(&headers, "full-token", "read-token"),
+            None
+        );
     }
 
     fn release_download_arguments() -> Value {
