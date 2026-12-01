@@ -275,6 +275,10 @@ fn valid_duration(d: Option<f64>) -> Option<f64> {
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= 2.0_f64.max(a.min(b) * 0.02)
 }
+
+pub(crate) fn runtime_close(a: f64, b: f64) -> bool {
+    a.is_finite() && b.is_finite() && a > 0.0 && b > 0.0 && close(a, b)
+}
 #[derive(Default)]
 struct ArtistArrayObservation {
     names: Vec<String>,
@@ -528,12 +532,83 @@ fn strip_caption_presentation(mut raw: &str) -> &str {
     raw
 }
 
+fn explicit_policy_version_annotation_key(label: &str) -> Option<String> {
+    let normalized = norm(label);
+    let words = normalized.split_whitespace().collect::<Vec<_>>();
+    if words.is_empty() || words.len() > 6 {
+        return None;
+    }
+    let is_year = |word: &str| {
+        word.len() == 4
+            && word.bytes().all(|byte| byte.is_ascii_digit())
+            && (word.starts_with("19") || word.starts_with("20"))
+    };
+    let is_version_word = |word: &str| {
+        matches!(
+            word,
+            "live"
+                | "acoustic"
+                | "demo"
+                | "remix"
+                | "edit"
+                | "mix"
+                | "dub"
+                | "cover"
+                | "karaoke"
+                | "instrumental"
+                | "unplugged"
+        )
+    };
+    if words.len() == 2
+        && ((is_version_word(words[0]) && is_year(words[1]))
+            || (is_year(words[0]) && is_version_word(words[1])))
+    {
+        return Some(normalized);
+    }
+    if words.len() >= 2 && words[0] == "live" && is_year(words[1]) {
+        return Some(normalized);
+    }
+    matches!(
+        normalized.as_str(),
+        "live version"
+            | "live recording"
+            | "live session"
+            | "live performance"
+            | "acoustic live"
+            | "live acoustic"
+            | "acoustic session"
+            | "unplugged"
+            | "karaoke"
+            | "karaoke version"
+            | "karaoke mix"
+            | "cover version"
+            | "demo recording"
+    )
+    .then_some(normalized)
+}
+
+fn parse_recording_text_for_match(raw: &str) -> crate::recording_identity::ParsedRecordingText {
+    let mut parsed = parse_recording_text(raw);
+    for annotation in &mut parsed.annotations {
+        if annotation.kind == AnnotationKind::Unresolved
+            && explicit_policy_version_annotation_key(&annotation.value).is_some()
+        {
+            annotation.kind = AnnotationKind::SemanticVersion;
+        }
+    }
+    parsed
+}
+
 fn caption_semantic_version(raw: &str) -> Option<String> {
     let mut remaining = strip_caption_presentation(raw).to_owned();
     for _ in 0..4 {
         let parsed = parse_title(&remaining);
         if parsed.version.is_some() {
             return parsed.version;
+        }
+        let policy_parsed = parse_recording_text_for_match(&remaining);
+        if let Some(version) = policy_parsed.semantic_versions().next() {
+            return Some(version.to_owned());
         }
         if parsed.featured_credit.is_none() || parsed.title == remaining {
             break;
@@ -710,7 +785,7 @@ fn guest_from_title(raw: &str) -> Vec<String> {
     found
 }
 fn base_title(raw: &str) -> String {
-    let mut t = parse_recording_text(raw).title_without_recognized_annotations();
+    let mut t = parse_recording_text_for_match(raw).title_without_recognized_annotations();
     // Providers commonly append “- with Guest” to a catalog track title.
     let low = t.to_ascii_lowercase();
     for marker in [" - with ", " feat. ", " featuring ", " ft. "] {
@@ -2827,7 +2902,7 @@ pub(crate) fn search_plausibility_penalty(track: &Track, candidate: &Candidate) 
             .collect::<std::collections::BTreeSet<_>>()
     };
     let requested = kinds(
-        parse_recording_text(&track.title)
+        parse_recording_text_for_match(&track.title)
             .semantic_versions()
             .map(str::to_owned)
             .chain(track.version.iter().cloned())
@@ -2838,7 +2913,7 @@ pub(crate) fn search_plausibility_penalty(track: &Track, candidate: &Candidate) 
             .into_iter()
             .flatten()
             .flat_map(|text| {
-                parse_recording_text(text)
+                parse_recording_text_for_match(text)
                     .semantic_versions()
                     .map(str::to_owned)
                     .collect::<Vec<_>>()
@@ -2848,6 +2923,52 @@ pub(crate) fn search_plausibility_penalty(track: &Track, candidate: &Candidate) 
     );
     let version = if requested == observed { 0 } else { 4 };
     runtime + channel + album + version
+}
+
+pub(crate) fn request_has_version_marker(track: &Track) -> bool {
+    let field_has_version = track
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .filter(|value| crate::matching::parse_runtime_only_version(value).is_none())
+        .is_some_and(|value| !semantic_version(&track.title, value).is_empty());
+    field_has_version
+        || parse_recording_text_for_match(&track.title)
+            .semantic_versions()
+            .any(|version| !semantic_version(&track.title, version).is_empty())
+}
+
+pub(crate) fn candidate_has_version_marker(track: &Track, candidate: &Candidate) -> bool {
+    let empty = Value::Null;
+    let meta = candidate.source_metadata.as_ref().unwrap_or(&empty);
+    let title_marker = [
+        Some(candidate.title.as_str()),
+        meta["track"].as_str(),
+        meta["catalogTitle"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    .flat_map(|text| {
+        parse_recording_text_for_match(text)
+            .semantic_versions()
+            .map(|version| semantic_version(&track.title, version))
+            .collect::<Vec<_>>()
+    })
+    .any(|version| !version.is_empty());
+    let field_marker = ["version", "mix", "performanceVersion"]
+        .into_iter()
+        .filter_map(|field| meta[field].as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .any(|value| !semantic_version(&track.title, value).is_empty());
+    title_marker || field_marker
+}
+
+pub(crate) fn candidate_is_official_or_verified_artist(candidate: &Candidate) -> bool {
+    let empty = Value::Null;
+    let meta = candidate.source_metadata.as_ref().unwrap_or(&empty);
+    artist_channel_signal(candidate, meta)
 }
 
 /// The source's channel is the artist's own channel by a platform signal, not
@@ -3344,7 +3465,7 @@ fn prepare_observations(
         .flatten();
     let known_label = track.label.as_deref().or(meta["label"].as_str());
     let parse_text = |raw: &str| {
-        let mut parsed = parse_recording_text(raw);
+        let mut parsed = parse_recording_text_for_match(raw);
         for annotation in &mut parsed.annotations {
             if annotation.kind == AnnotationKind::Unresolved
                 && known_label.is_some_and(|label| {
@@ -6063,6 +6184,18 @@ fn assess_prepared_inner(
     if policy.require_structured_credits
         && (runtime == Comparison::Unknown && isrc != Comparison::Agree && !exact_recording_bound
             || version_is_requested && version == Comparison::Unknown)
+    {
+        relationship = MatchRelationship::Unresolved;
+    }
+    // A version marker on the candidate that is absent from the request is a
+    // version conflict and must never be classed above Inspect/Alternative.
+    if version == Comparison::Conflict
+        && requested_semantic.is_empty()
+        && !actual_version.is_empty()
+        && matches!(
+            relationship,
+            MatchRelationship::Exact | MatchRelationship::Probable
+        )
     {
         relationship = MatchRelationship::Unresolved;
     }
@@ -13011,6 +13144,104 @@ mod local_verified_credit_override_tests {
             .action,
             MatchAction::Accept
         );
+    }
+
+    #[test]
+    fn live_2025_version_marker_without_requested_version_is_version_conflict() {
+        let track = Track {
+            id: "catalog:bel-ami".into(),
+            provider: "musicbrainz".into(),
+            provider_id: "bel-ami".into(),
+            artist: "Lamomali".into(),
+            title: "Bel ami".into(),
+            album: Some("Lamomali".into()),
+            duration_seconds: Some(228.0),
+            ..Track::default()
+        };
+        let topic = Candidate {
+            id: "youtube:sgmPxoES4r8".into(),
+            provider: "youtube".into(),
+            url: "https://www.youtube.com/watch?v=sgmPxoES4r8".into(),
+            title: "Bel ami".into(),
+            uploader: Some("Lamomali - Topic".into()),
+            duration_seconds: Some(229.0),
+            source_metadata: Some(json!({
+                "provider": "youtube",
+                "resolvedProviderId": "sgmPxoES4r8",
+                "sourceMetadataOrigin": "ytDlpFullInfo",
+                "channel": "Lamomali - Topic",
+                "track": "Bel ami",
+                "artist": "Lamomali",
+                "album": "Lamomali",
+                "duration": 229.0,
+                "identityMetadataUncertain": true
+            })),
+            ..Candidate::default()
+        };
+        let live_2025 = Candidate {
+            id: "youtube:HjU4nGa-qnU".into(),
+            provider: "youtube".into(),
+            url: "https://www.youtube.com/watch?v=HjU4nGa-qnU".into(),
+            title: "Bel ami (Live 2025)".into(),
+            uploader: Some("Concert Uploads".into()),
+            duration_seconds: Some(238.0),
+            source_metadata: Some(json!({
+                "provider": "youtube",
+                "resolvedProviderId": "HjU4nGa-qnU",
+                "sourceMetadataOrigin": "ytDlpCandidateMetadata",
+                "track": "Bel ami (Live 2025)",
+                "duration": 238.0
+            })),
+            ..Candidate::default()
+        };
+        assert!(!request_has_version_marker(&track));
+        assert!(!candidate_has_version_marker(&track, &topic));
+        assert!(candidate_has_version_marker(&track, &live_2025));
+
+        for level in [MatchLevel::Exact, MatchLevel::Balanced] {
+            for stage in [MatchStage::Search, MatchStage::Resolved] {
+                let assessed = assess(&track, &live_2025, level, stage);
+                assert_eq!(
+                    assessed.action,
+                    MatchAction::Reject,
+                    "{level:?} {stage:?}: {assessed:?}"
+                );
+                assert!(
+                    assessed.reasons.contains(&MatchReason::VersionConflict),
+                    "{level:?} {stage:?}: {assessed:?}"
+                );
+                assert!(
+                    assessed.reasons.contains(&MatchReason::RuntimeConflict),
+                    "{level:?} {stage:?}: {assessed:?}"
+                );
+            }
+        }
+        // Even in Flexible search mode, an unrequested "(Live 2025)" candidate
+        // must never be classed above Inspect / Alternative.
+        let flex_search = assess_with_options(
+            &track,
+            &live_2025,
+            MatchLevel::Flexible,
+            MatchStage::Search,
+            &FlexibleMatchingOptions {
+                allow_other_performances: true,
+                ..FlexibleMatchingOptions::default()
+            },
+        );
+        assert!(
+            flex_search.reasons.contains(&MatchReason::VersionConflict),
+            "{flex_search:?}"
+        );
+        assert!(
+            !matches!(
+                flex_search.relationship,
+                MatchRelationship::Exact | MatchRelationship::Probable
+            ),
+            "{flex_search:?}"
+        );
+
+        let flex_default = assess(&track, &live_2025, MatchLevel::Flexible, MatchStage::Search);
+        assert_eq!(flex_default.action, MatchAction::Reject, "{flex_default:?}");
     }
 }
 

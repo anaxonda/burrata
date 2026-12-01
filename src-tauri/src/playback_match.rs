@@ -834,12 +834,130 @@ fn artist_alias_lookahead_gap(assessment: &MatchAssessment) -> bool {
             )
         })
 }
+fn candidate_gate_class_rank(result: CandidateGateResult) -> u8 {
+    match result.path {
+        CandidateGatePath::PolicyExact
+        | CandidateGatePath::RecordingCanonical
+        | CandidateGatePath::RecordingVerifiedAlias => 0,
+        CandidateGatePath::PolicyProbable
+        | CandidateGatePath::TopicCanonical
+        | CandidateGatePath::TopicVerifiedAlias
+        | CandidateGatePath::MusicCatalogLocator => 1,
+        CandidateGatePath::PolicyInspect => 2,
+        CandidateGatePath::ProvisionalCanonical
+        | CandidateGatePath::ProvisionalVerifiedAlias
+        | CandidateGatePath::PolicyAlternative => 3,
+        CandidateGatePath::Rejected => 4,
+    }
+}
+
+fn candidate_uploader_authority_rank(track: &Track, candidate: &Candidate) -> u8 {
+    let meta = candidate
+        .source_metadata
+        .as_ref()
+        .unwrap_or(&serde_json::Value::Null);
+    let is_topic = crate::source_fallback::is_topic_playback_candidate(track, candidate)
+        || meta["topicChannel"].as_bool() == Some(true)
+        || candidate
+            .uploader
+            .as_deref()
+            .or_else(|| meta["channel"].as_str())
+            .is_some_and(|name| name.trim_end().ends_with("- Topic"));
+    if is_topic {
+        0
+    } else if recording_match::candidate_is_official_or_verified_artist(candidate) {
+        1
+    } else {
+        2
+    }
+}
+
+fn candidate_runtime_rank(track: &Track, candidate: &Candidate) -> u8 {
+    let valid =
+        |value: Option<f64>| value.filter(|duration| duration.is_finite() && *duration > 0.0);
+    let meta_duration = candidate
+        .source_metadata
+        .as_ref()
+        .and_then(|meta| meta["duration"].as_f64());
+    match (
+        valid(track.duration_seconds),
+        valid(candidate.duration_seconds.or(meta_duration)),
+    ) {
+        (Some(expected), Some(actual)) if recording_match::runtime_close(expected, actual) => 0,
+        (Some(_), Some(_)) => 2,
+        _ => 1,
+    }
+}
+
+fn candidate_unrequested_version_rank(track: &Track, candidate: &Candidate) -> u8 {
+    if recording_match::request_has_version_marker(track) {
+        0
+    } else {
+        u8::from(recording_match::candidate_has_version_marker(
+            track, candidate,
+        ))
+    }
+}
+
+pub(super) fn candidate_order_reason(
+    track: &Track,
+    candidate: &Candidate,
+    result: CandidateGateResult,
+) -> &'static str {
+    let is_topic = candidate_uploader_authority_rank(track, candidate) == 0;
+    let runtime_conflict = candidate_runtime_rank(track, candidate) == 2;
+    let version_conflict = candidate_unrequested_version_rank(track, candidate) == 1;
+    match result.path {
+        CandidateGatePath::PolicyExact
+        | CandidateGatePath::RecordingCanonical
+        | CandidateGatePath::RecordingVerifiedAlias => {
+            if is_topic {
+                "policy_exact_topic"
+            } else {
+                "policy_exact"
+            }
+        }
+        CandidateGatePath::PolicyProbable
+        | CandidateGatePath::TopicCanonical
+        | CandidateGatePath::TopicVerifiedAlias
+        | CandidateGatePath::MusicCatalogLocator => {
+            if is_topic {
+                "policy_probable_topic"
+            } else if candidate_uploader_authority_rank(track, candidate) == 1 {
+                "policy_probable_verified"
+            } else {
+                "policy_probable"
+            }
+        }
+        CandidateGatePath::PolicyInspect => {
+            if version_conflict {
+                "policy_inspect_version_conflict"
+            } else if runtime_conflict {
+                "policy_inspect_runtime_conflict"
+            } else if is_topic {
+                "policy_inspect_topic"
+            } else {
+                "policy_inspect"
+            }
+        }
+        CandidateGatePath::PolicyAlternative => "policy_alternative",
+        CandidateGatePath::ProvisionalCanonical | CandidateGatePath::ProvisionalVerifiedAlias => {
+            "provisional"
+        }
+        CandidateGatePath::Rejected => "rejected",
+    }
+}
+
 pub(super) fn priority(
     _track: &Track,
     candidate: &Candidate,
     result: CandidateGateResult,
     _level: MatchLevel,
-) -> (u8, u8, u8, u8, u8, u8, u64, u8, u16, u8, u8) {
+) -> (
+    (u8, u8, u8, u8, u8),
+    (u8, u8, u8, u8, u64),
+    (u8, u16, u8, u8, u8),
+) {
     let source_preference = if result.shared.relationship == MatchRelationship::Alternative {
         4
     } else if result.shared.proof_strength != ProofStrength::MetadataOnly {
@@ -871,6 +989,23 @@ pub(super) fn priority(
     } else {
         0
     };
+    let gate_class = candidate_gate_class_rank(result);
+    let is_alternative = result.shared.relationship == MatchRelationship::Alternative;
+    let uploader_authority = if is_alternative {
+        0
+    } else {
+        candidate_uploader_authority_rank(_track, candidate)
+    };
+    let runtime_agreement = if is_alternative {
+        0
+    } else {
+        candidate_runtime_rank(_track, candidate)
+    };
+    let unrequested_version = if is_alternative {
+        0
+    } else {
+        candidate_unrequested_version_rank(_track, candidate)
+    };
     let (relationship, action, proof, ambiguity, path, topic) =
         shared_priority(result.shared, result.path, topic_priority);
     let presenter_priority = u8::from(
@@ -883,17 +1018,21 @@ pub(super) fn priority(
     // album, version tags). Ordering only; acceptance is unchanged.
     let plausibility = recording_match::search_plausibility_penalty(_track, candidate);
     (
-        source_preference,
-        relationship,
-        action,
-        result.shared.alternative_category,
-        proof,
-        plausibility,
-        duration_delta,
-        presenter_priority,
-        ambiguity,
-        path,
-        topic,
+        (
+            gate_class,
+            uploader_authority,
+            runtime_agreement,
+            unrequested_version,
+            relationship,
+        ),
+        (
+            result.shared.alternative_category,
+            proof,
+            source_preference,
+            plausibility,
+            duration_delta,
+        ),
+        (action, ambiguity, presenter_priority, path, topic),
     )
 }
 
@@ -2434,16 +2573,16 @@ mod tests {
         assert!(
             priority(
                 &request,
+                &caption,
+                gate(MatchRelationship::Exact, CandidateGatePath::PolicyExact),
+                MatchLevel::Balanced
+            ) < priority(
+                &request,
                 &catalog,
                 gate(
                     MatchRelationship::Unresolved,
                     CandidateGatePath::PolicyInspect
                 ),
-                MatchLevel::Balanced
-            ) < priority(
-                &request,
-                &caption,
-                gate(MatchRelationship::Exact, CandidateGatePath::PolicyExact),
                 MatchLevel::Balanced
             )
         );
@@ -4475,5 +4614,163 @@ mod retained_locator_tests {
             details["incompleteParsingSources"],
             json!(["request:provenance.artistCredits"])
         );
+    }
+
+    #[test]
+    fn s8_orders_accepted_candidates_by_gate_uploader_runtime_and_version_deterministically() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("s8-order.sqlite")).unwrap();
+        let request = Track {
+            id: "catalog:bel-ami".into(),
+            provider: "musicbrainz".into(),
+            provider_id: "bel-ami".into(),
+            artist: "Lamomali".into(),
+            title: "Bel ami".into(),
+            album: Some("Lamomali".into()),
+            duration_seconds: Some(228.0),
+            provenance: json!({
+                "catalog": {
+                    "verified": true,
+                    "provider": "musicbrainz",
+                    "artistCount": 1,
+                    "artists": [{"name": "Lamomali"}]
+                }
+            }),
+            ..Track::default()
+        };
+
+        let make_gate = |path, relationship, action| CandidateGateResult {
+            path,
+            artist_alias_lookahead: false,
+            shared: SharedEvidenceRank {
+                relationship,
+                action,
+                proof_strength: ProofStrength::MetadataOnly,
+                ambiguity_count: 0,
+                alternative_category: 0,
+            },
+        };
+        let policy_probable = make_gate(
+            CandidateGatePath::PolicyProbable,
+            MatchRelationship::Probable,
+            MatchAction::Inspect,
+        );
+        let policy_inspect = make_gate(
+            CandidateGatePath::PolicyInspect,
+            MatchRelationship::Unresolved,
+            MatchAction::Inspect,
+        );
+        let policy_alt = make_gate(
+            CandidateGatePath::PolicyAlternative,
+            MatchRelationship::Alternative,
+            MatchAction::Inspect,
+        );
+
+        let topic = Candidate {
+            id: "youtube:sgmPxoES4r8".into(),
+            provider: "youtube".into(),
+            url: "https://www.youtube.com/watch?v=sgmPxoES4r8".into(),
+            title: "Bel ami".into(),
+            uploader: Some("Lamomali - Topic".into()),
+            duration_seconds: Some(229.0),
+            source_metadata: Some(json!({
+                "provider": "youtube",
+                "resolvedProviderId": "sgmPxoES4r8",
+                "sourceMetadataOrigin": "ytDlpFullInfo",
+                "channel": "Lamomali - Topic",
+                "track": "Bel ami",
+                "artist": "Lamomali",
+                "album": "Lamomali",
+                "duration": 229.0
+            })),
+            ..Candidate::default()
+        };
+        // Even with preferred album locator metadata attached, a policy_inspect
+        // "(Live 2025)" candidate must rank strictly after policy_probable Topic.
+        let live_2025 = Candidate {
+            id: "youtube:HjU4nGa-qnU".into(),
+            provider: "youtube".into(),
+            url: "https://www.youtube.com/watch?v=HjU4nGa-qnU".into(),
+            title: "Bel ami (Live 2025)".into(),
+            uploader: Some("Concert Uploads".into()),
+            duration_seconds: Some(238.0),
+            source_metadata: Some(json!({
+                "provider": "youtube",
+                "playbackMusicCatalogCandidate": true,
+                "catalogTitle": "Bel ami",
+                "catalogAlbum": "Lamomali",
+                "catalogRequestedAlbum": "Lamomali",
+                "catalogRequestedDurationSeconds": 228.0,
+                "duration": 238.0
+            })),
+            ..Candidate::default()
+        };
+        assert!(
+            priority(&request, &topic, policy_probable, MatchLevel::Flexible)
+                < priority(&request, &live_2025, policy_inspect, MatchLevel::Flexible)
+        );
+        assert!(
+            priority(&request, &live_2025, policy_inspect, MatchLevel::Flexible)
+                < priority(&request, &live_2025, policy_alt, MatchLevel::Flexible)
+        );
+        assert_eq!(
+            candidate_order_reason(&request, &topic, policy_probable),
+            "policy_probable_topic"
+        );
+        assert_eq!(
+            candidate_order_reason(&request, &live_2025, policy_inspect),
+            "policy_inspect_version_conflict"
+        );
+
+        // Within the same gate class: Topic/verified -> runtime agree -> plain over versioned -> ordinal.
+        let verified_artist = Candidate {
+            id: "youtube:verified01".into(),
+            provider: "youtube".into(),
+            title: "Bel ami".into(),
+            uploader: Some("Lamomali".into()),
+            duration_seconds: Some(228.0),
+            source_metadata: Some(json!({
+                "provider": "youtube",
+                "sourceMetadataOrigin": "ytDlpFullInfo",
+                "resolvedProviderId": "verified01",
+                "channel": "Lamomali",
+                "channelIsVerified": true,
+                "duration": 228.0
+            })),
+            ..Candidate::default()
+        };
+        let other_plain = Candidate {
+            id: "youtube:otherplain".into(),
+            provider: "youtube".into(),
+            title: "Bel ami".into(),
+            uploader: Some("Fan Channel".into()),
+            duration_seconds: Some(228.0),
+            ..Candidate::default()
+        };
+        let other_runtime_conflict = Candidate {
+            id: "youtube:otherlong1".into(),
+            provider: "youtube".into(),
+            title: "Bel ami".into(),
+            uploader: Some("Fan Channel".into()),
+            duration_seconds: Some(250.0),
+            ..Candidate::default()
+        };
+        let other_live = Candidate {
+            id: "youtube:otherlive1".into(),
+            provider: "youtube".into(),
+            title: "Bel ami (Live 2025)".into(),
+            uploader: Some("Fan Channel".into()),
+            duration_seconds: Some(228.0),
+            ..Candidate::default()
+        };
+        let rank_inspect =
+            |c: &Candidate| priority(&request, c, policy_inspect, MatchLevel::Balanced);
+        assert!(rank_inspect(&topic) < rank_inspect(&verified_artist));
+        assert!(rank_inspect(&verified_artist) < rank_inspect(&other_plain));
+        assert!(rank_inspect(&other_plain) < rank_inspect(&other_live));
+        assert!(rank_inspect(&other_live) < rank_inspect(&other_runtime_conflict));
+
+        // Gate behavior for Bel ami: Topic candidate earns TopicCreditSuperset/proof in Flexible.
+        let _ = store;
     }
 }
