@@ -17,10 +17,10 @@
   import { shortArtistCredit, youtubeFeaturedArtist } from "./lib/track-display";
   import { fullscreenArtworkUpgradeCandidates, verifiedReleaseCoverUrls } from "./lib/fullscreen-artwork";
   import type { ArtistProfile, ArtistRef } from "./lib/artist-types";
-  let { musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, onShowFullArtworkChange, track, setTrack = track, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onFavorite }: {
+  let { musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onFavorite }: {
     musicVideoVersion?: string;
     fallbackArtworkUrl?: string | null;
-    track: Track; setTrack?: Track; contextLookupConfigured?: boolean; contextLookupRevision?: number; nextTrack?: Track | null; title: string; artworkUrl?: string | null; sourceArtworkUrl?: string | null; bottom?: number; context?: string;
+    track: Track; setTrack?: Track; artworkTrack?: Track; contextLookupConfigured?: boolean; contextLookupRevision?: number; nextTrack?: Track | null; title: string; artworkUrl?: string | null; sourceArtworkUrl?: string | null; bottom?: number; context?: string;
     showFullArtwork?: boolean; onShowFullArtworkChange?: (show: boolean) => void;
     displayArtist?: string; titleMode?: PlaybackTitleMode; onTitleModeChange?: (mode: PlaybackTitleMode) => void;
     detectedArtworkUrl?: string | null; artworkMode?: PlaybackArtworkMode; onArtworkModeChange?: (mode: PlaybackArtworkMode) => void;
@@ -51,9 +51,9 @@
   let view: HTMLElement;
   let preferredReleaseCover = $state<{ scope: string; url: string } | null>(null);
   const releaseCoverUrls = $derived.by(() => {
-    const selected = sourceArtworkUrl || artworkUrl || setTrack.artworkUrl || fallbackArtworkUrl;
+    const selected = sourceArtworkUrl || artworkUrl || artworkTrack.artworkUrl || fallbackArtworkUrl;
     if (selected && !/^https:\/\/(?:i\.ytimg\.com|img\.youtube\.com)\//i.test(selected)) return [];
-    return verifiedReleaseCoverUrls(setTrack);
+    return verifiedReleaseCoverUrls(artworkTrack);
   });
   const releaseCoverScope = $derived(releaseCoverUrls.join("|"));
   const verifiedReleaseCover = $derived(preferredReleaseCover?.scope === releaseCoverScope ? preferredReleaseCover?.url : null);
@@ -121,7 +121,7 @@
     {/if}
     <div class="hero-art" class:both-art={artworkMode === "both" && Boolean(detectedArtworkUrl)} class:full-artwork={showFullArtwork}>
       {#if showSetArtwork}
-        <ArtworkImage urls={[verifiedReleaseCover, artworkUrl, setTrack.artworkUrl, fallbackArtworkUrl]} upgradeCandidates={verifiedReleaseCover ? [] : fullscreenArtworkUpgradeCandidates(sourceArtworkUrl ? {...setTrack, artworkUrl:sourceArtworkUrl} : setTrack)} ambient fit={showFullArtwork ? "contain" : "cover"} />
+        <ArtworkImage urls={[verifiedReleaseCover, artworkUrl, artworkTrack.artworkUrl, fallbackArtworkUrl]} upgradeCandidates={verifiedReleaseCover ? [] : fullscreenArtworkUpgradeCandidates(sourceArtworkUrl ? {...artworkTrack, artworkUrl:sourceArtworkUrl} : artworkTrack)} ambient fit={showFullArtwork ? "contain" : "cover"} />
       {/if}
       {#if (artworkMode === "detected" || artworkMode === "both") && detectedArtworkUrl}
         <img class="detected-artwork" src={detectedArtworkUrl} alt="Detected track artwork" />
