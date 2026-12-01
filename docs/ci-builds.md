@@ -88,3 +88,12 @@ The optimized build's thin-LTO peak is about 8–10 GB, including swap headroom.
 - Don't change `RUSTFLAGS` or profile settings, so the existing dependency artifacts stay valid.
 - The debug test harness may need `RUST_MIN_STACK=16777216` for one known deep Tokio test. Use it **only** for debug tests, never for the qualified release binary.
 - Never kill, pause or reconfigure the user's applications or other agents' processes to make room. Ask the user for a memory window instead.
+
+## Developer task helper
+
+Run `scripts/burrata-dev` from a Burrata checkout with an authenticated GitHub CLI.
+
+- `scripts/burrata-dev ci "$(git branch --show-current)"` dispatches `ci.yml` and verifies the run against the branch SHA published on origin. Use `--filter NAME`, `--vitest FILE [FILE ...]`, or `--full` to select coverage. For a push-triggered run, use `ci-watch` with its existing run ID.
+- `scripts/burrata-dev ci-watch RUN` waits for that run and extracts panic and error lines when it fails.
+- `scripts/burrata-dev artifact RUN` downloads that run’s artifacts to `.cache/ci-artifacts/<sha>-<run>/` and writes `SHA256SUMS` for the files it downloaded.
+- `scripts/burrata-dev check` is reserved for a serialized local Cargo check once the measured limits are available.
