@@ -4,8 +4,11 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -179,6 +182,144 @@ def run_number(value):
     return value
 
 
+GIB = 1024 ** 3
+CHECK_LOCK_SECONDS = 15 * 60
+CHECK_SKIP = "insufficient resources, use the CI test_filter dispatch"
+CARGO_ERROR = re.compile(r"^error(?:\[[^]\r\n]+\])?:")
+
+
+def available_memory_mib():
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        fields = line.split()
+        if len(fields) == 3 and fields[0] == "MemAvailable:" and fields[2] == "kB":
+            return int(fields[1]) // 1024
+    raise TaskError("Cannot read MemAvailable from /proc/meminfo")
+
+
+def acquire_check_lock(lock, timeout):
+    import fcntl
+
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TaskError("timed out after 15 minutes waiting for the machine-wide Cargo check lock")
+            time.sleep(min(1, remaining))
+
+
+def check_invocation(worktree, shared_repo, memory_mib):
+    cap = min(memory_mib - 1024, 7000)
+    argv = [
+        "systemd-run", "--user", "--scope",
+        "-p", f"MemoryMax={cap}M",
+        "-p", f"MemoryHigh={cap - 512}M",
+        "-p", "MemorySwapMax=1G",
+        "choom", "-n", "1000", "--", "cargo", "check",
+        "--manifest-path", str(worktree / "src-tauri" / "Cargo.toml"),
+        "--tests", "--locked", "--color", "never",
+    ]
+    environment = dict(
+        os.environ,
+        CARGO_TARGET_DIR=str(shared_repo / "src-tauri" / "target"),
+        CARGO_BUILD_JOBS="1",
+        CARGO_INCREMENTAL="0",
+        CARGO_PROFILE_DEV_DEBUG="0",
+        TMPDIR=str(shared_repo / ".cache" / "cargo-check-tmp"),
+    )
+    return argv, environment
+
+
+def cargo_error_blocks(lines):
+    block = []
+    for raw in lines:
+        line = raw.rstrip("\n")
+        if CARGO_ERROR.match(line):
+            if block:
+                yield "\n".join(block)
+            block = [line]
+        elif block and (line.startswith((" ", "\t", "help:", "note:")) or line == ""):
+            block.append(line)
+        elif block:
+            yield "\n".join(block).rstrip()
+            block = []
+    if block:
+        yield "\n".join(block).rstrip()
+
+
+def stop_check(process):
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        process.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
+
+
+def run_cargo_check(worktree, shared_repo):
+    manifest = worktree / "src-tauri" / "Cargo.toml"
+    if not manifest.is_file():
+        raise TaskError(f"Missing Burrata Cargo manifest at {manifest}")
+    cache = shared_repo / ".cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    with (cache / "cargo-check.lock").open("a+b") as lock:
+        acquire_check_lock(lock, CHECK_LOCK_SECONDS)
+        memory_mib = available_memory_mib()
+        if memory_mib < 6144 or shutil.disk_usage("/home").free < 3 * GIB:
+            print(f"Cargo check skipped: {CHECK_SKIP}.")
+            return 3
+
+        argv, environment = check_invocation(worktree, shared_repo, memory_mib)
+        directory = Path(environment["TMPDIR"])
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(mode="w+b", dir=directory) as output:
+            process = subprocess.Popen(
+                argv, cwd=worktree, env=environment, stdout=output,
+                stderr=subprocess.STDOUT, start_new_session=True,
+            )
+            try:
+                while process.poll() is None:
+                    if shutil.disk_usage("/home").free < 2 * GIB:
+                        stop_check(process)
+                        print(f"Cargo check stopped: disk watchdog below 2 GiB; {CHECK_SKIP}.")
+                        return 3
+                    try:
+                        process.wait(timeout=1)
+                    except subprocess.TimeoutExpired:
+                        continue
+            except BaseException:
+                if process.poll() is None:
+                    stop_check(process)
+                raise
+
+            if process.returncode == 0:
+                print("Cargo check passed.")
+                return 0
+            output.seek(0)
+            failures = cargo_error_blocks((line.decode("utf-8", errors="replace") for line in output))
+            printed = False
+            for failure in failures:
+                print(failure)
+                printed = True
+            if printed:
+                print("Cargo check failed.")
+            else:
+                output.seek(0)
+                first_line = output.readline(4096).decode("utf-8", errors="replace").strip()
+                detail = f": {first_line}" if first_line else ""
+                print(f"Cargo check failed to start or finish (exit {process.returncode}){detail}.")
+            return 1
+
+
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
@@ -189,16 +330,17 @@ def parse_args(argv):
     ci.add_argument("--full", action="store_true")
     actions.add_parser("ci-watch", help="watch CI and extract failure lines").add_argument("run", type=run_number)
     actions.add_parser("artifact", help="download artifacts and write SHA256SUMS").add_argument("run", type=run_number)
-    actions.add_parser("check", help="reserved for the measured local Cargo check")
+    check = actions.add_parser("check", help="run the serialized and resource-capped Cargo check")
+    check.add_argument("--worktree", type=Path, metavar="PATH")
     return parser.parse_args(argv)
 
 
 def main(argv=None):
     args = parse_args(argv)
-    if args.action == "check":
-        print("Local Cargo check awaits the measured resource limits and flock parameters.", file=sys.stderr)
-        return 2
     try:
+        if args.action == "check":
+            worktree = args.worktree.expanduser().resolve() if args.worktree else repository_root()
+            return run_cargo_check(worktree, Path.home() / "projects" / "burrata")
         root = repository_root()
         if args.action == "ci":
             run = dispatch_ci(root, args.branch, args.test_filter, args.vitest, args.full)
@@ -208,6 +350,11 @@ def main(argv=None):
         else:
             target = download_artifact(root, args.run)
             print(f"Downloaded artifacts to {target}\nChecksums: {target / 'SHA256SUMS'}")
+    except KeyboardInterrupt:
+        if args.action != "check":
+            raise
+        print("Cargo check failed: interrupted.")
+        return 1
     except (TaskError, OSError, ValueError, KeyError) as error:
         print(f"burrata-dev: {error}", file=sys.stderr)
         return 1

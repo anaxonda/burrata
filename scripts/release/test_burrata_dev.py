@@ -6,8 +6,11 @@ from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 import io
 import json
+import os
+import sys
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -86,11 +89,72 @@ class BurrataDevTests(unittest.TestCase):
             with self.assertRaisesRegex(DEV.TaskError, "already exist"):
                 DEV.download_artifact(root, "12")
 
-    def test_check_is_an_explicit_stub(self):
-        with contextlib.redirect_stderr(io.StringIO()) as output, patch.object(DEV, "command") as command:
-            self.assertEqual(DEV.main(["check"]), 2)
-            command.assert_not_called()
-        self.assertIn("resource limits", output.getvalue())
+    def test_check_uses_the_measured_cap_and_preserves_existing_rustflags(self):
+        with patch.dict(os.environ, {"RUSTFLAGS": "preserved"}):
+            argv, environment = DEV.check_invocation(Path("/tmp/worktree"), Path("/srv/burrata"), 6144)
+        self.assertEqual(argv, [
+            "systemd-run", "--user", "--scope", "-p", "MemoryMax=5120M",
+            "-p", "MemoryHigh=4608M", "-p", "MemorySwapMax=1G", "choom", "-n", "1000",
+            "--", "cargo", "check", "--manifest-path", "/tmp/worktree/src-tauri/Cargo.toml",
+            "--tests", "--locked", "--color", "never",
+        ])
+        self.assertEqual(environment["CARGO_TARGET_DIR"], "/srv/burrata/src-tauri/target")
+        self.assertEqual(environment["CARGO_BUILD_JOBS"], "1")
+        self.assertEqual(environment["CARGO_INCREMENTAL"], "0")
+        self.assertEqual(environment["CARGO_PROFILE_DEV_DEBUG"], "0")
+        self.assertEqual(environment["TMPDIR"], "/srv/burrata/.cache/cargo-check-tmp")
+        self.assertEqual(environment["RUSTFLAGS"], "preserved")
+        capped, _ = DEV.check_invocation(Path("/tmp/worktree"), Path("/srv/burrata"), 15_000)
+        self.assertIn("MemoryMax=7000M", capped)
+        self.assertIn("MemoryHigh=6488M", capped)
+
+    @unittest.skipUnless(sys.platform == "linux", "check uses Linux flock")
+    def test_check_skips_when_resources_are_below_the_minimum(self):
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as scratch, contextlib.redirect_stdout(output):
+            root = Path(scratch)
+            (root / "src-tauri").mkdir()
+            (root / "src-tauri" / "Cargo.toml").touch()
+            with patch.object(DEV, "available_memory_mib", return_value=6143), patch.object(DEV.subprocess, "Popen") as cargo:
+                self.assertEqual(DEV.run_cargo_check(root, root), 3)
+                cargo.assert_not_called()
+        self.assertIn("insufficient resources, use the CI test_filter dispatch", output.getvalue())
+
+    @unittest.skipUnless(sys.platform == "linux", "check uses Linux flock")
+    def test_check_lock_timeout_and_watchdog(self):
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as scratch, contextlib.redirect_stdout(output):
+            root = Path(scratch)
+            lockfile = root / "lock"
+            with lockfile.open("a+b") as held, lockfile.open("a+b") as waiting:
+                DEV.acquire_check_lock(held, 0)
+                with self.assertRaisesRegex(DEV.TaskError, "waiting for the machine-wide"):
+                    DEV.acquire_check_lock(waiting, 0)
+            (root / "src-tauri").mkdir()
+            (root / "src-tauri" / "Cargo.toml").touch()
+            with patch.object(DEV, "available_memory_mib", return_value=6144), patch.object(
+                DEV.shutil, "disk_usage", side_effect=[SimpleNamespace(free=3 * DEV.GIB), SimpleNamespace(free=2 * DEV.GIB - 1)]
+            ), patch.object(DEV.subprocess, "Popen") as cargo, patch.object(DEV, "stop_check") as stop:
+                cargo.return_value.poll.return_value = None
+                self.assertEqual(DEV.run_cargo_check(root, root), 3)
+                stop.assert_called_once_with(cargo.return_value)
+        self.assertIn("disk watchdog below 2 GiB", output.getvalue())
+
+    def test_check_prints_only_errors_and_locations(self):
+        log = """    Checking burrata
+warning: ignored
+   --> src/lib.rs:10:1
+error[E0425]: missing value
+   --> src/lib.rs:20:3
+    = help: insert it
+
+warning: unrelated
+error: could not compile burrata
+"""
+        self.assertEqual(list(DEV.cargo_error_blocks(log.splitlines(True))), [
+            "error[E0425]: missing value\n   --> src/lib.rs:20:3\n    = help: insert it",
+            "error: could not compile burrata",
+        ])
 
 
 if __name__ == "__main__":
