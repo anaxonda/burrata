@@ -404,6 +404,7 @@ fn embed_acoustid_application_key() {
     println!("cargo:rerun-if-env-changed=BURRATA_ACOUSTID_CLIENT_KEY");
     // Only emit rerun-if-changed when ../env exists; Cargo treats a missing
     // rerun-if-changed path as perpetually modified and reruns build.rs every step.
+    // If a developer creates ../env after a build, touch src-tauri/build.rs to re-read it.
     if std::path::Path::new("../env").exists() {
         println!("cargo:rerun-if-changed=../env");
     }

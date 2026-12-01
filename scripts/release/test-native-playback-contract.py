@@ -49,8 +49,11 @@ def main() -> int:
         ]
         result = subprocess.run(command, cwd=ROOT, env=environment, text=True, capture_output=True)
         output = result.stdout + result.stderr
-        if result.returncode:
+        if environment.get("CARGO_LOG"):
             print(output, end="")
+        if result.returncode:
+            if not environment.get("CARGO_LOG"):
+                print(output, end="")
             return result.returncode
         if "decodes_generated_wav_without_audio_device" not in output or " ... ok" not in output:
             raise SystemExit("Cargo completed without reporting the generated-WAV decode test as passing:\n" + output)

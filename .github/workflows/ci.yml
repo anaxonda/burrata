@@ -204,6 +204,7 @@ jobs:
       - name: Decode native playback fixture without audio hardware
         # Run after cargo test with identical env/features to reuse the compiled lib test binary.
         env:
+          CARGO_LOG: cargo::core::compiler::fingerprint=info
           RUST_MIN_STACK: '16777216'
           BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
           BURRATA_DIRECT_YOUTUBE: '0'

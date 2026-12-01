@@ -42,6 +42,7 @@ Use GitHub Actions for heavy builds. Local runs on the development host are for 
 ## CI caching
 
 - `Swatinem/rust-cache@v2` uses per-OS/arch `shared-key` values (`ci-test-*`, `ci-release-*`, `ci-prepare-*`) with `save-if` restricted to `main`, release/integration branches, tags, and `ci-speed`, so new branches and tagged releases start warm.
+- `src-tauri/build.rs` watches `../env` only when it already exists so builds without `env` do not rerun `build.rs` on every step; after adding `env`, `touch src-tauri/build.rs`.
 - Test and debug CI steps use `mozilla-actions/sccache-action` (`SCCACHE_GHA_ENABLED=true`, `RUSTC_WRAPPER=sccache`, `CARGO_INCREMENTAL=0`) and log `sccache --show-stats`. Release builds (`cargo build --release` and `npm run tauri -- build`) omit `sccache` so shipped artifact hashes stay untouched.
 
 ## Releases
