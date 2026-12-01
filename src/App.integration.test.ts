@@ -24,6 +24,7 @@ vi.mock("svelte", async () => {
 });
 
 import App from "./App.svelte";
+import { SIDEBAR_COLLAPSED_KEY } from "./lib/backup-frontend-preferences";
 
 const nativeRadioSongHash = "a".repeat(64);
 const savedTrack: Track = {
@@ -1347,6 +1348,90 @@ afterEach(async () => {
 });
 
 afterEach(() => { if (vi.isFakeTimers()) vi.useRealTimers(); });
+
+describe("collapsible sidebar", () => {
+  const toggle = () => document.querySelector<HTMLButtonElement>(".library-topbar .rail-toggle")!;
+  const content = () => document.getElementById(toggle().getAttribute("aria-controls")!)!;
+  const resize = async (width: number) => {
+    vi.stubGlobal("innerWidth", width);
+    window.dispatchEvent(new Event("resize"));
+    await settle();
+  };
+  const mountShell = async () => {
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    return instance;
+  };
+
+  afterEach(() => localStorage.removeItem(SIDEBAR_COLLAPSED_KEY));
+
+  it("collapses and expands from the visible toggle and restores the saved choice on reload", async () => {
+    await resize(1280);
+    const instance = await mountShell();
+    const button = toggle();
+    expect(button.title).toBe("Collapse sidebar (Ctrl+B)");
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    button.focus();
+    button.click();
+    await settle();
+    expect(toggle()).toBe(button);
+    expect(document.activeElement).toBe(button);
+    expect(button.title).toBe("Expand sidebar");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(content().inert).toBe(true);
+    expect(localStorage.getItem(SIDEBAR_COLLAPSED_KEY)).toBe("true");
+
+    await unmount(instance);
+    unmountApp = undefined;
+    await mountShell();
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    toggle().click();
+    await settle();
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(content().inert).toBe(false);
+    expect(localStorage.getItem(SIDEBAR_COLLAPSED_KEY)).toBe("false");
+  });
+
+  it("auto-collapses at narrow widths and keeps the wide preference when using the drawer", async () => {
+    await resize(1280);
+    await mountShell();
+    await resize(800);
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    toggle().click();
+    await settle();
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(document.querySelector(".library-sidebar.drawer-open")).not.toBeNull();
+    await resize(1280);
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(document.querySelector(".library-sidebar.drawer-open")).toBeNull();
+    expect(localStorage.getItem(SIDEBAR_COLLAPSED_KEY)).toBeNull();
+    await resize(800);
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("handles Ctrl+B and Cmd+B and returns focus from hidden content", async () => {
+    await resize(1280);
+    await mountShell();
+    const filter = content().querySelector("summary")!;
+    filter.focus();
+    const shortcut = (modifiers: KeyboardEventInit) => {
+      const event = new KeyboardEvent("keydown", { key: "b", bubbles: true, cancelable: true, ...modifiers });
+      document.activeElement!.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    };
+    shortcut({ ctrlKey: true });
+    await settle();
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(toggle());
+    shortcut({ ctrlKey: true, repeat: true });
+    await settle();
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    shortcut({ metaKey: true });
+    await settle();
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  });
+});
 
 describe("saved library navigation", () => {
   it.each(["library", "library-search"])("opens the complete public album from %s without Spotify and marks saved songs", async (origin) => {

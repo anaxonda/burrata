@@ -1,15 +1,19 @@
+export const SIDEBAR_COLLAPSED_KEY = "burrata.layout.sidebar-collapsed.v1";
+
 export const BACKUP_FRONTEND_PREFERENCE_KEYS = new Set([
   "burrata.discovery.search-scope.v2", "burrata.discovery.sources.v1",
   "burrata.discovery.continue-search.v1", "burrata.discovery.search-history.v1",
   "burrata.soulseek.wishlist.v1", "burrata.queue-end-radio.v1",
   "burrata.waveform-enabled.v1", "burrata.stream-media-analysis-enabled.v1", "burrata.layout.sidebar.v1",
   "burrata.layout.info.v1", "burrata.lyrics-timing.v1",
+  SIDEBAR_COLLAPSED_KEY,
   "burrata.playlist.include-ytdlp-search.v1",
 ]);
 
 const booleanKeys = new Set([
   "burrata.discovery.continue-search.v1", "burrata.queue-end-radio.v1",
   "burrata.waveform-enabled.v1", "burrata.stream-media-analysis-enabled.v1",
+  SIDEBAR_COLLAPSED_KEY,
   "burrata.playlist.include-ytdlp-search.v1",
 ]);
 

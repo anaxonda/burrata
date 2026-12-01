@@ -539,7 +539,7 @@ describe("LibrarySidebar provider presets", () => {
 
   it("keeps new provider browse actions reachable in the narrow drawer and closes it after selection", async () => {
     const onSource = vi.fn();
-    const target = render({ width: 160, onSource });
+    const target = render({ width: 160, compact: true, onSource });
     await settle();
     target.querySelector<HTMLButtonElement>('[aria-label="Expand library menu"]')!.click();
     await settle();

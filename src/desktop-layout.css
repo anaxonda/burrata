@@ -19,6 +19,17 @@
 @media(min-width:1200px) { .app-shell.has-player-panel {grid-template-columns:var(--library-sidebar-width,200px) minmax(0,1fr) var(--info-panel-width,340px);} }
 @media(max-width:1199px) { .player-panel-host {position:absolute;z-index:35;grid-column:auto;grid-row:auto;left:var(--library-sidebar-width,200px);right:0;top:0;bottom:var(--player-height,96px);width:auto;} }
 @media(max-width:900px) { .player-panel-host {left:64px;} }
+@property --library-sidebar-width {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 200px;
+}
+@media (min-width: 901px) and (prefers-reduced-motion: no-preference) {
+  .app-shell:not([aria-busy="true"]):not(:has(.library-sidebar.resizing)) {
+    transition: --library-sidebar-width 160ms ease;
+  }
+}
+.app-shell > .library-sidebar.library-sidebar { width: 100%; min-width: 0; }
 .app-shell { grid-template-columns:var(--library-sidebar-width,200px) minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto;min-width:320px; }
 .app-shell>main { grid-column:2;grid-row:1;width:100%;min-width:0;max-width:100%;overflow:hidden; }
 .app-shell>.player { grid-column:1/-1;grid-row:2; }

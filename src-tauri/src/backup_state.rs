@@ -543,6 +543,7 @@ const FRONTEND_PREFERENCE_KEYS: &[&str] = &[
     "burrata.waveform-enabled.v1",
     "burrata.stream-media-analysis-enabled.v1",
     "burrata.layout.sidebar.v1",
+    "burrata.layout.sidebar-collapsed.v1",
     "burrata.layout.info.v1",
     "burrata.lyrics-timing.v1",
 ];
@@ -5205,6 +5206,7 @@ fn sanitize_frontend_preference(key: &str, value: Value) -> Option<Value> {
         "burrata.discovery.continue-search.v1"
         | "burrata.queue-end-radio.v1"
         | "burrata.waveform-enabled.v1"
+        | "burrata.layout.sidebar-collapsed.v1"
         | "burrata.stream-media-analysis-enabled.v1" => value.as_bool().map(Value::Bool),
         "burrata.layout.sidebar.v1" => value
             .as_u64()
@@ -9300,7 +9302,8 @@ mod tests {
         let scheduled_preferences = serde_json::json!({
             "burrata.waveform-enabled.v1":true,
             "burrata.playlist.include-ytdlp-search.v1":true,
-            "burrata.discovery.continue-search.v1":false
+            "burrata.discovery.continue-search.v1":false,
+            "burrata.layout.sidebar-collapsed.v1":true
         });
         let prepared = prepare_backup(
             source.path(),
@@ -9321,7 +9324,7 @@ mod tests {
         assert!(playback.shuffle);
         assert_eq!(playback.volume, 0.65);
         let settings: SettingsArchive = read_json(&prepared.settings_json).unwrap();
-        assert_eq!(settings.frontend_preferences.len(), 3);
+        assert_eq!(settings.frontend_preferences.len(), 4);
         assert_eq!(
             settings.frontend_preferences["burrata.waveform-enabled.v1"],
             true
@@ -9333,6 +9336,10 @@ mod tests {
         assert_eq!(
             settings.frontend_preferences["burrata.discovery.continue-search.v1"],
             false
+        );
+        assert_eq!(
+            settings.frontend_preferences["burrata.layout.sidebar-collapsed.v1"],
+            true
         );
         assert!(prepared.summary.omitted_private_settings >= 1);
         let sanitized_library = Connection::open(&prepared.library_sqlite).unwrap();
