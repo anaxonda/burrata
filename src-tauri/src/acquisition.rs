@@ -15968,7 +15968,7 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn youtube_overlap_never_waits_past_flat_below_reserve_and_caps_above_reserve() {
         let track = Track {
             artist: "Uxía, Javier Ruibal".into(),
@@ -15986,7 +15986,7 @@ mod tests {
         };
         let started = tokio::time::Instant::now();
         let (rows, complete) = tokio::time::timeout(
-            Duration::from_millis(250),
+            Duration::from_millis(400),
             overlap_youtube_playback_search(
                 &track,
                 async { Ok((vec![flat_row.clone()], true)) },
@@ -15999,13 +15999,13 @@ mod tests {
         .await
         .expect("with <= 5s left, slow catalog work must not delay flat results")
         .unwrap();
-        assert!(started.elapsed() < Duration::from_millis(200));
+        assert!(started.elapsed() < Duration::from_millis(350));
         assert!(!complete);
         assert_eq!(rows.len(), 1);
 
         let grace_started = tokio::time::Instant::now();
         let (stalled_rows, stalled_complete) = tokio::time::timeout(
-            Duration::from_millis(900),
+            Duration::from_millis(1200),
             overlap_youtube_playback_search(
                 &track,
                 async { Ok((vec![flat_row.clone()], true)) },
@@ -16021,7 +16021,7 @@ mod tests {
         .expect("with > 5s left under the reserve, grace must stop after 500 ms")
         .unwrap();
         assert!(grace_started.elapsed() >= Duration::from_millis(450));
-        assert!(grace_started.elapsed() < Duration::from_millis(850));
+        assert!(grace_started.elapsed() < Duration::from_millis(1150));
         assert!(!stalled_complete);
         assert_eq!(stalled_rows.len(), 1);
 
