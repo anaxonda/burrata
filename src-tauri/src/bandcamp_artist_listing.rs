@@ -265,7 +265,9 @@ pub(crate) fn parse_artist_listing(
         .and_then(text)
         .ok_or("Missing Bandcamp band name")?;
     let host = page.domain().ok_or("Invalid Bandcamp listing host")?;
-    let native_origin = native_artist_origin(page.as_str());
+    // The listing path was checked above. Compare the native storefront
+    // origin even when its music grid redirected to one release.
+    let native_origin = native_artist_origin(&page.origin().ascii_serialization());
     let hinted_label = band["url_hints"]["subdomain"].as_str();
     let hinted_origin = hinted_label
         .filter(|label| {
@@ -511,7 +513,7 @@ mod tests {
     fn single_release_redirect_to_album_or_track_parses_one_item_listing() {
         let album_html = r#"
             <script data-band='{"id":777,"name":"Solo Project","url_hints":{"subdomain":"soloproject"},"is_label":false}'></script>
-            <script>var TralbumData = {"id":123456,"artist":"Solo Project","art_id":987654,"current":{"id":123456,"band_id":777,"type":"album","title":"Debut LP"}};</script>"#;
+            <script>var TralbumData = {"id":123456,"artist":"Solo Project","art_id":987654,"current":{"id":123456,"band_id":777,"type":"album","title":"Debut LP"},"trackinfo":[{"title":"Debut LP"}]};</script>"#;
         let album_url = Url::parse("https://soloproject.bandcamp.com/album/debut-lp").unwrap();
         let listing = parse_artist_listing(&album_url, album_html).unwrap();
         assert_eq!(listing.band_id, 777);
@@ -534,7 +536,7 @@ mod tests {
 
         let track_html = r#"
             <script data-band='{"id":777,"name":"Solo Project","url_hints":{"subdomain":"soloproject"},"is_label":false}'></script>
-            <script>var TralbumData = {"id":654321,"artist":"Solo Project & Guest","current":{"id":654321,"band_id":777,"type":"track","title":"One Off"}};</script>"#;
+            <script>var TralbumData = {"id":654321,"artist":"Solo Project & Guest","current":{"id":654321,"band_id":777,"type":"track","title":"One Off"},"trackinfo":[{"title":"One Off"}]};</script>"#;
         let track_url = Url::parse("https://soloproject.bandcamp.com/track/one-off").unwrap();
         let listing = parse_artist_listing(&track_url, track_html).unwrap();
         assert_eq!(listing.items.len(), 1);
@@ -542,6 +544,8 @@ mod tests {
         assert_eq!(listing.items[0].id, 654321);
         assert_eq!(listing.items[0].artist, "Solo Project & Guest");
 
+        let wrong_origin = album_html.replace("\"soloproject\"", "\"unrelatedstore\"");
+        assert!(parse_artist_listing(&album_url, &wrong_origin).is_err());
         let wrong_band = album_html.replace("\"band_id\":777", "\"band_id\":888");
         assert!(parse_artist_listing(&album_url, &wrong_band).is_err());
         let missing_band_id = album_html.replace("\"band_id\":777,", "");
@@ -558,7 +562,7 @@ mod tests {
 
         let label_html = r#"
             <script data-band='{"id":900,"name":"Label Imprint","url_hints":{"subdomain":"labelimprint"},"is_label":true}'></script>
-            <script>var TralbumData = {"id":111,"artist":"Actual Band","current":{"id":222,"band_id":900,"type":"album","title":"Label Debut"}};</script>"#;
+            <script>var TralbumData = {"id":111,"artist":"Actual Band","current":{"id":222,"band_id":900,"type":"album","title":"Label Debut"},"trackinfo":[{"title":"Label Debut"}]};</script>"#;
         let label_url = Url::parse("https://labelimprint.bandcamp.com/album/label-debut").unwrap();
         let label_listing = parse_artist_listing(&label_url, label_html).unwrap();
         assert!(label_listing.is_label);
