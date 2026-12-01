@@ -7278,12 +7278,15 @@ impl AutomationService {
             }
             "create_playlist" => {
                 let _guard = self.mutations.lock().await;
+                let dry_run = dry_run_requested(&a)?;
                 let name = str_arg(&a, "name", 120)?;
                 let key = a
                     .get("idempotencyKey")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .trim();
+                let signature = json!({"name":name});
+                let mut idempotency = None;
                 if !key.is_empty() {
                     if key.len() > 200 {
                         return Err(ToolError::bad("idempotencyKey too long"));
@@ -7296,33 +7299,40 @@ impl AutomationService {
                     if !db.is_object() {
                         db = json!({});
                     }
-                    if let Some(id) =
-                        idempotent_id(&db, key, "create_playlist", &json!({"name":name}))?
-                    {
-                        return Ok(json!({"playlistId":id,"reused":true}));
+                    if let Some(id) = idempotent_id(&db, key, "create_playlist", &signature)? {
+                        return Ok(if dry_run {
+                            planned_change(
+                                "create_playlist",
+                                json!({"name":name,"playlistId":id,"reused":true}),
+                            )
+                        } else {
+                            json!({"playlistId":id,"reused":true})
+                        });
                     }
-                    let c = self
-                        .store
-                        .create_collection(&name)
-                        .map_err(ToolError::failed)?;
-                    db[key] =
-                        json!({"operation":"create_playlist","signature":{"name":name},"id":c.id});
+                    idempotency = Some(db);
+                }
+                if dry_run {
+                    return Ok(planned_change(
+                        "create_playlist",
+                        json!({"name":name,"reused":false}),
+                    ));
+                }
+                let playlist = self
+                    .store
+                    .create_collection(&name)
+                    .map_err(ToolError::failed)?;
+                if let Some(mut db) = idempotency {
+                    db[key] = json!({"operation":"create_playlist","signature":signature,"id":playlist.id});
                     self.store
                         .set_json_preference(IDEMPOTENCY_KEY, &db)
                         .map_err(ToolError::failed)?;
-                    self.notify_library();
-                    json!({"playlistId":c.id,"reused":false})
-                } else {
-                    let c = self
-                        .store
-                        .create_collection(&name)
-                        .map_err(ToolError::failed)?;
-                    self.notify_library();
-                    json!({"playlistId":c.id,"reused":false})
                 }
+                self.notify_library();
+                json!({"playlistId":playlist.id,"reused":false})
             }
             "add_tracks_to_playlist" => {
                 let _guard = self.mutations.lock().await;
+                let dry_run = dry_run_requested(&a)?;
                 let id = str_arg(&a, "playlistId", 300)?;
                 let mut ids = string_array(&a, "trackIds", 500)?;
                 let mut seen = std::collections::HashSet::new();
@@ -7348,7 +7358,14 @@ impl AutomationService {
                     if let Some(playlist_id) =
                         idempotent_id(&db, key, "add_tracks_to_playlist", &signature)?
                     {
-                        return Ok(json!({"playlistId":playlist_id,"reused":true}));
+                        return Ok(if dry_run {
+                            planned_change(
+                                "add_tracks_to_playlist",
+                                json!({"playlistId":playlist_id,"reused":true,"trackIdsToAdd":[]}),
+                            )
+                        } else {
+                            json!({"playlistId":playlist_id,"reused":true})
+                        });
                     }
                 }
                 let original = self
@@ -7373,21 +7390,23 @@ impl AutomationService {
                             })?,
                     );
                 }
-                let target_id = if self
+                let browser_snapshot = if self
                     .store
                     .is_browser_source_collection(&id)
                     .map_err(ToolError::failed)?
                 {
-                    let copied = self
-                        .store
-                        .create_collection(&format!("{} (Copy)", original.name))
-                        .map_err(ToolError::failed)?;
+                    let copy_name = format!("{} (Copy)", original.name);
+                    if copy_name.chars().count() > 120 {
+                        return Err(ToolError::failed(
+                            "Collection name must contain 1–120 characters",
+                        ));
+                    }
                     let snapshot = self
                         .store
                         .list_browser_imports()
                         .map_err(ToolError::failed)?
                         .into_iter()
-                        .find(|i| i.collection_id == id)
+                        .find(|import| import.collection_id == id)
                         .ok_or_else(|| ToolError {
                             code: "NOT_FOUND",
                             message: "No saved browser playlist snapshot was found".into(),
@@ -7397,6 +7416,29 @@ impl AutomationService {
                         .load_browser_import(&snapshot.id)
                         .map_err(ToolError::failed)?
                         .tracks;
+                    Some((copy_name, existing))
+                } else {
+                    None
+                };
+                if dry_run {
+                    let copy_name = browser_snapshot.as_ref().map(|(name, _)| name);
+                    let snapshot = browser_snapshot
+                        .as_ref()
+                        .map(|(_, tracks)| tracks.as_slice());
+                    let additions = playlist_dry_run_additions(&self.store, &id, &ts, snapshot)
+                        .map_err(ToolError::failed)?;
+                    return Ok(planned_change(
+                        "add_tracks_to_playlist",
+                        json!({
+                            "playlistId":id, "copyName":copy_name, "trackIdsToAdd":additions, "reused":false
+                        }),
+                    ));
+                }
+                let target_id = if let Some((copy_name, existing)) = browser_snapshot {
+                    let copied = self
+                        .store
+                        .create_collection(&copy_name)
+                        .map_err(ToolError::failed)?;
                     self.store
                         .replace_playlist_entries(&copied.id, &existing)
                         .map_err(ToolError::failed)?;
@@ -7818,6 +7860,17 @@ impl AutomationService {
                         ))
                     }
                 };
+                if dry_run_requested(&a)? {
+                    let settings = self.store.settings().map_err(ToolError::failed)?;
+                    return Ok(planned_change(
+                        "set_download_layout",
+                        json!({
+                            "previousLayout":settings.download_layout,
+                            "downloadLayout":layout,
+                            "changed":settings.download_layout != layout
+                        }),
+                    ));
+                }
                 let preferences = update_acquisition_preferences(&self.store, None, Some(layout))
                     .map_err(ToolError::failed)?;
                 let _ = self
@@ -7946,12 +7999,25 @@ impl AutomationService {
                 json!({"items":all.into_iter().skip(offset).take(limit).map(safe_job).collect::<Vec<_>>(),"offset":offset,"limit":limit,"total":total,"hasMore":offset.saturating_add(limit)<total})
             }
             "retry_download" => {
+                let job_id = str_arg(&a, "jobId", 300)?;
+                if dry_run_requested(&a)? {
+                    let job = self.store.get_job(&job_id).map_err(ToolError::failed)?;
+                    if !matches!(job.state.as_str(), "failed" | "cancelled" | "interrupted") {
+                        return Err(ToolError::failed(
+                            "Only failed, cancelled or interrupted jobs can be retried",
+                        ));
+                    }
+                    return Ok(planned_change(
+                        "retry_download",
+                        json!({
+                            "jobId":job.id, "previousState":job.state, "state":"queued", "progress":0,
+                            "providerValidationOnApply":true
+                        }),
+                    ));
+                }
                 let job = self
                     .acquisition
-                    .retry(
-                        &str_arg(&a, "jobId", 300)?,
-                        self.store.settings().map_err(ToolError::failed)?,
-                    )
+                    .retry(&job_id, self.store.settings().map_err(ToolError::failed)?)
                     .await
                     .map_err(ToolError::failed)?;
                 json!({"job":safe_job(job)})
@@ -8686,6 +8752,59 @@ fn acquisition_preferences(settings: &Settings) -> Value {
     json!({
         "liveBpmEnabled": settings.live_bpm_enabled,
         "downloadLayout": settings.download_layout,
+    })
+}
+
+fn dry_run_requested(arguments: &Value) -> Result<bool, ToolError> {
+    arguments.get("dryRun").map_or(Ok(false), |value| {
+        value
+            .as_bool()
+            .ok_or_else(|| ToolError::bad("dryRun must be a boolean"))
+    })
+}
+
+fn planned_change(operation: &str, plan: Value) -> Value {
+    json!({"dryRun":true,"operation":operation,"planned":plan})
+}
+
+fn playlist_dry_run_additions(
+    store: &Store,
+    playlist_id: &str,
+    tracks: &[Track],
+    copy_snapshot: Option<&[Track]>,
+) -> Result<Vec<String>, String> {
+    let requested: Vec<_> = tracks.iter().map(|track| track.id.as_str()).collect();
+    let base: Vec<_> = copy_snapshot
+        .unwrap_or_default()
+        .iter()
+        .map(|track| track.id.as_str())
+        .collect();
+    let membership = copy_snapshot.is_none().then_some(playlist_id);
+    store.with_backup_connection(|conn| {
+        let mut statement = conn.prepare(
+            "WITH snapshot(recording_id) AS MATERIALIZED (
+                SELECT COALESCE(l.recording_id,json_each.value) FROM json_each(?3)
+                LEFT JOIN catalog_listings l ON l.id=json_each.value
+             )
+             SELECT l.id,l.recording_id,
+               EXISTS(SELECT 1 FROM collection_members m WHERE m.collection_id=?2 AND m.recording_id=l.recording_id)
+               OR EXISTS(SELECT 1 FROM snapshot WHERE snapshot.recording_id=l.recording_id)
+             FROM json_each(?1) requested JOIN catalog_listings l ON l.id=requested.value
+             ORDER BY requested.key",
+        ).map_err(|error| error.to_string())?;
+        let rows = statement.query_map(
+            rusqlite::params![json!(requested).to_string(), membership, json!(base).to_string()],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?)),
+        ).map_err(|error| error.to_string())?;
+        let mut additions = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for row in rows {
+            let (listing, recording, already_present) = row.map_err(|error| error.to_string())?;
+            if !already_present && seen.insert(recording) {
+                additions.push(listing);
+            }
+        }
+        Ok(additions)
     })
 }
 
@@ -10365,6 +10484,10 @@ fn tool_definitions() -> Vec<Value> {
  "retry_download"|"cancel_download"=>(json!({"jobId":{"type":"string"}}),json!(["jobId"])),"download_jobs"|"analysis_status"=>(json!({"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!([])),"export_mixxx_playlist"=>(json!({"playlistId":{"type":"string"}}),json!(["playlistId"])),"analyze_library"=>(json!({"assetIds":{"type":"array","items":{"type":"string"}},"force":{"type":"boolean"}}),json!([])),_ => (json!({}),json!([]))};
  let mut input_schema=json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
  if name=="explain_playback_failure" { input_schema["oneOf"]=json!([{"required":["operationId"]},{"required":["historyEntryId"]}]); }
+ if matches!(name, "set_download_layout" | "add_tracks_to_playlist" | "create_playlist" | "retry_download") {
+    input_schema["properties"]["dryRun"]=json!({"type":"boolean","default":false,"description":"Return the planned change without applying it"});
+ }
+
  if name=="search_radio_stations" { input_schema["properties"]["query"]["maxLength"]=json!(100); input_schema["anyOf"]=json!([{"required":["query"]},{"required":["country"]},{"required":["tag"]}]); }
  if name=="interact_queue_ui" { let index=json!({"type":"integer","minimum":0,"maximum":199});input_schema=json!({"type":"object","oneOf":[
  {"type":"object","properties":{"action":{"const":"select"},"index":index,"modifier":{"enum":["none","ctrl","shift"]}},"required":["action","index","modifier"],"additionalProperties":false},
@@ -10911,6 +11034,84 @@ mod tests {
             json!({"requiresRefresh":true})
         );
         assert_eq!(stale["structuredContent"]["error"]["retryable"], false);
+    }
+
+    #[test]
+    fn dry_run_contract_marks_only_the_four_supported_manage_actions() {
+        assert!(!dry_run_requested(&json!({})).unwrap());
+        assert!(dry_run_requested(&json!({"dryRun":true})).unwrap());
+        assert!(!dry_run_requested(&json!({"dryRun":false})).unwrap());
+        assert!(dry_run_requested(&json!({"dryRun":"true"})).is_err());
+        let tools = tool_definitions();
+        let offered: std::collections::BTreeSet<_> = tools
+            .iter()
+            .filter(|tool| tool["inputSchema"]["properties"]["dryRun"]["type"] == "boolean")
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        for name in [
+            "set_download_layout",
+            "add_tracks_to_playlist",
+            "create_playlist",
+            "retry_download",
+        ] {
+            assert!(offered.contains(name));
+        }
+        assert!(!offered.contains("cancel_download"));
+        assert_eq!(
+            planned_change("create_playlist", json!({"name":"New playlist"})),
+            json!({
+                "dryRun":true,"operation":"create_playlist","planned":{"name":"New playlist"}
+            })
+        );
+    }
+
+    #[test]
+    fn dry_run_playlist_additions_preserve_rows_and_dedupe_recordings() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("dry-run.sqlite")).unwrap();
+        let playlist = store.create_collection("Existing").unwrap();
+        let track = |id: &str| Track {
+            id: format!("catalog:{id}"),
+            provider: "catalog".into(),
+            provider_id: id.into(),
+            title: id.into(),
+            ..Track::default()
+        };
+        let present = track("present");
+        let absent = track("absent");
+        let alias = track("alias");
+        for entry in [&present, &absent, &alias] {
+            store.save_track(entry).unwrap();
+        }
+        store
+            .add_to_collection(&playlist.id, std::slice::from_ref(&present))
+            .unwrap();
+        store
+            .merge_recordings(&absent.id, std::slice::from_ref(&alias.id))
+            .unwrap();
+        let entries = [present.clone(), absent.clone(), alias];
+        assert_eq!(
+            playlist_dry_run_additions(&store, &playlist.id, &entries, None).unwrap(),
+            [absent.id.clone()]
+        );
+        assert_eq!(
+            playlist_dry_run_additions(
+                &store,
+                &playlist.id,
+                &entries,
+                Some(std::slice::from_ref(&absent))
+            )
+            .unwrap(),
+            [present.id]
+        );
+        assert_eq!(
+            store
+                .list_tracks("collection", Some(&playlist.id))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(store.list_collections().unwrap().len(), 1);
     }
 
     #[test]
