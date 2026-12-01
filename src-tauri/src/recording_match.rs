@@ -5174,7 +5174,7 @@ fn build_comparison(
     ] {
         if meta[field]
             .as_str()
-            .is_some_and(|text| parse_text(text).parsing_incomplete)
+            .is_some_and(|text| parse_recording_text(text).parsing_incomplete)
         {
             let source = label.to_owned();
             if !incomplete_parsing_sources.contains(&source) {
@@ -5229,6 +5229,9 @@ fn build_comparison(
     );
     ComparisonFacts {
         dimensions,
+        topic_credit_superset_official,
+        topic_credit_superset_credits_covered,
+        candidate_version_is_plain,
         proof_strength,
         artists_exact,
         artists_flexible,
