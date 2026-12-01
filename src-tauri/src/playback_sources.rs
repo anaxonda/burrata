@@ -2861,12 +2861,17 @@ async fn resolve_inner(
             crate::artists::strip_unverified_lastfm_recording_proof(store, &mut effective_track);
             // Recover missing exact-catalog facts before spending scarce audio
             // extractions. Exact catalog IDs never authorize a different mix.
+            let missing_duration_prepass = automatic_source
+                && duration_prepass_needed(&effective_track, selected.is_some(), &settings);
+            let duration_prepass_deadline = PlaybackDeadline::at(deadline.cap(Duration::from_secs(2)));
             let early_catalog_refresh = should_refresh_incomplete_catalog(
                 &effective_track, selected.is_some(), &settings, Some(store),
             );
-            if early_catalog_refresh {
+            if early_catalog_refresh || missing_duration_prepass && supports_catalog_playback_refresh(&effective_track) {
                 effective_track = refresh_incomplete_catalog(
-                    effective_track, cancel.clone(), deadline, Some(store),
+                    effective_track, cancel.clone(),
+                    if missing_duration_prepass { duration_prepass_deadline } else { deadline },
+                    Some(store),
                     |request, progress| async move { acquisition.refresh_playback_catalog_track(&request, Some(&progress)).await },
                 ).await?;
             }
@@ -2936,10 +2941,11 @@ async fn resolve_inner(
                 && crate::traxsource_duration_proof::is_eligible(&prepared_track)
             {
                 let started = Instant::now();
-                let prepared = crate::traxsource_duration_proof::prepare(
-                    store, acquisition, &prepared_track, cancel.clone(),
-                    deadline.instant() - Duration::from_secs(8),
-                ).await;
+                let until = if missing_duration_prepass { duration_prepass_deadline.instant() }
+                    else { deadline.instant() - Duration::from_secs(8) };
+                let prepared = tokio::time::timeout_at(until, crate::traxsource_duration_proof::prepare(
+                    store, acquisition, &prepared_track, cancel.clone(), until,
+                )).await.unwrap_or(Ok(None));
                 if *cancel.borrow() {
                     return Err("Cancelled".into());
                 }
@@ -2968,7 +2974,8 @@ async fn resolve_inner(
                     effective_track = enriched;
                 } else if deadline.remaining() > Duration::from_secs(12) {
                     let started = Instant::now();
-                    let opportunity = PlaybackDeadline::after(Duration::from_secs(3));
+                    let opportunity = if missing_duration_prepass { duration_prepass_deadline }
+                        else { PlaybackDeadline::after(Duration::from_secs(3)) };
                     let _ = crate::artist_alias_lookup::lookup(acquisition, &effective_track, cancel.clone(), opportunity, trace).await;
                     if *cancel.borrow() { return Err("Cancelled".into()); }
                     if let Some(enriched) = crate::artist_alias_discovery::cached_identifier_track(store, &effective_track) {
@@ -2981,8 +2988,10 @@ async fn resolve_inner(
                 &effective_track,
                 selected.is_some(),
                 &settings,
-            )
-                && deadline.remaining() > Duration::from_secs(8)
+            ) && deadline.remaining() > Duration::from_secs(8)
+                || missing_duration_prepass
+                    && effective_track.duration_seconds.is_none()
+                    && !duration_prepass_deadline.remaining().is_zero()
             {
                 let started = Instant::now();
                 let catalog_duration_policy =
@@ -2991,12 +3000,15 @@ async fn resolve_inner(
                         flexible_options: settings.flexible_matching,
                     };
                 trace.event("catalog_duration_lookup_start", "other", json!({"catalogProvider":"independentCatalog"}));
-                let prepared = acquisition.prepare_catalog_duration_track(
-                    &effective_track,
-                    catalog_duration_policy,
-                    cancel.clone(),
-                    deadline.instant() - Duration::from_secs(8),
-                ).await;
+                let until = if missing_duration_prepass { duration_prepass_deadline.instant() }
+                    else { deadline.instant() - Duration::from_secs(8) };
+                let prepared = tokio::select! {
+                    biased;
+                    _ = wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
+                    lookup = tokio::time::timeout_at(until, acquisition.prepare_catalog_duration_track(
+                        &effective_track, catalog_duration_policy, cancel.clone(), until,
+                    )) => lookup.unwrap_or(Ok(None)),
+                };
                 if *cancel.borrow() || prepared.as_ref().is_err_and(|error| error == "Spotify recording verification was canceled") {
                     return Err("Cancelled".into());
                 }
@@ -3192,6 +3204,7 @@ async fn resolve_inner(
             let mut lastfm_has_normal_hints = effective_track.provenance["playbackLastfmCandidates"].is_object()
                 || effective_track.provenance["playbackLastfmMusicBrainzProof"].is_object();
             if (refresh_after_identity_rejection || refresh_after_empty_search)
+                && !missing_duration_prepass
                 && late_catalog_refresh_allowed(early_catalog_refresh, &effective_track)
                 && automatic_source && !*cancel.borrow() && !deadline.remaining().is_zero()
             {
@@ -4003,6 +4016,19 @@ where
 {
     let prepared_track = run_store_on_blocking_worker(|| {
         let mut prepared = reconcile_stale_local_asset(store, incoming, explicit_source)?;
+        if prepared.duration_seconds.is_none()
+            && prepared.provenance["manualFields"]["durationSeconds"] != true
+        {
+            if let Some(saved) = store.get_track(&prepared.id)? {
+                if saved.provenance["durationSource"] == "asset" {
+                    prepared.duration_seconds = saved.duration_seconds;
+                    if !prepared.provenance.is_object() {
+                        prepared.provenance = json!({});
+                    }
+                    prepared.provenance["durationSource"] = json!("asset");
+                }
+            }
+        }
         if !explicit_source
             && prepared.local_path.is_none()
             && exact_youtube_music_selection(&prepared)
@@ -5270,6 +5296,14 @@ pub(crate) fn source_resolution_is_pinned(
             track.provenance["sourceKind"].as_str(),
             Some("youtubeRadio" | "upload" | "uploaded" | "localUpload")
         )
+}
+
+fn duration_prepass_needed(track: &Track, selected: bool, settings: &Settings) -> bool {
+    track.duration_seconds.is_none()
+        && track.provenance["manualFields"]["durationSeconds"] != true
+        && track.local_path.is_none()
+        && track.playback_range.is_none()
+        && !source_resolution_is_pinned(track, selected, settings, true)
 }
 
 fn should_prepare_catalog_duration(track: &Track, selected: bool, settings: &Settings) -> bool {
@@ -16905,6 +16939,62 @@ mod tests {
             failure,
             "The reviewed portable playback provider is no longer configured"
         );
+    }
+
+    #[tokio::test]
+    async fn mi_gente_uses_deleted_assets_duration_in_first_identity_check() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("mi-gente.sqlite")).unwrap();
+        let track = Track {
+            id: "import:mi-gente".into(),
+            provider: "import".into(),
+            provider_id: "mi-gente".into(),
+            artist: "UNIBÄL".into(),
+            title: "Mi Gente (Extended Mix)".into(),
+            version: Some("Extended Mix".into()),
+            ..Track::default()
+        };
+        store.save_track(&track).unwrap();
+        let missing = directory.path().join("mi-gente.flac");
+        let mut asset = stored_asset("mi-gente-asset", &track, &missing);
+        asset.duration_seconds = Some(306.9);
+        store.save_asset(&asset).unwrap();
+
+        resolve_after_local_preflight(&store, &track, false, |prepared| async move {
+            assert_eq!(prepared.duration_seconds, Some(306.9));
+            assert_eq!(prepared.provenance["durationSource"], "asset");
+            assert!(prepared.local_path.is_none());
+            let candidate_id = "424242";
+            let mut candidate = Candidate {
+                provider: "soundcloud".into(),
+                id: format!("soundcloud:{candidate_id}"),
+                url: "https://soundcloud.com/cekuji/mi-gente-extended-mix".into(),
+                title: "Mi Gente (Extended Mix)".into(),
+                uploader: Some("UNIBÄL".into()),
+                ..Candidate::default()
+            };
+            let audio = acquisition::PreviewAudio {
+                url: "https://fixture.invalid/audio".into(),
+                mime_type: "audio/mpeg".into(),
+                codec: None, bitrate_kbps: None,
+                duration_seconds: Some(306.9),
+                source_metadata: Some(json!({"provider":"soundcloud","uploader":"UNIBÄL","track":"Mi Gente (Extended Mix)","artist":"UNIBÄL"})),
+                resolved_title: Some("Mi Gente (Extended Mix)".into()),
+                resolved_provider_id: Some(candidate_id.into()),
+                chapters: None,
+                selected_format_id: None,
+                selected_format_has_video: false,
+                expected_content_length: None,
+                provider_session: None,
+                headers: vec![],
+            };
+            let mut wrong = audio.clone();
+            wrong.resolved_title = Some("Mi Gente (Radio Edit)".into());
+            wrong.source_metadata.as_mut().unwrap()["track"] = json!("Mi Gente (Radio Edit)");
+            assert!(verify_resolved_identity(&prepared, &mut candidate.clone(), &wrong, true).is_none());
+            assert!(verify_resolved_identity(&prepared, &mut candidate, &audio, true).is_some());
+            Ok(())
+        }).await.unwrap();
     }
 
     #[test]

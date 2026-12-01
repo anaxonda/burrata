@@ -1300,6 +1300,7 @@ impl Store {
         }
         server_library::initialize(&conn)?;
         bookmarks::initialize(&conn)?;
+        backfill_asset_durations(&conn)?;
         // Cache budget checks and LRU eviction intentionally exclude library
         // rows. This partial covering index keeps those writes from scanning
         // protected payload pages as the cache grows.
@@ -9283,6 +9284,75 @@ pub(crate) fn local_asset_matches_request(
     local_matches::accepts_with_aliases(request, asset, settings, &aliases)
 }
 
+fn backfill_asset_durations(conn: &Connection) -> Result<()> {
+    const MARKER: &str = "migration.libraryAssetDuration.v1";
+    let applied: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key=?1)",
+            [MARKER],
+            |row| row.get(0),
+        )
+        .map_err(err)?;
+    if applied {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction().map_err(err)?;
+    tx.execute(
+        "WITH durations AS (
+           SELECT recording_id, MIN(json_extract(payload,'$.durationSeconds')) AS seconds
+           FROM local_assets
+           WHERE json_type(payload,'$.durationSeconds') IN ('real','integer')
+             AND json_extract(payload,'$.durationSeconds') BETWEEN 1 AND 86400
+             AND json_type(payload,'$.track.provenance.automaticExcerpt') IS NOT 'object'
+             AND json_type(payload,'$.track.provenance.chapter') IS NOT 'object'
+             AND json_type(payload,'$.track.playbackRange') IS NOT 'object'
+           GROUP BY recording_id
+           HAVING MAX(json_extract(payload,'$.durationSeconds'))
+                  - MIN(json_extract(payload,'$.durationSeconds')) <= 2
+         )
+         UPDATE catalog_listings AS listing
+         SET metadata=json_set(
+             CASE WHEN json_type(metadata,'$.provenance') IS 'object' THEN metadata
+                  ELSE json_set(metadata,'$.provenance',json_object()) END,
+             '$.durationSeconds',durations.seconds,'$.provenance.durationSource','asset')
+         FROM durations
+         WHERE durations.recording_id=listing.recording_id
+           AND json_extract(metadata,'$.durationSeconds') IS NULL
+           AND json_type(metadata,'$.playbackRange') IS NOT 'object'
+           AND json_type(metadata,'$.provenance.chapter') IS NOT 'object'
+           AND NOT EXISTS(SELECT 1 FROM recordings WHERE id=listing.recording_id
+                          AND json_type(manual_metadata,'$.durationSeconds') IS NOT NULL)",
+        [],
+    )
+    .map_err(err)?;
+    tx.execute(
+        "INSERT OR IGNORE INTO settings(key,value) VALUES(?1,'true')",
+        [MARKER],
+    )
+    .map_err(err)?;
+    tx.commit().map_err(err)
+}
+
+fn recover_asset_duration(track: &mut Track, asset: &LocalAsset) {
+    if track.duration_seconds.is_some()
+        || track.provenance["manualFields"]["durationSeconds"] == true
+        || track.playback_range.is_some()
+        || track.provenance["chapter"].is_object()
+        || asset.track.playback_range.is_some()
+        || asset.track.provenance["chapter"].is_object()
+        || asset.track.provenance["automaticExcerpt"].is_object()
+    {
+        return;
+    }
+    if let Some(duration) = asset
+        .duration_seconds
+        .filter(|d| (1.0..=86_400.0).contains(d))
+    {
+        track.duration_seconds = Some(duration);
+        track.provenance["durationSource"] = serde_json::json!("asset");
+    }
+}
+
 fn hydrate(conn: &Connection, track: Track) -> Result<Track> {
     let values: RecordingHydration = conn.query_row("SELECT r.favorite,r.disposition,r.manual_metadata FROM recordings r JOIN catalog_listings l ON l.recording_id=r.id WHERE l.id=?1", [&track.id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)?;
     let (track, manual) = apply_hydration_metadata(track, values)?;
@@ -9447,6 +9517,9 @@ fn finish_hydration(
                 serde_json::json!("shared exact recording policy");
         }
         let asset: LocalAsset = decode(payload)?;
+        if !cross_recording {
+            recover_asset_duration(&mut track, &asset);
+        }
         if asset.track.provenance["automaticExcerpt"].is_object() {
             if !track.provenance.is_object() {
                 track.provenance = serde_json::json!({});
@@ -17102,6 +17175,40 @@ mod tests {
             .unwrap();
         assert_eq!(legacy_total, 2);
         assert_eq!(legacy_all.len(), 2);
+    }
+
+    #[test]
+    fn asset_duration_migration_persists_missing_track_length_once() {
+        let (dir, store) = db();
+        let mut saved = track("asset-duration-mi-gente", "");
+        saved.duration_seconds = None;
+        store.save_track(&saved).unwrap();
+        let mut file = asset(
+            "duration-asset",
+            &saved,
+            &dir.path().join("deleted.flac"),
+            "duration-hash",
+        );
+        file.duration_seconds = Some(306.9);
+        store.save_asset(&file).unwrap();
+        let conn = store.lock_connection().unwrap();
+        conn.execute(
+            "DELETE FROM settings WHERE key='migration.libraryAssetDuration.v1'",
+            [],
+        )
+        .unwrap();
+        backfill_asset_durations(&conn).unwrap();
+        backfill_asset_durations(&conn).unwrap();
+        let metadata: String = conn
+            .query_row(
+                "SELECT metadata FROM catalog_listings WHERE id=?1",
+                [&saved.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let raw: Track = decode(metadata).unwrap();
+        assert_eq!(raw.duration_seconds, Some(306.9));
+        assert_eq!(raw.provenance["durationSource"], "asset");
     }
 
     #[test]
