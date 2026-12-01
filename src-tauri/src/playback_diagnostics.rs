@@ -583,6 +583,49 @@ pub(crate) fn extractor_error_summary(raw: &str) -> String {
         .collect()
 }
 
+/// Sanitize a provisional candidate title for diagnostic gate rows so future
+/// diagnoses can inspect title mismatches without live lookups, while stripping
+/// URLs, file paths, emails, query tokens, and control characters.
+pub(crate) fn sanitize_candidate_title(raw: &str) -> Option<String> {
+    const MAX_CHARS: usize = 160;
+    let mut words: Vec<String> = Vec::new();
+    for word in raw
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect::<String>()
+        .split_whitespace()
+        .take(64)
+    {
+        let lower = word.to_ascii_lowercase();
+        let is_windows_drive = word.as_bytes().get(1) == Some(&b':')
+            && word.as_bytes().first().is_some_and(u8::is_ascii_alphabetic);
+        let sensitive = lower.contains("://")
+            || lower.contains('@')
+            || word.starts_with('/')
+            || word.starts_with("~/")
+            || word.contains('\\')
+            || is_windows_drive
+            || [
+                "token=",
+                "sig=",
+                "key=",
+                "secret=",
+                "password=",
+                "cookie=",
+                "authorization=",
+            ]
+            .iter()
+            .any(|marker| lower.contains(marker));
+        let token = if sensitive { "[redacted]" } else { word };
+        if token != "[redacted]" || words.last().map(String::as_str) != Some("[redacted]") {
+            words.push(token.to_owned());
+        }
+    }
+    let joined: String = words.join(" ").chars().take(MAX_CHARS).collect();
+    let trimmed = joined.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 fn sanitize_detail_value(key: &str, value: &Value, depth: usize) -> Option<Value> {
     if depth > 2 {
         return None;
@@ -631,6 +674,9 @@ fn sanitize_detail_value(key: &str, value: &Value, depth: usize) -> Option<Value
     }
     if key == "sourcePageUrl" {
         return public_source_page(value.as_str()?).map(Value::String);
+    }
+    if key == "sanitizedCandidateTitle" && depth >= 2 {
+        return sanitize_candidate_title(value.as_str()?).map(Value::String);
     }
     if key == "extractorErrorSummary" {
         return Some(Value::String(extractor_error_summary(value.as_str()?)));
@@ -1977,6 +2023,7 @@ mod tests {
                 "sharedRelationship":"unresolved",
                 "sharedReasons":["extractorNeedsInspection"],
                 "sharedDimensions":dimensions,
+                "sanitizedCandidateTitle":"Uxía & Javier Ruibal https://cdn.example/private?token=secret /Users/alice/song.flac\nsecret=abc",
                 "title":"private candidate title",
                 "artist":"private candidate artist",
                 "url":"https://cdn.example/private?token=secret"
@@ -1998,6 +2045,10 @@ mod tests {
         assert_eq!(row["providerClass"], "youtube");
         assert_eq!(row["sharedAction"], "inspect");
         assert_eq!(row["sharedDimensions"]["artists"], "unknown");
+        assert_eq!(
+            row["sanitizedCandidateTitle"],
+            "Uxía & Javier Ruibal [redacted]"
+        );
         assert!(row.get("title").is_none());
         assert!(row.get("artist").is_none());
         assert!(row.get("url").is_none());
@@ -2006,9 +2057,17 @@ mod tests {
             "private candidate title",
             "private candidate artist",
             "secret",
+            "/Users/alice",
         ] {
             assert!(!encoded.contains(private));
         }
+
+        let bounded = sanitize_candidate_title(&format!("Song {}", "word ".repeat(60))).unwrap();
+        assert!(bounded.chars().count() <= 160);
+        assert_eq!(
+            sanitize_candidate_title("Uxía e Javier Ruival ''De tu casa a la mía''").as_deref(),
+            Some("Uxía e Javier Ruival ''De tu casa a la mía''")
+        );
 
         let mut payload = event(1);
         payload["phase"] = json!("candidate_gate_evidence_rows");

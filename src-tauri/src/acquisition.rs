@@ -2530,6 +2530,19 @@ fn playback_provider_query_cache_key(
     .to_string()
 }
 
+fn youtube_music_playback_query_cache_key(query: &str, result_limit: usize) -> String {
+    serde_json::json!([
+        "playback-provider-query-v1",
+        "youtube_music",
+        "songs",
+        query,
+        result_limit,
+        "youtube-music-anonymous-v1",
+        "anonymous-session",
+    ])
+    .to_string()
+}
+
 fn monochrome_playback_query_cache_key(profile: &str, query: &str) -> String {
     serde_json::json!([
         "playback-provider-query-v1",
@@ -4800,10 +4813,29 @@ fn completed_search_identity_fingerprint(track: &Track) -> Value {
     })
 }
 
+const YOUTUBE_MUSIC_OVERLAP_CAP: Duration = Duration::from_secs(2);
+const YOUTUBE_MUSIC_RESERVE_GRACE: Duration = Duration::from_millis(500);
+const YOUTUBE_MUSIC_GRACE_MIN_REMAINING: Duration = Duration::from_secs(5);
+
 fn optional_playback_research_budget(remaining: Duration) -> Duration {
     remaining
         .saturating_sub(PLAYBACK_EXTRACTION_RESERVE)
         .min(OPTIONAL_PLAYBACK_RESEARCH_MAX)
+}
+
+fn youtube_optional_catalog_eligible(track: &Track, providers: &[String]) -> bool {
+    providers.len() == 1
+        && providers[0] == "youtube"
+        && track.playback_range.is_none()
+        && !track.provenance["chapters"]
+            .as_array()
+            .is_some_and(|chapters| !chapters.is_empty())
+        && track.version.as_deref().is_none_or(|version| {
+            matches!(
+                crate::matching::normalize_version(version).as_str(),
+                "" | "original" | "original mix"
+            )
+        })
 }
 
 fn spotify_catalog_lookup_can_overlap(
@@ -4896,6 +4928,225 @@ where
     Ok((candidates, flat_complete && catalog_complete))
 }
 
+async fn cached_youtube_music_playback_candidates(
+    cache: &CandidateSearchCache,
+    track: &Track,
+    alternate_titles: &[String],
+    query: String,
+    cancel: watch::Receiver<bool>,
+    deadline: crate::playback_sources::PlaybackDeadline,
+) -> Result<Vec<Candidate>, String> {
+    cached_youtube_music_playback_candidates_with(
+        cache,
+        track,
+        alternate_titles,
+        query,
+        cancel,
+        deadline,
+        |query, cancel, deadline| async move {
+            crate::youtube_music::search_playback_candidates(
+                &query,
+                PLAYBACK_MUSIC_CATALOG_RESULT_LIMIT,
+                cancel,
+                deadline,
+            )
+            .await
+        },
+    )
+    .await
+}
+
+async fn cached_youtube_music_playback_candidates_with<F, Fut>(
+    cache: &CandidateSearchCache,
+    track: &Track,
+    alternate_titles: &[String],
+    query: String,
+    cancel: watch::Receiver<bool>,
+    deadline: crate::playback_sources::PlaybackDeadline,
+    load: F,
+) -> Result<Vec<Candidate>, String>
+where
+    F: FnOnce(String, watch::Receiver<bool>, crate::playback_sources::PlaybackDeadline) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<crate::youtube_music::YouTubeMusicItem>, String>>,
+{
+    let query_key =
+        youtube_music_playback_query_cache_key(&query, PLAYBACK_MUSIC_CATALOG_RESULT_LIMIT);
+    let response = cache
+        .get_or_search_provider_query_until(
+            query_key,
+            cancel.clone(),
+            Some(deadline.into()),
+            || async {
+                let items = load(query, cancel, deadline).await?;
+                let row_count = items.len();
+                let candidates = items
+                    .into_iter()
+                    .filter_map(|item| {
+                        let source_metadata = serde_json::to_value(&item).ok()?;
+                        Some(Candidate {
+                            id: format!("youtube:{}", item.id),
+                            provider: "youtube".into(),
+                            title: item.title,
+                            url: item.url,
+                            duration_seconds: item.duration_seconds,
+                            artwork_url: item.artwork_url,
+                            source_metadata: Some(source_metadata),
+                            ..Candidate::default()
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let parsed_count = candidates.len();
+                Ok(ProviderQueryResponse {
+                    candidates,
+                    completeness: ProviderQueryCompleteness::ReturnedPage {
+                        row_count,
+                        parsed_count,
+                        rejected_count: row_count.saturating_sub(parsed_count),
+                        reached_limit: row_count >= PLAYBACK_MUSIC_CATALOG_RESULT_LIMIT,
+                    },
+                })
+            },
+        )
+        .await?;
+    let items = response
+        .candidates
+        .into_iter()
+        .filter_map(|candidate| {
+            candidate
+                .source_metadata
+                .and_then(|value| serde_json::from_value(value).ok())
+        })
+        .collect::<Vec<crate::youtube_music::YouTubeMusicItem>>();
+    Ok(playback_music_catalog_candidates_with_title_alternatives(
+        track,
+        items,
+        alternate_titles,
+    ))
+}
+
+/// Run the YouTube Music song catalog search concurrently inside the unpinned
+/// YouTube web search so audio-only tracks are discovered without adding time
+/// before the first candidate or reducing the extraction reserve.
+async fn overlap_youtube_playback_search<F, C, CF>(
+    track: &Track,
+    flat: F,
+    catalog: C,
+    cancel: watch::Receiver<bool>,
+    deadline: crate::playback_sources::PlaybackDeadline,
+    observe_flat_batch: Option<Box<dyn FnOnce(Vec<Candidate>) + Send>>,
+) -> Result<(Vec<Candidate>, bool), String>
+where
+    F: std::future::Future<Output = Result<(Vec<Candidate>, bool), String>>,
+    C: FnOnce(tokio::time::Instant) -> CF,
+    CF: std::future::Future<Output = Result<OptionalPlaybackCatalogSearch, String>>,
+{
+    if *cancel.borrow() {
+        return Err("Cancelled".into());
+    }
+    let started = tokio::time::Instant::now();
+    let remaining = deadline.instant().saturating_duration_since(started);
+    if remaining.is_zero() {
+        return Err("Playback candidate search timed out".into());
+    }
+    let optional_budget = optional_playback_research_budget(remaining);
+    let catalog_budget = if optional_budget.is_zero() {
+        remaining.min(YOUTUBE_MUSIC_OVERLAP_CAP)
+    } else {
+        optional_budget.min(YOUTUBE_MUSIC_OVERLAP_CAP)
+    };
+    let catalog_deadline = started + catalog_budget;
+    let catalog = async {
+        let research_deadline = started + catalog_budget.saturating_sub(Duration::from_millis(25));
+        tokio::time::timeout_at(catalog_deadline, catalog(research_deadline))
+            .await
+            .unwrap_or_else(|_| Err("Optional playback catalog search timed out".into()))
+    };
+    tokio::pin!(flat, catalog);
+    let mut catalog_result: Option<Result<OptionalPlaybackCatalogSearch, String>> = None;
+    let (mut found, flat_complete) = tokio::select! {
+        biased;
+        _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => {
+            return Err("Cancelled".into());
+        }
+        result = &mut flat => result?,
+        result = &mut catalog => {
+            catalog_result = Some(result);
+            tokio::select! {
+                biased;
+                _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => {
+                    return Err("Cancelled".into());
+                }
+                result = &mut flat => result?,
+            }
+        }
+    };
+    if catalog_result.is_none() {
+        // Collect a catalog search that finished alongside flat without waiting
+        // past flat when no optional research budget remains above the reserve.
+        tokio::select! {
+            biased;
+            result = &mut catalog => {
+                catalog_result = Some(result);
+            }
+            else => {}
+        }
+    }
+    if found.iter().any(|candidate| {
+        crate::youtube_recording_metadata::preferred_album_locator(track, candidate)
+    }) {
+        if let Some(Ok(result)) = catalog_result {
+            found = merge_playback_candidate_rows(found, result.candidates);
+        }
+        return Ok((found, flat_complete));
+    }
+    let catalog_result = match catalog_result {
+        Some(result) => result,
+        None if optional_budget.is_zero() => {
+            let remaining_now = deadline
+                .instant()
+                .saturating_duration_since(tokio::time::Instant::now());
+            let grace = remaining_now
+                .saturating_sub(YOUTUBE_MUSIC_GRACE_MIN_REMAINING)
+                .min(YOUTUBE_MUSIC_RESERVE_GRACE);
+            if grace.is_zero() {
+                return Ok((found, false));
+            }
+            tokio::select! {
+                biased;
+                _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => {
+                    return Err("Cancelled".into());
+                }
+                result = tokio::time::timeout(grace, &mut catalog) => {
+                    match result {
+                        Ok(result) => result,
+                        Err(_) => return Ok((found, false)),
+                    }
+                }
+            }
+        }
+        None => {
+            if let Some(observe) = observe_flat_batch {
+                observe(found.clone());
+            }
+            tokio::select! {
+                biased;
+                _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => {
+                    return Err("Cancelled".into());
+                }
+                result = &mut catalog => result,
+            }
+        }
+    };
+    match catalog_result {
+        Ok(result) => {
+            found = merge_playback_candidate_rows(found, result.candidates);
+            Ok((found, flat_complete && result.complete))
+        }
+        Err(error) if *cancel.borrow() || error == "Cancelled" => Err("Cancelled".into()),
+        Err(_) => Ok((found, false)),
+    }
+}
+
 /// Complete the flat search before publishing its shared cache entry. The
 /// catalog supplies locators only; normal recording/identity gates still apply.
 async fn complete_playback_candidate_search<F, Fut>(
@@ -4979,18 +5230,7 @@ where
         return Err("Playback candidate search timed out".into());
     }
     let optional_budget = optional_playback_research_budget(deadline.remaining());
-    let optional_eligible = providers.len() == 1
-        && providers[0] == "youtube"
-        && track.playback_range.is_none()
-        && !track.provenance["chapters"]
-            .as_array()
-            .is_some_and(|chapters| !chapters.is_empty())
-        && track.version.as_deref().is_none_or(|version| {
-            matches!(
-                crate::matching::normalize_version(version).as_str(),
-                "" | "original" | "original mix"
-            )
-        })
+    let optional_eligible = youtube_optional_catalog_eligible(track, providers)
         // A classified caption (including a rejected live/cover alternative)
         // cannot establish that we have researched the album's official item.
         && !found.iter().any(|candidate| {
@@ -9897,19 +10137,18 @@ impl AcquisitionManager {
                             } else {
                                 queries.by_ref().collect()
                             };
-                            let mut search = |query: String, query_cancel| async move {
-                                let items = crate::youtube_music::search_playback_candidates(
-                                    &query,
-                                    PLAYBACK_MUSIC_CATALOG_RESULT_LIMIT,
-                                    query_cancel,
-                                    deadline,
-                                )
-                                .await?;
-                                Ok(playback_music_catalog_candidates_with_title_alternatives(
+                            let mut search = |query: String, query_cancel: watch::Receiver<bool>| {
+                                let query_deadline = crate::playback_sources::PlaybackDeadline::at(
+                                    catalog_research_deadline.min(deadline.instant()),
+                                );
+                                cached_youtube_music_playback_candidates(
+                                    &self.inner.search_cache,
                                     search_track,
-                                    items,
                                     alternate_titles,
-                                ))
+                                    query,
+                                    query_cancel,
+                                    query_deadline,
+                                )
                             };
                             let mut result = collect_optional_playback_catalog_candidates(
                                 first_pass,
@@ -9967,6 +10206,24 @@ impl AcquisitionManager {
                             catalog,
                             cancel.clone(),
                             deadline,
+                        )
+                        .await;
+                    }
+                    if youtube_optional_catalog_eligible(&search_track, provider_ids)
+                        && !crate::playback_sources::source_resolution_is_pinned(
+                            track,
+                            false,
+                            settings,
+                            true,
+                        )
+                    {
+                        return overlap_youtube_playback_search(
+                            &search_track,
+                            flat,
+                            catalog,
+                            cancel.clone(),
+                            deadline,
+                            observe_flat_batch,
                         )
                         .await;
                     }
@@ -15628,6 +15885,278 @@ mod tests {
             &["soundcloud".into()],
             &settings
         ));
+    }
+
+    #[tokio::test]
+    async fn youtube_overlap_runs_concurrently_under_eight_seconds_and_dedups_by_video_id() {
+        let track = Track {
+            artist: "Uxía, Javier Ruibal".into(),
+            title: "De Tu Casa a la Mía".into(),
+            duration_seconds: Some(235.0),
+            ..Track::default()
+        };
+        let (_cancel_tx, cancel) = idle_cancel();
+        let (catalog_started, wait_for_catalog) = tokio::sync::oneshot::channel();
+        let started = tokio::time::Instant::now();
+        let deadline = crate::playback_sources::PlaybackDeadline::after(
+            PLAYBACK_EXTRACTION_RESERVE - Duration::from_secs(2),
+        );
+        let duplicate_flat = Candidate {
+            id: "youtube:fjceceV21SA".into(),
+            provider: "youtube".into(),
+            title: "Uxía & Javier Ruibal".into(),
+            duration_seconds: Some(234.0),
+            ..Candidate::default()
+        };
+        let duplicate_catalog = Candidate {
+            id: "youtube:fjceceV21SA".into(),
+            provider: "youtube".into(),
+            title: "Uxía & Javier Ruibal".into(),
+            duration_seconds: Some(234.0),
+            source_metadata: Some(serde_json::json!({"playbackMusicCatalogCandidate": true})),
+            ..Candidate::default()
+        };
+        let official_audio = Candidate {
+            id: "youtube:BLgl1Ci6CTI".into(),
+            provider: "youtube".into(),
+            title: "De Tu Casa a la Mía".into(),
+            duration_seconds: Some(234.0),
+            source_metadata: Some(serde_json::json!({
+                "playbackMusicCatalogCandidate": true,
+                "catalogTitle": "De Tu Casa a la Mía",
+                "catalogArtist": "Uxía, Javier Ruibal",
+                "catalogDurationSeconds": 234.0,
+            })),
+            ..Candidate::default()
+        };
+        let (rows, complete) = overlap_youtube_playback_search(
+            &track,
+            async move {
+                wait_for_catalog.await.unwrap();
+                Ok((vec![duplicate_flat], true))
+            },
+            |research_deadline| async move {
+                assert!(research_deadline <= started + YOUTUBE_MUSIC_OVERLAP_CAP);
+                catalog_started.send(()).unwrap();
+                Ok(OptionalPlaybackCatalogSearch {
+                    candidates: vec![official_audio, duplicate_catalog],
+                    complete: true,
+                })
+            },
+            cancel,
+            deadline,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(complete);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows.iter()
+                .filter(|candidate| candidate.id == "youtube:fjceceV21SA")
+                .count(),
+            1
+        );
+        assert!(rows
+            .iter()
+            .any(|candidate| candidate.id == "youtube:BLgl1Ci6CTI"));
+        assert!(
+            deadline.remaining() >= PLAYBACK_EXTRACTION_RESERVE - Duration::from_secs(3),
+            "concurrent search must not consume extra time past the flat web search"
+        );
+    }
+
+    #[tokio::test]
+    async fn youtube_overlap_never_waits_past_flat_below_reserve_and_caps_above_reserve() {
+        let track = Track {
+            artist: "Uxía, Javier Ruibal".into(),
+            title: "De Tu Casa a la Mía".into(),
+            duration_seconds: Some(235.0),
+            ..Track::default()
+        };
+        let (_cancel_tx, cancel) = idle_cancel();
+        let flat_row = Candidate {
+            id: "youtube:fjceceV21SA".into(),
+            provider: "youtube".into(),
+            title: "Uxía & Javier Ruibal".into(),
+            duration_seconds: Some(234.0),
+            ..Candidate::default()
+        };
+        let started = tokio::time::Instant::now();
+        let (rows, complete) = tokio::time::timeout(
+            Duration::from_millis(250),
+            overlap_youtube_playback_search(
+                &track,
+                async { Ok((vec![flat_row.clone()], true)) },
+                |_| std::future::pending(),
+                cancel.clone(),
+                crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(4)),
+                None,
+            ),
+        )
+        .await
+        .expect("with <= 5s left, slow catalog work must not delay flat results")
+        .unwrap();
+        assert!(started.elapsed() < Duration::from_millis(200));
+        assert!(!complete);
+        assert_eq!(rows.len(), 1);
+
+        let grace_started = tokio::time::Instant::now();
+        let (stalled_rows, stalled_complete) = tokio::time::timeout(
+            Duration::from_millis(900),
+            overlap_youtube_playback_search(
+                &track,
+                async { Ok((vec![flat_row.clone()], true)) },
+                |_| std::future::pending(),
+                cancel.clone(),
+                crate::playback_sources::PlaybackDeadline::after(
+                    PLAYBACK_EXTRACTION_RESERVE - Duration::from_secs(1),
+                ),
+                None,
+            ),
+        )
+        .await
+        .expect("with > 5s left under the reserve, grace must stop after 500 ms")
+        .unwrap();
+        assert!(grace_started.elapsed() >= Duration::from_millis(450));
+        assert!(grace_started.elapsed() < Duration::from_millis(850));
+        assert!(!stalled_complete);
+        assert_eq!(stalled_rows.len(), 1);
+
+        let official_audio = Candidate {
+            id: "youtube:BLgl1Ci6CTI".into(),
+            provider: "youtube".into(),
+            title: "De Tu Casa a la Mía".into(),
+            duration_seconds: Some(234.0),
+            source_metadata: Some(serde_json::json!({
+                "playbackMusicCatalogCandidate": true,
+                "catalogTitle": "De Tu Casa a la Mía",
+                "catalogArtist": "Uxía, Javier Ruibal",
+                "catalogDurationSeconds": 234.0,
+            })),
+            ..Candidate::default()
+        };
+        let (grace_rows, grace_complete) = tokio::time::timeout(
+            Duration::from_millis(450),
+            overlap_youtube_playback_search(
+                &track,
+                async { Ok((vec![flat_row], true)) },
+                |_| async move {
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    Ok(OptionalPlaybackCatalogSearch {
+                        candidates: vec![official_audio],
+                        complete: true,
+                    })
+                },
+                cancel.clone(),
+                crate::playback_sources::PlaybackDeadline::after(
+                    PLAYBACK_EXTRACTION_RESERVE - Duration::from_secs(1),
+                ),
+                None,
+            ),
+        )
+        .await
+        .expect("with > 5s left under the reserve, 500 ms grace waits for YTM song results")
+        .unwrap();
+        assert!(grace_complete);
+        assert_eq!(grace_rows.len(), 2);
+        assert!(grace_rows
+            .iter()
+            .any(|candidate| candidate.id == "youtube:BLgl1Ci6CTI"));
+
+        let full_deadline = crate::playback_sources::PlaybackDeadline::after(
+            PLAYBACK_EXTRACTION_RESERVE + Duration::from_secs(5),
+        );
+        let full_started = tokio::time::Instant::now();
+        let _ = overlap_youtube_playback_search(
+            &track,
+            async { Ok((Vec::new(), true)) },
+            |research_deadline| async move {
+                assert!(research_deadline <= full_started + YOUTUBE_MUSIC_OVERLAP_CAP);
+                assert!(research_deadline <= full_deadline.instant() - PLAYBACK_EXTRACTION_RESERVE);
+                Ok(OptionalPlaybackCatalogSearch {
+                    candidates: Vec::new(),
+                    complete: true,
+                })
+            },
+            cancel,
+            full_deadline,
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn youtube_music_query_results_are_cached_per_query() {
+        let cache = CandidateSearchCache::default();
+        let track = Track {
+            artist: "Uxía, Javier Ruibal".into(),
+            title: "De Tu Casa a la Mía".into(),
+            duration_seconds: Some(235.0),
+            ..Track::default()
+        };
+        let (_cancel_tx, cancel) = idle_cancel();
+        let deadline = crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(10));
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let item = crate::youtube_music::YouTubeMusicItem {
+            id: "BLgl1Ci6CTI".into(),
+            title: "De Tu Casa a la Mía".into(),
+            artist: Some("Uxía, Javier Ruibal".into()),
+            album: Some("De Tu Casa a la Mía".into()),
+            duration_seconds: Some(234.0),
+            url: "https://music.youtube.com/watch?v=BLgl1Ci6CTI".into(),
+            artwork_url: None,
+            isrc: None,
+            views: None,
+            view_count_text: None,
+            artist_credits: vec![
+                crate::youtube_music::YouTubeMusicArtist {
+                    name: "Uxía".into(),
+                    provider_id: Some("UCpdZwQdIB6fbZTTDRS1gRNg".into()),
+                },
+                crate::youtube_music::YouTubeMusicArtist {
+                    name: "Javier Ruibal".into(),
+                    provider_id: Some("UC1111111111111111111111".into()),
+                },
+            ],
+            album_browse_id: Some("MPREb_TU3Zvy5Gnpy".into()),
+        };
+        let query = "Uxía Javier Ruibal De Tu Casa a la Mía".to_owned();
+        let first = cached_youtube_music_playback_candidates_with(
+            &cache,
+            &track,
+            &[],
+            query.clone(),
+            cancel.clone(),
+            deadline,
+            |_, _, _| {
+                let calls = &calls;
+                let item = item.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(vec![item])
+                }
+            },
+        )
+        .await
+        .unwrap();
+        let second = cached_youtube_music_playback_candidates_with(
+            &cache,
+            &track,
+            &[],
+            query,
+            cancel,
+            deadline,
+            |_, _, _| async { panic!("cached per-query YTM search must not call loader twice") },
+        )
+        .await
+        .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(first.len(), 1);
+        assert_eq!(second.len(), 1);
+        assert_eq!(first[0].id, "youtube:BLgl1Ci6CTI");
+        assert_eq!(second[0].id, "youtube:BLgl1Ci6CTI");
     }
 
     #[tokio::test]

@@ -9466,6 +9466,11 @@ impl CandidateGateEvidence {
             {
                 row["sourcePageUrl"] = json!(source_page_url);
             }
+            if let Some(sanitized_title) =
+                crate::playback_diagnostics::sanitize_candidate_title(&candidate.title)
+            {
+                row["sanitizedCandidateTitle"] = json!(sanitized_title);
+            }
             if let Some(shared) = shared_diagnostic {
                 row["sharedAction"] = json!(shared.action);
                 row["sharedRelationship"] = json!(shared.relationship);
@@ -16287,7 +16292,11 @@ mod tests {
         let serialized = serde_json::to_string(&evidence.candidate_rows).unwrap();
         assert!(!serialized.contains("private-fixture-id"));
         assert!(!serialized.contains("private-fixture-token"));
-        assert!(!serialized.contains("Can't Get You out of My Head"));
+        assert_eq!(
+            row["sanitizedCandidateTitle"],
+            "Kylie Minogue - Can't Get You out of My Head (Radio Edit)"
+        );
+        assert!(row.get("title").is_none());
         assert!(serialized.contains("https://www.youtube.com/watch?v=abcdefghijk"));
     }
 
@@ -16368,8 +16377,12 @@ mod tests {
             &json!({"counts":evidence.counts,"rows":evidence.candidate_rows}),
         )
         .unwrap();
-        assert!(!serialized.contains("Vgradena"));
-        assert!(!serialized.contains("Bulgarian State"));
+        assert_eq!(
+            row["sanitizedCandidateTitle"],
+            "Bulgarian State Radio & Television Female Vocal Choir - Vgradena Nevesta"
+        );
+        assert!(row.get("title").is_none());
+        assert!(row.get("artist").is_none());
         assert!(!serialized.contains("tracks.monochrome"));
         assert!(!serialized.contains("12345678901234567"));
 
@@ -16454,15 +16467,128 @@ mod tests {
         assert_eq!(first["recordingCanonicalMatch"], true);
         assert_eq!(first["confidenceClass"], "high");
         assert_eq!(first["descriptiveDurationWithinFiveSeconds"], true);
+        assert_eq!(
+            first["sanitizedCandidateTitle"],
+            "requested artist requested title private-token"
+        );
+        assert!(first.get("title").is_none());
+        assert!(first.get("url").is_none());
         let second = &evidence.candidate_rows[1];
         assert_eq!(second["accepted"], false);
         assert_eq!(second["confidenceClass"], "low");
         assert_eq!(second["descriptiveDurationWithinFiveSeconds"], false);
+        assert_eq!(second["sanitizedCandidateTitle"], "unrelated result");
         let serialized = serde_json::to_string(&evidence.candidate_rows).unwrap();
-        assert!(!serialized.contains("requested artist"));
-        assert!(!serialized.contains("requested title"));
-        assert!(!serialized.contains("private-token"));
-        assert!(!serialized.contains("unrelated result"));
+        assert!(!serialized.contains(&"a".repeat(50)));
+    }
+
+    #[test]
+    fn s3_gate_rejects_missing_song_title_video_and_accepts_official_audio_track() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        let track = Track {
+            id: "spotify:de-tu-casa-s3-fixture".into(),
+            provider: "spotify".into(),
+            provider_id: "de-tu-casa-s3-fixture".into(),
+            artist: "Uxía, Javier Ruibal".into(),
+            title: "De Tu Casa a la Mía".into(),
+            album: Some("De Tu Casa a la Mía".into()),
+            duration_seconds: Some(235.0),
+            ..Track::default()
+        };
+        let video_without_title = Candidate {
+            id: "youtube:fjceceV21SA".into(),
+            provider: "youtube".into(),
+            url: "https://www.youtube.com/watch?v=fjceceV21SA".into(),
+            title: "Uxía & Javier Ruibal".into(),
+            uploader: Some("Fefi Senlle".into()),
+            duration_seconds: Some(234.0),
+            confidence: "review".into(),
+            permission: "unknown".into(),
+            ..Candidate::default()
+        };
+        let official_audio = crate::acquisition::playback_music_catalog_candidate_for_search(
+            &track,
+            crate::youtube_music::YouTubeMusicItem {
+                id: "BLgl1Ci6CTI".into(),
+                title: "De Tu Casa a la Mía".into(),
+                artist: Some("Uxía, Javier Ruibal".into()),
+                album: Some("De Tu Casa a la Mía".into()),
+                duration_seconds: Some(234.0),
+                url: "https://music.youtube.com/watch?v=BLgl1Ci6CTI".into(),
+                artwork_url: None,
+                isrc: None,
+                views: None,
+                view_count_text: None,
+                artist_credits: vec![
+                    crate::youtube_music::YouTubeMusicArtist {
+                        name: "Uxía".into(),
+                        provider_id: Some("UCpdZwQdIB6fbZTTDRS1gRNg".into()),
+                    },
+                    crate::youtube_music::YouTubeMusicArtist {
+                        name: "Javier Ruibal".into(),
+                        provider_id: Some("UC1111111111111111111111".into()),
+                    },
+                ],
+                album_browse_id: Some("MPREb_TU3Zvy5Gnpy".into()),
+            },
+            &[],
+        )
+        .expect("official audio catalog track builds a candidate");
+
+        let (rejected_gate, rejected_shared) = policy_matching::evaluate_with_diagnostics(
+            &track,
+            &[],
+            &[],
+            None,
+            &video_without_title,
+            crate::recording_match::MatchLevel::Flexible,
+            &store,
+        );
+        assert!(!rejected_gate.path.accepted());
+        assert_eq!(
+            rejected_shared.dimensions.title,
+            crate::recording_match::Comparison::Conflict
+        );
+
+        let (accepted_gate, accepted_shared) = policy_matching::evaluate_with_diagnostics(
+            &track,
+            &[],
+            &[],
+            None,
+            &official_audio,
+            crate::recording_match::MatchLevel::Flexible,
+            &store,
+        );
+        assert!(accepted_gate.path.accepted());
+
+        let mut evidence = CandidateGateEvidence::default();
+        evidence.observe_with_proofs(
+            &track,
+            &[],
+            &[],
+            &video_without_title,
+            rejected_gate.path,
+            Some(&rejected_shared),
+        );
+        evidence.observe_with_proofs(
+            &track,
+            &[],
+            &[],
+            &official_audio,
+            accepted_gate.path,
+            Some(&accepted_shared),
+        );
+        assert_eq!(
+            evidence.candidate_rows[0]["sanitizedCandidateTitle"],
+            "Uxía & Javier Ruibal"
+        );
+        assert_eq!(evidence.candidate_rows[0]["accepted"], false);
+        assert_eq!(
+            evidence.candidate_rows[1]["sanitizedCandidateTitle"],
+            "De Tu Casa a la Mía"
+        );
+        assert_eq!(evidence.candidate_rows[1]["accepted"], true);
     }
 
     #[test]
