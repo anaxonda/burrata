@@ -67,6 +67,7 @@ pub(crate) enum Decision {
     Owned {
         evidence: Evidence,
         local_asset_id: String,
+        copies: usize,
     },
     NotOwned,
     Ambiguous,
@@ -242,6 +243,7 @@ pub(crate) async fn filter_owned_for_download(
             if let Decision::Owned {
                 evidence,
                 local_asset_id,
+                ..
             } = decision
             {
                 skipped.push(DownloadSkip {

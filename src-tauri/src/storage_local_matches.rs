@@ -420,7 +420,7 @@ pub(super) fn populate_available(conn: &Connection, settings: &Settings) -> Resu
 
 // Parse the stored metadata once per batch. Only the bounded matching rows
 // bring full payloads into Rust. A capped request is ambiguous even if one
-// visible row proves ownership: the omitted rows might contain another copy.
+// visible row proves ownership: omitted rows could change the count or identity.
 const OWNERSHIP_SQL: &str = r#"
 WITH asset_keys AS MATERIALIZED (
     SELECT a.rowid AS asset_row,
@@ -462,20 +462,24 @@ WITH asset_keys AS MATERIALIZED (
     FROM json_each(?1) request
 )
 SELECT c.request_index, json_array_length(c.asset_rows), a.id, a.path, a.payload,
-    r.favorite, r.disposition, r.manual_metadata
+    r.favorite, r.disposition, r.manual_metadata, a.recording_id, s.value
 FROM candidates c
 JOIN json_each(CASE WHEN json_array_length(c.asset_rows) = ?2
     THEN '[null]' ELSE c.asset_rows END) hit
 LEFT JOIN local_assets a ON a.rowid = hit.value
 LEFT JOIN recordings r ON r.id = a.recording_id
+LEFT JOIN settings s ON s.key = ('preferredAsset.' || a.recording_id)
 "#;
 
 impl Store {
     pub(crate) fn ownership_decisions(&self, queries: &[RecordingQuery]) -> Result<Vec<Decision>> {
-        let mut decisions = vec![Decision::NotOwned; queries.len()];
         if queries.is_empty() {
-            return Ok(decisions);
+            return Ok(Vec::new());
         }
+        let mut matches: Vec<_> = queries
+            .iter()
+            .map(|_| OwnershipMatches::default())
+            .collect();
         let keys: Vec<_> = queries
             .iter()
             .map(|query| {
@@ -503,11 +507,9 @@ impl Store {
         while let Some(row) = rows.next().map_err(err)? {
             let index: usize = row.get(0).map_err(err)?;
             let count: usize = row.get(1).map_err(err)?;
-            let decision = &mut decisions[index];
-            if count > CANDIDATE_LIMIT {
-                *decision = Decision::Ambiguous;
-            }
-            if *decision == Decision::Ambiguous {
+            let matches = &mut matches[index];
+            matches.ambiguous |= count > CANDIDATE_LIMIT;
+            if matches.ambiguous {
                 continue;
             }
             let path: String = row.get(3).map_err(err)?;
@@ -522,16 +524,110 @@ impl Store {
             );
             asset.track = apply_hydration_metadata(asset.track, values)?.0;
             if let Some(evidence) = ownership_evidence(&queries[index], &asset) {
-                *decision = match decision {
-                    Decision::NotOwned => Decision::Owned {
-                        evidence,
-                        local_asset_id: row.get(2).map_err(err)?,
-                    },
-                    _ => Decision::Ambiguous,
-                };
+                let id: String = row.get(2).map_err(err)?;
+                let recording_id: String = row.get(8).map_err(err)?;
+                let preferred: Option<String> = row.get(9).map_err(err)?;
+                let preferred = preferred.map(decode::<String>).transpose()?;
+                matches.add(recording_id, id, evidence, &asset, preferred.as_deref());
             }
         }
-        Ok(decisions)
+        Ok(matches
+            .into_iter()
+            .map(OwnershipMatches::decision)
+            .collect())
+    }
+}
+
+type AssetQuality = (bool, bool, u8, u32, u32);
+
+struct OwnedCopy {
+    id: String,
+    evidence: Evidence,
+    quality: AssetQuality,
+}
+
+#[derive(Default)]
+struct OwnershipMatches {
+    recording_id: Option<String>,
+    best: Option<OwnedCopy>,
+    copies: usize,
+    ambiguous: bool,
+}
+
+impl OwnershipMatches {
+    fn add(
+        &mut self,
+        recording_id: String,
+        id: String,
+        evidence: Evidence,
+        asset: &LocalAsset,
+        preferred: Option<&str>,
+    ) {
+        if self
+            .recording_id
+            .as_ref()
+            .is_some_and(|known| *known != recording_id)
+        {
+            self.ambiguous = true;
+            return;
+        }
+        self.recording_id = Some(recording_id);
+        self.copies += 1;
+        let quality = asset_quality(asset, preferred == Some(id.as_str()));
+        if self
+            .best
+            .as_ref()
+            .is_none_or(|best| quality > best.quality || (quality == best.quality && id < best.id))
+        {
+            self.best = Some(OwnedCopy {
+                id,
+                evidence,
+                quality,
+            });
+        }
+    }
+
+    fn decision(self) -> Decision {
+        if self.ambiguous {
+            return Decision::Ambiguous;
+        }
+        match self.best {
+            Some(best) => Decision::Owned {
+                evidence: best.evidence,
+                local_asset_id: best.id,
+                copies: self.copies,
+            },
+            None => Decision::NotOwned,
+        }
+    }
+}
+
+/// Honor a saved preference first. For lossless copies compare bit depth
+/// and sample rate. For lossy copies use encoded bitrate, not file size.
+fn asset_quality(asset: &LocalAsset, preferred: bool) -> AssetQuality {
+    let codec = asset.final_codec.to_ascii_lowercase();
+    let lossless = matches!(
+        codec.as_str(),
+        "flac" | "alac" | "wav" | "aiff" | "wavpack" | "ape"
+    ) || codec.starts_with("pcm_");
+    let bitrate = asset
+        .final_bitrate
+        .filter(|rate| {
+            rate.is_finite()
+                && *rate > 0.
+                && asset.bitrate_origin.as_deref() != Some("file-size-estimate")
+        })
+        .unwrap_or_default() as u32;
+    if lossless {
+        (
+            preferred,
+            true,
+            asset.bit_depth.unwrap_or_default(),
+            asset.sample_rate.unwrap_or_default(),
+            0,
+        )
+    } else {
+        (preferred, false, 0, 0, bitrate)
     }
 }
 
@@ -634,17 +730,23 @@ mod ownership_tests {
         }
     }
 
-    fn add_copy(store: &Store, directory: &Path, id: &str) -> std::path::PathBuf {
-        let path = directory.join(format!("{id}.flac"));
+    fn add_copy(
+        store: &Store,
+        directory: &Path,
+        id: &str,
+        track_id: &str,
+        codec: &str,
+    ) -> std::path::PathBuf {
+        let path = directory.join(format!("{id}.{codec}"));
         std::fs::write(&path, b"registered fixture").unwrap();
         store
             .save_asset(&LocalAsset {
                 id: id.into(),
-                recording_id: "bandcamp:download".into(),
+                recording_id: format!("bandcamp:{track_id}"),
                 path: path.to_string_lossy().into_owned(),
                 hash: id.into(),
-                source_codec: "flac".into(),
-                final_codec: "flac".into(),
+                source_codec: codec.into(),
+                final_codec: codec.into(),
                 source_bitrate: None,
                 final_bitrate: None,
                 sample_rate: None,
@@ -655,9 +757,9 @@ mod ownership_tests {
                 bitrate_origin: None,
                 processing: "copied".into(),
                 track: Track {
-                    id: "bandcamp:download".into(),
+                    id: format!("bandcamp:{track_id}"),
                     provider: "bandcamp".into(),
-                    provider_id: "download".into(),
+                    provider_id: track_id.into(),
                     isrc: Some("US-ABC-24-12345".into()),
                     ..request(180.0, "Example Artist", None).track
                 },
@@ -670,7 +772,7 @@ mod ownership_tests {
     fn ownership_batch_checks_cross_provider_identifiers_editions_and_namesakes() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
-        add_copy(&store, directory.path(), "copy");
+        add_copy(&store, directory.path(), "copy", "download", "flac");
         let decisions = store
             .ownership_decisions(&[
                 request(180.0, "Example Artist", Some("USABC2412345")),
@@ -684,11 +786,13 @@ mod ownership_tests {
             vec![
                 Decision::Owned {
                     evidence: Evidence::Isrc,
-                    local_asset_id: "copy".into()
+                    local_asset_id: "copy".into(),
+                    copies: 1
                 },
                 Decision::Owned {
                     evidence: Evidence::ExactPolicy,
-                    local_asset_id: "copy".into()
+                    local_asset_id: "copy".into(),
+                    copies: 1
                 },
                 Decision::NotOwned,
                 Decision::NotOwned,
@@ -697,28 +801,64 @@ mod ownership_tests {
     }
 
     #[test]
-    fn ownership_batch_distinguishes_multiple_present_copies_from_deleted_files() {
+    fn ownership_batch_prefers_the_selected_copy_and_counts_only_present_files() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
-        let first = add_copy(&store, directory.path(), "first");
-        let second = add_copy(&store, directory.path(), "second");
+        let flac = add_copy(&store, directory.path(), "flac-copy", "download", "flac");
+        let mp3 = add_copy(&store, directory.path(), "mp3-copy", "download", "mp3");
+        let queries = [request(180.0, "Example Artist", Some("USABC2412345"))];
+        let owned = |id: &str, copies| {
+            [Decision::Owned {
+                evidence: Evidence::Isrc,
+                local_asset_id: id.into(),
+                copies,
+            }]
+        };
+        assert_eq!(
+            store.ownership_decisions(&queries).unwrap(),
+            owned("flac-copy", 2)
+        );
+        store
+            .set_preferred_track_file("bandcamp:download", "mp3-copy")
+            .unwrap();
+        assert_eq!(
+            store.ownership_decisions(&queries).unwrap(),
+            owned("mp3-copy", 2)
+        );
+        std::fs::remove_file(mp3).unwrap();
+        assert_eq!(
+            store.ownership_decisions(&queries).unwrap(),
+            owned("flac-copy", 1)
+        );
+        std::fs::remove_file(flac).unwrap();
+        assert_eq!(
+            store.ownership_decisions(&queries).unwrap(),
+            [Decision::NotOwned]
+        );
+    }
+
+    #[test]
+    fn ownership_batch_keeps_distinct_recordings_ambiguous() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        add_copy(
+            &store,
+            directory.path(),
+            "first-copy",
+            "first-edition",
+            "flac",
+        );
+        add_copy(
+            &store,
+            directory.path(),
+            "second-copy",
+            "second-edition",
+            "flac",
+        );
         let queries = [request(180.0, "Example Artist", Some("USABC2412345"))];
         assert_eq!(
             store.ownership_decisions(&queries).unwrap(),
             [Decision::Ambiguous]
-        );
-        std::fs::remove_file(first).unwrap();
-        assert_eq!(
-            store.ownership_decisions(&queries).unwrap(),
-            [Decision::Owned {
-                evidence: Evidence::Isrc,
-                local_asset_id: "second".into(),
-            }]
-        );
-        std::fs::remove_file(second).unwrap();
-        assert_eq!(
-            store.ownership_decisions(&queries).unwrap(),
-            [Decision::NotOwned]
         );
     }
 }
