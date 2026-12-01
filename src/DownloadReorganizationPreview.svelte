@@ -65,8 +65,8 @@
 </script>
 
 <details class="download-preview">
-  <summary>Move existing downloads to the Lidarr / Jellyfin layout</summary>
-  <p>Preview paths for registered downloads. To use the same layout for new downloads, choose Lidarr / Jellyfin under Folder layout.</p>
+  <summary>Move existing downloads to the Artist / Album (Year) / Track layout</summary>
+  <p>Preview paths for registered downloads. To use the same layout for new downloads, choose Artist / Album (Year) / Track under Folder layout.</p>
   <button type="button" onclick={() => void load()} disabled={busy}>{busy ? "Preparing preview…" : rows ? "Refresh preview" : "Preview paths"}</button>
   {#if error}<p role="alert">{error}</p>{/if}
   {#if notice}<p role="status">{notice}</p>{/if}

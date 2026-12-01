@@ -8623,7 +8623,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         const next: Settings = { ...settings };
         if (typeof preferences?.liveBpmEnabled === "boolean") next.liveBpmEnabled = preferences.liveBpmEnabled;
         if (preferences?.downloadLayout === "flat" || preferences?.downloadLayout === "artistAlbum" || preferences?.downloadLayout === "playlist" || preferences?.downloadLayout === "lidarrJellyfin") {
-          next.downloadLayout = preferences.downloadLayout;
+          next.downloadLayout = preferences.downloadLayout === "artistAlbum" ? "lidarrJellyfin" : preferences.downloadLayout;
         }
         settings = next;
       });
@@ -9720,12 +9720,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
               <button type="button" disabled={busy>0} onclick={() => void undoRelocateMovedFolder()}>Undo last relink ({relocateUndoSummary.movedCount})</button>
             {/if}
           </SettingRow>
-          <SettingRow label="Folder layout" hint={settings.downloadLayout === "flat" ? "Music/Artist - Title.ext" : settings.downloadLayout === "playlist" ? "Music/Playlists/Name/Artist - Title.ext" : settings.downloadLayout === "artistAlbum" ? "Music/Artist/Album/Artist - Title.ext" : "Music/Album Artist/Album (Year)/01 - Title.ext"} infoLabel="About folder layout" info="Playlist folders apply to downloads started from a saved local playlist. Other downloads use Artist and album when Playlist first is selected. This setting applies to new downloads.">
-            <select id="download-layout-setting" aria-label="Download folder layout" value={settings.downloadLayout ?? "lidarrJellyfin"} onchange={(event) => { settings.downloadLayout = event.currentTarget.value as Settings["downloadLayout"]; void saveSettingsFields(["downloadLayout"], "Download folder layout saved."); }}>
-              <option value="lidarrJellyfin">Lidarr / Jellyfin</option>
-              <option value="flat">Flat</option>
-              <option value="artistAlbum">Artist and album</option>
-              <option value="playlist">Playlist first</option>
+          <SettingRow label="Folder layout" hint={settings.downloadLayout === "flat" ? "Music/Artist - Title.ext (all files in one folder)" : settings.downloadLayout === "playlist" ? "Music/Playlists/Name/Artist - Title.ext (playlist folders)" : "Music/Album Artist/Album (Year)/01 - Title.ext · works with Lidarr, Jellyfin, Plex and Navidrome"} infoLabel="About folder layout" info="Playlist folders apply to downloads started from a saved local playlist. Organized folder layout applies when no playlist folder is active. This setting applies to new downloads.">
+            <select id="download-layout-setting" aria-label="Download folder layout" value={settings.downloadLayout === "artistAlbum" ? "lidarrJellyfin" : (settings.downloadLayout ?? "lidarrJellyfin")} onchange={(event) => { settings.downloadLayout = event.currentTarget.value as Settings["downloadLayout"]; void saveSettingsFields(["downloadLayout"], "Download folder layout saved."); }}>
+              <option value="lidarrJellyfin">Artist / Album (Year) / Track</option>
+              <option value="playlist">Playlist folders</option>
+              <option value="flat">Flat (all files in one folder)</option>
             </select>
           </SettingRow>
           <DownloadReorganizationPreview preview={() => call("preview_download_reorganization")} apply={async request => {

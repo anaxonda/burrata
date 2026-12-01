@@ -5295,7 +5295,10 @@ fn sanitize_application(value: &Value) -> Value {
 }
 fn safe_setting_value(key: &str, value: &Value) -> bool {
     match key {
-        "downloadLayout" => matches!(value.as_str(), Some("flat" | "artistAlbum" | "playlist")),
+        "downloadLayout" => matches!(
+            value.as_str(),
+            Some("flat" | "artistAlbum" | "playlist" | "lidarrJellyfin")
+        ),
         "playlistMirroringEnabled" => value.is_boolean(),
         "compactPlaybackBar" => value.is_boolean(),
         "matchingLevel" => matches!(

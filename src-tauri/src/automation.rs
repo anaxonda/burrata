@@ -7624,9 +7624,8 @@ impl AutomationService {
             "set_download_layout" => {
                 let layout = match str_arg(&a, "layout", 32)?.as_str() {
                     "flat" => DownloadLayout::Flat,
-                    "artistAlbum" => DownloadLayout::ArtistAlbum,
                     "playlist" => DownloadLayout::Playlist,
-                    "lidarrJellyfin" => DownloadLayout::LidarrJellyfin,
+                    "artistAlbum" | "lidarrJellyfin" => DownloadLayout::LidarrJellyfin,
                     _ => {
                         return Err(ToolError::bad(
                             "layout must be flat, artistAlbum, playlist, or lidarrJellyfin",

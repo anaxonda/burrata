@@ -1749,7 +1749,8 @@ impl Store {
             return Ok(settings);
         };
         let value: serde_json::Value = decode(raw)?;
-        let migration = value.get("flexibleMatching").is_none();
+        let migration = value.get("flexibleMatching").is_none()
+            || value.get("downloadLayout").and_then(|v| v.as_str()) == Some("artistAlbum");
         let mut settings = Settings::from_persisted_value(value)?;
         normalize_streaming_fallback_policy(&mut settings)?;
         if migration {
@@ -1767,6 +1768,9 @@ impl Store {
         settings.validate_playback_preferences()?;
         crate::playlist_sync::validate_dj_xml_target_root(&settings.dj_xml_target_music_root)?;
         let mut settings = settings.clone();
+        if settings.download_layout == crate::models::DownloadLayout::ArtistAlbum {
+            settings.download_layout = crate::models::DownloadLayout::LidarrJellyfin;
+        }
         // Exact is internal; a user setting is Strict or Flexible.
         settings.matching_level = settings.matching_level.user_mode();
         normalize_streaming_fallback_policy(&mut settings)?;

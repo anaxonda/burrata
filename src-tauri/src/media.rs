@@ -1319,6 +1319,9 @@ fn file_stem(track: &Track) -> String {
 }
 
 fn album_publication_artist(track: &Track) -> &str {
+    if compilation_credit(track) {
+        return "Various Artists";
+    }
     track
         .album_artist
         .as_deref()
@@ -1347,7 +1350,112 @@ fn musicbrainz_publication_id<'a>(track: &'a Track, field: &str) -> Option<&'a s
         .filter(|id| crate::spotify_mb_crosswalk::valid_mbid(id))
 }
 
-fn release_folder(track: &Track) -> String {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditionKind {
+    Mbid,
+    Ytm,
+    Spotify,
+}
+
+fn release_edition_identity(track: &Track) -> Option<(EditionKind, String)> {
+    if let Some(id) = musicbrainz_publication_id(track, "releaseId")
+        .or_else(|| musicbrainz_publication_id(track, "musicbrainzReleaseId"))
+        .or_else(|| {
+            track.provenance["embeddedIdentifiers"]["musicbrainzReleaseId"]
+                .as_str()
+                .filter(|id| crate::spotify_mb_crosswalk::valid_mbid(id))
+        })
+    {
+        return Some((EditionKind::Mbid, id.to_ascii_lowercase()));
+    }
+    if track.provenance["catalogProvider"] == "youtube-music" {
+        if let Some(id) = track.provenance["albumBrowseId"]
+            .as_str()
+            .filter(|id| crate::youtube_music::valid_playback_album_id(id))
+        {
+            return Some((EditionKind::Ytm, format!("ytm:{id}")));
+        }
+    }
+    if track.provider == "spotify" {
+        if let Some(id) = track.provenance["recordingContext"]["albumId"]
+            .as_str()
+            .filter(|id| crate::spotify_mb_crosswalk::valid_spotify_id(id))
+        {
+            return Some((EditionKind::Spotify, format!("spotify:{id}")));
+        }
+    }
+    None
+}
+
+fn release_disambiguation(track: &Track) -> Option<&str> {
+    track.provenance["releaseDisambiguation"]
+        .as_str()
+        .or_else(|| track.provenance["albumDisambiguation"].as_str())
+        .or_else(|| track.provenance["disambiguation"].as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn edition_short_tag(kind: EditionKind, id: &str, prefix_chars: usize) -> String {
+    let raw = match kind {
+        EditionKind::Mbid => id,
+        EditionKind::Ytm => id.strip_prefix("ytm:").unwrap_or(id),
+        EditionKind::Spotify => id.strip_prefix("spotify:").unwrap_or(id),
+    };
+    let short: String = raw.chars().take(prefix_chars).collect();
+    match kind {
+        EditionKind::Mbid => safe_component(&short),
+        EditionKind::Ytm => format!("ytm-{}", safe_component(&short)),
+        EditionKind::Spotify => format!("spotify-{}", safe_component(&short)),
+    }
+}
+
+fn audio_file_release_mbid(path: &Path) -> Option<String> {
+    let tagged = Probe::open(path)
+        .ok()?
+        .guess_file_type()
+        .ok()?
+        .read()
+        .ok()?;
+    let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
+    tag.get_string(&ItemKey::MusicBrainzReleaseId)
+        .map(str::trim)
+        .filter(|id| crate::spotify_mb_crosswalk::valid_mbid(id))
+        .map(str::to_ascii_lowercase)
+}
+
+fn folder_collides_with_edition(
+    folder: &Path,
+    my_kind: EditionKind,
+    my_id: &str,
+    planned_editions: Option<&std::collections::HashMap<PathBuf, String>>,
+) -> bool {
+    if let Some(planned) = planned_editions.and_then(|map| map.get(folder)) {
+        if !planned.eq_ignore_ascii_case(my_id) {
+            return true;
+        }
+    }
+    if !folder.is_dir() || my_kind != EditionKind::Mbid {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(folder) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() || !crate::is_supported_import_audio(&path) {
+            continue;
+        }
+        if let Some(existing_mbid) = audio_file_release_mbid(&path) {
+            if !existing_mbid.eq_ignore_ascii_case(my_id) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn base_release_folder(track: &Track) -> String {
     let title = track
         .album
         .as_deref()
@@ -1357,28 +1465,58 @@ fn release_folder(track: &Track) -> String {
     if let Some(year) = release_year(track) {
         folder.push_str(&format!(" ({year})"));
     }
-    // A stable edition ID keeps same-year releases separate, even when
-    // downloads arrive in batches that do not overlap in track positions.
-    if let Some(id) = musicbrainz_publication_id(track, "releaseId")
-        .or_else(|| musicbrainz_publication_id(track, "musicbrainzReleaseId"))
-    {
-        folder.push_str(&format!(" [mbid-{}]", id.to_ascii_lowercase()));
-    } else if track.provenance["catalogProvider"] == "youtube-music" {
-        if let Some(id) = track.provenance["albumBrowseId"]
-            .as_str()
-            .filter(|id| crate::youtube_music::valid_playback_album_id(id))
-        {
-            folder.push_str(&format!(" [ytm-{}]", safe_component(id)));
+    folder
+}
+
+fn resolve_release_folder(
+    artist_directory: &Path,
+    track: &Track,
+    mut planned_editions: Option<&mut std::collections::HashMap<PathBuf, String>>,
+) -> String {
+    let base = base_release_folder(track);
+    let Some((kind, edition_id)) = release_edition_identity(track) else {
+        return base;
+    };
+    let plain_path = artist_directory.join(&base);
+    if !folder_collides_with_edition(&plain_path, kind, &edition_id, planned_editions.as_deref()) {
+        if let Some(map) = planned_editions.as_deref_mut() {
+            map.insert(plain_path, edition_id);
         }
-    } else if track.provider == "spotify" {
-        if let Some(id) = track.provenance["recordingContext"]["albumId"]
-            .as_str()
-            .filter(|id| crate::spotify_mb_crosswalk::valid_spotify_id(id))
-        {
-            folder.push_str(&format!(" [spotify-{id}]"));
+        return base;
+    }
+    if let Some(disambig) = release_disambiguation(track) {
+        let candidate_name = safe_component(&format!("{base} ({disambig})"));
+        let candidate_path = artist_directory.join(&candidate_name);
+        if !folder_collides_with_edition(
+            &candidate_path,
+            kind,
+            &edition_id,
+            planned_editions.as_deref(),
+        ) {
+            if let Some(map) = planned_editions.as_deref_mut() {
+                map.insert(candidate_path, edition_id);
+            }
+            return candidate_name;
         }
     }
-    folder
+    for prefix_len in [8usize, 12, edition_id.len()] {
+        let suffix = edition_short_tag(kind, &edition_id, prefix_len);
+        let candidate_name = safe_component(&format!("{base} [{suffix}]"));
+        let candidate_path = artist_directory.join(&candidate_name);
+        if !folder_collides_with_edition(
+            &candidate_path,
+            kind,
+            &edition_id,
+            planned_editions.as_deref(),
+        ) {
+            if let Some(map) = planned_editions.as_deref_mut() {
+                map.insert(candidate_path, edition_id);
+            }
+            return candidate_name;
+        }
+    }
+    let suffix = edition_short_tag(kind, &edition_id, edition_id.len());
+    safe_component(&format!("{base} [{suffix}]"))
 }
 
 fn verified_release_cover(track: &Track) -> bool {
@@ -1417,14 +1555,12 @@ fn publish_release_cover(stage: &Path, audio_path: &Path, cover: &[u8]) -> std::
 }
 
 fn numbered_publication_stem(track: &Track) -> String {
-    let Some(number) = track.track_number.filter(|number| *number > 0) else {
-        return file_stem(track);
-    };
+    let number = track.track_number.filter(|number| *number > 0).unwrap_or(1);
     let disc = if track.disc_total.is_some_and(|total| total > 1)
         || track.disc_number.is_some_and(|number| number > 1)
     {
         format!(
-            "{}-",
+            "{:02}-",
             track.disc_number.filter(|number| *number > 0).unwrap_or(1)
         )
     } else {
@@ -1435,10 +1571,12 @@ fn numbered_publication_stem(track: &Track) -> String {
     } else {
         String::new()
     };
-    format!(
-        "{disc}{number:02} - {artist}{}",
-        safe_component(&publication_title(track))
-    )
+    let prefix = format!("{disc}{number:02} - {artist}");
+    let mut title = safe_component(&publication_title(track));
+    while prefix.len() + title.len() + " [take 999].flac".len() > 255 && !title.is_empty() {
+        title.pop();
+    }
+    format!("{prefix}{title}")
 }
 
 #[cfg(test)]
@@ -1446,7 +1584,13 @@ mod compatible_download_layout_tests {
     use super::*;
 
     #[test]
-    fn album_paths_preserve_disc_order_and_distinct_same_year_editions() {
+    fn album_paths_preserve_disc_order_and_disambiguate_only_on_real_mbid_collision() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mbid_1 = "00000000-0000-4000-8000-000000000001";
+        let mbid_2 = "11111111-0000-4000-8000-000000000002";
+        let mbid_3 = "22222222-0000-4000-8000-000000000003";
+
         let mut track = Track {
             artist: "Band".into(),
             title: "Song".into(),
@@ -1456,24 +1600,64 @@ mod compatible_download_layout_tests {
             disc_number: Some(1),
             disc_total: Some(2),
             provenance: serde_json::json!({
-                "catalogProvider": "musicbrainz", "releaseId": "00000000-0000-4000-8000-000000000001",
+                "catalogProvider": "musicbrainz", "releaseId": mbid_1,
             }),
             ..Track::default()
         };
-        let root = Path::new("Music");
-        let first = publication_directory(root, &track, DownloadLayout::LidarrJellyfin, None);
-        assert_eq!(
-            first,
-            root.join("Band")
-                .join("Album (2000) [mbid-00000000-0000-4000-8000-000000000001]")
-        );
-        assert_eq!(numbered_publication_stem(&track), "1-05 - Song");
+        // Plain Album (Year) when there is no collision on disk.
+        let first_dir = publication_directory(root, &track, DownloadLayout::LidarrJellyfin, None);
+        assert_eq!(first_dir, root.join("Band").join("Album (2000)"));
+        assert_eq!(numbered_publication_stem(&track), "01-05 - Song");
         track.disc_number = Some(2);
-        assert_eq!(numbered_publication_stem(&track), "2-05 - Song");
-        track.provenance["releaseId"] = serde_json::json!("00000000-0000-4000-8000-000000000002");
-        assert_ne!(
+        assert_eq!(numbered_publication_stem(&track), "02-05 - Song");
+
+        // Write a real audio file for mbid_1 into Band/Album (2000) on disk.
+        fs::create_dir_all(&first_dir).unwrap();
+        let existing_file = first_dir.join("01-05 - Song.flac");
+        let generated = std::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:a",
+                "flac",
+                "-metadata",
+                &format!("MUSICBRAINZ_ALBUMID={mbid_1}"),
+                "-y",
+            ])
+            .arg(&existing_file)
+            .output()
+            .unwrap();
+        assert!(generated.status.success());
+
+        // Same release MBID stays in the plain Album (2000) folder.
+        assert_eq!(
             publication_directory(root, &track, DownloadLayout::LidarrJellyfin, None),
-            first
+            first_dir
+        );
+
+        // Different release MBID WITH MusicBrainz disambiguation uses disambiguation first.
+        track.provenance["releaseId"] = serde_json::json!(mbid_2);
+        track.provenance["releaseDisambiguation"] = serde_json::json!("Deluxe Edition");
+        assert_eq!(
+            publication_directory(root, &track, DownloadLayout::LidarrJellyfin, None),
+            root.join("Band").join("Album (2000) (Deluxe Edition)")
+        );
+
+        // Different release MBID WITHOUT disambiguation falls back to short ID.
+        track
+            .provenance
+            .as_object_mut()
+            .unwrap()
+            .remove("releaseDisambiguation");
+        track.provenance["releaseId"] = serde_json::json!(mbid_3);
+        assert_eq!(
+            publication_directory(root, &track, DownloadLayout::LidarrJellyfin, None),
+            root.join("Band").join("Album (2000) [22222222]")
         );
     }
 
@@ -1489,17 +1673,67 @@ mod compatible_download_layout_tests {
             publication_directory(root, &track, DownloadLayout::LidarrJellyfin, None),
             root.join("_CON").join("_NUL")
         );
-        assert_eq!(numbered_publication_stem(&track), "_CON - _NUL");
+        // Singles without track numbers use 01 - Title.
+        assert_eq!(numbered_publication_stem(&track), "01 - _NUL");
         track.title = "é".repeat(255);
         track.artist = "é".repeat(255);
-        track.album_artist = Some("Various Artists".into());
+        track.album_artist = Some("various".into());
         track.album = Some("Album".into());
+        track.release_date = Some("2022".into());
         track.track_number = Some(3);
-        assert!(numbered_publication_stem(&track).starts_with("03 - "));
-        assert!(numbered_publication_stem(&track).len() + " [take 999].flac".len() <= 255);
+        let stem = numbered_publication_stem(&track);
+        assert!(stem.starts_with("03 - "));
+        assert!(stem.contains(" - "));
+        assert!(stem.len() + " [take 999].flac".len() <= 255);
         assert_eq!(
             publication_directory(root, &track, DownloadLayout::LidarrJellyfin, None),
-            root.join("Various Artists").join("Album")
+            root.join("Various Artists").join("Album (2022)")
+        );
+    }
+
+    #[test]
+    fn f5_tag_media_writes_originaldate_when_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("originaldate.flac");
+        let generated = std::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:a",
+                "flac",
+                "-y",
+            ])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(generated.status.success());
+
+        let track = Track {
+            artist: "Band".into(),
+            title: "Song".into(),
+            release_date: Some("2020-05-01".into()),
+            provenance: serde_json::json!({
+                "originalDate": "1998-03-14"
+            }),
+            ..Track::default()
+        };
+        tag_media(&file, &track, None).unwrap();
+        let tagged = Probe::open(&file)
+            .unwrap()
+            .guess_file_type()
+            .unwrap()
+            .read()
+            .unwrap();
+        let tag = tagged.primary_tag().unwrap();
+        assert_eq!(tag.get_string(&ItemKey::ReleaseDate), Some("2020-05-01"));
+        assert_eq!(
+            tag.get_string(&ItemKey::OriginalReleaseDate),
+            Some("1998-03-14")
         );
     }
 
@@ -1731,11 +1965,21 @@ mod compatible_download_layout_tests {
     }
 }
 
-fn publication_directory(
+pub(crate) fn publication_directory(
     library: &Path,
     track: &Track,
     layout: DownloadLayout,
     playlist: Option<&DownloadPlaylistContext>,
+) -> PathBuf {
+    publication_directory_with_editions(library, track, layout, playlist, None)
+}
+
+pub(crate) fn publication_directory_with_editions(
+    library: &Path,
+    track: &Track,
+    layout: DownloadLayout,
+    playlist: Option<&DownloadPlaylistContext>,
+    planned_editions: Option<&mut std::collections::HashMap<PathBuf, String>>,
 ) -> PathBuf {
     let artist_directory = || {
         library
@@ -1756,9 +2000,11 @@ fn publication_directory(
     };
     match layout {
         DownloadLayout::Flat => library.to_path_buf(),
-        DownloadLayout::LidarrJellyfin => library
-            .join(safe_component(album_publication_artist(track)))
-            .join(release_folder(track)),
+        DownloadLayout::LidarrJellyfin => {
+            let artist_dir = library.join(safe_component(album_publication_artist(track)));
+            let folder = resolve_release_folder(&artist_dir, track, planned_editions);
+            artist_dir.join(folder)
+        }
         DownloadLayout::ArtistAlbum => artist_directory(),
         DownloadLayout::Playlist => match playlist.filter(|p| {
             !p.id.trim().is_empty()
@@ -1815,6 +2061,7 @@ pub(crate) fn preview_download_moves(
     }
     let mut previews = Vec::new();
     let mut destinations = std::collections::HashMap::<PathBuf, Vec<usize>>::new();
+    let mut planned_editions = std::collections::HashMap::<PathBuf, String>::new();
     let mut registered_paths = std::collections::HashMap::<&Path, Vec<&str>>::new();
     for asset in assets {
         registered_paths
@@ -1854,11 +2101,12 @@ pub(crate) fn preview_download_moves(
                         .and_then(|value| value.to_str())
                         .is_some_and(|current| current.eq_ignore_ascii_case(extension)) =>
                 {
-                    let directory = publication_directory(
+                    let directory = publication_directory_with_editions(
                         &root,
                         &asset.track,
                         DownloadLayout::LidarrJellyfin,
                         None,
+                        Some(&mut planned_editions),
                     );
                     let stem = numbered_publication_stem(&asset.track);
                     let target = directory.join(format!("{stem}.{extension}"));
@@ -2937,6 +3185,7 @@ fn tag_media(path: &Path, track: &Track, cover: Option<Vec<u8>>) -> Result<(), S
         ItemKey::CatalogNumber,
         ItemKey::ReleaseDate,
         ItemKey::RecordingDate,
+        ItemKey::OriginalReleaseDate,
     ] {
         tag.remove_key(&key);
     }
@@ -3030,6 +3279,17 @@ fn tag_media(path: &Path, track: &Track, cover: Option<Vec<u8>>) -> Result<(), S
             tag.insert_text(ItemKey::RecordingDate, recording_date.to_string());
             append_date_kind_marker(&mut tag, "recording");
         }
+    }
+    if let Some(original_date) = track.provenance["originalDate"]
+        .as_str()
+        .or_else(|| track.provenance["originalReleaseDate"].as_str())
+        .or_else(|| track.provenance["firstReleaseDate"].as_str())
+        .or(track.recording_date.as_deref())
+        .or(track.release_date.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        tag.insert_text(ItemKey::OriginalReleaseDate, original_date.to_string());
     }
     if let Some(bytes) = cover {
         let mut picture = if artwork_extension(&bytes)? == "webp" {
