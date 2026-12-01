@@ -206,8 +206,11 @@ jobs:
           python scripts/test_audit_secrets.py
           python scripts/audit_secrets.py
         if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Windows' }}
+      - name: Run Linux contracts and record runtime
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Linux' }}
+        run: python3 scripts/release/check_ci_runtime.py contracts -- python3 scripts/check_contracts.py
       - run: python3 scripts/check_contracts.py
-        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os != 'Windows' }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'macOS' }}
       - run: python scripts/check_contracts.py
         if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Windows' }}
       - name: Check playback benchmark statistics
@@ -250,8 +253,11 @@ jobs:
           python3 -m unittest test_player_cache_reuse test_seek_durability test_cold_player_overlap test_visionos_driver
       - run: npm run check
         if: ${{ !inputs.test_filter && !inputs.vitest_files }}
+      - name: Run Linux frontend tests and record runtime
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Linux' }}
+        run: python3 scripts/release/check_ci_runtime.py frontend -- npm test
       - run: npm test
-        if: ${{ !inputs.test_filter && !inputs.vitest_files }}
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os != 'Linux' }}
       - run: npm run test:extension
         if: ${{ !inputs.test_filter && !inputs.vitest_files }}
       - name: Provider worker and private auth protocol fixtures
