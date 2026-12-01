@@ -6915,6 +6915,23 @@ impl AutomationService {
                 }
                 json!({"items":self.audit.latest(limit)?})
             }
+            "get_changes" => {
+                let since = a
+                    .get("sinceRevision")
+                    .and_then(Value::as_u64)
+                    .filter(|revision| *revision <= 9_007_199_254_740_991)
+                    .ok_or_else(|| {
+                        ToolError::bad("sinceRevision must be a nonnegative safe integer")
+                    })?;
+                let limit = usize_arg(&a, "limit", crate::change_feed::MAX_PAGE)?.unwrap_or(100);
+                if limit == 0 {
+                    return Err(ToolError::bad("limit must be at least 1"));
+                }
+                json!(self
+                    .store
+                    .automation_changes(since, limit)
+                    .map_err(ToolError::failed)?)
+            }
             "search_library" => {
                 let q = str_arg(&a, "query", 500)?;
                 let offset = usize_arg(&a, "offset", 100000)?.unwrap_or(0);
@@ -9217,6 +9234,7 @@ fn tool_scope(name: &str) -> Option<&'static str> {
         | "set_import_playback_mode" => "control",
         "apply_collection_import" => "manage",
         "get_automation_audit"
+        | "get_changes"
         | "search_library"
         | "list_tracks_page"
         | "query_tracks"
@@ -10674,6 +10692,7 @@ fn tool_definitions() -> Vec<Value> {
  ("stop_managed_provider_session","Stop provider jobs and close the owned login window", "control"),
  ("get_automation_audit","Read recent automation control and manage outcomes without arguments", "read"),
  ("search_library","Search local library", "read"),("list_tracks_page","Read one filtered and sorted page from a saved library view", "read"),("query_tracks","Query a saved library view with a compact field projection, sorting and local ownership filters", "read"),("get_track","Get a library track", "read"),("library_stats","Get library counts", "read"),("list_playlists","List playlists and browser snapshot versions", "read"),("get_playlist","Get playlist tracks and browser versions", "read"),("search_tracks","Search catalog providers", "read"),("search_artists","Search artists", "read"),("get_artist_discography","Get paginated artist discography", "read"),("get_release_editions","Get editions of an artist release", "read"),("get_release_tracks","Get ordered tracks for an artist release", "read"),("get_artist_tracks","Get paginated recordings for an artist", "read"),("get_artist_collaborations","Get paginated artist relationships", "read"),("get_artist_profile","Get public artist profile and saved top tracks", "read"),("wait_for","Wait for an observed playback, operation, download, or analysis condition without changing app state","read"),("get_capabilities","Get agent protocol versions, read-safe feature availability, and tool scopes","read"),("get_app_status","Get application and playback status. Use detail=summary for a compact response.", "read"),("capture_main_ui","Capture only the main Burrata UI as a bounded PNG, without desktop capture or focus changes", "read"),("inspect_playback_layout","Inspect visible player UI geometry and report layout overlaps; read-only, returns no playback metadata", "read"),("inspect_native_output","Inspect consumed PCM statistics for the explicitly enabled synthetic installed-artifact fixture", "read"),("get_live_bpm","Read the opt-in approximate tempo estimate from the latest native playback PCM window; returns null when disabled or unavailable and never edits track metadata", "read"),("resize_app_window","Resize the main application in logical pixels", "control"),("get_song_radio","Get bounded YouTube autoplay Mix recommendations for a track; does not alter playback", "read"),("search_playback_history","Search recent playback history", "read"),("list_playback_history","List recent playback history", "read"),("get_playback_history_entry","Get a playback history entry by session ID", "read"),
+ ("get_changes","Read committed library, playlist and settings changes since a revision", "read"),
  ("discover_music","Search selected music sources with independent result pages", "read"),("poll_music_search","Poll a Soulseek discovery search", "read"),("inspect_source_chapters","Inspect source chapters and register stable chapter tracks", "read"),("get_autotag_status","Get paginated autotag review jobs", "read"),("retry_autotag","Retry an autotag job", "manage"),("repair_download_source_tags","Fill missing tags from the exact completed download source; local-only, no recognition or catalog lookup, identity remains unverified", "manage"),("review_autotag_candidate","Select a catalog candidate for autotag review", "manage"),("apply_autotag_review","Apply approved autotag fields", "manage"),("play_chapter","Play a registered chapter track", "control"),
  ("inspect_spotify_artist_page","Inspect fixed Spotify artist-list guard counts and enums without content or identifiers", "read"),
  ("inspect_spotify_profile_page","Inspect one bounded Spotify profile page or full-profile summary; returns ordered playlist-ID hashes and counts only", "read"),
@@ -10755,6 +10774,7 @@ fn tool_definitions() -> Vec<Value> {
  "get_catalog_release_download_status"=>(json!({"operationId":{"type":"string","format":"uuid","minLength":36,"maxLength":36}}),json!(["operationId"])),
  "repair_spotify_durations_public"|"cancel_public_spotify_duration_repair"|"public_spotify_duration_repair_running"=>(json!({}),json!([])),
  "get_automation_audit"=>(json!({"limit":{"type":"integer","minimum":1,"maximum":1000,"default":100}}),json!([])),
+ "get_changes"=>(json!({"sinceRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},"limit":{"type":"integer","minimum":1,"maximum":500,"default":100}}),json!(["sinceRevision"])),
  "search_library"=>(json!({"query":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!(["query"])),
  "list_tracks_page"|"query_tracks"=>(json!({"view":{"type":"string","enum":["library","favorites","shortlist","collections"]},"collectionId":{"type":"string","maxLength":256},"query":{"type":"string","maxLength":500},"sortField":{"type":"string","enum":["sourceOrder","rank","title","artist","album","duration","durationSeconds","releaseDate","dateAdded","bpm","key","plays","views"]},"direction":{"type":"string","enum":["asc","desc"]},"minDurationSeconds":{"type":"integer","minimum":0,"maximum":4294967295u64},"maxDurationSeconds":{"type":"integer","minimum":0,"maximum":4294967295u64},"availability":{"type":"string","enum":["all","local","not-local","missing"]},"provider":{"type":"string","maxLength":80},"offset":{"type":"integer","minimum":0,"maximum":1000000},"limit":{"type":"integer","minimum":1,"maximum":200}}),json!(["view"])),
  "search_playback_history"|"list_playback_history"=>(json!({"availability":{"type":"string","enum":["all","downloaded","not-downloaded"]},"query":{"type":"string","maxLength":300},"provider":{"type":"string","maxLength":120,"description":"Exact playback provider filter. Use radio for radio songs or non-radio to exclude them."},"stationId":{"type":"string","maxLength":120,"description":"Filter radio playback history to one station"},"from":{"type":"string","maxLength":64,"description":"Inclusive lower bound as YYYY-MM-DD or RFC3339"},"to":{"type":"string","maxLength":64,"description":"Inclusive upper bound as YYYY-MM-DD or RFC3339"},"sort":{"type":"string","enum":["newest","oldest"]},"sortField":{"type":"string","enum":["title","artist","album","duration","releaseDate","dateAdded","sourceOrder","bpm","key","plays","views"]},"direction":{"type":"string","enum":["asc","desc"]},"minDurationSeconds":{"type":"number","minimum":0},"maxDurationSeconds":{"type":"number","minimum":0},"offset":{"type":"integer","minimum":0,"maximum":1000000},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!([])),
