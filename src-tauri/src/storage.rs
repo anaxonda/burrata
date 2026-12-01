@@ -18,6 +18,8 @@ use std::{
 };
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
+#[path = "storage_artist_links.rs"]
+pub(crate) mod artist_links;
 #[path = "storage_bookmarks.rs"]
 pub mod bookmarks;
 #[path = "storage_library.rs"]
@@ -1050,7 +1052,7 @@ impl Store {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(err)?;
-        if version > 15 {
+        if version > 16 {
             return Err("Database was created by a newer Burrata version".into());
         }
         if version == 0 {
@@ -1272,6 +1274,30 @@ impl Store {
             .map_err(err)?;
         }
         library::initialize(&conn)?;
+        if version < 16 {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE IF NOT EXISTS artist_manual_links(
+                    source_provider TEXT NOT NULL,
+                    source_id TEXT NOT NULL CHECK(length(source_id) BETWEEN 1 AND 512),
+                    target_provider TEXT NOT NULL CHECK(source_provider<>target_provider),
+                    target_id TEXT NOT NULL CHECK(length(target_id) BETWEEN 1 AND 512),
+                    PRIMARY KEY(source_provider,source_id,target_provider)
+                 );
+                 CREATE TABLE IF NOT EXISTS artist_manual_unlinks(
+                    first_provider TEXT NOT NULL,
+                    first_id TEXT NOT NULL CHECK(length(first_id) BETWEEN 1 AND 512),
+                    second_provider TEXT NOT NULL CHECK(first_provider<second_provider),
+                    second_id TEXT NOT NULL CHECK(length(second_id) BETWEEN 1 AND 512),
+                    PRIMARY KEY(first_provider,first_id,second_provider,second_id)
+                 );
+                 CREATE INDEX IF NOT EXISTS artist_manual_unlinks_reverse
+                    ON artist_manual_unlinks(second_provider,second_id,first_provider,first_id);
+                 PRAGMA user_version=16;
+                 COMMIT;",
+            )
+            .map_err(err)?;
+        }
         server_library::initialize(&conn)?;
         bookmarks::initialize(&conn)?;
         // Cache budget checks and LRU eviction intentionally exclude library

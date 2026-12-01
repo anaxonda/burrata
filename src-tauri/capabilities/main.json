@@ -164,6 +164,8 @@
     "allow-get-artist-profile",
     "allow-catalog-artist-suggestions",
     "allow-catalog-artist-corroborate",
+    "allow-get-artist-overrides",
+    "allow-set-artist-override",
     "allow-resolve-bandcamp-artist-alias",
     "allow-get-artist-artwork",
     "allow-get-lastfm-top-track-artwork",

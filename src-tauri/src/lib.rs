@@ -2454,6 +2454,27 @@ async fn catalog_artist_suggestions(
 }
 
 #[tauri::command]
+async fn get_artist_overrides(
+    state: State<'_, AppState>,
+    artist: artists::ArtistRef,
+) -> Result<storage::artist_links::Overrides> {
+    state.store.artist_overrides(&artist)
+}
+
+#[tauri::command]
+async fn set_artist_override(
+    state: State<'_, AppState>,
+    artist: artists::ArtistRef,
+    target: artists::ArtistRef,
+    decision: storage::artist_links::Decision,
+) -> Result<storage::artist_links::Overrides> {
+    state
+        .store
+        .set_artist_override(&artist, &target, decision)?;
+    state.store.artist_overrides(&artist)
+}
+
+#[tauri::command]
 async fn catalog_artist_corroborate(
     state: State<'_, AppState>,
     seed: catalog_artist_navigation::Seed,
@@ -2645,12 +2666,41 @@ async fn resolve_bandcamp_artist_alias(
         .await
 }
 
+#[derive(serde::Serialize)]
+struct ArtistProfileError {
+    code: &'static str,
+    message: String,
+}
+
+fn artist_profile_error(provider: &str, message: String) -> ArtistProfileError {
+    let unreadable = provider == "bandcamp"
+        && matches!(
+            message.as_str(),
+            "Invalid Bandcamp artist listing URL"
+                | "Bandcamp artist page exceeds the size limit"
+                | "Bandcamp artist page has no unique band data"
+                | "Bandcamp release page has no readable release data"
+                | "Missing Bandcamp release ID"
+                | "Missing Bandcamp release title"
+                | "Missing Bandcamp band name"
+                | "Bandcamp music grid is missing"
+        );
+    ArtistProfileError {
+        code: if unreadable {
+            "bandcamp_unreadable"
+        } else {
+            "artist_profile_failed"
+        },
+        message,
+    }
+}
+
 #[tauri::command]
 async fn get_artist_profile(
     state: State<'_, AppState>,
     artist: artists::ArtistRef,
     request_id: Option<String>,
-) -> Result<artists::ArtistProfile> {
+) -> std::result::Result<artists::ArtistProfile, ArtistProfileError> {
     state
         .provider_reads
         .run(request_id, || async {
@@ -2663,6 +2713,7 @@ async fn get_artist_profile(
                 .await
         })
         .await
+        .map_err(|message| artist_profile_error(&artist.provider, message))
 }
 #[tauri::command]
 async fn get_artist_releases(
@@ -11050,7 +11101,7 @@ pub fn run() {
             get_radio_metadata,
             get_sidebar_layout,
             save_sidebar_layout,
-            list_search_sources, register_chapter_track, search_source, catalog_artist_crosswalk, catalog_artist_corroborate, catalog_artist_suggestions, catalog_search_identity_links, catalog_search_release_links, catalog_search_verified_playback_links, poll_search_source, inspect_youtube_source, enrich_search_result, get_autotag_jobs, get_autotag_settings, save_autotag_settings, retry_autotag, repair_download_source_tags, review_autotag_candidate, apply_autotag_review, apply_recognition_review,
+            list_search_sources, register_chapter_track, search_source, catalog_artist_crosswalk, catalog_artist_corroborate, get_artist_overrides, set_artist_override, catalog_artist_suggestions, catalog_search_identity_links, catalog_search_release_links, catalog_search_verified_playback_links, poll_search_source, inspect_youtube_source, enrich_search_result, get_autotag_jobs, get_autotag_settings, save_autotag_settings, retry_autotag, repair_download_source_tags, review_autotag_candidate, apply_autotag_review, apply_recognition_review,
             get_browser_status, get_automation_status, set_automation_permissions, automation_playback_state, automation_playback_complete, automation_queued_playback_accept, automation_queued_playback_update, automation_queued_playback_status, automation_identify_complete, set_automation_frontend_ready, automation_layout_complete, automation_search_ui_complete, automation_search_controls_complete, automation_player_panel_complete, automation_ui_navigation_complete,
             request_browser_import,
             import_collection_url,

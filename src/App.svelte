@@ -8970,6 +8970,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     activeTrack: activeArtistTrack, artistName: activeArtistName, initialArtistRef: activeArtistRef, linkedArtistRefs, artistProviderOnly,
     corroborateArtist: desktop() ? (seed: ArtistCorroborationSeed, provider: ArtistProvider, signal: AbortSignal) =>
       artistNavigationReads.read<ArtistCorroboration>("catalog_artist_corroborate", { seed, provider }, signal) : undefined,
+    loadArtistOverrides: desktop() ? (artist: ArtistRef) =>
+      call<import("./lib/artist-corroboration").ArtistOverrides>("get_artist_overrides", { artist }) : undefined,
+    setArtistOverride: desktop() ? (artist: ArtistRef, target: ArtistRef, decision: import("./lib/artist-corroboration").ArtistOverrideDecision) =>
+      call<import("./lib/artist-corroboration").ArtistOverrides>("set_artist_override", { artist, target, decision }) : undefined,
     bandcampTrackOrigin: artistBandcampOrigin && artistBandcampOrigin.trackId === activeArtistTrack?.id ? artistBandcampOrigin : null,
     onRetrySpotifyArtist: activeArtistTrack?.id === spotifyArtistRetryTrackId ? () => {
       if (activeArtistTrack) void discoverArtist(activeArtistTrack);

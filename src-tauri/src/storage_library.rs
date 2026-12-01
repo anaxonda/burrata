@@ -146,7 +146,7 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
         CREATE TRIGGER IF NOT EXISTS library_entities_reconcile_insert AFTER INSERT ON library_album_reconciliation BEGIN UPDATE library_entity_state SET dirty=1; END;
         CREATE TRIGGER IF NOT EXISTS library_entities_reconcile_update AFTER UPDATE ON library_album_reconciliation BEGIN UPDATE library_entity_state SET dirty=1; END;
         CREATE TRIGGER IF NOT EXISTS library_entities_reconcile_delete AFTER DELETE ON library_album_reconciliation BEGIN UPDATE library_entity_state SET dirty=1; END;
-        PRAGMA user_version=15; COMMIT;").map_err(err)?;
+        COMMIT;").map_err(err)?;
     conn.execute_batch("BEGIN IMMEDIATE;").map_err(err)?;
     let projection_revision: i64 = conn
         .query_row(

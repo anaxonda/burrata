@@ -28,7 +28,8 @@
     ArtistReleasePage, ArtistTrackPage, ArtistCollaborationPage, ArtistSourceCoverage, MetadataReview,
     ArtistLocalAssetsPageRequest, ArtistLocalAssetsPage, MetadataFieldKey,
   } from "./lib/artist-types";
-  import { artistCorroborationSeed, corroborationMatchesRoute, identityProviders, type ArtistCorroboration } from "./lib/artist-corroboration";
+  import ArtistIdentityChip from "./ArtistIdentityChip.svelte";
+  import { artistCorroborationSeed, corroborationMatchesRoute, identityProviders, type ArtistCorroboration, type ArtistOverrideDecision, type ArtistOverrides } from "./lib/artist-corroboration";
   import { onMount, onDestroy, tick, untrack } from "svelte";
   import { providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
 
@@ -39,6 +40,8 @@
     bandcampTrackOrigin = null,
     onRetrySpotifyArtist,
     corroborateArtist,
+    loadArtistOverrides,
+    setArtistOverride,
     linkedArtistRefs = [],
     artistProviderOnly = false,
     initialSection = "overview",
@@ -296,9 +299,51 @@
   let lastInitialArtistName = $state("");
 
   let artistCorroboration = $state<Partial<Record<ArtistProvider, ArtistCorroboration>>>({});
+  let artistOverrides = $state<{ key: string; items: ArtistOverrides } | null>(null);
+  let overrideBusy = $state(false);
+  let overrideError = $state("");
+  const currentOverrides = $derived(
+    selectedArtist && artistOverrides?.key === artistCatalogKey(selectedArtist.artist)
+      ? artistOverrides.items : null,
+  );
+
+  $effect(() => {
+    const artist = selectedArtist?.artist;
+    const load = untrack(() => loadArtistOverrides);
+    overrideError = "";
+    if (!artist || !load) return;
+    const key = artistCatalogKey(artist);
+    let current = true;
+    void load(artist).then(items => {
+      if (current) artistOverrides = { key, items: items ?? { links: [], unlinks: [] } };
+    }).catch(cause => {
+      if (current) overrideError = message(cause);
+    });
+    return () => { current = false; };
+  });
+
+  async function changeArtistOverride(target: ArtistRef, decision: ArtistOverrideDecision) {
+    const artist = selectedArtist?.artist;
+    if (!artist || !setArtistOverride || overrideBusy || !currentOverrides) return;
+    const key = artistCatalogKey(artist);
+    overrideBusy = true;
+    overrideError = "";
+    try {
+      const items = await setArtistOverride(artist, target, decision);
+      if (selectedArtist && artistCatalogKey(selectedArtist.artist) === key) {
+        artistOverrides = { key, items };
+      }
+    } catch (cause) {
+      if (selectedArtist && artistCatalogKey(selectedArtist.artist) === key) overrideError = message(cause);
+    } finally {
+      overrideBusy = false;
+    }
+  }
+
   const tierOneArtists = $derived.by(() => {
     if (!selectedArtist || artistProviderOnly || bandcampLabel) return [];
     const primary = selectedArtist.artist;
+    if (loadArtistOverrides && !currentOverrides) return [];
     if (primary.provider === "bandcamp" && !profile) return [];
     const routeRefs = initialArtistRef && artistCatalogKey(initialArtistRef) === artistCatalogKey(primary)
       ? linkedArtistRefs
@@ -306,6 +351,8 @@
     const profileRefs = profile?.links.map(linkedCatalogArtist).filter((ref): ref is ArtistRef => ref !== null) ?? [];
     const artists = new Map<string, ArtistRef>();
     for (const ref of [...routeRefs, ...profileRefs]) {
+      if (currentOverrides?.links.some(link => link.provider === ref.provider)
+        || currentOverrides?.unlinks.some(unlink => artistCatalogKey(unlink) === artistCatalogKey(ref))) continue;
       if (artistCatalogKey(ref) === artistCatalogKey(primary) || (primary.provider === "musicbrainz" && ref.provider === "discogs")) continue;
       artists.set(artistCatalogKey(ref), ref);
     }
@@ -313,11 +360,16 @@
   });
   const missingArtistResolutions = $derived(identityProviders.flatMap(provider => {
     const result = artistCorroboration[provider];
-    return result && !tierOneArtists.some(artist => artist.provider === provider) ? [{ provider, result }] : [];
+    return result && !currentOverrides?.links.some(artist => artist.provider === provider)
+      && !tierOneArtists.some(artist => artist.provider === provider) ? [{ provider, result }] : [];
   }));
   const supplementalArtists = $derived([
     ...tierOneArtists,
-    ...missingArtistResolutions.flatMap(({ result }) => result.status === "linked" ? [result.artist] : []),
+    ...(!artistProviderOnly && !bandcampLabel ? currentOverrides?.links ?? [] : []),
+    ...missingArtistResolutions.flatMap(({ result }) =>
+      (result.status === "linked" || result.status === "manuallyLinked")
+      && !currentOverrides?.unlinks.some(unlink => artistCatalogKey(unlink) === artistCatalogKey(result.artist))
+        ? [result.artist] : []),
   ]);
 
   $effect(() => {
@@ -325,6 +377,8 @@
     const current = selectedArtist?.artist;
     const currentProfile = profile;
     const lookup = untrack(() => corroborateArtist);
+    const overrides = currentOverrides;
+    if (loadArtistOverrides && !overrides) return;
     if (!lookup || !current || !currentProfile || artistProviderOnly || !corroborationMatchesRoute(currentProfile, current)) return;
     const seed = artistCorroborationSeed(currentProfile);
     if (!seed.catalog.releases.length && !seed.catalog.recordings.length) return;
@@ -333,7 +387,7 @@
     const frame = requestAnimationFrame(() => {
       secondFrame = requestAnimationFrame(() => {
         const enabled = new Set(artistSearchProviders.filter(source => source.enabled !== false).map(source => source.id));
-        const linked = new Set(tierOneArtists.map(artist => artist.provider));
+        const linked = new Set([...tierOneArtists, ...(overrides?.links ?? [])].map(artist => artist.provider));
         for (const provider of identityProviders) {
           if (provider === current.provider || linked.has(provider) || !enabled.has(provider)) continue;
           void lookup(seed, provider, request.signal).then(result => {
@@ -1473,11 +1527,13 @@
 
   function message(cause: unknown): string { return cause instanceof Error ? cause.message : String(cause); }
   function friendlyProfileError(cause: unknown, artist: ArtistSearchResult | null): string {
-    const raw = message(cause);
-    if (artist?.artist.provider === "bandcamp" && /^(?:Invalid Bandcamp artist listing URL|Bandcamp (?:artist|release) page (?:has no|does not|exceeds)|Missing Bandcamp|Bandcamp music grid is missing)/i.test(raw)) {
-      return "Couldn't read this Bandcamp page. Open it in the browser or retry.";
+    if (typeof cause === "object" && cause !== null) {
+      if ("code" in cause && cause.code === "bandcamp_unreadable" && artist?.artist.provider === "bandcamp") {
+        return "Couldn't read this Bandcamp page. Open it in the browser or retry.";
+      }
+      if ("message" in cause && typeof cause.message === "string") return cause.message;
     }
-    return raw;
+    return message(cause);
   }
 </script>
 
@@ -1505,13 +1561,35 @@
       {/if}
     </div>
   {/if}
-  {#if selectedArtist && missingArtistResolutions.length}
-    <div class="notice" aria-label="Artist catalog identity">
+  {#if overrideError}<p role="status">{overrideError}</p>{/if}
+  {#if selectedArtist && !artistProviderOnly && !bandcampLabel}
+    <div class="artist-link-status" aria-label="Artist links">
+      {#each tierOneArtists as artist (artistCatalogKey(artist))}
+        <ArtistIdentityChip label={`${providerLabel(artist.provider)}: Linked via MusicBrainz`}
+          disabled={overrideBusy} action={setArtistOverride ? "Unlink" : undefined}
+          onAction={() => void changeArtistOverride(artist, "unlink")} />
+      {/each}
+      {#each currentOverrides?.links ?? [] as artist (artistCatalogKey(artist))}
+        <ArtistIdentityChip label={`${providerLabel(artist.provider)}: Linked manually`}
+          disabled={overrideBusy} action={setArtistOverride ? "Unlink" : undefined}
+          onAction={() => void changeArtistOverride(artist, "unlink")}
+          onClear={setArtistOverride ? () => void changeArtistOverride(artist, "clear") : undefined} />
+      {/each}
+      {#each currentOverrides?.unlinks ?? [] as artist (artistCatalogKey(artist))}
+        <ArtistIdentityChip label={`${providerLabel(artist.provider)}: Unlinked manually`}
+          disabled={overrideBusy} onClear={setArtistOverride ? () => void changeArtistOverride(artist, "clear") : undefined} />
+      {/each}
       {#each missingArtistResolutions as { provider, result } (provider)}
         {#if result.status === "linked"}
-          <span>{providerLabel(provider)}: {result.evidence.rule === "E1" ? "Matched by ISRC" : result.evidence.rule === "E2" ? "Matched by shared releases" : "Matched by shared recordings"}</span>
+          <ArtistIdentityChip label={`${providerLabel(provider)}: ${result.evidence.rule === "E1" ? "Matched by ISRC" : result.evidence.rule === "E2" ? "Matched by shared releases" : "Matched by shared recordings"}`}
+            disabled={overrideBusy} action={setArtistOverride ? "Unlink" : undefined}
+            onAction={() => void changeArtistOverride(result.artist, "unlink")} />
         {:else if result.status === "possible"}
-          <span>{providerLabel(provider)}: {result.artists.length === 1 ? "Possible match" : "Possible matches"}</span>
+          {#each result.artists as artist (artistCatalogKey(artist))}
+            <ArtistIdentityChip label={`${providerLabel(provider)}: Possible match`} href={artistCatalogUrl(artist)}
+              disabled={overrideBusy} action={setArtistOverride ? "Link this artist" : undefined}
+              onAction={() => void changeArtistOverride(artist, "link")} />
+          {/each}
           {#if onBrowseArtistProvider}<button type="button" class="secondary" onclick={() => onBrowseArtistProvider?.(selectedArtist!.name, provider)}>Find</button>{/if}
         {:else if result.status === "notLinked"}
           <span>{providerLabel(provider)}: not linked</span>

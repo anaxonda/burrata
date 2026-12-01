@@ -285,6 +285,23 @@ struct TableSpec {
 
 // Never take identifiers or executable SQL from the archive. Column lists are
 // explicit and are intersected with the source and current target schemas.
+const LIBRARY_SCHEMA_MIN_READERS: &[(i64, &str)] = &[(15, "0.1.66"), (16, "0.1.67")];
+
+fn validate_library_schema(version: i64, supported: i64) -> Result<()> {
+    if (1..=supported).contains(&version) {
+        return Ok(());
+    }
+    if let Some((_, reader)) = LIBRARY_SCHEMA_MIN_READERS
+        .iter()
+        .find(|(schema, _)| *schema == version)
+    {
+        return Err(format!("This backup needs Burrata {reader} or newer"));
+    }
+    Err(format!(
+        "This backup uses unsupported library schema {version}. Update Burrata and try again."
+    ))
+}
+
 const LIBRARY_TABLES: &[TableSpec] = &[
     TableSpec {
         name: "works",
@@ -422,6 +439,19 @@ const LIBRARY_TABLES: &[TableSpec] = &[
             "created_at",
             "updated_at",
         ],
+    },
+    TableSpec {
+        name: "artist_manual_links",
+        columns: &[
+            "source_provider",
+            "source_id",
+            "target_provider",
+            "target_id",
+        ],
+    },
+    TableSpec {
+        name: "artist_manual_unlinks",
+        columns: &["first_provider", "first_id", "second_provider", "second_id"],
     },
 ];
 
@@ -1508,6 +1538,8 @@ fn sanitize_table(
                 | "browser_sources"
                 | "browser_imports"
                 | "library_album_reconciliation"
+                | "artist_manual_links"
+                | "artist_manual_unlinks"
         )
     {
         return Err(format!(
@@ -2262,9 +2294,11 @@ fn merge_library(
     let user_version: i64 = source
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(err)?;
-    if !(1..=15).contains(&user_version) {
-        return Err("Unsupported library backup schema version".into());
-    }
+    let supported = LIBRARY_SCHEMA_MIN_READERS
+        .last()
+        .expect("library reader versions")
+        .0;
+    validate_library_schema(user_version, supported)?;
     // Reject archive-defined views, virtual tables, and shadow tables, even if
     // they use the name of an otherwise optional versioned table.
     for spec in LIBRARY_TABLES {
@@ -2293,6 +2327,9 @@ fn merge_library(
         && !table_columns(source, "playlist_ordered_entries")?.contains("occurrence_id")
     {
         return Err("Library schema v11 is missing playlist occurrence IDs".into());
+    }
+    if user_version >= 16 {
+        merge_artist_overrides(source, target, summary)?;
     }
     let incoming_collections = read_rows(source, "collections", &["id", "name", "deleted_at"])?;
     let mut collection_stmt = target.prepare("SELECT id FROM collections").map_err(err)?;
@@ -2599,6 +2636,70 @@ fn merge_library(
         asset_id_mapping,
         summary,
     )?;
+    Ok(())
+}
+
+// Replace reconstructs into an empty trusted database. For Merge, check the
+// existing decision before inserting each pair, including opposite directions.
+fn merge_artist_overrides(
+    source: &Connection,
+    target: &Connection,
+    summary: &mut RestoreStateSummary,
+) -> Result<()> {
+    use crate::{artists::ArtistRef, storage::artist_links};
+
+    for (table, columns, unlink) in [
+        (
+            "artist_manual_links",
+            [
+                "source_provider",
+                "source_id",
+                "target_provider",
+                "target_id",
+            ],
+            false,
+        ),
+        (
+            "artist_manual_unlinks",
+            ["first_provider", "first_id", "second_provider", "second_id"],
+            true,
+        ),
+    ] {
+        if !table_exists(source, table)? {
+            return Err(format!("Backup library is missing required table {table}"));
+        }
+        for row in read_rows(source, table, &columns)? {
+            let field = |name| {
+                text(&row, name)
+                    .cloned()
+                    .ok_or_else(|| format!("Backup artist decision is missing {name}"))
+            };
+            let first = ArtistRef {
+                provider: field(columns[0])?,
+                id: field(columns[1])?,
+            };
+            let second = ArtistRef {
+                provider: field(columns[2])?,
+                id: field(columns[3])?,
+            };
+            artist_links::validate_pair(&first, &second)?;
+            let forward = artist_links::directional_link(target, &first, &second.provider)?;
+            let conflict = if unlink {
+                forward.as_deref() == Some(second.id.as_str())
+                    || artist_links::directional_link(target, &second, &first.provider)?.as_deref()
+                        == Some(first.id.as_str())
+            } else {
+                forward.is_some() || artist_links::is_unlinked(target, &first, &second)?
+            };
+            if conflict {
+                summary.skipped_conflicts += 1;
+            } else if unlink {
+                artist_links::insert_unlink(target, &first, &second)?;
+            } else {
+                artist_links::insert_link(target, &first, &second)?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -6356,6 +6457,74 @@ mod tests {
         assert!(sanitize_manual_provenance(&invalid)
             .get("albumBrowseId")
             .is_none());
+    }
+
+    #[test]
+    fn artist_overrides_survive_replace_and_keep_local_decisions_on_merge() {
+        use crate::{artists::ArtistRef, storage::artist_links::Decision};
+        let ref_for = |provider: &str, id: &str| ArtistRef {
+            provider: provider.into(),
+            id: id.into(),
+        };
+        let a = ref_for("musicbrainz", "a");
+        let b = ref_for("youtube-music", "b");
+        let c = ref_for("spotify", "c");
+        let source = tempfile::tempdir().unwrap();
+        let path = source.path().join("burrata.sqlite");
+        let store = Store::open(&path).unwrap();
+        store.set_artist_override(&a, &b, Decision::Link).unwrap();
+        store.set_artist_override(&a, &c, Decision::Unlink).unwrap();
+        assert_eq!(store.artist_overrides(&c).unwrap().unlinks, vec![a.clone()]);
+        assert!(store.artist_overrides(&b).unwrap().links.is_empty());
+        drop(store);
+        sanitize_library_snapshot(&path, Uuid::new_v4()).unwrap();
+
+        for mode in [RestoreMode::Merge, RestoreMode::Replace] {
+            let target = tempfile::tempdir().unwrap();
+            let db = target.path().join("burrata.sqlite");
+            if mode == RestoreMode::Merge {
+                let store = Store::open(&db).unwrap();
+                store.set_artist_override(&b, &a, Decision::Unlink).unwrap();
+                store.set_artist_override(&c, &a, Decision::Link).unwrap();
+            }
+            reconstruct_staged(
+                Some(&path),
+                None,
+                None,
+                None,
+                target.path(),
+                &RestoreStateOptions {
+                    mode,
+                    include_library: true,
+                    snapshot_id: Uuid::new_v4().to_string(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let restored = Store::open(&db).unwrap();
+            let decisions = restored.artist_overrides(&a).unwrap();
+            if mode == RestoreMode::Replace {
+                assert_eq!(decisions.links, vec![b.clone()]);
+                assert_eq!(decisions.unlinks, vec![c.clone()]);
+            } else {
+                assert!(decisions.links.is_empty());
+                assert_eq!(decisions.unlinks, vec![b.clone()]);
+                assert_eq!(
+                    restored.artist_overrides(&c).unwrap().links,
+                    vec![a.clone()]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn artist_override_backup_reports_minimum_reader() {
+        assert!(validate_library_schema(15, 15).is_ok());
+        assert!(validate_library_schema(16, 16).is_ok());
+        assert_eq!(
+            validate_library_schema(16, 15).unwrap_err(),
+            "This backup needs Burrata 0.1.67 or newer"
+        );
     }
 
     #[test]

@@ -115,6 +115,8 @@ const COMMANDS: &[&str] = &[
     "search_source",
     "catalog_artist_crosswalk",
     "catalog_artist_corroborate",
+    "get_artist_overrides",
+    "set_artist_override",
     "catalog_artist_suggestions",
     "catalog_search_identity_links",
     "catalog_search_release_links",

@@ -441,6 +441,22 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".top-tracks .track-title")?.textContent?.trim()).toBe("youtube-music");
   });
 
+  it("keeps a manually unlinked MusicBrainz identity out of the reverse YouTube Music page", async () => {
+    const youtube = { provider: "youtube-music", id: "UCaaaaaaaaaaaaaaaaaaaaaa" } satisfies ArtistRef;
+    const musicbrainz = { provider: "musicbrainz", id: "00000000-0000-4000-8000-000000000099" } satisfies ArtistRef;
+    const row = { ...artist(youtube.id, "Fixture Artist"), artist: youtube, sourceUrl: `https://music.youtube.com/channel/${youtube.id}` };
+    const loadArtistOverrides = vi.fn(async () => ({ links: [], unlinks: [musicbrainz] }));
+    const target = render({
+      initialArtistRef: youtube, linkedArtistRefs: [musicbrainz],
+      getArtistProfile: async () => profile(row),
+      loadArtistOverrides,
+    });
+    await settle();
+    expect(loadArtistOverrides).toHaveBeenCalledWith(youtube);
+    expect(target.textContent).toContain("MusicBrainz: Unlinked manually");
+    expect(target.textContent).not.toContain("MusicBrainz: Linked via MusicBrainz");
+  });
+
   it("keeps Spotify top tracks first when supplemental YouTube Music and MusicBrainz refs arrive", async () => {
     const spotify = { provider: "spotify" as const, id: "0123456789012345678901" };
     const youtube = { provider: "youtube-music" as const, id: "UCaaaaaaaaaaaaaaaaaaaaaa" };
@@ -1623,7 +1639,7 @@ describe("artist discography ordering", () => {
    const bandcampRef: ArtistRef = { provider: "bandcamp", id: "https://soloproject.bandcamp.com" };
    const bandcampResult: ArtistSearchResult = { artist: bandcampRef, name: "Solo Project", sourceUrl: "https://soloproject.bandcamp.com" };
    const getArtistProfile = vi.fn()
-     .mockRejectedValueOnce(new Error("Invalid Bandcamp artist listing URL"))
+     .mockRejectedValueOnce({ code: "bandcamp_unreadable", message: "Invalid Bandcamp artist listing URL" })
      .mockResolvedValueOnce(profile(bandcampResult));
    const target = render({ initialArtistRef: bandcampRef, artistName: "Solo Project", getArtistProfile });
    await settle();

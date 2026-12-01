@@ -308,6 +308,14 @@ pub(crate) async fn resolve(
     {
         return Err("Invalid artist corroboration request".into());
     }
+    let overrides = state.store.artist_overrides(&seed.artist)?;
+    if let Some(artist) = overrides
+        .links
+        .into_iter()
+        .find(|artist| artist.provider == provider)
+    {
+        return Ok(Resolution::ManuallyLinked { artist });
+    }
     if !seed.catalog.readable() {
         return Ok(Resolution::NotLinked);
     }
@@ -317,7 +325,7 @@ pub(crate) async fn resolve(
         .get_provider_cache(MATCH_CACHE, &key)?
         .and_then(|value| serde_json::from_value::<Resolution>(value).ok())
     {
-        return Ok(cached);
+        return Ok(apply_unlinks(cached, &overrides.unlinks));
     }
     let mut roster = Vec::new();
     let mut requested_evidence = false;
@@ -374,5 +382,67 @@ pub(crate) async fn resolve(
     state
         .store
         .set_provider_cache(MATCH_CACHE, &key, &json!(result), ttl)?;
-    Ok(result)
+    let overrides = state.store.artist_overrides(&seed.artist)?;
+    if let Some(artist) = overrides
+        .links
+        .into_iter()
+        .find(|artist| artist.provider == provider)
+    {
+        return Ok(Resolution::ManuallyLinked { artist });
+    }
+    Ok(apply_unlinks(result, &overrides.unlinks))
+}
+
+fn apply_unlinks(result: Resolution, unlinks: &[ArtistRef]) -> Resolution {
+    match result {
+        Resolution::Linked { ref artist, .. } if unlinks.contains(artist) => {
+            Resolution::ManuallyUnlinked
+        }
+        Resolution::Possible { mut artists } => {
+            artists.retain(|artist| !unlinks.contains(artist));
+            if artists.is_empty() {
+                Resolution::ManuallyUnlinked
+            } else {
+                Resolution::Possible { artists }
+            }
+        }
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        catalog_artist_corroboration::Proof,
+        storage::{artist_links::Decision, Store},
+    };
+
+    #[test]
+    fn reverse_page_discards_a_cached_link_after_manual_unlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let primary = ArtistRef {
+            provider: "musicbrainz".into(),
+            id: "a".into(),
+        };
+        let secondary = ArtistRef {
+            provider: "youtube-music".into(),
+            id: "b".into(),
+        };
+        store
+            .set_artist_override(&primary, &secondary, Decision::Unlink)
+            .unwrap();
+        let reverse = store.artist_overrides(&secondary).unwrap();
+        let result = Resolution::Linked {
+            artist: primary,
+            evidence: Proof::E1 {
+                isrcs: vec!["USABC1234567".into()],
+            },
+        };
+        assert_eq!(
+            apply_unlinks(result, &reverse.unlinks),
+            Resolution::ManuallyUnlinked
+        );
+    }
 }

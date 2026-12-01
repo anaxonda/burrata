@@ -74,6 +74,7 @@ pub(crate) enum Resolution {
     Possible { artists: Vec<ArtistRef> },
     NotLinked,
     ManuallyUnlinked,
+    ManuallyLinked { artist: ArtistRef },
 }
 
 fn name_key(name: &str) -> String {

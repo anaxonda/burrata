@@ -8,7 +8,15 @@ export const identityProviders: readonly ArtistProvider[] = [
 export type ArtistCorroboration =
   | { status: "linked"; artist: ArtistRef; evidence: { rule: "E1" | "E2" | "E3" } }
   | { status: "possible"; artists: ArtistRef[] }
+  | { status: "manuallyLinked"; artist: ArtistRef }
   | { status: "notLinked" | "manuallyUnlinked" };
+
+export interface ArtistOverrides {
+  links: ArtistRef[];
+  unlinks: ArtistRef[];
+}
+
+export type ArtistOverrideDecision = "link" | "unlink" | "clear";
 
 export function artistCorroborationSeed(profile: ArtistProfile) {
   const artist = profile.artist.artist;

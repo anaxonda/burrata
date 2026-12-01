@@ -213,6 +213,8 @@ export interface ArtistPageProps {
   activeTrack: Track | null;
   artistName?: string | null;
   initialArtistRef?: ArtistRef | null;
+  loadArtistOverrides?: (artist: ArtistRef) => Promise<import("./artist-corroboration").ArtistOverrides>;
+  setArtistOverride?: (artist: ArtistRef, target: ArtistRef, decision: import("./artist-corroboration").ArtistOverrideDecision) => Promise<import("./artist-corroboration").ArtistOverrides>;
   bandcampTrackOrigin?: { name: string; url: string; label: boolean } | null;
   onRetrySpotifyArtist?: () => void;
   corroborateArtist?: ArtistCorroborationLookup;
