@@ -358,6 +358,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import DownloadActivity from "./DownloadActivity.svelte";
   import DownloadReorganizationPreview from "./DownloadReorganizationPreview.svelte";
   import MissingRootBanner from "./MissingRootBanner.svelte";
+  import RelocateAssetsDialog, { type RelocateAssetsPreview } from "./RelocateAssetsDialog.svelte";
   import VirtualResults from "./VirtualResults.svelte";
   import { downloadStateLabel, downloadSourceLabel, downloadPeer, downloadTitle, downloadTransferDetail } from "./lib/download-display";
   import LibrarySidebar from "./LibrarySidebar.svelte";
@@ -5650,16 +5651,103 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     roots: LibraryRootCheck[];
     flaggedRoot: LibraryRootCheck | null;
   };
+  type RelocateAssetsResult = {
+    batchId: string;
+    oldRoot: string;
+    newRoot: string;
+    updatedCount: number;
+    skippedAmbiguousCount: number;
+    skippedUnverifiableCount: number;
+    notFoundCount: number;
+    canUndo: boolean;
+  };
+  type UndoRelocateAssetsResult = {
+    batchId: string;
+    oldRoot: string;
+    newRoot: string;
+    restoredCount: number;
+  };
+  type RelocateUndoSummary = {
+    batchId: string;
+    oldRoot: string;
+    newRoot: string;
+    movedCount: number;
+    createdAt: string;
+  };
   let missingLibraryRoot = $state<LibraryRootCheck | null>(null);
+  let relocatePreview = $state<RelocateAssetsPreview | null>(null);
+  let relocateUndoSummary = $state<RelocateUndoSummary | null>(null);
+  let relocateUndoBanner = $state<RelocateAssetsResult | null>(null);
+  async function refreshAfterRelocate() {
+    invalidateLegacyArtistAssets();
+    detailAssetRevision++;
+    window.dispatchEvent(new Event("library-changed"));
+    if (desktop() && showsLocalTrackTable(view)) {
+      await loadLocalPage();
+    }
+  }
+  async function startRelocateMovedFolder(initialOldRoot?: string) {
+    let oldRoot = initialOldRoot?.trim() ?? "";
+    await run(async () => {
+      if (!oldRoot) {
+        const pickedOld = await call<string | null>("pick_directory", {
+          title: "Choose previous library folder",
+        });
+        if (!pickedOld) return;
+        oldRoot = pickedOld;
+      }
+      const pickedNew = await call<string | null>("pick_directory", {
+        title: `Locate moved folder for ${oldRoot}`,
+      });
+      if (!pickedNew) return;
+      setNotice(`Checking moved files in ${pickedNew}…`);
+      try {
+        relocatePreview = await call<RelocateAssetsPreview>("preview_relocate_assets", {
+          oldRoot,
+          newRoot: pickedNew,
+        });
+      } finally {
+        setNotice("");
+      }
+    });
+  }
   async function locateMovedLibraryFolder() {
     const flagged = missingLibraryRoot;
     if (!flagged) return;
+    await startRelocateMovedFolder(flagged.root);
+  }
+  async function applyRelocateMovedFolder() {
+    const preview = relocatePreview;
+    if (!preview || preview.relinkable.length === 0) return;
     await run(async () => {
-      const picked = await call<string | null>("pick_directory", {
-        title: `Locate moved folder for ${flagged.root}`,
+      const result = await call<RelocateAssetsResult>("relocate_assets", {
+        oldRoot: preview.oldRoot,
+        newRoot: preview.newRoot,
       });
-      if (!picked) return;
-      setNotice(`Selected moved folder ${picked} for ${flagged.root}.`);
+      relocatePreview = null;
+      if (missingLibraryRoot && missingLibraryRoot.root === preview.oldRoot) {
+        missingLibraryRoot = null;
+      }
+      if (result.canUndo) {
+        relocateUndoSummary = {
+          batchId: result.batchId,
+          oldRoot: result.oldRoot,
+          newRoot: result.newRoot,
+          movedCount: result.updatedCount,
+          createdAt: new Date().toISOString(),
+        };
+        relocateUndoBanner = result;
+      }
+      await refreshAfterRelocate();
+    });
+  }
+  async function undoRelocateMovedFolder() {
+    await run(async () => {
+      const result = await call<UndoRelocateAssetsResult>("undo_relocate_assets");
+      relocateUndoSummary = null;
+      relocateUndoBanner = null;
+      await refreshAfterRelocate();
+      setNotice(`Restored ${result.restoredCount} file path${result.restoredCount === 1 ? "" : "s"} to ${result.oldRoot}.`);
     });
   }
   async function showMissingLibraryFiles() {
@@ -8464,6 +8552,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             }
           })
           .catch(() => {});
+        void call<RelocateUndoSummary | null>("get_relocate_assets_undo")
+          .then(undo => {
+            if (!disposed) relocateUndoSummary = undo;
+          })
+          .catch(() => {});
       }
     });
     const automationTimer = setInterval(() => { void queuedPlaybackOutbox.flush();  }, 1000);
@@ -9251,7 +9344,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
 {/if}
 {#snippet notifications(fullscreen: boolean)}
   {@const floatingNotice = notice && !queueUndoInPanel}
-  {#if error || playbackQueueSaveError || floatingNotice || deletedPlaylist || showPlaybackError || missingLibraryRoot}
+  {#if error || playbackQueueSaveError || floatingNotice || deletedPlaylist || showPlaybackError || missingLibraryRoot || relocateUndoBanner}
     <section class="notification-stack" class:fullscreen aria-label="Notifications">
       {#if error || playbackQueueSaveError}
         <div class="banner error" role="alert">
@@ -9310,6 +9403,15 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           onShowMissing={() => void showMissingLibraryFiles()}
           onDismiss={() => (missingLibraryRoot = null)}
         />
+      {/if}
+      {#if relocateUndoBanner}
+        <div class="banner notice relocate-undo-banner" role="status">
+          <span>
+            Relinked {relocateUndoBanner.updatedCount} file{relocateUndoBanner.updatedCount === 1 ? "" : "s"} ({relocateUndoBanner.skippedAmbiguousCount} ambiguous skipped, {relocateUndoBanner.skippedUnverifiableCount} unverifiable skipped, {relocateUndoBanner.notFoundCount} not found).
+          </span>
+          <button type="button" disabled={busy > 0} onclick={() => void undoRelocateMovedFolder()}>Undo relink</button>
+          <button type="button" class="notification-close" aria-label="Dismiss relink notice" onclick={() => (relocateUndoBanner = null)}>Dismiss</button>
+        </div>
       {/if}
     </section>
   {/if}
@@ -9604,6 +9706,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           <SettingRow id="music-folder-setting" label="Music folder" hint="Finished downloads are saved here." wrap={false} wide>
             <input id="music-directory-setting" aria-label="Music folder" bind:value={settings.musicDirectory} placeholder="/home/you/Music/DJ" onchange={saveMusicDirectory} onkeydown={(event) => { if (event.key === "Enter") saveMusicDirectory(); }} />
             <button disabled={busy>0} onclick={()=>void chooseMusicDirectory()}>Choose…</button>
+          </SettingRow>
+          <SettingRow label="Moved library folder" hint="Relink database paths when downloaded files already moved to another folder.">
+            <button type="button" disabled={busy>0} onclick={() => void startRelocateMovedFolder(settings.musicDirectory)}>Relink moved folder…</button>
+            {#if relocateUndoSummary}
+              <button type="button" disabled={busy>0} onclick={() => void undoRelocateMovedFolder()}>Undo last relink ({relocateUndoSummary.movedCount})</button>
+            {/if}
           </SettingRow>
           <SettingRow label="Folder layout" hint={settings.downloadLayout === "flat" ? "Music/Artist - Title.ext" : settings.downloadLayout === "playlist" ? "Music/Playlists/Name/Artist - Title.ext" : settings.downloadLayout === "artistAlbum" ? "Music/Artist/Album/Artist - Title.ext" : "Music/Album Artist/Album (Year)/01 - Title.ext"} infoLabel="About folder layout" info="Playlist folders apply to downloads started from a saved local playlist. Other downloads use Artist and album when Playlist first is selected. This setting applies to new downloads.">
             <select id="download-layout-setting" aria-label="Download folder layout" value={settings.downloadLayout ?? "lidarrJellyfin"} onchange={(event) => { settings.downloadLayout = event.currentTarget.value as Settings["downloadLayout"]; void saveSettingsFields(["downloadLayout"], "Download folder layout saved."); }}>
@@ -10611,6 +10719,16 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   </footer>
   <LibraryCleanup open={showLibraryCleanup} {call} onClose={() => showLibraryCleanup=false} onRemoved={() => requestLocalPrefixRefresh(undefined,true)} />
 </div>
+
+{#if relocatePreview}
+  <RelocateAssetsDialog
+    preview={relocatePreview}
+    busy={busy > 0}
+    onChooseFolder={() => startRelocateMovedFolder(relocatePreview?.oldRoot)}
+    onApply={applyRelocateMovedFolder}
+    onClose={() => { if (busy === 0) relocatePreview = null; }}
+  />
+{/if}
 
 {#if localAlbumLoudnessReview}
   <LazyView loader={loadLocalAlbumLoudnessReview} label="album loudness review" componentProps={{

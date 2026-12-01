@@ -12119,6 +12119,18 @@ it("checks library roots after interactive startup and wires missing-root banner
     if (command === "pick_directory") {
       return "/Volumes/Moved/Music";
     }
+    if (command === "preview_relocate_assets") {
+      return {
+        oldRoot: "/Volumes/External/Music",
+        newRoot: "/Volumes/Moved/Music",
+        missingAssetCount: 1,
+        relinkable: [],
+        ambiguous: [],
+        unverifiable: [],
+        notFound: [],
+        scanTruncated: false,
+      };
+    }
     return await originalCall(command, args);
   });
 
@@ -12149,6 +12161,10 @@ it("checks library roots after interactive startup and wires missing-root banner
   expect(mocks.call).toHaveBeenCalledWith("pick_directory", {
     title: "Locate moved folder for /Volumes/External/Music",
   });
+  const dialogCancel = document.querySelector<HTMLButtonElement>(".relocate-assets-dialog button:nth-of-type(2)");
+  expect(dialogCancel?.textContent).toBe("Cancel");
+  dialogCancel!.click();
+  await settle();
 
   showMissingBtn!.click();
   await settle();
@@ -12166,4 +12182,149 @@ it("checks library roots after interactive startup and wires missing-root banner
   dismissBtn!.click();
   await settle();
   expect(document.querySelector(".missing-root-banner")).toBeNull();
+});
+
+it("previews, applies, and undoes bulk folder relinking from the missing-root banner", async () => {
+  const originalCall = mocks.call.getMockImplementation()!;
+  mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+    if (command === "check_library_files") {
+      const flaggedRoot = {
+        root: "/Volumes/External/Music",
+        isConfiguredRoot: true,
+        rootMissing: true,
+        sampledCount: 4,
+        missingCount: 4,
+        missingRatio: 1,
+        triggered: true,
+      };
+      return {
+        configuredMusicRoot: "/Volumes/External/Music",
+        configuredRootMissing: true,
+        budgetExhausted: false,
+        roots: [flaggedRoot],
+        flaggedRoot,
+      };
+    }
+    if (command === "pick_directory") {
+      return "/Volumes/Moved/Music";
+    }
+    if (command === "preview_relocate_assets") {
+      return {
+        oldRoot: String(args?.oldRoot ?? ""),
+        newRoot: String(args?.newRoot ?? ""),
+        missingAssetCount: 3,
+        relinkable: [
+          {
+            assetId: "asset-relink-1",
+            recordingId: "recording-1",
+            artist: "Visible Artist",
+            title: "Moved Track",
+            oldPath: "/Volumes/External/Music/Moved Track.flac",
+            newPath: "/Volumes/Moved/Music/Moved Track.flac",
+            sizeBytes: 2048,
+            matchedBy: "relativePath",
+          },
+        ],
+          ambiguous: [
+            {
+              assetId: "asset-ambiguous-1",
+              recordingId: "recording-2",
+              artist: "Visible Artist",
+              title: "Duplicate Track",
+              oldPath: "/Volumes/External/Music/dup.flac",
+              sizeBytes: 4096,
+              candidatePaths: ["/Volumes/Moved/Music/a/dup.flac", "/Volumes/Moved/Music/b/dup.flac"],
+              reason: "Multiple identical audio files matched in moved folder",
+            },
+          ],
+          unverifiable: [
+            {
+              assetId: "asset-unverifiable-1",
+              recordingId: "recording-4",
+              artist: "Visible Artist",
+              title: "Unverifiable Track",
+              oldPath: "/Volumes/External/Music/nohash.flac",
+              sizeBytes: 2048,
+              candidatePaths: ["/Volumes/Moved/Music/nohash.flac"],
+              reason: "Found in moved folder, but cannot be verified automatically (no recorded checksum or size)",
+            },
+          ],
+          notFound: [
+            {
+              assetId: "asset-gone-1",
+              recordingId: "recording-3",
+              artist: "Visible Artist",
+              title: "Gone Track",
+              oldPath: "/Volumes/External/Music/gone.flac",
+              sizeBytes: 1024,
+            },
+          ],
+          scanTruncated: false,
+        };
+      }
+      if (command === "relocate_assets") {
+        return {
+          batchId: "batch-f2",
+          oldRoot: "/Volumes/External/Music",
+          newRoot: "/Volumes/Moved/Music",
+          updatedCount: 1,
+          skippedAmbiguousCount: 1,
+          skippedUnverifiableCount: 1,
+          notFoundCount: 1,
+          canUndo: true,
+          updatedPaths: ["/Volumes/Moved/Music/Moved Track.flac"],
+        };
+      }
+      if (command === "undo_relocate_assets") {
+        return {
+          batchId: "batch-f2",
+          oldRoot: "/Volumes/External/Music",
+          newRoot: "/Volumes/Moved/Music",
+          restoredCount: 1,
+          restoredPaths: ["/Volumes/External/Music/Moved Track.flac"],
+        };
+      }
+      return await originalCall(command, args);
+    });
+
+  const instance = mount(App, { target: document.body });
+  unmountApp = () => {
+    void unmount(instance);
+  };
+  await settle();
+
+  const locateBtn = Array.from(document.querySelectorAll(".missing-root-banner button"))
+    .find((button) => button.textContent?.includes("Locate moved folder"));
+  locateBtn!.click();
+  await settle();
+
+  expect(mocks.call).toHaveBeenCalledWith("preview_relocate_assets", {
+    oldRoot: "/Volumes/External/Music",
+    newRoot: "/Volumes/Moved/Music",
+  });
+  const dialog = document.querySelector<HTMLElement>(".relocate-assets-dialog");
+  expect(dialog?.textContent).toContain("1 relinkable, 1 ambiguous (skipped), 1 unverifiable (skipped), 1 not found.");
+  expect(dialog?.textContent).toContain("Duplicate Track");
+  expect(dialog?.textContent).toContain("Unverifiable Track");
+
+  const applyBtn = Array.from(dialog!.querySelectorAll("button"))
+    .find((button) => button.textContent?.includes("Apply relink (1)"));
+  applyBtn!.click();
+  await settle();
+
+  expect(mocks.call).toHaveBeenCalledWith("relocate_assets", {
+    oldRoot: "/Volumes/External/Music",
+    newRoot: "/Volumes/Moved/Music",
+  });
+  expect(document.querySelector(".relocate-assets-dialog")).toBeNull();
+  const undoBanner = document.querySelector<HTMLElement>(".relocate-undo-banner");
+  expect(undoBanner?.textContent).toContain("Relinked 1 file (1 ambiguous skipped, 1 unverifiable skipped, 1 not found).");
+
+  const undoBtn = Array.from(undoBanner!.querySelectorAll("button"))
+    .find((button) => button.textContent?.includes("Undo relink"));
+  undoBtn!.click();
+  await settle();
+
+  expect(mocks.call).toHaveBeenCalledWith("undo_relocate_assets");
+  expect(document.querySelector(".relocate-undo-banner")).toBeNull();
 });

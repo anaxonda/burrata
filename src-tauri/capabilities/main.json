@@ -412,6 +412,10 @@
     "allow-start-stream-media-analysis",
     "allow-check-library-files",
     "allow-pick-directory",
+    "allow-preview-relocate-assets",
+    "allow-relocate-assets",
+    "allow-undo-relocate-assets",
+    "allow-get-relocate-assets-undo",
     "allow-resolve-portable-playback-candidate"
   ]
 }

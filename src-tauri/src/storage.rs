@@ -7741,6 +7741,62 @@ impl Store {
         Ok(paths)
     }
 
+    /// List registered assets whose stored path is beneath `old_root`.
+    pub(crate) fn list_assets_under_root(&self, old_root: &str) -> Result<Vec<LocalAsset>> {
+        let trimmed = old_root.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock_connection()?;
+        let escaped = trimmed
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let pattern = format!("{escaped}%");
+        let mut stmt = conn
+            .prepare(
+                "SELECT payload FROM local_assets WHERE path LIKE ?1 ESCAPE '\\' ORDER BY rowid",
+            )
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([pattern], |row| row.get::<_, String>(0))
+            .map_err(err)?;
+        let root_path = Path::new(trimmed);
+        let mut assets = Vec::new();
+        for row in rows {
+            let payload = row.map_err(err)?;
+            let asset: LocalAsset = decode(payload)?;
+            if Path::new(&asset.path).starts_with(root_path) {
+                assets.push(asset);
+            }
+        }
+        Ok(assets)
+    }
+
+    /// Map every currently registered asset path to `(asset_id, recording_id)`.
+    pub(crate) fn registered_asset_path_map(
+        &self,
+    ) -> Result<std::collections::HashMap<String, (String, String)>> {
+        let conn = self.lock_connection()?;
+        let mut stmt = conn
+            .prepare("SELECT path,id,recording_id FROM local_assets")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    (row.get::<_, String>(1)?, row.get::<_, String>(2)?),
+                ))
+            })
+            .map_err(err)?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (path, owner) = row.map_err(err)?;
+            out.insert(path, owner);
+        }
+        Ok(out)
+    }
+
     /// Select only assets that the analysis worker may need, without decoding every LocalAsset.
     pub fn list_analysis_queue_assets(
         &self,
@@ -7860,6 +7916,31 @@ impl Store {
         }
     }
 
+    /// Reject candidate relocation targets already claimed by another asset row.
+    fn assert_asset_path_unregistered(
+        conn: &Connection,
+        recording_id: &str,
+        asset_id: &str,
+        path: &str,
+    ) -> Result<()> {
+        if let Some(existing_recording_id) = conn
+            .query_row(
+                "SELECT recording_id FROM local_assets WHERE path=?1 AND id!=?2",
+                params![path, asset_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(err)?
+        {
+            return Err(if existing_recording_id == recording_id {
+                "That file is already listed under On this device.".into()
+            } else {
+                "That file is already registered to another track.".into()
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn locate_missing_track_file(
         &self,
         track_id: &str,
@@ -7873,21 +7954,7 @@ impl Store {
         if asset.hash != hash || !Path::new(path).is_file() {
             return Err("Choose a copy of the original downloaded file".into());
         }
-        if let Some(existing_recording_id) = conn
-            .query_row(
-                "SELECT recording_id FROM local_assets WHERE path=?1 AND id!=?2",
-                params![path, asset_id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(err)?
-        {
-            return Err(if existing_recording_id == asset.recording_id {
-                "That file is already listed under On this device.".into()
-            } else {
-                "That file is already registered to another track.".into()
-            });
-        }
+        Self::assert_asset_path_unregistered(&conn, &asset.recording_id, asset_id, path)?;
         asset.path = path.into();
         asset.track.local_path = Some(path.into());
         conn.execute(
@@ -7896,6 +7963,158 @@ impl Store {
         )
         .map_err(err)?;
         Ok(())
+    }
+
+    pub(crate) fn apply_relocate_assets_tx(
+        &self,
+        log: &crate::library_files::RelocateMoveLog,
+    ) -> Result<usize> {
+        if log.moves.is_empty() {
+            return Ok(0);
+        }
+        let _permit = self.try_library_write()?;
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let mut updated = 0usize;
+        for entry in &log.moves {
+            let raw: String = tx
+                .query_row(
+                    "SELECT payload FROM local_assets WHERE id=?1",
+                    [&entry.asset_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(err)?
+                .ok_or_else(|| format!("Asset record {} no longer exists", entry.asset_id))?;
+            let mut asset: LocalAsset = decode(raw)?;
+            if asset.path != entry.old_path {
+                return Err(format!(
+                    "Asset {} changed path before relink completed",
+                    entry.asset_id
+                ));
+            }
+            match std::fs::metadata(&asset.path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(_) => return Err(format!("Original file {} is already present", asset.path)),
+                Err(error) => {
+                    return Err(format!(
+                        "Could not verify that original file {} is missing: {error}",
+                        asset.path
+                    ))
+                }
+            }
+            if asset.hash != entry.expected_hash || !Path::new(&entry.new_path).is_file() {
+                return Err(format!(
+                    "Target file {} no longer matches the recorded file",
+                    entry.new_path
+                ));
+            }
+            Self::assert_asset_path_unregistered(
+                &tx,
+                &asset.recording_id,
+                &asset.id,
+                &entry.new_path,
+            )?;
+            asset.path = entry.new_path.clone();
+            asset.track.local_path = Some(entry.new_path.clone());
+            tx.execute(
+                "UPDATE local_assets SET path=?1,payload=?2 WHERE id=?3",
+                params![&entry.new_path, encode(&asset)?, &entry.asset_id],
+            )
+            .map_err(err)?;
+            updated += 1;
+        }
+        tx.execute(
+            "INSERT INTO settings(key,value) VALUES(?1,?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![crate::library_files::RELOCATE_MOVE_LOG_KEY, encode(log)?],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(updated)
+    }
+
+    pub(crate) fn get_relocate_assets_log(
+        &self,
+    ) -> Result<Option<crate::library_files::RelocateMoveLog>> {
+        let conn = self.lock_connection()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key=?1",
+                [crate::library_files::RELOCATE_MOVE_LOG_KEY],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        raw.map(decode).transpose()
+    }
+
+    pub(crate) fn undo_relocate_assets_tx(
+        &self,
+    ) -> Result<crate::library_files::UndoRelocateAssetsResult> {
+        let _permit = self.try_library_write()?;
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let raw_log: String = tx
+            .query_row(
+                "SELECT value FROM settings WHERE key=?1",
+                [crate::library_files::RELOCATE_MOVE_LOG_KEY],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?
+            .ok_or("No folder relink to undo")?;
+        let log: crate::library_files::RelocateMoveLog = decode(raw_log)?;
+        let mut restored_paths = Vec::with_capacity(log.moves.len());
+        for entry in log.moves.iter().rev() {
+            let raw: String = tx
+                .query_row(
+                    "SELECT payload FROM local_assets WHERE id=?1",
+                    [&entry.asset_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(err)?
+                .ok_or_else(|| format!("Asset record {} no longer exists", entry.asset_id))?;
+            let mut asset: LocalAsset = decode(raw)?;
+            if asset.path != entry.new_path {
+                return Err(format!(
+                    "Asset {} was modified after the folder relink and cannot be automatically undone",
+                    entry.asset_id
+                ));
+            }
+            Self::assert_asset_path_unregistered(
+                &tx,
+                &asset.recording_id,
+                &asset.id,
+                &entry.old_path,
+            )?;
+            asset.path = entry.old_path.clone();
+            asset.track.local_path = Some(entry.old_path.clone());
+            tx.execute(
+                "UPDATE local_assets SET path=?1,payload=?2 WHERE id=?3",
+                params![&entry.old_path, encode(&asset)?, &entry.asset_id],
+            )
+            .map_err(err)?;
+            restored_paths.push(entry.old_path.clone());
+        }
+        tx.execute(
+            "DELETE FROM settings WHERE key=?1",
+            [crate::library_files::RELOCATE_MOVE_LOG_KEY],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(crate::library_files::UndoRelocateAssetsResult {
+            batch_id: log.batch_id,
+            old_root: log.old_root,
+            new_root: log.new_root,
+            restored_count: restored_paths.len(),
+            restored_paths,
+        })
     }
 
     pub(crate) fn remove_missing_track_file_record(
