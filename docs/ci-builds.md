@@ -106,3 +106,51 @@ Run `scripts/burrata-dev` from a Burrata checkout with an authenticated GitHub C
 - `scripts/burrata-dev ci-watch RUN` waits for that run and extracts panic and error lines when it fails.
 - `scripts/burrata-dev artifact RUN` downloads that run’s artifacts to `.cache/ci-artifacts/<sha>-<run>/` and writes `SHA256SUMS` for the files it downloaded.
 - `scripts/burrata-dev check [--worktree PATH]` runs the measured local check with the shared Cargo target, a 15-minute lock wait and a systemd memory cap. It prints compiler error blocks and exits 0 for a pass, 1 for a failure or 3 when resources prevent the check.
+
+### Isolated dev tasks
+
+The npm task layer delegates `dev:artifact`, `dev:check`, `dev:ci` and
+`dev:ci-watch` to `scripts/burrata-dev`. Use the push-triggered run when it
+already exists and pass its run ID to `dev:ci-watch`.
+
+For the isolated Linux tasks, supply the staged native executable and an
+independently obtained, passing `installed-smoke.json` from its CI run. Keep
+the executable in its staged package tree and leave that tree stable during
+the run. The launcher checks the executable's SHA-256 against the receipt.
+The receipt is the trust anchor and should come from the matching GitHub run.
+The task layer neither fetches nor installs a package for these commands.
+
+```sh
+npm run dev:profile -- --binary /path/to/staged/burrata --qualified-receipt /path/to/installed-smoke.json
+mkdir -p .cache
+npm run --silent dev:harness -- startup --binary /path/to/staged/burrata --qualified-receipt /path/to/installed-smoke.json > .cache/startup-task.json
+npm run dev:receipt -- .cache/startup-task.json
+```
+
+The harness cases are
+`startup` (interactive timings) and `automation-ready` (a read-only status
+probe). Use a Linux user systemd manager, private headless Weston, PulseAudio
+and a private D-Bus session. The foreground profile announces its temporary
+root so a local client can select its `data/org.burrata.discovery/automation-read.json`.
+The whole transient unit uses `MemoryHigh=1988M`, `MemoryMax=2500M` and
+`MemorySwapMax=0`. The launcher requires at least 5,572 MiB of Linux
+`MemAvailable` to leave a 3 GiB host reserve. It checks before starting a unit.
+Ctrl-C waits for the exact unit to stop and reports a cleanup failure if it
+cannot confirm the stop within 28 seconds. The unit has a five-minute runtime
+ceiling. The processes, profile data, configuration, cache, display and audio belong
+to that invocation. The receipt task projects bounded build identity and
+typed checks into a private JSON file under `.cache/evidence/`. It accepts
+both the installed CI receipt and a successful task receipt.
+
+The delegated CLI retains its current behavior. Three small follow-up changes
+belong in that CLI with its owner:
+
+- **Artifact verification.** Keep the locally computed checksum index for
+  inventory. For artifacts that publish a checksum manifest, verify the
+  downloaded member against that manifest and the exact run before promotion.
+- **Memory and swap.** Keep the existing machine lock and disk guard. Align the
+  memory reserve and CI fallback threshold with the accepted policy, set the
+  requested zero-swap cap, and verify it with a fake systemd invocation.
+- **One gate per SHA.** Before dispatching, look up the published SHA's existing
+  push and dispatch runs and reuse or surface the matching one. Keep exact
+  head-SHA verification and test retry ordering with a fake GitHub CLI.
