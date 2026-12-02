@@ -1,5 +1,4 @@
 """Held future hosted consumer. Import-only launch entry after separate review."""
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,6 +13,7 @@ from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+from portable_hash import sha256_stream
 from package_custody import verify_archive, downloads, require
 from intake import verify_intake
 from teardown import collected
@@ -61,7 +61,7 @@ def package_members(payload, custody):
         path = (root / name).resolve(strict=True)
         require(path.is_relative_to(root) and path.is_file(), "package-member")
         with path.open("rb") as stream:
-            files[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+            files[name] = sha256_stream(stream)
     report = {"schema": contract["SCHEMA"], "sourceCommit": downloads.PRODUCT, "sourceTree": downloads.TREE,
               "installerRun": SOURCE_RUN, "installerArtifact": ARTIFACT,
               "packageSha256": custody["appImageSha256"], "payloadPath": str(root), "files": files}

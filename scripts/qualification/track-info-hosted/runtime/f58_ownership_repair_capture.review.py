@@ -1,6 +1,6 @@
 """Adapters for the existing private Xwayland primitive set. No launch entry point."""
 from dataclasses import dataclass
-import hashlib
+from portable_hash import sha256_stream
 import os
 from pathlib import Path
 from time import monotonic
@@ -33,7 +33,7 @@ def admit_window(child, xid):
     if exe.resolve(strict=True) != Path("/pkg/usr/bin/burrata"):
         raise Refused("owner-mismatch")
     with exe.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = sha256_stream(stream)
     if digest != ELF or x11.identity(child, xid) != owner:
         raise Refused("owner-mismatch")
     return OwnedWindow(child, xid, root_xid, owner, digest)

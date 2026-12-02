@@ -1,4 +1,4 @@
-"""Fail closed on the selected Noble host before consuming any archive."""
+"""Fail closed on the selected Jammy host before consuming any archive."""
 import os
 from pathlib import Path
 import subprocess
@@ -9,23 +9,10 @@ from hosted import resources
 
 BINARIES = ("bwrap", "systemctl", "systemd-run", "Xwayland", "weston", "xauth", "xdotool",
             "xwd", "xwininfo", "dbus-daemon", "dbus-send", "pactl", "pulseaudio", "tesseract")
-CAPABILITY_PROBE = """
-import ctypes, pathlib, socket, sys
-import gi
-gi.require_version('Atspi', '2.0')
-from gi.repository import Atspi
-from PIL import Image
-assert sys.version_info >= (3, 12)
-for lib, symbol in [('libX11.so.6', 'XQueryTree'), ('libxcb.so.1', 'xcb_connect'),
-                    ('libxcb-res.so.0', 'xcb_res_query_client_ids')]:
-    assert hasattr(ctypes.CDLL(lib), symbol)
-assert all(callable(method) for method in (
-    Atspi.Accessible.get_child_count, Atspi.Accessible.get_child_at_index,
-    Atspi.Accessible.clear_cache_single, Atspi.Accessible.get_attributes,
-    Atspi.Text.get_text, Atspi.StateSet.contains))
-assert all(not pathlib.Path(path).exists() for path in ('/home','/run/user','/dev/input'))
-assert {name for _, name in socket.if_nameindex()} == {'lo'}
-"""
+import json
+import tempfile
+
+HERE = Path(__file__).resolve().parent
 
 
 class Refused(ValueError):
@@ -33,10 +20,10 @@ class Refused(ValueError):
 
 
 def check(run=subprocess.run, *, os_release=Path("/etc/os-release"), executable=os.access,
-          disk_gate=resources):
+          disk_gate=resources, product=None):
     values = dict(line.split("=", 1) for line in os_release.read_text().splitlines()
                   if "=" in line and not line.startswith("#"))
-    if values.get("ID", "").strip('"') != "ubuntu" or values.get("VERSION_ID", "").strip('"') != "24.04":
+    if values.get("ID", "").strip('"') != "ubuntu" or values.get("VERSION_ID", "").strip('"') != "22.04":
         raise Refused("runner-os")
     if not all(executable("/usr/bin/" + name, os.X_OK) for name in BINARIES):
         raise Refused("runner-dependency")
@@ -70,7 +57,24 @@ def check(run=subprocess.run, *, os_release=Path("/etc/os-release"), executable=
              "--ro-bind", "/lib", "/lib", "--ro-bind", "/lib64", "/lib64",
              "--proc", "/proc", "--dev", "/dev", "--dir", "/run", "--dir", "/etc"]
     checked([*bwrap, "/usr/bin/true"], "runner-bwrap")
-    checked([*bwrap, "/usr/bin/python3", "-I", "-B", "-c", CAPABILITY_PROBE], "runner-runtime-capability")
+    if product is None:
+        product = os.environ.get("TRACK_INFO_PRODUCT")
+    if not product:
+        raise Refused("runner-input-stage")
+    with tempfile.TemporaryDirectory(prefix="track-info-preflight-") as scratch:
+        stage = Path(scratch)
+        inputs = stage / "input"
+        inputs.mkdir(mode=0o700)
+        pins = stage / "mock-pins.json"
+        # Import-only fixture. Never passed to runtime or used as custody evidence.
+        pins.write_text(json.dumps({"files": {
+            "usr/bin/burrata": "0" * 64,
+            "usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess": "1" * 64,
+        }}))
+        checked(["/usr/bin/bash", str(HERE / "stage-python.sh"), str(stage), product, str(pins)],
+                "runner-input-stage")
+        checked([*bwrap, "--ro-bind", str(inputs), "/input", "/usr/bin/python3", "-I", "-B",
+                 "/input/mounted_imports.py"], "runner-runtime-capability")
 
 
 if __name__ == "__main__":

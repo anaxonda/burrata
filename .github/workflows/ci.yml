@@ -855,11 +855,11 @@ jobs:
     permissions:
       contents: read
       actions: read
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 16
     env:
       TRACK_INFO_REVIEWED_SHA: ${{ github.sha }}
-      TRACK_INFO_MANIFEST_SHA: 41428ff052e36b3c24ea80c17d5b70dc9b2573ecbd1dab294206a7bfa84212e4
+      TRACK_INFO_MANIFEST_SHA: 7bd1e3c954f3c79a28633354e0d1ba8b1ce9852a3b15176f5ec5ea009459429a
       TRACK_INFO_PRODUCT: ${{ github.workspace }}/product
     steps:
       - uses: actions/checkout@v7
@@ -883,7 +883,7 @@ jobs:
           test "$(git -C "$TRACK_INFO_PRODUCT" rev-parse HEAD)" = 292e800c8672ed01dc7e41a422a6d6350efeb17c
           test "$(git -C "$TRACK_INFO_PRODUCT" rev-parse 'HEAD^{tree}')" = 555999c339c8c1fbf312e2897bcf2f5c4e418cae
           sudo apt-get update || { echo runner-dependency >&2; exit 1; }
-          sudo apt-get install -y at-spi2-core bubblewrap dbus-x11 gir1.2-atspi-2.0 python3-gi python3-pil pulseaudio pulseaudio-utils weston xwayland xauth xdotool x11-utils x11-apps libxcb-res0 tesseract-ocr tesseract-ocr-eng libgtk-3-0t64 libwebkit2gtk-4.1-0 || { echo runner-dependency >&2; exit 1; }
+          sudo apt-get install -y at-spi2-core bubblewrap dbus-x11 gir1.2-atspi-2.0 python3-gi python3-pil pulseaudio pulseaudio-utils weston xwayland xauth xdotool x11-utils x11-apps libxcb-res0 tesseract-ocr tesseract-ocr-eng libgtk-3-0 libwebkit2gtk-4.1-0 || { echo runner-dependency >&2; exit 1; }
       - name: Verify and use the pinned same-run package
         env:
           GH_TOKEN: ${{ github.token }}

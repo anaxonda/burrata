@@ -1,6 +1,6 @@
 """Read-only private X11 inventory worker. Call only with a two-second timeout."""
 import ctypes as c
-import hashlib
+from portable_hash import sha256_stream
 import os
 from pathlib import Path
 import sys
@@ -96,7 +96,7 @@ def observe(pid, expected_start):
     if process_owner(pid) != expected:
         return "window-owner-changed"
     with Path(f"/proc/{pid}/exe").open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != ELF:
+        if sha256_stream(stream) != ELF:
             return "window-owner-changed"
     root = x11.pointer_target(root_only=True)
     outcome = verify_window(

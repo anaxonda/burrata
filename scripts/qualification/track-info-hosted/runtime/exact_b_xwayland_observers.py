@@ -1,6 +1,6 @@
 """Offline-reviewed adapters for one ordinary Escape in an owned f58 X11 view."""
 import ctypes as c
-import hashlib
+from portable_hash import sha256_stream
 import io
 from pathlib import Path
 import struct
@@ -78,7 +78,7 @@ def pinned_ocr():
                 or not re.fullmatch(r"/usr/bin/tesseract|/usr/share/tesseract-ocr/[^/]+/tessdata/eng\.traineddata", name)):
             raise Refused("ocr-pin-mismatch")
         with Path(name).open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+            if sha256_stream(stream) != digest:
                 raise Refused("ocr-pin-mismatch")
         names.append(name)
     if names[0] != "/usr/bin/tesseract" or not names[1].endswith("/eng.traineddata"):

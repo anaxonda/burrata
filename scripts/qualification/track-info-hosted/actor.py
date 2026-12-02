@@ -30,7 +30,7 @@ def start_xwayland(env, owned):
         text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=3,
     )
     child = subprocess.Popen(
-        ["/usr/bin/Xwayland", x11.DISPLAY, "-auth", str(auth), "-geometry", "1280x800",
+        ["/usr/bin/Xwayland", x11.DISPLAY, "-auth", str(auth),
          "-nolisten", "tcp"],
         env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True,

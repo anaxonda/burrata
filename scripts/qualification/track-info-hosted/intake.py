@@ -1,11 +1,11 @@
 """Offline gate for reusing the exact hosted AppImage bytes."""
-import hashlib
 import json
 from pathlib import Path
 import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from portable_hash import sha256_stream
 import downloads_receipt as downloads
 
 PACKAGE = "burrata-downloads-ax-appimage"
@@ -46,7 +46,7 @@ def verify_intake(path, expected, *, archive=False):
     if archive:
         require(path.stat().st_size == expected["zipBytes"], "archive-size")
     with path.open("rb") as stream:
-        require(hashlib.file_digest(stream, "sha256").hexdigest() ==
+        require(sha256_stream(stream) ==
                 expected["zipSha256" if archive else "appImageSha256"], "package-digest")
 
 

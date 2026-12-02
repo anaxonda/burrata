@@ -1,6 +1,5 @@
 """Private focus-only helper. The held parent bounds it to two seconds."""
 import ctypes as c
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,6 +7,7 @@ import sys
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from portable_hash import sha256_stream
 import private_x_input_probe as x11
 from exact_b_xwayland_boundary import ELF
 from f58_private_focus_plan import prepare_focus
@@ -53,7 +53,7 @@ def observe(pid, start):
     def read_process(_deadline):
         owner = process_owner(pid)
         with Path(f"/proc/{pid}/exe").open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            digest = sha256_stream(stream)
         if process_owner(pid) != owner:
             raise ValueError("process changed")
         return (*owner, digest)

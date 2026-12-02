@@ -1,6 +1,6 @@
 """Read-only B panel observation and dismissal evidence for offline controls."""
 from dataclasses import dataclass
-from enum import StrEnum
+from enum import Enum
 from time import monotonic
 
 PANEL = "Playing track information"
@@ -9,7 +9,7 @@ B_ROW = "Actions for Synthetic Track Info B"
 CLOSE = "Close playing track information"
 
 
-class Result(StrEnum):
+class Result(str, Enum):
     ABSENT = "absent"
     AMBIGUOUS = "ambiguous"
     HIDDEN = "hidden"
@@ -18,7 +18,7 @@ class Result(StrEnum):
     UNAVAILABLE = "unavailable"
 
 
-class Gate(StrEnum):
+class Gate(str, Enum):
     X_FOCUS = "x-focus"
     X_OWNER = "x-owner"
     AX_OWNER = "ax-owner"

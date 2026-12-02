@@ -1,7 +1,7 @@
 """Private namespace bootstrap driver. Prints only projected evidence."""
 from bootstrap_evidence import marker as bootstrap_marker
 import errno
-import hashlib
+from portable_hash import sha256_stream
 import http.client
 import json
 import os
@@ -26,7 +26,7 @@ EXACT_PINS = {PKG / name: digest for name, digest in _package["files"].items()}
 
 def digest(path):
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        return sha256_stream(stream)
 
 
 def verify_pins(pins):

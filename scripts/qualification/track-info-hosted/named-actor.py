@@ -1,6 +1,6 @@
 """Run only named Track Info actions on the bound private accessibility tree."""
 from collections import deque
-import hashlib
+from portable_hash import sha256_stream
 import json
 import os
 from pathlib import Path
@@ -123,7 +123,7 @@ def verify_peer(peer, app_pid, app_start):
     parent, start = process_identity(peer)
     demand(same_namespaces(proc) and (proc / "exe").resolve(strict=True) == WEBKIT, "owner-mismatch")
     with (proc / "exe").open("rb") as executable:
-        demand(hashlib.file_digest(executable, "sha256").hexdigest() == WEBKIT_PIN, "owner-mismatch")
+        demand(sha256_stream(executable) == WEBKIT_PIN, "owner-mismatch")
     chain = {peer: (parent, start)}
     for _ in range(16):
         if parent == app_pid:

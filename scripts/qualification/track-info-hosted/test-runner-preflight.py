@@ -22,18 +22,18 @@ class Response(io.BytesIO):
 
 
 class Preflight(unittest.TestCase):
-    def test_noble_capabilities_and_fixed_fails(self):
+    def test_jammy_capabilities_and_fixed_fails(self):
         for fail, expected in ((None, None), ("os", "runner-os"), ("dependency", "runner-dependency"),
                                ("bwrap", "runner-bwrap"), ("gi", "runner-runtime-capability"),
                                ("user", "runner-user-manager")):
             with self.subTest(fail=fail), tempfile.TemporaryDirectory() as temp:
                 path = Path(temp) / "os-release"
-                path.write_text('ID=ubuntu\nVERSION_ID="' + ("22.04" if fail == "os" else "24.04") + '"\n')
+                path.write_text('ID=ubuntu\nVERSION_ID="' + ("24.04" if fail == "os" else "22.04") + '"\n')
                 calls = []
                 def command(argv, **options):
                     calls.append(argv)
                     if ((fail == "bwrap" and argv[-1] == "/usr/bin/true")
-                            or (fail == "gi" and runner.CAPABILITY_PROBE in argv)
+                            or (fail == "gi" and argv[-1] == "/input/mounted_imports.py")
                             or (fail == "user" and argv[0] == "/usr/bin/systemctl")):
                         raise subprocess.CalledProcessError(1, argv)
                     value = (b"/usr/libexec/at-spi2-registryd\n" if argv[-1] == "at-spi2-core" else
@@ -42,7 +42,7 @@ class Preflight(unittest.TestCase):
                     return SimpleNamespace(stdout=value)
                 def check():
                     runner.check(command, os_release=path, executable=lambda *_: fail != "dependency",
-                                 disk_gate=lambda: None)
+                                 disk_gate=lambda: None, product="/fixture/product")
                 if expected:
                     with self.assertRaisesRegex(runner.Refused, f"^{expected}$"):
                         check()
@@ -50,6 +50,8 @@ class Preflight(unittest.TestCase):
                     check()
                     self.assertIn("--unshare-all", calls[-1])
                     self.assertIn("--ro-bind", calls[-1])
+                    self.assertEqual(calls[-1][-1], "/input/mounted_imports.py")
+                    self.assertTrue(any("stage-python.sh" in argv[1] for argv in calls if len(argv) > 1))
 
     def test_secret_is_not_copied_to_https_redirect(self):
         request = Request(FETCH["URL"])

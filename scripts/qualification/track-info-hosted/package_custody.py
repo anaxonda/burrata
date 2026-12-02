@@ -7,6 +7,7 @@ import sys
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from portable_hash import sha256_stream
 from intake import downloads, require, verify_intake
 
 
@@ -32,7 +33,7 @@ def verify_archive(path, envelope):
         member = archive.getinfo("burrata.AppImage")
         require(0 < member.file_size <= 2 * 1024**3, "appimage-size")
         with archive.open(member) as stream:
-            require(hashlib.file_digest(stream, "sha256").hexdigest() == digest, "appimage-digest")
+            require(sha256_stream(stream) == digest, "appimage-digest")
         return {**fields, "artifactId": envelope["artifactId"], "zipSha256": envelope["zipSha256"],
                 "appImageSha256": digest, "buildReceiptSha256": hashlib.sha256(raw).hexdigest()}
 
