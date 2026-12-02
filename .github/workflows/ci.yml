@@ -7,6 +7,14 @@ on:
     - cron: '17 9 * * *'
   workflow_dispatch:
     inputs:
+      startup_diagnostic:
+        description: Run only the held paired startup diagnostic
+        type: boolean
+        default: false
+      startup_diagnostic_sha:
+        description: Exact reviewed diagnostic workflow commit
+        type: string
+        default: ''
       tests_only:
         description: Run checks without rebuilding Linux installers
         type: boolean
@@ -48,14 +56,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}${{ (github.event_name == 'workflow_dispatch' && inputs.startup_diagnostic) && '-startup-diagnostic' || '' }}
+  cancel-in-progress: ${{ !(github.event_name == 'workflow_dispatch' && inputs.startup_diagnostic) }}
 
 jobs:
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
-    if: github.event_name != 'schedule' || github.ref == 'refs/heads/main'
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.startup_diagnostic) && (github.event_name != 'schedule' || github.ref == 'refs/heads/main') }}
     permissions:
       contents: read
       pull-requests: read
@@ -87,7 +95,7 @@ jobs:
   extension:
     name: Browser extension checks
     needs: changes
-    if: needs.changes.outputs.native == 'false' && needs.changes.outputs.extension == 'true'
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.startup_diagnostic) && (needs.changes.outputs.native == 'false' && needs.changes.outputs.extension == 'true') }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -107,7 +115,7 @@ jobs:
 
   test:
     needs: changes
-    if: needs.changes.outputs.native == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.live_only)
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.startup_diagnostic) && (needs.changes.outputs.native == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.live_only)) }}
     name: Checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     env:
@@ -438,7 +446,7 @@ jobs:
   linux-frontend-tests:
     name: Frontend tests (ubuntu-22.04)
     needs: changes
-    if: needs.changes.outputs.native == 'true' && !inputs.test_filter && !inputs.vitest_files && !inputs.live_only
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.startup_diagnostic) && (needs.changes.outputs.native == 'true' && !inputs.test_filter && !inputs.vitest_files && !inputs.live_only) }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -460,7 +468,7 @@ jobs:
   linux-direct-compat:
     name: Direct resolver compatibility (ubuntu-22.04)
     needs: changes
-    if: needs.changes.outputs.native == 'true' && needs.changes.outputs.full == 'true' && !inputs.live_only
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.startup_diagnostic) && (needs.changes.outputs.native == 'true' && needs.changes.outputs.full == 'true' && !inputs.live_only) }}
     runs-on: ubuntu-22.04
     env:
       RUSTC_WRAPPER: sccache
@@ -493,7 +501,7 @@ jobs:
 
   linux-bundles:
     name: Linux configured bundle targets
-    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.live_only && !inputs.tests_only && needs.changes.result == 'success') || (needs.changes.outputs.full == 'true' && !inputs.tests_only && needs.changes.result == 'success' && needs.test.result == 'success' && needs.linux-frontend-tests.result == 'success' && needs.linux-direct-compat.result == 'success')) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.startup_diagnostic) && (!cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.live_only && !inputs.tests_only && needs.changes.result == 'success') || (needs.changes.outputs.full == 'true' && !inputs.tests_only && needs.changes.result == 'success' && needs.test.result == 'success' && needs.linux-frontend-tests.result == 'success' && needs.linux-direct-compat.result == 'success'))) }}
     runs-on: ubuntu-22.04
     needs: [changes, test, linux-frontend-tests, linux-direct-compat]
     steps:
@@ -633,7 +641,7 @@ jobs:
   linux-live:
     name: Linux installed live qualification
     needs: linux-bundles
-    if: ${{ !cancelled() && needs.linux-bundles.result == 'success' }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.startup_diagnostic) && (!cancelled() && needs.linux-bundles.result == 'success') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     permissions:
@@ -697,4 +705,46 @@ jobs:
           name: burrata-linux-live-${{ github.sha }}
           path: ${{ runner.temp }}/burrata-live-receipts/*.json
           if-no-files-found: error
+          retention-days: 14
+
+  paired-startup:
+    name: paired-startup
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.startup_diagnostic && github.run_attempt == '1' && github.ref == 'refs/heads/codex-step-a-startup-diagnostic' && inputs.startup_diagnostic_sha == github.sha && inputs.startup_diagnostic_sha == github.workflow_sha && !inputs.tests_only && !inputs.linux_only && !inputs.full_matrix && !inputs.test_filter && !inputs.test_all_targets && !inputs.vitest_files && !inputs.playback_redteam && !inputs.live_only }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    env:
+      STARTUP_DIAGNOSTIC: ${{ inputs.startup_diagnostic }}
+      STARTUP_DIAGNOSTIC_SHA: ${{ inputs.startup_diagnostic_sha }}
+    steps:
+      - name: Start diagnostic work budget
+        run: printf 'STARTUP_JOB_STARTED_EPOCH=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Verify exact paired-startup payload
+        working-directory: scripts/ci/paired-startup
+        run: |
+          printf '%s  %s\n' 'eb2915a3fb7b3275edd988c7829887078596abfd8f0a05f9fc8a2494ed8d6a6e' PAYLOAD.SHA256 | sha256sum --check --strict
+          sha256sum --check --strict PAYLOAD.SHA256
+      - name: Install private display and audio dependencies
+        run: |
+          timeout --kill-after=5s 60s sudo -n apt-get update
+          timeout --kill-after=5s 90s sudo -n apt-get install -y weston dbus-x11 libglib2.0-bin pulseaudio pulseaudio-utils libasound2-plugins
+      - name: Execute exact paired startup diagnostic
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/ci/paired-startup/job_payload.py
+      - uses: actions/upload-artifact@v7
+        if: ${{ always() }}
+        with:
+          name: paired-startup-receipt-${{ github.run_id }}
+          path: ${{ runner.temp }}/paired-startup-receipt.json
+          if-no-files-found: ignore
           retention-days: 14
