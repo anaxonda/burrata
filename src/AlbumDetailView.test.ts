@@ -76,19 +76,64 @@ describe("AlbumDetailView", () => {
     expect(menu.querySelector("a")?.getAttribute("href")).toBe(sourceUrl);
   });
 
-  it("keeps album download and Soulseek search in Download and moves Search YouTube to More", async () => {
+  it("keeps saved-track download in Download and both searches in More", async () => {
+    const onDownloadAlbum = vi.fn();
     const onSearchAlbumYouTube = vi.fn();
-    const target = render({ onDownloadAlbum: vi.fn(), onSearchAlbumYouTube, onSearchAlbumSoulseek: vi.fn(), soulseekSearchAvailable: true });
+    const onSearchAlbumSoulseek = vi.fn();
+    const target = render({
+      downloadAlbumLabel: "Download saved tracks",
+      onDownloadAlbum, onSearchAlbumYouTube, onSearchAlbumSoulseek, soulseekSearchAvailable: true,
+    });
     await settle();
-    const download = target.querySelector(".download-menu")!;
-    expect(download.textContent).not.toContain("Search YouTube");
-    expect(download.textContent).toContain("Search album on Soulseek");
+    const download = target.querySelector<HTMLDetailsElement>(".download-menu")!;
+    download.querySelector("summary")!.click();
+    expect([...download.querySelectorAll("button")].map(button => button.textContent?.trim())).toEqual(["Download saved tracks"]);
     const more = target.querySelector<HTMLDetailsElement>(".more-menu")!;
-    expect(more.textContent).not.toContain("Search album on Soulseek");
+    const search = (label: string) => [...more.querySelectorAll("button")]
+      .filter(button => button.textContent?.trim() === label);
+
     more.querySelector("summary")!.click();
-    [...more.querySelectorAll("button")].find(button => button.textContent?.trim() === "Search YouTube")!.click();
+    expect(search("Search YouTube")).toHaveLength(1);
+    search("Search YouTube")[0]!.click();
     expect(onSearchAlbumYouTube).toHaveBeenCalledOnce();
     expect(more.open).toBe(false);
+
+    more.querySelector("summary")!.click();
+    expect(search("Search album on Soulseek")).toHaveLength(1);
+    const soulseek = search("Search album on Soulseek")[0]!;
+    expect(soulseek.getAttribute("aria-label")).toBe("Search album Example Album on Soulseek");
+    soulseek.click();
+    await settle();
+    expect(onSearchAlbumSoulseek).toHaveBeenCalledOnce();
+    expect(onDownloadAlbum).not.toHaveBeenCalled();
+    expect(more.open).toBe(false);
+
+    download.querySelector("summary")!.click();
+    download.querySelector<HTMLButtonElement>(".download-album-action")!.click();
+    await settle();
+    expect(onDownloadAlbum).toHaveBeenCalledExactlyOnceWith([trackA]);
+  });
+
+  it.each([true, false])("shows only an eligible Soulseek search for an album with no download (available %s)", async available => {
+    const target = render({ onSearchAlbumSoulseek: vi.fn(), soulseekSearchAvailable: available });
+    await settle();
+    expect(target.querySelector(".download-menu")).toBeNull();
+    expect(Boolean(target.querySelector(".more-menu"))).toBe(available);
+    expect(Boolean(target.querySelector('[aria-label="Search album Example Album on Soulseek"]'))).toBe(available);
+  });
+
+  it("shows a safe message when Soulseek search from More fails", async () => {
+    const privateDetail = "fixture-provider-error: /private/provider/fixture.flac";
+    const onSearchAlbumSoulseek = vi.fn().mockRejectedValue(new Error(privateDetail));
+    const target = render({ onSearchAlbumSoulseek, soulseekSearchAvailable: true });
+    const more = target.querySelector<HTMLDetailsElement>(".more-menu")!;
+    more.querySelector("summary")!.click();
+    more.querySelector<HTMLButtonElement>('[aria-label="Search album Example Album on Soulseek"]')!.click();
+    await settle();
+
+    expect(onSearchAlbumSoulseek).toHaveBeenCalledOnce();
+    expect(target.textContent).not.toContain(privateDetail);
+    expect(target.querySelector(".album-action-status")?.textContent).toBe("Could not open Soulseek album search.");
   });
 
   it("resolves full canonical scope for album-wide play, queue, and download despite a one-row page", async () => {

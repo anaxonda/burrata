@@ -223,7 +223,7 @@ export interface ArtistPageProps {
   linkedArtistRefs?: readonly ArtistRef[];
   artistProviderOnly?: boolean;
   initialSection?: "overview" | "releases" | "tracks" | "collaborations" | "local";
-  initialScroll?: number;
+  scrollRestore?: { top: number };
   restoringNavigationSnapshot?: boolean;
   onSectionChange?: (section: "overview" | "releases" | "tracks" | "collaborations" | "local") => void;
   onArtistSelected?: (artist: ArtistRef | null, name?: string, recordRoute?: boolean) => void;
