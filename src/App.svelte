@@ -986,7 +986,22 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let persistedMusicDirectory = $state("");
   let automationPermissions = $state({ control: true, manage: false });
   let playerHeight = $state(96);
-  let sidebarWidth = $state(200), infoPanelWidth = $state(340), screenWidth = $state(1440);
+  function readLayoutWidth(kind: "sidebar" | "info", fallback: number) {
+    try {
+      const width = Number(backupStartupReadStorage.getItem(`burrata.layout.${kind}.v1`));
+      const [minimum, maximum] = kind === "sidebar" ? [160, 320] : [280, 420];
+      return width >= minimum && width <= maximum ? width : fallback;
+    } catch { return fallback; }
+  }
+
+  function readSidebarCollapsed(fallback: boolean) {
+    try { return backupStartupReadStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "true"; }
+    catch { return fallback; }
+  }
+
+  let sidebarWidth = $state(readLayoutWidth("sidebar", 200));
+  let infoPanelWidth = $state(readLayoutWidth("info", 340));
+  let screenWidth = $state(1440);
   let sourceCapabilities = $state<Record<string, boolean>>({ soulseek: false, discogs: false });
   type SoulseekConnectionStatus = {
     settings?: { slskd?: { enabled?: boolean; baseUrl?: string } };
@@ -1033,7 +1048,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let autotagJobs = $state<AutotagJob[]>([]), autotagReviewId = $state<string | null>(null);
   let autotagSettings = $state({enabled:true,shazamFallback:true,fpcalcAvailable:false,songrecAvailable:false,acoustidConfigured:false});
 
-  let sidebarCollapsed = $state(false);
+  let sidebarCollapsed = $state(readSidebarCollapsed(false));
   const sidebarNarrow = $derived(screenWidth <= 900);
   const sidebarCompact = $derived(sidebarNarrow || sidebarCollapsed);
 
@@ -8816,8 +8831,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       const controls = consumeStartupPlaybackControls(backupStartupReadStorage);
       if (controls) { volume = controls.volume; shuffleEnabled = controls.shuffle; }
     } catch { /* Keep the last in-memory/default controls if storage is unavailable. */ }
-    try { sidebarCollapsed = backupStartupReadStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "true"; } catch {}
-    try {const left=Number(backupStartupReadStorage.getItem("burrata.layout.sidebar.v1"));if(left>=160&&left<=320)sidebarWidth=left;const right=Number(backupStartupReadStorage.getItem("burrata.layout.info.v1"));if(right>=280&&right<=420)infoPanelWidth=right;}catch{}
+    sidebarCollapsed = readSidebarCollapsed(sidebarCollapsed);
+    sidebarWidth = readLayoutWidth("sidebar", sidebarWidth);
+    infoPanelWidth = readLayoutWidth("info", infoPanelWidth);
     let frontendListenersReady = false;
     const publishFrontendReady = () => {
       if (disposed || !frontendListenersReady || !playbackControlsOwned) return;
