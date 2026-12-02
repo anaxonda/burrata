@@ -9,7 +9,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const EXIT_BUDGET: Duration = Duration::from_secs(5);
+pub(crate) const EXIT_BUDGET: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ExitFailure {

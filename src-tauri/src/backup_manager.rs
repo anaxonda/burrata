@@ -60,6 +60,10 @@ pub struct ProfileLock {
     marker_owner: Mutex<Option<Uuid>>,
 }
 
+pub(crate) fn profile_lock_path(profile_dir: &Path) -> PathBuf {
+    profile_dir.join(PROFILE_LOCK_FILE)
+}
+
 pub fn acquire_profile_lock(data_dir: &Path) -> Result<ProfileLock, String> {
     acquire_profile_lock_with_timeout(data_dir, PROFILE_LOCK_WAIT)
 }
@@ -70,7 +74,7 @@ fn acquire_profile_lock_with_timeout(
 ) -> Result<ProfileLock, String> {
     let profile_dir = fs::canonicalize(data_dir)
         .map_err(|error| format!("Cannot resolve Burrata profile directory: {error}"))?;
-    let path = profile_dir.join(PROFILE_LOCK_FILE);
+    let path = profile_lock_path(&profile_dir);
     let file = OpenOptions::new()
         .read(true)
         .write(true)

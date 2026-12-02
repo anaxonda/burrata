@@ -139,6 +139,8 @@ mod recording_match_corpus;
 mod recording_timing_identity;
 mod recording_verification;
 mod recovery_mode;
+#[cfg(target_os = "linux")]
+mod recovery_witness_linux;
 pub mod remote_playlists;
 pub mod restore_work_policy;
 pub(crate) mod search_plan;
