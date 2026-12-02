@@ -451,12 +451,14 @@ export const CLASSICAL_MAX_TRACKS = 10_000;
 let cache: { call: CallFn; snapshot: ClassicalLibrarySnapshot } | null = null;
 let pending: { call: CallFn; generation: number; promise: Promise<ClassicalLibrarySnapshot> } | null = null;
 let cacheGeneration = 0;
+let savedMembership: { call: CallFn; ids: ReadonlySet<string> } | null = null;
 
 /** Drop the cached index; the next load reads the library again. */
 export function invalidateClassicalLibrary() {
   cacheGeneration++;
   cache = null;
   pending = null;
+  savedMembership = null;
 }
 
 if (typeof window !== "undefined") {
@@ -468,12 +470,15 @@ export function cachedClassicalLibrary(call: CallFn): ClassicalLibrarySnapshot |
   return cache?.call === call ? cache.snapshot : null;
 }
 
-async function readClassicalLibrary(call: CallFn, isCurrent: () => boolean): Promise<ClassicalLibrarySnapshot> {
+async function readClassicalTracks(call: CallFn, isCurrent: () => boolean, savedOnly = false) {
   const tracks: Track[] = [];
   const seen = new Set<string>();
   let total: number | null = null;
   for (let offset = 0; offset < CLASSICAL_MAX_TRACKS && (total === null || offset < total); offset += PAGE_SIZE) {
-    const page = await call<{ tracks: Track[]; total: number }>("list_tracks_page", { view: "works", limit: PAGE_SIZE, offset });
+    if (!isCurrent()) throw new Error("The library changed while loading composers. Try again.");
+    const page = await call<{ tracks: Track[]; total: number }>("list_tracks_page", {
+      view: "works", limit: PAGE_SIZE, offset, ...(savedOnly ? { provider: "saved" } : {}),
+    });
     if (!isCurrent()) throw new Error("The library changed while loading composers. Try again.");
     if (!Array.isArray(page.tracks) || !Number.isSafeInteger(page.total) || page.total < 0
         || (total !== null && page.total !== total)
@@ -487,8 +492,27 @@ async function readClassicalLibrary(call: CallFn, isCurrent: () => boolean): Pro
     }
     total = page.total;
   }
+  return { tracks, total: total ?? 0 };
+}
+
+async function readClassicalLibrary(call: CallFn, isCurrent: () => boolean): Promise<ClassicalLibrarySnapshot> {
+  const { tracks, total } = await readClassicalTracks(call, isCurrent);
   const entries = classicalEntries(tracks);
-  return { entries, index: buildClassicalIndex(entries), truncated: (total ?? 0) > CLASSICAL_MAX_TRACKS, candidateCount: total ?? 0 };
+  return { entries, index: buildClassicalIndex(entries), truncated: total > CLASSICAL_MAX_TRACKS,
+    candidateCount: total };
+}
+
+export async function loadClassicalSavedTrackIds(call: CallFn, signal: AbortSignal): Promise<ReadonlySet<string>> {
+  signal.throwIfAborted();
+  if (savedMembership?.call === call) return savedMembership.ids;
+  const generation = cacheGeneration;
+  const current = () => !signal.aborted && generation === cacheGeneration;
+  // The saved-only works view has the same row order and cap as the full view.
+  const { tracks } = await readClassicalTracks(call, current, true);
+  if (!current()) throw new Error("The library changed while loading composers. Try again.");
+  const ids = new Set(tracks.map(track => track.id));
+  savedMembership = { call, ids };
+  return ids;
 }
 
 /** The cached index, or one shared read of the library's classical candidates. */
