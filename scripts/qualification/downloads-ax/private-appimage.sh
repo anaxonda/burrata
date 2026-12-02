@@ -94,7 +94,7 @@ mkdir -p "$stage/input/scripts/release"
 test "$(findmnt -T "$payload" -n -o FSTYPE)" = ext4
 printf '%s\n' "$package_pins" > "$stage/input/package-pins.json"
 cp -- "$pin_tool" "$stage/input/description-package-pins.py"
-cp ./bootstrap-primitives.py "$stage/input/bootstrap-primitives.py"
+cp ./bootstrap-primitives.py ./runtime-hash.py "$stage/input/"
 cp ./bootstrap.py "$stage/input/bootstrap.py"
 cp ./downloads-route.py "$stage/input/downloads-route.py"
 cp ./downloads.py "$stage/input/downloads.py"
@@ -220,8 +220,10 @@ try:
     evidence = namespace["bootstrap"](env)
 except Exception:
     failure = {"passed": False, "failedPhase": phase}
-    if phase == "private-app-bootstrap" and namespace.get("render_failure"):
-        failure["downloadsDescriptionFailure"] = namespace["render_failure"]
+    if phase == "private-app-bootstrap":
+        failure["bootstrapPhase"] = namespace.get("bootstrap_phase", "bootstrap-load")
+        if namespace.get("render_failure"):
+            failure["downloadsDescriptionFailure"] = namespace["render_failure"]
     print(json.dumps(failure), flush=True)
     raise SystemExit(1)
 finally:

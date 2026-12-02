@@ -1,6 +1,6 @@
 """Private namespace bootstrap driver. Prints only projected evidence."""
 import errno
-import hashlib
+import runpy
 import http.client
 import json
 import os
@@ -30,7 +30,7 @@ EXACT_PINS = {
 
 def digest(path):
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        return runpy.run_path("/input/runtime-hash.py")["sha256_file"](stream)
 
 
 def verify_pins(pins):

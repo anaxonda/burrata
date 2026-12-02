@@ -9,6 +9,7 @@ import sys
 BASE = Path(__file__).resolve().parent
 PINS = runpy.run_path(str(BASE / "description-package-pins.py"))
 OBSERVER = runpy.run_path(str(BASE / "downloads-status-description.py"))
+BOOTSTRAP_PHASES = runpy.run_path(str(BASE / "bootstrap.py"))["BOOTSTRAP_PHASES"]
 SOURCE, TREE = PINS["SOURCE"], PINS["TREE"]
 NAME = "burrata-downloads-ax-appimage"
 PACKAGE_RUN = 46920303988
@@ -92,6 +93,10 @@ def project(raw, pins, package, status, observer_run, observer_harness):
         phase = raw["failedPhase"]
         assert phase in {"audio", "weston", "session-bus", "private-atspi", "private-app-bootstrap"}
         output["outcome"] = phase
+        if phase == "private-app-bootstrap":
+            checkpoint = raw["bootstrapPhase"]
+            assert checkpoint in BOOTSTRAP_PHASES
+            output["bootstrapPhase"] = checkpoint
     return output
 
 
