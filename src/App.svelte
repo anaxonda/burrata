@@ -10202,15 +10202,17 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       <DownloadWatches onCount={(count)=>activeDownloadWatchCount=count} onReview={(track)=>openDownloadChooser(track,undefined,undefined,undefined,"slskd")} />
       <section class="queue">
         <VirtualResults items={sortedDownloadJobs} itemKey={(job) => job.id} estimateHeight={() => 112} scrollKey={`downloads:${downloadSortField}:${downloadSortDirection}:${downloadMinDuration}:${downloadMaxDuration}`} regionKey="download-jobs" scrollRootSelector=".queue" ariaLabel="Download job rows">
-          {#snippet children(job)}<article class="job">
+          {#snippet children(job)}
+            {@const statusId = `download-job-status-${encodeURIComponent(job.id)}`}
+            <article class="job">
             <div>
               <strong>{downloadTitle(job)}</strong>
               {#if (job.track.provenance as Record<string,unknown>)?.soulseekDownloadWatchKind === "upgrade"}<small>Lossless upgrade · your saved copy stays available until ready</small>{/if}
               <p>{job.track.artist || "Artist not identified"}{#if job.track.version} · {job.track.version}{/if}</p>
               <p>{downloadSourceLabel(job)}{#if downloadPeer(job)} · {downloadPeer(job)}{/if}</p>
               {#if downloadTransferDetail(job)}<p>{downloadTransferDetail(job)}</p>{/if}
-              <small>{downloadStateLabel(job.state)}{#if job.state === "downloading"} · {Math.round(job.progress)}%{/if}</small>
-              {#if job.state === "downloading"}<progress max="100" value={job.progress} aria-label={`${downloadTitle(job)} download progress`}></progress>{/if}
+              <small id={statusId}>{downloadStateLabel(job.state)}{#if job.state === "downloading"} · {Math.round(job.progress)}%{/if}</small>
+              {#if job.state === "downloading"}<progress max="100" value={job.progress} aria-label={`${downloadTitle(job)} download progress`} aria-describedby={statusId}></progress>{/if}
               {#if job.error}<p class="error-text">{job.error}</p>{/if}
             </div>
             <div>
