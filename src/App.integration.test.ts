@@ -7072,6 +7072,62 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.some(([command])=>command==="get_release_tracks")).toBe(true);
   });
 
+  it.each([
+    ["Search release", true],
+    ["Artist edition", true],
+    ["Artist edition", false],
+  ])("blocks a known partial Download album from %s (count on release %s)", async (surface, countOnRelease) => {
+    const artist = { provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000" } as const;
+    const releaseId = "223e4567-e89b-12d3-a456-426614174001";
+    const release: ArtistReleaseRef = {
+      release: { provider: "musicbrainz", id: releaseId }, title: "Partial Release",
+      sourceUrl: `https://musicbrainz.org/release/${releaseId}`, primaryType: "Album", tracks: [], trackCount: countOnRelease ? 3 : undefined,
+      credits: [{ name: "Exact Artist", role: "artist", artist, sourceUrl: `https://musicbrainz.org/artist/${artist.id}` }],
+    };
+    discoveryAlbumTracks = [{ ...savedTrack, id: "partial-release-track", sourceUrl: release.sourceUrl,
+      provenance: {
+        catalogProvider: "musicbrainz", releaseId,
+        ...(countOnRelease ? {} : { libraryAlbumSnapshot: { complete: false, total: 3 } }),
+      } }];
+    configuredMusicDirectory = "/music";
+    configuredPreferredDownloadSource = "youtube";
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      const page = { artist, items: [release], nextCursor: null, sourceCoverage: [], warnings: [] };
+      if (command === "get_artist_profile") return { ...await original(command, args), releases: page };
+      if (command === "get_artist_discography" || command === "get_artist_releases") return page;
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    const target = surface === "Search release"
+      ? { kind: "catalog_release", catalogArtist: artist, catalogRelease: release.release }
+      : { kind: "catalog_artist", catalogArtist: artist, catalogArtistSection: "releases" };
+    eventHandlers.get("automation-ui-navigation")!({
+      event: "automation-ui-navigation", id: 104, payload: { requestId: "partial-release", target },
+    });
+    await settle(); await settle();
+
+    const menu = document.querySelector<HTMLDetailsElement>(
+      surface === "Search release" ? ".release-view .download-menu" : ".artist-page .release-card .release-menu",
+    )!;
+    menu.querySelector("summary")!.click();
+    const download = menu.querySelector<HTMLButtonElement>(
+      surface === "Search release" ? ".download-album-action" : '[aria-label="Download album Partial Release"]',
+    )!;
+    expect(download.disabled).toBe(false);
+    download.click();
+    await settle(); await settle();
+
+    expect(mocks.call).toHaveBeenCalledWith("get_release_tracks", expect.objectContaining({
+      release: expect.objectContaining({ release: release.release }),
+    }));
+    const batchCommands = ["prepare_download_match_identity", "find_candidates", "find_download_candidates", "enqueue_download", "queue_download_watch"];
+    expect(mocks.call.mock.calls.filter(([command]) => batchCommands.includes(command))).toEqual([]);
+    expect(document.body.textContent).toContain("The complete album tracklist is required.");
+  });
+
   it("opens the exact album plus credited artist as an enabled Soulseek album search", async () => {
     slskdConnectionEnabled = true;
     const artist = { provider: "musicbrainz", id: "650bf385-6f6d-4992-a3b9-779d144920a4" } as const;
