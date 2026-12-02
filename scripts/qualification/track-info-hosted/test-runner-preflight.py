@@ -1,0 +1,85 @@
+import hashlib
+import io
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from urllib.request import Request
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import runner_preflight as runner
+
+FETCH = runpy.run_path(str(HERE / "artifact-archive.py"))
+
+
+class Response(io.BytesIO):
+    status = 200
+    headers = {}
+
+
+class Preflight(unittest.TestCase):
+    def test_noble_capabilities_and_fixed_fails(self):
+        for fail, expected in ((None, None), ("os", "runner-os"), ("dependency", "runner-dependency"),
+                               ("bwrap", "runner-bwrap"), ("gi", "runner-runtime-capability"),
+                               ("user", "runner-user-manager")):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as temp:
+                path = Path(temp) / "os-release"
+                path.write_text('ID=ubuntu\nVERSION_ID="' + ("22.04" if fail == "os" else "24.04") + '"\n')
+                calls = []
+                def command(argv, **options):
+                    calls.append(argv)
+                    if ((fail == "bwrap" and argv[-1] == "/usr/bin/true")
+                            or (fail == "gi" and runner.CAPABILITY_PROBE in argv)
+                            or (fail == "user" and argv[0] == "/usr/bin/systemctl")):
+                        raise subprocess.CalledProcessError(1, argv)
+                    value = (b"/usr/libexec/at-spi2-registryd\n" if argv[-1] == "at-spi2-core" else
+                             b"/usr/share/tesseract-ocr/5/tessdata/eng.traineddata\n"
+                             if argv[-1] == "tesseract-ocr-eng" else b"")
+                    return SimpleNamespace(stdout=value)
+                def check():
+                    runner.check(command, os_release=path, executable=lambda *_: fail != "dependency",
+                                 disk_gate=lambda: None)
+                if expected:
+                    with self.assertRaisesRegex(runner.Refused, f"^{expected}$"):
+                        check()
+                else:
+                    check()
+                    self.assertIn("--unshare-all", calls[-1])
+                    self.assertIn("--ro-bind", calls[-1])
+
+    def test_secret_is_not_copied_to_https_redirect(self):
+        request = Request(FETCH["URL"])
+        request.add_unredirected_header("Authorization", "Bearer fixture")
+        handler = FETCH["HttpsRedirect"]()
+        redirected = handler.redirect_request(request, None, 302, "", {}, "https://archive.invalid/signed")
+        self.assertFalse(redirected.has_header("Authorization"))
+        for url in ("http://archive.invalid", "https://user:password@archive.invalid"):
+            with self.assertRaises(ValueError):
+                handler.redirect_request(request, None, 302, "", {}, url)
+
+    def test_transfer_bound_hash_and_partial_cleanup(self):
+        transfer = FETCH["transfer"]
+        exact = b"exact synthetic zip bytes"
+        envelope = {"zipBytes": len(exact), "zipSha256": hashlib.sha256(exact).hexdigest()}
+        for data in (exact, exact[:-1], exact+b"x", b"x"*len(exact)):
+            with self.subTest(size=len(data)), tempfile.TemporaryDirectory() as temp:
+                path = Path(temp) / "archive.zip"
+                opener = SimpleNamespace(open=lambda request, timeout: Response(data))
+                if data == exact:
+                    transfer(path, "fixture", envelope, opener=opener)
+                    self.assertEqual(path.read_bytes(), exact)
+                    with self.assertRaises(FileExistsError):
+                        transfer(path, "fixture", envelope, opener=opener)
+                    self.assertEqual(path.read_bytes(), exact)
+                else:
+                    with self.assertRaises(ValueError):
+                        transfer(path, "fixture", envelope, opener=opener)
+                    self.assertFalse(path.exists())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
