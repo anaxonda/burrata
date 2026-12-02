@@ -235,7 +235,7 @@ pub(crate) async fn suggestions(
         .filter(|row| row.artist_type.as_deref() != Some("Label"))
         .map(|row| {
             let verified_links =
-                catalog_artist_crosswalk::cached_musicbrainz(state.store, &row.artist)
+                catalog_artist_crosswalk::cached_musicbrainz(&state.store, &row.artist)
                     .into_iter()
                     .collect();
             Suggestion {
