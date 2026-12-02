@@ -5484,6 +5484,48 @@ describe("saved recording navigation", () => {
     expect(rows.join(" ")).not.toContain("Other Song");
   });
 
+  it("waits for the saved import when history reuses the chart shell", async () => {
+    directBrowserImport = { ...oldImport, sourceUrl: "https://example.test/other-chart" };
+    delayedBrowserImports = Promise.resolve([latestImport, directBrowserImport]);
+    let holdImport = false;
+    let finishImport: (() => void) | undefined;
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (holdImport && command === "load_browser_import" && args?.id === latestImport.id) {
+        await new Promise<void>(resolve => { finishImport = resolve; });
+      }
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    await refreshSidebarBrowserImports();
+    importedPlaylistCard(latestImport.title).click();
+    await settle();
+    importedPlaylistCard(oldImport.title).click();
+    await settle();
+
+    holdImport = true;
+    eventHandlers.get("automation-ui-navigation")!({
+      event: "automation-ui-navigation", id: 1,
+      payload: { requestId: "restore-import-back", target: { kind: "history", historyDirection: "back" } },
+    });
+    await settle();
+    expect(document.querySelector('#main-content[data-view="charts"] > header')).not.toBeNull();
+    expect(finishImport).toBeTypeOf("function");
+    const completion = () => mocks.call.mock.calls.find(([command, args]) =>
+      command === "automation_ui_navigation_complete" && args?.requestId === "restore-import-back")?.[1];
+    expect(completion()).toBeUndefined();
+
+    const importAvailableAt = performance.now();
+    finishImport!();
+    await settle();
+    expect(completion()).toMatchObject({ destination: "back", status: "complete" });
+    const timings = completion()?.navigationTimings as { firstContentMs: number; settledMs: number };
+    expect(timings.firstContentMs).toBeGreaterThanOrEqual(importAvailableAt);
+    expect(timings.settledMs).toBeGreaterThanOrEqual(timings.firstContentMs);
+  });
+
   it("keeps duration bounds collapsed in download and chart toolbars until Filters is opened", async () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
