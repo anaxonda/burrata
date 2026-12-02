@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFile, mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { copyFile, mkdir, mkdtemp, open, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
 
 const artist = { provider: 'musicbrainz', id: '00000000-0000-4000-8000-000000000001' };
@@ -62,32 +63,38 @@ async function harness(t) {
   await mkdir(join(root, 'scripts'));
   await writeFile(join(root, 'package.json'), '{"type":"module"}');
   await copyFile(new URL('./artist-link-eval', import.meta.url), script);
-  return {
-    report,
-    run: async (calls, ...args) => {
-      await writeFile(fixture, JSON.stringify(calls));
-      // This temporary checkout contains no bridge or MCP packages.
-      const env = { ...process.env };
-      delete env.NODE_TEST_CONTEXT;
-      const stdoutPath = join(root, 'stdout');
-      const stderrPath = join(root, 'stderr');
-      const stdoutFile = await open(stdoutPath, 'w');
+  async function launch(args, env) {
+    const stdoutPath = join(root, 'stdout');
+    const stderrPath = join(root, 'stderr');
+    const stdoutFile = await open(stdoutPath, 'w');
+    let status;
+    try {
       const stderrFile = await open(stderrPath, 'w');
-      let status;
       try {
-        const child = spawn(process.execPath, [script, '--offline', fixture, ...args], {
+        const child = spawn(process.execPath, [script, ...args], {
           cwd: tmpdir(), env, stdio: ['ignore', stdoutFile.fd, stderrFile.fd],
         });
-        const timer = setTimeout(() => child.kill(), 5_000);
+        const timer = setTimeout(() => child.kill(), 10_000);
         try { [status] = await once(child, 'exit'); }
         finally { clearTimeout(timer); }
       } finally {
-        await stdoutFile.close();
         await stderrFile.close();
       }
-      const stdout = await readFile(stdoutPath, 'utf8');
-      const stderr = await readFile(stderrPath, 'utf8');
-      return { status, stdout, stderr };
+    } finally {
+      await stdoutFile.close();
+    }
+    return {
+      status,
+      stdout: await readFile(stdoutPath, 'utf8'),
+      stderr: await readFile(stderrPath, 'utf8'),
+    };
+  }
+  return {
+    root, report, launch,
+    run: async (calls, ...args) => {
+      await writeFile(fixture, JSON.stringify(calls));
+      // This temporary checkout contains no bridge or MCP packages.
+      return launch(['--offline', fixture, ...args], {});
     },
   };
 }
@@ -154,4 +161,110 @@ test('an unavailable anchor yields a safe report entry and nonzero exit', async 
   const output = await readFile(report, 'utf8');
   assert.match(output, /Preview unavailable for musicbrainz:/);
   assert.doesNotMatch(output, /private error body/);
+});
+
+// Point this at an existing node_modules directory to opt in to real stdio.
+const mcpDependencies = process.env.BURRATA_ARTIST_EVAL_TEST_NODE_MODULES;
+test('production stdio uses only read discovery and calls the two read-only tools over loopback', {
+  skip: !mcpDependencies ? 'Set BURRATA_ARTIST_EVAL_TEST_NODE_MODULES to an existing node_modules directory'
+    : process.platform !== 'linux' && 'This fixture uses Linux XDG discovery',
+}, async t => {
+  assert.ok(isAbsolute(mcpDependencies), 'Use an absolute dependency directory');
+  const { root, report, launch } = await harness(t);
+  await mkdir(join(root, 'mcp'));
+  await copyFile(new URL('../mcp/server.js', import.meta.url), join(root, 'mcp', 'server.js'));
+  await symlink(mcpDependencies, join(root, 'node_modules'), 'dir');
+
+  const readToken = 'synthetic-read-credential-00000001';
+  const fullToken = 'synthetic-full-credential-00000001';
+  const xdg = join(root, 'xdg');
+  const discovery = join(xdg, 'org.burrata.discovery');
+  const fullFile = join(discovery, 'automation.json');
+  await mkdir(discovery, { recursive: true, mode: 0o700 });
+
+  const list = success('list_library_entities', { kind: 'artist', limit: 10, offset: 0 }, {
+    items: [{ kind: 'artist', provider: artist.provider, providerId: artist.id }],
+    total: 1,
+  });
+  const calls = [list, preview];
+  const tools = [
+    {
+      name: list.name, description: 'List saved artists', scope: 'read',
+      inputSchema: {
+        type: 'object', additionalProperties: false, required: ['kind'],
+        properties: { kind: { enum: ['artist', 'album'] }, limit: { type: 'integer' }, offset: { type: 'integer' } },
+      },
+    },
+    {
+      name: preview.name, description: 'Preview artist links', scope: 'read',
+      inputSchema: {
+        type: 'object', additionalProperties: false, required: ['artist'],
+        properties: { artist: {
+          type: 'object', additionalProperties: false, required: ['provider', 'id'],
+          properties: { provider: { type: 'string' }, id: { type: 'string' } },
+        } },
+      },
+    },
+    { name: 'apply_artist_link', description: 'Synthetic mutation decoy', scope: 'manage' },
+  ];
+
+  const requests = [];
+  const app = createServer(async (request, response) => {
+    const { method, url } = request;
+    const readCredential = request.headers.authorization === `Bearer ${readToken}`;
+    const observation = { method, url, readCredential };
+    requests.push(observation);
+
+    response.setHeader('content-type', 'application/json');
+    if (!readCredential) {
+      response.writeHead(401).end('{}');
+      return;
+    }
+    if (method === 'GET' && url === '/automation/tools') {
+      response.end(JSON.stringify({ tools }));
+      return;
+    }
+    if (method === 'POST' && url === '/automation/call') {
+      let body = '';
+      for await (const chunk of request) body += chunk;
+      try { observation.body = JSON.parse(body); }
+      catch {
+        response.writeHead(400).end('{}');
+        return;
+      }
+      const call = calls.find(entry => entry.name === observation.body?.name);
+      if (call) {
+        response.end(JSON.stringify(call.response));
+        return;
+      }
+    }
+    response.writeHead(404).end('{}');
+  });
+
+  app.listen(0, '127.0.0.1');
+  await once(app, 'listening');
+  t.after(() => new Promise((resolve, reject) => {
+    app.close(error => error ? reject(error) : resolve());
+    app.closeAllConnections();
+  }));
+  const url = `http://127.0.0.1:${app.address().port}/automation`;
+  for (const [file, token] of [[join(discovery, 'automation-read.json'), readToken], [fullFile, fullToken]]) {
+    await writeFile(file, JSON.stringify({ url, token }), { mode: 0o600 });
+  }
+
+  const result = await launch([], { XDG_DATA_HOME: xdg, BURRATA_AUTOMATION_FILE: fullFile });
+  assert.deepEqual(requests, [
+    { method: 'GET', url: '/automation/tools', readCredential: true },
+    ...calls.map(({ name, arguments: args }) => ({
+      method: 'POST', url: '/automation/call', readCredential: true, body: { name, arguments: args },
+    })),
+  ]);
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, 'Artist link evaluation report saved.\n');
+  assert.equal(result.stderr, '');
+  const output = await readFile(report, 'utf8');
+  assert.match(output, /\| Strict \| Balanced \| Relaxed \|/);
+  assert.match(output, /discogs:1234\) \| unlinked \| link:R1 \| link:R1 \|/);
+  assert.match(output, /\| spotify \| — \| — \| — \| — \| Provider unavailable \|/);
+  assert.ok(!output.includes(readToken) && !output.includes(fullToken), 'Report excludes credentials');
 });
