@@ -189,7 +189,13 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import AlternativeSourceNotice from "./AlternativeSourceNotice.svelte";
   import WaveformSeek from "./WaveformSeek.svelte";
   import StreamMediaAnalysisSettings from "./StreamMediaAnalysisSettings.svelte";
-  import NowPlayingView from "./NowPlayingView.svelte";
+  let nowPlayingViewLoad: Promise<typeof import("./NowPlayingView.svelte").default> | undefined;
+  function loadNowPlayingView() {
+    return nowPlayingViewLoad ??= import("./NowPlayingView.svelte").then(module => module.default).catch(error => {
+      nowPlayingViewLoad = undefined;
+      throw error;
+    });
+  }
   import { artistFromRecordingInformation, artistRecordingSearchQuery, createTrackArtistInformationLoader } from "./lib/track-information";
   import { createRecordingInformationLoader, type RecordingReleaseInfo } from "./lib/recording-information";
   import DownloadSourceChooser from "./DownloadSourceChooser.svelte";
@@ -1409,7 +1415,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     rememberRoute();
     spotifyNavigationSnapshotKey = null;
     spotifyArtistId = ""; spotifyAlbumId = albumId; spotifyArtistSearchFallback = null;
-    activeArtistName = title; activeArtistRef = null; linkedArtistRefs = []; artistProviderOnly = false; activeArtistTrack = null; artistSection = "overview"; artistScroll = 0;
+    activeArtistName = title; activeArtistRef = null; linkedArtistRefs = []; artistProviderOnly = false; activeArtistTrack = null; artistSection = "overview"; restoreArtistScroll(0);
     await navigate("artist", false);
   }
   let importDateFilter = $state("");
@@ -2036,6 +2042,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   type SpotifyArtistSearchFallback = { id: string; title: string; url: string | null; artworkUrl: string | null };
   let spotifyArtistSearchFallback = $state<SpotifyArtistSearchFallback | null>(null);
   let artistScroll = $state(0);
+  // Shared Artist receives a new restore request only when navigating.
+  let artistScrollRestore = $state.raw({ top: 0 });
+
+  function restoreArtistScroll(top: number) {
+    artistScroll = top;
+    artistScrollRestore = { top };
+  }
   let artistSection = $state<"overview" | "releases" | "tracks" | "collaborations" | "local">("overview");
   type Route = { radioStationId?: string; settingsCategory?: SettingsCategory; libraryBrowser?: LibraryBrowserState; searchReleaseSnapshotKey?:string|null; searchNavigationSnapshotKey?:string|null; nativeArtistSnapshotKey?:string|null; spotifyNavigationSnapshotKey?:string|null; directorySnapshot?: DirectoryBrowserSnapshot; directoryLocation?: {rootId:string;relativePath:string}|null; view: View; collectionId: string; provider: string; genreUrl: string; query: string; filter: string; localFilter: "all" | "local" | "not-local" | "missing"; sort: string; descending: boolean; librarySource: string; searchCategory: string; searchMode: typeof searchMode; importId?: string; artistName: string; artistRef: ArtistRef | null; linkedArtistRefs?: readonly ArtistRef[]; artistProviderOnly?: boolean; artistTrack: Track | null; artistSection: typeof artistSection; artistScroll: number; loadedTrackCount?:number; durationMinimum?:string; durationMaximum?:string; spotifyArtistId?:string; spotifyAlbumId?:string; spotifyArtistSearchFallback?: SpotifyArtistSearchFallback | null; remoteOwner?:string; remotePlaylistUrl?:string; chartId?: string; historyQuery?: string; historyProvider?: string; historyStationId?: string; historyFrom?: string; historyTo?: string; historyOrder?: string; historySortField?: TrackSortField; historySortDirection?: SortDirection; historyMinDuration?: string; historyMaxDuration?: string; historyDownloadAvailability?: "all" | "downloaded" | "not-downloaded"; historyLoadedCount?: number; historyScroll?: number; historyFocusedSessionId?: string | null; focusedPlaylistRowKey?: string | null; selected: Track | null; scroll: number };
   type WorkspaceTabState = {
@@ -3612,7 +3625,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       directoryLocation = route.directoryLocation ? {...route.directoryLocation} : null;
       if (route.view === "directory-browser") directoryBrowserVisited = true;
       collectionId = route.collectionId; provider = route.provider; genreUrl = route.genreUrl; query = route.query;
-      spotifyArtistId=route.spotifyArtistId??""; spotifyAlbumId=route.spotifyAlbumId??""; spotifyArtistSearchFallback=route.spotifyArtistSearchFallback??null; remoteOwner=route.remoteOwner??""; remotePlaylistUrl=route.remotePlaylistUrl??""; historyQuery=route.historyQuery??""; historyProvider=route.historyProvider??""; historyStationId=route.historyStationId??""; historyFrom=route.historyFrom??""; historyTo=route.historyTo??""; historyOrder=route.historyOrder??"newest"; historySortField=route.historySortField??"sourceOrder"; historySortDirection=route.historySortDirection??"desc"; historyMinDuration=route.historyMinDuration??""; historyMaxDuration=route.historyMaxDuration??""; historyDownloadAvailability=route.historyDownloadAvailability??"all"; historyScroll=route.historyScroll??0; historyFocusedSessionId=route.historyFocusedSessionId??null; focusedPlaylistRowKey=route.focusedPlaylistRowKey??null; const historyRestoreSignature = route.view === "history" ? JSON.stringify(historySearchOptions()) : null; activeArtistName = route.artistName; activeArtistRef = route.artistRef; linkedArtistRefs = route.linkedArtistRefs ?? []; artistProviderOnly = route.artistProviderOnly ?? false; activeArtistTrack = route.artistTrack; artistSection = route.artistSection; artistScroll = route.artistScroll; librarySource = route.librarySource; searchCategory = route.searchCategory; searchMode = route.searchMode; albumQuery = route.query;
+      spotifyArtistId=route.spotifyArtistId??""; spotifyAlbumId=route.spotifyAlbumId??""; spotifyArtistSearchFallback=route.spotifyArtistSearchFallback??null; remoteOwner=route.remoteOwner??""; remotePlaylistUrl=route.remotePlaylistUrl??""; historyQuery=route.historyQuery??""; historyProvider=route.historyProvider??""; historyStationId=route.historyStationId??""; historyFrom=route.historyFrom??""; historyTo=route.historyTo??""; historyOrder=route.historyOrder??"newest"; historySortField=route.historySortField??"sourceOrder"; historySortDirection=route.historySortDirection??"desc"; historyMinDuration=route.historyMinDuration??""; historyMaxDuration=route.historyMaxDuration??""; historyDownloadAvailability=route.historyDownloadAvailability??"all"; historyScroll=route.historyScroll??0; historyFocusedSessionId=route.historyFocusedSessionId??null; focusedPlaylistRowKey=route.focusedPlaylistRowKey??null; const historyRestoreSignature = route.view === "history" ? JSON.stringify(historySearchOptions()) : null; activeArtistName = route.artistName; activeArtistRef = route.artistRef; linkedArtistRefs = route.linkedArtistRefs ?? []; artistProviderOnly = route.artistProviderOnly ?? false; activeArtistTrack = route.artistTrack; artistSection = route.artistSection; restoreArtistScroll(route.artistScroll); librarySource = route.librarySource; searchCategory = route.searchCategory; searchMode = route.searchMode; albumQuery = route.query;
       restoringNativeArtistSnapshot = route.view === "artist" && !route.spotifyArtistId && !route.spotifyAlbumId && Boolean(route.nativeArtistSnapshotKey);
       await navigate(route.view, false, !fromWorkspaceTab);
       let restoredControlsMatch = () => true;
@@ -3849,7 +3862,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if (!profileUrl) { error = "This Spotify creator link is not a valid public user profile URL."; return; }
     rememberRoute();
     spotifyArtistId = ""; spotifyAlbumId = ""; spotifyArtistSearchFallback = null;
-    activeArtistName = ""; activeArtistRef = null; linkedArtistRefs = []; activeArtistTrack = null; artistSection = "overview"; artistScroll = 0;
+    activeArtistName = ""; activeArtistRef = null; linkedArtistRefs = []; activeArtistTrack = null; artistSection = "overview"; restoreArtistScroll(0);
     collectionId = ""; activeBrowserImport = null; chart = null; tracks = [];
     provider = "spotify"; remoteOwner = profileUrl; remotePlaylistUrl = "";
     await navigate("source-browser", false);
@@ -5941,7 +5954,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     rememberRoute();
     spotifyArtistId = ""; spotifyAlbumId = "";
     spotifyArtistSearchFallback = null;
-    artistSection = "overview"; artistScroll = 0;
+    artistSection = "overview"; restoreArtistScroll(0);
     activeArtistTrack = track;
     activeArtistName = name;
     activeArtistRef = null; linkedArtistRefs = []; artistProviderOnly = false;
@@ -6152,7 +6165,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     activeArtistTrack = null;
     activeArtistName = name;
     artistProviderOnly = providerOnly;
-    artistSection = initialSection; artistScroll = 0;
+    artistSection = initialSection; restoreArtistScroll(0);
     activeArtistRef = artist;
     linkedArtistRefs = linked;
     await navigate("artist", false);
@@ -7362,6 +7375,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       if (completeLibraryAlbumTrackCount(items, release.trackCount) === null) throw new Error("The complete Bandcamp tracklist is required.");
       const queue = (tracks: Track[]) => queueSelected(tracks, onReceipt, { bandcampRelease: typedBandcampRelease(release) });
       return onReceipt ? queue(items) : queueAlbumWithOwnership(items, queue);
+    }
+    if (release.release.provider !== "bandcamp" && completeLibraryAlbumTrackCount(items, release.trackCount) === null) {
+      throw new Error("The complete album tracklist is required.");
     }
     const queue = (tracks: Track[]) => queueSelected(tracks, onReceipt, preferredProvider);
     return onReceipt ? queue(items) : queueAlbumWithOwnership(items, queue);
@@ -8941,8 +8957,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       });
 
       let activeUiNavigationRequest: string | null = null;
+      let navigationContentObserver: MutationObserver | undefined;
+      extraListeners.push(() => navigationContentObserver?.disconnect());
       const navigationListenerReady = register<{requestId:string;target:{kind:"view";view:"library"|"favorites"|"history"|"downloads"|"settings"|"radio";settingsCategory?:SettingsCategory;settingsControl?:string;settingsTarget?:string;libraryTab?:LibraryBrowserState["tab"];composerKey?:string;composerName?:string;workKey?:string}|{kind:"catalog_artist";catalogArtist:ArtistRef;catalogArtistSection?:"overview"|"releases"|"tracks"}|{kind:"catalog_release";catalogArtist:ArtistRef;catalogRelease:ArtistRef}|{kind:"spotify_artist";spotifyArtistId:string}|{kind:"spotify_profile";spotifyProfileId:string}|{kind:"spotify_playlist";spotifyPlaylistId:string}|{kind:"local_playlist";collectionId:string}|{kind:"history";historyDirection:"back"|"forward"}}>("automation-ui-navigation", request => {
+        navigationContentObserver?.disconnect();
         activeUiNavigationRequest = request.requestId;
+        const routeStartMs = performance.now();
+        let firstContentMs: number | undefined;
         const target = request.target;
         const destination = target.kind === "catalog_artist" ? (target.catalogArtist?.id ?? "") : target.kind === "catalog_release" ? (target.catalogRelease?.id ?? "") : target.kind === "view" ? target.view : target.kind === "spotify_artist" ? target.spotifyArtistId : target.kind === "spotify_profile" ? target.spotifyProfileId : target.kind === "spotify_playlist" ? target.spotifyPlaylistId : target.kind === "local_playlist" ? target.collectionId : target.historyDirection;
         const historyStack = target.kind === "history" ? (target.historyDirection === "back" ? backRoutes : forwardRoutes) : [];
@@ -8953,6 +8974,97 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         let expectedNavigation = before + 1;
         let loadedLocalPlaylistSnapshot:ReturnType<typeof localPlaylistSnapshot>|undefined;
         let classicalTarget:ResolvedClassicalTarget|null=null;
+        const beforeRestoration = routeRestorationEpoch;
+        const beforeRelease = searchReleaseRequest;
+        let restoredHistoryContent = false;
+        const main = document.querySelector<HTMLElement>("#main-content");
+        const destinationShell = () => {
+          switch (view) {
+            case "artist": return spotifyArtistId || spotifyAlbumId ? ".spotify-artist" : ".artist-page";
+            case "charts":
+            case "collections":
+            case "favorites": return ".workspace .track-area";
+            case "directory-browser": return ".directory-browser";
+            case "downloads": return "section.queue";
+            case "history": return ".history-page";
+            case "library": return mediaServerScope ? ".subsonic-library"
+              : libraryBrowser.tab !== "tracks" || libraryBrowser.entity ? ".library-browser"
+              : ".workspace .track-area";
+            case "radio": return ".radio-page";
+            case "search": return searchRelease ? ".release-view" : ".search-panel";
+            case "settings": return "section.settings";
+            case "source-browser": return remotePlaylistUrl ? ".remote-playlist-detail"
+              : provider === "spotify" || provider === "youtube"
+                ? remoteOwner ? ".remote-playlists" : ".provider-search-fallback"
+                : ".presets";
+            default: return null;
+          }
+        };
+        const markFirstContent = () => {
+          if (firstContentMs !== undefined || disposed || activeUiNavigationRequest !== request.requestId ||
+              !main?.isConnected || main.dataset.view !== targetView || view !== targetView ||
+              showFullNowPlaying || showFullscreenLyrics) return;
+          const selector = destinationShell();
+          const shell = selector && main.querySelector(selector);
+          if (!shell || shell.closest("[hidden], [inert]")) return;
+          switch (target.kind) {
+            case "view":
+              if (target.settingsCategory !== undefined && settingsCategory !== target.settingsCategory) return;
+              if (target.libraryTab === undefined && navigationRequest === before) return;
+              if (target.libraryTab !== undefined && (libraryBrowser.tab !== target.libraryTab || libraryBrowser.entity)) return;
+              if ((target.composerKey !== undefined || target.composerName !== undefined || target.workKey !== undefined) &&
+                  (!classicalTarget || libraryBrowser.composerKey !== classicalTarget.composer.key ||
+                   (libraryBrowser.workKey ?? null) !== (classicalTarget.work?.key ?? null))) return;
+              break;
+            case "catalog_artist":
+              if (activeArtistRef?.provider !== target.catalogArtist?.provider || activeArtistRef?.id !== target.catalogArtist?.id ||
+                  artistSection !== (target.catalogArtistSection ?? "overview") || spotifyArtistId || spotifyAlbumId) return;
+              break;
+            case "catalog_release":
+              if (searchReleaseRequest === beforeRelease ||
+                  searchRelease?.release.provider !== target.catalogRelease?.provider ||
+                  searchRelease?.release.id !== target.catalogRelease?.id) return;
+              break;
+            case "spotify_artist":
+              if (spotifyArtistId !== target.spotifyArtistId || spotifyAlbumId) return;
+              break;
+            case "spotify_profile":
+              if (remoteOwner !== normalizeSpotifyUserProfileUrl(`https://open.spotify.com/user/${encodeURIComponent(target.spotifyProfileId)}`) ||
+                  remotePlaylistUrl || provider !== "spotify" || navigationRequest === before) return;
+              break;
+            case "spotify_playlist":
+              if (provider !== "spotify" || remotePlaylistUrl !== `https://open.spotify.com/playlist/${target.spotifyPlaylistId}`) return;
+              break;
+            case "local_playlist":
+              if (collectionId !== target.collectionId || activeBrowserImport) return;
+              break;
+            case "history":
+              if (!historyRoute || routeRestorationEpoch !== beforeRestoration + 1 ||
+                  collectionId !== historyRoute.collectionId || provider !== historyRoute.provider) return;
+              if (historyRoute.importId && (!restoredHistoryContent || activeBrowserImport?.id !== historyRoute.importId)) return;
+              if (historyRoute.chartId && (!restoredHistoryContent || chart?.id !== historyRoute.chartId)) return;
+              if (historyRoute.view === "source-browser" &&
+                  (remoteOwner !== (historyRoute.remoteOwner ?? "") || remotePlaylistUrl !== (historyRoute.remotePlaylistUrl ?? ""))) return;
+              if (historyRoute.view === "artist" &&
+                  (!restoredHistoryContent || spotifyArtistId !== (historyRoute.spotifyArtistId ?? "") ||
+                   spotifyAlbumId !== (historyRoute.spotifyAlbumId ?? "") ||
+                   activeArtistRef?.provider !== historyRoute.artistRef?.provider ||
+                   activeArtistRef?.id !== historyRoute.artistRef?.id || artistSection !== historyRoute.artistSection)) return;
+              if (historyRoute.view === "search" &&
+                  (historyRoute.searchReleaseSnapshotKey || historyRoute.searchNavigationSnapshotKey) &&
+                  (!restoredHistoryContent || searchNavigationSnapshotKey?.startsWith("expired:"))) return;
+              if (historyRoute.view === "directory-browser" && historyRoute.directorySnapshot && !restoredHistoryContent) return;
+              break;
+          }
+          firstContentMs = performance.now();
+          observer?.disconnect();
+        };
+        const observer = main && typeof MutationObserver !== "undefined"
+          ? new MutationObserver(markFirstContent)
+          : undefined;
+        navigationContentObserver = observer;
+        if (main) observer?.observe(main, { childList: true, subtree: true, characterData: true, attributes: true });
+
         void (async () => {
           try {
             if (hasSettingsControl && (target.kind !== "view" || target.view !== "settings" || target.settingsCategory !== "playback" || target.settingsControl !== "playbackStartupTimeout")) throw new Error("invalid settings control");
@@ -9045,7 +9157,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
               if(searchRelease?.release.provider!==releaseRef.provider||searchRelease.release.id!==releaseRef.id||searchReleaseBusy||!searchReleaseTracks.length)throw new Error("Catalog release did not finish loading");
             } else if (target.kind === "spotify_artist") {
               if (!/^[A-Za-z0-9]{22}$/.test(target.spotifyArtistId)) throw new Error("invalid target");
-              spotifyNavigationSnapshotKey=null;spotifyArtistId = target.spotifyArtistId; spotifyAlbumId = ""; spotifyArtistSearchFallback = null; activeArtistName = ""; artistScroll = 0;
+              spotifyNavigationSnapshotKey=null;spotifyArtistId = target.spotifyArtistId; spotifyAlbumId = ""; spotifyArtistSearchFallback = null; activeArtistName = ""; restoreArtistScroll(0);
               await navigate("artist");
             } else if (target.kind === "spotify_profile") {
               const profileUrl = normalizeSpotifyUserProfileUrl(`https://open.spotify.com/user/${encodeURIComponent(target.spotifyProfileId)}`);
@@ -9064,8 +9176,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
               loadedLocalPlaylistSnapshot=localPlaylistSnapshot(items);
             } else {
               if (!historyRoute || !["back","forward"].includes(target.historyDirection)) throw new Error("History destination unavailable");
-              const beforeRestoration = routeRestorationEpoch;
               if (!await travelRoute(target.historyDirection)) throw new Error("History restoration did not finish");
+              restoredHistoryContent = true;
               expectedNavigation = navigationRequest;
               if (routeRestorationEpoch !== beforeRestoration + 1 || collectionId !== historyRoute.collectionId || provider !== historyRoute.provider || (view === "source-browser" && remotePlaylistUrl !== (historyRoute.remotePlaylistUrl ?? ""))) throw new Error("History restoration was superseded");
             }
@@ -9116,12 +9228,19 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             // Route completion is not proof that remote content has loaded.
             const albumSnapshot=target.kind==="catalog_release"?searchReleaseComponent?.captureLoadedAlbumSnapshot():undefined;
             if(target.kind==="catalog_release"&&(!albumSnapshot?.loaded||albumSnapshot.trackCount!==searchReleaseTracks.length))throw new Error("Loaded catalog release changed before completion");
+            if (observer) markFirstContent();
+            const navigationTimings = firstContentMs === undefined
+              ? undefined
+              : { routeStartMs, firstContentMs, settledMs: performance.now() };
             activeUiNavigationRequest = null;
-            void call("automation_ui_navigation_complete", {requestId:request.requestId,destination,status:"complete",...(albumSnapshot?{releaseRevision:albumSnapshot.revision,trackCount:albumSnapshot.trackCount}:{}),...(loadedLocalPlaylistSnapshot?{collectionRevision:loadedLocalPlaylistSnapshot.revision,trackCount:loadedLocalPlaylistSnapshot.trackCount}:{}),...(classicalTarget?{classicalPage:classicalPageReceipt(classicalTarget)}:{})}).catch(()=>{});
+            void call("automation_ui_navigation_complete", {requestId:request.requestId,destination,status:"complete",...(navigationTimings?{navigationTimings}:{}),...(albumSnapshot?{releaseRevision:albumSnapshot.revision,trackCount:albumSnapshot.trackCount}:{}),...(loadedLocalPlaylistSnapshot?{collectionRevision:loadedLocalPlaylistSnapshot.revision,trackCount:loadedLocalPlaylistSnapshot.trackCount}:{}),...(classicalTarget?{classicalPage:classicalPageReceipt(classicalTarget)}:{})}).catch(()=>{});
           } catch {
             if (disposed || activeUiNavigationRequest !== request.requestId) return;
             activeUiNavigationRequest = null;
             void call("automation_ui_navigation_complete", {requestId:request.requestId,destination,status:"failed"}).catch(()=>{});
+          } finally {
+            observer?.disconnect();
+            if (navigationContentObserver === observer) navigationContentObserver = undefined;
           }
         })();
       });
@@ -9158,7 +9277,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           await call("automation_layout_complete",{requestId:`local-playlist-download:${request.operationId}`,layout:receipt}).catch(()=>{});
         })();
       });
-      register<{requestId:string}>("automation-ui-navigation-cancelled", request => { if(activeUiNavigationRequest===request.requestId)activeUiNavigationRequest=null; });
+      register<{requestId:string}>("automation-ui-navigation-cancelled", request => {
+        if (activeUiNavigationRequest !== request.requestId) return;
+        navigationContentObserver?.disconnect();
+        navigationContentObserver = undefined;
+        activeUiNavigationRequest = null;
+      });
       const queueUiListenerReady=register<{requestId:string;action:QueueUiAction;context:{generation:number;queueRevision:number;entryId:string;trackId:string;rowCount:number}}>("automation-queue-ui",request=>{
         if(disposed||!/^queue-ui:[0-9a-f-]{36}$/.test(request?.requestId??""))return;
         if(queueUiController){void call("automation_layout_complete",{requestId:request.requestId,layout:{protocolVersion:1,action:request.action.action,dispatched:false,syntheticEvents:true,trustedGesture:false,movePending:true,selectedIndices:[],focusedIndex:null,rowCount:Math.min(200,queueTracks.length),errorCode:"busy",acknowledgedMoves:[],mutationState:"unchanged"}}).catch(()=>{});return;}
@@ -9191,6 +9315,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         void tick().then(async () => {
           if (request.panel === "lyrics") await tick();
           const expanded = request.panel === "now-playing" || request.panel === "now-playing-details";
+          if (expanded && showFullNowPlaying && playingTrack) {
+            await loadNowPlayingView().catch(() => undefined);
+            await tick();
+          }
+          if (disposed) return;
           const view = document.querySelector<HTMLElement>(".now-playing-view");
           const cards = view?.querySelector(".cards");
           if (request.panel === "now-playing" && view) view.scrollTop = 0;
@@ -9400,10 +9529,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       if (activeArtistTrack) void discoverArtist(activeArtistTrack);
     } : undefined,
     groupUnspecifiedReleaseTypes: settings.groupUnspecifiedReleaseTypes !== false,
-    initialSection: artistSection, initialScroll: artistScroll, restoringNavigationSnapshot: restoringNativeArtistSnapshot,
+    initialSection: artistSection, scrollRestore: artistScrollRestore, restoringNavigationSnapshot: restoringNativeArtistSnapshot,
     onScroll: (position: number) => artistScroll = position,
-    onSectionChange: (section: string) => { if (artistSection !== section) { rememberRoute(); if (!restoringRoute) artistScroll = 0; } artistSection = section as typeof artistSection; },
-    onArtistSelected: (artist: ArtistRef | null, name?: string, recordRoute = true) => { if (activeArtistRef?.id === artist?.id && activeArtistRef?.provider === artist?.provider) { if (name && !activeArtistName) activeArtistName = name; return; } if (recordRoute) rememberRoute(); if (!restoringRoute) artistScroll = 0; activeArtistRef = artist; linkedArtistRefs = []; if (name) activeArtistName = name; },
+    onSectionChange: (section: string) => { if (artistSection !== section) { rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); } artistSection = section as typeof artistSection; },
+    onArtistSelected: (artist: ArtistRef | null, name?: string, recordRoute = true) => { if (activeArtistRef?.id === artist?.id && activeArtistRef?.provider === artist?.provider) { if (name && !activeArtistName) activeArtistName = name; return; } if (recordRoute) rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); activeArtistRef = artist; linkedArtistRefs = []; if (name) activeArtistName = name; },
     localTracks: [], onLoadLocalAssetsPage: getArtistLocalAssetsPage,
     searchArtists, getArtistProfile, getArtistReleases, getReleaseEditions, getReleaseTracks, getArtistTracks, getArtistTopTracks,
     onCancelBandcampReads: () => bandcampArtistReads.cancelAll(),
@@ -9623,12 +9752,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   <LibrarySidebar inert={showFullNowPlaying} call={startupPending && !startupError ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarLayout.showAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
     selectedFolder={view === "directory-browser" ? directoryLocation : null} rootsRevision={directoryRootsRevision} onSelectFolder={browseFolder} onRootsChanged={() => directoryRootsRevision++}
-    onNavigate={(next) => { if (next === "library") { if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState()); if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all"); } else if (view !== next) void navigate(next as View); }}
+    onNavigate={(next) => { if (next === "library") { if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState()); if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all"); } else if (view !== next || (next === "search" && searchRelease)) void navigate(next as View); }}
     onPlaylist={(id) => void openPlaylist(id)} onPlaylistContext={(id, event) => { const collection = namedCollections.find(item => item.id === id)??(["favorites","history"].includes(id)?{id,name:sidebarLayout.names?.[id]??(id==="favorites"?"Liked Songs":"History"),trackCount:0}:null); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }} onSource={(source) => source === "spotify" || source === "youtube" ? void searchProviderPlaylists(source) : void browseProviderCharts(source)}
     sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={(sectionId)=>void createNewPlaylist(sectionId)}
     onImport={() => void createNewPlaylist()} onSettings={() => void navigate("settings")} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}
     activeJobs={jobs.filter((job) => !["completed", "failed", "cancelled", "waiting_for_source", "interrupted"].includes(job.state)).length} />
-  <main id="main-content" tabindex="-1" inert={showFullNowPlaying}>
+  <main id="main-content" data-view={view} tabindex="-1" inert={showFullNowPlaying}>
     {#if workspaceTabs.length > 1}
       <WorkspaceTabs tabs={displayedWorkspaceTabs} activeId={activeWorkspaceTab} busy={restoringRoute}
         onSelect={id => void switchWorkspaceTab(id)} onClose={id => void closeWorkspaceTab(id)} onNew={() => void createWorkspaceTab()} />
@@ -10868,8 +10997,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   {#if seekBookmarkRequest}<SeekBookmarkMenu request={seekBookmarkRequest} {playerHeight} onAdd={addPlayingBookmark} onSeek={(value) => void seekPlayer(value)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => seekBookmarkRequest = null} />{/if}
   {#if infoSearchTarget}<TrackInfoSearch track={infoSearchTarget.track} candidate={infoSearchTarget.candidate} chapterTitle={infoSearchTarget.chapterTitle} onClose={() => (infoSearchTarget=null)} onCatalogSearch={openCatalogInfoSearch} onWebSearch={openWebInfoSearch} onOpenSource={openInfoSource} />{/if}
   {#if showFullNowPlaying && playingTrack}
+    {@const nowPlayingTrack = playingTrack}
     {@const artworkTrack = activeRecordingMatch?.assessment.relationship === "alternative" ? expandedPlayingTrack ?? playingTrack : playingTrack}
-    <NowPlayingView {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={playingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? playingTrack} lyricsTrack={currentLyricsTrack ?? playingTrack} absolutePosition={position} loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()})} chooseLyrics={(scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId})} saveLyrics={async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;}} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={changeLyricsTranslationLanguage} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={translateCurrentTrackLyrics} syncLyrics={playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,playbackQueue.entryIds[queueIndex]??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
+    {#await loadNowPlayingView()}
+      <div class="now-playing-load-state" style:bottom={`${playerHeight}px`}>
+        <p class="lazy-view-status" role="status">Loading Now Playing…</p>
+      </div>
+    {:then NowPlayingView}
+    <NowPlayingView {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={nowPlayingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? nowPlayingTrack} lyricsTrack={currentLyricsTrack ?? nowPlayingTrack} absolutePosition={position} loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()})} chooseLyrics={(scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId})} saveLyrics={async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;}} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={changeLyricsTranslationLanguage} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={translateCurrentTrackLyrics} syncLyrics={playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,playbackQueue.entryIds[queueIndex]??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
       titleMode={playbackDisplay.title} onTitleModeChange={showSetTitleChoice ? title => setPlaybackDisplay({ title }) : undefined}
       artworkUrl={radioStationCover ?? artworkDisplayUrls[artworkTrack.artworkUrl ?? ""]} fallbackArtworkUrl={playingFallbackCover} sourceArtworkUrl={originalArtworkSource(artworkTrack.artworkUrl)} detectedArtworkUrl={segmentDisplayArtwork} artworkMode={playbackDisplay.artwork} onArtworkModeChange={artwork => setPlaybackDisplay({ artwork })} bottom={immersedNowPlaying ? 0 : playerHeight}
       immersive={immersedNowPlaying} onToggleImmersive={() => void toggleImmersiveNowPlaying()}
@@ -10881,6 +11016,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         void discoverArtist(unbound ? {...track,artist:displayArtist,provider:"unknown",providerId:""} : track, { resolveFromRecording: true }); }}
       onAlbum={activeRecordingMatch?.assessment.relationship !== "alternative" && trackAlbumTarget(playbackActionTrack ?? playingTrack) ? () => { showFullNowPlaying = false; void openTrackAlbum(playbackActionTrack ?? playingTrack!, { allowExternal: false }); } : undefined}
       onQueue={() => openPlayerPanel("queue")} onFavorite={() => void favorite(playbackActionTrack ?? playingTrack!)} />
+    {:catch}
+      <div class="now-playing-load-state" style:bottom={`${playerHeight}px`}>
+        <p role="alert">Could not load Now Playing.</p>
+        <button type="button" onclick={() => { showFullNowPlaying = false; }}>Close</button>
+      </div>
+    {/await}
   {/if}
   {#if showFullscreenLyrics && playingTrack}
     <LyricsPanel transcriptTrack={playingTrack} bottomInset={playerHeight} onSeek={seekChapter} track={currentLyricsTrack ?? playingTrack} absolutePosition={position} fullscreenRequested={true} onFullscreenClose={()=>{showFullscreenLyrics=false;void tick().then(()=>lyricsButton?.focus());}}
@@ -11017,5 +11158,16 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
 {/if}
 
 <style>
+  .now-playing-load-state {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: 8px;
+    background: var(--surface);
+    color: var(--text);
+  }
   footer.player.immersive-hidden:not(:focus-within){transform:translateY(100%);pointer-events:none}
 </style>

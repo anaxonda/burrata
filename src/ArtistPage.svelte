@@ -50,7 +50,7 @@
     linkedArtistRefs = [],
     artistProviderOnly = false,
     initialSection = "overview",
-    initialScroll = 0,
+    scrollRestore,
     restoringNavigationSnapshot = false,
     onSectionChange,
     onArtistSelected,
@@ -306,7 +306,7 @@
   const releaseOrderLoads = new Map<string, Promise<void>>();
   let lastInitialSection = $state<"overview" | "releases" | "tracks" | "collaborations" | "local">("overview");
   let pageElement = $state<HTMLElement | null>(null);
-  let lastInitialScroll = $state(0);
+  let lastScrollRestore: typeof scrollRestore;
   let scrollRestorePending = $state(true);
   let lastInitialArtistKey = $state<string | null>(null);
   let lastInitialArtistName = $state("");
@@ -650,12 +650,12 @@
   });
 
   $effect(() => {
-    if (lastInitialScroll !== initialScroll) {
-      lastInitialScroll = initialScroll;
+    if (lastScrollRestore !== scrollRestore) {
+      lastScrollRestore = scrollRestore;
       scrollRestorePending = true;
     }
     if (scrollRestorePending && pageElement && !busy && (!selectedArtist || profile)) {
-      pageElement.scrollTop = Math.max(0, initialScroll);
+      pageElement.scrollTop = Math.max(0, scrollRestore?.top ?? 0);
       scrollRestorePending = false;
     }
   });

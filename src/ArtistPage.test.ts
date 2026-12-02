@@ -694,7 +694,7 @@ describe("ArtistPage", () => {
     const album = release("album-1", "Dragon New Warm Mountain", "https://musicbrainz.org/release-group/album-1", "Album");
     const ep = release("ep-1", "Little Things", "https://musicbrainz.org/release-group/ep-1", "EP");
     const onScroll = vi.fn();
-    const target = render({ initialArtistRef: { provider: "musicbrainz", id: "artist-2" }, initialSection: "releases", initialScroll: 46, onScroll,
+    const target = render({ initialArtistRef: { provider: "musicbrainz", id: "artist-2" }, initialSection: "releases", scrollRestore: { top: 46 }, onScroll,
       getArtistProfile: async () => profile(artist("artist-2"), emptyReleasePage("artist-2", [album, ep])),
     });
     await settle();
