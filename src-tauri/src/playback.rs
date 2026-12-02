@@ -4081,6 +4081,7 @@ impl PlaybackService {
         let _persistence = self
             .inner
             .persistence
+            .serial
             .lock()
             .map_err(|_| "Playback persistence unavailable")?;
         let native = self.native_enabled();
@@ -7785,6 +7786,7 @@ impl PlaybackService {
                 if let Some(claimed) = fallback {
                     // An early failure should advance the existing hard-start
                     // path without waiting out the remainder of the soft window.
+                    let service = service.clone();
                     tauri::async_runtime::spawn(async move {
                         service.fallback_manual_fade(&claimed).await;
                     });
