@@ -110,6 +110,9 @@ jobs:
     if: needs.changes.outputs.native == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.live_only)
     name: Checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      actions: read
     env:
       RUSTC_WRAPPER: sccache
       SCCACHE_GHA_ENABLED: "true"
@@ -401,6 +404,30 @@ jobs:
             trap 'rm -f -- "$fixture_dir/suite.log" "$fixture_dir/sine-440hz.wav"; rmdir -- "$fixture_dir"' EXIT
           fi
           python scripts/release/test-native-playback-contract.py --assert-suite-output "$fixture_dir/suite.log"
+      - name: Rehearse B checkpoint with exact installed A reader
+        id: step_b_compat
+        if: >-
+          ${{ success() && github.repository == 'anaxonda/burrata' &&
+          github.ref == 'refs/heads/codex4-step-b-reader-qualification' &&
+          github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+          github.workflow_sha == github.sha && matrix.os == 'ubuntu-22.04' &&
+          inputs.full_matrix && !inputs.linux_only && !inputs.tests_only &&
+          !inputs.live_only && !inputs.playback_redteam && !inputs.test_all_targets &&
+          !inputs.test_filter && !inputs.vitest_files }}
+        timeout-minutes: 28
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/ci/step-b-compat/run.py
+      - name: Retain separate B to A compatibility receipt
+        if: >-
+          ${{ !cancelled() && (steps.step_b_compat.outcome == 'success' || steps.step_b_compat.outcome == 'failure') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: step-b-a-reader-compat-${{ github.sha }}
+          path: ${{ runner.temp }}/step-b-compat-receipt.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Test vendored CPAL macOS default-output disconnect callback
         if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'macOS' }}
         timeout-minutes: 10
