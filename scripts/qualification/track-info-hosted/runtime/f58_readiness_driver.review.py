@@ -1,5 +1,5 @@
 """Private namespace bootstrap driver. Prints only projected evidence."""
-from bootstrap_evidence import marker as bootstrap_marker
+from bootstrap_evidence import McpDiagnostic, marker as bootstrap_marker
 import errno
 from portable_hash import sha256_stream
 import http.client
@@ -205,6 +205,7 @@ def launch(env, expected, fixture_mode=None, track_id=None, tracks=None):
         stderr=subprocess.PIPE if startup_phases else subprocess.DEVNULL,
     )
     reporter = startup_phases["Reporter"](child.stderr) if startup_phases else None
+    actor_started = False
     try:
         private_gate("discovery-wait")
         until = time.monotonic() + 19
@@ -233,13 +234,16 @@ def launch(env, expected, fixture_mode=None, track_id=None, tracks=None):
         if tracks is not None:
             command = ([str(track_mcp["MCP"])] if not fixture_mode else
                        ["/usr/bin/python3", "-I", "-B", "/input/track-info-mcp-stub.py"])
+            from f58_packaged_track_checkpoint import record_track_phase
+
             private_gate("mcp-open")
+            record_track_phase("track-info-mcp-open")
             with track_mcp["session"](command, env, DISCOVERY, "read", stop,
                                       read_tools=track_info["TOOLS"] | ({"inspect_playback_layout"} if track_route else set())) as client:
                 private_gate("fixture-read")
-                track_evidence = track_info["qualify"](client, tracks)
+                record_track_phase("track-info-fixture-read")
+                track_evidence = track_mcp["diagnosed"](track_info["qualify"], client, tracks)
                 from exact_b_escape_actor import record_actor_failure, run
-                from f58_packaged_track_checkpoint import record_track_phase
 
                 def navigate():
                     record_track_phase("track-info-route-layout")
@@ -252,11 +256,14 @@ def launch(env, expected, fixture_mode=None, track_id=None, tracks=None):
                     record_track_phase("track-info-route-ack")
                     track_route["open_collection"](control_port, control_token)
 
+                def playback(timeout=8):
+                    return track_mcp["diagnosed"](track_info["playback"], client, timeout=timeout)
+
                 os.environ.update(app_env)
                 private_gate("panel-actor")
+                actor_started = True
                 try:
-                    track_evidence["panelEvidence"] = run(
-                        child, lambda timeout=8: track_info["playback"](client, timeout=timeout), navigate)
+                    track_evidence["panelEvidence"] = run(child, playback, navigate)
                 except Exception as error:
                     record_actor_failure(error)
                     raise
@@ -264,7 +271,10 @@ def launch(env, expected, fixture_mode=None, track_id=None, tracks=None):
         assert child.poll() is None, "App exited during probe"
         private_gate("app-reap")
         return track_evidence
-    except Exception:
+    except Exception as error:
+        if isinstance(error, McpDiagnostic) and tracks is not None and not actor_started:
+            from exact_b_escape_actor import record_actor_failure
+            record_actor_failure(error)
         if reporter and not DISCOVERY.exists():
             startup_failure.update(reporter.project(child.poll()))
             bootstrap_marker(Path("/state/runtime/bootstrap-startup"), os.environ["BURRATA_PRIVATE_UNIT"],

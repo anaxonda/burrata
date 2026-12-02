@@ -102,7 +102,7 @@ def project_failure(raw, custody, pins, unit, *, terminal, runtime_stage_absent)
         label = raw.get("lastPhase")
         if type(label) is str and label in PANEL_FAILURE_PHASES:
             phase["lastPhase"] = label
-            reason = fixed_actor_reason(raw.get("failureReason"))
+            reason = fixed_actor_reason(raw.get("failureReason"), label)
             if reason is not None:
                 phase["failureReason"] = reason
     return {"schema": "burrata.hosted-track-info.v1", **custody, "unit": unit,

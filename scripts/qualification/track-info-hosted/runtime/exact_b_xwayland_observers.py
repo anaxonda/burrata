@@ -12,6 +12,7 @@ from exact_b_xwayland_boundary import Refused, check_frame
 from intake import downloads
 from exact_b_xwayland_owned_capture import capture
 from f58_packaged_track_checkpoint import record_track_phase
+from bootstrap_evidence import McpDiagnostic
 import private_x_input_probe as x11
 from track_b_post_action_projection import project
 
@@ -326,12 +327,27 @@ def observe_and_close(owned, *, root, verify, atspi, playback, expected_queue, r
         record_track_phase("track-info-dismissal")
         return True
 
+    mcp_failure = None
+
+    def queue_unchanged(before, end):
+        nonlocal mcp_failure
+        mcp_failure = None
+
+        def read(timeout):
+            nonlocal mcp_failure
+            try:
+                return playback(timeout)
+            except McpDiagnostic as error:
+                mcp_failure = error
+                raise
+
+        return bounded(end, read, max(.001, end - time.monotonic())) == before
+
     adapter = View(root=fresh_root, owns_root=root_owned, read_owned=read_owned, read_structure=read_structure,
                    child_count=lambda node, end: bounded(end, node.get_child_count),
                    child=lambda node, index, end: bounded(end, node.get_child_at_index, index),
                    matches_exact_title=title_text, b_files_without_stale_a=files,
-                   queue_unchanged=lambda before, end: (bounded(end, playback, max(.001, end - time.monotonic()))
-                                                        == before),
+                   queue_unchanged=queue_unchanged,
                    window_matches=window_matches, read_frame=read_frame,
                    panel_crop=lambda key, end: bounded(end, panel_crop, current_nodes[key], atspi, captured),
                    final_ownership=final_ownership, simulate_close=guarded_close,
@@ -340,6 +356,8 @@ def observe_and_close(owned, *, root, verify, atspi, playback, expected_queue, r
     if report_panel is not None:
         report_panel(result["panelBTitleShowing"], result["panelClosed"])
     if result["outcome"] != "passed":
+        if mcp_failure is not None:
+            raise mcp_failure
         if report_gate is not None:
             from gate_record import fixed_gate
             report_gate(fixed_gate(result["outcome"]))

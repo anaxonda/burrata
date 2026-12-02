@@ -17,6 +17,29 @@ STARTUP_PHASES = frozenset(("before-setup", "setup", "profile-opened", "artwork-
 PROCESS = frozenset(("running", "signal", "zero-exit", "nonzero-exit"))
 
 
+MCP_TOOL_CODES = frozenset((
+    "FRONTEND_NOT_READY", "OPERATION_FAILED", "TIMEOUT", "REQUEST_TIMEOUT",
+    "NETWORK_UNAVAILABLE", "PLAYER_NOT_RUNNING", "INVALID_ARGUMENT", "NOT_FOUND",
+    "UNAUTHORIZED", "PERMISSION_DENIED", "RESULT_TOO_LARGE", "BURRATA_UNAVAILABLE",
+))
+MCP_REASONS = MCP_TOOL_CODES | {
+    "TOOL_ERROR", "TRANSPORT_TIMEOUT", "POLL_EXPIRED", "JSON_RPC_ENVELOPE",
+    "TOOL_ENVELOPE", "REQUIRED_FIELD_MISSING", "RENDERER_PREDICATE_REJECTED",
+    "PROOF_OR_PROTOCOL_REJECTED", "REQUEST_FAILED",
+}
+MCP_PHASES = frozenset((
+    "track-info-mcp-open", "track-info-fixture-read", "track-info-playback",
+    "track-info-route-layout", "track-info-b-queue", "track-info-pre-close-queue",
+    "track-info-b-post-focus", "track-info-pre-dispatch", "track-info-dismissal",
+    "track-info-post-close-queue",
+))
+
+
+class McpDiagnostic(Exception):
+    def __init__(self, reason):
+        super().__init__(reason if type(reason) is str and reason in MCP_REASONS else "REQUEST_FAILED")
+
+
 ACTOR_REASONS = frozenset((
     "target-absent", "wrong-role", "ambiguous-target", "not-showing", "disabled",
     "stale-target", "action-unavailable", "action-rejected", "owner-mismatch",
@@ -36,13 +59,20 @@ ACTOR_REASONS = frozenset((
 ))
 
 
-def fixed_actor_reason(value):
-    return value if type(value) is str and value in ACTOR_REASONS else None
+def fixed_actor_reason(value, phase=None):
+    if type(value) is not str:
+        return None
+    if value in ACTOR_REASONS:
+        return value
+    if value in MCP_REASONS and (phase is None or phase in MCP_PHASES):
+        if value != "RENDERER_PREDICATE_REJECTED" or phase in (None, "track-info-route-layout"):
+            return value
+    return None
 
 
 def actor_reason(fields, phase):
     if len(fields) == 2 and fields[0] == phase:
-        return fixed_actor_reason(fields[1])
+        return fixed_actor_reason(fields[1], phase)
     return None
 
 
@@ -56,7 +86,7 @@ def marker(path, unit, fields):
         phase, reason = fields
         if (type(phase) is not str or not phase.startswith("track-info-")
                 or not phase.isascii() or not phase.replace("-", "").isalpha()
-                or len(phase) > 31 or fixed_actor_reason(reason) is None):
+                or len(phase) > 31 or fixed_actor_reason(reason, phase) is None):
             raise ValueError("actor-reason")
     elif path.name != "bootstrap-startup" or len(fields) != 2 or fields[0] not in STARTUP_PHASES or fields[1] not in PROCESS:
         raise ValueError("bootstrap-startup")

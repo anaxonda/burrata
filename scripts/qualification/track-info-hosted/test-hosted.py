@@ -116,7 +116,7 @@ class HeldHosted(unittest.TestCase):
                   "a-menu", "a-info", "a-panel", "b-menu", "b-info", "b-activated",
                   "db-baseline", "private-focus", "focus-check", "x-window", "window-admission",
                   "pre-close-queue", "b-post-focus", "escape", "dismissal", "post-close-queue")
-        for index, phase in enumerate(checkpoints):
+        for index, phase in enumerate((*checkpoints, None)):
             if phase in ("escape", "dismissal"):
                 continue
             with self.subTest(phase=phase):
@@ -160,8 +160,11 @@ class HeldHosted(unittest.TestCase):
                          "observer_pin": lambda: None}
                 navigate = load_function("runtime/f58_readiness_driver.review.py", "navigate", scope)
                 run = load_function("actor.py", "run_sequence", scope)
-                with self.assertRaises(InjectedFailure):
-                    run(scope["child"], actor, operation, navigate)
+                if phase is None:
+                    self.assertEqual(run(scope["child"], actor, operation, navigate), {})
+                else:
+                    with self.assertRaises(InjectedFailure):
+                        run(scope["child"], actor, operation, navigate)
                 self.assertEqual(markers, [f"track-info-{label}" for label in checkpoints[:index + 1]])
 
         for failure in ("escape", "dismissal"):

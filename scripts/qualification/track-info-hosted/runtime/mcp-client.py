@@ -13,6 +13,8 @@ import sys
 import time
 import wave
 
+from bootstrap_evidence import MCP_TOOL_CODES, McpDiagnostic
+
 RATE = 48000
 DURATION = 90
 # Allow the 5 s frontend oneshot, up to 4.5 s for artwork completion,
@@ -112,14 +114,12 @@ class PollExpired(Exception):
     pass
 
 
-SAFE_TOOL_CODES = {"FRONTEND_NOT_READY", "OPERATION_FAILED", "TIMEOUT", "REQUEST_TIMEOUT",
-                   "NETWORK_UNAVAILABLE", "PLAYER_NOT_RUNNING", "INVALID_ARGUMENT",
-                   "NOT_FOUND", "UNAUTHORIZED", "PERMISSION_DENIED", "RESULT_TOO_LARGE"}
-
 
 def error_category(error):
+    if isinstance(error, McpDiagnostic):
+        return error.args[0]
     if isinstance(error, Unavailable):
-        return error.code if type(error.code) is str and error.code in SAFE_TOOL_CODES else "TOOL_ERROR"
+        return error.code if type(error.code) is str and error.code in MCP_TOOL_CODES else "TOOL_ERROR"
     if isinstance(error, TransportTimeout):
         return "TRANSPORT_TIMEOUT"
     if isinstance(error, PollExpired):
@@ -127,6 +127,27 @@ def error_category(error):
     if isinstance(error, (AssertionError, KeyError, ValueError, TypeError)):
         return "PROOF_OR_PROTOCOL_REJECTED"
     return "REQUEST_FAILED"
+
+
+@contextmanager
+def proof_boundary(category):
+    try:
+        yield
+    except KeyError:
+        raise McpDiagnostic("REQUIRED_FIELD_MISSING") from None
+    except (AssertionError, AttributeError, TypeError, ValueError):
+        raise McpDiagnostic(category) from None
+
+
+def diagnosed(call, *args, **kwargs):
+    try:
+        return call(*args, **kwargs)
+    except McpDiagnostic:
+        raise
+    except KeyError:
+        raise McpDiagnostic("REQUIRED_FIELD_MISSING") from None
+    except Exception as error:
+        raise McpDiagnostic(error_category(error)) from None
 
 
 @contextmanager
@@ -176,24 +197,26 @@ class Client:
                         self.timed_out.add(self.seq)
                         raise TransportTimeout
                     data = os.read(self.process.stdout.fileno(), 16384)
-                    assert data, "MCP closed"
-                    self.buffer.extend(data)
-                    assert len(self.buffer) <= self.LIMIT, "MCP response bound"
+                    with proof_boundary("JSON_RPC_ENVELOPE"):
+                        assert data, "MCP closed"
+                        self.buffer.extend(data)
+                        assert len(self.buffer) <= self.LIMIT, "MCP response bound"
                     continue
                 line, _, left = self.buffer.partition(b"\n")
                 self.buffer = bytearray(left)
-                response = json.loads(line)
-                assert response["jsonrpc"] == "2.0"
-                if "id" not in response and "method" in response:
-                    continue
-                response_id = response.get("id")
-                assert type(response_id) is int
-                if response_id in self.timed_out:
-                    self.timed_out.remove(response_id)
-                    continue
-                assert response_id == self.seq
-                assert "error" not in response
-                return response["result"]
+                with proof_boundary("JSON_RPC_ENVELOPE"):
+                    response = json.loads(line)
+                    assert response["jsonrpc"] == "2.0"
+                    if "id" not in response and "method" in response:
+                        continue
+                    response_id = response["id"]
+                    assert type(response_id) is int
+                    if response_id in self.timed_out:
+                        self.timed_out.remove(response_id)
+                        continue
+                    assert response_id == self.seq
+                    assert "error" not in response
+                    return response["result"]
 
     def initialize(self):
         ready = self.request("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
@@ -212,11 +235,12 @@ class Client:
         allowed = (self.read_tools if self.scope == "read" else {"set_volume", "play_tracks", "pause_playback"})
         assert name in allowed
         result = self.request("tools/call", {"name": name, "arguments": arguments or {}}, timeout)
-        body = result["structuredContent"]
-        if result.get("isError"):
-            code = body.get("error", body).get("code")
-            raise Unavailable(code)
-        return body["result"]
+        with proof_boundary("TOOL_ENVELOPE"):
+            body = result["structuredContent"]
+            if result.get("isError"):
+                code = body.get("error", body)["code"]
+                raise Unavailable(code)
+            return body["result"]
 
 
 @contextmanager
@@ -226,7 +250,7 @@ def session(command, env, discovery, scope, stop, read_tools=None):
                           start_new_session=True) as process:
         try:
             client = Client(process, scope, read_tools)
-            client.initialize()
+            diagnosed(client.initialize)
             results["packagedMcpHandshake" if scope == "read" else "controlMcpHandshake"] = True
             yield client
         finally:
@@ -308,9 +332,13 @@ def poll(action, accepts, seconds, request_seconds=3, *, full_request_window=Fal
 
 
 def poll_layout(read, accepts):
-    return poll(lambda timeout: read.call("inspect_playback_layout", timeout=timeout),
-                accepts, LAYOUT_WINDOW_SECONDS, request_seconds=LAYOUT_REQUEST_SECONDS,
-                full_request_window=True)
+    def validate(layout):
+        with proof_boundary("RENDERER_PREDICATE_REJECTED"):
+            return accepts(layout)
+
+    return diagnosed(poll, lambda timeout: read.call("inspect_playback_layout", timeout=timeout),
+                     validate, LAYOUT_WINDOW_SECONDS, request_seconds=LAYOUT_REQUEST_SECONDS,
+                     full_request_window=True)
 
 
 def qualify(command, env, discovery, control_discovery, track_id, stop):

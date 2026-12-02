@@ -9,7 +9,7 @@ import time
 
 from atspi_cache import refresh
 from f58_packaged_track_checkpoint import PHASES, record_track_phase
-from bootstrap_evidence import fixed_actor_reason, marker
+from bootstrap_evidence import McpDiagnostic, fixed_actor_reason, marker
 import private_x_input_probe as x11
 from f58_b_readiness import readiness
 from stopped import start as record_db_baseline
@@ -80,7 +80,9 @@ def run(child, playback, navigate):
 
 
 def record_actor_failure(error):
-    if isinstance(error, named.PanelFailure):
+    if isinstance(error, McpDiagnostic):
+        reason = error.args[0]
+    elif isinstance(error, named.PanelFailure):
         reason = error.code
     elif isinstance(error, Refused):
         reason = error.args[0] if len(error.args) == 1 else None

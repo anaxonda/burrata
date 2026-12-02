@@ -18,6 +18,8 @@ PHASES = (
     "track-info-title",
     "track-info-pre-dispatch",
     "track-info-escape",
+    "track-info-mcp-open",
+    "track-info-fixture-read",
     "track-info-playback",
     "track-info-route-layout",
     "track-info-route-listener",
