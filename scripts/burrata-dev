@@ -42,12 +42,73 @@ def published_branch_sha(root, branch):
     return shas[0]
 
 
-def dispatched_runs(root, branch, sha):
-    return json.loads(command(
-        "gh", "run", "list", "--workflow", "ci.yml", "--branch", branch,
-        "--event", "workflow_dispatch", "--commit", sha, "--limit", "30",
-        "--json", "databaseId,headSha,url", cwd=root,
+GATE_EVENTS = {"push", "workflow_dispatch"}
+CI_COVERAGE_UNCONFIRMED = 4
+GATE_FIELDS = "databaseId,headSha,headBranch,event,url"
+
+
+def origin_github_repository(root):
+    remote = command("git", "remote", "get-url", "origin", cwd=root).strip()
+    match = re.fullmatch(
+        r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+        r"([a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+?)(?:\.git)?/?", remote,
+    )
+    if not match or match[1].split("/")[1] in (".", ".."):
+        raise TaskError("Expected origin to point to a GitHub repository")
+    return match[1].lower()
+
+
+def is_exact_gate(run, sha):
+    return (isinstance(run, dict) and run.get("headSha") == sha
+            and type(run.get("databaseId")) is int and run["databaseId"] > 0
+            and isinstance(run.get("headBranch"), str)
+            and isinstance(run.get("url"), str))
+
+
+def existing_ci_gate(root, repo, sha):
+    # Query by SHA across refs. A push on a second branch must not hide the
+    # gate on the first. Ignore other events such as schedules and pull requests.
+    runs = json.loads(command(
+        "gh", "run", "list", "--repo", repo, "--workflow", "ci.yml",
+        "--commit", sha, "--limit", "100", "--json", GATE_FIELDS, cwd=root,
     ))
+    if not isinstance(runs, list) or len(runs) >= 100:
+        raise TaskError("Could not establish a complete CI gate list for the exact SHA")
+    gates = {}
+    for run in runs:
+        if not is_exact_gate(run, sha) or not isinstance(run.get("event"), str):
+            raise TaskError("GitHub returned invalid CI gate metadata for the exact SHA")
+        if run["event"] in GATE_EVENTS:
+            previous = gates.setdefault(run["databaseId"], run)
+            if previous != run:
+                raise TaskError("GitHub returned conflicting CI gate metadata")
+    if len(gates) > 1:
+        raise TaskError(f"Several CI gates already exist for {sha}. Inspect them before choosing one")
+    return next(iter(gates.values()), None)
+
+
+def dispatch_exact_ci(root, repo, branch, sha, inputs):
+    response = command("gh", "workflow", "run", "ci.yml", "--repo", repo,
+                       "--ref", branch, *inputs, cwd=root)
+    # Recent gh versions return the exact dispatched run URL.
+    run_url = re.search(r"/actions/runs/([0-9]+)\b", response)
+    if run_url:
+        run = json.loads(command("gh", "run", "view", run_url[1], "--repo", repo,
+                                 "--json", GATE_FIELDS, cwd=root))
+        if not is_exact_gate(run, sha) or str(run["databaseId"]) != run_url[1]:
+            raise TaskError(f"Dispatched run does not match the expected run ID and SHA {sha}")
+        if run.get("event") != "workflow_dispatch" or run["headBranch"] != branch:
+            raise TaskError("Dispatched run has unexpected event or branch")
+        return run
+    for attempt in range(16):
+        run = existing_ci_gate(root, repo, sha)
+        if run:
+            if run["event"] == "workflow_dispatch" and run["headBranch"] == branch:
+                return run
+            raise TaskError("A different gate appeared while the dispatch was pending. Inspect GitHub Actions")
+        if attempt < 15:
+            time.sleep(2)
+    raise TaskError(f"Dispatch was not visible for {sha}. Inspect GitHub Actions before retrying")
 
 
 def dispatch_ci(root, branch, test_filter=None, vitest=None, full=False):
@@ -57,8 +118,6 @@ def dispatch_ci(root, branch, test_filter=None, vitest=None, full=False):
         raise TaskError("--filter must be a test-name substring")
     if vitest and any(not name or any(char.isspace() for char in name) for name in vitest):
         raise TaskError("--vitest accepts separate repository-relative file paths without whitespace")
-    sha = published_branch_sha(root, branch)
-    previous = {run["databaseId"] for run in dispatched_runs(root, branch, sha)}
     inputs = []
     if test_filter:
         inputs += ["-f", f"test_filter={test_filter}"]
@@ -66,26 +125,30 @@ def dispatch_ci(root, branch, test_filter=None, vitest=None, full=False):
         inputs += ["-f", f"vitest_files={' '.join(vitest)}"]
     if full:
         inputs += ["-f", "full_matrix=true"]
-    response = command("gh", "workflow", "run", "ci.yml", "--ref", branch, *inputs, cwd=root)
-    # Recent gh versions can return the exact dispatched run URL.
-    exact_run = re.search(r"/actions/runs/([0-9]+)\b", response)
-    if exact_run:
-        run = json.loads(command("gh", "run", "view", exact_run[1],
-                                 "--json", "databaseId,headSha,url", cwd=root))
-        if run["headSha"] != sha:
-            raise TaskError(f"Dispatched run {run['databaseId']} targets {run['headSha']}, expected {sha}")
-        return run
-    for attempt in range(16):
-        new = [run for run in dispatched_runs(root, branch, sha) if run["databaseId"] not in previous]
-        if len(new) > 1:
-            raise TaskError(f"Several new runs match {sha}. Inspect them before choosing a gate")
-        if new:
-            if new[0]["headSha"] != sha:
-                raise TaskError(f"Run {new[0]['databaseId']} did not match the published SHA {sha}")
-            return new[0]
-        if attempt < 15:
-            time.sleep(2)
-    raise TaskError(f"Dispatch accepted, but its run was not found for {sha}. Inspect GitHub Actions before retrying")
+
+    repo = origin_github_repository(root)
+    sha = published_branch_sha(root, branch)
+    common = Path(command("git", "rev-parse", "--path-format=absolute",
+                          "--git-common-dir", cwd=root).strip())
+    if not common.is_absolute() or not common.is_dir():
+        raise TaskError("Could not determine the shared Git directory for gate admission")
+    state = common / "burrata-ci-gates" / repo
+    state.mkdir(parents=True, mode=0o700, exist_ok=True)
+    run = existing_ci_gate(root, repo, sha)
+    if run:
+        return {**run, "reused": True}
+    marker = state / f"{sha}.dispatch-attempted"
+    if marker.exists():
+        raise TaskError(f"A dispatch was already attempted for {sha}. Inspect GitHub Actions")
+    if published_branch_sha(root, branch) != sha:
+        raise TaskError("Published branch moved during gate admission")
+    # The exclusive create serializes linked-worktree callers. Persist before
+    # sending the request because a lost response does not prove rejection.
+    try:
+        marker.touch(mode=0o600, exist_ok=False)
+    except FileExistsError as error:
+        raise TaskError(f"Another local caller already admitted a dispatch for {sha}") from error
+    return dispatch_exact_ci(root, repo, branch, sha, inputs)
 
 
 FAILURE_LINE = re.compile(
@@ -250,7 +313,9 @@ def run_number(value):
 
 GIB = 1024 ** 3
 CHECK_LOCK_SECONDS = 15 * 60
-CHECK_SKIP = "insufficient resources, use the CI test_filter dispatch"
+CHECK_HOST_RESERVE_MIB = 3 * 1024
+CHECK_MIN_CAP_MIB = 5 * 1024  # Observed warm cargo check peak in docs/ci-builds.md.
+CHECK_SKIP = "insufficient resources, use the existing CI gate or an approved test_filter dispatch"
 CARGO_ERROR = re.compile(r"^error(?:\[[^]\r\n]+\])?:")
 
 
@@ -278,12 +343,12 @@ def acquire_check_lock(lock, timeout):
 
 
 def check_invocation(worktree, shared_repo, memory_mib):
-    cap = min(memory_mib - 1024, 7000)
+    cap = min(memory_mib - CHECK_HOST_RESERVE_MIB, 7000)
     argv = [
         "systemd-run", "--user", "--scope",
         "-p", f"MemoryMax={cap}M",
         "-p", f"MemoryHigh={cap - 512}M",
-        "-p", "MemorySwapMax=1G",
+        "-p", "MemorySwapMax=0",
         "choom", "-n", "1000", "--", "cargo", "check",
         "--manifest-path", str(worktree / "src-tauri" / "Cargo.toml"),
         "--tests", "--locked", "--color", "never",
@@ -359,7 +424,8 @@ def run_cargo_check(worktree, shared_repo):
     with (cache / "cargo-check.lock").open("a+b") as lock:
         acquire_check_lock(lock, CHECK_LOCK_SECONDS)
         memory_mib = available_memory_mib()
-        if memory_mib < 6144 or shutil.disk_usage("/home").free < 3 * GIB:
+        if (memory_mib < CHECK_HOST_RESERVE_MIB + CHECK_MIN_CAP_MIB
+                or shutil.disk_usage("/home").free < 3 * GIB):
             print(f"Cargo check skipped: {CHECK_SKIP}.")
             return 3
 
@@ -410,7 +476,7 @@ def run_cargo_check(worktree, shared_repo):
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
-    ci = actions.add_parser("ci", help="dispatch CI and verify its published commit")
+    ci = actions.add_parser("ci", help="reuse or dispatch one CI gate for the published commit")
     ci.add_argument("branch")
     ci.add_argument("--filter", dest="test_filter")
     ci.add_argument("--vitest", nargs="+", metavar="FILE")
@@ -432,6 +498,12 @@ def main(argv=None):
         if args.action == "ci":
             run = dispatch_ci(root, args.branch, args.test_filter, args.vitest, args.full)
             print(f"{run['databaseId']} {run['headSha']} {run['url']}")
+            if run.get("reused"):
+                print(f"Reused existing {run['event']} CI gate.", file=sys.stderr)
+                if args.full or args.test_filter or args.vitest:
+                    print("Requested coverage was not confirmed. Inspect the existing run.",
+                          file=sys.stderr)
+                    return CI_COVERAGE_UNCONFIRMED
         elif args.action == "ci-watch":
             return watch_ci(root, args.run)
         else:
