@@ -63,7 +63,7 @@ python3 -B "$track_importer" import "$stage"
 cp "$held"/runtime/*.py "$stage/input/"
 cp "$held/actor.py" "$stage/input/exact_b_escape_actor.py"
 cp "$held/named-actor.py" "$stage/input/track_b_observe_actor.py"
-cp "$held"/{stopped.py,db_snapshot.py,intake.py,downloads_receipt.py,panel_evidence.py} "$stage/input/"
+cp "$held"/{stopped.py,db_snapshot.py,intake.py,downloads_receipt.py,panel_evidence.py,bootstrap_evidence.py} "$stage/input/"
 cp "$held/runtime/f58_readiness_driver.review.py" "$stage/input/bootstrap.py"
 cp "$held/runtime/f58_readiness_checkpoint.review.py" "$stage/input/f58_packaged_track_checkpoint.py"
 cp "$held/runtime/f58_readiness_track_info.review.py" "$stage/input/track-info.py"
@@ -212,6 +212,8 @@ try:
         env = route_ns["route"](env, fixture=mode == "fixture")
     record_phase("private-app-bootstrap")
     namespace = {}
+    from bootstrap_evidence import marker as bootstrap_marker
+    bootstrap_marker(Path("/state/runtime/bootstrap-gate"), unit, ("driver-load",))
     exec(compile(Path("/input/bootstrap.py").read_bytes(), "/input/bootstrap.py", "exec"), namespace)
     evidence = namespace["bootstrap"](env)
     if route_file.is_file():
@@ -281,9 +283,10 @@ if confirm_stage_collection; then
   fi
   stopped_state="$(/usr/bin/python3 -I -B "$held/stopped.py" "$stage" "$unit")"
   report_failure() {
-    local panel
+    local panel bootstrap
     panel="$(/usr/bin/python3 -I -B "$held/panel_evidence.py" "$stage/state/runtime/panel-evidence" "$unit")"
-    printf '{"passed":false,"lastPhase":"%s","ownedUnitCollected":true,"ownedStageRemoved":false,"stoppedState":"%s","panelEvidence":%s}\n' "$1" "$stopped_state" "$panel"
+    bootstrap="$(/usr/bin/python3 -I -B "$held/bootstrap_evidence.py" "$stage/state/runtime" "$unit")"
+    printf '{"passed":false,"lastPhase":"%s","ownedUnitCollected":true,"ownedStageRemoved":false,"stoppedState":"%s","panelEvidence":%s,"bootstrapEvidence":%s}\n' "$1" "$stopped_state" "$panel" "$bootstrap"
     exit 1
   }
   if [[ "$result" != 0 ]]; then

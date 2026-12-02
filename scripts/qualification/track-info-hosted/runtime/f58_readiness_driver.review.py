@@ -1,4 +1,5 @@
 """Private namespace bootstrap driver. Prints only projected evidence."""
+from bootstrap_evidence import marker as bootstrap_marker
 import errno
 import hashlib
 import http.client
@@ -179,6 +180,10 @@ panel_failure = {}
 track_route = load_private_module("track-route.py")
 
 
+def private_gate(label):
+    bootstrap_marker(Path("/state/runtime/bootstrap-gate"), os.environ["BURRATA_PRIVATE_UNIT"], (label,))
+
+
 def launch(env, expected, fixture_mode=None, track_id=None, tracks=None):
     args = [str(APP_RUN)]
     if fixture_mode:
@@ -193,6 +198,7 @@ def launch(env, expected, fixture_mode=None, track_id=None, tracks=None):
                "BURRATA_MULTI_INSTANCE": "1",
                "BURRATA_ISOLATED_MUSIC_ROOT": str(track_info["MUSIC"]) if tracks is not None else "/fixture",
                "GDK_BACKEND": "x11", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/private/session-bus"}
+    private_gate("app-run")
     child = subprocess.Popen(
         args, start_new_session=True, env=app_env,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -200,15 +206,20 @@ def launch(env, expected, fixture_mode=None, track_id=None, tracks=None):
     )
     reporter = startup_phases["Reporter"](child.stderr) if startup_phases else None
     try:
+        private_gate("discovery-wait")
         until = time.monotonic() + 19
         while not DISCOVERY.exists():
             assert child.poll() is None, "AppRun exited before discovery"
             assert time.monotonic() < until, "Discovery timeout"
             time.sleep(.05)
+        private_gate("live-elf")
         image = Path(f"/proc/{child.pid}/exe")
         assert image.resolve(strict=True) == BIN and digest(image) == expected, "Live ELF identity"
+        private_gate("discovery-file")
         port, token = read_discovery(DISCOVERY)
+        private_gate("listener-owner")
         assert owned_listener(child.pid, port), "Discovery listener owner"
+        private_gate("read-tools")
         probe_tools(port, token)
         if track_id:
             control_path = APP_DATA / "automation.json"
@@ -222,8 +233,10 @@ def launch(env, expected, fixture_mode=None, track_id=None, tracks=None):
         if tracks is not None:
             command = ([str(track_mcp["MCP"])] if not fixture_mode else
                        ["/usr/bin/python3", "-I", "-B", "/input/track-info-mcp-stub.py"])
+            private_gate("mcp-open")
             with track_mcp["session"](command, env, DISCOVERY, "read", stop,
                                       read_tools=track_info["TOOLS"] | ({"inspect_playback_layout"} if track_route else set())) as client:
+                private_gate("fixture-read")
                 track_evidence = track_info["qualify"](client, tracks)
                 from exact_b_escape_actor import run
 
@@ -236,14 +249,18 @@ def launch(env, expected, fixture_mode=None, track_id=None, tracks=None):
                     track_route["open_collection"](control_port, control_token)
 
                 os.environ.update(app_env)
+                private_gate("panel-actor")
                 track_evidence["panelEvidence"] = run(
                     child, lambda timeout=8: track_info["playback"](client, timeout=timeout), navigate)
             track_evidence["readOnlyMcpReaped"] = True
         assert child.poll() is None, "App exited during probe"
+        private_gate("app-reap")
         return track_evidence
     except Exception:
         if reporter and not DISCOVERY.exists():
             startup_failure.update(reporter.project(child.poll()))
+            bootstrap_marker(Path("/state/runtime/bootstrap-startup"), os.environ["BURRATA_PRIVATE_UNIT"],
+                             (startup_failure["lastStartupPhase"], startup_failure["processOutcome"]))
         raise
     finally:
         stop(child)
@@ -256,11 +273,13 @@ def launch(env, expected, fixture_mode=None, track_id=None, tracks=None):
 
 
 def bootstrap(env):
+    private_gate("mounts")
     verify_mount("/pkg")
     verify_mount("/fixture")
     verify_read_only(BIN)
     fixture = track_info["MUSIC"] if track_info else WAV
     verify_read_only(fixture / "current.wav" if track_info else fixture)
+    private_gate("fixture")
     tracks = track_info["expected"](APP_DATA) if track_info else None
     if track_info:
         track_info["prepare_startup"](APP_DATA)
@@ -270,6 +289,7 @@ def bootstrap(env):
     mode = Path("/input/mode").read_text().strip()
     assert mode in {"exact", "fixture"}
     if mode == "exact":
+        private_gate("package-pins")
         verify_pins(EXACT_PINS)
         if proof:
             verify_pins(proof["PINS"])
@@ -302,6 +322,7 @@ def bootstrap(env):
                 assert str(error) == failure
             else:
                 raise AssertionError("Invalid discovery accepted")
+    private_gate("complete")
     return {"mode": mode, "appRunVerified": True, "liveElfVerified": True,
             "privateDiscoveryListenerVerified": True, "readOnlyAutomationToolsResponded": True,
             "appReaped": True, "negativeDiscoveryCases": mode == "fixture" and proof is None and track_info is None,

@@ -1,0 +1,20 @@
+{
+  "actorSha256": "edd6d03e0834728a73ee1d05be38a3d02a3552cf62a04e214278c7c2067b196d",
+  "binarySha256": "3f64151b69c8bdaf86b8c12c3832c48060efef415d250f24a7c1b1180a111d36",
+  "cleanupVerified": true,
+  "harnessCommit": "85573df48831087e35f86e1a406ee47f2afc4540",
+  "installerArtifact": 15628904070,
+  "installerRun": 46920303988,
+  "observationJob": "downloads-ax-observe",
+  "observationRun": 46927543887,
+  "outcome": "private-app-bootstrap",
+  "packageArchiveDigest": "sha256:9bb06525981ac4a3b9c42ba444c4f46232cd898ccd6e9780c004d885754b623e",
+  "packageArchiveSize": 394577228,
+  "packageHarnessCommit": "cf3444062b997889cd3ad3512132e47ab8f27cc5",
+  "packageJob": "downloads-ax-package",
+  "packageSha256": "e1fe37a2cc66c7fd0424d35c317d6bd5f4a4acf2b76b149f14b5737246161569",
+  "releasePublicationAuthorized": false,
+  "result": "failed",
+  "sourceCommit": "292e800c8672ed01dc7e41a422a6d6350efeb17c",
+  "sourceTree": "555999c339c8c1fbf312e2897bcf2f5c4e418cae"
+}

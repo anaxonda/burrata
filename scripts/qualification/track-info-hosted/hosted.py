@@ -17,6 +17,7 @@ sys.path.insert(0, str(HERE))
 from package_custody import verify_archive, downloads, require
 from intake import verify_intake
 from teardown import collected
+from bootstrap_evidence import project as project_bootstrap
 
 STAGE = Path("/var/tmp")
 ARTIFACT = 15628904070
@@ -86,12 +87,17 @@ def project_failure(raw, custody, pins, unit, *, terminal, runtime_stage_absent)
             and all(value is None or type(value) is bool for value in evidence.values())
             and (evidence["panelClosed"] is not True or evidence["panelBTitleShowing"] is True)):
         evidence = {"panelBTitleShowing": None, "panelClosed": None}
+    startup = raw.get("bootstrapEvidence") if isinstance(raw, dict) and terminal is True else None
+    if not isinstance(startup, dict):
+        startup = {}
+    fixed_bootstrap = project_bootstrap((startup.get("bootstrapGate"),),
+                                        (startup.get("lastStartupPhase"), startup.get("processOutcome")))
     stopped = raw.get("stoppedState") if isinstance(raw, dict) and terminal is True else None
     return {"schema": "burrata.hosted-track-info.v1", **custody, "unit": unit,
             "binarySha256": pins["files"]["usr/bin/burrata"], "passed": False,
             "ownedUnitCollected": terminal is True, "runtimeStageRemoved": runtime_stage_absent is True,
             "packageStageRemoved": False, "stoppedState": stopped if stopped in ("unchanged", "drift") else "unavailable",
-            **evidence}
+            **evidence, **fixed_bootstrap}
 
 
 def consume_after_review(archive, metadata, result):
@@ -105,6 +111,8 @@ def consume_after_review(archive, metadata, result):
     envelope = downloads.load(HERE / "artifact-envelope.json", 8192)
     artifact_admission(metadata, envelope)
     custody = verify_archive(archive, envelope)
+    require(custody["appImageSha256"] == "e1fe37a2cc66c7fd0424d35c317d6bd5f4a4acf2b76b149f14b5737246161569",
+            "observed-appimage-pin")
     units = subprocess.check_output(["systemctl", "--user", "list-units", "--all", "--plain",
                                      "--no-legend", "--no-pager", "burrata-private-*.service"],
                                     timeout=4)
@@ -130,6 +138,8 @@ def consume_after_review(archive, metadata, result):
     unpacked.rename(payload)
     payload.chmod(0o700)
     pins = package_members(payload, custody)
+    require(pins["files"]["usr/bin/burrata"] == "3f64151b69c8bdaf86b8c12c3832c48060efef415d250f24a7c1b1180a111d36",
+            "observed-elf-pin")
     (scratch / "pins.json").write_text(json.dumps(pins))
     try:
         completed = subprocess.run(["bash", str(HERE / "private-runtime.sh"),
