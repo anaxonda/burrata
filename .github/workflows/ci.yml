@@ -731,7 +731,7 @@ jobs:
       - name: Verify exact paired-startup payload
         working-directory: scripts/ci/paired-startup
         run: |
-          printf '%s  %s\n' 'eb2915a3fb7b3275edd988c7829887078596abfd8f0a05f9fc8a2494ed8d6a6e' PAYLOAD.SHA256 | sha256sum --check --strict
+          printf '%s  %s\n' '00d3c67cdb17a76393148b7b44eb041caef2587d93390437a9edb3072b616df6' PAYLOAD.SHA256 | sha256sum --check --strict
           sha256sum --check --strict PAYLOAD.SHA256
       - name: Install private display and audio dependencies
         run: |

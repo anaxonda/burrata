@@ -123,7 +123,8 @@ def coordinate(ports, scratch_parent: Path, *, run_id: int, job_id: int) -> byte
     receipt = {"schemaVersion": 1, "purpose": "startup-diagnostic",
                "runId": run_id, "jobId": job_id, "harnessBlob": adapter.HARNESS_BLOB,
                "productionCeilingMs": adapter.HARD_GATE_MS, "inputs": {}, "samples": [],
-               "status": "inconclusive", "failedStage": None, "pairedLaunchDeltaMs": None}
+               "status": "inconclusive", "failedStage": None, "pairedLaunchDeltaMs": None,
+               "packageAttempts": []}
     stage = "preflight"
     root = Path(mkdtemp(prefix="held-startup-", dir=scratch_parent))
     containment_verified = True
@@ -150,6 +151,13 @@ def coordinate(ports, scratch_parent: Path, *, run_id: int, job_id: int) -> byte
                     "archiveBytes": pin.size, "archiveSha256": pin.digest,
                     "debSha256": digest, "expectedElfSha256": adapter.ARMS[label].binary_sha256,
                 }
+            stage = "dependency-prerequisites"
+            declarations = {label: ports.prerequisite_digest(root / f"{label}.deb") for label in ARCHIVES}
+            receipt["dependencyPrerequisites"] = {
+                "declarationsSha256": declarations, "matched": declarations["A"] == declarations["B"]}
+            if not receipt["dependencyPrerequisites"]["matched"]:
+                raise ValueError("DEB prerequisites differ across arms")
+            dependency_baseline = None
             for ordinal, label in enumerate(adapter.ORDER, start=1):
                 stage = "sample-budget"
                 ports.check_budget()
@@ -161,11 +169,20 @@ def coordinate(ports, scratch_parent: Path, *, run_id: int, job_id: int) -> byte
                 stage = "package-preflight"
                 lease = ports.package_lease(deb)
                 package_verified = False
+                attempt = {"ordinal": ordinal, "arm": label}
+                receipt["packageAttempts"].append(attempt)
                 try:
                     stage = "package-install"
                     executable = lease.install_and_verify_tuple()
                     stage = "elf-identity"
                     adapter.verify_binary(adapter.ARMS[label], executable)
+                    stage = "installed-dependency-comparability"
+                    dependency_digest = ports.installed_dependency_digest()
+                    attempt["installedDependenciesSha256"] = dependency_digest
+                    if dependency_baseline is None:
+                        dependency_baseline = dependency_digest
+                    if dependency_digest != dependency_baseline:
+                        raise ValueError("installed dependencies drifted")
                     stage = "scope-creation"
                     sample_root = root / f"sample-{ordinal}"
                     sample_root.mkdir(mode=0o700)
@@ -193,6 +210,9 @@ def coordinate(ports, scratch_parent: Path, *, run_id: int, job_id: int) -> byte
                     except Exception:
                         stage = "package-cleanup"
                         raise
+                    finally:
+                        attempt.update({key: lease.evidence[key] for key in (
+                            "eligibility", "simulationExitCode", "installOutcome", "installExitCode")})
                 stage = "sample-scratch-cleanup"
                 rmtree(sample_root)
                 receipt["samples"].append({"ordinal": ordinal, "arm": label, **sample,

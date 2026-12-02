@@ -1,5 +1,6 @@
 """Held Linux/GitHub adapters. Only the separately routed entry point uses them."""
 from contextlib import contextmanager
+from hashlib import sha256
 from pathlib import Path
 import json
 import os
@@ -21,6 +22,10 @@ API = f"https://api.github.com/repos/{REPO}/actions/artifacts"
 SYSTEM_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 PACKAGE = "burrata"
+RUNTIME_PACKAGES = ("weston", "dbus-x11", "libglib2.0-bin", "pulseaudio",
+                    "pulseaudio-utils", "libasound2-plugins")
+APT_RESOLUTION_FIELDS = ("Pre-Depends", "Depends", "Recommends", "Conflicts", "Breaks", "Replaces", "Provides")
+
 ARTIFACT_IDS = {pin.artifact for pin in ARCHIVES.values()}
 
 
@@ -117,12 +122,14 @@ class BudgetedReader:
             return self.stream.read1(count)
 
 
-class DpkgLease:
+class AptDebLease:
     def __init__(self, ports, installer):
         self.ports, self.installer = ports, installer
         self.attempted = False
         self.expected_tuple = None
         self.command_settled = False
+        self.evidence = {"eligibility": "not-checked", "simulationExitCode": None,
+                         "installOutcome": "not-run", "installExitCode": None}
 
     def query(self, *args, teardown=False):
         return self.ports.command("dpkg-query", *args, teardown=teardown)
@@ -135,23 +142,51 @@ class DpkgLease:
 
     def install_and_verify_tuple(self):
         if self.status() is not None:
+            self.evidence["eligibility"] = "package-preexisting"
             raise ValueError("package pre-existed")
         fields = []
         for name in ("Package", "Version", "Architecture", "Installed-Size"):
             fields.append(checked(self.ports.command("dpkg-deb", "-f", str(self.installer), name)).decode().strip())
         package, version, arch, kib = fields
         if package != PACKAGE or not version or arch != "amd64" or not re.fullmatch(r"[0-9]{1,10}", kib):
+            self.evidence["eligibility"] = "invalid-deb-identity"
             raise ValueError("unexpected DEB identity")
         installed = int(kib) * 1024
         if not 0 < installed <= 2 * 1024**3 or shutil.disk_usage("/").free < installed + 1024**3:
+            self.evidence["eligibility"] = "insufficient-space"
             raise ValueError("install space unavailable")
-        if self.ports.check_budget() < 76:
+        if self.ports.check_budget() < 96:
+            self.evidence["eligibility"] = "insufficient-budget"
             raise TimeoutError("insufficient install budget")
+        installer = str(self.installer.resolve())
+        try:
+            plan = self.ports.command("apt-get", "--simulate", "--no-remove", "install", "-y", installer, timeout=15)
+        except subprocess.TimeoutExpired:
+            self.evidence["eligibility"] = "apt-simulation-timeout"
+            raise
+        self.evidence["simulationExitCode"] = plan.returncode
+        if plan.returncode:
+            self.evidence["eligibility"] = "apt-simulation-failed"
+            checked(plan)
+        if any(line.startswith(b"Remv ") for line in plan.stdout.splitlines()):
+            self.evidence["eligibility"] = "apt-plan-removes-packages"
+            raise ValueError("APT plan removes packages")
+        if self.ports.check_budget() < 76:
+            self.evidence["eligibility"] = "insufficient-budget"
+            raise TimeoutError("insufficient install budget")
+        self.evidence["eligibility"] = "eligible"
         self.expected_tuple = [package, version, arch]
         self.attempted = True
-        result = self.ports.command("sudo", "-n", "timeout", "--kill-after=5s", "65s",
-                                    "dpkg", "--install", str(self.installer), timeout=75)
+        try:
+            result = self.ports.command("sudo", "-n", "timeout", "--kill-after=5s", "65s",
+                                        "apt-get", "--no-remove", "install", "-y", installer, timeout=75)
+        except subprocess.TimeoutExpired:
+            self.evidence["installOutcome"] = "timeout"
+            raise
+        self.evidence["installExitCode"] = result.returncode
         self.command_settled = result.returncode not in (124, 137) and result.returncode >= 0
+        self.evidence["installOutcome"] = ("exited" if self.command_settled else
+                                           "timeout" if result.returncode in (124, 137) else "signalled")
         checked(result)
         if self.status() != ["ii ", package, version, arch]:
             raise ValueError("installed tuple mismatch")
@@ -287,9 +322,13 @@ class GitHubPorts:
                 or shutil.disk_usage(root).free < 6 * 1024**3
                 or shutil.disk_usage("/").free < 6 * 1024**3):
             raise ValueError("disposable runner prerequisites unavailable")
-        for tool in ("weston", "pulseaudio", "pactl", "dbus-run-session", "dpkg", "dpkg-deb", "sudo"):
+        for tool in ("weston", "pulseaudio", "pactl", "dbus-run-session", "dpkg", "dpkg-deb", "apt-get", "sudo"):
             if shutil.which(tool, path=SYSTEM_PATH) is None:
                 raise ValueError("runner dependency unavailable")
+        for package in RUNTIME_PACKAGES:
+            status = checked(self.command("dpkg-query", "-W", "-f=${db:Status-Abbrev}", package))
+            if status != b"ii ":
+                raise ValueError("private runtime prerequisite not installed")
         checked(self.command("systemctl", "--user", "show-environment"))
         return self.image, self.version
 
@@ -299,8 +338,24 @@ class GitHubPorts:
     def stream(self, artifact):
         return self.actions.stream(artifact)
 
+    def prerequisite_digest(self, installer):
+        fields = []
+        for field in APT_RESOLUTION_FIELDS:
+            value = checked(self.command("dpkg-deb", "-f", str(installer), field))
+            fields.append(b" ".join(value.split()))
+        return sha256(b"\0".join(fields)).hexdigest()
+
+    def installed_dependency_digest(self):
+        inventory = checked(self.command(
+            "dpkg-query", "-W", "-f=${db:Status-Abbrev}\t${Package}\t${Architecture}\t${Version}\n"))
+        rows = [line for line in inventory.splitlines() if line.startswith(b"ii \t")
+                and line.split(b"\t", 2)[1] != PACKAGE.encode()]
+        if not rows:
+            raise ValueError("installed dependency inventory unavailable")
+        return sha256(b"\n".join(sorted(rows))).hexdigest()
+
     def package_lease(self, installer):
-        return DpkgLease(self, installer)
+        return AptDebLease(self, installer)
 
     def sample_scope(self, root, ordinal, label):
         return SystemdScope(self, root, label)
