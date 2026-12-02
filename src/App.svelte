@@ -256,6 +256,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   let downloadSubmitting = $state(false);
   let downloadFiles = $state<LocalAsset[]>([]);
   let downloadAssetsByJob = $state<Record<string, LocalAsset>>({});
+  let downloadAssetRequest = 0;
   let autotagReviewAsset = $state<LocalAsset | null>(null);
   let detailAssets = $state<LocalAsset[]>([]);
   let pageFilesByTrack = $state<Record<string, LocalAsset[]>>({});
@@ -1122,6 +1123,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
   async function loadAutotagState() {
     if(!desktop())return;
+    if (showDownloads) await untrack(refreshDownloadAssets).catch(() => {});
     [autotagSettings,autotagJobs]=await Promise.all([call<typeof autotagSettings>("get_autotag_settings"),call<AutotagJob[]>("get_autotag_jobs")]);
   }
   $effect(() => {
@@ -4576,8 +4578,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   const currentTagJob = $derived(autotagJobs.find(job=>job.assetId===autotagReviewId));
   const currentTagAsset = $derived(autotagReviewAsset?.id===autotagReviewId ? autotagReviewAsset : assets.find(asset=>asset.id===autotagReviewId));
   const downloadTagStatuses = $derived.by(()=>Object.fromEntries(jobs.flatMap(job=>{
-    const asset=downloadAssetsByJob[job.id] ?? assets.find(item=>item.path===job.outputPath);if(!asset)return[];
-    const tagging=autotagJobs.find(item=>item.assetId===asset.id);if(!tagging)return[];
+    const asset = downloadAssetsByJob[job.id];
+    if (!asset?.hash || asset.path !== job.outputPath) return [];
+    const tagging=autotagJobs.find(item=>item.assetId===asset.id && item.inputHash===asset.hash);if(!tagging)return[];
     const status=tagging.status;
     const review=["review","approved","no_match","failed","retry","recognition_applied"].includes(status);
     const label=status==="recognition_applied"?"Recognized tags applied": ["applied","completed"].includes(status)?"Tagged":status==="review"||status==="approved"?"Needs review":status==="no_match"?"No catalog match":status==="failed"?"Tagging failed":status==="retry"?"Retrying tag lookup":status==="disabled"?"Automatic tagging off":"Tagging…";
@@ -5692,6 +5695,34 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   const visibleSummaryTrackId = $derived(showPlayingInfo ? (infoTrack ?? playingTrack)?.id ?? null : null);
   let trackInfoFiles = $state<{ trackId: string; files: import("./lib/types").TrackInfoFile[] } | null>(null);
   let trackInfoFileRevision = $state(0);
+  let trackInfoFileOwner: { trackId: string; pendingAutotag: Set<string> } | null = null;
+
+  async function refreshTrackInfoAfterAutotag(job: AutotagJob) {
+    const visibleTrack = showPlayingInfo ? (infoTrack ?? playingTrack) : null;
+    const owner = trackInfoFileOwner;
+    if (!visibleTrack || owner?.trackId !== visibleTrack.id || !job?.assetId ||
+        (job.status !== "applied" && job.status !== "recognition_applied")) return;
+    const loaded = trackInfoFiles?.trackId === owner.trackId ? trackInfoFiles.files : null;
+    const files = loaded && (loaded.length || !visibleTrack.playbackRange) ? loaded : filesForTrack(visibleTrack);
+    const known = files.some(file => file.id === job.assetId) || (!loaded && visibleTrack.assetId === job.assetId);
+    if (!known) {
+      if (!job.inputHash) return;
+      const key = JSON.stringify([job.assetId, job.inputHash]);
+      if (owner.pendingAutotag.has(key)) return;
+      owner.pendingAutotag.add(key);
+      try {
+        const asset = await call<LocalAsset | null>("get_asset_by_id", { assetId: job.assetId });
+        if (asset?.id !== job.assetId || asset.recordingId !== owner.trackId || asset.hash !== job.inputHash) return;
+      } catch {
+        return;
+      } finally {
+        owner.pendingAutotag.delete(key);
+      }
+    }
+    if (trackInfoFileOwner !== owner || visibleSummaryTrackId !== owner.trackId) return;
+    trackInfoFileOwner = null;
+    trackInfoFileRevision++;
+  }
   async function locateTrackInfoFile(track: Track, assetId: string) {
     await run(async () => {
       const paths = await call<string[]>("pick_import_audio_sources", { sourceKind: "files" });
@@ -5840,11 +5871,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     void trackInfoFileRevision;
     trackInfoFiles = null;
     if (!trackId || !desktop()) return;
-    let current = true;
+    const owner = { trackId, pendingAutotag: new Set<string>() };
+    trackInfoFileOwner = owner;
     void fetchTrackInfoFiles(trackId)
-      .then(files => { if (current) trackInfoFiles = { trackId, files }; })
+      .then(files => {
+        if (trackInfoFileOwner === owner && visibleSummaryTrackId === trackId) trackInfoFiles = { trackId, files };
+      })
       .catch(() => {});
-    return () => { current = false; };
+    return () => { if (trackInfoFileOwner === owner) trackInfoFileOwner = null; };
   });
 
   $effect(() => {
@@ -7644,11 +7678,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   const mainSortAvailability = $derived(["library", "favorites", "collections"].includes(view)
     ? localSortAvailabilityPending ? allTrackSortFieldsAvailable() : localSortAvailability ?? (localPageLoading || localPageTotal > tracks.length ? allTrackSortFieldsAvailable() : trackSortAvailability(tracks))
     : trackSortAvailability(tracks));
-  async function refreshJobs() {
-    await run(async () => {
-      jobs = await call<DownloadJob[]>("list_jobs");
-      const paths = [...new Set(jobs.map(job => job.outputPath).filter((path): path is string => Boolean(path)))];
-      const files: LocalAsset[] = [];
+  async function refreshDownloadAssets() {
+    const request = ++downloadAssetRequest;
+    const paths = [...new Set(jobs.map(job => job.outputPath).filter((path): path is string => Boolean(path)))];
+    const files: LocalAsset[] = [];
+    try {
       if (scopedAssetCommandsSupported) {
         try { for (let index = 0; index < paths.length; index += 200) files.push(...await call<LocalAsset[]>("list_assets_for_paths", { paths: paths.slice(index, index + 200) })); }
         catch (failure) {
@@ -7657,9 +7691,19 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           files.push(...(await call<LocalAsset[]>("list_assets")).filter(asset => paths.includes(asset.path)));
         }
       } else files.push(...(await call<LocalAsset[]>("list_assets")).filter(asset => paths.includes(asset.path)));
+      if (request !== downloadAssetRequest) return;
       const byPath = new Map<string, LocalAsset>();
       for (const asset of files) if (!byPath.has(asset.path)) byPath.set(asset.path, asset);
       downloadAssetsByJob = Object.fromEntries(jobs.flatMap(job => { const asset = job.outputPath ? byPath.get(job.outputPath) : undefined; return asset ? [[job.id, asset]] : []; }));
+    } catch (failure) {
+      if (request === downloadAssetRequest) downloadAssetsByJob = {};
+      throw failure;
+    }
+  }
+  async function refreshJobs() {
+    await run(async () => {
+      jobs = await call<DownloadJob[]>("list_jobs");
+      await refreshDownloadAssets();
     });
   }
   async function openAutotagReview(assetId: string) {
@@ -9353,7 +9397,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         void call<Collection[]>("list_collections").then((result) => { collections = result; }).catch(() => {});
         if (view === "collections" || view === "library" || view === "favorites") requestLocalPrefixRefresh(undefined, true);
       });
-      register("autotag-status", ()=>void (async()=>{
+      register<AutotagJob>("autotag-status", job => void (async()=>{
+        void refreshTrackInfoAfterAutotag(job);
         await loadAutotagState();await refreshCurrentAssetFiles();
         if (autotagReviewId) autotagReviewAsset = await call<LocalAsset | null>("get_asset_by_id", { assetId: autotagReviewId });
         const ids=[...queueTracks.map(track=>track.id),...(playingTrack?[playingTrack.id]:[])];
@@ -9439,9 +9484,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         "download-progress",
         (e) => {
           const index = jobs.findIndex((job) => job.id === e.payload.id);
+          const previousPath = jobs[index]?.outputPath;
           jobs = index < 0
             ? [e.payload, ...jobs]
             : jobs.map((job, i) => i === index ? e.payload : job);
+          if (showDownloads && e.payload.outputPath && e.payload.outputPath !== previousPath) {
+            void refreshDownloadAssets().catch(() => {});
+          }
         },
       )
         .then((fn) => {
