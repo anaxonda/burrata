@@ -55,7 +55,7 @@ jobs:
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
-    if: github.event_name != 'schedule' || github.ref == 'refs/heads/main'
+    if: github.ref != 'refs/heads/codex2-downloads-ax-hosted-observer' && (github.event_name != 'schedule' || github.ref == 'refs/heads/main')
     permissions:
       contents: read
       pull-requests: read
@@ -698,3 +698,83 @@ jobs:
           path: ${{ runner.temp }}/burrata-live-receipts/*.json
           if-no-files-found: error
           retention-days: 14
+
+  downloads-ax-observe:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'anaxonda/burrata' &&
+      github.ref == 'refs/heads/codex2-downloads-ax-hosted-observer' && github.run_attempt == 1 &&
+      inputs.live_only && inputs.linux_only && inputs.tests_only &&
+      !inputs.full_matrix && !inputs.test_filter && !inputs.test_all_targets &&
+      !inputs.vitest_files && !inputs.playback_redteam
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-22.04
+    timeout-minutes: 18
+    env:
+      PRODUCT_SHA: 292e800c8672ed01dc7e41a422a6d6350efeb17c
+      PRODUCT_TREE: 555999c339c8c1fbf312e2897bcf2f5c4e418cae
+      TARGET: x86_64-unknown-linux-gnu
+      HARNESS: scripts/qualification/downloads-ax
+      PACKAGE_RUN: '46920303988'
+      PACKAGE_ARTIFACT: '15628904070'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Verify local inputs and exact artifact identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(git -C product rev-parse HEAD)" = "$PRODUCT_SHA"
+          test "$(git -C product rev-parse 'HEAD^{tree}')" = "$PRODUCT_TREE"
+          (cd "$HARNESS" && sha256sum --check --strict COMPONENTS.sha256)
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/143599601083" \
+            --jq '{run_id,head_sha,name,conclusion}' > "$RUNNER_TEMP/downloads-ax-package-job.json"
+          jq -e '.run_id==46920303988 and .head_sha=="cf3444062b997889cd3ad3512132e47ab8f27cc5" and .name=="downloads-ax-package" and .conclusion=="success"' \
+            "$RUNNER_TEMP/downloads-ax-package-job.json" >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$PACKAGE_ARTIFACT"             --jq '{id,name,digest,size_in_bytes,expired,workflow_run:{id:.workflow_run.id,head_sha:.workflow_run.head_sha}}' > "$RUNNER_TEMP/downloads-ax-artifact.json"
+      - name: Install hosted private runtime prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y at-spi2-core bubblewrap dbus-x11 gir1.2-atspi-2.0 libgtk-3-0 libwebkit2gtk-4.1-0 python3-gi pulseaudio pulseaudio-utils weston
+          dpkg-query -L weston | grep -Fx /usr/bin/weston-info >/dev/null
+          test -x /usr/bin/weston-info
+      - name: Transfer exact ZIP and verify it before extracting
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/downloads-ax-package"
+          mkdir -m 700 "$stage"
+          python3 -I -B "$HARNESS/artifact-archive.py" "$RUNNER_TEMP/downloads-ax-artifact.json" "$stage"
+      - name: Observe the installed AppImage once
+        run: |
+          set -euo pipefail
+          export DOWNLOADS_PRODUCT="$PWD/product"
+          stage="$RUNNER_TEMP/downloads-ax-package"
+          chmod u+x "$stage/burrata.AppImage"
+          status=0
+          bash "$HARNESS/hosted-observe.sh" "$stage/burrata.AppImage" "$stage/package.json" \
+            "$RUNNER_TEMP/downloads-ax-artifact.json" "$PACKAGE_ARTIFACT" > downloads-ax-receipt.tmp || status=$?
+          if test -s downloads-ax-receipt.tmp; then
+            mv downloads-ax-receipt.tmp downloads-ax-receipt.json
+          fi
+          exit "$status"
+      - uses: actions/upload-artifact@v7
+        if: always() && hashFiles('downloads-ax-receipt.json') != ''
+        with:
+          name: burrata-downloads-ax-receipt
+          path: downloads-ax-receipt.json
+          if-no-files-found: error
+          retention-days: 7
