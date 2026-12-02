@@ -2331,6 +2331,18 @@ async fn set_registered_native_opus_decode_policy(
     true
 }
 
+async fn migrate_only_if_pending(
+    pending: &AtomicBool,
+    snapshot: impl FnOnce() -> Value,
+    migrate: impl std::future::Future<Output = Result<Value, String>>,
+) -> Result<Value, String> {
+    if pending.load(Ordering::Acquire) {
+        migrate.await
+    } else {
+        Ok(snapshot())
+    }
+}
+
 impl PlaybackService {
     pub fn new(
         app: tauri::AppHandle,
@@ -3467,6 +3479,16 @@ impl PlaybackService {
     /// becomes the durable migration receipt in the same SQLite transaction.
     /// Legacy browser storage is deliberately left intact for interrupted retries.
     pub async fn migrate_native_playback(&self, legacy: Value) -> Result<Value, String> {
+        // A staged restore is installed before a new PlaybackService is built.
+        migrate_only_if_pending(
+            &self.inner.migration_pending,
+            || self.snapshot(),
+            self.migrate_pending_native_playback(legacy),
+        )
+        .await
+    }
+
+    async fn migrate_pending_native_playback(&self, legacy: Value) -> Result<Value, String> {
         let _commands = self.inner.commands.lock().await;
         let _persistence = self
             .inner
@@ -16850,6 +16872,43 @@ mod upcoming_identity_preparation_tests {
 #[cfg(test)]
 mod engine_switch_checkpoint_tests {
     use super::*;
+    #[test]
+    fn native_migration_skips_the_locked_path_for_an_installed_native_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("burrata.sqlite");
+        let store = Store::open(&path).unwrap();
+        store
+            .save_playback_checkpoint_and_engine(None, None, Some(&json!("native")))
+            .unwrap();
+        drop(store);
+
+        // A new service reads the marker from the installed database once.
+        let store = Store::open(&path).unwrap();
+        let pending =
+            AtomicBool::new(crate::native_session_migration::needs_legacy_session(&store).unwrap());
+        let commands = tokio::sync::Mutex::new(());
+        let _command_guard = commands.try_lock().unwrap();
+        let persistence = Mutex::new(());
+        let _persistence_guard = persistence.lock().unwrap();
+        let snapshot = json!({"engine": "native"});
+        let result = store
+            .with_backup_connection(|_| {
+                futures_util::FutureExt::now_or_never(migrate_only_if_pending(
+                    &pending,
+                    || snapshot.clone(),
+                    async {
+                        let _command = commands.lock().await;
+                        let _persistence = persistence.lock().unwrap();
+                        let _ = crate::native_session_migration::needs_legacy_session(&store)?;
+                        unreachable!("installed native playback must skip migration");
+                    },
+                ))
+                .expect("native snapshot waited for migration locks")
+            })
+            .unwrap();
+        assert_eq!(result, snapshot);
+    }
+
     #[test]
     fn switch_checkpoint_rejects_missing_identity_and_invalid_position() {
         let saved = json!({"tracks":[],"entryIds":[],"queueRevision":7,"currentEntryId":null,"position":22.0,"volume":0.8,"repeat":"all","shuffle":false});

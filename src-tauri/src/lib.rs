@@ -1419,28 +1419,9 @@ async fn get_backup_playback_restore(
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let session_id = state.backup_frontend_preference_session_id.clone();
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        let Some(mut value) =
-            store.get_json_preference(backup_state::BACKUP_PLAYBACK_HANDOFF_KEY)?
-        else {
-            return Ok(None);
-        };
-        let Some(object) = value.as_object_mut() else {
-            return Ok(None);
-        };
-        if object.is_empty() {
-            return Ok(None);
-        }
-        // The backend session is process-local. It augments the legacy v1 payload
-        // at read time and is never written to the handoff or portable archive.
-        object.insert(
-            "currentSessionId".into(),
-            serde_json::Value::String(session_id.clone()),
-        );
-        Ok(Some(value))
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || backup_state::read_playback_handoff(&store, session_id))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -1707,8 +1688,17 @@ struct StartupPlaylistWatcher {
     watcher: Option<playlist_watch::PlaylistWatcher>,
 }
 
+const STARTUP_READINESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 async fn wait_for_startup_readiness(readiness: &std::sync::atomic::AtomicBool) {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    wait_for_startup_readiness_or_timeout(readiness, STARTUP_READINESS_TIMEOUT).await;
+}
+
+async fn wait_for_startup_readiness_or_timeout(
+    readiness: &std::sync::atomic::AtomicBool,
+    maximum_wait: std::time::Duration,
+) {
+    let deadline = tokio::time::Instant::now() + maximum_wait;
     while !readiness.load(std::sync::atomic::Ordering::Acquire)
         && tokio::time::Instant::now() < deadline
     {
@@ -3920,6 +3910,16 @@ impl SortAvailabilityBackfillControl {
     }
 }
 
+async fn wait_for_first_sort_backfill(
+    first_wait: &tokio::sync::OnceCell<()>,
+    readiness: &std::sync::atomic::AtomicBool,
+    maximum_wait: std::time::Duration,
+) {
+    first_wait
+        .get_or_init(|| wait_for_startup_readiness_or_timeout(readiness, maximum_wait))
+        .await;
+}
+
 struct SortAvailabilityBackfill {
     store: Arc<Store>,
     playback: Arc<playback::PlaybackService>,
@@ -3927,6 +3927,8 @@ struct SortAvailabilityBackfill {
     control: std::sync::Mutex<SortAvailabilityBackfillControl>,
     playback_resolution: Arc<std::sync::Mutex<PlaybackResolutionGate>>,
     stopped: std::sync::atomic::AtomicBool,
+    startup_readiness: Arc<std::sync::atomic::AtomicBool>,
+    startup_wait: tokio::sync::OnceCell<()>,
 }
 
 impl SortAvailabilityBackfill {
@@ -3935,6 +3937,7 @@ impl SortAvailabilityBackfill {
         playback: Arc<playback::PlaybackService>,
         playback_resolution: Arc<std::sync::Mutex<PlaybackResolutionGate>>,
         app: tauri::AppHandle,
+        startup_readiness: Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
         Self {
             store,
@@ -3943,6 +3946,8 @@ impl SortAvailabilityBackfill {
             control: std::sync::Mutex::new(SortAvailabilityBackfillControl::default()),
             playback_resolution,
             stopped: std::sync::atomic::AtomicBool::new(false),
+            startup_readiness,
+            startup_wait: tokio::sync::OnceCell::new(),
         }
     }
 
@@ -3968,6 +3973,15 @@ impl SortAvailabilityBackfill {
     }
 
     async fn run(self: Arc<Self>) {
+        // First-page requests can also start this worker. Serve their pending
+        // availability state without starting a projection write during boot.
+        wait_for_first_sort_backfill(
+            &self.startup_wait,
+            &self.startup_readiness,
+            STARTUP_READINESS_TIMEOUT,
+        )
+        .await;
+
         loop {
             if self.stopped.load(std::sync::atomic::Ordering::Acquire) {
                 self.control
@@ -4113,7 +4127,23 @@ pub(crate) struct AppState {
 
 #[cfg(test)]
 mod sort_availability_backfill_control_tests {
-    use super::SortAvailabilityBackfillControl;
+    use super::{wait_for_first_sort_backfill, SortAvailabilityBackfillControl};
+    use std::{sync::atomic::AtomicBool, time::Duration};
+
+    #[tokio::test]
+    async fn sort_availability_startup_fallback_releases_first_batch_once() {
+        let readiness = AtomicBool::new(false);
+        let first_wait = tokio::sync::OnceCell::new();
+        wait_for_first_sort_backfill(&first_wait, &readiness, Duration::ZERO).await;
+
+        // Later work can start even if frontend readiness never arrives.
+        futures_util::FutureExt::now_or_never(wait_for_first_sort_backfill(
+            &first_wait,
+            &readiness,
+            Duration::from_secs(30),
+        ))
+        .expect("fallback did not open the worker's startup gate");
+    }
 
     #[test]
     fn overlapping_requests_coalesce_to_one_worker() {
@@ -11323,7 +11353,13 @@ pub fn run() {
                     }).await;
                 });
             }
-            let sort_availability_backfill = Arc::new(SortAvailabilityBackfill::new(store.clone(), playback.clone(), playback_resolution.clone(), app.handle().clone()));
+            let sort_availability_backfill = Arc::new(SortAvailabilityBackfill::new(
+                store.clone(),
+                playback.clone(),
+                playback_resolution.clone(),
+                app.handle().clone(),
+                startup_readiness.clone(),
+            ));
             // Fill library search text for listings saved before it existed; the
             // worker yields to playback startup and stops once nothing is stale.
             sort_availability_backfill.request();
