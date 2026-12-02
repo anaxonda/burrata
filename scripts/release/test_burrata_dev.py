@@ -132,9 +132,36 @@ class BurrataDevTests(unittest.TestCase):
             self.assertIn(f"{digest}  files/burrata-linux/installers/bundle.AppImage\n",
                           (target / "SHA256SUMS").read_text())
 
+    def test_find_dot_manifests_match_extension_and_draft_members(self):
+        def download(target):
+            for artifact, member in (
+                ("burrata-extensions", "burrata-chrome.zip"),
+                ("draft-assets", "burrata.AppImage"),
+            ):
+                bundle = target / artifact
+                bundle.mkdir()
+                payload = artifact.encode()
+                (bundle / member).write_bytes(payload)
+                digest = hashlib.sha256(payload).hexdigest()
+                (bundle / "SHA256SUMS.txt").write_text(f"{digest}  ./{member}\n")
+
+        with tempfile.TemporaryDirectory() as scratch, patch.object(
+            DEV, "command", side_effect=self.fake_artifact_github(download),
+        ):
+            target = DEV.download_artifact(Path(scratch), "12")
+            data = json.loads((target / "artifact-provenance.json").read_text())
+            self.assertEqual(data["publisherChecksums"], "matched-listed-members")
+            self.assertEqual(data["publisherManifests"], [
+                {"manifest": "files/burrata-extensions/SHA256SUMS.txt",
+                 "matchedMembers": ["files/burrata-extensions/burrata-chrome.zip"]},
+                {"manifest": "files/draft-assets/SHA256SUMS.txt",
+                 "matchedMembers": ["files/draft-assets/burrata.AppImage"]},
+            ])
+
     def test_bad_publisher_manifest_cleans_staging_and_never_promotes(self):
         digest = hashlib.sha256(b"test artifact").hexdigest()
         entry = f"{digest}  bundle.deb"
+        dot_entry = f"{digest}  ./bundle.deb"
         cases = [
             ("0" * 64 + "  bundle.deb", "mismatch"),
             (f"{digest}  missing.deb", "missing member"),
@@ -142,6 +169,16 @@ class BurrataDevTests(unittest.TestCase):
             (f"{digest}  /bundle.deb", "Unsafe path"),
             (f"{digest}  C:\\bundle.deb", "Unsafe path"),
             (f"{entry}\n{entry}", "Duplicate"),
+            (f"{entry}\n{dot_entry}", "Duplicate"),
+            (f"{dot_entry}\n{entry}", "Duplicate"),
+            (f"{dot_entry}\n{dot_entry}", "Duplicate"),
+            (f"{digest}  ././bundle.deb", "Unsafe path"),
+            (f"{digest}  ./../bundle.deb", "Unsafe path"),
+            (f"{digest}  .//bundle.deb", "Unsafe path"),
+            (f"{digest}  ./", "Unsafe path"),
+            (f"{digest}  ", "Malformed"),
+            (f"\\{digest}  ./bundle\\name.deb", "Malformed"),
+            (f"{digest}  ./SHA256SUMS.txt", "self-referential"),
             (f"{digest}  SHA256SUMS.txt", "self-referential"),
             ("not a manifest", "Malformed"),
             ("", "empty"),

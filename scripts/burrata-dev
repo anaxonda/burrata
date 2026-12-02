@@ -182,6 +182,8 @@ def verify_publisher_manifests(directory, checksums):
             if not match:
                 raise TaskError("Malformed publisher checksum entry")
             digest, name = match.groups()
+            # Extension and draft publishers pass find . output to sha256sum.
+            name = name.removeprefix("./")
             parts = name.split("/")
             if any(part in ("", ".", "..") for part in parts) or any(c in name for c in "\\:\x00"):
                 raise TaskError("Unsafe path in publisher checksum manifest")
