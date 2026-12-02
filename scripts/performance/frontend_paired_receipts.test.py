@@ -130,6 +130,7 @@ class FrontendPairedReceiptsTests(unittest.TestCase):
             ("launch order", lambda p, a, b: p["pairs"][1].update(first="baseline")),
             ("missing candidate launch", lambda _, a, b: b["runs"].pop()),
             ("route sequence", lambda _, a, b: b["runs"][0]["navigation"].reverse()),
+            ("at least one warm step", lambda p, a, b: p["routePlan"].pop()),
             ("invalid route order", lambda p, a, b: p["routePlan"][0].update(temperature="warm")),
             ("inconsistent startup bounds", lambda _, a, b: b["runs"][0]["startupTimings"].update(
                 {"hydration.preferencesRead.ms": 77}
@@ -141,6 +142,27 @@ class FrontendPairedReceiptsTests(unittest.TestCase):
                 mutate(*inputs)
                 with self.assertRaisesRegex(ValueError, expected):
                     RECEIPTS.compare(*inputs)
+
+    def test_startup_only_requires_explicit_empty_route_plan_and_attempts(self):
+        plan, baseline, candidate = fixture()
+        attempts = baseline["runs"][0]["navigation"]
+        plan["routePlan"] = []
+        for arm in (baseline, candidate):
+            for run in arm["runs"]:
+                run["navigation"] = []
+
+        report = RECEIPTS.compare(plan, baseline, candidate)
+        self.assertEqual(report["navigation"], {})
+        self.assertEqual(report["startup"]["shell.interactive"]["pairedDelta"]["medianMs"], -10)
+        self.assertEqual(report["startup"]["hydration.preferencesRead.ms"]["candidate"]["samples"], 3)
+
+        baseline["runs"][0]["navigation"] = attempts
+        with self.assertRaisesRegex(ValueError, "route sequence"):
+            RECEIPTS.compare(plan, baseline, candidate)
+        baseline["runs"][0]["navigation"] = []
+        del plan["routePlan"]
+        with self.assertRaisesRegex(ValueError, "routePlan must be list"):
+            RECEIPTS.compare(plan, baseline, candidate)
 
     def test_cli_emits_offline_json_and_rejects_a_receipt_from_the_wrong_arm(self):
         with tempfile.TemporaryDirectory() as temporary:

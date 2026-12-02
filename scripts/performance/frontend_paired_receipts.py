@@ -100,7 +100,7 @@ def read_plan(plan):
         require(destinations.setdefault(route, destination) == destination, f"destination changed for {route}")
         temperatures[route].add(temperature)
         route_plan[step_id] = (route, destination, temperature)
-    require(route_plan and all("warm" in values for values in temperatures.values()),
+    require(all("warm" in values for values in temperatures.values()),
             "every route needs one cold and at least one warm step")
     return matched_identity, artifacts, order, route_plan
 

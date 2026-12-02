@@ -36,6 +36,8 @@ The plan object contains:
   `destination`, and `temperature` set to `cold` or `warm`. For example, a case
   named `playlist-forward` can expect a particular seeded playlist ID.
   Schedule one cold attempt first and one or more warm repeats per case.
+  For a startup-only comparison, set `routePlan` to `[]` and set every
+  launch's `navigation` to `[]`. The report then contains only startup metrics.
   Cold means the first scheduled visit for that case in a fresh fixture launch.
   A capture must avoid incidental visits from setup or other route cases if the
   test requires an untouched target cache. Record route preparation in the
