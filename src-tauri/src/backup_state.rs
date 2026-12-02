@@ -1108,7 +1108,7 @@ fn portable_application_fields(value: &Value) -> BTreeMap<String, Value> {
 pub(crate) fn read_playback_handoff(
     store: &Store,
     current_session_id: String,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<Value>> {
     let Some(raw) = store.read_json_preference_raw(BACKUP_PLAYBACK_HANDOFF_KEY)? else {
         return Ok(None);
     };
