@@ -1227,7 +1227,10 @@ mod tests {
             .release_owned_listings("spotify", "ten-track-edition", &ids)
             .unwrap()
             .is_empty());
-        store.cache_track(&source[1]).unwrap();
+        let mut restored_row = source[1].clone();
+        restored_row.version = Some(String::new());
+        let cached = store.cache_track(&restored_row).unwrap();
+        assert_eq!(cached.version.as_deref(), Some(""));
         assert_eq!(
             store
                 .release_owned_listings("spotify", "ten-track-edition", &ids)
