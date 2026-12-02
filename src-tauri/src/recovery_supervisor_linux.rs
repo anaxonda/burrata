@@ -26,6 +26,7 @@ const BOOT_SOCKET: &str = "BURRATA_HELD_RECOVERY_SOCKET";
 const BOOT_TOKEN: &str = "BURRATA_HELD_RECOVERY_TOKEN";
 const BOOT_PARENT: &str = "BURRATA_HELD_RECOVERY_PARENT";
 const BOOT_BUDGET: Duration = Duration::from_secs(15);
+const FAILED_CHILD_REAP_BUDGET: Duration = Duration::from_secs(2);
 
 pub(crate) enum Entry {
     Direct,
@@ -242,6 +243,45 @@ fn configure_child(
         .env(BOOT_PARENT, std::process::id().to_string());
 }
 
+fn reap_failed_child(child: &mut Child) -> io::Result<()> {
+    if child.try_wait()?.is_some() {
+        return Ok(());
+    }
+    // Child is still owned and unreaped, so its PID cannot be reassigned.
+    if let Err(error) = child.kill() {
+        if child.try_wait()?.is_some() {
+            return Ok(());
+        }
+        return Err(error);
+    }
+    let deadline = Instant::now() + FAILED_CHILD_REAP_BUDGET;
+    loop {
+        if child.try_wait()?.is_some() {
+            return Ok(());
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Recovery failed child was not reaped before cutoff",
+            ));
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+    }
+}
+
+fn failed_child_error(child: &mut Child, startup: io::Error) -> io::Error {
+    match reap_failed_child(child) {
+        Ok(()) => startup,
+        Err(teardown) => io::Error::new(
+            teardown.kind(),
+            format!(
+                "Recovery startup failed ({startup}); owned-child teardown failed ({teardown})"
+            ),
+        ),
+    }
+}
+
 fn supervise(
     executable: &Path,
     args: &[OsString],
@@ -278,17 +318,13 @@ fn supervise(
         let (stream, session) = match result {
             Ok(Some(binding)) => binding,
             Ok(None) => return child.wait(),
-            Err(error) => {
-                let _ = child.wait();
-                return Err(error);
-            }
+            Err(error) => return Err(failed_child_error(&mut child, error)),
         };
         let mut witness = match RecoveryWitness::new(child, profile) {
             Ok(witness) => witness,
             Err((error, mut child)) => {
                 drop(stream);
-                let _ = child.wait();
-                return Err(error);
+                return Err(failed_child_error(&mut child, error));
             }
         };
         let certified = drive_exit(&mut witness, stream, session).unwrap_or(false);
@@ -458,6 +494,43 @@ mod tests {
     }
 
     #[test]
+    fn bootstrap_rejection_reaps_a_child_that_does_not_exit_on_disconnect() {
+        let profile = tempfile::tempdir().unwrap();
+        fs::write(
+            profile.path().join("fixture-role"),
+            "missing-lock-stays-alive",
+        )
+        .unwrap();
+        let args = [
+            "--exact",
+            "recovery_supervisor_linux::tests::supervised_bootstrap_child",
+        ]
+        .map(OsString::from);
+        let started = Instant::now();
+        let error = supervise(
+            &std::env::current_exe().unwrap(),
+            &args,
+            &[],
+            profile.path(),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let pid = fs::read_to_string(profile.path().join("fixture-child-pid"))
+            .unwrap()
+            .parse::<libc::pid_t>()
+            .unwrap();
+        let mut status = 0;
+        // SAFETY: pid was written by the disposable direct test child.
+        let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        let error = io::Error::last_os_error();
+        assert_eq!(waited, -1, "supervisor returned before reaping its child");
+        assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
+        assert!(!profile.path().join("fixture-survived-teardown").exists());
+    }
+
+    #[test]
     fn supervised_bootstrap_child() {
         if std::env::var_os(BOOT_SOCKET).is_none() {
             return;
@@ -467,8 +540,19 @@ mod tests {
             panic!("expected fixture child")
         };
         let role = fs::read_to_string(profile.join("fixture-role")).unwrap();
-        if role == "missing-lock" {
+        if matches!(role.as_str(), "missing-lock" | "missing-lock-stays-alive") {
+            if role == "missing-lock-stays-alive" {
+                fs::write(
+                    profile.join("fixture-child-pid"),
+                    std::process::id().to_string(),
+                )
+                .unwrap();
+            }
             assert!(bootstrap.attach(None).is_err());
+            if role == "missing-lock-stays-alive" {
+                std::thread::sleep(Duration::from_secs(12));
+                fs::write(profile.join("fixture-survived-teardown"), b"alive").unwrap();
+            }
             return;
         }
         let lock = crate::backup_manager::acquire_profile_lock(&profile).unwrap();
