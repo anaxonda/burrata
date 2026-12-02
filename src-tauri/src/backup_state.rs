@@ -6754,6 +6754,31 @@ mod tests {
         )
         .unwrap();
         assert_eq!(profile_minimum_reader(&conn).unwrap(), Some("0.1.67"));
+        let application = serde_json::json!({"artistLinking": {"preset": "strict"}});
+        conn.execute("DELETE FROM settings", []).unwrap();
+        conn.execute(
+            "INSERT INTO settings VALUES('application', ?1)",
+            [application.to_string()],
+        )
+        .unwrap();
+        let reader = profile_minimum_reader(&conn).unwrap();
+        assert_eq!(reader, Some("0.1.67"));
+
+        assert_eq!(
+            archive_downgrade_warning(None, &SettingsArchive::default()).unwrap(),
+            None
+        );
+        let sanitized = sanitize_application(&application);
+        assert_eq!(sanitized["artistLinking"], application["artistLinking"]);
+        let archive = SettingsArchive {
+            application: serde_json::json!({"artistLinking": sanitized["artistLinking"]}),
+            ..SettingsArchive::default()
+        };
+        assert_eq!(
+            archive_downgrade_warning(None, &archive).unwrap(),
+            downgrade_warning(reader)
+        );
+
         conn.execute_batch("DELETE FROM settings; PRAGMA user_version=16;")
             .unwrap();
         assert_eq!(profile_minimum_reader(&conn).unwrap(), Some("0.1.67"));
@@ -6905,6 +6930,11 @@ mod tests {
         assert!(validate_library_schema(16, 16).is_ok());
         assert_eq!(
             validate_library_schema(16, 15).unwrap_err(),
+            "This backup needs Burrata 0.1.67 or newer"
+        );
+        assert!(validate_library_schema(17, 17).is_ok());
+        assert_eq!(
+            validate_library_schema(17, 16).unwrap_err(),
             "This backup needs Burrata 0.1.67 or newer"
         );
     }
