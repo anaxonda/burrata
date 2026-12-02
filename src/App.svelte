@@ -9854,8 +9854,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             {#each [
               { key: "minSharedReleases", label: "Minimum shared releases", min: 0, max: 3, fallback: artistLinkingPreset === "strict" ? 2 : 1 },
               { key: "minSharedTracks", label: "Minimum shared tracks", min: 0, max: 5, fallback: artistLinkingPreset === "strict" ? 3 : 2 },
-              { key: "distinctiveMinWords", label: "Distinctive title words", min: 1, max: 6, fallback: artistLinkingPreset === "relaxed" ? 1 : 2 },
-              { key: "distinctiveMinLetters", label: "Distinctive title letters", min: 1, max: 20, fallback: artistLinkingPreset === "relaxed" ? 1 : 6 },
+              { key: "distinctiveMinWords", label: "Distinctive title words", min: 1, max: 6, fallback: 2 },
+              { key: "distinctiveMinLetters", label: "Distinctive title letters", min: 1, max: 20, fallback: 6 },
             ] as field (field.key)}
               {@const key = field.key as "minSharedReleases" | "minSharedTracks" | "distinctiveMinWords" | "distinctiveMinLetters"}
               <SettingRow label={field.label}>

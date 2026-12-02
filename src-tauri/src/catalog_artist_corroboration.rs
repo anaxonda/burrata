@@ -14,8 +14,8 @@ pub(crate) struct EffectiveArtistLinkingRules {
     pub min_shared_releases: u8,
     pub min_shared_tracks: u8,
     pub allow_unique_name: bool,
-    pub distinctive_min_words: u8,
-    pub distinctive_min_letters: u8,
+    pub release_title_minima: (u8, u8),
+    pub track_title_minima: (u8, u8),
     pub unique_min_words: u8,
     pub unique_min_letters: u8,
     pub auto_unlink_on_contradiction: bool,
@@ -41,11 +41,16 @@ impl ArtistLinkingSettings {
             min_shared_releases: self.min_shared_releases.unwrap_or(min_releases).min(3),
             min_shared_tracks: self.min_shared_tracks.unwrap_or(min_tracks).min(5),
             allow_unique_name: self.allow_unique_name.unwrap_or(allow_unique),
-            distinctive_min_words: self.distinctive_min_words.unwrap_or(min_words).clamp(1, 6),
-            distinctive_min_letters: self
-                .distinctive_min_letters
-                .unwrap_or(min_letters)
-                .clamp(1, 20),
+            release_title_minima: (
+                self.distinctive_min_words.unwrap_or(min_words).clamp(1, 6),
+                self.distinctive_min_letters
+                    .unwrap_or(min_letters)
+                    .clamp(1, 20),
+            ),
+            track_title_minima: (
+                self.distinctive_min_words.unwrap_or(2).clamp(1, 6),
+                self.distinctive_min_letters.unwrap_or(6).clamp(1, 20),
+            ),
             unique_min_words: 2,
             unique_min_letters: unique_letters,
             auto_unlink_on_contradiction: self.auto_unlink_on_contradiction.unwrap_or(true),
@@ -55,13 +60,15 @@ impl ArtistLinkingSettings {
     pub(crate) fn cache_signature(&self) -> String {
         let r = self.effective_rules();
         format!(
-            "{:?}:r{}:t{}:u{}:w{}:l{}:ul{}:c{}",
+            "{:?}:r{}:t{}:u{}:rw{}:rl{}:tw{}:tl{}:ul{}:c{}",
             r.preset,
             r.min_shared_releases,
             r.min_shared_tracks,
             u8::from(r.allow_unique_name),
-            r.distinctive_min_words,
-            r.distinctive_min_letters,
+            r.release_title_minima.0,
+            r.release_title_minima.1,
+            r.track_title_minima.0,
+            r.track_title_minima.1,
             r.unique_min_letters,
             u8::from(r.auto_unlink_on_contradiction)
         )
@@ -677,8 +684,8 @@ fn shared_title_counts(
     aliases: &[String],
     seed: &CatalogEvidence,
     candidate: &CatalogEvidence,
-    min_words: u8,
-    min_letters: u8,
+    (release_words, release_letters): (u8, u8),
+    (track_words, track_letters): (u8, u8),
 ) -> (Vec<String>, Vec<String>, Vec<String>) {
     let seed_isrcs = seed
         .recordings
@@ -700,14 +707,28 @@ fn shared_title_counts(
         .releases
         .iter()
         .filter_map(|release| {
-            distinctive_title(&release.title, name, aliases, min_words, min_letters, false)
+            distinctive_title(
+                &release.title,
+                name,
+                aliases,
+                release_words,
+                release_letters,
+                false,
+            )
         })
         .collect::<BTreeSet<_>>();
     let cand_releases = candidate
         .releases
         .iter()
         .filter_map(|release| {
-            distinctive_title(&release.title, name, aliases, min_words, min_letters, false)
+            distinctive_title(
+                &release.title,
+                name,
+                aliases,
+                release_words,
+                release_letters,
+                false,
+            )
         })
         .collect::<BTreeSet<_>>();
     let shared_releases = seed_releases
@@ -720,14 +741,28 @@ fn shared_title_counts(
         .recordings
         .iter()
         .filter_map(|track| {
-            distinctive_title(&track.title, name, aliases, min_words, min_letters, true)
+            distinctive_title(
+                &track.title,
+                name,
+                aliases,
+                track_words,
+                track_letters,
+                true,
+            )
         })
         .collect::<BTreeSet<_>>();
     let cand_tracks = candidate
         .recordings
         .iter()
         .filter_map(|track| {
-            distinctive_title(&track.title, name, aliases, min_words, min_letters, true)
+            distinctive_title(
+                &track.title,
+                name,
+                aliases,
+                track_words,
+                track_letters,
+                true,
+            )
         })
         .collect::<BTreeSet<_>>();
     let shared_tracks = seed_tracks
@@ -752,7 +787,7 @@ pub(crate) fn contradiction_signals(
     {
         return Vec::new();
     }
-    let (isrcs, _, _) = shared_title_counts(name, aliases, seed, candidate, 1, 1);
+    let (isrcs, _, _) = shared_title_counts(name, aliases, seed, candidate, (1, 1), (1, 1));
     let titles = |catalog: &CatalogEvidence| {
         catalog
             .releases
@@ -863,10 +898,11 @@ fn corroborate_candidate(
         aliases,
         seed,
         cat,
-        rules.distinctive_min_words,
-        rules.distinctive_min_letters,
+        rules.release_title_minima,
+        rules.track_title_minima,
     );
-    let (_, strict_releases_for_topic, _) = shared_title_counts(name, aliases, seed, cat, 2, 6);
+    let (_, strict_releases_for_topic, _) =
+        shared_title_counts(name, aliases, seed, cat, (2, 6), (2, 6));
     let cross_refs = cross_reference_sources(
         name,
         aliases,
@@ -1138,14 +1174,18 @@ pub(crate) fn preview_candidates(
         .map(|candidate| {
             let empty_cat = CatalogEvidence::default();
             let cat = candidate.catalog.as_ref().unwrap_or(&empty_cat);
-            let (isrcs, releases, tracks) = shared_title_counts(name, aliases, seed, cat, 2, 6);
+            let (isrcs, releases, tracks) =
+                shared_title_counts(name, aliases, seed, cat, (1, 1), (1, 1));
             let cross_refs = cross_reference_sources(
                 name,
                 aliases,
                 seed_artist,
                 seed,
                 candidate,
-                releases.len(),
+                releases
+                    .iter()
+                    .filter(|title| eligible_release(title, name, aliases))
+                    .count(),
             );
             let contradictions = contradiction_signals(name, aliases, seed, cat, &cross_refs);
             CandidatePreview {
@@ -1281,7 +1321,7 @@ mod tests {
     #[test]
     fn balanced_r1_and_t2_link_without_year_or_duration_and_strip_brackets() {
         let seed = CatalogEvidence {
-            releases: vec![release("Sueño (Remastered 2020)", 2020, 12)],
+            releases: vec![release("Padre Coraje (Remastered 2020)", 2020, 12)],
             recordings: vec![
                 RecordingEvidence {
                     title: "La Reina Blanca (grabado en directo)".into(),
@@ -1298,7 +1338,11 @@ mod tests {
             ],
             ..CatalogEvidence::default()
         };
-        let r1_match = candidate("ytm-1", "Javier Ruibal", vec![release("Sueno", 1998, 10)]);
+        let r1_match = candidate(
+            "ytm-1",
+            "Javier Ruibal",
+            vec![release("Padre Coraje", 1998, 10)],
+        );
         assert!(matches!(
             resolve_fixture("Javier Ruibal", &seed, &[r1_match]),
             Resolution::Linked { artist, evidence: Proof::R1 { .. } } if artist.id == "ytm-1"
@@ -1526,10 +1570,8 @@ mod tests {
 
     #[test]
     fn presets_change_decisions_and_relaxed_accepts_short_release_and_six_letter_unique() {
-        // 5-letter title "Sueño" (< 6 letters) & 6-letter unique artist "Kavehl"
         let seed = CatalogEvidence {
             releases: vec![release("Kala", 2020, 8)],
-            unique_in_anchor_search: Some(true),
             ..CatalogEvidence::default()
         };
         let short_release = candidate("c1", "Artist One", vec![release("Kala", 2020, 8)]);
@@ -1565,6 +1607,41 @@ mod tests {
             }
         ));
 
+        let tracks = vec![
+            RecordingEvidence {
+                title: "Lua".into(),
+                ..RecordingEvidence::default()
+            },
+            RecordingEvidence {
+                title: "Mar".into(),
+                ..RecordingEvidence::default()
+            },
+        ];
+        let track_seed = CatalogEvidence {
+            recordings: tracks.clone(),
+            ..CatalogEvidence::default()
+        };
+        let mut short_tracks = candidate("c2", "Artist One", vec![]);
+        short_tracks.catalog.as_mut().unwrap().recordings = tracks;
+        assert!(matches!(
+            resolve_with_settings(
+                "Artist One",
+                &[],
+                None,
+                "youtube-music",
+                true,
+                false,
+                &track_seed,
+                &[short_tracks],
+                &ArtistLinkingSettings::for_preset(ArtistLinkingPreset::Relaxed),
+            ),
+            Resolution::Possible { .. }
+        ));
+
+        let seed = CatalogEvidence {
+            unique_in_anchor_search: Some(true),
+            ..seed
+        };
         let empty_overlap_six = Candidate {
             same_name_count_in_provider: 1,
             ..candidate("c6", "Kavehl", vec![release("Other Album", 2020, 8)])
