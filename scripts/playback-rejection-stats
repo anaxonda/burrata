@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""Aggregate typed rejection evidence from explicit, saved diagnostic exports."""
+import argparse
+import json
+import os
+import re
+import stat
+import sys
+from collections import Counter, defaultdict
+
+MAX_FILES = 8
+MAX_BYTES = 20 * 1024 * 1024
+MAX_EVENTS = 2_000  # playback_diagnostics::MAX_EVENTS
+MAX_GATE_ROWS = 6  # playback_sources::MAX_CANDIDATE_GATE_ROWS_PER_EVENT
+MAX_GATE_ORDINAL = 200  # playback_sources::MAX_CANDIDATE_GATE_ROWS
+MAX_REASONS = 32  # playback_diagnostics::sanitize_detail_value("sharedReasons")
+
+# Keep these in sync with playback_diagnostics::sanitize_event and
+# recording_match::MatchReason (serde camelCase). "unknown" and "unreported"
+# below are report buckets, not values copied from the input.
+PROVIDERS = frozenset("youtube soundcloud monochrome bandcamp musicbrainz spotify deezer other".split())
+REASONS = frozenset("""
+    titleAgrees titleConflict artistAgrees artistConflict sourceIdentityConflict
+    guestAgrees guestMissing guestConflict versionAgrees versionConflict
+    unspecifiedVersionAllowed runtimeAgrees runtimeConflict durationLimitExceeded
+    durationLimitUnavailable runtimeVarianceAccepted recordingScopedRuntimeVariant
+    recordingScopedTitleAlias filenameCaptionOnly isrcAgrees isrcConflict workLinked
+    soundtrackWorkConflict insufficientEvidence extractorNeedsInspection
+    permissionRestricted previewTooShort fullAlbumContent conflictingRequestIdentifiers
+    titleCreditHintUnverified unresolvedAnnotation emptyIdentityKey
+    conflictingRequestVersions conflictingCandidateVersions parsingIncomplete
+""".split())
+STAGES = {
+    "candidate_gate_evidence_rows": "search",
+    "resolved_recording_assessment": "resolved",
+}
+ACTIONS = frozenset(("inspect", "accept", "enrich", "reject"))
+
+UUID = r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}"
+RESOLUTION_ID = re.compile(UUID)
+OPERATION_ID = re.compile(
+    rf"(?:{UUID}|native-{UUID}|retry-[0-9]{{1,20}}|"
+    rf"preparation:(?:(?:search-result|radio-source|webview):)?{UUID})"
+)
+
+
+class InputError(Exception):
+    """An error with a fixed, safe-to-print message."""
+
+
+class Arguments(argparse.ArgumentParser):
+    def error(self, _message):
+        self.exit(2, "Invalid arguments. See --help.\n")
+
+
+def reject_constant(_value):
+    raise ValueError
+
+
+def read_report(path):
+    # Nonblocking open lets us reject a FIFO without waiting for a writer.
+    with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)), "rb") as source:
+        metadata = os.fstat(source.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > MAX_BYTES:
+            raise InputError("Each input must be a regular file of at most 20 MiB.")
+        data = source.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise InputError("Each input must be at most 20 MiB.")
+    document = json.loads(data, parse_constant=reject_constant)
+    if isinstance(document, dict) and "structuredContent" in document:
+        content = document["structuredContent"]
+        if document.get("isError") is True or not isinstance(content, dict):
+            raise InputError("Expected a successful playback diagnostics tool response.")
+        document = content.get("result")
+    if not isinstance(document, dict) or type(document.get("schemaVersion")) is not int:
+        raise InputError("Expected a playback diagnostics report with a schema version.")
+    if document["schemaVersion"] != 1:
+        raise InputError("Unsupported playback diagnostics schema version.")
+    events = document.get("events")
+    if not isinstance(events, list) or len(events) > MAX_EVENTS:
+        raise InputError("Expected a bounded playback diagnostics events array.")
+    return document
+
+
+def is_integer(value, minimum, maximum):
+    return type(value) is int and minimum <= value <= maximum
+
+
+def safe_id(value, pattern):
+    if isinstance(value, str) and len(value) <= 70 and pattern.fullmatch(value):
+        return value.lower()
+    return None
+
+
+def identities(event):
+    resolution = safe_id(event.get("resolutionId"), RESOLUTION_ID)
+    for field in ("nativeSeekOperationId", "nativeOperationId"):
+        operation = safe_id(event.get(field), OPERATION_ID)
+        if operation:
+            return resolution, (field, operation)
+    return resolution, None
+
+
+def search_identity(event, row, resolution, operation, provider, reasons):
+    at = event.get("atUnixMs")
+    elapsed = event.get("elapsedMs")
+    ordinal = row.get("ordinal")
+    if (resolution and provider not in ("other", "unknown")
+            and is_integer(at, 0, 2**63 - 1)
+            and is_integer(elapsed, 0, 86_400_000)
+            and is_integer(ordinal, 1, MAX_GATE_ORDINAL)):
+        # Ordinals restart in a new search batch. Include the chunk's clock
+        # coordinates and typed reason projection for overlapping snapshots.
+        return resolution, operation, provider, at, elapsed, ordinal, reasons
+    return None
+
+
+def typed_reasons(row):
+    values = row.get("sharedReasons")
+    if values is None or values == []:
+        return ("unreported",)
+    if not isinstance(values, list) or len(values) > MAX_REASONS:
+        return ("unknown",)
+    return tuple(sorted({
+        value if isinstance(value, str) and value in REASONS else "unknown"
+        for value in values
+    }))
+
+
+class Counts:
+    def __init__(self):
+        self.observations = 0
+        self.operations = set()
+        self.resolutions_only = set()
+        self.uncorrelated = 0
+
+    def add(self, resolution, operation):
+        self.observations += 1
+        if operation:
+            self.operations.add(operation)
+        elif resolution:
+            self.resolutions_only.add(resolution)
+        else:
+            self.uncorrelated += 1
+
+    def export(self):
+        return {
+            "rejectionObservations": self.observations,
+            "distinctNativeOperations": len(self.operations),
+            "distinctResolutionsWithoutNativeOperation": len(self.resolutions_only),
+            "uncorrelatedObservations": self.uncorrelated,
+        }
+
+
+class Report:
+    def __init__(self):
+        self.coverage = Counter(dict.fromkeys((
+            "files", "pagedFiles", "filesReportingDroppedEvents", "events",
+            "outOfScopePhaseEvents", "malformedEvents", "missingOrInvalidSearchRowsEvents",
+            "truncatedSearchRowEvents", "unknownDecisionObservations",
+            "nonRejectedObservations", "duplicateSearchRejections",
+            "searchRejectionsWithoutDedupIdentity", "unknownProviderRejections",
+            "rejectionsWithUnknownReasons", "rejectionsWithUnreportedReasons",
+        ), 0))
+        self.totals = {stage: Counts() for stage in STAGES.values()}
+        self.by_reason = defaultdict(Counts)
+        self.by_provider = defaultdict(Counts)
+        self.seen_search = set()
+
+    def add_export(self, document):
+        self.coverage["files"] += 1
+        self.coverage["pagedFiles"] += isinstance(document.get("page"), dict)
+        status = document.get("status")
+        dropped = status.get("droppedEvents") if isinstance(status, dict) else None
+        self.coverage["filesReportingDroppedEvents"] += is_integer(dropped, 1, 2**64 - 1)
+        for event in document["events"]:
+            self.coverage["events"] += 1
+            self.add_event(event)
+
+    def add_event(self, event):
+        if not isinstance(event, dict) or not isinstance(event.get("phase"), str):
+            self.coverage["malformedEvents"] += 1
+            return
+        stage = STAGES.get(event["phase"])
+        if not stage:
+            self.coverage["outOfScopePhaseEvents"] += 1
+            return
+        details = event.get("details")
+        if not isinstance(details, dict):
+            self.coverage["malformedEvents"] += 1
+            return
+        provider = event.get("provider")
+        if not isinstance(provider, str) or provider not in PROVIDERS:
+            provider = "unknown"
+        resolution, operation = identities(event)
+
+        if stage == "search":
+            rows = details.get("rows")
+            self.coverage["truncatedSearchRowEvents"] += details.get("candidateRowsTruncated") is True
+            if not isinstance(rows, list) or len(rows) > MAX_GATE_ROWS:
+                self.coverage["missingOrInvalidSearchRowsEvents"] += 1
+                return
+        else:
+            rows = [details]
+
+        for row in rows:
+            if not isinstance(row, dict):
+                self.coverage["unknownDecisionObservations"] += 1
+                continue
+            if stage == "search":
+                accepted = row.get("accepted")
+                rejected = not accepted if type(accepted) is bool else None
+            else:
+                action = row.get("sharedAction")
+                rejected = action == "reject" if isinstance(action, str) and action in ACTIONS else None
+            if rejected is None:
+                self.coverage["unknownDecisionObservations"] += 1
+            elif not rejected:
+                self.coverage["nonRejectedObservations"] += 1
+            else:
+                self.add_rejection(stage, provider, row, event, resolution, operation)
+
+    def add_rejection(self, stage, provider, row, event, resolution, operation):
+        reasons = typed_reasons(row)
+        if stage == "search":
+            key = search_identity(event, row, resolution, operation, provider, reasons)
+            if key is None:
+                self.coverage["searchRejectionsWithoutDedupIdentity"] += 1
+            elif key in self.seen_search:
+                self.coverage["duplicateSearchRejections"] += 1
+                return
+            else:
+                self.seen_search.add(key)
+
+        self.coverage["unknownProviderRejections"] += provider == "unknown"
+        self.coverage["rejectionsWithUnknownReasons"] += "unknown" in reasons
+        self.coverage["rejectionsWithUnreportedReasons"] += "unreported" in reasons
+        self.totals[stage].add(resolution, operation)
+        for reason in reasons:
+            self.by_reason[stage, reason].add(resolution, operation)
+            self.by_provider[stage, reason, provider].add(resolution, operation)
+
+    def export(self):
+        return {
+            "schemaVersion": 1,
+            "scope": "supplied diagnostic exports only",
+            "coverage": dict(self.coverage),
+            "stageTotals": {stage: counts.export() for stage, counts in self.totals.items()},
+            "byStageAndReason": [
+                {"stage": stage, "reason": reason, **counts.export()}
+                for (stage, reason), counts in sorted(self.by_reason.items())
+            ],
+            "byStageReasonAndProvider": [
+                {"stage": stage, "reason": reason, "provider": provider, **counts.export()}
+                for (stage, reason, provider), counts in sorted(self.by_provider.items())
+            ],
+        }
+
+
+def main():
+    parser = Arguments(
+        description="Print aggregate JSON for saved get_playback_diagnostics_report schema 1 exports.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Save the result object or the MCP structuredContent.result envelope. For
+paged exports, request includeDetails when exporting to retain rejection data.
+Use 1–8 explicit regular files of at most 20 MiB each. Results go to stdout.
+
+Search observations are exported candidate rows with accepted=false, deduped
+when the trace, operation, provider, event clock, ordinal and typed reasons repeat.
+Resolved observations are reject assessments. The export has no unique
+candidate identity for these, so overlapping exports can repeat them.
+Native operation counts use the seek operation when present. Resolutions
+without a native operation and observations without either ID count separately.
+
+Reason counts describe typed evidence attached to rejected rows, including
+agreements. A rejection may carry several reasons. Read stage totals for
+counts without that overlap. The supplied export window can be partial.
+These counts describe observations within that window.""",
+    )
+    parser.add_argument("files", metavar="FILE", nargs="+", help="saved diagnostics JSON")
+    args = parser.parse_args()
+    if len(args.files) > MAX_FILES:
+        parser.error("file count out of bounds")
+
+    report = Report()
+    try:
+        for path in args.files:
+            report.add_export(read_report(path))
+    except InputError as error:
+        print(error, file=sys.stderr)
+        return 2
+    except (OSError, ValueError, RecursionError):
+        print("Could not read a valid playback diagnostics JSON file.", file=sys.stderr)
+        return 2
+    print(json.dumps(report.export(), indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
