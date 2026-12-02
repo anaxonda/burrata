@@ -303,9 +303,11 @@ const LIBRARY_SCHEMA_MIN_READERS: &[(i64, &str)] = &[
     (14, "0.1.12"),
     (15, "0.1.66"),
     (16, "0.1.67"),
+    (17, "0.1.67"),
 ];
 
 const SETTINGS_MIN_READERS: &[(SettingsFormat, &str)] = &[
+    (SettingsFormat::ApplicationKey("artistLinking"), "0.1.67"),
     // The prior release could read this value. The new naming rules and
     // conversion from ArtistAlbum begin in 0.1.67.
     (
@@ -349,6 +351,7 @@ const SETTINGS_MIN_READERS: &[(SettingsFormat, &str)] = &[
 #[derive(Clone, Copy)]
 enum SettingsFormat {
     ApplicationValue(&'static str, &'static str),
+    ApplicationKey(&'static str),
     NativeKey(&'static str),
     NativePrefix(&'static str),
     FrontendKey(&'static str),
@@ -413,6 +416,13 @@ pub(crate) fn profile_minimum_reader(conn: &Connection) -> Result<Option<&'stati
                     |row| row.get(0),
                 )
                 .map_err(err),
+            SettingsFormat::ApplicationKey(key) => conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM settings WHERE key='application' AND json_valid(value) AND json_type(value, ?1) IS NOT NULL)",
+                    [format!("$.{key}")],
+                    |row| row.get(0),
+                )
+                .map_err(err),
             SettingsFormat::ApplicationValue(key, value) => {
                 let application: Option<String> = conn
                     .query_row(
@@ -435,6 +445,7 @@ pub(crate) fn profile_minimum_reader(conn: &Connection) -> Result<Option<&'stati
 fn archive_settings_minimum_reader(archive: &SettingsArchive) -> Result<Option<&'static str>> {
     settings_minimum_reader(None, |format| {
         Ok(match format {
+            SettingsFormat::ApplicationKey(key) => archive.application.get(key).is_some(),
             SettingsFormat::ApplicationValue(key, value) => {
                 archive.application.get(key).and_then(Value::as_str) == Some(value)
             }
@@ -631,6 +642,7 @@ const LIBRARY_TABLES: &[TableSpec] = &[
             "source_id",
             "target_provider",
             "target_id",
+            "automatic_evidence",
         ],
     },
     TableSpec {
@@ -672,6 +684,7 @@ const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
     "searchSuggestionsEnabled",
     "showLibraryCatalogFilter",
     "groupUnspecifiedReleaseTypes",
+    "artistLinking",
     "autoPreview",
     "playRadioOnClick",
     "liveBpmEnabled",
@@ -2531,7 +2544,7 @@ fn merge_library(
         return Err("Library schema v11 is missing playlist occurrence IDs".into());
     }
     if user_version >= 16 {
-        merge_artist_overrides(source, target, summary)?;
+        merge_artist_overrides(source, target, summary, user_version >= 17)?;
     }
     let incoming_collections = read_rows(source, "collections", &["id", "name", "deleted_at"])?;
     let mut collection_stmt = target.prepare("SELECT id FROM collections").map_err(err)?;
@@ -2847,9 +2860,15 @@ fn merge_artist_overrides(
     source: &Connection,
     target: &Connection,
     summary: &mut RestoreStateSummary,
+    has_automatic_evidence: bool,
 ) -> Result<()> {
     use crate::{artists::ArtistRef, storage::artist_links};
 
+    if has_automatic_evidence
+        && !table_columns(source, "artist_manual_links")?.contains("automatic_evidence")
+    {
+        return Err("Library schema v17 is missing automatic artist link evidence".into());
+    }
     for (table, columns, unlink) in [
         (
             "artist_manual_links",
@@ -2898,7 +2917,23 @@ fn merge_artist_overrides(
             } else if unlink {
                 artist_links::insert_unlink(target, &first, &second)?;
             } else {
+                let automatic = if has_automatic_evidence {
+                    artist_links::read_auto_meta_tx(source, &first, &second.provider)?
+                } else {
+                    None
+                };
+                if automatic
+                    .as_ref()
+                    .is_some_and(|record| record.artist != second)
+                {
+                    return Err(
+                        "Backup automatic artist evidence refers to a different artist".into(),
+                    );
+                }
                 artist_links::insert_link(target, &first, &second)?;
+                if let Some(record) = automatic {
+                    artist_links::write_auto_meta_tx(target, &first, &record)?;
+                }
             }
         }
     }
@@ -5524,6 +5559,11 @@ fn safe_setting_value(key: &str, value: &Value) -> bool {
         "preferredDownloadSource" | "preferredStreamingSource" => {
             value.as_str().is_some_and(portable_provider_id)
         }
+        "artistLinking" => {
+            value.is_object()
+                && serde_json::from_value::<crate::models::ArtistLinkingSettings>(value.clone())
+                    .is_ok()
+        }
         "autoPreview"
         | "playRadioOnClick"
         | "liveBpmEnabled"
@@ -6639,6 +6679,13 @@ mod tests {
             );
             assert!(reader_version(reader) >= reader_version("0.1.66"));
             let (key, source, literal) = match format {
+                SettingsFormat::ApplicationKey(key) => {
+                    assert!(serde_json::to_value(crate::models::Settings::default())
+                        .unwrap()
+                        .get(key)
+                        .is_some());
+                    (key, include_str!("backup_state.rs"), true)
+                }
                 SettingsFormat::ApplicationValue(key, value) => {
                     assert_eq!(
                         serde_json::to_value(crate::models::DownloadLayout::LidarrJellyfin)
@@ -6675,6 +6722,7 @@ mod tests {
         assert_eq!(
             formats,
             std::collections::BTreeSet::from([
+                "artistLinking",
                 "downloadLayout",
                 "libraryFiles.lastOrganizeBatch.v1",
                 "libraryFiles.organizeEntry.v1.",
@@ -6779,7 +6827,10 @@ mod tests {
 
     #[test]
     fn artist_overrides_survive_replace_and_keep_local_decisions_on_merge() {
-        use crate::{artists::ArtistRef, storage::artist_links::Decision};
+        use crate::{
+            artists::ArtistRef, catalog_artist_corroboration::Proof,
+            storage::artist_links::Decision,
+        };
         let ref_for = |provider: &str, id: &str| ArtistRef {
             provider: provider.into(),
             id: id.into(),
@@ -6787,11 +6838,23 @@ mod tests {
         let a = ref_for("musicbrainz", "a");
         let b = ref_for("youtube-music", "b");
         let c = ref_for("spotify", "c");
+        let d = ref_for("discogs", "643508");
         let source = tempfile::tempdir().unwrap();
         let path = source.path().join("burrata.sqlite");
         let store = Store::open(&path).unwrap();
         store.set_artist_override(&a, &b, Decision::Link).unwrap();
         store.set_artist_override(&a, &c, Decision::Unlink).unwrap();
+        assert!(store
+            .save_auto_artist_link(
+                &a,
+                &d,
+                &Proof::R1 {
+                    releases: vec!["sueno".into()],
+                },
+                "balanced-fixture"
+            )
+            .unwrap());
+        let automatic = store.artist_overrides(&a).unwrap().auto_links;
         assert_eq!(store.artist_overrides(&c).unwrap().unlinks, vec![a.clone()]);
         assert!(store.artist_overrides(&b).unwrap().links.is_empty());
         drop(store);
@@ -6821,6 +6884,7 @@ mod tests {
             .unwrap();
             let restored = Store::open(&db).unwrap();
             let decisions = restored.artist_overrides(&a).unwrap();
+            assert_eq!(decisions.auto_links, automatic);
             if mode == RestoreMode::Replace {
                 assert_eq!(decisions.links, vec![b.clone()]);
                 assert_eq!(decisions.unlinks, vec![c.clone()]);

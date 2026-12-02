@@ -487,6 +487,22 @@ pub struct TrackFilesForRecording {
     pub track_id: String,
     pub files: Vec<LocalAsset>,
 }
+// Preview owns and awaits every provider read inside this scope. Provider
+// services check the policy before spawning independent persistence work.
+tokio::task_local! {
+    static READ_ONLY_CATALOG_REQUEST: ();
+}
+
+pub(crate) fn catalog_request_is_read_only() -> bool {
+    READ_ONLY_CATALOG_REQUEST.try_with(|_| ()).is_ok()
+}
+
+pub(crate) async fn with_read_only_catalog_request<T>(
+    request: impl std::future::Future<Output = T>,
+) -> T {
+    READ_ONLY_CATALOG_REQUEST.scope((), request).await
+}
+
 type Result<T> = std::result::Result<T, String>;
 /// Reserved collection identity for the automatically populated Downloads view.
 /// Collection names are user-editable and therefore are not used as identity.
@@ -1187,7 +1203,7 @@ impl Store {
         path: &Path,
         mut mark: impl FnMut(crate::startup_phases::Phase),
     ) -> Result<Self> {
-        let conn = Connection::open(path).map_err(err)?;
+        let mut conn = Connection::open(path).map_err(err)?;
         crate::track_sort_text::register_sqlite(&conn)?;
         crate::track_sort_sql::register_availability_aggregate(&conn).map_err(err)?;
         conn.create_scalar_function(
@@ -1457,6 +1473,31 @@ impl Store {
             )
             .map_err(err)?;
         }
+        if version < 17 {
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(err)?;
+            let current_version: i64 = tx
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(err)?;
+            if current_version < 17 {
+                let has_automatic_evidence: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('artist_manual_links') WHERE name='automatic_evidence')",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(err)?;
+                if !has_automatic_evidence {
+                    tx.execute_batch(
+                        "ALTER TABLE artist_manual_links ADD COLUMN automatic_evidence TEXT;",
+                    )
+                    .map_err(err)?;
+                }
+                tx.execute_batch("PRAGMA user_version=17;").map_err(err)?;
+            }
+            tx.commit().map_err(err)?;
+        }
         server_library::initialize(&conn)?;
         bookmarks::initialize(&conn)?;
         mark(crate::startup_phases::Phase::Migrations);
@@ -1705,6 +1746,9 @@ impl Store {
     /// including any external file publication it owns. Restore fails rather
     /// than racing such a job.
     pub fn try_library_write(&self) -> Result<LibraryWritePermit> {
+        if catalog_request_is_read_only() {
+            return Err("This catalog request is read-only".into());
+        }
         self.library_barrier
             .clone()
             .try_read_owned()
@@ -1760,6 +1804,9 @@ impl Store {
     }
     #[track_caller]
     fn lock_connection(&self) -> Result<MeasuredConnectionGuard<'_>> {
+        if catalog_request_is_read_only() {
+            return Err("This catalog request is read-only".into());
+        }
         let caller = std::panic::Location::caller();
         let operation = format!(
             "{}:{}",
@@ -1810,7 +1857,7 @@ impl Store {
     #[track_caller]
     fn lock_read_connection(&self) -> Result<MeasuredConnectionGuard<'_>> {
         if self.read_connections.is_empty() {
-            return self.lock_connection();
+            return self.lock_connection_inner("read:primary", None);
         }
         let metrics = self
             .connection_metrics_enabled
@@ -1959,7 +2006,7 @@ impl Store {
     }
 
     pub fn get_json_preference(&self, key: &str) -> Result<Option<serde_json::Value>> {
-        let conn = self.lock_connection()?;
+        let conn = self.lock_read_connection()?;
         let raw: Option<String> = conn
             .query_row("SELECT value FROM settings WHERE key=?1", [key], |row| {
                 row.get(0)
@@ -2413,6 +2460,9 @@ impl Store {
         payload: &serde_json::Value,
         ttl_seconds: u64,
     ) -> Result<()> {
+        if catalog_request_is_read_only() {
+            return Ok(());
+        }
         if namespace.trim().is_empty() || key.trim().is_empty() {
             return Err("Cache namespace and key are required".into());
         }
@@ -2822,7 +2872,7 @@ impl Store {
         provider: &str,
         provider_artist_id: &str,
     ) -> Result<Option<String>> {
-        self.lock_connection()?
+        self.lock_read_connection()?
             .query_row(
                 "SELECT artist_id FROM artist_mappings WHERE provider=?1 AND provider_artist_id=?2",
                 params![provider, provider_artist_id],
@@ -19430,7 +19480,7 @@ mod tests {
         assert_eq!(
             c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            16
+            17
         );
         let occurrence_column: bool = c.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('playlist_ordered_entries') WHERE name='occurrence_id')",
@@ -19549,7 +19599,7 @@ mod tests {
             connection
                 .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                 .unwrap(),
-            16
+            17
         );
         drop(connection);
         let migrated_occurrences = migrated

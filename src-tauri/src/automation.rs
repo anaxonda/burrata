@@ -7430,6 +7430,28 @@ impl AutomationService {
                     .map_err(ToolError::failed)?;
                 json!(page)
             }
+            "preview_artist_links" => {
+                let artist = serde_json::from_value::<ArtistRef>(a["artist"].clone())
+                    .map_err(|error| ToolError::bad(error.to_string()))?;
+                let settings = a
+                    .get("settings")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|error| ToolError::bad(error.to_string()))?;
+                let state = self
+                    .app
+                    .try_state::<crate::AppState>()
+                    .ok_or_else(|| ToolError::failed("Artist link preview is unavailable"))?;
+                serde_json::to_value(
+                    crate::catalog_artist_navigation::preview_artist_links(
+                        &state, artist, settings,
+                    )
+                    .await
+                    .map_err(ToolError::failed)?,
+                )
+                .map_err(|error| ToolError::failed(error.to_string()))?
+            }
             "get_artist_profile" => {
                 let artist = artist_arg(&a)?;
                 let mut profile = self
@@ -9304,6 +9326,7 @@ fn tool_scope(name: &str) -> Option<&'static str> {
         | "get_release_tracks"
         | "get_artist_tracks"
         | "get_artist_collaborations"
+        | "preview_artist_links"
         | "get_artist_profile"
         | "get_song_radio"
         | "list_radio_stations"
@@ -10749,6 +10772,7 @@ fn tool_definitions() -> Vec<Value> {
  ("search_library","Search local library", "read"),("list_tracks_page","Read one filtered and sorted page from a saved library view", "read"),("query_tracks","Query a saved library view with a compact field projection, sorting and local ownership filters", "read"),("get_track","Get a library track", "read"),("library_stats","Get library counts", "read"),("list_playlists","List playlists and browser snapshot versions", "read"),("get_playlist","Get playlist tracks and browser versions", "read"),("search_tracks","Search catalog providers", "read"),("search_artists","Search artists", "read"),("get_artist_discography","Get paginated artist discography", "read"),("get_release_editions","Get editions of an artist release", "read"),("get_release_tracks","Get ordered tracks for an artist release", "read"),("get_artist_tracks","Get paginated recordings for an artist", "read"),("get_artist_collaborations","Get paginated artist relationships", "read"),("get_artist_profile","Get public artist profile and saved top tracks", "read"),("wait_for","Wait for an observed playback, operation, download, or analysis condition without changing app state","read"),("get_capabilities","Get agent protocol versions, read-safe feature availability, and tool scopes","read"),("get_app_status","Get application and playback status. Use detail=summary for a compact response.", "read"),("capture_main_ui","Capture only the main Burrata UI as a bounded PNG, without desktop capture or focus changes", "read"),("inspect_playback_layout","Inspect visible player UI geometry and report layout overlaps; read-only, returns no playback metadata", "read"),("inspect_native_output","Inspect consumed PCM statistics for the explicitly enabled synthetic installed-artifact fixture", "read"),("get_live_bpm","Read the opt-in approximate tempo estimate from the latest native playback PCM window; returns null when disabled or unavailable and never edits track metadata", "read"),("resize_app_window","Resize the main application in logical pixels", "control"),("get_song_radio","Get bounded YouTube autoplay Mix recommendations for a track; does not alter playback", "read"),("search_playback_history","Search recent playback history", "read"),("list_playback_history","List recent playback history", "read"),("get_playback_history_entry","Get a playback history entry by session ID", "read"),
  ("get_changes","Read committed library, playlist and settings changes since a revision", "read"),
  ("resolve_any","Resolve a supported provider URL or typed ID to an entity reference", "read"),
+ ("preview_artist_links","Evaluate artist link evidence across presets without storing links","read"),
  ("discover_music","Search selected music sources with independent result pages", "read"),("poll_music_search","Poll a Soulseek discovery search", "read"),("inspect_source_chapters","Inspect source chapters and register stable chapter tracks", "read"),("get_autotag_status","Get paginated autotag review jobs", "read"),("retry_autotag","Retry an autotag job", "manage"),("repair_download_source_tags","Fill missing tags from the exact completed download source; local-only, no recognition or catalog lookup, identity remains unverified", "manage"),("review_autotag_candidate","Select a catalog candidate for autotag review", "manage"),("apply_autotag_review","Apply approved autotag fields", "manage"),("play_chapter","Play a registered chapter track", "control"),
  ("inspect_spotify_artist_page","Inspect fixed Spotify artist-list guard counts and enums without content or identifiers", "read"),
  ("inspect_spotify_profile_page","Inspect one bounded Spotify profile page or full-profile summary; returns ordered playlist-ID hashes and counts only", "read"),
@@ -10838,6 +10862,7 @@ fn tool_definitions() -> Vec<Value> {
  "resolve_any"=>(json!({"text":{"type":"string","minLength":1,"maxLength":2048},"url":{"type":"string","minLength":1,"maxLength":2048}}),json!([])),
  "get_track"=>(json!({"trackId":{"type":"string"}}),json!(["trackId"])),"list_playlists"=>(json!({"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!([])),"get_playlist"=>(json!({"playlistId":{"type":"string"},"snapshotId":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!(["playlistId"])),
  "search_tracks"=>(json!({"query":{"type":"string"},"providers":{"type":"array","items":{"type":"string","enum":["library","musicbrainz","youtube","soundcloud","bandcamp","soulseek","monochrome"]}}}),json!(["query"])),
+ "preview_artist_links"=>(json!({"artist":{"type":"object","properties":{"provider":{"type":"string","enum":["musicbrainz","discogs","youtube-music","bandcamp","spotify","monochrome"]},"id":{"type":"string"}},"required":["provider","id"],"additionalProperties":false},"settings":{"type":"object","properties":{"preset":{"type":"string","enum":["strict","balanced","relaxed"]},"minSharedReleases":{"type":"integer","minimum":0,"maximum":3},"minSharedTracks":{"type":"integer","minimum":0,"maximum":5},"allowUniqueName":{"type":"boolean"},"distinctiveMinWords":{"type":"integer","minimum":1,"maximum":6},"distinctiveMinLetters":{"type":"integer","minimum":1,"maximum":20},"autoUnlinkOnContradiction":{"type":"boolean"}},"additionalProperties":false}}),json!(["artist"])),
  "search_artists"=>(json!({"query":{"type":"string"},"page":{"type":"integer","minimum":1,"maximum":200}}),json!(["query"])),"get_artist_discography"|"get_artist_tracks"|"get_artist_collaborations"=>(json!({"artist":{"type":"object","properties":{"provider":{"type":"string","enum":["musicbrainz","discogs","youtube-music","bandcamp"]},"id":{"type":"string"}},"required":["provider","id"],"additionalProperties":false},"cursor":{"type":"string"}}),json!(["artist"])),"get_artist_profile"=>(json!({"artist":{"type":"object","properties":{"provider":{"type":"string","enum":["musicbrainz","discogs","youtube-music","bandcamp"]},"id":{"type":"string"}},"required":["provider","id"],"additionalProperties":false}}),json!(["artist"])),"get_release_tracks"=>(json!({"release":release_ref_schema(),"artist":artist_ref_schema()}),json!(["release","artist"])),"get_release_editions"=>(json!({"release":release_ref_schema(),"artist":artist_ref_schema(),"cursor":{"type":"string"}}),json!(["release","artist"])),
  "playback_state"=>(json!({"offset":{"type":"integer","minimum":0,"maximum":1000000},"limit":{"type":"integer","minimum":1,"maximum":200}}),json!([])),
  "inspect_native_output"|"get_live_bpm"|"get_acquisition_preferences"=>(json!({}),json!([])),

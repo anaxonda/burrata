@@ -539,6 +539,34 @@ pub struct Collection {
     pub track_count: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ArtistLinkingPreset {
+    Strict,
+    #[default]
+    Balanced,
+    Relaxed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistLinkingSettings {
+    #[serde(default)]
+    pub preset: ArtistLinkingPreset,
+    #[serde(default)]
+    pub min_shared_releases: Option<u8>,
+    #[serde(default)]
+    pub min_shared_tracks: Option<u8>,
+    #[serde(default)]
+    pub allow_unique_name: Option<bool>,
+    #[serde(default)]
+    pub distinctive_min_words: Option<u8>,
+    #[serde(default)]
+    pub distinctive_min_letters: Option<u8>,
+    #[serde(default)]
+    pub auto_unlink_on_contradiction: Option<bool>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -644,6 +672,9 @@ pub struct Settings {
     /// Show the compact playback bar in the main application shell.
     #[serde(default)]
     pub compact_playback_bar: bool,
+    /// Automatic artist-identity linking rules (Strict, Balanced, Relaxed).
+    #[serde(default)]
+    pub artist_linking: ArtistLinkingSettings,
 }
 fn default_playback_startup_timeout_seconds() -> u32 {
     20
@@ -858,6 +889,7 @@ impl Default for Settings {
             playlist_mirroring_enabled: true,
             dj_xml_target_music_root: String::new(),
             compact_playback_bar: false,
+            artist_linking: Default::default(),
         }
     }
 }

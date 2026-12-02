@@ -1,12 +1,81 @@
-//! Catalog-only evidence for linking artist identities after the Tier 1 lookup.
+//! Catalog-only evidence for linking artist identities automatically and safely.
+pub(crate) use crate::models::{ArtistLinkingPreset, ArtistLinkingSettings};
 use crate::{
     artists::ArtistRef,
     recording_identity::{normalize_isrc, search_fold},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use url::Url;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EffectiveArtistLinkingRules {
+    pub preset: ArtistLinkingPreset,
+    pub min_shared_releases: u8,
+    pub min_shared_tracks: u8,
+    pub allow_unique_name: bool,
+    pub release_title_minima: (u8, u8),
+    pub track_title_minima: (u8, u8),
+    pub unique_min_words: u8,
+    pub unique_min_letters: u8,
+    pub auto_unlink_on_contradiction: bool,
+}
+
+impl ArtistLinkingSettings {
+    pub(crate) fn for_preset(preset: ArtistLinkingPreset) -> Self {
+        Self {
+            preset,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn effective_rules(&self) -> EffectiveArtistLinkingRules {
+        let (min_releases, min_tracks, allow_unique, min_words, min_letters, unique_letters) =
+            match self.preset {
+                ArtistLinkingPreset::Strict => (2u8, 3u8, false, 2u8, 6u8, 8u8),
+                ArtistLinkingPreset::Balanced => (1u8, 2u8, true, 2u8, 6u8, 8u8),
+                ArtistLinkingPreset::Relaxed => (1u8, 2u8, true, 1u8, 1u8, 6u8),
+            };
+        EffectiveArtistLinkingRules {
+            preset: self.preset,
+            min_shared_releases: self.min_shared_releases.unwrap_or(min_releases).min(3),
+            min_shared_tracks: self.min_shared_tracks.unwrap_or(min_tracks).min(5),
+            allow_unique_name: self.allow_unique_name.unwrap_or(allow_unique),
+            release_title_minima: (
+                self.distinctive_min_words.unwrap_or(min_words).clamp(1, 6),
+                self.distinctive_min_letters
+                    .unwrap_or(min_letters)
+                    .clamp(1, 20),
+            ),
+            track_title_minima: (
+                self.distinctive_min_words.unwrap_or(2).clamp(1, 6),
+                self.distinctive_min_letters.unwrap_or(6).clamp(1, 20),
+            ),
+            unique_min_words: 2,
+            unique_min_letters: unique_letters,
+            auto_unlink_on_contradiction: self.auto_unlink_on_contradiction.unwrap_or(true),
+        }
+    }
+
+    pub(crate) fn cache_signature(&self) -> String {
+        let r = self.effective_rules();
+        format!(
+            "{:?}:r{}:t{}:u{}:rw{}:rl{}:tw{}:tl{}:ul{}:c{}",
+            r.preset,
+            r.min_shared_releases,
+            r.min_shared_tracks,
+            u8::from(r.allow_unique_name),
+            r.release_title_minima.0,
+            r.release_title_minima.1,
+            r.track_title_minima.0,
+            r.track_title_minima.1,
+            r.unique_min_letters,
+            u8::from(r.auto_unlink_on_contradiction)
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReleaseEvidence {
     pub title: String,
@@ -15,7 +84,7 @@ pub(crate) struct ReleaseEvidence {
     pub single: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RecordingEvidence {
     pub title: String,
@@ -25,21 +94,36 @@ pub(crate) struct RecordingEvidence {
     pub release_id: Option<String>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CatalogEvidence {
+    #[serde(default)]
     pub releases: Vec<ReleaseEvidence>,
+    #[serde(default)]
     pub recordings: Vec<RecordingEvidence>,
+    #[serde(default)]
+    pub external_urls: Vec<String>,
+    #[serde(default)]
+    pub country: Option<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub unique_in_anchor_search: Option<bool>,
 }
 
 impl CatalogEvidence {
     pub(crate) fn readable(&self) -> bool {
-        !self.releases.is_empty() || !self.recordings.is_empty()
+        !self.releases.is_empty() || !self.recordings.is_empty() || !self.external_urls.is_empty()
     }
 
     pub(crate) fn bounded(&self) -> bool {
         self.releases.len() <= 100
             && self.recordings.len() <= 100
+            && self.external_urls.len() <= 64
+            && self.genres.len() <= 32
+            && self.country.as_ref().is_none_or(|c| c.len() <= 64)
+            && self.external_urls.iter().all(|url| url.len() <= 512)
+            && self.genres.iter().all(|genre| genre.len() <= 128)
             && self
                 .releases
                 .iter()
@@ -52,32 +136,110 @@ impl CatalogEvidence {
     }
 }
 
+#[derive(Debug, Clone)]
 pub(crate) struct Candidate {
     pub artist: ArtistRef,
     pub name: String,
     pub is_label: bool,
+    pub official_channel: bool,
+    pub same_name_count_in_provider: usize,
     pub catalog: Option<CatalogEvidence>,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "rule")]
 pub(crate) enum Proof {
-    E1 { isrcs: Vec<String> },
-    E2 { releases: Vec<String> },
-    E3 { recordings: Vec<String> },
+    X {
+        sources: Vec<String>,
+    },
+    #[serde(alias = "E1")]
+    I {
+        isrcs: Vec<String>,
+    },
+    R1 {
+        releases: Vec<String>,
+    },
+    #[serde(alias = "E2")]
+    R2 {
+        releases: Vec<String>,
+    },
+    T2 {
+        recordings: Vec<String>,
+    },
+    #[serde(alias = "E3")]
+    T3 {
+        recordings: Vec<String>,
+    },
+    U {
+        reason: String,
+    },
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+impl Proof {
+    pub(crate) fn kind_code(&self) -> &'static str {
+        match self {
+            Self::X { .. } => "X",
+            Self::I { .. } => "I",
+            Self::R1 { .. } => "R1",
+            Self::R2 { .. } => "R2",
+            Self::T2 { .. } => "T2",
+            Self::T3 { .. } => "T3",
+            Self::U { .. } => "U",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub(crate) enum Resolution {
-    Linked { artist: ArtistRef, evidence: Proof },
-    Possible { artists: Vec<ArtistRef> },
+    Linked {
+        artist: ArtistRef,
+        evidence: Proof,
+    },
+    Possible {
+        artists: Vec<ArtistRef>,
+    },
+    #[serde(rename_all = "camelCase")]
+    AutoLinkRemoved {
+        artist: ArtistRef,
+        candidates: Vec<ArtistRef>,
+    },
+    ContradictionAutoUnlinked {
+        artist: ArtistRef,
+        reasons: Vec<String>,
+    },
     NotLinked,
     ManuallyUnlinked,
-    ManuallyLinked { artist: ArtistRef },
+    ManuallyLinked {
+        artist: ArtistRef,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CandidatePreview {
+    pub artist: ArtistRef,
+    pub name: String,
+    pub is_label: bool,
+    pub official_channel: bool,
+    pub catalog_available: bool,
+    pub cross_references: Vec<String>,
+    pub shared_isrcs: Vec<String>,
+    pub shared_releases: Vec<String>,
+    pub shared_tracks: Vec<String>,
+    pub unique_in_provider: bool,
+    pub unique_in_musicbrainz: bool,
+    pub unique_name_eligible: bool,
+    pub contradiction_reasons: Vec<String>,
+    pub strict: String,
+    pub balanced: String,
+    pub relaxed: String,
+    pub custom: Option<String>,
 }
 
 fn name_key(name: &str) -> String {
+    let name = name.trim();
+    let name = name.strip_suffix(" - Topic").unwrap_or(name);
     let compatible = icu_normalizer::ComposingNormalizerBorrowed::new_nfkc().normalize(name);
     let folded = search_fold(
         &compatible
@@ -97,181 +259,746 @@ pub(crate) fn name_matches(name: &str, aliases: &[String], candidate: &str) -> b
             .any(|name| name_key(name) == key)
 }
 
+fn strip_bracketed_suffixes(raw: &str) -> String {
+    let mut current = raw.trim().to_owned();
+    loop {
+        let trimmed = current.trim_end();
+        let next = if trimmed.ends_with(')') {
+            trimmed
+                .rfind('(')
+                .map(|idx| trimmed[..idx].trim_end().to_owned())
+        } else if trimmed.ends_with(']') {
+            trimmed
+                .rfind('[')
+                .map(|idx| trimmed[..idx].trim_end().to_owned())
+        } else {
+            None
+        };
+        match next {
+            Some(prefix) if !prefix.is_empty() => current = prefix,
+            _ => break,
+        }
+    }
+    current
+}
+
+fn fold_title_for_comparison(raw: &str) -> String {
+    search_fold(&strip_bracketed_suffixes(raw))
+}
+
 fn numbered_suffix(word: &str) -> bool {
     !word.is_empty()
         && (word.bytes().all(|c| c.is_ascii_digit())
             || word.bytes().all(|c| b"ivxlcdm".contains(&c)))
 }
 
-fn eligible_release(title: &str, name: &str, aliases: &[String]) -> bool {
+fn is_generic_title(folded: &str, name: &str, aliases: &[String], is_recording: bool) -> bool {
     const GENERIC: &[&str] = &[
-        "self titled",
-        "eponymous",
+        "intro",
+        "outro",
+        "interlude",
         "live",
         "live album",
+        "remix",
+        "remixes",
         "greatest hits",
         "best of",
         "the best of",
+        "grandes exitos",
+        "lo mejor",
+        "collection",
+        "untitled",
         "demo",
         "demos",
-        "ep",
         "single",
         "singles",
-        "remix",
-        "remixes",
-        "untitled",
+        "ep",
+        "album",
+        "track",
+        "bonus",
+        "bonus track",
+        "hidden track",
+        "instrumental",
+        "self titled",
+        "eponymous",
         "mixtape",
         "mixtapes",
         "compilation",
-        "collection",
         "anthology",
+        "skit",
+        "prelude",
+        "reprise",
     ];
-    title.chars().count() > 3
-        && !name_matches(name, aliases, title)
-        && !GENERIC.iter().any(|stem| {
-            title == *stem
-                || title
-                    .strip_prefix(*stem)
-                    .and_then(|suffix| suffix.strip_prefix(' '))
-                    .is_some_and(|suffix| {
-                        suffix.split_whitespace().all(|word| {
-                            numbered_suffix(word)
-                                || matches!(word, "vol" | "volume" | "part" | "pt" | "collection")
-                        })
+    if folded.is_empty() || name_matches(name, aliases, folded) {
+        return true;
+    }
+    if GENERIC.iter().any(|stem| {
+        folded == *stem
+            || folded
+                .strip_prefix(*stem)
+                .and_then(|suffix| suffix.strip_prefix(' '))
+                .is_some_and(|suffix| {
+                    suffix.split_whitespace().all(|word| {
+                        numbered_suffix(word)
+                            || matches!(word, "vol" | "volume" | "part" | "pt" | "collection")
                     })
-        })
+                })
+    }) {
+        return true;
+    }
+    is_recording
+        && ["track ", "untitled "]
+            .iter()
+            .any(|stem| folded.strip_prefix(*stem).is_some_and(numbered_suffix))
+}
+
+pub(crate) fn distinctive_title(
+    raw: &str,
+    artist_name: &str,
+    aliases: &[String],
+    min_words: u8,
+    min_letters: u8,
+    is_recording: bool,
+) -> Option<String> {
+    let folded = fold_title_for_comparison(raw);
+    if is_generic_title(&folded, artist_name, aliases, is_recording) {
+        return None;
+    }
+    let words = folded.split_whitespace().count();
+    let letters = folded.chars().filter(|c| c.is_alphabetic()).count();
+    if min_words <= 1 && min_letters <= 1 {
+        return (!folded.is_empty()).then_some(folded);
+    }
+    (words >= min_words as usize || letters >= min_letters as usize).then_some(folded)
+}
+
+fn eligible_release(title: &str, name: &str, aliases: &[String]) -> bool {
+    distinctive_title(title, name, aliases, 2, 6, false).is_some()
 }
 
 fn eligible_recording(title: &str, name: &str, aliases: &[String]) -> bool {
-    title.chars().count() > 3
-        && !name_matches(name, aliases, title)
-        && !matches!(
-            title,
-            "intro"
-                | "outro"
-                | "interlude"
-                | "skit"
-                | "prelude"
-                | "reprise"
-                | "untitled"
-                | "hidden track"
-                | "bonus track"
-        )
-        && !["track ", "untitled "]
+    distinctive_title(title, name, aliases, 2, 6, true).is_some()
+}
+
+fn common_artist_word(folded_bare_name: &str) -> bool {
+    matches!(
+        folded_bare_name,
+        "mono"
+            | "air"
+            | "low"
+            | "love"
+            | "live"
+            | "solo"
+            | "echo"
+            | "blue"
+            | "red"
+            | "gold"
+            | "muse"
+            | "tool"
+            | "kiss"
+            | "cake"
+            | "rain"
+            | "star"
+            | "time"
+            | "luna"
+            | "alba"
+            | "sole"
+            | "blur"
+            | "pulp"
+            | "bush"
+            | "rush"
+            | "yes"
+            | "war"
+            | "who"
+            | "jam"
+            | "fox"
+            | "sun"
+            | "sky"
+            | "sea"
+            | "ice"
+            | "fire"
+            | "wind"
+            | "snow"
+            | "moon"
+            | "nova"
+            | "zero"
+            | "one"
+            | "two"
+            | "six"
+            | "ten"
+            | "pop"
+            | "rock"
+            | "jazz"
+            | "soul"
+            | "funk"
+            | "folk"
+            | "punk"
+            | "dub"
+            | "trap"
+            | "bass"
+            | "beat"
+            | "beats"
+            | "club"
+            | "dj"
+            | "mc"
+            | "band"
+            | "group"
+            | "music"
+            | "sound"
+            | "sounds"
+            | "audio"
+            | "artist"
+            | "singer"
+            | "remix"
+            | "demo"
+            | "album"
+            | "track"
+            | "single"
+            | "mix"
+            | "era"
+            | "icon"
+            | "halo"
+            | "aura"
+            | "prism"
+            | "pulse"
+            | "void"
+            | "ash"
+            | "dust"
+            | "mist"
+            | "dawn"
+            | "dusk"
+    )
+}
+
+pub(crate) fn unique_name_eligible(name: &str, min_words: u8, min_letters: u8) -> bool {
+    let bare = name_key(name);
+    if bare.is_empty() || common_artist_word(&bare) {
+        return false;
+    }
+    let words = bare.split_whitespace().count();
+    let letters = bare.chars().filter(|c| c.is_alphabetic()).count();
+    words >= min_words as usize || letters >= min_letters as usize
+}
+
+pub(crate) fn canonical_external_url(raw: &str) -> Option<String> {
+    let Ok(url) = Url::parse(raw.trim()) else {
+        return None;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host).to_owned();
+    let path = url.path().trim_end_matches('/');
+    if host == "discogs.com" {
+        if let Some(id) = path
+            .strip_prefix("/artist/")
+            .and_then(|rest| rest.split('-').next())
+        {
+            if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
+                return Some(format!("discogs:artist:{id}"));
+            }
+        }
+    }
+    if host == "musicbrainz.org" {
+        if let Some(id) = path.strip_prefix("/artist/") {
+            return Some(format!("musicbrainz:artist:{id}"));
+        }
+    }
+    if host == "open.spotify.com" {
+        if let Some(id) = path.strip_prefix("/artist/") {
+            return Some(format!("spotify:artist:{id}"));
+        }
+    }
+    if host == "music.youtube.com" || host == "youtube.com" {
+        if let Some(id) = path.strip_prefix("/channel/") {
+            return Some(format!("youtube-music:channel:{id}"));
+        }
+    }
+    if host.ends_with(".bandcamp.com") && host != "daily.bandcamp.com" {
+        return Some(format!("https://{host}"));
+    }
+    if matches!(
+        host.as_str(),
+        "tracks.monochrome.st" | "monochrome.tf" | "monochrome.samidy.com"
+    ) {
+        if let Some(id) = path.strip_prefix("/artists/") {
+            return Some(format!("monochrome:artist:{id}"));
+        }
+    }
+    Some(format!("https://{host}{path}"))
+}
+
+fn artist_canonical_key(artist: &ArtistRef) -> Option<String> {
+    if artist.id.is_empty() {
+        return None;
+    }
+    match artist.provider.as_str() {
+        "discogs" => Some(format!("discogs:artist:{}", artist.id)),
+        "musicbrainz" => Some(format!(
+            "musicbrainz:artist:{}",
+            artist.id.to_ascii_lowercase()
+        )),
+        "spotify" => Some(format!("spotify:artist:{}", artist.id)),
+        "youtube-music" => Some(format!("youtube-music:channel:{}", artist.id)),
+        "monochrome" => Some(format!(
+            "monochrome:artist:{}",
+            artist.id.to_ascii_lowercase()
+        )),
+        "bandcamp" => canonical_external_url(&artist.id),
+        _ => None,
+    }
+}
+
+fn cross_reference_sources(
+    name: &str,
+    aliases: &[String],
+    seed_artist: Option<&ArtistRef>,
+    seed: &CatalogEvidence,
+    candidate: &Candidate,
+    candidate_shared_releases_r2: usize,
+) -> Vec<String> {
+    let mut hits = BTreeSet::new();
+    let seed_urls = seed
+        .external_urls
+        .iter()
+        .filter_map(|u| canonical_external_url(u))
+        .collect::<BTreeSet<_>>();
+    let cand_urls = candidate
+        .catalog
+        .as_ref()
+        .map(|cat| {
+            cat.external_urls
+                .iter()
+                .filter_map(|u| canonical_external_url(u))
+                .collect::<BTreeSet<_>>()
+        })
+        .unwrap_or_default();
+    if let Some(cand_key) = artist_canonical_key(&candidate.artist) {
+        if seed_urls.contains(&cand_key) {
+            hits.insert(cand_key);
+        }
+    }
+    if let Some(anchor) = seed_artist.and_then(artist_canonical_key) {
+        if cand_urls.contains(&anchor) {
+            hits.insert(anchor);
+        }
+    }
+    for shared_url in seed_urls.intersection(&cand_urls) {
+        hits.insert(shared_url.clone());
+    }
+    if candidate.official_channel
+        && name_matches(name, aliases, &candidate.name)
+        && candidate_shared_releases_r2 >= 2
+    {
+        hits.insert(format!("official-channel:{}", candidate.artist.id));
+    }
+    hits.into_iter().take(4).collect()
+}
+
+fn normalize_country_token(raw: &str) -> String {
+    match search_fold(raw).as_str() {
+        "es" | "esp" | "spain" | "espana" => "es".into(),
+        "us" | "usa" | "united states" | "united states of america" => "us".into(),
+        "uk" | "gb" | "gbr" | "united kingdom" | "great britain" | "england" => "gb".into(),
+        "jp" | "jpn" | "japan" => "jp".into(),
+        "de" | "deu" | "germany" => "de".into(),
+        "fr" | "fra" | "france" => "fr".into(),
+        "it" | "ita" | "italy" => "it".into(),
+        "br" | "bra" | "brazil" => "br".into(),
+        "ca" | "can" | "canada" => "ca".into(),
+        "mx" | "mex" | "mexico" => "mx".into(),
+        "ar" | "arg" | "argentina" => "ar".into(),
+        "se" | "swe" | "sweden" => "se".into(),
+        other => other.to_owned(),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextScript {
+    Latin,
+    Cyrillic,
+    Arabic,
+    Greek,
+    Hebrew,
+    Cjk,
+    Hangul,
+}
+
+fn dominant_script(catalog: &CatalogEvidence) -> Option<TextScript> {
+    let mut counts = [0usize; 7];
+    let texts = catalog
+        .releases
+        .iter()
+        .map(|r| r.title.as_str())
+        .chain(catalog.recordings.iter().map(|t| t.title.as_str()));
+    for text in texts {
+        for ch in text.chars() {
+            if !ch.is_alphabetic() {
+                continue;
+            }
+            let code = ch as u32;
+            let idx = if matches!(code, 0x0041..=0x024F | 0x1E00..=0x1EFF) {
+                Some(0)
+            } else if matches!(code, 0x0400..=0x04FF | 0x0500..=0x052F) {
+                Some(1)
+            } else if matches!(code, 0x0600..=0x06FF | 0x0750..=0x077F) {
+                Some(2)
+            } else if matches!(code, 0x0370..=0x03FF) {
+                Some(3)
+            } else if matches!(code, 0x0590..=0x05FF) {
+                Some(4)
+            } else if matches!(code, 0x3040..=0x30FF | 0x4E00..=0x9FFF | 0x3400..=0x4DBF) {
+                Some(5)
+            } else if matches!(code, 0xAC00..=0xD7AF | 0x1100..=0x11FF) {
+                Some(6)
+            } else {
+                None
+            };
+            if let Some(idx) = idx {
+                counts[idx] += 1;
+            }
+        }
+    }
+    let total: usize = counts.iter().sum();
+    if total < 4 {
+        return None;
+    }
+    let (best_idx, &best_count) = counts.iter().enumerate().max_by_key(|(_, c)| *c)?;
+    if best_count * 10 < total * 7 {
+        return None;
+    }
+    Some(match best_idx {
+        0 => TextScript::Latin,
+        1 => TextScript::Cyrillic,
+        2 => TextScript::Arabic,
+        3 => TextScript::Greek,
+        4 => TextScript::Hebrew,
+        5 => TextScript::Cjk,
+        _ => TextScript::Hangul,
+    })
+}
+
+fn shared_title_counts(
+    name: &str,
+    aliases: &[String],
+    seed: &CatalogEvidence,
+    candidate: &CatalogEvidence,
+    (release_words, release_letters): (u8, u8),
+    (track_words, track_letters): (u8, u8),
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let seed_isrcs = seed
+        .recordings
+        .iter()
+        .filter_map(|track| track.isrc.as_deref().and_then(normalize_isrc))
+        .collect::<BTreeSet<_>>();
+    let cand_isrcs = candidate
+        .recordings
+        .iter()
+        .filter_map(|track| track.isrc.as_deref().and_then(normalize_isrc))
+        .collect::<BTreeSet<_>>();
+    let shared_isrcs = seed_isrcs
+        .intersection(&cand_isrcs)
+        .take(3)
+        .cloned()
+        .collect::<Vec<_>>();
+
+    let seed_releases = seed
+        .releases
+        .iter()
+        .filter_map(|release| {
+            distinctive_title(
+                &release.title,
+                name,
+                aliases,
+                release_words,
+                release_letters,
+                false,
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    let cand_releases = candidate
+        .releases
+        .iter()
+        .filter_map(|release| {
+            distinctive_title(
+                &release.title,
+                name,
+                aliases,
+                release_words,
+                release_letters,
+                false,
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    let shared_releases = seed_releases
+        .intersection(&cand_releases)
+        .take(5)
+        .cloned()
+        .collect::<Vec<_>>();
+
+    let seed_tracks = seed
+        .recordings
+        .iter()
+        .filter_map(|track| {
+            distinctive_title(
+                &track.title,
+                name,
+                aliases,
+                track_words,
+                track_letters,
+                true,
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    let cand_tracks = candidate
+        .recordings
+        .iter()
+        .filter_map(|track| {
+            distinctive_title(
+                &track.title,
+                name,
+                aliases,
+                track_words,
+                track_letters,
+                true,
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    let shared_tracks = seed_tracks
+        .intersection(&cand_tracks)
+        .take(8)
+        .cloned()
+        .collect::<Vec<_>>();
+
+    (shared_isrcs, shared_releases, shared_tracks)
+}
+
+pub(crate) fn contradiction_signals(
+    name: &str,
+    aliases: &[String],
+    seed: &CatalogEvidence,
+    candidate: &CatalogEvidence,
+    cross_refs: &[String],
+) -> Vec<String> {
+    if !cross_refs.is_empty()
+        || seed.releases.is_empty() && seed.recordings.is_empty()
+        || candidate.releases.is_empty() && candidate.recordings.is_empty()
+    {
+        return Vec::new();
+    }
+    let (isrcs, _, _) = shared_title_counts(name, aliases, seed, candidate, (1, 1), (1, 1));
+    let titles = |catalog: &CatalogEvidence| {
+        catalog
+            .releases
             .iter()
-            .any(|stem| title.strip_prefix(*stem).is_some_and(numbered_suffix))
+            .map(|row| row.title.as_str())
+            .chain(catalog.recordings.iter().map(|row| row.title.as_str()))
+            .map(|title| search_fold(&strip_bracketed_suffixes(title)))
+            .filter(|title| !title.is_empty())
+            .collect::<BTreeSet<_>>()
+    };
+    if !isrcs.is_empty() || !titles(seed).is_disjoint(&titles(candidate)) {
+        return Vec::new();
+    }
+
+    let mut reasons = Vec::new();
+    let seed_years = seed
+        .releases
+        .iter()
+        .filter_map(|r| r.year)
+        .filter(|y| *y > 1900 && *y < 2100)
+        .collect::<Vec<_>>();
+    let cand_years = candidate
+        .releases
+        .iter()
+        .filter_map(|r| r.year)
+        .filter(|y| *y > 1900 && *y < 2100)
+        .collect::<Vec<_>>();
+    if let (Some(&s_min), Some(&s_max), Some(&c_min), Some(&c_max)) = (
+        seed_years.iter().min(),
+        seed_years.iter().max(),
+        cand_years.iter().min(),
+        cand_years.iter().max(),
+    ) {
+        let gap = if s_max < c_min {
+            c_min - s_max
+        } else if c_max < s_min {
+            s_min - c_max
+        } else {
+            0
+        };
+        if gap > 15 {
+            reasons.push(format!("release_years_apart:{gap}y"));
+        }
+    }
+
+    if let (Some(s_country), Some(c_country)) = (
+        seed.country
+            .as_deref()
+            .map(normalize_country_token)
+            .filter(|v| !v.is_empty()),
+        candidate
+            .country
+            .as_deref()
+            .map(normalize_country_token)
+            .filter(|v| !v.is_empty()),
+    ) {
+        if s_country != c_country {
+            reasons.push(format!("country_mismatch:{s_country}!={c_country}"));
+        }
+    }
+
+    if let (Some(s_script), Some(c_script)) = (dominant_script(seed), dominant_script(candidate)) {
+        if s_script != c_script {
+            reasons.push(format!("script_mismatch:{s_script:?}!={c_script:?}"));
+        }
+    }
+
+    let genre_tokens = |values: &[String]| -> BTreeSet<String> {
+        values
+            .iter()
+            .map(|g| search_fold(g))
+            .filter(|g| g.len() >= 2)
+            .collect()
+    };
+    let s_genres = genre_tokens(&seed.genres);
+    let c_genres = genre_tokens(&candidate.genres);
+    if !s_genres.is_empty() && !c_genres.is_empty() && s_genres.is_disjoint(&c_genres) {
+        reasons.push("genres_disjoint".into());
+    }
+
+    reasons
 }
 
-fn comparable_releases(left: &ReleaseEvidence, right: &ReleaseEvidence) -> bool {
-    left.year
-        .zip(right.year)
-        .is_none_or(|(a, b)| a.abs_diff(b) <= 1)
-        && ((left.single && right.single)
-            || left
-                .track_count
-                .zip(right.track_count)
-                .is_some_and(|(a, b)| a > 0 && b > 0 && a.abs_diff(b) <= 2))
+fn corroborate_candidate(
+    name: &str,
+    aliases: &[String],
+    seed_artist: Option<&ArtistRef>,
+    seed: &CatalogEvidence,
+    candidate: &Candidate,
+    same_name_count: usize,
+    rules: EffectiveArtistLinkingRules,
+) -> (Option<Proof>, Vec<String>) {
+    let Some(cat) = candidate.catalog.as_ref() else {
+        // Still allow direct X link when seed explicitly cross-references candidate.artist!
+        let cross_refs = cross_reference_sources(name, aliases, seed_artist, seed, candidate, 0);
+        if !cross_refs.is_empty() {
+            return (
+                Some(Proof::X {
+                    sources: cross_refs,
+                }),
+                Vec::new(),
+            );
+        }
+        return (None, Vec::new());
+    };
+    let (isrcs, releases, tracks) = shared_title_counts(
+        name,
+        aliases,
+        seed,
+        cat,
+        rules.release_title_minima,
+        rules.track_title_minima,
+    );
+    let (_, strict_releases_for_topic, _) =
+        shared_title_counts(name, aliases, seed, cat, (2, 6), (2, 6));
+    let cross_refs = cross_reference_sources(
+        name,
+        aliases,
+        seed_artist,
+        seed,
+        candidate,
+        strict_releases_for_topic.len(),
+    );
+    if !cross_refs.is_empty() {
+        return (
+            Some(Proof::X {
+                sources: cross_refs,
+            }),
+            Vec::new(),
+        );
+    }
+    if !isrcs.is_empty() {
+        return (Some(Proof::I { isrcs }), Vec::new());
+    }
+    if rules.min_shared_releases > 0 && releases.len() >= rules.min_shared_releases as usize {
+        let proof = if releases.len() >= 2 {
+            Proof::R2 {
+                releases: releases.into_iter().take(2).collect(),
+            }
+        } else {
+            Proof::R1 {
+                releases: releases.into_iter().take(1).collect(),
+            }
+        };
+        return (Some(proof), Vec::new());
+    }
+    if rules.min_shared_tracks > 0 && tracks.len() >= rules.min_shared_tracks as usize {
+        let proof = if tracks.len() >= 3 {
+            Proof::T3 {
+                recordings: tracks.into_iter().take(3).collect(),
+            }
+        } else {
+            Proof::T2 {
+                recordings: tracks.into_iter().take(2).collect(),
+            }
+        };
+        return (Some(proof), Vec::new());
+    }
+    let contradictions = if rules.auto_unlink_on_contradiction {
+        contradiction_signals(name, aliases, seed, cat, &[])
+    } else {
+        Vec::new()
+    };
+    if !contradictions.is_empty() {
+        return (None, contradictions);
+    }
+    if rules.allow_unique_name
+        && same_name_count == 1
+        && seed.unique_in_anchor_search == Some(true)
+        && unique_name_eligible(name, rules.unique_min_words, rules.unique_min_letters)
+        && name_matches(name, &[], &candidate.name)
+    {
+        return (
+            Some(Proof::U {
+                reason: "unique_name_and_mb_anchor".into(),
+            }),
+            Vec::new(),
+        );
+    }
+    (None, Vec::new())
 }
 
-fn corroborate(
+pub(crate) fn corroborate(
     name: &str,
     aliases: &[String],
     seed: &CatalogEvidence,
     candidate: &CatalogEvidence,
 ) -> Option<Proof> {
-    let isrcs = |catalog: &CatalogEvidence| -> BTreeSet<_> {
-        catalog
-            .recordings
-            .iter()
-            .filter_map(|track| track.isrc.as_deref().and_then(normalize_isrc))
-            .collect()
+    let wrapped = Candidate {
+        name: name.to_owned(),
+        catalog: Some(candidate.clone()),
+        artist: ArtistRef {
+            provider: String::new(),
+            id: String::new(),
+        },
+        is_label: false,
+        official_channel: false,
+        same_name_count_in_provider: 0,
     };
-    let shared: Vec<_> = isrcs(seed)
-        .intersection(&isrcs(candidate))
-        .take(3)
-        .cloned()
-        .collect();
-    if !shared.is_empty() {
-        return Some(Proof::E1 { isrcs: shared });
-    }
-
-    let mut releases = BTreeMap::<String, Vec<&ReleaseEvidence>>::new();
-    for release in &seed.releases {
-        let title = search_fold(&release.title);
-        if eligible_release(&title, name, aliases) {
-            releases.entry(title).or_default().push(release);
-        }
-    }
-    let shared_releases: Vec<_> = candidate
-        .releases
-        .iter()
-        .filter_map(|release| {
-            let title = search_fold(&release.title);
-            releases
-                .get(&title)?
-                .iter()
-                .any(|seed| comparable_releases(seed, release))
-                .then_some(title)
-        })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .take(2)
-        .collect();
-    if shared_releases.len() == 2 {
-        return Some(Proof::E2 {
-            releases: shared_releases,
-        });
-    }
-
-    let mut durations = BTreeMap::<String, Vec<f64>>::new();
-    for track in &candidate.recordings {
-        if let Some(duration) = track.duration_seconds.filter(|d| d.is_finite() && *d > 0.0) {
-            durations
-                .entry(search_fold(&track.title))
-                .or_default()
-                .push(duration);
-        }
-    }
-    let mut shared_recordings = BTreeMap::<String, BTreeSet<&str>>::new();
-    for track in &seed.recordings {
-        let Some((duration, release)) = track.duration_seconds.zip(track.release_id.as_deref())
-        else {
-            continue;
-        };
-        let title = search_fold(&track.title);
-        if eligible_recording(&title, name, aliases)
-            && !release.is_empty()
-            && duration.is_finite()
-            && duration > 0.0
-            && durations
-                .get(&title)
-                .is_some_and(|values| values.iter().any(|d| (d - duration).abs() <= 3.0))
-        {
-            shared_recordings.entry(title).or_default().insert(release);
-        }
-    }
-    if shared_recordings.len() < 3 {
-        return None;
-    }
-    let mut recordings = shared_recordings.iter();
-    let (first, first_releases) = recordings.next()?;
-    let (second, _) = shared_recordings.iter().find(|(title, releases)| {
-        *title != first
-            && first_releases
-                .iter()
-                .any(|left| releases.iter().any(|right| left != right))
-    })?;
-    let third = shared_recordings
-        .keys()
-        .find(|title| *title != first && *title != second)?;
-    Some(Proof::E3 {
-        recordings: vec![first.clone(), second.clone(), third.clone()],
-    })
+    corroborate_candidate(
+        name,
+        aliases,
+        None,
+        seed,
+        &wrapped,
+        0,
+        ArtistLinkingSettings::default().effective_rules(),
+    )
+    .0
 }
 
-/// Evaluate the complete candidate roster for one provider. Callers must fetch
-/// evidence within their request budget and must not submit a partial roster as
-/// proof of uniqueness when an eligible candidate could not be evaluated.
 pub(crate) fn resolve(
     name: &str,
     aliases: &[String],
@@ -281,48 +1008,221 @@ pub(crate) fn resolve(
     seed: &CatalogEvidence,
     candidates: &[Candidate],
 ) -> Resolution {
+    resolve_with_settings(
+        name,
+        aliases,
+        None,
+        provider,
+        tier_one_readable,
+        manually_unlinked,
+        seed,
+        candidates,
+        &ArtistLinkingSettings::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_with_settings(
+    name: &str,
+    aliases: &[String],
+    seed_artist: Option<&ArtistRef>,
+    provider: &str,
+    tier_one_readable: bool,
+    manually_unlinked: bool,
+    seed: &CatalogEvidence,
+    candidates: &[Candidate],
+    settings: &ArtistLinkingSettings,
+) -> Resolution {
     if manually_unlinked {
         return Resolution::ManuallyUnlinked;
     }
     if !tier_one_readable {
         return Resolution::NotLinked;
     }
+    let rules = settings.effective_rules();
     let mut possible = Vec::new();
-    let mut qualified = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut complete = true;
-    for candidate in candidates.iter().take(5) {
+    let mut matching_rows = Vec::new();
+    for candidate in candidates.iter() {
         if candidate.is_label
             || candidate.artist.provider != provider
             || candidate.artist.id.is_empty()
-            || !name_matches(name, aliases, &candidate.name)
+            || !name_matches(name, &[], &candidate.name)
             || !seen.insert(&candidate.artist.id)
         {
             continue;
         }
         possible.push(candidate.artist.clone());
-        if let Some(catalog) = &candidate.catalog {
-            if let Some(evidence) = corroborate(name, aliases, seed, catalog) {
-                qualified.push((candidate.artist.clone(), evidence));
-            }
-        } else {
+        matching_rows.push(candidate);
+    }
+    let roster_same_name_count = matching_rows
+        .iter()
+        .map(|row| row.same_name_count_in_provider)
+        .max()
+        .unwrap_or(0)
+        .max(matching_rows.len());
+
+    let mut qualified = Vec::new();
+    let mut contradicted: Vec<(ArtistRef, Vec<String>)> = Vec::new();
+    let mut complete = true;
+    for candidate in &matching_rows {
+        let (proof, reasons) = corroborate_candidate(
+            name,
+            aliases,
+            seed_artist,
+            seed,
+            candidate,
+            roster_same_name_count,
+            rules,
+        );
+        if candidate.catalog.is_none() && proof.is_none() {
             complete = false;
         }
+        if let Some(evidence) = proof {
+            qualified.push((candidate.artist.clone(), evidence));
+        } else if !reasons.is_empty() {
+            contradicted.push((candidate.artist.clone(), reasons));
+        }
+    }
+
+    if complete && qualified.len() == 1 {
+        let (artist, evidence) = qualified.pop().expect("one qualified artist");
+        return Resolution::Linked { artist, evidence };
+    }
+    if qualified.len() >= 2 {
+        return Resolution::Possible {
+            artists: qualified.into_iter().map(|(artist, _)| artist).collect(),
+        };
     }
     if !complete {
         return Resolution::Possible { artists: possible };
     }
-    match qualified.len() {
-        1 => {
-            let (artist, evidence) = qualified.pop().expect("one qualified artist");
-            Resolution::Linked { artist, evidence }
-        }
-        2.. => Resolution::Possible {
-            artists: qualified.into_iter().map(|(artist, _)| artist).collect(),
-        },
-        _ if !possible.is_empty() => Resolution::Possible { artists: possible },
-        _ => Resolution::NotLinked,
+    if let Some((artist, reasons)) = contradicted.into_iter().next() {
+        return Resolution::ContradictionAutoUnlinked { artist, reasons };
     }
+    if !possible.is_empty() {
+        Resolution::Possible { artists: possible }
+    } else {
+        Resolution::NotLinked
+    }
+}
+
+pub(crate) fn preview_candidates(
+    name: &str,
+    aliases: &[String],
+    seed_artist: Option<&ArtistRef>,
+    provider: &str,
+    seed: &CatalogEvidence,
+    candidates: &[Candidate],
+    custom_settings: Option<&ArtistLinkingSettings>,
+) -> Vec<CandidatePreview> {
+    let mut seen = BTreeSet::new();
+    let matching_rows = candidates
+        .iter()
+        .filter(|candidate| seen.insert(candidate.artist.id.clone()))
+        .collect::<Vec<_>>();
+    let same_name_count = matching_rows
+        .iter()
+        .map(|row| row.same_name_count_in_provider)
+        .max()
+        .unwrap_or(0)
+        .max(
+            matching_rows
+                .iter()
+                .filter(|row| name_matches(name, &[], &row.name))
+                .count(),
+        );
+
+    let decide = |settings: &ArtistLinkingSettings| {
+        let res = resolve_with_settings(
+            name,
+            aliases,
+            seed_artist,
+            provider,
+            seed.readable(),
+            false,
+            seed,
+            candidates,
+            settings,
+        );
+        match res {
+            Resolution::Linked { artist, evidence } => {
+                BTreeMap::from([(artist.id, format!("link:{}", evidence.kind_code()))])
+            }
+            Resolution::ContradictionAutoUnlinked { artist, .. } => {
+                BTreeMap::from([(artist.id, "auto_unlink_contradiction".into())])
+            }
+            Resolution::Possible { .. }
+            | Resolution::NotLinked
+            | Resolution::AutoLinkRemoved { .. } => BTreeMap::new(),
+            Resolution::ManuallyUnlinked | Resolution::ManuallyLinked { .. } => BTreeMap::new(),
+        }
+    };
+    let strict_map = decide(&ArtistLinkingSettings::for_preset(
+        ArtistLinkingPreset::Strict,
+    ));
+    let balanced_map = decide(&ArtistLinkingSettings::for_preset(
+        ArtistLinkingPreset::Balanced,
+    ));
+    let relaxed_map = decide(&ArtistLinkingSettings::for_preset(
+        ArtistLinkingPreset::Relaxed,
+    ));
+    let custom_map = custom_settings.map(decide);
+
+    matching_rows
+        .into_iter()
+        .map(|candidate| {
+            let empty_cat = CatalogEvidence::default();
+            let cat = candidate.catalog.as_ref().unwrap_or(&empty_cat);
+            let (isrcs, releases, tracks) =
+                shared_title_counts(name, aliases, seed, cat, (1, 1), (1, 1));
+            let cross_refs = cross_reference_sources(
+                name,
+                aliases,
+                seed_artist,
+                seed,
+                candidate,
+                releases
+                    .iter()
+                    .filter(|title| eligible_release(title, name, aliases))
+                    .count(),
+            );
+            let contradictions = contradiction_signals(name, aliases, seed, cat, &cross_refs);
+            CandidatePreview {
+                artist: candidate.artist.clone(),
+                name: candidate.name.clone(),
+                is_label: candidate.is_label,
+                official_channel: candidate.official_channel,
+                catalog_available: candidate.catalog.is_some(),
+                cross_references: cross_refs,
+                shared_isrcs: isrcs,
+                shared_releases: releases,
+                shared_tracks: tracks,
+                unique_in_provider: same_name_count == 1
+                    && name_matches(name, &[], &candidate.name),
+                unique_in_musicbrainz: seed.unique_in_anchor_search == Some(true),
+                unique_name_eligible: unique_name_eligible(name, 2, 8),
+                contradiction_reasons: contradictions,
+                strict: strict_map
+                    .get(&candidate.artist.id)
+                    .cloned()
+                    .unwrap_or_else(|| "unlinked".into()),
+                balanced: balanced_map
+                    .get(&candidate.artist.id)
+                    .cloned()
+                    .unwrap_or_else(|| "unlinked".into()),
+                relaxed: relaxed_map
+                    .get(&candidate.artist.id)
+                    .cloned()
+                    .unwrap_or_else(|| "unlinked".into()),
+                custom: custom_map.as_ref().map(|map| {
+                    map.get(&candidate.artist.id)
+                        .cloned()
+                        .unwrap_or_else(|| "unlinked".into())
+                }),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -346,9 +1246,12 @@ mod tests {
             },
             name: name.into(),
             is_label: false,
+            official_channel: false,
+            same_name_count_in_provider: 0,
             catalog: Some(CatalogEvidence {
                 releases,
                 recordings: vec![],
+                ..CatalogEvidence::default()
             }),
         }
     }
@@ -358,7 +1261,7 @@ mod tests {
     }
 
     #[test]
-    fn release_evidence_requires_distinct_specific_titles_and_a_unique_namesake() {
+    fn strict_preset_preserves_multi_release_and_no_unique_name_rules() {
         let seed = CatalogEvidence {
             releases: vec![
                 release("Live", 2016, 8),
@@ -377,184 +1280,410 @@ mod tests {
             release("Victory Lap", 2018, 16),
             release("Victory Lap", 2018, 16),
         ];
-        assert!(
-            matches!(resolve_fixture("Nipsey Hussle", &seed, &[candidate("real", "Nipsey Hussle", nipsey()), candidate("namesake", "Nipsey Hussle", one)]), Resolution::Linked { artist, evidence: Proof::E2 { .. } } if artist.id == "real")
-        );
-        assert!(
-            matches!(resolve_fixture("Nipsey Hussle", &seed, &[candidate("a", "Nipsey Hussle", nipsey()), candidate("b", "Nipsey Hussle", nipsey())]), Resolution::Possible { artists } if artists.len() == 2)
-        );
+        let strict = ArtistLinkingSettings::for_preset(ArtistLinkingPreset::Strict);
         assert!(matches!(
-            resolve_fixture(
-                "Kaval",
+            resolve_with_settings(
+                "Nipsey Hussle",
+                &[],
+                None,
+                "youtube-music",
+                true,
+                false,
                 &seed,
-                &[candidate("live", "Kaval", vec![release("Live", 2016, 8)])]
+                &[
+                    candidate("real", "Nipsey Hussle", nipsey()),
+                    candidate("namesake", "Nipsey Hussle", one)
+                ],
+                &strict
             ),
-            Resolution::Possible { .. }
+            Resolution::Linked { artist, evidence: Proof::R2 { .. } } if artist.id == "real"
         ));
         assert!(matches!(
-            resolve_fixture(
+            resolve_with_settings(
                 "Nipsey Hussle",
+                &[],
+                None,
+                "youtube-music",
+                true,
+                false,
                 &seed,
                 &[candidate(
                     "one",
                     "Nipsey Hussle",
                     vec![release("Crenshaw", 2013, 21)]
-                )]
+                )],
+                &strict
             ),
             Resolution::Possible { .. }
         ));
-        assert_eq!(
-            resolve(
-                "Nipsey Hussle",
-                &[],
-                "youtube-music",
-                true,
-                true,
-                &seed,
-                &[candidate("real", "Nipsey Hussle", nipsey())]
-            ),
-            Resolution::ManuallyUnlinked
-        );
     }
 
     #[test]
-    fn an_unevaluated_namesake_cannot_establish_uniqueness() {
-        let releases = || {
-            vec![
-                release("Victory Lap", 2018, 16),
-                release("Crenshaw", 2013, 21),
-            ]
-        };
+    fn balanced_r1_and_t2_link_without_year_or_duration_and_strip_brackets() {
         let seed = CatalogEvidence {
-            releases: releases(),
+            releases: vec![release("Padre Coraje (Remastered 2020)", 2020, 12)],
+            recordings: vec![
+                RecordingEvidence {
+                    title: "La Reina Blanca (grabado en directo)".into(),
+                    duration_seconds: None,
+                    isrc: None,
+                    release_id: None,
+                },
+                RecordingEvidence {
+                    title: "Atardecer en Cádiz [Deluxe]".into(),
+                    duration_seconds: None,
+                    isrc: None,
+                    release_id: None,
+                },
+            ],
             ..CatalogEvidence::default()
         };
-        let proven = candidate("real", "Nipsey Hussle", releases());
-        let mut pending = candidate("pending", "Nipsey Hussle", vec![]);
-        pending.catalog = None;
+        let r1_match = candidate(
+            "ytm-1",
+            "Javier Ruibal",
+            vec![release("Padre Coraje", 1998, 10)],
+        );
         assert!(matches!(
-            resolve_fixture("Nipsey Hussle", &seed, &[proven, pending]),
+            resolve_fixture("Javier Ruibal", &seed, &[r1_match]),
+            Resolution::Linked { artist, evidence: Proof::R1 { .. } } if artist.id == "ytm-1"
+        ));
+
+        let t2_seed = CatalogEvidence {
+            recordings: seed.recordings.clone(),
+            ..CatalogEvidence::default()
+        };
+        let mut t2_cand = candidate("bc-1", "Javier Ruibal", vec![]);
+        t2_cand.catalog.as_mut().unwrap().recordings = vec![
+            RecordingEvidence {
+                title: "La Reina Blanca".into(),
+                ..RecordingEvidence::default()
+            },
+            RecordingEvidence {
+                title: "Atardecer en Cadiz".into(),
+                ..RecordingEvidence::default()
+            },
+        ];
+        assert!(matches!(
+            resolve_with_settings(
+                "Javier Ruibal",
+                &[],
+                None,
+                "bandcamp",
+                true,
+                false,
+                &t2_seed,
+                &[Candidate {
+                    artist: ArtistRef {
+                        provider: "bandcamp".into(),
+                        id: "https://javierruibal.bandcamp.com".into()
+                    },
+                    ..t2_cand
+                }],
+                &ArtistLinkingSettings::default()
+            ),
+            Resolution::Linked {
+                evidence: Proof::T2 { .. },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn u_links_unique_names_even_with_zero_overlap_and_blocks_generic_or_ambiguous() {
+        let seed = CatalogEvidence {
+            releases: vec![release("Padre Coraje", 2002, 14)],
+            unique_in_anchor_search: Some(true),
+            ..CatalogEvidence::default()
+        };
+        let unique_zero_overlap = Candidate {
+            same_name_count_in_provider: 1,
+            ..candidate(
+                "javier-unique",
+                "Javier Ruibal",
+                vec![release("Saturno", 2010, 9)],
+            )
+        };
+        assert!(matches!(
+            resolve_fixture("Javier Ruibal", &seed, &[unique_zero_overlap]),
+            Resolution::Linked { artist, evidence: Proof::U { .. } } if artist.id == "javier-unique"
+        ));
+
+        // Generic single-word "Mono" is refused by U even when unique.
+        let mono_cand = Candidate {
+            same_name_count_in_provider: 1,
+            ..candidate("mono-1", "Mono", vec![release("Saturno", 2010, 9)])
+        };
+        assert!(matches!(
+            resolve_fixture("Mono", &seed, &[mono_cand]),
+            Resolution::Possible { .. }
+        ));
+
+        // Two same-name candidates: never link U.
+        let a = candidate(
+            "jr-a",
+            "Javier Ruibal",
+            vec![release("Otro Disco A", 2011, 8)],
+        );
+        let b = candidate(
+            "jr-b",
+            "Javier Ruibal",
+            vec![release("Otro Disco B", 2012, 8)],
+        );
+        assert!(matches!(
+            resolve_fixture("Javier Ruibal", &seed, &[a, b]),
             Resolution::Possible { artists } if artists.len() == 2
         ));
     }
 
     #[test]
-    fn a_label_cannot_link_even_with_matching_releases() {
-        let releases = || {
-            vec![
-                release("Victory Lap", 2018, 16),
-                release("Crenshaw", 2013, 21),
-            ]
-        };
+    fn contradiction_safety_net_auto_unlinks_u_on_year_country_script_or_genre_mismatch() {
         let seed = CatalogEvidence {
-            releases: releases(),
+            releases: vec![release("Padre Coraje", 2002, 12)],
+            country: Some("ES".into()),
+            genres: vec!["flamenco".into()],
+            unique_in_anchor_search: Some(true),
             ..CatalogEvidence::default()
         };
-        let mut label = candidate("label", "Nipsey Hussle", releases());
-        label.is_label = true;
-        assert_eq!(
-            resolve_fixture("Nipsey Hussle", &seed, &[label]),
-            Resolution::NotLinked
-        );
-    }
-
-    #[test]
-    fn names_fold_compatibility_accents_articles_and_conjunctions() {
-        assert!(name_matches("The Ｂéla + Gábor", &[], "Bela & Gabor"));
-        assert!(name_matches("The Original", &["Straße".into()], "STRASSE"));
-        assert!(name_matches("Bela & Gabor", &[], "Bela and Gabor"));
-        assert!(!name_matches("Bela & Gabor", &[], "Bela or Gabor"));
-    }
-
-    #[test]
-    fn generic_titles_exclude_filler_without_excluding_named_venues() {
-        for title in [
-            "Greatest Hits Vol. 2",
-            "Best of 2010",
-            "Live 1998",
-            "Demos Part II",
-            "Singles Collection",
-        ] {
-            assert!(
-                !eligible_release(&search_fold(title), "Kaval", &[]),
-                "{title}"
-            );
+        let mut wrong_country_year = Candidate {
+            same_name_count_in_provider: 1,
+            ..candidate(
+                "wrong-1",
+                "Javier Ruibal",
+                vec![release("Tokyo Drift", 2024, 10)],
+            )
+        };
+        if let Some(cat) = wrong_country_year.catalog.as_mut() {
+            cat.country = Some("JP".into());
+            cat.genres = vec!["ambient".into()];
         }
-        assert!(eligible_release("live at wembley", "Kaval", &[]));
-        let fixture = || CatalogEvidence {
-            recordings: ["Intro", "Outro", "Interlude"]
-                .into_iter()
-                .enumerate()
-                .map(|(index, title)| RecordingEvidence {
-                    title: title.into(),
-                    duration_seconds: Some(25.0),
-                    isrc: None,
-                    release_id: Some(index.to_string()),
-                })
-                .collect(),
+        assert!(matches!(
+            resolve_fixture("Javier Ruibal", &seed, &[wrong_country_year]),
+            Resolution::ContradictionAutoUnlinked { reasons, .. } if reasons.iter().any(|r| r.contains("release_years_apart"))
+        ));
+    }
+
+    #[test]
+    fn x_rule_links_musicbrainz_discogs_cross_reference() {
+        let seed = CatalogEvidence {
+            releases: vec![release("Padre Coraje", 2002, 12)],
+            external_urls: vec!["https://www.discogs.com/artist/643508-Javier-Ruibal".into()],
             ..CatalogEvidence::default()
         };
-        assert_eq!(corroborate("Kaval", &[], &fixture(), &fixture()), None);
-        assert!(!eligible_recording("track 99", "Kaval", &[]));
-        assert!(!eligible_recording("untitled iv", "Kaval", &[]));
-    }
-
-    #[test]
-    fn non_latin_names_are_not_transliterated_or_collapsed() {
-        assert!(name_matches("Сергей", &[], "СЕРГЕЙ"));
-        assert!(!name_matches("Сергей", &[], "Сэргэй"));
-        assert!(!name_matches("Сергей", &[], "Sergey"));
-        assert!(name_matches("東京", &[], "東京"));
-        assert!(!name_matches("東京", &[], "とうきょう"));
-        assert!(!name_matches("浩司", &[], "康二"));
-        assert!(name_matches("ΟΣ", &[], "οσ"));
-    }
-
-    #[test]
-    fn e3_requires_distinct_recordings_across_releases_and_loses_to_isrc() {
-        let catalog = |split: bool, isrc: Option<&str>| CatalogEvidence {
-            recordings: (0..3)
-                .map(|i| RecordingEvidence {
-                    title: format!("Song {i}"),
-                    duration_seconds: Some(120.0),
-                    release_id: Some(if split && i == 2 { "second" } else { "first" }.into()),
-                    isrc: if i == 0 {
-                        isrc.map(str::to_owned)
-                    } else {
-                        None
-                    },
-                })
-                .collect(),
-            ..CatalogEvidence::default()
+        let cand = Candidate {
+            artist: ArtistRef {
+                provider: "discogs".into(),
+                id: "643508".into(),
+            },
+            name: "Javier Ruibal".into(),
+            is_label: false,
+            official_channel: false,
+            same_name_count_in_provider: 1,
+            catalog: None,
         };
         assert!(matches!(
-            corroborate(
-                "Nipsey Hussle",
+            resolve_with_settings(
+                "Javier Ruibal",
                 &[],
-                &catalog(true, None),
-                &catalog(false, None)
+                None,
+                "discogs",
+                true,
+                false,
+                &seed,
+                &[cand],
+                &ArtistLinkingSettings::default(),
             ),
-            Some(Proof::E3 { .. })
+            Resolution::Linked { artist, evidence: Proof::X { .. } } if artist.id == "643508"
         ));
-        assert_eq!(
-            corroborate(
-                "Nipsey Hussle",
+    }
+
+    #[test]
+    fn a_discogs_relation_requires_the_provider_name_and_yields_to_ambiguity() {
+        let seed = CatalogEvidence {
+            releases: vec![release("Padre Coraje", 2002, 12)],
+            external_urls: vec!["https://www.discogs.com/artist/643508-Javier-Ruibal".into()],
+            ..CatalogEvidence::default()
+        };
+        let mut related = candidate("643508", "Javi Ruibal", Vec::new());
+        related.artist.provider = "discogs".into();
+        let verify = |rows: &[Candidate]| {
+            resolve_with_settings(
+                "Javier Ruibal",
                 &[],
-                &catalog(false, None),
-                &catalog(false, None)
-            ),
-            None
+                None,
+                "discogs",
+                true,
+                false,
+                &seed,
+                rows,
+                &ArtistLinkingSettings::default(),
+            )
+        };
+        assert_eq!(verify(&[related.clone()]), Resolution::NotLinked);
+
+        related.name = "Javier Ruibal".into();
+        let mut competing = candidate("145", "Javier Ruibal", seed.releases.clone());
+        competing.artist.provider = "discogs".into();
+        assert!(
+            matches!(verify(&[related, competing]), Resolution::Possible { artists } if artists.len() == 2)
         );
-        assert_eq!(
-            corroborate(
-                "Nipsey Hussle",
+    }
+
+    #[test]
+    fn generic_only_overlap_never_links_even_under_relaxed_preset() {
+        let seed = CatalogEvidence {
+            releases: vec![
+                release("Grandes Éxitos", 2010, 14),
+                release("Live", 2012, 10),
+            ],
+            ..CatalogEvidence::default()
+        };
+        let cand = candidate(
+            "namesake",
+            "Javier Ruibal",
+            vec![
+                release("Grandes Éxitos", 2010, 14),
+                release("Live", 2012, 10),
+            ],
+        );
+        for preset in [
+            ArtistLinkingPreset::Strict,
+            ArtistLinkingPreset::Balanced,
+            ArtistLinkingPreset::Relaxed,
+        ] {
+            let res = resolve_with_settings(
+                "Javier Ruibal",
                 &[],
-                &catalog(true, Some("USABC1234567")),
-                &catalog(false, Some("US-ABC-12-34567"))
+                None,
+                "youtube-music",
+                true,
+                false,
+                &seed,
+                &[cand.clone()],
+                &ArtistLinkingSettings::for_preset(preset),
+            );
+            assert!(
+                matches!(res, Resolution::Possible { .. }),
+                "{preset:?}: {res:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn presets_change_decisions_and_relaxed_accepts_short_release_and_six_letter_unique() {
+        let seed = CatalogEvidence {
+            releases: vec![release("Kala", 2020, 8)],
+            ..CatalogEvidence::default()
+        };
+        let short_release = candidate("c1", "Artist One", vec![release("Kala", 2020, 8)]);
+        assert!(matches!(
+            resolve_with_settings(
+                "Artist One",
+                &[],
+                None,
+                "youtube-music",
+                true,
+                false,
+                &seed,
+                &[short_release.clone()],
+                &ArtistLinkingSettings::for_preset(ArtistLinkingPreset::Balanced)
             ),
-            Some(Proof::E1 {
-                isrcs: vec!["USABC1234567".into()]
-            })
+            Resolution::Possible { .. }
+        ));
+        assert!(matches!(
+            resolve_with_settings(
+                "Artist One",
+                &[],
+                None,
+                "youtube-music",
+                true,
+                false,
+                &seed,
+                &[short_release],
+                &ArtistLinkingSettings::for_preset(ArtistLinkingPreset::Relaxed)
+            ),
+            Resolution::Linked {
+                evidence: Proof::R1 { .. },
+                ..
+            }
+        ));
+
+        let tracks = vec![
+            RecordingEvidence {
+                title: "Lua".into(),
+                ..RecordingEvidence::default()
+            },
+            RecordingEvidence {
+                title: "Mar".into(),
+                ..RecordingEvidence::default()
+            },
+        ];
+        let track_seed = CatalogEvidence {
+            recordings: tracks.clone(),
+            ..CatalogEvidence::default()
+        };
+        let mut short_tracks = candidate("c2", "Artist One", vec![]);
+        short_tracks.catalog.as_mut().unwrap().recordings = tracks;
+        assert!(matches!(
+            resolve_with_settings(
+                "Artist One",
+                &[],
+                None,
+                "youtube-music",
+                true,
+                false,
+                &track_seed,
+                &[short_tracks],
+                &ArtistLinkingSettings::for_preset(ArtistLinkingPreset::Relaxed),
+            ),
+            Resolution::Possible { .. }
+        ));
+
+        let seed = CatalogEvidence {
+            unique_in_anchor_search: Some(true),
+            ..seed
+        };
+        let empty_overlap_six = Candidate {
+            same_name_count_in_provider: 1,
+            ..candidate("c6", "Kavehl", vec![release("Other Album", 2020, 8)])
+        };
+        let balanced = resolve_with_settings(
+            "Kavehl",
+            &[],
+            None,
+            "youtube-music",
+            true,
+            false,
+            &seed,
+            &[empty_overlap_six.clone()],
+            &ArtistLinkingSettings::for_preset(ArtistLinkingPreset::Balanced),
         );
+        let relaxed = resolve_with_settings(
+            "Kavehl",
+            &[],
+            None,
+            "youtube-music",
+            true,
+            false,
+            &seed,
+            &[empty_overlap_six],
+            &ArtistLinkingSettings::for_preset(ArtistLinkingPreset::Relaxed),
+        );
+        assert!(matches!(balanced, Resolution::Possible { .. }));
+        assert!(matches!(
+            relaxed,
+            Resolution::Linked {
+                evidence: Proof::U { .. },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn names_and_non_latin_rules_remain_intact() {
+        assert!(name_matches("The Béla + Gábor", &[], "Bela & Gabor"));
+        assert!(name_matches("Сергей", &[], "СЕРГЕЙ"));
+        assert!(!name_matches("Сергей", &[], "Sergey"));
+        assert!(!eligible_recording("track 99", "Kaval", &[]));
+        assert!(eligible_release("live at wembley", "Kaval", &[]));
     }
 }

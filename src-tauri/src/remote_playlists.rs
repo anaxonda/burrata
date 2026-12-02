@@ -4975,6 +4975,9 @@ impl RemotePlaylistService {
     }
 
     fn schedule_existing_spotify_duration_backfill(&self, account_id: String) {
+        if crate::storage::catalog_request_is_read_only() {
+            return;
+        }
         let scope = DurationBackfillScope::Account(account_id.clone());
         let cancel = Arc::new(AtomicBool::new(false));
         {
@@ -5965,18 +5968,26 @@ impl RemotePlaylistService {
         Ok(())
     }
     async fn require_account(&self, provider: &str) -> Result<CachedAccount> {
-        match self.connection_status(provider).await? {
-            status if status.connected => self
-                .account_cache
-                .lock()
-                .map_err(|_| "Remote playlist state unavailable")?
-                .get(provider)
-                .cloned()
-                .ok_or("Provider identity is not fresh".into()),
-            status => Err(status
+        let status = self.connection_status(provider).await?;
+        if !status.connected {
+            return Err(status
                 .error
-                .unwrap_or_else(|| "Provider is not connected".into())),
+                .unwrap_or_else(|| "Provider is not connected".into()));
         }
+        if crate::storage::catalog_request_is_read_only() {
+            let id = status.account_id.ok_or("Provider identity is not fresh")?;
+            return Ok(CachedAccount {
+                id,
+                name: status.display_name,
+                checked_at: chrono::Utc::now(),
+            });
+        }
+        self.account_cache
+            .lock()
+            .map_err(|_| "Remote playlist state unavailable")?
+            .get(provider)
+            .cloned()
+            .ok_or("Provider identity is not fresh".into())
     }
     fn optional_result_account(
         &self,
@@ -6000,10 +6011,12 @@ impl RemotePlaylistService {
             name,
             checked_at: chrono::Utc::now(),
         };
-        self.account_cache
-            .lock()
-            .map_err(|_| "Remote playlist state unavailable")?
-            .insert(provider.into(), account.clone());
+        if !crate::storage::catalog_request_is_read_only() {
+            self.account_cache
+                .lock()
+                .map_err(|_| "Remote playlist state unavailable")?
+                .insert(provider.into(), account.clone());
+        }
         Ok(Some(account))
     }
     fn ensure_response_account(&self, provider: &str, value: &Value, expected: &str) -> Result<()> {

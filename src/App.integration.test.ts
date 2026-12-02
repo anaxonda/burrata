@@ -7064,6 +7064,13 @@ describe("saved recording navigation", () => {
       { label: "Discogs", provider: "discogs", url: "https://www.discogs.com/artist/123" },
       { label: "Unsafe", provider: "test", url: "javascript:alert(1)" },
     ];
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_artist_overrides") return {
+        links: [{ provider: "discogs", id: "123" }], unlinks: [],
+      };
+      return originalCall(command, args);
+    });
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
@@ -7099,8 +7106,7 @@ describe("saved recording navigation", () => {
       command === "open_external_url" && (args as { url?: string } | undefined)?.url === sourceProfile.href))
       .toHaveLength(beforeMusicBrainzMiddle + 1);
 
-    const providerLink = [...document.querySelectorAll<HTMLAnchorElement>(".artist-page a[target='_blank']")]
-      .find((anchor) => anchor.textContent?.includes("Discogs"))!;
+    const providerLink = document.querySelector<HTMLAnchorElement>('.linked-provider-icons a[href="https://www.discogs.com/artist/123"]')!;
     const middleClick = new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 });
     providerLink.dispatchEvent(middleClick);
     await settle();
@@ -7920,7 +7926,8 @@ describe("saved recording navigation", () => {
     await settle();
     document.querySelector<HTMLButtonElement>(".artist-result")!.click();
     await settle();
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain("database busy");
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Artist catalog unavailable.");
+    expect(document.querySelector('[role="alert"]')?.textContent).not.toContain("database busy");
     expect(mocks.call.mock.calls.some(([command]) => command === "list_assets")).toBe(false);
   });
 

@@ -156,7 +156,10 @@ class Schema(unittest.TestCase):
                     self.db.execute("INSERT INTO playlist_ordered_collections VALUES('house')")
                     for position in range(2):
                         self.db.execute("INSERT INTO playlist_ordered_entries(collection_id,position,listing_id) VALUES('house',?,?)",(position,'traxsource:2'))
-        self.assertEqual(self.db.execute('PRAGMA user_version').fetchone()[0],16)
+        evidence_column=next(sql for sql in rust_literals if sql.startswith('ALTER TABLE artist_manual_links ADD COLUMN automatic_evidence'))
+        evidence_version=next(sql for sql in rust_literals if sql == 'PRAGMA user_version=17;')
+        self.db.executescript(f"BEGIN IMMEDIATE; {evidence_column} {evidence_version} COMMIT;")
+        self.assertEqual(self.db.execute('PRAGMA user_version').fetchone()[0],17)
         occurrence_ids=self.db.execute("SELECT occurrence_id FROM playlist_ordered_entries WHERE collection_id='house' ORDER BY position").fetchall()
         self.assertEqual(len(occurrence_ids),2)
         self.assertEqual(len({row[0] for row in occurrence_ids}),2)
