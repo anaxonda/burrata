@@ -1,0 +1,47 @@
+{
+  "sourceCommit": "292e800c8672ed01dc7e41a422a6d6350efeb17c",
+  "collectionId": "9b1ab49a-f108-4b65-ae21-39ba45287752",
+  "unknownTrackId": "local:0000000000000000000000000000000000000000000000000000000000000000",
+  "tracks": [
+    {
+      "trackId": "local:ca74323847575a528b38b757937449ba479d200e3966423dcc5d93ad89026932",
+      "title": "Synthetic Track Info A",
+      "rows": [
+        {
+          "id": "fixture-asset-a-1",
+          "recordingId": "local:ca74323847575a528b38b757937449ba479d200e3966423dcc5d93ad89026932",
+          "path": "/fixture/track-info/current.wav",
+          "hash": "ca74323847575a528b38b757937449ba479d200e3966423dcc5d93ad89026932",
+          "stat": "present"
+        },
+        {
+          "id": "fixture-asset-a-2",
+          "recordingId": "local:ca74323847575a528b38b757937449ba479d200e3966423dcc5d93ad89026932",
+          "path": "/fixture/track-info/historical.wav",
+          "hash": "4899f8fc903148cb7016ba03bdfc06017b855d1fc59e0535ecb263b10f523a25",
+          "stat": "missing"
+        },
+        {
+          "id": "fixture-asset-a-3",
+          "recordingId": "local:ca74323847575a528b38b757937449ba479d200e3966423dcc5d93ad89026932",
+          "path": "/fixture/track-info/denied/unverified.wav",
+          "hash": "e7fae156c01893279004c98e4b0c84a10f2c466530bc421ca38d7eab2e759130",
+          "stat": "unverified"
+        }
+      ]
+    },
+    {
+      "trackId": "local:961f3751c0c21ebdde6395bd937d212156bdcdcc558b0b22280f63a17e4280da",
+      "title": "Synthetic Track Info B",
+      "rows": [
+        {
+          "id": "fixture-asset-b-1",
+          "recordingId": "local:961f3751c0c21ebdde6395bd937d212156bdcdcc558b0b22280f63a17e4280da",
+          "path": "/fixture/track-info/control.wav",
+          "hash": "961f3751c0c21ebdde6395bd937d212156bdcdcc558b0b22280f63a17e4280da",
+          "stat": "present"
+        }
+      ]
+    }
+  ]
+}

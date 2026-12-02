@@ -55,7 +55,7 @@ jobs:
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
-    if: github.ref != 'refs/heads/codex2-downloads-ax-hosted-qualification' && (github.event_name != 'schedule' || github.ref == 'refs/heads/main')
+    if: github.ref != 'refs/heads/codex2-downloads-ax-hosted-qualification' && github.ref != 'refs/heads/codex5-track-info-hosted-qualification' && github.head_ref != 'codex5-track-info-hosted-qualification' && (github.event_name != 'schedule' || github.ref == 'refs/heads/main')
     permissions:
       contents: read
       pull-requests: read
@@ -844,3 +844,90 @@ jobs:
           path: downloads-ax-receipt.json
           if-no-files-found: error
           retention-days: 7
+
+  track-info-hosted:
+    if: >-
+      github.repository == 'anaxonda/burrata' && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/codex5-track-info-hosted-qualification' && github.run_attempt == 1 &&
+      inputs.live_only && inputs.linux_only && inputs.tests_only &&
+      !inputs.full_matrix && !inputs.test_filter && !inputs.test_all_targets &&
+      !inputs.vitest_files && !inputs.playback_redteam
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    env:
+      TRACK_INFO_REVIEWED_SHA: ${{ github.sha }}
+      TRACK_INFO_MANIFEST_SHA: 91ebfb67fd71cd89ab56eacc1bd6e410e5500d33b51aa6edabc793be6e227082
+      TRACK_INFO_PRODUCT: ${{ github.workspace }}/product
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 292e800c8672ed01dc7e41a422a6d6350efeb17c
+          path: product
+          persist-credentials: false
+      - name: Check the exact held consumer and runner prerequisites
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TRACK_INFO_REVIEWED_SHA"
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_SHA" == "$TRACK_INFO_REVIEWED_SHA" ]]
+          [[ "$TRACK_INFO_MANIFEST_SHA" =~ ^[a-f0-9]{64}$ ]]
+          cd scripts/qualification/track-info-hosted
+          printf '%s  SHA256SUMS\n' "$TRACK_INFO_MANIFEST_SHA" | sha256sum --check --strict
+          sha256sum --check --strict SHA256SUMS
+          test "$(git -C "$TRACK_INFO_PRODUCT" rev-parse HEAD)" = 292e800c8672ed01dc7e41a422a6d6350efeb17c
+          test "$(git -C "$TRACK_INFO_PRODUCT" rev-parse 'HEAD^{tree}')" = 555999c339c8c1fbf312e2897bcf2f5c4e418cae
+          sudo apt-get update
+          sudo apt-get install -y at-spi2-core bubblewrap dbus-x11 gir1.2-atspi-2.0 python3-gi python3-pil pulseaudio pulseaudio-utils weston xwayland xauth xdotool x11-utils x11-apps libxcb-res0 tesseract-ocr tesseract-ocr-eng
+      - name: Verify and use the pinned same-run package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          directory="$RUNNER_TEMP/exact-track-info"
+          mkdir -m 700 "$directory"
+          gh api repos/anaxonda/burrata/actions/artifacts/15628904070 > "$directory/artifact.json"
+          cd scripts/qualification/track-info-hosted
+          /usr/bin/python3 -I -B - "$directory/artifact.json" <<'PY'
+          import runpy, sys
+          from pathlib import Path
+          held = runpy.run_path('hosted.py')
+          held['hosted_admission'](__import__('os').environ)
+          load = held['downloads'].load
+          held['artifact_admission'](load(Path(sys.argv[1]), 8192), load(Path('artifact-envelope.json'), 8192))
+          held['resources']()
+          PY
+          gh api repos/anaxonda/burrata/actions/artifacts/15628904070/zip > "$directory/package.zip"
+          unset GH_TOKEN
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          manager="user@$(id -u).service"
+          started=0
+          cleanup() { if [[ "$started" == 1 ]]; then sudo -n systemctl stop "$manager"; fi; }
+          trap cleanup EXIT
+          if ! systemctl --user show-environment >/dev/null 2>&1; then
+            ! sudo -n systemctl is-active --quiet "$manager"
+            sudo -n systemctl start "$manager"
+            started=1
+          fi
+          systemctl --user show-environment >/dev/null
+          /usr/bin/python3 -I -B - "$directory" <<'PY'
+          from pathlib import Path
+          import runpy, sys
+          directory = Path(sys.argv[1])
+          held = runpy.run_path('hosted.py')
+          held['consume_after_review'](directory/'package.zip', held['downloads'].load(directory/'artifact.json', 8192),
+                                       directory/'track-info-receipt.json')
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: exact-292e800-track-info-receipt
+          path: ${{ runner.temp }}/exact-track-info/track-info-receipt.json
+          if-no-files-found: ignore
