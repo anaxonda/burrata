@@ -271,14 +271,23 @@ fn automation_start_still_owned(
         && original["entryId"]
             .as_str()
             .is_some_and(|id| current["entryId"].as_str() == Some(id))
-        && current
+        && (current["generation"].as_u64().is_some_and(|generation| {
+            current
+                .pointer("/diagnostics/startupRescueGeneration")
+                .and_then(Value::as_u64)
+                == Some(generation)
+                && original
+                    .pointer("/diagnostics/operationId")
+                    .and_then(Value::as_str)
+                    .is_some()
+        }) || current
             .pointer("/diagnostics/recoveryCount")
             .and_then(Value::as_u64)
             .unwrap_or(0)
             > original
                 .pointer("/diagnostics/recoveryCount")
                 .and_then(Value::as_u64)
-                .unwrap_or(0)
+                .unwrap_or(0))
 }
 
 async fn wait_for_automation_start(
@@ -986,6 +995,9 @@ struct State {
     /// failed source resolution retries the remaining sources instead of
     /// skipping the recording.
     startup_source_rescue: bool,
+    startup_rescue_generation: Option<u64>,
+    recorded_acquisition_attempted: Arc<std::sync::atomic::AtomicBool>,
+    startup_primary_deadline: Arc<std::sync::OnceLock<tokio::time::Instant>>,
     startup_failed_sources: Vec<(String, String)>,
     replace_source_on_recovery: bool,
     bypass_failed_local: bool,
@@ -1094,6 +1106,9 @@ impl Default for State {
             recurring_source_swaps: 0,
             failed_recurring_candidates: Vec::new(),
             startup_source_rescue: false,
+            startup_rescue_generation: None,
+            recorded_acquisition_attempted: Default::default(),
+            startup_primary_deadline: Default::default(),
             startup_failed_sources: Vec::new(),
             replace_source_on_recovery: false,
             bypass_failed_local: false,
@@ -1164,6 +1179,9 @@ impl State {
         .flatten()
         .collect::<Vec<_>>();
         let mut value = json!({"engine":if native{"native"}else{"webview"},"revision":self.revision,"queueRevision":self.queue_revision,"queuedOperationId":self.queued_operation_id,"generation":self.generation,"status":self.status,"trackId":self.track().map(|t|&t.id),"track":self.track(),"entryId":self.entries.get(self.index),"candidate":self.candidate,"currentIndex":if self.queue.is_empty(){-1}else{self.index as i64},"position":self.position,"duration":self.duration,"volume":self.volume,"repeat":self.repeat,"shuffle":self.shuffle,"paused":self.status!="playing","canSeek":self.station.is_none()&&self.duration>0.,"canVolume":true,"playerMessage":self.message,"quality":self.quality,"loudnessNormalization":self.loudness_status,"chapter":self.chapter(),"radioNowPlaying":self.radio_now,"radioHistory":self.radio_history,"radioQueueHistory":self.radio_queue_history,"radioSessionId":if self.station.is_some(){Some(self.session.as_str())}else{None},"radioOccurrenceId":self.radio_occurrence_id,"seekSerial":self.seek_serial,"previewKind":"native","diagnostics":{"firstAudioMs":self.first_audio_ms,"sourceReadyMs":self.source_ready_ms,"seekFirstAudioMs":self.seek_first_audio_ms,"operationId":self.operation_id,"operationKind":self.operation_kind,"operationTrace":operation_trace,"clientStartedAtMs":self.operation_client_started_at_ms,"clickToIpcMs":self.operation_click_to_ipc_ms,"commandSerializedBytes":self.operation_command_bytes,"seekOperationId":self.seek_operation_id,"seekTrace":seek_trace,"seekClientStartedAtMs":self.seek_client_started_at_ms,"seekClickToIpcMs":self.seek_click_to_ipc_ms,"seekCommandSerializedBytes":self.seek_command_bytes,"seekOperationFirstAudioMs":self.seek_operation_first_audio_ms,"recoveryCount":self.recovery,"bufferingCount":self.buffering_count,"decoder":self.decoder_diagnostics,"lastBuffering":self.last_buffering,"lastRecovery":self.last_recovery,"lastLocalStorageFailure":self.last_local_storage_failure,"lastSourceFailure":self.last_source_failure,"lastSkippedTrackFailure":self.last_skipped_track_failure}});
+        if let Some(generation) = self.startup_rescue_generation {
+            value["diagnostics"]["startupRescueGeneration"] = json!(generation);
+        }
         value["transition"] = self.crossfade_transition.as_ref().filter(|transition| self.generation == transition.to_generation).map_or(Value::Null, |transition| json!({
             "fromEntryId":transition.from_entry,"toEntryId":transition.to_entry,"progress":transition.progress
         }));
@@ -4000,6 +4018,9 @@ impl PlaybackService {
             let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             let message =
                 deadline_failure_for_active_operation(&state, generation, expected_seek_epoch);
+            if expected_seek_epoch.is_none() && message.is_some() {
+                record_startup_transition(&state, "startup_watchdog_expired");
+            }
             let diagnostic = message
                 .is_some()
                 .then(|| state.native_decoder_diagnostic.take())
@@ -4263,7 +4284,14 @@ impl PlaybackService {
                         .activate(s, index, None, candidate_only);
                     s.position = position;
                 });
-                self.start(candidate, position, false);
+                self.start_with_pause_and_resolved_source(
+                    candidate,
+                    position,
+                    false,
+                    false,
+                    None,
+                    Some(operation_received_at + budget),
+                );
             }
             "queue" => {
                 let tracks: Vec<Track> = serde_json::from_value(command["tracks"].clone())
@@ -4998,7 +5026,12 @@ impl PlaybackService {
                 s.replace_source_on_recovery = false;
                 s.bypass_failed_local = false;
                 s.startup_source_rescue = false;
+                s.startup_rescue_generation = None;
+                s.recorded_acquisition_attempted = Default::default();
+                s.startup_primary_deadline = Default::default();
                 s.startup_failed_sources.clear();
+            } else {
+                bind_startup_rescue_generation(&mut s);
             }
             s.candidate = candidate.clone();
             s.steady_http_stream = false;
@@ -5066,35 +5099,8 @@ impl PlaybackService {
         // This deadline includes reader/decoder readiness after URL resolution.
         // A successful first-audio event ends the watchdog permanently, so later
         // steady-playback buffering is not mistaken for a startup timeout.
-        let deadline_service = self.clone();
-        let mut startup_updates = self.subscribe();
-        let mut startup_cancel = rx.clone();
-        tauri::async_runtime::spawn(async move {
-            let ready = async {
-                loop {
-                    let finished = {
-                        let value = startup_updates.borrow();
-                        value["generation"].as_u64() != Some(g)
-                            || !matches!(value["status"].as_str(), Some("resolving" | "buffering"))
-                    };
-                    if finished {
-                        return;
-                    }
-                    if startup_updates.changed().await.is_err() {
-                        return;
-                    }
-                }
-            };
-            let expired = tokio::select! {
-                biased;
-                _=startup_cancel.wait_for(|cancelled|*cancelled)=>false,
-                result=tokio::time::timeout_at(tokio::time::Instant::from_std(startup_deadline),ready)=>result.is_err(),
-            };
-            if expired {
-                let _command = deadline_service.inner.commands.lock().await;
-                deadline_service.expire_generation_checked(g, None);
-            }
-        });
+        let first_pcm_claimed = Arc::new(AtomicBool::new(false));
+        self.watch_startup_deadline(g, startup_deadline, rx.clone(), first_pcm_claimed.clone());
         let service = self.clone();
         tauri::async_runtime::spawn(async move {
             let activation = if service.current(g) && !*rx.borrow() {
@@ -5229,11 +5235,32 @@ impl PlaybackService {
             } else {
                 service.resolve(g, &track, candidate, rx.clone()).await
             };
-            if !service.current(g) {
+            if !service.current(g) || *rx.borrow() {
                 return;
             }
             match result {
                 Ok(resolved) => {
+                    let first_pcm_gate = {
+                        let state = service.inner.state.lock().unwrap();
+                        startup_pcm_deadline(&state, g, startup_deadline).map(|deadline| {
+                            crate::native_output::FirstPcmGate {
+                                generation: g,
+                                deadline,
+                                boundary_claimed: first_pcm_claimed.clone(),
+                            }
+                        })
+                    };
+                    if let Some(gate) = first_pcm_gate
+                        .as_ref()
+                        .filter(|gate| gate.deadline < startup_deadline)
+                    {
+                        service.watch_startup_deadline(
+                            g,
+                            gate.deadline,
+                            rx.clone(),
+                            first_pcm_claimed.clone(),
+                        );
+                    }
                     let crate::playback_sources::ResolvedSource {
                         mut source,
                         mut candidate,
@@ -5345,7 +5372,7 @@ impl PlaybackService {
                         .flatten();
                     {
                         let mut s = service.inner.state.lock().unwrap();
-                        if s.generation != g {
+                        if s.generation != g || *rx.borrow() {
                             return;
                         }
                         let decoder_diagnostic =
@@ -5406,6 +5433,7 @@ impl PlaybackService {
                                 .send(OutputCommand::LoadWithNormalizationPlan {
                                     generation: g,
                                     startup_deadline,
+                                    first_pcm_gate,
                                     allow_startup_reserve: !resume
                                         && offset == 0.
                                         && end.is_none()
@@ -5476,6 +5504,46 @@ impl PlaybackService {
             drop(session);
         });
     }
+    fn watch_startup_deadline(
+        &self,
+        g: u64,
+        startup_deadline: Instant,
+        mut cancel: watch::Receiver<bool>,
+        first_pcm_claimed: Arc<AtomicBool>,
+    ) {
+        let deadline_service = self.clone();
+        let mut startup_updates = self.subscribe();
+        tauri::async_runtime::spawn(async move {
+            let ready = async {
+                loop {
+                    let finished = {
+                        let value = startup_updates.borrow();
+                        value["generation"].as_u64() != Some(g)
+                            || !matches!(value["status"].as_str(), Some("resolving" | "buffering"))
+                    };
+                    if finished {
+                        return;
+                    }
+                    if startup_updates.changed().await.is_err() {
+                        return;
+                    }
+                }
+            };
+            let expired = tokio::select! {
+                biased;
+                _=cancel.wait_for(|cancelled|*cancelled)=>false,
+                result=tokio::time::timeout_at(tokio::time::Instant::from_std(startup_deadline),ready)=>result.is_err(),
+            };
+            if expired {
+                let _command = deadline_service.inner.commands.lock().await;
+                if first_pcm_claimed.swap(true, Ordering::AcqRel) {
+                    return;
+                }
+                deadline_service.expire_generation_checked(g, None);
+            }
+        });
+    }
+
     async fn attach_buffered_audio(
         &self,
         generation: u64,
@@ -5601,13 +5669,21 @@ impl PlaybackService {
             crate::playback_failure::PlaybackStartupEvidence::default(),
         ));
         let failed_sources = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let excluded = {
+        let (excluded, startup) = {
             let state = self.inner.state.lock().unwrap();
-            if state.generation == g {
-                startup_rescue_exclusions(&state)
-            } else {
-                Vec::new()
+            if state.generation != g {
+                return Err("Cancelled".into());
             }
+            let startup = (state.first_audio_ms.is_none()
+                && state.seek_requested.is_none()
+                && state.recovery == 0)
+                .then(|| crate::playback_sources::NativeStartupResolution {
+                    generation: g,
+                    rescue: state.startup_source_rescue,
+                    recorded_acquisition_attempted: state.recorded_acquisition_attempted.clone(),
+                    primary_deadline: state.startup_primary_deadline.clone(),
+                });
+            (startup_rescue_exclusions(&state), startup)
         };
         let result = crate::playback_sources::resolve_excluding_with_failure_collectors(
             &self.inner.store,
@@ -5623,6 +5699,7 @@ impl PlaybackService {
             provider_attempts.clone(),
             failed_sources.clone(),
             playback_startup_evidence.clone(),
+            startup,
         )
         .await;
         if let Ok(evidence) = playback_startup_evidence.lock() {
@@ -5784,12 +5861,13 @@ impl PlaybackService {
             if local_fallback {
                 s.bypass_failed_local = true;
             }
-            let can_recover = local_fallback
-                || can_retry_failed_stream_at_stage(
-                    &s,
-                    message,
-                    trigger == RecoveryTrigger::OutputFailed,
-                );
+            let can_recover = (s.first_audio_ms.is_some() || Instant::now() < restart_deadline(&s))
+                && (local_fallback
+                    || can_retry_failed_stream_at_stage(
+                        &s,
+                        message,
+                        trigger == RecoveryTrigger::OutputFailed,
+                    ));
             if s.first_audio_ms.is_some() || s.recovery > 0 {
                 record_recovery_cause(&mut s, message);
             }
@@ -5832,18 +5910,10 @@ impl PlaybackService {
                 .as_ref()
                 .is_some_and(|settings| can_rescue_startup_source(&s, settings, message, trigger))
             {
-                // Before first audio another provider/source may still work.
-                // Exclude the failed source and resolve again on a fresh,
-                // bounded budget instead of skipping the recording.
-                s.startup_source_rescue = true;
-                if let Some(candidate) = s.candidate.clone() {
-                    remember_startup_failed_source(&mut s, &candidate.provider, &candidate.id);
-                }
-                s.recovery_deadline = Some(Instant::now() + STARTUP_SOURCE_RESCUE_BUDGET);
-                s.recovered_audio_since = None;
-                s.healthy_output_since = None;
-                s.replace_source_on_recovery = false;
-                record_recovery_facts(&mut s, trigger);
+                // The alternate shares the initiating first-audio deadline.
+                // Keep its generation separate from same-source transport recovery.
+                begin_startup_source_rescue(&mut s, trigger);
+                record_startup_transition(&s, "startup_source_rescue");
                 Some((None, s.position))
             } else {
                 None
@@ -6043,8 +6113,12 @@ impl PlaybackService {
                     }
                 }
             }
+            OutputEvent::StartupDeadlineElapsed { generation } => {
+                self.expire_generation_checked(generation, None);
+            }
             OutputEvent::Started {
                 generation,
+                first_pcm_at,
                 duration,
                 sample_rate,
                 channels,
@@ -6068,13 +6142,18 @@ impl PlaybackService {
                     s.pending_seek_generation = None;
                     s.seek_watchdog_epoch = s.seek_watchdog_epoch.wrapping_add(1);
                     note_audio_started(&mut s);
+                    let first_pcm_at = first_pcm_at.unwrap_or_else(Instant::now);
                     if s.first_audio_ms.is_none() {
-                        s.first_audio_ms = Some(s.request_started.elapsed().as_millis() as u64);
+                        s.first_audio_ms = Some(
+                            first_pcm_at
+                                .saturating_duration_since(s.request_started)
+                                .as_millis() as u64,
+                        );
                     }
                     if s.operation_first_audio_ms.is_none() {
-                        s.operation_first_audio_ms = s
-                            .operation_received_at
-                            .map(|at| at.elapsed().as_millis() as u64);
+                        s.operation_first_audio_ms = s.operation_received_at.map(|at| {
+                            first_pcm_at.saturating_duration_since(at).as_millis() as u64
+                        });
                     }
                     s.status = if pause_on_ready { "paused" } else { "playing" }.into();
                     if s.recovery > 0 && s.recovered_audio_since.is_none() {
@@ -8760,11 +8839,38 @@ fn should_skip_exhausted_failure(message: &str) -> bool {
     )
 }
 
-/// Fresh budget for the single startup source rescue. It is independent of the
-/// original startup deadline, which a slow provider may already have spent.
-const STARTUP_SOURCE_RESCUE_BUDGET: Duration = Duration::from_secs(10);
 /// Matches `playback_sources::validate_failed_candidates`.
 const MAX_STARTUP_FAILED_SOURCES: usize = 2;
+
+fn begin_startup_source_rescue(state: &mut State, trigger: RecoveryTrigger) {
+    state.startup_source_rescue = true;
+    if let Some(candidate) = state.candidate.clone() {
+        remember_startup_failed_source(state, &candidate.provider, &candidate.id);
+    }
+    state.recovery_deadline = Some(state.request_started + state.startup_budget);
+    state.recovered_audio_since = None;
+    state.healthy_output_since = None;
+    state.replace_source_on_recovery = false;
+    record_recovery_facts(state, trigger);
+}
+
+fn bind_startup_rescue_generation(state: &mut State) {
+    if state.startup_source_rescue && state.startup_rescue_generation.is_none() {
+        state.startup_rescue_generation = Some(state.generation);
+    }
+}
+
+fn record_startup_transition(state: &State, phase: &'static str) {
+    if !crate::playback_diagnostics::is_enabled() {
+        return;
+    }
+    let trace = crate::playback_sources::SourceTrace::new(state.operation_id.clone(), None, None);
+    trace.event(phase, state.track().map_or("other", |track| track.provider.as_str()), json!({
+        "generation":state.generation,
+        "elapsedMs":state.request_started.elapsed().as_millis(),
+        "remainingMs":restart_deadline(state).saturating_duration_since(Instant::now()).as_millis(),
+    }));
+}
 
 fn can_rescue_startup_source(
     state: &State,
@@ -8775,6 +8881,7 @@ fn can_rescue_startup_source(
     use crate::playback_failure::FailureCategory;
     let failure = crate::playback_failure::classify(message);
     trigger == RecoveryTrigger::SourceResolution
+        && Instant::now() < state.request_started + state.startup_budget
         && !state.startup_source_rescue
         && state.first_audio_ms.is_none()
         && state.seek_requested.is_none()
@@ -8792,8 +8899,8 @@ fn can_rescue_startup_source(
             || incomplete_provider_search(state))
         && state.track().is_some_and(|track| {
             track.provider != "radio"
-                && track.local_path.is_none()
-                && !crate::playback_sources::source_resolution_is_pinned(track, false, settings, true)
+                && (track.local_path.is_none() || state.playback_startup_evidence.missing_download)
+                && !crate::playback_sources::source_resolution_is_pinned(track, false, settings, false)
         })
 }
 
@@ -9315,6 +9422,24 @@ fn reset_seek_metrics_for_start(state: &mut State, resume: bool) {
     }
 }
 
+fn startup_pcm_deadline(state: &State, generation: u64, absolute: Instant) -> Option<Instant> {
+    if state.generation != generation
+        || state.first_audio_ms.is_some()
+        || state.seek_requested.is_some()
+        || state.explicit_source
+    {
+        return None;
+    }
+    // Local preflight sets this marker only for an automatic missing download.
+    // An owned transport refresh bypasses that preflight but retains the marker.
+    let primary = state.startup_primary_deadline.get()?.into_std();
+    Some(if state.startup_source_rescue || state.recovery > 0 {
+        absolute
+    } else {
+        primary.min(absolute)
+    })
+}
+
 fn restart_deadline(state: &State) -> Instant {
     state
         .seek_requested
@@ -9504,6 +9629,11 @@ fn begin_operation(
     command_bytes: Option<usize>,
 ) {
     state.operation_id = Some(id.map(str::to_owned).unwrap_or_else(native_operation_id));
+    state.startup_source_rescue = false;
+    state.startup_rescue_generation = None;
+    state.startup_primary_deadline = Default::default();
+    state.recorded_acquisition_attempted = Default::default();
+    state.startup_failed_sources.clear();
     state.failure_skip_origin = None;
     state.operation_kind = Some(kind.to_owned());
     state.operation_received_at = Some(received_at);
@@ -9723,6 +9853,11 @@ pub(crate) fn safe_failure_text(raw: &str, max_chars: usize) -> String {
 
 fn reset_failed_resume_diagnostics(state: &mut State) {
     state.recovery_deadline = None;
+    state.startup_source_rescue = false;
+    state.startup_rescue_generation = None;
+    state.recorded_acquisition_attempted = Default::default();
+    state.startup_primary_deadline = Default::default();
+    state.startup_failed_sources.clear();
     state.recovered_audio_since = None;
     state.healthy_output_since = None;
     state.recovery = 0;
@@ -16265,6 +16400,137 @@ mod reliability_policy_tests {
         state.seek_requested = Some(now);
         assert_eq!(restart_deadline(&state), now + Duration::from_secs(45));
     }
+    #[tokio::test]
+    async fn mi_gente_startup_rescue_keeps_waiter_and_original_deadline() {
+        let mut state = State::default();
+        state.queue.push(Track {
+            provider: "beatport".into(),
+            id: "beatport:30573340".into(),
+            local_availability: "missing".into(),
+            ..Track::default()
+        });
+        state.entries.push("mi-gente-occurrence".into());
+        state.operation_id = Some("native-mi-gente".into());
+        state.generation = 3;
+        state.status = "resolving".into();
+        state.request_started = Instant::now() - Duration::from_secs(12);
+        state.startup_budget = Duration::from_secs(20);
+        let original_deadline = restart_deadline(&state);
+        let original = state.snapshot(true, false);
+        let (sender, updates) = watch::channel(original.clone());
+
+        let trigger = RecoveryTrigger::SourceResolution;
+        let settings = crate::models::Settings::default();
+        assert!(can_rescue_startup_source(
+            &state,
+            &settings,
+            "Playback startup timed out",
+            trigger
+        ));
+        assert!(claim_recovery_failure_generation(&mut state, 3));
+        assert!(!claim_recovery_failure_generation(&mut state, 3));
+        begin_startup_source_rescue(&mut state, trigger);
+        state.generation += 1;
+        bind_startup_rescue_generation(&mut state);
+        assert_eq!(state.recovery, 0);
+        assert_eq!(restart_deadline(&state), original_deadline);
+        assert!(!can_rescue_startup_source(
+            &state,
+            &settings,
+            "Playback startup timed out",
+            trigger
+        ));
+
+        let resolving = state.snapshot(true, false);
+        assert!(automation_start_still_owned(&original, &resolving, None));
+        assert!(deadline_failure_for_active_operation(&state, 3, None).is_none());
+        assert_eq!(
+            deadline_failure_for_active_operation(&state, 4, None),
+            Some("Playback startup timed out")
+        );
+        state.status = "buffering".into();
+        assert_eq!(
+            deadline_failure_for_active_operation(&state, 4, None),
+            Some(crate::playback_failure::STARTUP_BUFFERING_TIMEOUT)
+        );
+
+        let mut new_play = resolving.clone();
+        new_play["diagnostics"]["operationId"] = json!("native-next");
+        assert!(!automation_start_still_owned(&original, &new_play, None));
+        let (_replacement_sender, replacement_updates) = watch::channel(new_play);
+        assert_eq!(
+            wait_for_automation_start(replacement_updates, original.clone())
+                .await
+                .unwrap_err(),
+            "Playback request was superseded"
+        );
+        let mut new_seek = resolving.clone();
+        new_seek["seekSerial"] = json!(1);
+        assert!(!automation_start_still_owned(&original, &new_seek, None));
+
+        state.status = "playing".into();
+        sender.send_replace(state.snapshot(true, false));
+        assert_eq!(
+            wait_for_automation_start(updates, original.clone())
+                .await
+                .unwrap()["generation"],
+            4
+        );
+
+        state.status = "failed".into();
+        state.message = "Playback startup timed out".into();
+        let (_sender, updates) = watch::channel(state.snapshot(true, false));
+        assert_eq!(
+            wait_for_automation_start(updates, original)
+                .await
+                .unwrap_err(),
+            "Playback startup timed out"
+        );
+    }
+
+    #[test]
+    fn mi_gente_owned_pre_audio_transport_refresh_keeps_pcm_gate() {
+        let mut state = State::default();
+        state.generation = 3;
+        let primary = Instant::now() + Duration::from_secs(11);
+        let absolute = primary + Duration::from_secs(9);
+        assert_eq!(startup_pcm_deadline(&state, 3, absolute), None);
+        state.startup_primary_deadline.set(primary.into()).unwrap();
+        assert_eq!(startup_pcm_deadline(&state, 3, absolute), Some(primary));
+
+        state.generation = 4;
+        state.recovery = 1;
+        assert_eq!(startup_pcm_deadline(&state, 4, absolute), Some(absolute));
+        assert_eq!(startup_pcm_deadline(&state, 3, absolute), None);
+
+        state.explicit_source = true;
+        assert_eq!(startup_pcm_deadline(&state, 4, absolute), None);
+        state.explicit_source = false;
+        state.seek_requested = Some(primary);
+        assert_eq!(startup_pcm_deadline(&state, 4, absolute), None);
+        state.seek_requested = None;
+        state.first_audio_ms = Some(200);
+        assert_eq!(startup_pcm_deadline(&state, 4, absolute), None);
+    }
+
+    #[test]
+    fn mi_gente_startup_rescue_is_closed_at_the_first_audio_deadline() {
+        let mut state = State::default();
+        state.queue.push(Track {
+            provider: "beatport".into(),
+            ..Track::default()
+        });
+        state.request_started = Instant::now() - Duration::from_secs(20);
+        state.startup_budget = Duration::from_secs(20);
+        let settings = crate::models::Settings::default();
+        assert!(!can_rescue_startup_source(
+            &state,
+            &settings,
+            "Playback startup timed out",
+            RecoveryTrigger::SourceResolution,
+        ));
+    }
+
     #[test]
     fn startup_failure_rescues_once_with_remaining_sources_instead_of_skipping() {
         let settings = crate::models::Settings::default();
