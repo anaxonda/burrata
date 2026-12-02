@@ -3,6 +3,7 @@ import {
   applyBackupFrontendPreferences,
   BACKUP_FRONTEND_PREFERENCE_KEYS,
   BACKUP_FRONTEND_PREFERENCE_RECEIPT_KEY,
+  SIDEBAR_COLLAPSED_KEY,
   type PendingBackupFrontendPreferences,
 } from "./backup-frontend-preferences";
 
@@ -26,6 +27,19 @@ function storageFrom(durable = new Map<string, string>(), persist = true) {
 }
 
 describe("backup frontend preference hydration", () => {
+  it.each([true, false])("restores a sidebar collapse preference of %s", async (collapsed) => {
+    const storage = storageFrom();
+    const applied = vi.fn();
+    await applyBackupFrontendPreferences(
+      async () => testEnvelope(undefined, undefined, { [SIDEBAR_COLLAPSED_KEY]: collapsed }),
+      storage,
+      async () => "deferred",
+      applied,
+    );
+    expect(storage.getItem(SIDEBAR_COLLAPSED_KEY)).toBe(String(collapsed));
+    expect(applied).toHaveBeenCalledWith(new Map([[SIDEBAR_COLLAPSED_KEY, String(collapsed)]]));
+  });
+
   it("allowlists preferences, writes a receipt last, and defers same-session acknowledgement", async () => {
     expect(BACKUP_FRONTEND_PREFERENCE_KEYS.has("burrata.stream-media-analysis-enabled.v1")).toBe(true);
     const values = new Map<string, string>();

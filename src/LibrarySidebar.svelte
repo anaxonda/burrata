@@ -39,6 +39,8 @@
     activeJobs = 0,
     width = 200,
     compact = false,
+    drawerMode = compact,
+    onToggleCollapsed,
     onWidthChange,
   }: {
     inert?: boolean;
@@ -72,6 +74,8 @@
     activeJobs?: number;
     width?: number;
     compact?: boolean;
+    drawerMode?: boolean;
+    onToggleCollapsed?: () => void;
     onWidthChange?: (width: number) => void;
   } = $props();
   let playlistArtwork = $state<Record<string, string[]>>({});
@@ -232,7 +236,15 @@
       artworkRequest++;
     };
   });
-  let drawerOpen = $state(false);
+  let drawerRequested = $state(false);
+  const drawerOpen = $derived(drawerMode && compact && drawerRequested);
+  const expanded = $derived(!compact || drawerOpen);
+  const toggleLabel = $derived(drawerMode
+    ? (drawerOpen ? "Close library menu" : "Expand library menu")
+    : (compact ? "Expand sidebar" : "Collapse sidebar"));
+  let toggleButton = $state<HTMLButtonElement>();
+  let sidebar: HTMLElement;
+
   let playlistFilter = $state("");
   let resizing = $state(false);
   const minWidth = 160;
@@ -249,8 +261,22 @@
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", end, { once: true });
   }
-  function toggleDrawer() { drawerOpen = !drawerOpen; }
-  function closeDrawer() { drawerOpen = false; }
+  function toggleSidebar() {
+    if (drawerMode) drawerRequested = !drawerOpen;
+    else onToggleCollapsed?.();
+  }
+
+  function sidebarKeyboard(event: KeyboardEvent) {
+    if (event.defaultPrevented) return;
+    if (event.key === "Escape" && drawerOpen) closeDrawer();
+    if (onToggleCollapsed && !sidebar?.inert && !sidebar?.parentElement?.inert && !document.querySelector("dialog[open]") &&
+        (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "b") {
+      event.preventDefault();
+      if (!event.repeat) toggleSidebar();
+    }
+  }
+
+  function closeDrawer() { drawerRequested = false; }
 
   const knownSources = [
     { id: "beatport", label: "Beatport", mark: "B" },
@@ -312,6 +338,13 @@
     return !query || values.some(value => value?.toLocaleLowerCase().includes(query));
   }
   let sidebarContent = $state<HTMLDivElement>();
+
+  $effect.pre(() => {
+    if (!expanded && sidebarContent?.contains(document.activeElement)) {
+      toggleButton?.focus({ preventScroll: true });
+    }
+    if (!drawerMode) drawerRequested = false;
+  });
   let folderTree = $state<ReturnType<typeof FolderTree>>();
   let playlistSections = $state<ReturnType<typeof PlaylistSections>>();
   type SidebarMenuScope = "sidebar" | "playlists" | "folders" | "radio";
@@ -367,9 +400,9 @@
   }
 </script>
 
-<svelte:window onkeydown={(event) => { if (event.key === "Escape" && drawerOpen) closeDrawer(); }} />
+<svelte:window onkeydown={sidebarKeyboard} />
 
-<aside {inert} class:drawer-open={drawerOpen} class:resizing class:compact class="library-sidebar" style={`--sidebar-width:${Math.max(minWidth, Math.min(maxWidth, width))}px`} aria-label="Library navigation">
+<aside bind:this={sidebar} {inert} class:drawer-open={drawerOpen} class:resizing class:compact class="library-sidebar" style={`--sidebar-width:${Math.max(minWidth, Math.min(maxWidth, width))}px`} aria-label="Library navigation">
   <div class="library-topbar">
     <div class="library-brand" aria-label="Burrata">
       <img class="brand-mark" src={burrataLogo} alt="" width="30" height="30" /><span>burrata</span>
@@ -377,11 +410,21 @@
     <button type="button" class="header-settings" class:active={view === "settings"} title="Settings" aria-label="Settings" onclick={() => { onSettings(); closeDrawer(); }}>
       <span aria-hidden="true">⚙</span>
     </button>
+    {#if onToggleCollapsed || compact}
+      <button bind:this={toggleButton} type="button" class="rail-toggle" aria-label={toggleLabel}
+        aria-expanded={expanded} aria-controls="library-sidebar-content"
+        title={expanded ? "Collapse sidebar (Ctrl+B)" : "Expand sidebar"}
+        onclick={toggleSidebar}>
+        {#if compact}
+          <span aria-hidden="true">{drawerOpen ? "×" : "☰"}</span>
+        {:else}
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+            <rect x="1.5" y="2.5" width="13" height="11" rx="2" /><path d="M6 3v10" />
+          </svg>
+        {/if}
+      </button>
+    {/if}
   </div>
-
-  <button class="rail-toggle" aria-label={drawerOpen ? "Close library menu" : "Expand library menu"} aria-expanded={drawerOpen} aria-controls="library-sidebar-content" title={drawerOpen ? "Close library menu" : "Expand library menu"} onclick={toggleDrawer}>
-    <span aria-hidden="true">{drawerOpen ? "×" : "☰"}</span><span class="rail-toggle-label">Menu</span>
-  </button>
 
   <nav class="library-primary" aria-label="Main navigation">
     <button class:active={view === "search"} title="Search" aria-label="Search" onclick={() => { onNavigate("search"); closeDrawer(); }}>
@@ -395,7 +438,7 @@
   {#if drawerOpen}<button class="sidebar-scrim" aria-label="Close library menu" onclick={closeDrawer}></button>{/if}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard menu shortcuts delegate from the focused section heading.) -->
   <div id="library-sidebar-content" class="library-scroll" role="group" aria-label="Playlists and sources"
-    bind:this={sidebarContent} oncontextmenu={openSidebarMenu} onkeydown={openSidebarMenu}>
+    inert={!expanded} bind:this={sidebarContent} oncontextmenu={openSidebarMenu} onkeydown={openSidebarMenu}>
     <div class="drawer-heading"><strong>Library navigation</strong><button aria-label="Close library menu" onclick={closeDrawer}>×</button></div>
     <div class="sidebar-tools">
       <details class="sidebar-filter-dropdown">
@@ -520,7 +563,7 @@
   .sidebar-resize { position:absolute; z-index:3; top:0; right:-4px; width:8px; height:100%; padding:0; border:0; background:transparent; cursor:col-resize; touch-action:none; }
   .sidebar-resize:hover,.sidebar-resize:focus-visible { background:color-mix(in srgb,var(--accent) 35%,transparent); outline:0; }
   .resizing { user-select:none; }
-  .library-topbar { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 8px 26px; }
+  .library-topbar { display:flex; align-items:center; justify-content:space-between; gap:4px; margin:0 0 26px; }
   .library-brand {
     display: flex;
     align-items: center;
@@ -626,16 +669,18 @@
   .playlist-copy strong { overflow: hidden; color: var(--text); font-size: 11px; font-weight: 590; text-overflow: ellipsis; white-space: nowrap; }
   .playlist-copy small { color: var(--muted); font-size: 10px; }
   .jobs-count { display: grid; place-items: center; min-width: 19px; height: 19px; margin-left: auto; padding: 0 5px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 18%, var(--raised)); color: var(--accent); font-size: 10px; }
-  .rail-toggle,.sidebar-scrim { display: none; }
+  .sidebar-scrim { display: none; }
+  .rail-toggle { display:grid;place-items:center;flex:none;width:26px;height:30px;padding:0;border:1px solid var(--line);border-radius:7px;background:var(--raised);color:var(--text); }
+  .library-brand > span { overflow:hidden;text-overflow:ellipsis; }
   .drawer-heading { display:none; }
-  .library-sidebar.compact { width:64px!important;grid-row:1;grid-column:1;min-width:0;min-height:0;padding:12px 6px;overflow:visible;position:relative;z-index:10; }
+  .library-sidebar.compact { width:64px;grid-row:1;grid-column:1;min-width:0;min-height:0;padding:12px 6px;overflow:visible;position:relative;z-index:10; }
   .compact .sidebar-resize { display:none; }
-  .compact .library-topbar { justify-content:space-between;gap:0;margin:0 0 12px; }
+  .compact .library-topbar { flex-wrap:wrap;justify-content:space-between;gap:0;margin:0 0 8px; }
   .compact .library-brand { justify-content:center;flex:1;margin:0; }
-  .compact .library-brand>span:last-child,.compact .nav-label,.compact .rail-toggle-label { display:none; }
+  .compact .library-brand>span:last-child,.compact .nav-label { display:none; }
   .compact .brand-mark { width:26px;height:26px; }
   .compact .header-settings { width:26px;height:30px;font-size:16px; }
-  .compact .rail-toggle { display:grid;place-items:center;width:48px;height:40px;margin:0 auto 8px;border:1px solid var(--line);border-radius:9px;background:var(--raised);color:var(--text);font-size:19px; }
+  .compact .rail-toggle { display:grid;place-items:center;width:48px;height:40px;margin:12px auto 0;border:1px solid var(--line);border-radius:9px;background:var(--raised);color:var(--text);font-size:19px; }
   .compact .library-primary { grid-template-columns:1fr;gap:5px; }
   .compact .library-primary button { justify-content:center;width:48px;min-height:44px;margin:auto;padding:0; }
   .compact .primary-icon { width:auto;font-size:22px; }
@@ -660,26 +705,5 @@
     .source-heading { gap: 6px; padding-inline: 5px; }
     .source-playlists { padding-left: 4px; }
   }
-  @media (max-width: 900px) {
-    .library-sidebar { grid-row: 1; grid-column: 1; min-width: 0; min-height: 0; padding: 12px 6px; overflow: visible; position: relative; z-index: 10; }
-    .sidebar-resize { display:none; }
-    .library-topbar { margin:0 0 12px; }
-    .library-brand { justify-content:center; }
-    .library-brand > span:last-child,.nav-label,.rail-toggle-label { display: none; }
-    .brand-mark { width: 26px; height: 26px; }
-    .header-settings { width:26px;height:30px;font-size:16px; }
-    .rail-toggle { display: grid; place-items: center; width: 48px; height: 40px; margin: 0 auto 8px; border: 1px solid var(--line); border-radius: 9px; background: var(--raised); color: var(--text); font-size: 19px; }
-    .library-primary { grid-template-columns: 1fr; gap: 5px; }
-    .library-primary button { justify-content: center; width: 48px; min-height: 44px; margin: auto; padding: 0; }
-    .primary-icon { width: auto; font-size: 22px; }
-    .library-scroll { display: none; }
-    .jobs-count { position: absolute; min-width: 16px; height: 16px; margin: -29px 0 0 26px; padding: 0 3px; font-size: 9px; }
-    .sidebar-scrim { display: block; position: fixed; inset: 0 0 var(--player-height, 100px) 64px; z-index: 1000; width: auto; height: auto; padding: 0; border: 0; background: rgb(0 0 0 / 48%); }
-    .drawer-open .library-scroll { display: block; position: fixed; z-index: 1001; top: 0; bottom: var(--player-height, 100px); left: 64px; width: min(300px, calc(100vw - 64px)); max-height: none; padding: 18px 14px 12px; overflow-y: auto; overscroll-behavior: contain; background: var(--surface); border-right: 1px solid var(--line); box-shadow: 14px 0 34px rgb(0 0 0 / 28%); }
-    .drawer-open .jobs-count { position: static; min-width: 19px; height: 19px; margin-left: auto; padding: 0 5px; font-size: 10px; }
-    .drawer-open .playlist-section { margin-top: 0; }
-    .drawer-open .library-brand { display: none; }
-    .drawer-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; color: var(--text); font-size: 13px; }
-    .drawer-heading button { width: 30px; height: 30px; border: 1px solid var(--line); border-radius: 7px; background: transparent; color: var(--text); font-size: 20px; }
-  }
+  .compact.drawer-open .jobs-count { position:static;min-width:19px;height:19px;margin-left:auto;padding:0 5px;font-size:10px; }
 </style>
