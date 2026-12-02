@@ -139,28 +139,78 @@ def watch_ci(root, run_id):
     return 0 if run["conclusion"] == "success" else 1
 
 
+PUBLISHER_MANIFEST = "SHA256SUMS.txt"
+MANIFEST_LIMIT = 1024 * 1024
+
+
 def artifact_hashes(directory):
-    checksums = []
+    checksums = {}
     for file in sorted(directory.rglob("*")):
         if file.is_symlink():
             raise TaskError("Artifact download contains a symlink")
-        if file.is_file():
-            relative = file.relative_to(directory).as_posix()
-            if "\n" in relative or "\r" in relative or "\\" in relative:
-                raise TaskError("Artifact filename cannot be represented safely in SHA256SUMS")
-            with file.open("rb") as stream:
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            checksums.append(f"{digest}  {relative}")
+        if file.is_dir():
+            continue
+        if not file.is_file():
+            raise TaskError("Artifact download contains a non-regular file")
+        relative = file.relative_to(directory).as_posix()
+        if any(char in relative for char in ("\n", "\r", "\\")):
+            raise TaskError("Artifact filename cannot be represented safely in SHA256SUMS")
+        with file.open("rb") as stream:
+            checksums[relative] = hashlib.file_digest(stream, "sha256").hexdigest()
     if not checksums:
         raise TaskError("No artifact files were downloaded")
-    return "\n".join(checksums) + "\n"
+    return checksums
+
+
+def verify_publisher_manifests(directory, checksums):
+    verified = []
+    for relative in checksums:
+        manifest = Path(relative)
+        if manifest.name != PUBLISHER_MANIFEST:
+            continue
+        with (directory / manifest).open("rb") as source:
+            data = source.read(MANIFEST_LIMIT + 1)
+        if not data or len(data) > MANIFEST_LIMIT:
+            raise TaskError("Publisher checksum manifest is empty or exceeds the size limit")
+        try:
+            lines = data.decode("utf-8").splitlines()
+        except UnicodeDecodeError as error:
+            raise TaskError("Publisher checksum manifest is not UTF-8") from error
+        members = set()
+        for line in lines:
+            match = re.fullmatch(r"([0-9a-fA-F]{64}) [ *](.+)", line)
+            if not match:
+                raise TaskError("Malformed publisher checksum entry")
+            digest, name = match.groups()
+            parts = name.split("/")
+            if any(part in ("", ".", "..") for part in parts) or any(c in name for c in "\\:\x00"):
+                raise TaskError("Unsafe path in publisher checksum manifest")
+            member = manifest.parent.joinpath(*parts).as_posix()
+            if member in members or member == relative:
+                raise TaskError("Duplicate or self-referential publisher checksum entry")
+            if member not in checksums:
+                raise TaskError("Publisher checksum references a missing member")
+            if checksums[member] != digest.lower():
+                raise TaskError(f"Publisher checksum mismatch for {member!r}")
+            members.add(member)
+        if not members:
+            raise TaskError("Publisher checksum manifest has no members")
+        verified.append({"manifest": relative, "matchedMembers": sorted(members)})
+    return verified
 
 
 def download_artifact(root, run_id):
-    run = json.loads(command("gh", "run", "view", run_id, "--json", "headSha", cwd=root))
-    sha = run.get("headSha", "")
-    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+    repo = json.loads(command("gh", "repo", "view", "--json", "nameWithOwner", cwd=root)).get("nameWithOwner")
+    if not isinstance(repo, str) or not re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+", repo):
+        raise TaskError("GitHub did not report a valid artifact repository")
+    run = json.loads(command("gh", "run", "view", run_id, "--repo", repo,
+                             "--json", "databaseId,headSha", cwd=root))
+    sha = run.get("headSha")
+    if str(run.get("databaseId")) != run_id:
+        raise TaskError("GitHub returned a different artifact run ID")
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise TaskError("Run did not report a valid head SHA")
+
     base = root / ".cache" / "ci-artifacts"
     base.mkdir(parents=True, exist_ok=True)
     target = base / f"{sha[:12]}-{run_id}"
@@ -170,8 +220,22 @@ def download_artifact(root, run_id):
         staged = Path(scratch) / "artifacts"
         downloads = staged / "files"
         downloads.mkdir(parents=True)
-        command("gh", "run", "download", run_id, "-D", str(downloads), cwd=root)
-        (staged / "SHA256SUMS").write_text(artifact_hashes(staged), encoding="utf-8")
+        command("gh", "run", "download", run_id, "--repo", repo, "-D", str(downloads), cwd=root)
+        checksums = artifact_hashes(staged)
+        manifests = verify_publisher_manifests(staged, checksums)
+        matched = {member for manifest in manifests for member in manifest["matchedMembers"]}
+        (staged / "SHA256SUMS").write_text(
+            "".join(f"{digest}  {name}\n" for name, digest in checksums.items()), encoding="utf-8",
+        )
+        provenance = {
+            "schemaVersion": 1, "repository": repo, "runId": run_id, "headSha": sha,
+            "publisherChecksums": "matched-listed-members" if manifests else "unavailable",
+            "publisherManifests": manifests,
+            "inventoryOnlyFileCount": len(checksums) - len(matched),
+        }
+        (staged / "artifact-provenance.json").write_text(
+            json.dumps(provenance, indent=2) + "\n", encoding="utf-8",
+        )
         staged.rename(target)
     return target
 
@@ -370,7 +434,13 @@ def main(argv=None):
             return watch_ci(root, args.run)
         else:
             target = download_artifact(root, args.run)
-            print(f"Downloaded artifacts to {target}\nChecksums: {target / 'SHA256SUMS'}")
+            provenance = target / "artifact-provenance.json"
+            evidence = json.loads(provenance.read_text(encoding="utf-8"))
+            print(f"Downloaded artifacts to {target}")
+            print(f"GitHub run: {evidence['repository']} #{evidence['runId']} at {evidence['headSha']}")
+            print(f"Publisher checksums: {evidence['publisherChecksums']}")
+            print(f"Local inventory: {target / 'SHA256SUMS'}")
+            print(f"Provenance: {provenance}")
     except KeyboardInterrupt:
         if args.action != "check":
             raise
