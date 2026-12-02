@@ -114,6 +114,7 @@ jobs:
       RUSTC_WRAPPER: sccache
       SCCACHE_GHA_ENABLED: "true"
       CARGO_INCREMENTAL: "0"
+      STEP_A_RECEIPTS: ${{ github.event_name == 'workflow_dispatch' && inputs.full_matrix && !inputs.linux_only && !inputs.test_filter && !inputs.vitest_files && matrix.os == 'ubuntu-22.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -229,7 +230,12 @@ jobs:
         if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Windows' }}
       - name: Check playback matching before desktop builds
         if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Linux' }}
-        run: python3 scripts/check_playback_matching.py
+        run: |
+          if [[ "$STEP_A_RECEIPTS" == true ]]; then
+            python3 scripts/produce_crate_qualification.py audits "$RUNNER_TEMP/step-a-receipts" --expected-sha "$GITHUB_SHA"
+          else
+            python3 scripts/check_playback_matching.py
+          fi
       - name: Check playback benchmark statistics
         if: ${{ !inputs.test_filter && !inputs.vitest_files }}
         run: python -m unittest discover -s scripts/performance -p "test_*.py"
@@ -363,8 +369,27 @@ jobs:
           mkdir -p "$fixture_dir"
           trap 'rm -f -- "$fixture_dir/sine-440hz.wav"' EXIT
           python scripts/release/test-native-playback-contract.py --write-fixture "$fixture_dir/sine-440hz.wav"
-          BURRATA_NATIVE_PLAYBACK_FIXTURE="$fixture_dir/sine-440hz.wav" \
-            cargo test --workspace --locked --color never | tee "$fixture_dir/suite.log"
+          export BURRATA_NATIVE_PLAYBACK_FIXTURE="$fixture_dir/sine-440hz.wav"
+          if [[ "$STEP_A_RECEIPTS" == true ]]; then
+            evidence="$RUNNER_TEMP/step-a-receipts"
+            status=0
+            python3 scripts/produce_crate_qualification.py native "$evidence" --expected-sha "$GITHUB_SHA" || status=$?
+            if [[ -f "$evidence/captures/app-tests.log" ]]; then
+              cp "$evidence/captures/app-tests.log" "$fixture_dir/suite.log"
+            fi
+            exit "$status"
+          fi
+          cargo test --workspace --locked --color never | tee "$fixture_dir/suite.log"
+      - name: Verify exact Step A command receipts
+        if: ${{ env.STEP_A_RECEIPTS == 'true' }}
+        run: python3 scripts/produce_crate_qualification.py verify "$RUNNER_TEMP/step-a-receipts" --expected-sha "$GITHUB_SHA"
+      - name: Retain exact Step A command receipts
+        if: ${{ always() && env.STEP_A_RECEIPTS == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: step-a-command-receipts-${{ github.sha }}
+          path: ${{ runner.temp }}/step-a-receipts/
+          if-no-files-found: warn
       - name: Decode native playback fixture without audio hardware
         shell: bash
         if: ${{ !cancelled() && steps.native_suite.outcome != 'skipped' }}
