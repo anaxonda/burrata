@@ -81,7 +81,7 @@ def check(run=subprocess.run, *, os_release=Path("/etc/os-release"), executable=
         mounted = [*bwrap, "--ro-bind", str(inputs), "/input"]
         checked([*mounted, "/usr/bin/test", "-r", "/input/mounted_imports.py"], "runner-probe-mount")
         try:
-            result = run([*mounted, "/usr/bin/python3", "-I", "-B", "/input/mounted_imports.py"],
+            result = run([*mounted, "--setenv", "ATSPI_NO_CACHE", "1", "/usr/bin/python3", "-I", "-B", "/input/mounted_imports.py"],
                          check=False, capture_output=True, timeout=8)
         except (OSError, subprocess.SubprocessError):
             raise Refused("runner-probe-process") from None

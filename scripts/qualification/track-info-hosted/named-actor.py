@@ -1,4 +1,5 @@
 """Run only named Track Info actions on the bound private accessibility tree."""
+from atspi_cache import refresh
 from collections import deque
 from portable_hash import sha256_stream
 import json
@@ -172,7 +173,7 @@ def application(pid):
 
 
 def root_identity(connection, root, pid, app_start):
-    root.clear_cache_single()
+    refresh(root)
     bus, path = root.app.bus_name, root.path
     peer = node_peer(connection, root)
     # Treat the fresh private-bus owner as authoritative and require the
@@ -384,7 +385,7 @@ class Actor:
             return None
 
         node = wait(available, code=lambda: reason)
-        node.clear_cache_single()
+        refresh(node)
         try:
             bind(self.pid, self.expected)
             self.verify_root()

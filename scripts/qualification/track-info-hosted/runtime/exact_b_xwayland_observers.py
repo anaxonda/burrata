@@ -7,6 +7,7 @@ import struct
 import subprocess
 import time
 
+from atspi_cache import refresh
 from exact_b_xwayland_boundary import Refused, check_frame
 from intake import downloads
 from exact_b_xwayland_owned_capture import capture
@@ -220,7 +221,7 @@ def observe_and_close(owned, *, root, verify, atspi, playback, expected_queue, r
         return True
 
     def read_structure(node, deadline):
-        bounded(deadline, node.clear_cache_single)
+        bounded(deadline, refresh, node)
         role = bounded(deadline, node.get_role)
         key = node.app.bus_name, node.path, role
         name = bounded(deadline, node.get_name)

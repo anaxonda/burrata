@@ -859,7 +859,7 @@ jobs:
     timeout-minutes: 16
     env:
       TRACK_INFO_REVIEWED_SHA: ${{ github.sha }}
-      TRACK_INFO_MANIFEST_SHA: 192aebefe21286f8c9350d972356abcb510462d5a5a6fa4b4898a7e0f9b008f9
+      TRACK_INFO_MANIFEST_SHA: 74eb1ccfdf8f92850a460474a285d3089e2dd84bd5c624c989174f95dccb3ec6
       TRACK_INFO_PRODUCT: ${{ github.workspace }}/product
     steps:
       - uses: actions/checkout@v7

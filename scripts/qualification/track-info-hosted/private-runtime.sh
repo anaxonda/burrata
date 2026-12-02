@@ -105,6 +105,7 @@ smoke = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(smoke)
 temp = Path("/state")
 env = dict(os.environ)
+env.pop("ATSPI_NO_CACHE", None)
 assert not (set(env) & {"DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS",
                         "DBUS_SYSTEM_BUS_ADDRESS", "PULSE_SERVER", "BURRATA_AUTOMATION_FILE"})
 for path in ("/home", "/run/user", "/run/dbus/system_bus_socket", "/dev/snd"):
@@ -238,7 +239,7 @@ set +e
   --chdir /state --setenv BURRATA_PRIVATE_UNIT "$unit" --setenv TRACK_INFO_REGISTRY "$registry" --setenv PATH /usr/bin:/bin --setenv LANG C.UTF-8 \
   --setenv HOME /state/home --setenv XDG_DATA_HOME /state/data --setenv XDG_CONFIG_HOME /state/config \
   --setenv XDG_CACHE_HOME /state/cache --setenv XDG_STATE_HOME /state/state \
-  --setenv XDG_RUNTIME_DIR /run/private --setenv TMPDIR /state/tmp \
+  --setenv XDG_RUNTIME_DIR /run/private --setenv TMPDIR /state/tmp --setenv ATSPI_NO_CACHE 1 \
   -- /usr/bin/python3 -I -B /input/run.py >"$stage/state/receipt" 2>/dev/null
 result=$?
 set -e

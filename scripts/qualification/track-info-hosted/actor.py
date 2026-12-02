@@ -7,6 +7,7 @@ import secrets
 import subprocess
 import time
 
+from atspi_cache import refresh
 from f58_packaged_track_checkpoint import record_track_phase
 import private_x_input_probe as x11
 from f58_b_readiness import readiness
@@ -87,7 +88,7 @@ def run_sequence(child, actor, playback, navigate):
     def verify(node):
         if node == actor.root:
             actor.verify_root()
-        node.clear_cache_single()
+        refresh(node)
         named.verify_peer(named.node_peer(actor.connection, node), actor.pid, actor.app_start)
 
     record_track_phase("track-info-selection")

@@ -1,6 +1,7 @@
 from contextlib import redirect_stdout
 import hashlib
 import io
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -8,12 +9,14 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from urllib.request import Request
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import runner_preflight as runner
 import mounted_imports as mounted
+from atspi_cache import refresh, require_fresh_reads
 
 FETCH = runpy.run_path(str(HERE / "artifact-archive.py"))
 
@@ -59,12 +62,26 @@ class Preflight(unittest.TestCase):
                 else:
                     check()
                     base = next(argv[:-1] for argv in calls if argv[-1] == "/usr/bin/true")
-                    self.assertEqual(calls[-1][:-4], calls[-2][:-3])
+                    self.assertEqual(calls[-1][:-7], calls[-2][:-3])
+                    self.assertEqual(calls[-1][-7:-4], ["--setenv", "ATSPI_NO_CACHE", "1"])
                     self.assertEqual(calls[-1][:len(base)], base)
                     self.assertIn("--unshare-all", calls[-1])
                     self.assertIn("--ro-bind", calls[-1])
                     self.assertEqual(calls[-1][-1], "/input/mounted_imports.py")
                     self.assertTrue(any("stage-python.sh" in argv[1] for argv in calls if len(argv) > 1))
+
+    def test_atspi_cache_uses_single_node_or_requires_uncached_client(self):
+        cleared = []
+        modern = SimpleNamespace(clear_cache_single=lambda: cleared.append(True))
+        legacy = SimpleNamespace(clear_cache=lambda: self.fail("recursive clear"))
+        with patch.dict(os.environ, {"ATSPI_NO_CACHE": "0"}):
+            refresh(modern)
+            with self.assertRaisesRegex(RuntimeError, "^atspi-cache-policy$"):
+                refresh(legacy)
+        with patch.dict(os.environ, {"ATSPI_NO_CACHE": "1"}):
+            require_fresh_reads(legacy)
+            refresh(legacy)
+        self.assertEqual(cleared, [True])
 
     def test_probe_reports_first_fixed_failure_without_exception_details(self):
         def fail():

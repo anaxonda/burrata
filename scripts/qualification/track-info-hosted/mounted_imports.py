@@ -27,9 +27,13 @@ def accessibility():
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi
+    sys.path.insert(0, "/input")
+    from atspi_cache import require_fresh_reads
+
+    require_fresh_reads(Atspi.Accessible)
     assert all(callable(method) for method in (
         Atspi.Accessible.get_child_count, Atspi.Accessible.get_child_at_index,
-        Atspi.Accessible.clear_cache_single, Atspi.Accessible.get_attributes,
+        Atspi.Accessible.get_attributes,
         Atspi.Text.get_text, Atspi.StateSet.contains))
 
 
@@ -40,7 +44,6 @@ def x11():
 
 
 def imports():
-    sys.path.insert(0, "/input")
     for name in ("exact_b_escape_actor", "f58_private_focus_worker", "track_b_observe_actor",
                  "exact_b_xwayland_observers", "exact_b_xwayland_owned_capture",
                  "observer", "seam", "gate_record", "stopped", "bootstrap_evidence", "panel_evidence"):
