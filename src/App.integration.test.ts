@@ -5611,6 +5611,49 @@ describe("saved recording navigation", () => {
     }
   });
 
+  it("binds each activity progress description to its visible job status after sorting", async () => {
+    downloadJobs = ([
+      { id: "job done", title: "Zulu synthetic saved", state: "completed", progress: 100 },
+      { id: "job / active", title: "Alpha synthetic retry", state: "downloading", progress: 37 },
+      { id: "another job", title: "Alpha synthetic retry", state: "downloading", progress: 19 },
+    ] as const).map(({ id, title, state, progress }) => {
+      const track = { ...savedTrack, id: `track-${id}`, title };
+      return { id, track, candidate: youtubeCandidate(track), state, progress,
+        createdAt: "2026-10-01T12:00:00Z", outputProfile: "source", formatId: null } satisfies DownloadJob;
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    await openDownloadActivityFromLibrary();
+    document.querySelector<HTMLButtonElement>('[aria-label="View all downloads"]')!.click();
+    await settle();
+
+    const titles = () => [...document.querySelectorAll(".queue .job strong")].map(node => node.textContent);
+    const descriptions = () => Object.fromEntries(
+      [...document.querySelectorAll<HTMLProgressElement>(".queue .job progress")].map(progress => {
+        const reference = progress.getAttribute("aria-describedby");
+        expect(reference).toBeTruthy();
+        const status = document.getElementById(reference!);
+        expect(status?.closest(".job")).toBe(progress.closest(".job"));
+        expect(status?.tagName).toBe("SMALL");
+        expect(progress.getAttribute("aria-label")).toBe("Alpha synthetic retry download progress");
+        expect(status?.textContent?.replace(/\s*·\s*/g, " · ")).toBe(`Downloading · ${progress.value}%`);
+        return [progress.value, reference];
+      }),
+    );
+    expect(titles()[0]).toBe("Zulu synthetic saved");
+    const before = descriptions();
+    expect(Object.keys(before)).toEqual(["19", "37"]);
+    expect(before[19]).not.toBe(before[37]);
+
+    const sort = document.querySelector<HTMLSelectElement>('[aria-label="Sort download jobs"]')!;
+    sort.value = "title";
+    sort.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(titles()).toEqual(["Alpha synthetic retry", "Alpha synthetic retry", "Zulu synthetic saved"]);
+    expect(descriptions()).toEqual(before);
+  });
+
   it("opens the full download history and virtualizes later job actions with stable identity", async () => {
     downloadJobs = Array.from({ length: 500 }, (_, index) => {
       const track = { ...savedTrack, id: `history-track-${index}`, title: `Historical job ${index}` };
