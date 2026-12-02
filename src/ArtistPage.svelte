@@ -1762,7 +1762,7 @@
                   {/if}
                 {/each}
                 {#if onBrowseArtistProvider}
-                  {#each artistSearchProviders.filter(provider => provider.enabled !== false) as provider (provider.id)}
+                  {#each artistSearchProviders as provider (provider.id)}
                     {#if provider.id !== selectedArtist.artist.provider}
                       <button onclick={() => void onBrowseArtistProvider?.(selectedArtist!.name, provider.id)}>Find on {provider.name}</button>
                     {/if}
