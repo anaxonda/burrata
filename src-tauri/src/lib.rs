@@ -10097,26 +10097,32 @@ async fn list_assets_for_paths(
         .await
         .map_err(|error| error.to_string())?
 }
+fn registered_asset_presence_for_paths(
+    store: &storage::Store,
+    paths: &[String],
+) -> Result<Vec<TrackInfoFile>> {
+    let mut seen = std::collections::HashSet::new();
+    // The Store accepts at most 200 paths and returns newest registrations first.
+    store.list_assets_for_paths(paths).map(|files| {
+        files
+            .into_iter()
+            .filter(|asset| seen.insert(asset.path.clone()))
+            .map(track_info_file)
+            .collect()
+    })
+}
+
 #[tauri::command]
 async fn list_asset_presence_for_paths(
     state: State<'_, AppState>,
     paths: Vec<String>,
 ) -> Result<Vec<TrackInfoFile>> {
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        let mut seen = std::collections::HashSet::new();
-        // The Store accepts at most 200 paths and returns newest registrations first.
-        store.list_assets_for_paths(&paths).map(|files| {
-            files
-                .into_iter()
-                .filter(|asset| seen.insert(asset.path.clone()))
-                .map(track_info_file)
-                .collect()
-        })
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || registered_asset_presence_for_paths(&store, &paths))
+        .await
+        .map_err(|error| error.to_string())?
 }
+
 #[tauri::command]
 async fn list_assets_by_ids(
     state: State<'_, AppState>,
