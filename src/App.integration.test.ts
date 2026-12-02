@@ -684,15 +684,14 @@ beforeEach(() => {
       case "public_spotify_duration_repair_running": return false;
       case "playlist_watcher_running": return playlistWatcherHealthy;
       case "migrate_native_playback": {
-        if (nativePlaybackSnapshot) return nativePlaybackSnapshot;
-        if (!args?.legacy) return {migrationRequired:true};
+        if (nativePlaybackSnapshot) return {...nativePlaybackSnapshot,recoveryMode:"normal"};
+        if (!args?.legacy) return {migrationRequired:true,recoveryMode:"normal"};
         const legacy = args.legacy as {tracks:Track[];entryIds:string[];index:number;position:number;volume:number;repeat:string;shuffle:boolean;queueLoudnessContexts?:NativePlaybackSnapshot["queueLoudnessContexts"]};
         const track = legacy.tracks[legacy.index] ?? null;
         nativePlaybackSnapshot = makeNativeSnapshot({queue:legacy.tracks,queueEntryIds:legacy.entryIds,queueRevision:0,currentIndex:legacy.index,
           track,trackId:track?.id??null,entryId:legacy.entryIds[legacy.index]??null,status:track?"paused":"idle",position:legacy.position,volume:legacy.volume,repeat:legacy.repeat,shuffle:legacy.shuffle,queueLoudnessContexts:legacy.queueLoudnessContexts});
-        return nativePlaybackSnapshot;
+        return {...nativePlaybackSnapshot,recoveryMode:"normal"};
       }
-      case "get_playback_recovery_mode": return "normal";
       case "get_playback_snapshot": return nativePlaybackSnapshot ?? makeNativeSnapshot();
       case "get_backup_frontend_preferences": return null;
       case "ack_backup_frontend_preferences": return "acknowledged";
@@ -1747,6 +1746,38 @@ describe("saved library navigation", () => {
 });
 
 describe("selected playback restore startup gate", () => {
+  it("opens safe playback from the existing probe without submitting a legacy migration", async () => {
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "migrate_native_playback") return {recoveryMode:"safe"};
+      return original(command, args);
+    });
+    const instance = mount(App, {target:document.body});
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    const calls = mocks.call.mock.calls;
+    expect(calls.filter(([command])=>command==="migrate_native_playback"))
+      .toEqual([["migrate_native_playback",{legacy:null}]]);
+    expect(calls.findIndex(([command])=>command==="get_playback_snapshot"))
+      .toBeGreaterThan(calls.findIndex(([command])=>command==="migrate_native_playback"));
+    expect(document.querySelector('[aria-label="Playback recovery"]')).not.toBeNull();
+  });
+
+  it("keeps desktop playback startup gated when the probe omits recovery mode", async () => {
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "migrate_native_playback") return {migrationRequired:true};
+      return original(command, args);
+    });
+    const instance = mount(App, {target:document.body});
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    expect(mocks.call.mock.calls.filter(([command])=>command==="migrate_native_playback"))
+      .toEqual([["migrate_native_playback",{legacy:null}]]);
+    expect(mocks.call.mock.calls.some(([command])=>command==="get_playback_snapshot")).toBe(false);
+    expect(document.querySelector<HTMLElement>(".app-shell")?.inert).toBe(true);
+  });
+
   it("retains an interrupted migration and retries its exact queue and playhead", async () => {
     const queue = {tracks:[savedTrack,savedTrack],entryIds:["first","second"],currentIndex:1,repeat:"all"};
     localStorage.setItem("burrata.playback-queue.v1",JSON.stringify(queue));

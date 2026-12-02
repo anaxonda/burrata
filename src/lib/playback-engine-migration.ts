@@ -31,6 +31,12 @@ export function queueForEngineMigration(snapshot: NativePlaybackSnapshot & {
   };
 }
 
+type NativeMigrationReply = (NativePlaybackSnapshot & {
+  recoveryMode: "normal";
+  migrationRequired?: false;
+}) | { recoveryMode: "normal"; migrationRequired: true }
+  | { recoveryMode: "safe" };
+
 /** Read legacy storage before any Native snapshot can overwrite it. SQLite's
  * engine receipt is authoritative; browser markers from earlier builds are not. */
 export async function migrateNativePlayback(
@@ -38,9 +44,11 @@ export async function migrateNativePlayback(
   storage: Pick<Storage, "getItem">,
   controls: { volume: number; shuffle: boolean },
   captured?: { queue: PlaybackQueueSnapshot; position: number },
-): Promise<NativePlaybackSnapshot> {
+): Promise<NativeMigrationReply> {
   // A Native owner must not depend on readable legacy browser storage.
-  const current = await invoke<NativePlaybackSnapshot & { migrationRequired?: boolean }>("migrate_native_playback", { legacy: null });
+  const current = await invoke<NativeMigrationReply>("migrate_native_playback", { legacy: null });
+  if (current?.recoveryMode === "safe") return current;
+  if (current?.recoveryMode !== "normal") throw new Error("Playback recovery mode unavailable");
   if (!current.migrationRequired) return current;
   const { loadPlaybackQueue } = await import("./playback-queue");
   const { chapterRelativePosition } = await import("./chapters");
@@ -61,10 +69,14 @@ export async function migrateNativePlayback(
       }
     } catch { /* A corrupt bookmark does not invalidate a complete queue. */ }
   }
-  return invoke<NativePlaybackSnapshot>("migrate_native_playback", { legacy: {
+  const committed = await invoke<NativeMigrationReply>("migrate_native_playback", { legacy: {
     tracks: queue.tracks, entryIds, index: queue.currentIndex,
     currentEntryId: entryIds[queue.currentIndex] ?? null, queueRevision: 0,
     position, ...controls, repeat: queue.repeat,
     ...(queue.queueLoudnessContexts ? { queueLoudnessContexts: queue.queueLoudnessContexts } : {}),
   } });
+  if (committed?.recoveryMode !== "normal" || committed.migrationRequired) {
+    throw new Error("Playback migration did not return a normal-mode receipt");
+  }
+  return committed;
 }

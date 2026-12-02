@@ -1,7 +1,7 @@
 [[permission]]
 identifier = "allow-local-playback-recovery"
-description = "Allows the desktop shell to read recovery mode and resume its current recovered occurrence."
-commands.allow = ["get_playback_recovery_mode", "play_recovered_occurrence"]
+description = "Allows the desktop shell to resume its current recovered occurrence."
+commands.allow = ["play_recovered_occurrence"]
 
 [[permission]]
 identifier = "allow-local-durable-checkpoint"

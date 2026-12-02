@@ -3964,13 +3964,22 @@ impl PlaybackService {
     /// becomes the durable migration receipt in the same SQLite transaction.
     /// Legacy browser storage is deliberately left intact for interrupted retries.
     pub async fn migrate_native_playback(&self, legacy: Value) -> Result<Value, String> {
+        if self.recovery_mode() == RecoveryMode::Safe {
+            return if legacy.is_null() {
+                Ok(json!({"recoveryMode":"safe"}))
+            } else {
+                Err("Legacy playback migration is unavailable during safe recovery".into())
+            };
+        }
         // A staged restore is installed before a new PlaybackService is built.
-        migrate_only_if_pending(
+        let mut response = migrate_only_if_pending(
             &self.inner.migration_pending,
             || self.snapshot(),
             self.migrate_pending_native_playback(legacy),
         )
-        .await
+        .await?;
+        response["recoveryMode"] = json!("normal");
+        Ok(response)
     }
 
     async fn migrate_pending_native_playback(&self, legacy: Value) -> Result<Value, String> {

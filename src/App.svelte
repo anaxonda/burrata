@@ -8693,12 +8693,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const restorePlayback = async () => {
       playbackStartupError = null;
       try {
-        const mode = await call<"normal" | "safe">("get_playback_recovery_mode");
+        const startup = await timeStartupStep("playback.migrate", () => migrateNativePlayback(call, backupStartupReadStorage, {volume,shuffle:shuffleEnabled}, restored ? {queue:restored.snapshot(),position} : undefined));
         if (disposed) return;
-        if (mode !== "normal" && mode !== "safe") throw new Error("Playback recovery mode unavailable");
-        recoveryMode = mode;
-        if (mode === "normal") await timeStartupStep("playback.migrate", () => migrateNativePlayback(call, backupStartupReadStorage, {volume,shuffle:shuffleEnabled}, restored ? {queue:restored.snapshot(),position} : undefined));
-        if (disposed) return;
+        recoveryMode = startup.recoveryMode;
         await timeStartupStep("playback.nativeInit", () => nativeBridge.initialize(snapshot => {
           if (!disposed) applyNativeSnapshot(snapshot);
         }, event => { if (!disposed) applyNativePosition(event); }));

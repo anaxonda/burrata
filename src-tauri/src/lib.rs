@@ -4518,14 +4518,6 @@ async fn submit_durable_checkpoint(
 }
 
 #[tauri::command]
-fn get_playback_recovery_mode(state: State<'_, AppState>) -> &'static str {
-    match state.playback.recovery_mode() {
-        recovery_mode::RecoveryMode::Normal => "normal",
-        recovery_mode::RecoveryMode::Safe => "safe",
-    }
-}
-
-#[tauri::command]
 async fn play_recovered_occurrence(
     state: State<'_, AppState>,
     entry_id: String,
@@ -11514,7 +11506,7 @@ pub fn run() {
             inspect_backup, consume_import_drop, create_backup, estimate_backup, get_backup_job, get_active_backup_job, cancel_backup_job, restore_backup, get_restore_work_policy, review_restored_automatic_work, choose_backup_restore_root, get_backup_schedule, set_backup_schedule, choose_backup_schedule_destination, get_backup_frontend_preferences, ack_backup_frontend_preferences, get_backup_playback_restore, ack_backup_playback_restore,
             get_release_setup, complete_release_setup, check_library_files, pick_directory, preview_relocate_assets, relocate_assets, undo_relocate_assets, get_relocate_assets_undo, repair_soulseek_metadata, get_radio_recognition, set_radio_recognition, choose_music_directory,
             migrate_native_playback, get_playback_snapshot, playback_command,
-            get_playback_recovery_mode, play_recovered_occurrence,
+            play_recovered_occurrence,
             offer_durable_checkpoint_token, submit_durable_checkpoint,
             get_browser_install_status, register_browser_host, unregister_browser_host,
             get_subsonic_status, connect_subsonic, disconnect_subsonic, set_subsonic_preferences,
