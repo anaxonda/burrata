@@ -115,6 +115,7 @@
     "allow-redownload-legacy-chapters",
     "allow-get-asset-by-id",
     "allow-list-assets-for-paths",
+    "allow-list-asset-presence-for-paths",
     "allow-list-assets-by-ids",
     "allow-list-asset-artist-matches-page",
     "allow-list-artist-local-assets-page",

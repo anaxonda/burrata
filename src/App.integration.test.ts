@@ -326,6 +326,29 @@ async function openDownloadActivityFromLibrary() {
   activity!.click();
   await settle();
 }
+function observeDownloadActivity(visible: (index: number) => boolean = () => true) {
+  let matches = visible;
+  let notify: IntersectionObserverCallback | undefined;
+  const activityRows = new Set<Element>();
+  const publish = () => notify?.([...activityRows].map((target, index) => ({
+    target, isIntersecting: matches(index),
+  }) as IntersectionObserverEntry), {} as IntersectionObserver);
+  vi.stubGlobal("IntersectionObserver", class {
+    private activity: boolean;
+    constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+      this.activity = options?.root instanceof Element && options.root.classList.contains("activity-list");
+      if (this.activity) notify = callback;
+    }
+    observe(node: Element) {
+      if (!this.activity) return;
+      activityRows.add(node);
+      if (activityRows.size === 1) queueMicrotask(publish);
+    }
+    unobserve(node: Element) { if (this.activity) activityRows.delete(node); }
+    disconnect() { if (this.activity) activityRows.clear(); }
+  });
+  return (next: (index: number) => boolean) => { matches = next; publish(); };
+}
 function lastCallOf(command: string) { const calls = mocks.call.mock.calls.filter(([name]) => name === command); return calls[calls.length - 1]; }
 function collectionCard(name = "Saved Collection"): HTMLButtonElement {
   return [...document.querySelectorAll<HTMLButtonElement>(".collection-card")]
@@ -5612,6 +5635,7 @@ describe("saved recording navigation", () => {
   });
 
   it("refreshes visible Downloads badges from the current registered file hash", async () => {
+    observeDownloadActivity();
     const job = { id: "tagging-download", track: savedTrack, candidate: youtubeCandidate(savedTrack),
       state: "downloading", progress: 37, createdAt: "2026-10-01T12:00:00Z",
       outputProfile: "source", formatId: null } satisfies DownloadJob;
@@ -5623,14 +5647,15 @@ describe("saved recording navigation", () => {
     });
     const prior = tag("prior-hash", "applied");
     let tagging = [prior];
-    const available = { trackId: savedTrack.id, localAvailability: "available", assetId: asset.id, localPath: outputPath };
-    let presence: { trackId: string; localAvailability: string; assetId: string; localPath: string | null }[] = [available];
+    let presence = "present";
     const transferring = { ...job, id: "background-transfer" };
     downloadJobs = [job, transferring];
     const original = mocks.call.getMockImplementation()!;
     mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
       if (command === "get_autotag_jobs") return tagging;
-      if (command === "check_downloads_page") return presence;
+      if (command === "list_asset_presence_for_paths") {
+        return savedAssets.filter(row => (args?.paths as string[]).includes(row.path)).map(row => ({ ...row, presence }));
+      }
       return original(command, args);
     });
     const instance = mount(App, { target: document.body });
@@ -5646,7 +5671,7 @@ describe("saved recording navigation", () => {
     downloadJobs = [published, transferring];
     eventHandlers.get("download-progress")!({ event: "download-progress", id: 1, payload: published });
     await settle();
-    expect(mocks.call).toHaveBeenCalledWith("list_assets_for_paths", { paths: [outputPath] });
+    expect(mocks.call).toHaveBeenCalledWith("list_asset_presence_for_paths", { paths: [outputPath] });
     expect(activity()).not.toContain("Tagged");
 
     const emitTag = async (hash: string, status: string) => {
@@ -5667,9 +5692,7 @@ describe("saved recording navigation", () => {
     expect(activity()).toContain("Recognized tags applied");
     expect(activity()).not.toContain("Tagged");
 
-    const assetReads = () => mocks.call.mock.calls.filter(([command]) => command === "list_assets_for_paths").length;
-    const presenceReads = () => mocks.call.mock.calls.filter(([command]) => command === "check_downloads_page").length;
-    const beforeRefresh = assetReads();
+    const presenceReads = () => mocks.call.mock.calls.filter(([command]) => command === "list_asset_presence_for_paths").length;
     const beforeProbe = presenceReads();
     for (const progress of [71, 83, 99]) {
       eventHandlers.get("download-progress")!({
@@ -5678,27 +5701,22 @@ describe("saved recording navigation", () => {
     }
     eventHandlers.get("download-progress")!({ event: "download-progress", id: 3, payload: { ...published } });
     await settle();
-    expect(assetReads()).toBe(beforeRefresh);
     expect(presenceReads()).toBe(beforeProbe);
 
     document.querySelector<HTMLButtonElement>('[aria-label="Refresh downloads"]')!.click();
     await settle();
-    expect(assetReads()).toBe(beforeRefresh + 1);
+    expect(presenceReads()).toBe(beforeProbe + 1);
     expect(activity()).toContain("Recognized tags applied");
 
     const refresh = async () => {
       document.querySelector<HTMLButtonElement>('[aria-label="Refresh downloads"]')!.click();
       await settle();
     };
-    for (const unconfirmed of [
-      [{ ...available, localAvailability: "missing", localPath: null }],
-      [],
-      [{ ...available, assetId: "alternate", localPath: "/music/alternate.flac" }],
-    ]) {
+    for (const unconfirmed of ["missing", "unverified"]) {
       presence = unconfirmed;
       await refresh();
       expect(activity()).not.toContain("Recognized tags applied");
-      presence = [available];
+      presence = "present";
       await refresh();
       expect(activity()).toContain("Recognized tags applied");
     }
@@ -5708,6 +5726,7 @@ describe("saved recording navigation", () => {
   });
 
   it("keeps the latest Download Activity Autotag response for an identical hash", async () => {
+    observeDownloadActivity();
     const outputPath = "/music/same-hash.flac";
     const asset = { id: "same-hash-asset", recordingId: savedTrack.id, path: outputPath,
       hash: "unchanged-hash", track: savedTrack, sourceCodec: "flac", finalCodec: "flac", processing: "complete" };
@@ -5720,8 +5739,7 @@ describe("saved recording navigation", () => {
     const original = mocks.call.getMockImplementation()!;
     mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
       if (command === "get_autotag_jobs") return getJobs();
-      if (command === "check_downloads_page") return [{ trackId: savedTrack.id, localAvailability: "available",
-        assetId: asset.id, localPath: outputPath }];
+      if (command === "list_asset_presence_for_paths") return [{ ...asset, presence: "present" }];
       return original(command, args);
     });
     const instance = mount(App, { target: document.body });
@@ -5745,6 +5763,98 @@ describe("saved recording navigation", () => {
     await settle();
     expect(activity()).toContain("Retrying tag lookup");
     expect(activity()).not.toContain("Tagging failed");
+  });
+
+  it("probes the visible activity window beyond 200 jobs and qualifies both files of one recording", async () => {
+    const setVisible = observeDownloadActivity(index => index < 2);
+    const assets = ["preferred", "other"].map(name => ({
+      id: name, recordingId: savedTrack.id, path: `/music/${name}.flac`, hash: `hash-${name}`,
+      track: savedTrack, sourceCodec: "flac", finalCodec: "flac", processing: "complete", presence: "present",
+    }));
+    const completed = (id: string, outputPath: string): DownloadJob => ({
+      id, track: { ...savedTrack, title: id, assetId: assets[0].id }, candidate: youtubeCandidate(savedTrack),
+      state: "completed", progress: 100, outputPath, createdAt: "2026-10-01T12:00:00Z",
+      outputProfile: "source", formatId: null,
+    });
+    downloadJobs = [
+      ...Array.from({ length: 205 }, (_, index) => completed(`old-window-${index}`, `/music/window-${index}.flac`)),
+      completed("Preferred output", assets[0].path),
+      completed("Nonpreferred output", assets[1].path),
+      completed("Duplicate path", assets[1].path),
+    ];
+    let releaseFirst: ((rows: typeof assets) => void) | undefined;
+    let probeCount = 0;
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_autotag_jobs") return assets.map(asset => ({
+        assetId: asset.id, inputHash: asset.hash, status: "applied", version: "autotag-v1", candidates: [],
+      }));
+      if (command === "list_asset_presence_for_paths") {
+        if (++probeCount === 1) return new Promise<typeof assets>(resolve => { releaseFirst = resolve; });
+        return assets.filter(asset => (args?.paths as string[]).includes(asset.path));
+      }
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    await openDownloadActivityFromLibrary();
+    expect(lastCallOf("list_asset_presence_for_paths")?.[1]).toEqual({ paths: ["/music/window-0.flac", "/music/window-1.flac"] });
+    setVisible(index => index >= 205);
+    await settle();
+    expect(probeCount).toBe(1);
+    releaseFirst!([]);
+    await settle();
+    expect(probeCount).toBe(2);
+    expect(lastCallOf("list_asset_presence_for_paths")?.[1]).toEqual({ paths: assets.map(asset => asset.path).sort() });
+    const rows = [...document.querySelectorAll(".activity-job")];
+    expect(rows[205].textContent).toContain("Tagged");
+    expect(rows[206].textContent).toContain("Tagged");
+    expect(rows[207].textContent).toContain("Tagged");
+    expect(rows[0].textContent).not.toContain("Tagged");
+    expect(mocks.call).not.toHaveBeenCalledWith("check_downloads_page", { trackIds: [savedTrack.id] });
+  });
+
+  it("merges newer download events into a delayed manual activity refresh", async () => {
+    observeDownloadActivity();
+    const job = { id: "download-refresh-race", track: { ...savedTrack, title: "Completing output" },
+      candidate: youtubeCandidate(savedTrack), state: "downloading", progress: 37,
+      createdAt: "2026-10-01T12:00:00Z", outputProfile: "source", formatId: null } satisfies DownloadJob;
+    downloadJobs = [job];
+    const outputPath = "/music/completed-during-refresh.flac";
+    const file = { id: "published-asset", path: outputPath, hash: "published-hash", presence: "present" };
+    let releaseSnapshot: ((jobs: DownloadJob[]) => void) | undefined;
+    let deferSnapshot = false;
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "list_jobs" && deferSnapshot) return new Promise<DownloadJob[]>(resolve => { releaseSnapshot = resolve; });
+      if (command === "list_asset_presence_for_paths") return (args?.paths as string[]).includes(outputPath) ? [file] : [];
+      if (command === "get_autotag_jobs") return [{
+        assetId: file.id, inputHash: file.hash, status: "applied", version: "autotag-v1", candidates: [],
+      }];
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    await openDownloadActivityFromLibrary();
+    deferSnapshot = true;
+    document.querySelector<HTMLButtonElement>('[aria-label="Refresh downloads"]')!.click();
+    await settle();
+    expect(releaseSnapshot).toBeDefined();
+    const emit = (payload: DownloadJob) => eventHandlers.get("download-progress")!({ event: "download-progress", id: 1, payload });
+    emit({ ...job, state: "completed", progress: 100, outputPath });
+    emit({ ...job, id: "arrived-during-refresh", track: { ...job.track, title: "Newly queued output" } });
+    await settle();
+    releaseSnapshot!([job]);
+    await settle();
+    const rows = [...document.querySelectorAll(".activity-job")];
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain("Newly queued output");
+    expect(rows[1].querySelector(".state-label")?.textContent).toBe("Saved to library");
+    expect(rows[1].textContent).toContain("Tagged");
+    expect(rows[1].querySelector(".show-file")).not.toBeNull();
+    expect(lastCallOf("list_asset_presence_for_paths")?.[1]).toEqual({ paths: [outputPath] });
   });
 
   it("binds each activity progress description to its visible job status after sorting", async () => {

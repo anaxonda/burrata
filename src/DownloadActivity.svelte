@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { downloadStateLabel as stateLabel, downloadSourceLabel as sourceLabel, downloadPeer as peer, downloadTitle as title, downloadTransferDetail } from "./lib/download-display";
   import type { DownloadJob } from "./lib/types";
 
@@ -13,6 +14,7 @@
     onReviewTags,
     onFindSource,
     onViewAll,
+    onVisiblePaths,
   }: {
     jobs: DownloadJob[];
     onClose: () => void;
@@ -24,7 +26,56 @@
     onReviewTags?: (assetId: string) => void;
     onFindSource?: (job: DownloadJob) => void;
     onViewAll?: () => void;
+    onVisiblePaths?: (paths: string[]) => void;
   } = $props();
+
+  let visibleJobs = $state.raw(new Set<string>());
+  let activityList = $state<HTMLDivElement>();
+  let observer: IntersectionObserver | undefined;
+  const observedJobs = new Map<Element, string>();
+
+  $effect(() => {
+    if (!activityList || typeof IntersectionObserver !== "function") return;
+    observer = new IntersectionObserver(entries => {
+      const visible = new Set(visibleJobs);
+      for (const entry of entries) {
+        const id = observedJobs.get(entry.target);
+        if (id === undefined) continue;
+        if (entry.isIntersecting) visible.add(id);
+        else visible.delete(id);
+      }
+      visibleJobs = visible;
+    }, { root: activityList });
+    for (const node of observedJobs.keys()) observer.observe(node);
+    return () => {
+      observer?.disconnect();
+      observer = undefined;
+    };
+  });
+
+  function observeJob(node: HTMLElement, jobId: string) {
+    observedJobs.set(node, jobId);
+    observer?.observe(node);
+    return {
+      destroy() {
+        observer?.unobserve(node);
+        observedJobs.delete(node);
+        if (visibleJobs.has(jobId)) {
+          const visible = new Set(visibleJobs);
+          visible.delete(jobId);
+          visibleJobs = visible;
+        }
+      },
+    };
+  }
+
+  $effect(() => {
+    const paths = new Set<string>();
+    for (const job of jobs) {
+      if (visibleJobs.has(job.id) && job.outputPath) paths.add(job.outputPath);
+    }
+    untrack(() => onVisiblePaths?.([...paths].sort()));
+  });
 
   function fallbackFrom(job: DownloadJob): string {
     const attempts = (job.track.provenance as Record<string,unknown>)?.downloadFallbackAttempts;
@@ -57,9 +108,9 @@
     </div>
   </header>
 
-  <div class="activity-list">
+  <div class="activity-list" bind:this={activityList}>
     {#each jobs as job (job.id)}
-      <article class="activity-job" class:failed={job.state === "failed"}>
+      <article use:observeJob={job.id} class="activity-job" class:failed={job.state === "failed"}>
         <strong class="job-title">{title(job)}</strong>
         <p class="job-artist">{job.track.artist || "Artist not identified"}</p>
         {#if job.track.version}<p class="job-version">{job.track.version}</p>{/if}

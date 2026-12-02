@@ -265,6 +265,7 @@ const COMMANDS: &[&str] = &[
     "redownload_legacy_chapters",
     "get_asset_by_id",
     "list_assets_for_paths",
+    "list_asset_presence_for_paths",
     "list_assets_by_ids",
     "list_asset_artist_matches_page",
     "list_artist_local_assets_page",

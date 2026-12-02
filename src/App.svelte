@@ -255,8 +255,11 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   let showPortableHistory = $state(false);
   let downloadSubmitting = $state(false);
   let downloadFiles = $state<LocalAsset[]>([]);
-  let downloadAssetsByJob = $state<Record<string, LocalAsset>>({});
-  let downloadAssetRequest = 0;
+  let downloadPresenceByPath = $state.raw(new Map<string, TrackInfoFile>());
+  let visibleDownloadPaths: string[] = [];
+  let pendingDownloadPresence: string[] | null = null;
+  let downloadPresenceReading = false;
+  let downloadJobRefresh: Map<string, DownloadJob> | null = null;
   let autotagReviewAsset = $state<LocalAsset | null>(null);
   let detailAssets = $state<LocalAsset[]>([]);
   let pageFilesByTrack = $state<Record<string, LocalAsset[]>>({});
@@ -273,13 +276,13 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
       ?? filesForTrack(track)[0] ?? null;
   }
   function filesForTrack(track: Track) { return pageFilesByTrack[track.id] ?? detailFilesByTrack[track.id] ?? scopedAssetsByRecording.get(track.id) ?? []; }
-  async function fetchTrackInfoFiles(trackId: string): Promise<import("./lib/types").TrackInfoFile[]> {
+  async function fetchTrackInfoFiles(trackId: string): Promise<TrackInfoFile[]> {
     try {
-      const infoFiles = await call<import("./lib/types").TrackInfoFile[]>("list_track_info_files", { trackId });
+      const infoFiles = await call<TrackInfoFile[]>("list_track_info_files", { trackId });
       if (Array.isArray(infoFiles)) return infoFiles;
     } catch { /* Fall through to legacy list_track_files when the command is unavailable. */ }
     const legacy = await call<LocalAsset[]>("list_track_files", { trackId });
-    return Array.isArray(legacy) ? legacy as import("./lib/types").TrackInfoFile[] : [];
+    return Array.isArray(legacy) ? legacy as TrackInfoFile[] : [];
   }
   async function syncTrackFilesAfterChange(track: Track) {
     invalidateLegacyArtistAssets();
@@ -421,6 +424,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     Candidate,
     Collection,
     DownloadJob,
+    TrackInfoFile,
     Settings, PlaylistContext,
     Dependency,
     LocalAsset,
@@ -1125,8 +1129,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   async function loadAutotagState() {
     if(!desktop())return;
     const request = ++autotagStateRequest;
-    if (showDownloads) await untrack(refreshDownloadAssets).catch(() => {});
-    if (request !== autotagStateRequest) return;
+    if (showDownloads) untrack(requestDownloadPresence);
     const [settings, taggingJobs] = await Promise.all([
       call<typeof autotagSettings>("get_autotag_settings"),
       call<AutotagJob[]>("get_autotag_jobs"),
@@ -4587,8 +4590,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   const currentTagJob = $derived(autotagJobs.find(job=>job.assetId===autotagReviewId));
   const currentTagAsset = $derived(autotagReviewAsset?.id===autotagReviewId ? autotagReviewAsset : assets.find(asset=>asset.id===autotagReviewId));
   const downloadTagStatuses = $derived.by(()=>Object.fromEntries(jobs.flatMap(job=>{
-    const asset = downloadAssetsByJob[job.id];
-    if (!asset?.hash || asset.path !== job.outputPath) return [];
+    const asset = job.outputPath ? downloadPresenceByPath.get(job.outputPath) : undefined;
+    if (asset?.presence !== "present" || !asset.hash) return [];
     const tagging=autotagJobs.find(item=>item.assetId===asset.id && item.inputHash===asset.hash);if(!tagging)return[];
     const status=tagging.status;
     const review=["review","approved","no_match","failed","retry","recognition_applied"].includes(status);
@@ -5702,7 +5705,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     }
   }
   const visibleSummaryTrackId = $derived(showPlayingInfo ? (infoTrack ?? playingTrack)?.id ?? null : null);
-  let trackInfoFiles = $state<{ trackId: string; files: import("./lib/types").TrackInfoFile[] } | null>(null);
+  let trackInfoFiles = $state<{ trackId: string; files: TrackInfoFile[] } | null>(null);
   let trackInfoFileRevision = $state(0);
   let trackInfoFileOwner: { trackId: string; pendingAutotag: Set<string> } | null = null;
 
@@ -7406,7 +7409,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           outputProfile,
         },
       });
-      jobs = [job, ...jobs.filter((item) => item.id !== job.id)];
+      rememberDownloadJob(job);
       setNotice("Added to download queue.");
       downloadRequest++;
       downloadTrack = null;
@@ -7618,7 +7621,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
               outputProfile: profile,
             },
           });
-          jobs = [job, ...jobs.filter((j) => j.id !== job.id)];
+          rememberDownloadJob(job);
           queued++;
           receipt.queuedJobs.push({index:i,trackId:track.id,jobId:job.id});receipt.completedCount=i+1;await onReceipt?.(receipt);
         } catch (e) {
@@ -7707,46 +7710,78 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     : trackSortAvailability(tracks));
   type DownloadsPresence = { trackId: string; localAvailability: "available" | "missing"; assetId: string; localPath: string | null };
 
-  async function refreshDownloadAssets() {
-    const request = ++downloadAssetRequest;
-    const paths = [...new Set(jobs.map(job => job.outputPath).filter((path): path is string => Boolean(path)))];
-    const files: LocalAsset[] = [];
+  function setVisibleDownloadPaths(paths: string[]) {
+    if (paths.length === visibleDownloadPaths.length &&
+        paths.every((path, index) => path === visibleDownloadPaths[index])) return;
+    visibleDownloadPaths = paths;
+    const visible = new Set(paths);
+    downloadPresenceByPath = new Map([...downloadPresenceByPath].filter(([path]) => visible.has(path)));
+    requestDownloadPresence();
+  }
+
+  $effect(() => {
+    if (!showDownloads) untrack(() => {
+      pendingDownloadPresence = null;
+      setVisibleDownloadPaths([]);
+    });
+  });
+
+  function requestDownloadPresence() {
+    if (!desktop() || !showDownloads) return;
+    pendingDownloadPresence = visibleDownloadPaths;
+    if (!downloadPresenceReading) void readDownloadPresence();
+  }
+
+  async function readDownloadPresence() {
+    downloadPresenceReading = true;
     try {
-      if (scopedAssetCommandsSupported) {
-        try { for (let index = 0; index < paths.length; index += 200) files.push(...await call<LocalAsset[]>("list_assets_for_paths", { paths: paths.slice(index, index + 200) })); }
-        catch (failure) {
-          if (!isUnknownAssetCommand(failure)) throw failure;
-          scopedAssetCommandsSupported = false;
-          files.push(...(await call<LocalAsset[]>("list_assets")).filter(asset => paths.includes(asset.path)));
+      while (pendingDownloadPresence) {
+        const paths = pendingDownloadPresence;
+        pendingDownloadPresence = null;
+        const checked = new Map<string, TrackInfoFile>();
+        try {
+          for (let index = 0; index < paths.length; index += 200) {
+            const rows = await call<TrackInfoFile[]>("list_asset_presence_for_paths", {
+              paths: paths.slice(index, index + 200),
+            });
+            if (paths !== visibleDownloadPaths || pendingDownloadPresence) break;
+            for (const row of rows) checked.set(row.path, row);
+          }
+        } catch {
+          // Unverified or unavailable evidence cannot qualify a badge.
         }
-      } else files.push(...(await call<LocalAsset[]>("list_assets")).filter(asset => paths.includes(asset.path)));
-      if (request !== downloadAssetRequest) return;
-      const byPath = new Map<string, LocalAsset>();
-      for (const asset of files) if (!byPath.has(asset.path)) byPath.set(asset.path, asset);
-      const trackIds = [...new Set(paths.flatMap(path => {
-        const asset = byPath.get(path);
-        return asset?.hash ? [asset.track.id] : [];
-      }))].slice(0, 200);
-      const checked = trackIds.length
-        ? await call<DownloadsPresence[]>("check_downloads_page", { trackIds })
-        : [];
-      if (request !== downloadAssetRequest) return;
-      const present = new Map(checked.filter(row => row.localAvailability === "available").map(row => [row.trackId, row]));
-      downloadAssetsByJob = Object.fromEntries(jobs.flatMap(job => {
-        const asset = job.outputPath ? byPath.get(job.outputPath) : undefined;
-        if (!asset) return [];
-        const row = present.get(asset.track.id);
-        return row?.assetId === asset.id && row.localPath === asset.path ? [[job.id, asset]] : [];
-      }));
-    } catch (failure) {
-      if (request === downloadAssetRequest) downloadAssetsByJob = {};
-      throw failure;
+        if (showDownloads && paths === visibleDownloadPaths && !pendingDownloadPresence) {
+          downloadPresenceByPath = checked;
+        }
+      }
+    } finally {
+      downloadPresenceReading = false;
     }
   }
+
+  function rememberDownloadJob(job: DownloadJob) {
+    downloadJobRefresh?.set(job.id, job);
+    jobs = jobs.some(item => item.id === job.id)
+      ? jobs.map(item => item.id === job.id ? job : item)
+      : [job, ...jobs];
+  }
+
   async function refreshJobs() {
+    const updates = new Map<string, DownloadJob>();
+    downloadJobRefresh = updates;
     await run(async () => {
-      jobs = await call<DownloadJob[]>("list_jobs");
-      await refreshDownloadAssets();
+      try {
+        const snapshot = await call<DownloadJob[]>("list_jobs");
+        if (downloadJobRefresh !== updates) return;
+        const snapshotIds = new Set(snapshot.map(job => job.id));
+        jobs = [
+          ...jobs.filter(job => updates.has(job.id) && !snapshotIds.has(job.id)),
+          ...snapshot.map(job => updates.get(job.id) ?? job),
+        ];
+        requestDownloadPresence();
+      } finally {
+        if (downloadJobRefresh === updates) downloadJobRefresh = null;
+      }
     });
   }
   async function openAutotagReview(assetId: string) {
@@ -9531,12 +9566,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           const { outputPath, state } = e.payload;
           const completed = state === "completed" &&
             (previous?.state !== "completed" || previous.outputPath !== outputPath);
-          jobs = index < 0
-            ? [e.payload, ...jobs]
-            : jobs.map((job, i) => i === index ? e.payload : job);
-          if (outputPath && completed) void refreshTrackInfoAfterPublication(outputPath);
-          if (showDownloads && outputPath && (outputPath !== previous?.outputPath || completed)) {
-            void refreshDownloadAssets().catch(() => {});
+          rememberDownloadJob(e.payload);
+          if (outputPath && completed) {
+            void refreshTrackInfoAfterPublication(outputPath);
+            if (outputPath === previous?.outputPath && visibleDownloadPaths.includes(outputPath)) {
+              requestDownloadPresence();
+            }
           }
         },
       )
@@ -11047,7 +11082,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       </dialog>
     </div>{/if}
   {#if showFullNowPlaying}{@render notifications(true)}{/if}
-  {#if showDownloads}<DownloadActivity onViewAll={() => { openPlayerPanel(null); void navigate("downloads"); }} onFindSource={(job) => void openDownloadChooser(job.track)} tagStatuses={downloadTagStatuses} onReviewTags={(id)=>void openAutotagReview(id)} jobs={jobs.filter(job=>!(job.track.provenance as Record<string,unknown>)?.deferredSoulseekWatchId)} onClose={() => (showDownloads = false)} onRefresh={() => void refreshJobs()} onCancel={(jobId) => void run(async () => { await call("cancel_download", {jobId}); await refreshJobs(); })} onRetry={(jobId) => void run(async () => { await call("retry_download", {jobId}); await refreshJobs(); })} onShowFile={(path) => void run(() => call("open_in_file_manager", {path}))} />{/if}
+  {#if showDownloads}<DownloadActivity onViewAll={() => { openPlayerPanel(null); void navigate("downloads"); }} onFindSource={(job) => void openDownloadChooser(job.track)} tagStatuses={downloadTagStatuses} onVisiblePaths={setVisibleDownloadPaths} onReviewTags={(id)=>void openAutotagReview(id)} jobs={jobs.filter(job=>!(job.track.provenance as Record<string,unknown>)?.deferredSoulseekWatchId)} onClose={() => (showDownloads = false)} onRefresh={() => void refreshJobs()} onCancel={(jobId) => void run(async () => { await call("cancel_download", {jobId}); await refreshJobs(); })} onRetry={(jobId) => void run(async () => { await call("retry_download", {jobId}); await refreshJobs(); })} onShowFile={(path) => void run(() => call("open_in_file_manager", {path}))} />{/if}
   {#if showPlayingInfo || showQueue}<section class="player-panel-host" class:fullscreen-panel={showFullNowPlaying} aria-label="Player panel">{#if showQueue}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (Keyboard and pointer splitter.) -->
   <div class="queue-panel-resize" role="separator" tabindex="0" aria-label="Resize queue panel" aria-orientation="vertical" aria-valuemin="280" aria-valuemax="420" aria-valuenow={infoPanelWidth} onpointerdown={resizeQueuePanel} onkeydown={(event)=>{if(event.key==="ArrowLeft"||event.key==="ArrowRight"){event.preventDefault();saveLayoutWidth("info",infoPanelWidth+(event.key==="ArrowLeft"?10:-10));}}}></div>{/if}<nav class="player-panel-tabs"><button class:active={showPlayingInfo} onclick={()=>openPlayerPanel("info")}>Now playing</button><button class:active={showQueue} onclick={()=>openPlayerPanel("queue")}>Queue</button><button aria-label="Close player panel" onclick={()=>openPlayerPanel(null)}>×</button></nav>
