@@ -1030,6 +1030,12 @@ mod tests {
                 0,
             )
             .unwrap();
+        store
+            .set_json_preference(
+                "connections",
+                &json!({"discogsEnabled":false,"lastfmEnabled":false}),
+            )
+            .unwrap();
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
         let mut artists = crate::artists::ArtistService::new(store.clone()).unwrap();
         artists.use_artist_fixture_endpoints(&origin);
@@ -1058,6 +1064,7 @@ mod tests {
                 rows("SELECT json_array(provider,provider_artist_id,artist_id,updated_at) FROM artist_mappings ORDER BY provider,provider_artist_id"),
                 rows("SELECT json_array(source_provider,source_id,target_provider,target_id,automatic_evidence) FROM artist_manual_links ORDER BY source_provider,source_id,target_provider"),
                 rows("SELECT json_array(first_provider,first_id,second_provider,second_id) FROM artist_manual_unlinks ORDER BY first_provider,first_id,second_provider,second_id"),
+                rows("SELECT json_array(key,value) FROM settings ORDER BY key"),
             ]
         };
         let before = snapshot();
