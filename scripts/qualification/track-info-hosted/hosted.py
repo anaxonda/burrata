@@ -17,30 +17,14 @@ from portable_hash import sha256_stream
 from package_custody import verify_archive, downloads, require
 from intake import verify_intake
 from teardown import collected
-from bootstrap_evidence import project as project_bootstrap
+from bootstrap_evidence import project as project_bootstrap, fixed_actor_reason
 
 STAGE = Path("/var/tmp")
 ARTIFACT = 15628904070
 SOURCE_RUN = 46920303988
 GIB = 1024**3
-PANEL_FAILURE_PHASES = frozenset((
-    "track-info-ax-bind",
-    "track-info-x-window",
-    "track-info-private-focus",
-    "track-info-b-activated",
-    "track-info-b-root",
-    "track-info-b-panel",
-    "track-info-b-projection",
-    "track-info-b-stale",
-    "track-info-b-file",
-    "track-info-b-queue",
-    "track-info-b-ready",
-    "track-info-b-post-focus",
-    "track-info-selection",
-    "track-info-title",
-    "track-info-pre-dispatch",
-    "track-info-escape",
-))
+PANEL_FAILURE_PHASES = frozenset(runpy.run_path(
+    str(HERE / "runtime/f58_readiness_checkpoint.review.py"))["PHASES"])
 
 
 def hosted_admission(env):
@@ -118,6 +102,9 @@ def project_failure(raw, custody, pins, unit, *, terminal, runtime_stage_absent)
         label = raw.get("lastPhase")
         if type(label) is str and label in PANEL_FAILURE_PHASES:
             phase["lastPhase"] = label
+            reason = fixed_actor_reason(raw.get("failureReason"))
+            if reason is not None:
+                phase["failureReason"] = reason
     return {"schema": "burrata.hosted-track-info.v1", **custody, "unit": unit,
             "binarySha256": pins["files"]["usr/bin/burrata"], "passed": False,
             "ownedUnitCollected": terminal is True, "runtimeStageRemoved": runtime_stage_absent is True,

@@ -8,7 +8,8 @@ import subprocess
 import time
 
 from atspi_cache import refresh
-from f58_packaged_track_checkpoint import record_track_phase
+from f58_packaged_track_checkpoint import PHASES, record_track_phase
+from bootstrap_evidence import fixed_actor_reason, marker
 import private_x_input_probe as x11
 from f58_b_readiness import readiness
 from stopped import start as record_db_baseline
@@ -78,6 +79,26 @@ def run(child, playback, navigate):
         connection.close_sync(None)
 
 
+def record_actor_failure(error):
+    if isinstance(error, named.PanelFailure):
+        reason = error.code
+    elif isinstance(error, Refused):
+        reason = error.args[0] if len(error.args) == 1 else None
+    elif isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
+        reason = "timeout"
+    else:
+        reason = named.exception_type(error)
+    reason = fixed_actor_reason(reason) or "other-error"
+    try:
+        with Path("/state/failure-phase").open("rb") as source:
+            phase = source.read(33).decode("ascii").removesuffix("\n")
+        if phase in PHASES:
+            marker(Path("/state/runtime/actor-reason"), os.environ["BURRATA_PRIVATE_UNIT"], (phase, reason))
+    except (OSError, ValueError, KeyError):
+        # Failure evidence is optional. Preserve the original exception.
+        pass
+
+
 def observer_pin():
     pins = json.loads(Path("/input/package-pins.json").read_bytes())
     return {"sourceCommit": pins["sourceCommit"], "sourceTree": pins["sourceTree"],
@@ -91,19 +112,25 @@ def run_sequence(child, actor, playback, navigate):
         refresh(node)
         named.verify_peer(named.node_peer(actor.connection, node), actor.pid, actor.app_start)
 
-    record_track_phase("track-info-selection")
+    record_track_phase("track-info-playback")
     before = playback()
     navigate()
+    record_track_phase("track-info-rows")
     actor.navigate_collection(named.COLLECTION)
+    record_track_phase("track-info-a-menu")
     actor.activate(named.ROW_A)
+    record_track_phase("track-info-a-info")
     actor.activate(named.INFO)
+    record_track_phase("track-info-a-panel")
     actor.require_panel(
         "Synthetic Track Info A",
         {"Files on this device": {"current.wav"},
          "Previously downloaded files": {"historical.wav"}},
         "Could not check 1 file on this device.", absent={"control.wav", "unverified.wav"},
     )
+    record_track_phase("track-info-b-menu")
     row_key = actor.activate(named.ROW_B)
+    record_track_phase("track-info-b-info")
     actor.activate(named.INFO)
     record_track_phase("track-info-b-activated")
 
@@ -125,6 +152,7 @@ def run_sequence(child, actor, playback, navigate):
     )
     if not all(flags.values()):
         raise Refused("b-readiness-unverified")
+    record_track_phase("track-info-db-baseline")
     record_db_baseline(Path("/state/data/org.burrata.discovery"),
                        Path("/state/runtime/db-before"), os.environ["BURRATA_PRIVATE_UNIT"])
     record_track_phase("track-info-private-focus")
@@ -134,6 +162,7 @@ def run_sequence(child, actor, playback, navigate):
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         check=True, timeout=2,
     )
+    record_track_phase("track-info-focus-check")
     if not 0 < len(response.stdout) <= 128:
         raise Refused("focus-setup-unverified")
     result = json.loads(response.stdout, object_pairs_hook=unique_fields)
@@ -145,8 +174,10 @@ def run_sequence(child, actor, playback, navigate):
     # X11 None (0) and PointerRoot (1) are focus sentinels, not client XIDs.
     if xid <= 1 or xid != result["xid"] or mask:
         raise Refused("focus-unverified")
+    record_track_phase("track-info-window-admission")
     owned = admit_window(child, xid)
     actor.verify_root()
+    record_track_phase("track-info-pre-close-queue")
     if playback() != before:
         raise Refused("queue-changed")
     result = observe_and_close(owned, root=actor.root, verify=verify, atspi=named.Atspi,
@@ -156,6 +187,7 @@ def run_sequence(child, actor, playback, navigate):
                                report_panel=lambda title, closed: write_panel(
                                    Path("/state/runtime/panel-evidence"), os.environ["BURRATA_PRIVATE_UNIT"],
                                    title, closed))
+    record_track_phase("track-info-post-close-queue")
     if playback() != before:
         raise Refused("queue-changed")
     return result

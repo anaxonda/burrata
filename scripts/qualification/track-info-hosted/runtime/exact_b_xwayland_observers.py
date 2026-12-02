@@ -323,6 +323,7 @@ def observe_and_close(owned, *, root, verify, atspi, playback, expected_queue, r
             return False
         record_track_phase("track-info-escape")
         press()
+        record_track_phase("track-info-dismissal")
         return True
 
     adapter = View(root=fresh_root, owns_root=root_owned, read_owned=read_owned, read_structure=read_structure,

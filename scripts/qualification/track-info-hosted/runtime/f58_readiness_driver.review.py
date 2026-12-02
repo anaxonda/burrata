@@ -238,20 +238,28 @@ def launch(env, expected, fixture_mode=None, track_id=None, tracks=None):
                                       read_tools=track_info["TOOLS"] | ({"inspect_playback_layout"} if track_route else set())) as client:
                 private_gate("fixture-read")
                 track_evidence = track_info["qualify"](client, tracks)
-                from exact_b_escape_actor import run
+                from exact_b_escape_actor import record_actor_failure, run
+                from f58_packaged_track_checkpoint import record_track_phase
 
                 def navigate():
+                    record_track_phase("track-info-route-layout")
                     track_mcp["poll_layout"](client, track_mcp["renderer"])
+                    record_track_phase("track-info-route-listener")
                     control_path = APP_DATA / "automation.json"
                     control_port, control_token = read_discovery(control_path)
                     assert control_port == port and control_token != token
                     assert owned_listener(child.pid, control_port)
+                    record_track_phase("track-info-route-ack")
                     track_route["open_collection"](control_port, control_token)
 
                 os.environ.update(app_env)
                 private_gate("panel-actor")
-                track_evidence["panelEvidence"] = run(
-                    child, lambda timeout=8: track_info["playback"](client, timeout=timeout), navigate)
+                try:
+                    track_evidence["panelEvidence"] = run(
+                        child, lambda timeout=8: track_info["playback"](client, timeout=timeout), navigate)
+                except Exception as error:
+                    record_actor_failure(error)
+                    raise
             track_evidence["readOnlyMcpReaped"] = True
         assert child.poll() is None, "App exited during probe"
         private_gate("app-reap")

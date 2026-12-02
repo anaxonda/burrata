@@ -251,7 +251,7 @@ if confirm_stage_collection; then
     candidate=
     IFS= read -r candidate <"$stage/state/failure-phase" || candidate=
     case "$candidate" in
-      runtime-bootstrap|audio|weston|private-xwayland|session-bus|private-atspi|private-alsa-route|private-app-bootstrap|owned-teardown|track-info-ax-bind|track-info-x-window|track-info-private-focus|track-info-b-activated|track-info-b-root|track-info-b-panel|track-info-b-projection|track-info-b-stale|track-info-b-file|track-info-b-queue|track-info-b-ready|track-info-b-post-focus|track-info-selection|track-info-title|track-info-pre-dispatch|track-info-escape)
+      runtime-bootstrap|audio|weston|private-xwayland|session-bus|private-atspi|private-alsa-route|private-app-bootstrap|owned-teardown|track-info-ax-bind|track-info-x-window|track-info-private-focus|track-info-b-activated|track-info-b-root|track-info-b-panel|track-info-b-projection|track-info-b-stale|track-info-b-file|track-info-b-queue|track-info-b-ready|track-info-b-post-focus|track-info-selection|track-info-title|track-info-pre-dispatch|track-info-escape|track-info-playback|track-info-route-layout|track-info-route-listener|track-info-route-ack|track-info-rows|track-info-a-menu|track-info-a-info|track-info-a-panel|track-info-b-menu|track-info-b-info|track-info-db-baseline|track-info-focus-check|track-info-window-admission|track-info-pre-close-queue|track-info-post-close-queue|track-info-dismissal)
         if [[ "$(stat -c %s -- "$stage/state/failure-phase")" -eq $(("${#candidate}" + 1)) ]]; then
           failure_phase="$candidate"
         fi ;;
@@ -264,10 +264,11 @@ if confirm_stage_collection; then
   fi
   stopped_state="$(/usr/bin/python3 -I -B "$held/stopped.py" "$stage" "$unit")"
   report_failure() {
-    local panel bootstrap
+    local panel bootstrap reason
     panel="$(/usr/bin/python3 -I -B "$held/panel_evidence.py" "$stage/state/runtime/panel-evidence" "$unit")"
     bootstrap="$(/usr/bin/python3 -I -B "$held/bootstrap_evidence.py" "$stage/state/runtime" "$unit")"
-    printf '{"passed":false,"lastPhase":"%s","ownedUnitCollected":true,"ownedStageRemoved":false,"stoppedState":"%s","panelEvidence":%s,"bootstrapEvidence":%s}\n' "$1" "$stopped_state" "$panel" "$bootstrap"
+    reason="$(/usr/bin/python3 -I -B "$held/bootstrap_evidence.py" "$stage/state/runtime" "$unit" "$1")" || reason=null
+    printf '{"passed":false,"lastPhase":"%s","failureReason":%s,"ownedUnitCollected":true,"ownedStageRemoved":false,"stoppedState":"%s","panelEvidence":%s,"bootstrapEvidence":%s}\n' "$1" "$reason" "$stopped_state" "$panel" "$bootstrap"
     exit 1
   }
   if [[ "$result" != 0 ]]; then

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bootstrap_evidence import marker, project, read
+from bootstrap_evidence import actor_reason, marker, project, read
 from hosted import project_failure
 
 
@@ -25,6 +25,20 @@ class BootstrapEvidence(unittest.TestCase):
                 marker(gate, unit, ("raw startup exception",))
             startup.chmod(0o644)
             self.assertEqual(read(startup, unit), ())
+
+    def test_actor_reason_is_fixed_and_bound_to_unit_and_phase(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "actor-reason"
+            phase = "track-info-rows"
+            unit = "exact.service"
+            marker(path, unit, (phase, "target-absent"))
+            self.assertEqual(actor_reason(read(path, unit), phase), "target-absent")
+            self.assertIsNone(actor_reason(read(path, "other.service"), phase))
+            self.assertIsNone(actor_reason(read(path, unit), "track-info-a-menu"))
+            with self.assertRaises(ValueError):
+                marker(path, unit, (phase, "raw exception"))
+            path.write_bytes(b"x" * 161)
+            self.assertIsNone(actor_reason(read(path, unit), phase))
 
     def test_terminal_collection_required_before_report(self):
         pins = {"files": {"usr/bin/burrata": "b"*64}}
