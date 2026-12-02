@@ -1,0 +1,264 @@
+#!/usr/bin/env node
+
+import { lstat, mkdir, mkdtemp, readFile, rename, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { parseArgs, isDeepStrictEqual } from 'node:util';
+
+const root = dirname(dirname(import.meta.filename));
+const providers = new Set(['musicbrainz', 'discogs', 'youtube-music', 'bandcamp', 'spotify', 'monochrome']);
+const presets = ['strict', 'balanced', 'relaxed'];
+const readTools = new Set(['list_library_entities', 'preview_artist_links']);
+const reportPath = '.cache/artist-link-eval.md';
+const idLimit = 512;
+const usage = `Usage: scripts/artist-link-eval [provider:id ...]
+       scripts/artist-link-eval [--sample-size N] [--offset N]
+       scripts/artist-link-eval --offline FIXTURE [provider:id ... or sample options]
+
+Compare Strict, Balanced and Relaxed decisions using read-only artist previews.
+With no references, read one saved-library artist page (default 10, max 30)
+in library order and skip rows without a supported catalog identity. Offset
+selects the start of that page (default 0). Up to 30 explicit refs are accepted.
+Live mode requires a qualified app and Burrata's existing MCP dependencies.
+Offline mode replays an ordered JSON array of {name, arguments, response}
+entries and never starts the bridge.
+Each completed run replaces the private Markdown report at ${reportPath}.
+Keep artist references and reports local.`;
+
+class EvalError extends Error {}
+
+function validRef(ref) {
+  return providers.has(ref?.provider) && typeof ref.id === 'string' && ref.id.trim() === ref.id
+    && ref.id.length > 0 && Buffer.byteLength(ref.id) <= idLimit && !/[\p{Cc}]/u.test(ref.id);
+}
+
+function explicitRef(value) {
+  const split = value.indexOf(':');
+  const ref = { provider: value.slice(0, split), id: value.slice(split + 1) };
+  if (split < 1 || !validRef(ref)) throw new EvalError('Use supported provider:id artist references.');
+  return ref;
+}
+
+function boundedInteger(value, min, max) {
+  if (!/^\d+$/.test(value) || Number(value) < min || Number(value) > max) {
+    throw new EvalError('Sample size or offset is out of range.');
+  }
+  return Number(value);
+}
+
+async function offlineTransport(file) {
+  let entries;
+  try { entries = JSON.parse(await readFile(file, 'utf8')); }
+  catch { throw new EvalError('Could not read the offline fixture.'); }
+  if (!Array.isArray(entries)) throw new EvalError('Expected an array of offline fixture calls.');
+  let index = 0;
+  return {
+    async call(name, args) {
+      const entry = entries[index++];
+      if (entry?.name !== name || !isDeepStrictEqual(entry.arguments, args)) {
+        throw new EvalError(`Offline request mismatch at call ${index} (${name}).`);
+      }
+      return entry.response;
+    },
+    async close() {},
+    verify() {
+      if (index !== entries.length) throw new EvalError('Unused offline fixture calls.');
+    },
+  };
+}
+
+async function liveTransport(requiredTools) {
+  let Client, StdioClientTransport, defaultDiscoveryPath;
+  try {
+    ({ Client } = await import('@modelcontextprotocol/client'));
+    ({ StdioClientTransport } = await import('@modelcontextprotocol/client/stdio'));
+    ({ defaultDiscoveryPath } = await import('../mcp/server.js'));
+  } catch {
+    throw new EvalError('Burrata MCP dependencies are unavailable in this checkout.');
+  }
+  // Reuse platform discovery rules, but never inherit a full-access file override.
+  const env = { ...process.env };
+  delete env.BURRATA_AUTOMATION_FILE;
+  env.BURRATA_AUTOMATION_FILE = join(dirname(defaultDiscoveryPath(env)), 'automation-read.json');
+  const client = new Client({ name: 'burrata-artist-link-eval', version: '1.0.0' });
+  const bridge = new StdioClientTransport({
+    command: process.execPath, args: [join(root, 'mcp/server.js')], cwd: root, env, stderr: 'ignore',
+  });
+  try {
+    await client.connect(bridge);
+    const { tools } = await client.listTools();
+    if (!requiredTools.every(name => tools.some(tool => tool.name === name && tool.annotations?.readOnlyHint === true))) {
+      throw new EvalError('The bridge did not advertise the required read-only tools.');
+    }
+  } catch (error) {
+    await client.close();
+    throw error;
+  }
+  return {
+    call: (name, args) => client.callTool({ name, arguments: args }, { timeout: 70_000 }),
+    close: () => client.close(),
+    verify() {},
+  };
+}
+
+async function readTool(transport, name, args) {
+  if (!readTools.has(name)) throw new EvalError('Unexpected tool outside the read-only allowlist.');
+  const response = await transport.call(name, args);
+  if (response?.isError === true) return null;
+  const result = response?.structuredContent?.result;
+  if (!result || typeof result !== 'object') throw new EvalError(`Invalid ${name} result.`);
+  return result;
+}
+
+function cell(value, limit = 100) {
+  const points = Array.from(value);
+  const short = points.length > limit ? points.slice(0, limit).join('') + '…' : value;
+  return short.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')
+    .replace(/[&<>"'\\|`*_[\]~]/g, char => `&#${char.charCodeAt(0)};`);
+}
+
+function label(ref) {
+  return cell(`${ref.provider}:${ref.id}`, 530);
+}
+
+function evidence(row) {
+  const lists = [
+    ['ISRCs', row.sharedIsrcs], ['Releases', row.sharedReleases], ['Tracks', row.sharedTracks],
+    ['Contradictions', row.contradictionReasons],
+  ];
+  const flags = [
+    ['Catalog', row.catalogAvailable], ['Unique in provider', row.uniqueInProvider],
+    ['Unique in MusicBrainz', row.uniqueInMusicbrainz], ['Name eligible', row.uniqueNameEligible],
+    ['Label', row.isLabel], ['Official channel', row.officialChannel],
+  ];
+  if (!Array.isArray(row.crossReferences) ||
+      lists.some(([, values]) => !Array.isArray(values) || values.some(value => typeof value !== 'string')) ||
+      flags.some(([, value]) => typeof value !== 'boolean')) {
+    throw new EvalError('Invalid candidate evidence.');
+  }
+  const details = [`Cross-references: ${row.crossReferences.length}`];
+  for (const [name, values] of lists) {
+    if (values.length) details.push(`${name} (${values.length}): ${values.slice(0, 3).map(value => cell(value)).join(', ')}`);
+  }
+  return details.concat(flags.map(([name, value]) => `${name}: ${value ? 'yes' : 'no'}`)).join(' · ');
+}
+
+function appendPreview(lines, ref, preview) {
+  if (!validRef(preview.anchor) || ref.provider !== preview.anchor.provider || ref.id !== preview.anchor.id ||
+      typeof preview.name !== 'string' || !preview.providers || Array.isArray(preview.providers) ||
+      typeof preview.providers !== 'object' || !Array.isArray(preview.unavailableProviders) ||
+      preview.unavailableProviders.some(provider => !providers.has(provider))) {
+    throw new EvalError('Invalid artist preview result.');
+  }
+  lines.push(`**Artist** ${cell(preview.name)} (${label(ref)})`, '',
+    '| Provider | Candidate | Strict | Balanced | Relaxed | Evidence / status |',
+    '| --- | --- | --- | --- | --- | --- |');
+  for (const [provider, candidates] of Object.entries(preview.providers)) {
+    if (!providers.has(provider) || preview.unavailableProviders.includes(provider) || !Array.isArray(candidates)) {
+      throw new EvalError('Invalid provider preview result.');
+    }
+    if (!candidates.length) lines.push(`| ${provider} | — | — | — | — | No candidates |`);
+    for (const row of candidates) {
+      if (!validRef(row?.artist) || row.artist.provider !== provider || typeof row.name !== 'string' ||
+          presets.some(preset => typeof row[preset] !== 'string' || !row[preset])) {
+        throw new EvalError('Invalid candidate preview result.');
+      }
+      lines.push(`| ${provider} | ${cell(row.name)} (${label(row.artist)}) | ${presets.map(preset => cell(row[preset])).join(' | ')} | ${evidence(row)} |`);
+    }
+  }
+  for (const provider of preview.unavailableProviders) {
+    lines.push(`| ${provider} | — | — | — | — | Provider unavailable |`);
+  }
+  lines.push('');
+}
+
+async function evaluate(transport, refs, size, offset) {
+  const lines = ['# Artist link evaluation', ''];
+  if (!refs.length) {
+    const page = await readTool(transport, 'list_library_entities', { kind: 'artist', limit: size, offset });
+    if (!Array.isArray(page?.items) || page.items.length > size) {
+      throw new EvalError('Could not read a bounded library artist page.');
+    }
+    refs = page.items.map(item => ({ provider: item?.provider, id: item?.providerId })).filter(validRef);
+    lines.push(`Library page at offset ${offset}, up to ${size} rows. Skipped ${page.items.length - refs.length} without a supported catalog reference.`, '');
+  }
+  refs = [...new Map(refs.map(ref => [`${ref.provider}:${ref.id}`, ref])).values()];
+  if (!refs.length) lines.push('No eligible artist references in this page.', '');
+
+  let failed = 0;
+  for (const [index, ref] of refs.entries()) {
+    lines.push(`## Preview ${index + 1}`, '');
+    const result = await readTool(transport, 'preview_artist_links', { artist: ref });
+    if (result) appendPreview(lines, ref, result);
+    else {
+      ++failed;
+      lines.push(`Preview unavailable for ${label(ref)}.`, '');
+    }
+  }
+  return { report: lines.join('\n'), failed };
+}
+
+async function saveReport(report) {
+  const cache = join(root, '.cache');
+  await mkdir(cache, { recursive: true, mode: 0o700 });
+  const info = await lstat(cache);
+  if (!info.isDirectory() || info.isSymbolicLink()) throw new EvalError('Expected a local .cache directory.');
+  const tempDir = await mkdtemp(join(cache, 'artist-link-eval-'));
+  const tempReport = join(tempDir, 'report.md');
+  try {
+    await writeFile(tempReport, report, { flag: 'wx', mode: 0o600 });
+    await rename(tempReport, join(root, reportPath));
+  } finally {
+    await unlink(tempReport).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    await rmdir(tempDir);
+  }
+}
+
+async function main() {
+  let values, positionals;
+  try {
+    ({ values, positionals } = parseArgs({
+      allowPositionals: true,
+      options: {
+        help: { type: 'boolean', short: 'h' },
+        offline: { type: 'string' },
+        'sample-size': { type: 'string' },
+        offset: { type: 'string' },
+      },
+    }));
+  } catch {
+    throw new EvalError('Invalid arguments. See --help.');
+  }
+  if (values.help) {
+    console.log(usage);
+    return;
+  }
+  if (positionals.length > 30 || (positionals.length && ('sample-size' in values || 'offset' in values))) {
+    throw new EvalError('Use up to 30 explicit references or the library sample options.');
+  }
+  const refs = positionals.map(explicitRef);
+  const size = boundedInteger(values['sample-size'] ?? '10', 1, 30);
+  const offset = boundedInteger(values.offset ?? '0', 0, 1_000_000);
+  const requiredTools = refs.length ? ['preview_artist_links'] : [...readTools];
+  const transport = values.offline === undefined
+    ? await liveTransport(requiredTools)
+    : await offlineTransport(resolve(values.offline));
+  let evaluation;
+  try {
+    evaluation = await evaluate(transport, refs, size, offset);
+    transport.verify();
+  } finally {
+    await transport.close();
+  }
+  await saveReport(evaluation.report);
+  if (evaluation.failed) {
+    console.error('Report saved with one or more unavailable artist previews.');
+    process.exitCode = 1;
+  } else {
+    console.log('Artist link evaluation report saved.');
+  }
+}
+
+main().catch(error => {
+  console.error(error instanceof EvalError ? error.message : 'Artist link evaluation failed. Check the local bridge or report directory.');
+  process.exitCode = 1;
+});
