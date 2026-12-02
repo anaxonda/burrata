@@ -132,8 +132,12 @@ The harness cases are
 probe). Use a Linux user systemd manager, private headless Weston, PulseAudio
 and a private D-Bus session. The foreground profile announces its temporary
 root so a local client can select its `data/org.burrata.discovery/automation-read.json`.
-Ctrl-C stops the transient unit. The unit also has a five-minute ceiling.
-The processes, profile data, configuration, cache, display and audio belong
+The whole transient unit uses `MemoryHigh=1988M`, `MemoryMax=2500M` and
+`MemorySwapMax=0`. The launcher requires at least 5,572 MiB of Linux
+`MemAvailable` to leave a 3 GiB host reserve. It checks before starting a unit.
+Ctrl-C waits for the exact unit to stop and reports a cleanup failure if it
+cannot confirm the stop within 28 seconds. The unit has a five-minute runtime
+ceiling. The processes, profile data, configuration, cache, display and audio belong
 to that invocation. The receipt task projects bounded build identity and
 typed checks into a private JSON file under `.cache/evidence/`. It accepts
 both the installed CI receipt and a successful task receipt.
