@@ -2971,6 +2971,21 @@ struct SaveLibraryTracksResult {
 }
 
 #[tauri::command]
+async fn list_release_owned_tracks(
+    state: State<'_, AppState>,
+    provider: String,
+    release_id: String,
+    listing_ids: Vec<String>,
+) -> Result<Vec<String>> {
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || {
+        store.release_owned_listings(&provider, &release_id, &listing_ids)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn list_local_album_matches(
     state: State<'_, AppState>,
     local_album_id: String,
@@ -11534,6 +11549,7 @@ pub fn run() {
             get_playing_track_detections,
             get_saved_track_detections,
             list_track_bookmarks,
+            list_release_owned_tracks,
             ownership::local_ownership,
             ownership::filter_owned_for_download,
             create_track_bookmark,

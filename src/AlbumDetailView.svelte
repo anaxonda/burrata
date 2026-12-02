@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { ArtistReleaseRef } from "./lib/artist-types";
   import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
   import ArtistBanner from "./ArtistBanner.svelte";
   import { musicBrainzCover } from "./lib/catalog-artwork";
@@ -16,7 +17,7 @@
 
   type SharedTrackListProps = Omit<ComponentProps<typeof TrackList>, "presentation">;
   let {
-    metadata, artworkLookup, albumTracks, resolveAlbumTracks, actionTrackCount = albumTracks.length, ownershipTotal = actionTrackCount, analysisScopeComplete = true, analysisUnavailableReason = "Album analysis requires the complete album track list.", analysisIdentity, loading = false, ownsScroll = true, onArtistClick,
+    metadata, artworkLookup, albumTracks, resolveAlbumTracks, actionTrackCount = albumTracks.length, ownershipTotal = actionTrackCount, ownershipRelease, analysisScopeComplete = true, analysisUnavailableReason = "Album analysis requires the complete album track list.", analysisIdentity, loading = false, ownsScroll = true, onArtistClick,
     onPlayAlbum, onQueueAlbum, playAlbumLabel = "▶ Play album", queueAlbumLabel = "＋ Queue album", onDownloadAlbum, downloadAlbumLabel = "Download album", onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false,
     onAddAlbumToPlaylist, onSaveAlbum, saveAlbumLabel = "Save album", onSaveLoadedTracks, saveLoadedTracksLabel = "Save loaded tracks", saving = false,
     onAnalyzeLoudness, analysisTargetLabel = "this album", trackListProps,
@@ -25,7 +26,7 @@
     minDuration = "", maxDuration = "", onDurationChange,
     headerActions, moreActions, scopeHelp, notices, actionStatus = "", visibleTrackCount = 0, loadingMessage = "Loading tracks…", emptyMessage = "No tracks are available.",
   }: {
-    metadata: AlbumDetailMetadata; albumTracks: Track[]; resolveAlbumTracks?: () => Promise<Track[]>; actionTrackCount?: number; ownershipTotal?: number | null; analysisScopeComplete?: boolean; analysisUnavailableReason?: string; analysisIdentity: string; loading?: boolean; ownsScroll?: boolean;
+    metadata: AlbumDetailMetadata; albumTracks: Track[]; resolveAlbumTracks?: () => Promise<Track[]>; actionTrackCount?: number; ownershipTotal?: number | null; ownershipRelease?: ArtistReleaseRef["release"]; analysisScopeComplete?: boolean; analysisUnavailableReason?: string; analysisIdentity: string; loading?: boolean; ownsScroll?: boolean;
     artworkLookup?: ArtworkLookup;
     onArtistClick?: (artist: string) => void;
     onPlayAlbum: (tracks: Track[], resource: LoudnessResourceIdentity | null) => void | Promise<void>;
@@ -48,7 +49,7 @@
   } = $props();
 
   const ownership = albumOwnershipCounts(() => loading ? [] : [{
-    key: analysisIdentity, tracks: albumTracks, total: ownershipTotal,
+    key: analysisIdentity, tracks: albumTracks, total: ownershipTotal, release: ownershipRelease,
   }]);
   let downloadActions = $state<HTMLDetailsElement | null>(null);
   let moreMenu = $state<HTMLDetailsElement | null>(null);

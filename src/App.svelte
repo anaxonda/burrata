@@ -12,7 +12,7 @@
   import { hasExplicitSourceLock } from "./lib/source-lock";
   const loadLibraryBrowser = () => import("./LibraryBrowser.svelte").then(module => module.default);
   const loadSubsonicLibrary = () => import("./SubsonicLibrary.svelte").then(module => module.default);
-  import { initialLibraryBrowserState, LIBRARY_ORIGIN_OPTIONS, normalizeLibraryTrackProviderFilter, releaseLibraryEntity, saveCompleteLibraryAlbum, completeLibraryAlbumTrackCount, matchesLibraryCopySource, type LibraryBrowserState, type LibraryEntity } from "./lib/library";
+  import { initialLibraryBrowserState, LIBRARY_ORIGIN_OPTIONS, normalizeLibraryTrackProviderFilter, releaseLibraryEntity, saveCompleteLibraryAlbum, completeLibraryAlbumTrackCount, matchesLibraryCopySource, type LibraryAlbumTarget, type LibraryBrowserState, type LibraryEntity } from "./lib/library";
   import { filePresence } from "./lib/library-availability";
   import { serverLibraryEntityId } from "./lib/subsonic";
   let libraryBrowser = $state<LibraryBrowserState>(initialLibraryBrowserState());
@@ -113,6 +113,14 @@
         const sourceUrl = entry.sourceUrl || (entry.provider === "musicbrainz" ? `https://musicbrainz.org/release/${entry.providerId}` : entry.provider === "discogs" ? `https://www.discogs.com/release/${entry.providerId}` : `https://tracks.monochrome.st/releases/${entry.providerId}`);
         await call("open_external_url", { url: sourceUrl });
       }
+    } else if (entry.kind === "album" && entry.provider === "local") {
+      const ownerRoute = routeRestorationEpoch;
+      const page = await call<{ tracks: Track[] }>("list_library_entity_tracks", {
+        id: entry.id, familyListingId: libraryBrowser.familyListingId, limit: 1, offset: 0,
+      });
+      if (ownerRoute !== routeRestorationEpoch || sourceRoute !== navigationRequest
+          || view !== "library" || libraryBrowser.entity?.id !== libraryEntityId) return;
+      if (page.tracks[0]) await openTrackAlbum(page.tracks[0], { preferLocal: false, allowExternal: false });
     } else await browseArtistProvider(entry.kind === "artist" ? entry.name : entry.artist, "musicbrainz");
   }
   import LibraryCleanup from "./LibraryCleanup.svelte";
@@ -1320,11 +1328,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     searchReleaseTracks = [];
     searchReleaseRequest++;
   }
-  async function openTrackAlbum(track: Track, { allowExternal = true } = {}) {
+  async function openTrackAlbum(track: Track, { allowExternal = true, preferLocal = true } = {}) {
     if (track.provider === "subsonic" || track.provider === "jellyfin") return openSubsonicTrackScope(track, "album");
     cancelAlbumLookup();
-    const request = ++trackAlbumLookupRequest, ownerNavigation = navigationRequest;
-    const stillOnSourceRoute = () => request === trackAlbumLookupRequest && ownerNavigation === navigationRequest;
+    const request = ++trackAlbumLookupRequest, ownerNavigation = navigationRequest, ownerRoute = routeRestorationEpoch;
+    const stillOnSourceRoute = () => request === trackAlbumLookupRequest && ownerNavigation === navigationRequest && ownerRoute === routeRestorationEpoch;
     let target = trackAlbumTarget(track);
     if (!target) return;
     if (target.kind === "server") return openSubsonicTrackScope(track, "album");
@@ -1353,6 +1361,18 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       if (target.kind === "catalog") {
         await openSearchAlbum(target.release, target.artist, request);
         return;
+      }
+      if (preferLocal && target.kind === "search" && track.provider !== "catalog"
+          && track.assetId && filePresence(track) === "present" && !track.playbackRange) {
+        const albums = await call<LibraryAlbumTarget[]>("list_library_albums_for_track", { listingId: track.id }).catch(() => []);
+        if (!stillOnSourceRoute()) return;
+        if (albums.length === 1) {
+          const [{ entity, familyListingId }] = albums;
+          rememberRoute();
+          libraryBrowser = { ...initialLibraryBrowserState(), tab: "albums", entity, familyListingId };
+          if (view !== "library") await navigate("library", false);
+          return;
+        }
       }
       const sessionRead = () => call<{ running: boolean; spotifyAccountId?: string | null }>("get_managed_provider_session_status").catch(() => null);
       let session: Awaited<ReturnType<typeof sessionRead>> | undefined;

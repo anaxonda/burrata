@@ -106,10 +106,14 @@ fn load_groups(conn: &Connection, tracks: &[Track]) -> Result<Vec<LocalGroup>> {
             group.tracks.push(track.clone());
         }
     }
+    if local_ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let listing_ids = serde_json::to_string(&local_ids.keys().collect::<Vec<_>>()).map_err(err)?;
     let rows = conn
-        .prepare("SELECT payload FROM local_assets ORDER BY id")
+        .prepare("SELECT payload FROM local_assets WHERE recording_id IN (SELECT value FROM json_each(?1)) ORDER BY id")
         .map_err(err)?
-        .query_map([], |r| r.get::<_, String>(0))
+        .query_map([listing_ids], |r| r.get::<_, String>(0))
         .map_err(err)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(err)?;
@@ -251,6 +255,51 @@ fn strict_track(local: &Track, source: &Track) -> bool {
         }
     }
 }
+fn strict_album_track(group: &LocalGroup, local: &Track, source: &Track) -> bool {
+    if strict_track(local, source) {
+        return true;
+    }
+    let Some((prefix, title)) = local.title.split_once(' ') else {
+        return false;
+    };
+    let Some((first, second)) = prefix.split_once('-') else {
+        return false;
+    };
+    if [first, second]
+        .iter()
+        .any(|part| part.len() != 2 || !part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return false;
+    }
+    let first = first.parse::<u32>().ok().filter(|number| *number > 0);
+    let second = second.parse::<u32>().ok().filter(|number| *number > 0);
+    let same_position = local.track_number.is_some()
+        && local.track_number == source.track_number
+        && local.disc_number.unwrap_or(1) == source.disc_number.unwrap_or(1);
+    let track_of_total = first == source.track_number
+        && second == source.track_total
+        && local.track_total == source.track_total;
+    let disc_and_track =
+        first == Some(source.disc_number.unwrap_or(1)) && second == source.track_number;
+    if !same_position
+        || second.is_none()
+        || !(track_of_total || disc_and_track)
+        || local.provenance.pointer("/manualFields/title") == Some(&json!(true))
+        || !group.assets.iter().any(|asset| {
+            asset.recording_id == local.id
+                && Path::new(&asset.path)
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    == Some(local.title.as_str())
+        })
+    {
+        return false;
+    }
+    let mut normalized = local.clone();
+    normalized.title = title.trim().to_owned();
+    strict_track(&normalized, source)
+}
+
 fn align(group: &LocalGroup, catalog: &Catalog) -> (Vec<(String, usize)>, bool, bool, String) {
     if let Some(embedded) = &group.embedded {
         let known = catalog
@@ -322,7 +371,8 @@ fn align(group: &LocalGroup, catalog: &Catalog) -> (Vec<(String, usize)>, bool, 
             .iter()
             .enumerate()
             .filter(|(index, source)| {
-                expected.is_none_or(|expected| *index == expected) && strict_track(local, source)
+                expected.is_none_or(|expected| *index == expected)
+                    && strict_album_track(group, local, source)
             })
             .map(|(index, _)| index)
             .collect::<Vec<_>>();
@@ -537,8 +587,8 @@ pub(super) fn populate_bindings(conn: &Connection, resolutions: &[Resolution]) -
                 else {
                     continue;
                 };
-                if !strict_track(local, &catalog.tracks[position])
-                    || !strict_track(local, &actual_track)
+                if !strict_album_track(&resolution.local, local, &catalog.tracks[position])
+                    || !strict_album_track(&resolution.local, local, &actual_track)
                 {
                     continue;
                 }
@@ -582,7 +632,8 @@ pub(super) fn populate_bindings(conn: &Connection, resolutions: &[Resolution]) -
                     .map_err(err)?;
                 let actual = hydrate(conn, decode(raw)?)?;
                 if original.is_some_and(|track| {
-                    strict_track(track, &catalog.tracks[*position]) && strict_track(track, &actual)
+                    strict_album_track(&resolution.local, track, &catalog.tracks[*position])
+                        && strict_album_track(&resolution.local, track, &actual)
                 }) {
                     conn.execute(
                         "DELETE FROM library_entity_tracks WHERE entity_id=?1 AND listing_id=?2",
@@ -714,7 +765,237 @@ fn match_page(conn: &Connection, local_ref: &str, query: &str) -> Result<LocalAl
     })
 }
 
+// A partial local group can prove individual occurrences on a complete cached
+// release without creating a persistent album link. Require independent
+// runtime/identity evidence and numbered, one-to-one agreement throughout the
+// group, including its declared edition size.
+fn infer_cached_release_ownership(
+    conn: &Connection,
+    release_ref: &str,
+    listing_ids: &[String],
+) -> Result<BTreeSet<String>> {
+    let empty = BTreeSet::new();
+    if listing_ids.len() < 2
+        || listing_ids.iter().collect::<BTreeSet<_>>().len() != listing_ids.len()
+    {
+        return Ok(empty);
+    }
+    let mut read = conn
+        .prepare_cached("SELECT metadata FROM catalog_listings WHERE id=?1")
+        .map_err(err)?;
+    let mut source_tracks = Vec::with_capacity(listing_ids.len());
+    let mut source_entry = None;
+    let mut source_positions = BTreeSet::new();
+    for id in listing_ids {
+        let raw: Option<String> = read
+            .query_row([id], |row| row.get(0))
+            .optional()
+            .map_err(err)?;
+        let Some(raw) = raw else { return Ok(empty) };
+        // Use provider metadata here, not a duration filled from a local asset.
+        let track: Track = decode(raw)?;
+        let Some(entry) = track_entities(&track)
+            .into_iter()
+            .find(|entry| entry.id == release_ref)
+        else {
+            return Ok(empty);
+        };
+        let Some(number) = track.track_number.filter(|number| *number > 0) else {
+            return Ok(empty);
+        };
+        if !source_positions.insert((track.disc_number.unwrap_or(1), number))
+            || entry.total_tracks != Some(listing_ids.len())
+        {
+            return Ok(empty);
+        }
+        if let Some(first) = source_entry.as_ref() {
+            if !same_album_metadata(first, &entry) {
+                return Ok(empty);
+            }
+        } else {
+            source_entry = Some(entry);
+        }
+        source_tracks.push(track);
+    }
+    let Some(entry) = source_entry else {
+        return Ok(empty);
+    };
+    let mut candidates = conn
+        .prepare_cached(
+            "SELECT l.metadata FROM library_entities e
+         JOIN library_entity_tracks t ON t.entity_id=e.id
+         JOIN catalog_listings l ON l.id=t.listing_id
+         WHERE e.id LIKE 'album:ref:local:%' AND l.in_library=1 AND l.provider='local'
+           AND artist_match_key(json_extract(e.payload,'$.name'))=?1
+           AND artist_match_key(json_extract(e.payload,'$.artist'))=?2
+         LIMIT 501",
+        )
+        .map_err(err)?;
+    let raws = candidates
+        .query_map(params![key(&entry.name), key(&entry.artist)], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(err)?;
+    if raws.len() > 500 {
+        return Ok(empty);
+    }
+    let local = hydrate_page_tracks(
+        conn,
+        raws.into_iter()
+            .map(decode)
+            .collect::<Result<Vec<Track>>>()?,
+    )?;
+    let catalog = Catalog {
+        entry,
+        tracks: source_tracks,
+        fingerprint: String::new(),
+    };
+    let mut selected = None;
+    for group in load_groups(conn, &local)? {
+        if !same_album_metadata(&group.entry, &catalog.entry)
+            || group.tracks.len() < 2
+            || group.tracks.iter().any(|track| {
+                track.track_total.map(|count| count as usize) != catalog.entry.total_tracks
+                    || track.playback_range.is_some()
+                    || track.provenance["automaticExcerpt"].is_object()
+                    || track.provenance["chapter"].is_object()
+                    || !track.track_number.is_some_and(|number| {
+                        source_positions.contains(&(track.disc_number.unwrap_or(1), number))
+                    })
+            })
+        {
+            continue;
+        }
+        let choice: Option<(String, String)> = conn
+            .query_row(
+                "SELECT catalog_ref,state FROM library_album_reconciliation WHERE local_ref=?1",
+                [&group.entry.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(err)?;
+        if choice.is_some_and(|(target, state)| state == "rejected" || target != release_ref) {
+            continue;
+        }
+        let (pairs, can_link, _, _) = align(&group, &catalog);
+        if !can_link
+            || pairs.iter().any(|(id, position)| {
+                let source = &catalog.tracks[*position];
+                group
+                    .tracks
+                    .iter()
+                    .find(|track| &track.id == id)
+                    .is_some_and(|local| {
+                        local
+                            .catalog_number
+                            .as_deref()
+                            .zip(source.catalog_number.as_deref())
+                            .is_some_and(|(local, source)| key(local) != key(source))
+                    })
+            })
+            || pairs
+                .iter()
+                .map(|(_, position)| position)
+                .collect::<BTreeSet<_>>()
+                .len()
+                != pairs.len()
+        {
+            continue;
+        }
+        if selected.is_some() {
+            return Ok(empty);
+        }
+        selected = Some(
+            pairs
+                .into_iter()
+                .filter_map(|(local, position)| {
+                    group
+                        .assets
+                        .iter()
+                        .any(|asset| {
+                            asset.recording_id == local && Path::new(&asset.path).is_file()
+                        })
+                        .then(|| catalog.tracks[position].id.clone())
+                })
+                .collect(),
+        );
+    }
+    Ok(selected.unwrap_or_default())
+}
+
+fn same_album_metadata(left: &LibraryEntity, right: &LibraryEntity) -> bool {
+    key(&left.name) == key(&right.name)
+        && key(&left.artist) == key(&right.artist)
+        && match (left.release_date.as_deref(), right.release_date.as_deref()) {
+            (Some(a), Some(b)) => a.get(..4) == b.get(..4),
+            _ => true,
+        }
+}
+
 impl Store {
+    /// Report present, independently proven occurrences for this exact catalog edition.
+    /// This projection never supplies playback paths or changes generic matching.
+    pub(crate) fn release_owned_listings(
+        &self,
+        provider: &str,
+        release_id: &str,
+        listing_ids: &[String],
+    ) -> Result<Vec<String>> {
+        if !matches!(
+            provider,
+            "spotify" | "musicbrainz" | "discogs" | "monochrome" | "bandcamp"
+        ) || release_id.is_empty()
+            || release_id.len() > 512
+            || listing_ids.len() > 500
+            || listing_ids.iter().any(|id| id.is_empty() || id.len() > 512)
+        {
+            return Ok(vec![]);
+        }
+        let conn = self.lock_connection()?;
+        super::library::refresh_or_serve_previous(&conn)?;
+        let release_ref = format!("album:ref:{provider}:{release_id}");
+        let refs = canonical_refs(&conn, "album")?;
+        let album = refs
+            .get(&release_ref)
+            .map_or(release_ref.as_str(), |refs| refs[0].as_str());
+        let mut statement = conn
+            .prepare_cached(
+                "SELECT b.catalog_listing_id, a.path
+             FROM library_local_album_tracks b
+             JOIN local_assets a ON a.id=b.asset_id AND a.hash=b.file_hash
+             WHERE b.album_id=?1 AND b.catalog_listing_id!=b.local_listing_id
+               AND b.catalog_listing_id IN (SELECT value FROM json_each(?2))
+               AND (SELECT COUNT(*) FROM library_entity_tracks t
+                    WHERE t.entity_id=b.album_id AND t.listing_id=b.catalog_listing_id)=1
+               AND EXISTS(SELECT 1 FROM library_entity_tracks t
+                    WHERE t.entity_id=b.album_id AND t.listing_id=b.catalog_listing_id AND t.position=b.position)",
+            )
+            .map_err(err)?;
+        let requested = serde_json::to_string(listing_ids).map_err(err)?;
+        let rows = statement
+            .query_map(params![album, requested], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(err)?;
+        let mut requested_once = HashMap::<&str, usize>::new();
+        for id in listing_ids {
+            *requested_once.entry(id.as_str()).or_default() += 1;
+        }
+        let mut owned = BTreeSet::new();
+        for row in rows {
+            let (id, path) = row.map_err(err)?;
+            if requested_once.get(id.as_str()) == Some(&1) && Path::new(&path).is_file() {
+                owned.insert(id);
+            }
+        }
+        if owned.is_empty() {
+            owned = infer_cached_release_ownership(&conn, &release_ref, listing_ids)?;
+        }
+        Ok(owned.into_iter().collect())
+    }
+
     pub fn local_album_matches(&self, local_ref: &str, query: &str) -> Result<LocalAlbumMatchPage> {
         let conn = self.lock_connection()?;
         super::library::refresh(&conn)?;
@@ -788,8 +1069,21 @@ mod tests {
             .unwrap()
     }
     fn save_local(store: &Store, root: &Path, number: u32) -> (String, String) {
-        let track = song("local", &format!("hash-{number}"), number);
-        let path = root.join(format!("{number}.flac"));
+        save_local_track(
+            store,
+            root,
+            song("local", &format!("hash-{number}"), number),
+            &format!("{number}.flac"),
+        )
+    }
+    fn save_local_track(
+        store: &Store,
+        root: &Path,
+        track: Track,
+        filename: &str,
+    ) -> (String, String) {
+        let number = track.track_number.unwrap();
+        let path = root.join(filename);
         std::fs::write(&path, b"test audio placeholder").unwrap();
         let asset: LocalAsset=serde_json::from_value(json!({"id":format!("asset-{number}"),"recordingId":track.id,"path":path,"hash":format!("hash-{number}"),"sourceCodec":"flac","finalCodec":"flac","processing":"none","track":track})).unwrap();
         store.save_asset(&asset).unwrap();
@@ -876,6 +1170,130 @@ mod tests {
             2
         );
     }
+    #[test]
+    fn partial_numbered_album_links_only_the_nine_matching_occurrences() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("db")).unwrap();
+        let mut entry: LibraryEntity = serde_json::from_value(json!({
+            "id": "", "kind": "album", "name": "An Album", "artist": "An Artist",
+            "provider": "spotify", "providerId": "ten-track-edition", "releaseDate": "2020",
+            "totalTracks": 10, "explicitlySaved": false, "trackCount": 0, "albumCount": 0
+        }))
+        .unwrap();
+        let local_path = dir.path().join("01-10 Song 1.flac");
+        std::fs::write(&local_path, b"synthetic registered file").unwrap();
+        let mut track = song("local", "numbered-one", 1);
+        track.title = "01-10 Song 1".into();
+        track.track_total = Some(10);
+        let first: LocalAsset = serde_json::from_value(json!({
+            "id": "numbered-copy", "recordingId": track.id, "path": local_path, "hash": "numbered-one",
+            "sourceCodec": "flac", "finalCodec": "flac", "processing": "none", "track": track
+        })).unwrap();
+        store.save_asset(&first).unwrap();
+        let local = track_entities(&first.track)
+            .into_iter()
+            .find(|entry| entry.kind == "album")
+            .unwrap()
+            .id;
+        for number in 2..=9 {
+            let mut track = song("local", &format!("hash-{number}"), number);
+            track.track_total = Some(10);
+            save_local_track(&store, dir.path(), track, &format!("{number}.flac"));
+        }
+        let source: Vec<_> = (1..=10)
+            .map(|number| {
+                let mut track = song("spotify", &format!("ten-track-edition-{number}"), number);
+                track.track_total = Some(10);
+                track.provenance = json!({"albumId": "ten-track-edition"});
+                store.cache_track(&track).unwrap();
+                track
+            })
+            .collect();
+        let ids: Vec<_> = source.iter().map(|track| track.id.clone()).collect();
+        let owned = store
+            .release_owned_listings("spotify", "ten-track-edition", &ids)
+            .unwrap();
+        assert_eq!(owned.len(), 9);
+        assert!(owned.contains(&source[0].id));
+        assert!(!owned.contains(&source[9].id));
+        assert!(store
+            .release_owned_listings("spotify", "ten-track-edition", &ids[..9])
+            .unwrap()
+            .is_empty());
+        let mut conflicting_row = source[1].clone();
+        conflicting_row.version = Some("Live".into());
+        store.cache_track(&conflicting_row).unwrap();
+        assert!(store
+            .release_owned_listings("spotify", "ten-track-edition", &ids)
+            .unwrap()
+            .is_empty());
+        store.cache_track(&source[1]).unwrap();
+        assert_eq!(
+            store
+                .release_owned_listings("spotify", "ten-track-edition", &ids)
+                .unwrap()
+                .len(),
+            9
+        );
+        entry = store.save_library_album(entry, source, 10).unwrap();
+        let candidates = store.local_album_matches(&local, "").unwrap().candidates;
+        let candidate = candidates
+            .iter()
+            .find(|candidate| candidate.album.id == entry.id)
+            .unwrap();
+        assert_eq!(candidate.matched_tracks, 9);
+        assert!(candidate.can_link && !candidate.complete_match);
+        store
+            .set_local_album_match(&local, &entry.id, "confirm", Some(&candidate.token))
+            .unwrap();
+        let tracks = page(&store, &entry.id, "all");
+        assert_eq!(tracks.total, 10);
+        assert_eq!(
+            tracks
+                .tracks
+                .iter()
+                .filter(|track| track.local_path.is_some())
+                .count(),
+            9
+        );
+        assert!(tracks
+            .tracks
+            .iter()
+            .find(|track| track.track_number == Some(10))
+            .unwrap()
+            .local_path
+            .is_none());
+        let listing_ids: Vec<_> = tracks.tracks.iter().map(|track| track.id.clone()).collect();
+        let owned = store
+            .release_owned_listings("spotify", "ten-track-edition", &listing_ids)
+            .unwrap();
+        assert_eq!(owned.len(), 9);
+        assert!(owned.contains(&"spotify:ten-track-edition-1".to_owned()));
+        assert!(!owned.contains(&"spotify:ten-track-edition-10".to_owned()));
+        assert!(store
+            .release_owned_listings("spotify", "another-edition", &listing_ids)
+            .unwrap()
+            .is_empty());
+        let mut repeated = listing_ids.clone();
+        repeated.push("spotify:ten-track-edition-1".into());
+        assert_eq!(
+            store
+                .release_owned_listings("spotify", "ten-track-edition", &repeated)
+                .unwrap()
+                .len(),
+            8
+        );
+        std::fs::remove_file(local_path).unwrap();
+        assert_eq!(page(&store, &entry.id, "local").total, 8);
+        assert_eq!(
+            store
+                .release_owned_listings("spotify", "ten-track-edition", &listing_ids)
+                .unwrap()
+                .len(),
+            8
+        );
+    }
+
     #[test]
     fn partial_or_multiple_editions_require_confirmation_and_stale_tokens_fail() {
         let dir = tempfile::tempdir().unwrap();

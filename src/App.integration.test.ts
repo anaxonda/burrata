@@ -1573,6 +1573,103 @@ describe("collapsible sidebar", () => {
 });
 
 describe("saved library navigation", () => {
+  it.each(["unique", "ambiguous", "stale"])("checks the exact saved album first for a downloaded row (%s)", async (scenario) => {
+    const track: Track = {
+      ...savedTrack, id: "local:harbor-bells", provider: "soulseek", providerId: "harbor-bells",
+      title: "01-10 Harbor Bells", artist: "Glass Orchard", albumArtist: "Glass Orchard",
+      album: "Evening Signals", assetId: "asset:harbor-bells", localPath: "/synthetic/harbor-bells.flac",
+      localAvailability: "available", provenance: {},
+    };
+    const album = {
+      id: "album:ref:local:evening-signals", kind: "album", name: track.album, artist: track.artist,
+      provider: "local", explicitlySaved: false, trackCount: 9, totalTracks: 10, albumCount: 0,
+    };
+    const artist = { provider: "musicbrainz", id: "11111111-1111-4111-8111-111111111111" } as const;
+    const release: ArtistReleaseRef = {
+      release: { provider: "musicbrainz", id: "22222222-2222-4222-8222-222222222222" },
+      title: "Evening Signals", sourceUrl: "https://musicbrainz.org/release/22222222-2222-4222-8222-222222222222",
+      credits: [], tracks: [], trackCount: 10,
+    };
+    const catalogTracks = Array.from({ length: 10 }, (_, index): Track => ({
+      ...savedTrack, provider: "catalog", id: `catalog:evening-signals:${index + 1}`,
+      title: index === 0 ? "Harbor Bells" : `Evening Song ${index + 1}`,
+      artist: track.artist, album: track.album, durationSeconds: 180 + index,
+    }));
+    savedChartTracks = [track];
+    const originalCall = mocks.call.getMockImplementation()!;
+    const target = { entity: album, familyListingId: null };
+    let catalogOwned = 8;
+    let finishLookup!: (targets: Array<typeof target>) => void;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "list_library_albums_for_track") {
+        if (scenario === "stale") return new Promise(resolve => { finishLookup = resolve; });
+        return scenario === "ambiguous"
+          ? [target, { ...target, entity: { ...album, id: "album:local:evening-signals-alt" } }]
+          : [target];
+      }
+      if (command === "list_library_entity_tracks") return { tracks: [track], total: 9 };
+      if (command === "resolve_track_album") return scenario === "unique"
+        ? { status: "resolved", destination: { release, artist } }
+        : { status: "unavailable", reason: "No verified catalog edition" };
+      if (command === "get_release_tracks") return catalogTracks;
+      if (command === "list_release_owned_tracks") return catalogTracks.slice(0, catalogOwned).map(track => track.id);
+      if (command === "local_ownership") return (args?.items as unknown[]).map(() => ({ kind: "track", status: "notOwned" }));
+      return originalCall(command, args);
+    });
+    const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); };
+    await settle();
+    const link = document.querySelector<HTMLButtonElement>('[aria-label="Open album Evening Signals"]')!;
+    expect(link).toBeTruthy();
+    const start = mocks.call.mock.calls.length;
+    link.click();
+    await settle();
+    if (scenario === "stale") {
+      expect(finishLookup).toBeTypeOf("function");
+      [...document.querySelectorAll<HTMLButtonElement>("nav button")].find(button => button.textContent?.includes("Search"))!.click();
+      await settle();
+      finishLookup([target]);
+      await settle();
+      expect(document.querySelector('[aria-label="Search music"]')).toBeTruthy();
+    }
+    await settle();
+    const reads = mocks.call.mock.calls.slice(start);
+    expect(reads[0]).toEqual(["list_library_albums_for_track", { listingId: track.id }]);
+    if (scenario !== "unique") {
+      expect(document.querySelector(".album-detail")).toBeNull();
+      expect(reads.some(([command]) => command === "get_cached_track_album")).toBe(scenario === "ambiguous");
+      expect(reads.some(([command]) => command === "resolve_track_album")).toBe(scenario === "ambiguous");
+      return;
+    }
+    expect(reads.some(([command]) => command === "get_cached_track_album")).toBe(false);
+    expect(reads.some(([command]) => ["get_managed_provider_session_status", "list_search_sources",
+      "resolve_track_album", "search_source", "get_release_tracks", "browse_remote_album_tracks"].includes(command))).toBe(false);
+    expect(document.querySelector(".album-detail h1")?.textContent).toBe("Evening Signals");
+    const catalogButton = [...document.querySelectorAll<HTMLButtonElement>(".album-detail button")]
+      .find(button => button.textContent?.trim() === "Browse catalog")!;
+    expect(catalogButton).toBeTruthy();
+    const catalogStart = mocks.call.mock.calls.length;
+    catalogButton.click();
+    await settle();
+    await settle();
+    const catalogReads = mocks.call.mock.calls.slice(catalogStart);
+    expect(catalogReads[0]).toEqual(["list_library_entity_tracks", { id: album.id, familyListingId: null, limit: 1, offset: 0 }]);
+    expect(catalogReads.some(([command]) => command === "list_library_albums_for_track")).toBe(false);
+    expect(catalogReads.some(([command]) => command === "resolve_track_album")).toBe(true);
+    expect(catalogReads).toContainEqual(["list_release_owned_tracks", {
+      provider: release.release.provider, releaseId: release.release.id,
+      listingIds: catalogTracks.map(track => track.id),
+    }]);
+    expect(document.querySelector(".release-view")?.textContent).toContain("8 of 10 owned");
+    catalogOwned = 9;
+    window.dispatchEvent(new Event("library-entities-refreshed"));
+    await settle();
+    expect(document.querySelector(".release-view")?.textContent).toContain("9 of 10 owned");
+    const marked = [...document.querySelectorAll('.release-view [aria-label="In library"]')];
+    expect(marked).toHaveLength(9);
+    expect(marked.some(icon => icon.closest("li")?.textContent?.includes("Harbor Bells"))).toBe(true);
+    expect(marked.some(icon => icon.closest("li")?.textContent?.includes("Evening Song 10"))).toBe(false);
+  });
+
   it.each(["library", "library-search"])("opens the complete public album from %s without Spotify and marks saved songs", async (origin) => {
     const track: Track = { ...savedTrack, id: "spotify:10kPtnOQEYspBU9WDLy0mY", provider: "spotify", providerId: "10kPtnOQEYspBU9WDLy0mY", title: "Mac 11 On the Dresser", artist: "Nipsey Hussle", album: "The Marathon", durationSeconds: 161, provenance: {} };
     const artist = { provider: "musicbrainz" as const, id: "11111111-1111-4111-8111-111111111111" };

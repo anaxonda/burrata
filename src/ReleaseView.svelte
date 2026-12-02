@@ -211,7 +211,7 @@
     onSaveAlbum={onSaveCompleteAlbum ? (_items => saveAlbumToLibrary(true)) : undefined} saveAlbumLabel="Save album"
     onSaveLoadedTracks={onSaveToLibrary ? (_items => saveAlbumToLibrary()) : undefined}
     saveLoadedTracksLabel={onSaveCompleteAlbum ? "Save loaded tracks" : saveAlbumButtonLabel} saving={savingToLibrary}
-    onAnalyzeLoudness={onAnalyzeLoudness} analysisTargetLabel="this release" ownershipTotal={release.trackCount} analysisScopeComplete={release.trackCount == null || albumTracks.length === release.trackCount} analysisUnavailableReason={`Album analysis requires all ${release.trackCount ?? "catalog"} release tracks. ${albumTracks.length} are currently loaded.`} {trackListProps}
+    onAnalyzeLoudness={onAnalyzeLoudness} analysisTargetLabel="this release" ownershipTotal={release.trackCount} ownershipRelease={release.release} analysisScopeComplete={release.trackCount == null || albumTracks.length === release.trackCount} analysisUnavailableReason={`Album analysis requires all ${release.trackCount ?? "catalog"} release tracks. ${albumTracks.length} are currently loaded.`} {trackListProps}
     filterValue={filter} onFilterChange={value => filter = value}
     sortValue={sort} {sortOptions} onSortChange={value => sort = value as TrackSortField}
     {sortDirection} onDirectionChange={value => sortDirection = value}
