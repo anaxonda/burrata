@@ -7376,11 +7376,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       const queue = (tracks: Track[]) => queueSelected(tracks, onReceipt, { bandcampRelease: typedBandcampRelease(release) });
       return onReceipt ? queue(items) : queueAlbumWithOwnership(items, queue);
     }
-    const expected = release.trackCount ?? items
-      .map(track => (track.provenance as { libraryAlbumSnapshot?: { total?: number | null } } | null)?.libraryAlbumSnapshot?.total)
-      .find(count => typeof count === "number" && Number.isInteger(count));
-    if (release.release.provider !== "bandcamp" && expected != null
-      && (items.length !== expected || completeLibraryAlbumTrackCount(items, expected) === null)) {
+    if (release.release.provider !== "bandcamp" && completeLibraryAlbumTrackCount(items, release.trackCount) === null) {
       throw new Error("The complete album tracklist is required.");
     }
     const queue = (tracks: Track[]) => queueSelected(tracks, onReceipt, preferredProvider);

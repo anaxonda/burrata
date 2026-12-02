@@ -7016,8 +7016,8 @@ describe("saved recording navigation", () => {
     const artist={provider:"musicbrainz",id:"123e4567-e89b-12d3-a456-426614174000"} as const;
     const releaseId="223e4567-e89b-12d3-a456-426614174001";
     const releaseGroupId="323e4567-e89b-12d3-a456-426614174002";
-    const release:ArtistReleaseRef={release:{provider:"musicbrainz",id:releaseId},title:"Exact Release",sourceUrl:`https://musicbrainz.org/release/${releaseId}`,tracks:[],credits:[{name:"Exact Artist",role:"artist",artist,sourceUrl:`https://musicbrainz.org/artist/${artist.id}`}]};
-    discoveryAlbumTracks=[{...savedTrack,id:"exact-release-track",sourceUrl:release.sourceUrl,provenance:{catalogProvider:"musicbrainz",releaseId}}];
+    const release:ArtistReleaseRef={release:{provider:"musicbrainz",id:releaseId},title:"Exact Release",trackCount:3,sourceUrl:`https://musicbrainz.org/release/${releaseId}`,tracks:[],credits:[{name:"Exact Artist",role:"artist",artist,sourceUrl:`https://musicbrainz.org/artist/${artist.id}`}]};
+    discoveryAlbumTracks=[{...savedTrack,id:"exact-release-track",sourceUrl:release.sourceUrl,provenance:{catalogProvider:"musicbrainz",releaseId,libraryAlbumSnapshot:{complete:true,total:1}}}];
     configuredMusicDirectory="/music";
     configuredPreferredDownloadSource="youtube";
     let finishReleaseTracks: ((tracks: Track[]) => void) | undefined;
@@ -7073,21 +7073,22 @@ describe("saved recording navigation", () => {
   });
 
   it.each([
-    ["Search release", true],
-    ["Artist edition", true],
-    ["Artist edition", false],
-  ])("blocks a known partial Download album from %s (count on release %s)", async (surface, countOnRelease) => {
+    ["Search release", 3, undefined],
+    ["Artist edition", 3, undefined],
+    ["Artist edition", undefined, 3],
+    ["Artist edition", undefined, null],
+  ] as const)("blocks a known partial Download album from %s (release count %s, snapshot total %s)", async (surface, releaseCount, snapshotTotal) => {
     const artist = { provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000" } as const;
     const releaseId = "223e4567-e89b-12d3-a456-426614174001";
     const release: ArtistReleaseRef = {
       release: { provider: "musicbrainz", id: releaseId }, title: "Partial Release",
-      sourceUrl: `https://musicbrainz.org/release/${releaseId}`, primaryType: "Album", tracks: [], trackCount: countOnRelease ? 3 : undefined,
+      sourceUrl: `https://musicbrainz.org/release/${releaseId}`, primaryType: "Album", tracks: [], trackCount: releaseCount,
       credits: [{ name: "Exact Artist", role: "artist", artist, sourceUrl: `https://musicbrainz.org/artist/${artist.id}` }],
     };
     discoveryAlbumTracks = [{ ...savedTrack, id: "partial-release-track", sourceUrl: release.sourceUrl,
       provenance: {
         catalogProvider: "musicbrainz", releaseId,
-        ...(countOnRelease ? {} : { libraryAlbumSnapshot: { complete: false, total: 3 } }),
+        ...(snapshotTotal === undefined ? {} : { libraryAlbumSnapshot: { complete: false, total: snapshotTotal } }),
       } }];
     configuredMusicDirectory = "/music";
     configuredPreferredDownloadSource = "youtube";
