@@ -43,6 +43,7 @@ mod catalog_artist_corroboration;
 mod catalog_artist_crosswalk;
 mod catalog_artist_navigation;
 mod change_feed;
+mod chapter_hydration;
 mod classical_movement_title;
 mod collection_imports;
 pub mod collection_sources;

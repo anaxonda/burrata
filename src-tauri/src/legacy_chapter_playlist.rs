@@ -33,7 +33,7 @@ fn recovered_download(mut saved: Track, prefix: &str) -> Result<DownloadRequest,
     {
         return Err("The saved chapter source is restricted".into());
     }
-    saved.hydrate_chapter_range()?;
+    crate::chapter_hydration::hydrate_chapter_range(&mut saved)?;
     let range = saved
         .playback_range
         .as_ref()

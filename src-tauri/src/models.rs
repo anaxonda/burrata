@@ -68,7 +68,10 @@ pub struct PlaybackRange {
 
 impl Track {
     /// Restore legacy download bounds without interpreting a chapter as its parent.
-    pub(crate) fn hydrate_chapter_range(&mut self) -> Result<(), String> {
+    pub(crate) fn hydrate_chapter_range_with(
+        &mut self,
+        on_mismatch: impl FnOnce(f64),
+    ) -> Result<(), String> {
         const BOUNDS_TOLERANCE_SECONDS: f64 = 0.5;
         const PARENT_SLACK_SECONDS: f64 = 1.0;
 
@@ -100,11 +103,8 @@ impl Track {
             if provenance_bounds.is_some_and(|(start, end)| {
                 (range.start_time - start).abs() > BOUNDS_TOLERANCE_SECONDS
                     || (range.end_time - end).abs() > BOUNDS_TOLERANCE_SECONDS
-            }) && crate::playback_diagnostics::is_enabled()
-            {
-                eprintln!(
-                    "Chapter provenance differs from saved playback bounds by more than {BOUNDS_TOLERANCE_SECONDS} s; keeping saved bounds"
-                );
+            }) {
+                on_mismatch(BOUNDS_TOLERANCE_SECONDS);
             }
             self.duration_seconds = Some(range.end_time - range.start_time);
             return Ok(());

@@ -10675,7 +10675,7 @@ fn finish_hydration(
     }
     // Keep malformed legacy rows readable. The activation boundary rejects
     // them before any source can be played under the chapter's identity.
-    let _ = track.hydrate_chapter_range();
+    let _ = crate::chapter_hydration::hydrate_chapter_range(&mut track);
     if track.normalized_genre.is_none() {
         track.normalized_genre = track.genre.as_ref().map(|g| {
             g.to_lowercase()

@@ -4177,7 +4177,7 @@ where
 {
     let prepared_track = run_store_on_blocking_worker(|| {
         let mut chapter_checked = incoming.clone();
-        chapter_checked.hydrate_chapter_range()?;
+        crate::chapter_hydration::hydrate_chapter_range(&mut chapter_checked)?;
         let mut prepared = reconcile_stale_local_asset(store, &chapter_checked, explicit_source)?;
         if prepared.duration_seconds.is_none()
             && prepared.provenance["manualFields"]["durationSeconds"] != true

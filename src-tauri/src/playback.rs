@@ -1157,6 +1157,16 @@ impl State {
     fn track(&self) -> Option<&Track> {
         self.queue.get(self.index)
     }
+    fn hydrate_selected_chapter_for_start(&mut self) -> Option<Track> {
+        let mut track = self.track()?.clone();
+        if crate::chapter_hydration::hydrate_chapter_range(&mut track).is_ok()
+            && track.provenance["chapter"].is_object()
+        {
+            self.queue[self.index].playback_range = track.playback_range.clone();
+            self.queue[self.index].duration_seconds = track.duration_seconds;
+        }
+        Some(track)
+    }
     fn snapshot(&self, native: bool, queue: bool) -> Value {
         let operation_trace = [
             Some(json!({"phase":"ipc_received","atMs":0}))
@@ -1540,7 +1550,7 @@ fn validate_activation_track(
     resolved: Option<&ResolvedActivationProof>,
 ) -> Result<(), String> {
     if track.provider == "chapter" || track.provenance["chapter"].is_object() {
-        track.clone().hydrate_chapter_range()?;
+        crate::chapter_hydration::hydrate_chapter_range(&mut track.clone())?;
     }
     if track.id.trim().is_empty() || track.title.trim().is_empty() {
         return Err("Track identity or title is missing".into());
@@ -4983,14 +4993,9 @@ impl PlaybackService {
         let (tx, rx) = watch::channel(false);
         let (g, track, session, initial_radio_metadata, recovery, startup_deadline, album_context) = {
             let mut s = self.inner.state.lock().unwrap();
-            let Some(mut track) = s.track().cloned() else {
+            let Some(track) = s.hydrate_selected_chapter_for_start() else {
                 return;
             };
-            if track.hydrate_chapter_range().is_ok() && track.provenance["chapter"].is_object() {
-                let index = s.index;
-                s.queue[index].playback_range = track.playback_range.clone();
-                s.queue[index].duration_seconds = track.duration_seconds;
-            }
             let initial_radio_metadata = if resume {
                 serde_json::from_value(s.radio_now["metadata"].clone()).ok()
             } else {
@@ -5753,7 +5758,7 @@ impl PlaybackService {
     /// chapter-specific excerpt has since been saved, prefer that registered asset.
     fn track_with_registered_chapter_asset(&self, track: &Track) -> Track {
         let mut track = track.clone();
-        if track.hydrate_chapter_range().is_err()
+        if crate::chapter_hydration::hydrate_chapter_range(&mut track).is_err()
             || track.provider != "chapter"
             || track.playback_range.is_none()
         {
@@ -15282,7 +15287,7 @@ mod tests {
             provenance: json!({"chapter":{"startSeconds":1556,"endSeconds":1835,"parentTitle":"Gia Fu — Sueño Afro-Cubano","parentDurationSeconds":2804}}),
             ..Track::default()
         };
-        chapter.hydrate_chapter_range().unwrap();
+        crate::chapter_hydration::hydrate_chapter_range(&mut chapter).unwrap();
         let candidate = crate::playback_sources::linked_candidate_for_tests(&chapter).unwrap();
         assert_eq!(candidate.id, "youtube:G2SCdfq4ZvA");
         assert_eq!(
@@ -15300,7 +15305,7 @@ mod tests {
         for start in [1556.04, 1557.0] {
             chapter.provenance["chapter"]["startSeconds"] = json!(start);
             assert!(validate_activation_track(&store, &chapter, None).is_ok());
-            chapter.hydrate_chapter_range().unwrap();
+            crate::chapter_hydration::hydrate_chapter_range(&mut chapter).unwrap();
             assert_eq!(
                 source_bounds_for_asset(&chapter, None),
                 (1556.0, Some(1835.0))
@@ -15312,7 +15317,7 @@ mod tests {
         chapter.provenance["chapter"]["startSeconds"] = json!(1556);
         chapter.provenance["chapter"]["parentDurationSeconds"] = json!(1834.6);
         assert!(validate_activation_track(&store, &chapter, None).is_ok());
-        chapter.hydrate_chapter_range().unwrap();
+        crate::chapter_hydration::hydrate_chapter_range(&mut chapter).unwrap();
         assert_eq!(
             source_bounds_for_asset(&chapter, None),
             (1556.0, Some(1835.0))
@@ -15445,6 +15450,108 @@ mod tests {
         assert_eq!(restored.status, "paused");
         assert!(restored.failed_occurrence_ids.is_empty());
         assert!(restored.recent_track_failures.is_empty());
+    }
+
+    #[test]
+    fn chapter_checkpoint_hydrates_only_the_selected_occurrence() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/step-b-chapter-checkpoint.json"
+        ))
+        .unwrap();
+        let session = &fixture["settings"][SESSION_KEY];
+        let queue = &fixture["settings"][QUEUE_KEY];
+        let restore = |queue: &Value, mut session: Value| {
+            merge_persisted_queue(&mut session, queue)?;
+            let mut state = State::default();
+            restore_state(&mut state, &session)?;
+            Ok::<_, String>(state)
+        };
+        let mut state = restore(queue, session.clone()).unwrap();
+        let expected = &fixture["expectedRestore"];
+        assert_eq!(state.status, expected["status"].as_str().unwrap());
+        assert_eq!(state.index as u64, expected["index"].as_u64().unwrap());
+        assert_eq!(json!(state.entries), expected["entryIds"]);
+        assert_eq!(
+            state.entries[state.index],
+            expected["currentEntryId"].as_str().unwrap()
+        );
+        assert_eq!(
+            state.queue_revision,
+            expected["queueRevision"].as_u64().unwrap()
+        );
+        assert_eq!(state.position, expected["position"].as_f64().unwrap());
+        assert_eq!(state.volume, expected["volume"].as_f64().unwrap());
+        assert_eq!(state.repeat, expected["repeat"].as_str().unwrap());
+        assert_eq!(state.shuffle, expected["shuffle"].as_bool().unwrap());
+        assert_eq!(
+            json!(state.user_queued_entry_ids()),
+            expected["userQueuedEntryIds"]
+        );
+        assert_eq!(state.queue[0].id, state.queue[1].id);
+        let original = serde_json::to_value(&state.queue[0]).unwrap();
+        assert!(serde_json::to_value(state.track().unwrap())
+            .unwrap()
+            .get("playbackRange")
+            .is_none());
+
+        state.hydrate_selected_chapter_for_start().unwrap();
+        let expected = &fixture["expectedAfterSelectedHydration"];
+        let selected = serde_json::to_value(state.track().unwrap()).unwrap();
+        let expected_range: crate::models::PlaybackRange =
+            serde_json::from_value(expected["selectedTrack"]["playbackRange"].clone()).unwrap();
+        assert_eq!(
+            selected["playbackRange"],
+            serde_json::to_value(expected_range).unwrap()
+        );
+        assert_eq!(
+            selected["durationSeconds"].as_f64(),
+            expected["selectedTrack"]["durationSeconds"].as_f64()
+        );
+        assert_eq!(serde_json::to_value(&state.queue[0]).unwrap(), original);
+
+        let checkpoint = std::cell::RefCell::new((Value::Null, Value::Null));
+        persist_playback_state(
+            &Mutex::new(state),
+            &Mutex::new(()),
+            |queue, session| {
+                *checkpoint.borrow_mut() = (queue.unwrap().clone(), session.unwrap().clone());
+                Ok::<_, ()>(())
+            },
+            || {},
+        );
+        let (queue_after, session_after) = checkpoint.into_inner();
+        let restored = restore(&queue_after, session_after).unwrap();
+        assert_eq!(json!(restored.entries), expected["entryIds"]);
+        assert_eq!(
+            restored.entries[restored.index],
+            expected["currentEntryId"].as_str().unwrap()
+        );
+        assert_eq!(restored.status, "paused");
+        assert_eq!(
+            serde_json::to_value(restored.track().unwrap()).unwrap(),
+            selected
+        );
+        assert_eq!(serde_json::to_value(&restored.queue[0]).unwrap(), original);
+
+        let mut duplicate = queue.clone();
+        duplicate["entryIds"] = fixture["negativeRestore"]["replaceQueueEntryIds"].clone();
+        assert_eq!(
+            restore(&duplicate, session.clone()).err().as_deref(),
+            fixture["negativeRestore"]["expectedError"].as_str()
+        );
+
+        let mut invalid = queue.clone();
+        invalid["tracks"][1]["provenance"]["chapter"] =
+            fixture["negativeActivation"]["replaceSelectedLegacyChapter"].clone();
+        let mut restored = restore(&invalid, session.clone()).unwrap();
+        let mut picked = restored.hydrate_selected_chapter_for_start().unwrap();
+        assert!(restored.track().unwrap().playback_range.is_none());
+        assert_eq!(
+            crate::chapter_hydration::hydrate_chapter_range(&mut picked)
+                .err()
+                .as_deref(),
+            fixture["negativeActivation"]["expectedHydrationError"].as_str()
+        );
     }
 
     #[test]
