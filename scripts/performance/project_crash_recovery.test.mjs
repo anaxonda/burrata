@@ -70,7 +70,7 @@ test('maps CI identities and projects typed observation fields only', () => {
     artifactSha256: identity.installerSha256, executableSha256: identity.binarySha256,
   });
   assert.deepEqual(report.cases.queueEdit.change.queue, [
-    { entryId: 'a', trackId: 'same' }, { entryId: 'b', trackId: 'same' },
+    { entryId: 'entry-2', trackId: 'track-1' }, { entryId: 'entry-1', trackId: 'track-1' },
   ]);
   assert.equal(report.cases.pausedSeek.change.completedAtMs, 69_600);
   assert.equal(report.cases.contention.fault.attemptedPosition, 13);
@@ -105,4 +105,43 @@ test('reports absent write evidence and duplicate observations as inconclusive',
   assert.deepEqual(projectCrashRecovery(capture, installed).missing, [
     'failedFinalWrite.fault', 'contention.fault.attemptedPosition',
   ]);
+});
+
+test('private-shaped identities are aliased by type across queue, seek and restart observations', () => {
+  const capture = fixture();
+  const shared = 'https://private.invalid/user/secret-track?token=PRIVATE_SENTINEL';
+  const privateEntry = '/home/private-person/private-library.sqlite#ENTRY_SENTINEL';
+  const replace = value => {
+    if (value === 'a') return shared;
+    if (value === 'b') return privateEntry;
+    if (value === 'same' || value === 'restartNormally-after') return shared;
+    return value;
+  };
+  for (const events of Object.values(capture.cases)) {
+    for (const { value } of events) {
+      for (const key of ['entryId', 'currentEntryId', 'launchId']) {
+        if (key in value) value[key] = replace(value[key]);
+      }
+      for (const item of value.queue ?? []) {
+        item.entryId = replace(item.entryId);
+        item.trackId = replace(item.trackId);
+      }
+    }
+  }
+  const result = projectCrashRecovery(capture, installed);
+  assert.equal(result.status, 'ready');
+  const { cases } = result.report;
+  const { queue, currentEntryId } = cases.queueEdit.durable;
+  assert.deepEqual(queue, cases.queueEdit.change.queue);
+  assert.deepEqual(queue, cases.queueEdit.restored.queue);
+  assert.equal(queue[1].entryId, currentEntryId);
+  assert.notEqual(queue[0].entryId, queue[1].entryId);
+  assert.equal(queue[0].trackId, queue[1].trackId);
+  assert.notEqual(queue[0].entryId, queue[0].trackId);
+  assert.equal(cases.pausedSeek.change.entryId, currentEntryId);
+  assert.equal(cases.advancing.sample.entryId, currentEntryId);
+  assert.equal(cases.restartNormally.launch.launchId, cases.secondCrash.previous.launchId);
+  assert.notEqual(cases.restartNormally.launch.launchId, queue[0].trackId);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE_SENTINEL|ENTRY_SENTINEL|private\.invalid|private-person/);
+  assert.equal(observation(capture, 'queueEdit', 'durable').currentEntryId, privateEntry);
 });

@@ -62,6 +62,24 @@ function project(value, shape, path, missing) {
   return result;
 }
 
+function aliases(prefix) {
+  const values = new Map();
+  return value => {
+    if (!values.has(value)) values.set(value, `${prefix}-${values.size + 1}`);
+    return values.get(value);
+  };
+}
+
+function aliasObservation(observation, launch, entry, track) {
+  if (observation.launchId !== undefined) observation.launchId = launch(observation.launchId);
+  if (observation.entryId !== undefined) observation.entryId = entry(observation.entryId);
+  if (observation.currentEntryId !== undefined) observation.currentEntryId = entry(observation.currentEntryId);
+  for (const item of observation.queue ?? []) {
+    item.entryId = entry(item.entryId);
+    item.trackId = track(item.trackId);
+  }
+}
+
 function verifierIdentity({ sourceCommit, sourceRunId, installerSha256, binarySha256 }) {
   return Object.fromEntries(Object.entries({
     sourceCommit, ciRunId: sourceRunId, artifactSha256: installerSha256, executableSha256: binarySha256,
@@ -89,6 +107,9 @@ export function projectCrashRecovery(capture, installedReceipt) {
     startup: project(capture?.startup, { baselineMs: number, markerEnabledMs: number }, 'startup', missing),
     cases: {},
   };
+  const launch = aliases('launch');
+  const entry = aliases('entry');
+  const track = aliases('track');
   const common = ['previous', 'exit', 'launch', 'durable', 'restored', 'audio'];
   for (const [name, extras] of Object.entries(scenarios)) {
     const events = capture?.cases?.[name];
@@ -100,6 +121,7 @@ export function projectCrashRecovery(capture, installedReceipt) {
       if (matches.length !== 1) { missing.push(path); continue; }
       const { value } = matches[0];
       result[type] = project(value, { ...fields[type], ...extras[type] }, path, missing);
+      aliasObservation(result[type], launch, entry, track);
       if (type === 'fault' && number(value?.attemptedPosition)) {
         result[type].attemptedPosition = value.attemptedPosition;
       }
