@@ -1,7 +1,6 @@
 build-essential
 ca-certificates
 curl
-git
 libcairo2-dev
 libdrm-dev
 libevdev-dev

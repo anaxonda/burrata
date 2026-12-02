@@ -43,6 +43,11 @@ done
 [[ "$(dpkg --print-architecture)" == amd64 && -r /usr/share/keyrings/ubuntu-archive-keyring.gpg &&
    -n "${RUNNER_TEMP:-}" && -d "$RUNNER_TEMP" && -w "$RUNNER_TEMP" ]]
 sudo -n true
+stage=runner-git
+runner_git=$(command -v git)
+[[ "$runner_git" == /usr/bin/git ]]
+"$runner_git" --version
+runner_git_digest=$(sha256sum "$runner_git")
 stage=payload-hashes
 here="$(cd "$(dirname "$0")" && pwd)"
 (cd "$here" && sha256sum --strict -c PAYLOAD.SHA256)
@@ -72,14 +77,23 @@ while IFS= read -r name; do
   packages+=("$name=$version")
 done < "$here/dependencies.txt"
 printf 'Frozen direct input %s\n' "${packages[@]}"
+stage=dependency-closure
+export LC_ALL=C
+install_args=(install --no-install-recommends --no-remove "${packages[@]}")
+sudo -n apt-get "${apt_opts[@]}" --simulate "${install_args[@]}" | tee "$scratch/apt-plan"
+if grep -Eq '^(Inst|Remv|Purg|Conf) (git|git-man)(:[^ ]+)?([[:space:]]|$)' "$scratch/apt-plan"; then
+  printf 'Frozen dependency transaction would alter runner Git\n' >&2
+  false
+fi
 stage=dependency-install
-sudo -n apt-get "${apt_opts[@]}" install -y --no-install-recommends --no-remove "${packages[@]}"
+sudo -n apt-get "${apt_opts[@]}" -y "${install_args[@]}"
 stage=dependency-readback
 for item in "${packages[@]}"; do
   [[ "$(dpkg-query -W -f '${Version}' "${item%%=*}")" == "${item#*=}" ]]
 done
 dpkg-query -W -f '${binary:Package}=${Version}\n' | LC_ALL=C sort | sha256sum
 
+[[ "$(sha256sum "$runner_git")" == "$runner_git_digest" ]]
 stage=source-archive
 commit=2e543aef219b3efc80ce23660fcce64cbcfaed41
 curl --fail --silent --show-error --location --max-time 45 --max-filesize 5000000 \
@@ -89,9 +103,14 @@ printf '%s  %s\n' 7d4537530ed131ae06cf693d81bdc8746ae5ef0b3e4c531dd2e8401bb897f6
 mkdir "$scratch/src"
 tar -xzf "$scratch/weston.tar.gz" -C "$scratch/src" --strip-components=1
 stage=source-patches
+export GIT_CEILING_DIRECTORIES="$scratch"
+if "$runner_git" -C "$scratch/src" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  printf 'Detached Weston source unexpectedly belongs to a Git worktree\n' >&2
+  false
+fi
 for patch in weston-held-frame.patch smoke-observers.patch; do
-  git -C "$scratch/src" apply --check --whitespace=error "$here/$patch"
-  git -C "$scratch/src" apply --whitespace=error "$here/$patch"
+  "$runner_git" -C "$scratch/src" apply --check --whitespace=error "$here/$patch"
+  "$runner_git" -C "$scratch/src" apply --whitespace=error "$here/$patch"
 done
 stage=weston-configure
 meson setup "$scratch/build" "$scratch/src" --prefix "$scratch/prefix" --libdir lib --wrap-mode=nodownload \
@@ -104,6 +123,7 @@ meson setup "$scratch/build" "$scratch/src" --prefix "$scratch/prefix" --libdir 
   -Dresize-pool=false -Dwcap-decode=false -Dtest-gl-renderer=false
 stage=weston-build
 ninja -C "$scratch/build" -j2
+grep -Fx '#define BUILD_ID "10.0.5"' "$scratch/build/git-version.h"
 ninja -C "$scratch/build" install
 stage=synthetic-client-build
 protocol="$(pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml"
