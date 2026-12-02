@@ -5623,10 +5623,14 @@ describe("saved recording navigation", () => {
     });
     const prior = tag("prior-hash", "applied");
     let tagging = [prior];
-    downloadJobs = [job];
+    const available = { trackId: savedTrack.id, localAvailability: "available", assetId: asset.id, localPath: outputPath };
+    let presence: { trackId: string; localAvailability: string; assetId: string; localPath: string | null }[] = [available];
+    const transferring = { ...job, id: "background-transfer" };
+    downloadJobs = [job, transferring];
     const original = mocks.call.getMockImplementation()!;
     mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
       if (command === "get_autotag_jobs") return tagging;
+      if (command === "check_downloads_page") return presence;
       return original(command, args);
     });
     const instance = mount(App, { target: document.body });
@@ -5639,7 +5643,7 @@ describe("saved recording navigation", () => {
 
     const published = { ...job, state: "completed", progress: 100, outputPath };
     savedAssets = [asset];
-    downloadJobs = [published];
+    downloadJobs = [published, transferring];
     eventHandlers.get("download-progress")!({ event: "download-progress", id: 1, payload: published });
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("list_assets_for_paths", { paths: [outputPath] });
@@ -5664,15 +5668,83 @@ describe("saved recording navigation", () => {
     expect(activity()).not.toContain("Tagged");
 
     const assetReads = () => mocks.call.mock.calls.filter(([command]) => command === "list_assets_for_paths").length;
+    const presenceReads = () => mocks.call.mock.calls.filter(([command]) => command === "check_downloads_page").length;
     const beforeRefresh = assetReads();
+    const beforeProbe = presenceReads();
+    for (const progress of [71, 83, 99]) {
+      eventHandlers.get("download-progress")!({
+        event: "download-progress", id: 3, payload: { ...transferring, progress },
+      });
+    }
     eventHandlers.get("download-progress")!({ event: "download-progress", id: 3, payload: { ...published } });
     await settle();
     expect(assetReads()).toBe(beforeRefresh);
+    expect(presenceReads()).toBe(beforeProbe);
 
     document.querySelector<HTMLButtonElement>('[aria-label="Refresh downloads"]')!.click();
     await settle();
     expect(assetReads()).toBe(beforeRefresh + 1);
     expect(activity()).toContain("Recognized tags applied");
+
+    const refresh = async () => {
+      document.querySelector<HTMLButtonElement>('[aria-label="Refresh downloads"]')!.click();
+      await settle();
+    };
+    for (const unconfirmed of [
+      [{ ...available, localAvailability: "missing", localPath: null }],
+      [],
+      [{ ...available, assetId: "alternate", localPath: "/music/alternate.flac" }],
+    ]) {
+      presence = unconfirmed;
+      await refresh();
+      expect(activity()).not.toContain("Recognized tags applied");
+      presence = [available];
+      await refresh();
+      expect(activity()).toContain("Recognized tags applied");
+    }
+    savedAssets = [];
+    await refresh();
+    expect(activity()).not.toContain("Recognized tags applied");
+  });
+
+  it("keeps the latest Download Activity Autotag response for an identical hash", async () => {
+    const outputPath = "/music/same-hash.flac";
+    const asset = { id: "same-hash-asset", recordingId: savedTrack.id, path: outputPath,
+      hash: "unchanged-hash", track: savedTrack, sourceCodec: "flac", finalCodec: "flac", processing: "complete" };
+    const tag = (status: string) => ({ assetId: asset.id, inputHash: asset.hash, status, version: "autotag-v1", candidates: [] });
+    savedAssets = [asset];
+    downloadJobs = [{ id: "same-hash-download", track: savedTrack, candidate: youtubeCandidate(savedTrack),
+      state: "completed", progress: 100, outputPath, createdAt: "2026-10-01T12:00:00Z",
+      outputProfile: "source", formatId: null }];
+    let getJobs = async (): Promise<ReturnType<typeof tag>[]> => [];
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_autotag_jobs") return getJobs();
+      if (command === "check_downloads_page") return [{ trackId: savedTrack.id, localAvailability: "available",
+        assetId: asset.id, localPath: outputPath }];
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    await openDownloadActivityFromLibrary();
+    const activity = () => document.querySelector("[aria-label='Download activity']")?.textContent ?? "";
+    const emit = (status: string) => eventHandlers.get("autotag-status")!({
+      event: "autotag-status", id: 1, payload: tag(status),
+    });
+    let resolveOld: ((jobs: ReturnType<typeof tag>[]) => void) | undefined;
+    getJobs = () => new Promise(resolve => { resolveOld = resolve; });
+    emit("failed");
+    await settle();
+    expect(resolveOld).toBeDefined();
+    getJobs = async () => [tag("retry")];
+    emit("retry");
+    await settle();
+    expect(activity()).toContain("Retrying tag lookup");
+    resolveOld!([tag("failed")]);
+    await settle();
+    expect(activity()).toContain("Retrying tag lookup");
+    expect(activity()).not.toContain("Tagging failed");
   });
 
   it("binds each activity progress description to its visible job status after sorting", async () => {
@@ -7026,6 +7098,76 @@ describe("saved recording navigation", () => {
     await settle();
     expect(reads()).toBe(reopenedReads);
     expect(panel()?.textContent).toContain("published.flac");
+  });
+
+  it("refreshes open Track Info from registered download publication without Autotag", async () => {
+    const track = { ...savedTrack, assetId: undefined };
+    savedChartTracks = [track];
+    const path = "/music/completed-without-autotag.flac";
+    const asset = { id: "download-publication", recordingId: track.id, path, hash: "new-file",
+      track, sourceCodec: "flac", finalCodec: "flac", processing: "complete", presence: "present" };
+    const job = { id: "download-publication-job", track: secondTrack, candidate: youtubeCandidate(secondTrack),
+      state: "downloading", progress: 70, outputPath: path, createdAt: "2026-10-01T12:00:00Z",
+      outputProfile: "source", formatId: null } satisfies DownloadJob;
+    downloadJobs = [job];
+    let files: typeof asset[] = [];
+    let resolvePublication: ((assets: typeof asset[]) => void) | undefined;
+    let resolveLate: ((assets: typeof asset[]) => void) | undefined;
+    const latePath = "/music/late-publication.flac";
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "list_track_info_files") return args?.trackId === track.id ? files : [];
+      if (command === "list_assets_for_paths") {
+        const paths = args?.paths as string[];
+        if (paths[0] === path) return new Promise<typeof asset[]>(resolve => { resolvePublication = resolve; });
+        if (paths[0] === latePath) return new Promise<typeof asset[]>(resolve => { resolveLate = resolve; });
+      }
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    await chooseTrackAction("Track information");
+    const panel = () => document.querySelector(".playing-info");
+    const reads = (command: string) => mocks.call.mock.calls.filter(([name]) => name === command).length;
+    const emit = (payload: DownloadJob) => eventHandlers.get("download-progress")!({
+      event: "download-progress", id: 1, payload,
+    });
+    const initialFiles = reads("list_track_info_files");
+    const initialPaths = reads("list_assets_for_paths");
+    for (const progress of [79, 88, 97]) emit({ ...job, progress });
+    emit({ ...job, id: "failed-publication", state: "failed" });
+    await settle();
+    expect(reads("list_assets_for_paths")).toBe(initialPaths);
+    expect(reads("list_track_info_files")).toBe(initialFiles);
+
+    const otherPath = "/music/unrelated-publication.flac";
+    savedAssets = [{ ...asset, id: "other-asset", path: otherPath, recordingId: secondTrack.id, track: secondTrack }];
+    emit({ ...job, id: "other-publication", state: "completed", outputPath: otherPath, progress: 100 });
+    await settle();
+    expect(reads("list_track_info_files")).toBe(initialFiles);
+
+    files = [asset];
+    const complete = { ...job, state: "completed", progress: 100 };
+    emit(complete);
+    emit(complete);
+    await settle();
+    expect(reads("list_assets_for_paths")).toBe(initialPaths + 2);
+    expect(reads("list_track_info_files")).toBe(initialFiles);
+    resolvePublication!([asset]);
+    await settle();
+    expect(reads("list_track_info_files")).toBe(initialFiles + 1);
+    expect(panel()?.textContent).toContain("completed-without-autotag.flac");
+
+    emit({ ...complete, id: "late-publication", outputPath: latePath });
+    await settle();
+    panel()!.querySelector<HTMLButtonElement>('[aria-label="Close playing track information"]')!.click();
+    await settle();
+    await chooseTrackAction("Track information");
+    const reopenedReads = reads("list_track_info_files");
+    resolveLate!([{ ...asset, path: latePath }]);
+    await settle();
+    expect(reads("list_track_info_files")).toBe(reopenedReads);
   });
 
   it("opens the universal track information panel and adds its selected track to a playlist", async () => {

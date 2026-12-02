@@ -1121,10 +1121,19 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const list=chapters.map(ch=>virtualChapterTrack(parent,candidate,ch)).filter((t):t is Track=>Boolean(t));
     try {const registered=desktop()?await Promise.all(list.map(track=>call<Track>("register_chapter_track",{track}))):list;queueArtistTracks(registered,mode);}catch(failure){error=String(failure);}
   }
+  let autotagStateRequest = 0;
   async function loadAutotagState() {
     if(!desktop())return;
+    const request = ++autotagStateRequest;
     if (showDownloads) await untrack(refreshDownloadAssets).catch(() => {});
-    [autotagSettings,autotagJobs]=await Promise.all([call<typeof autotagSettings>("get_autotag_settings"),call<AutotagJob[]>("get_autotag_jobs")]);
+    if (request !== autotagStateRequest) return;
+    const [settings, taggingJobs] = await Promise.all([
+      call<typeof autotagSettings>("get_autotag_settings"),
+      call<AutotagJob[]>("get_autotag_jobs"),
+    ]);
+    if (request !== autotagStateRequest) return;
+    autotagSettings = settings;
+    autotagJobs = taggingJobs;
   }
   $effect(() => {
     if (!backupHydrationReady || !desktop()) return;
@@ -5719,6 +5728,24 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         owner.pendingAutotag.delete(key);
       }
     }
+    invalidateTrackInfoFiles(owner);
+  }
+
+  async function refreshTrackInfoAfterPublication(outputPath: string) {
+    const owner = trackInfoFileOwner;
+    if (!owner || owner.trackId !== visibleSummaryTrackId || !scopedAssetCommandsSupported) return;
+    try {
+      const assets = await call<LocalAsset[]>("list_assets_for_paths", { paths: [outputPath] });
+      if (assets.some(asset => asset.path === outputPath &&
+          (asset.recordingId === owner.trackId || asset.track.id === owner.trackId))) {
+        invalidateTrackInfoFiles(owner);
+      }
+    } catch {
+      // Publication is a refresh cue only when the scoped Store lookup confirms ownership.
+    }
+  }
+
+  function invalidateTrackInfoFiles(owner: NonNullable<typeof trackInfoFileOwner>) {
     if (trackInfoFileOwner !== owner || visibleSummaryTrackId !== owner.trackId) return;
     trackInfoFileOwner = null;
     trackInfoFileRevision++;
@@ -7678,6 +7705,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   const mainSortAvailability = $derived(["library", "favorites", "collections"].includes(view)
     ? localSortAvailabilityPending ? allTrackSortFieldsAvailable() : localSortAvailability ?? (localPageLoading || localPageTotal > tracks.length ? allTrackSortFieldsAvailable() : trackSortAvailability(tracks))
     : trackSortAvailability(tracks));
+  type DownloadsPresence = { trackId: string; localAvailability: "available" | "missing"; assetId: string; localPath: string | null };
+
   async function refreshDownloadAssets() {
     const request = ++downloadAssetRequest;
     const paths = [...new Set(jobs.map(job => job.outputPath).filter((path): path is string => Boolean(path)))];
@@ -7694,7 +7723,21 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       if (request !== downloadAssetRequest) return;
       const byPath = new Map<string, LocalAsset>();
       for (const asset of files) if (!byPath.has(asset.path)) byPath.set(asset.path, asset);
-      downloadAssetsByJob = Object.fromEntries(jobs.flatMap(job => { const asset = job.outputPath ? byPath.get(job.outputPath) : undefined; return asset ? [[job.id, asset]] : []; }));
+      const trackIds = [...new Set(paths.flatMap(path => {
+        const asset = byPath.get(path);
+        return asset?.hash ? [asset.track.id] : [];
+      }))].slice(0, 200);
+      const checked = trackIds.length
+        ? await call<DownloadsPresence[]>("check_downloads_page", { trackIds })
+        : [];
+      if (request !== downloadAssetRequest) return;
+      const present = new Map(checked.filter(row => row.localAvailability === "available").map(row => [row.trackId, row]));
+      downloadAssetsByJob = Object.fromEntries(jobs.flatMap(job => {
+        const asset = job.outputPath ? byPath.get(job.outputPath) : undefined;
+        if (!asset) return [];
+        const row = present.get(asset.track.id);
+        return row?.assetId === asset.id && row.localPath === asset.path ? [[job.id, asset]] : [];
+      }));
     } catch (failure) {
       if (request === downloadAssetRequest) downloadAssetsByJob = {};
       throw failure;
@@ -8254,7 +8297,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     downloadsPageCheckRunning = true;
     const request = localPageRequest;
     try {
-      const values = await call<{ trackId: string; localAvailability: "available" | "missing"; assetId: string; localPath: string | null }[]>("check_downloads_page", { trackIds: ids });
+      const values = await call<DownloadsPresence[]>("check_downloads_page", { trackIds: ids });
       if (!Array.isArray(values) || request !== localPageRequest || view !== "collections"
           || collectionId !== DOWNLOADS_PLAYLIST_ID || !downloadsWindowVisible()) return;
       const byId = new Map(values.map(value => [value.trackId, value]));
@@ -9484,11 +9527,15 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         "download-progress",
         (e) => {
           const index = jobs.findIndex((job) => job.id === e.payload.id);
-          const previousPath = jobs[index]?.outputPath;
+          const previous = jobs[index];
+          const { outputPath, state } = e.payload;
+          const completed = state === "completed" &&
+            (previous?.state !== "completed" || previous.outputPath !== outputPath);
           jobs = index < 0
             ? [e.payload, ...jobs]
             : jobs.map((job, i) => i === index ? e.payload : job);
-          if (showDownloads && e.payload.outputPath && e.payload.outputPath !== previousPath) {
+          if (outputPath && completed) void refreshTrackInfoAfterPublication(outputPath);
+          if (showDownloads && outputPath && (outputPath !== previous?.outputPath || completed)) {
             void refreshDownloadAssets().catch(() => {});
           }
         },
