@@ -140,6 +140,8 @@ mod recording_timing_identity;
 mod recording_verification;
 mod recovery_mode;
 #[cfg(target_os = "linux")]
+mod recovery_supervisor_linux;
+#[cfg(target_os = "linux")]
 mod recovery_witness_linux;
 pub mod remote_playlists;
 pub mod restore_work_policy;
@@ -10919,6 +10921,26 @@ pub fn run() {
             *pending = Some(link);
         }
     }
+    #[cfg(target_os = "linux")]
+    let witness_stream = Arc::new(std::sync::Mutex::new(None));
+    #[cfg(target_os = "linux")]
+    let setup_witness = witness_stream.clone();
+    #[cfg(target_os = "linux")]
+    let bootstrap = if ENABLE_HELD_RECOVERY_EXIT {
+        match recovery_supervisor_linux::enter() {
+            Ok(recovery_supervisor_linux::Entry::Direct) => None,
+            Ok(recovery_supervisor_linux::Entry::Child(bootstrap)) => Some(bootstrap),
+            Ok(recovery_supervisor_linux::Entry::Supervised(status)) => {
+                std::process::exit(status.code().unwrap_or(1));
+            }
+            Err(error) => {
+                eprintln!("Recovery supervisor: {error}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
     let mut context = tauri::generate_context!();
     if let Some(main_window) = context
         .config_mut()
@@ -10933,7 +10955,7 @@ pub fn run() {
     app_builder()
         .append_invoke_initialization_script(webview_media_event_trace_script())
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
             let backup_frontend_preference_session_id = uuid::Uuid::new_v4().to_string();
             let startup_trace = std::env::var("BURRATA_STARTUP_TRACE").is_ok_and(|value| value == "1");
             let startup_started = std::time::Instant::now();
@@ -10989,6 +11011,14 @@ pub fn run() {
             // Arm under the profile lock before restore or any automatic work.
             let (recovery, armed_playback_session) =
                 recovery_mode::classify_boot_marker(profile_lock.arm_session_marker());
+            #[cfg(target_os = "linux")]
+            if let Some(bootstrap) = bootstrap {
+                let marker = armed_playback_session.as_ref().ok_or_else(|| {
+                    std::io::Error::other(recovery_mode::MARKER_STARTUP_FAILURE)
+                })?;
+                let stream = bootstrap.attach(marker.id())?;
+                *setup_witness.lock().map_err(|_| std::io::Error::other("Recovery transport unavailable"))? = Some(stream);
+            }
             let automatic_work = recovery.allows_automatic_work();
             let reset_at_startup = factory_reset::prepare_startup(
                 &dir, backup_manager::pending_restore_exists(&dir).map_err(std::io::Error::other)?,
@@ -11685,18 +11715,17 @@ pub fn run() {
         })
         .build(context)
         .expect("Cannot start Burrata")
-        .run(recovery_exit_handler());
+        .run({
+            #[cfg(target_os = "linux")]
+            let handler = held_recovery_exit_handler(witness_stream.lock().unwrap_or_else(|error| error.into_inner()).take());
+            #[cfg(not(target_os = "linux"))]
+            let handler = held_recovery_exit_handler();
+            handler
+        });
 }
 
 // Keep product shutdown on the legacy path pending independent witness review.
 const ENABLE_HELD_RECOVERY_EXIT: bool = false;
-
-fn recovery_exit_handler() -> impl FnMut(&tauri::AppHandle, tauri::RunEvent) {
-    #[cfg(target_os = "linux")]
-    return held_recovery_exit_handler(None);
-    #[cfg(not(target_os = "linux"))]
-    return held_recovery_exit_handler();
-}
 
 fn held_recovery_exit_handler(
     #[cfg(target_os = "linux")] mut witness: Option<std::os::unix::net::UnixStream>,

@@ -192,7 +192,7 @@ fn local_deadline(cutoff_ns: u64) -> io::Result<Instant> {
         .ok_or_else(expired)
 }
 
-fn write_frame(
+pub(crate) fn write_frame(
     stream: &mut UnixStream,
     body: &impl Serialize,
     deadline: Instant,
@@ -327,15 +327,28 @@ pub(crate) struct RecoveryWitness {
 }
 
 impl RecoveryWitness {
-    pub(crate) fn new(predecessor: Child, profile_dir: &Path) -> io::Result<Self> {
-        let profile_dir = profile_dir.canonicalize()?;
-        let profile = profile_identity(&profile_dir)?;
+    pub(crate) fn new(predecessor: Child, profile_dir: &Path) -> Result<Self, (io::Error, Child)> {
+        let bound = profile_dir
+            .canonicalize()
+            .and_then(|dir| profile_identity(&dir).map(|identity| (dir, identity)));
+        let (profile_dir, profile) = match bound {
+            Ok(bound) => bound,
+            Err(error) => return Err((error, predecessor)),
+        };
         Ok(Self {
             predecessor,
             profile_dir,
             profile,
             decision: None,
         })
+    }
+
+    pub(crate) fn predecessor_exited(&mut self) -> io::Result<bool> {
+        Ok(self.predecessor.try_wait()?.is_some())
+    }
+
+    pub(crate) fn wait_predecessor(&mut self) -> io::Result<std::process::ExitStatus> {
+        self.predecessor.wait()
     }
 
     /// Only the exact lock-owning predecessor can bind the first exit request.
@@ -456,7 +469,7 @@ impl RecoveryWitness {
     }
 }
 
-fn read_frame(stream: &mut UnixStream, deadline: Instant) -> io::Result<Vec<u8>> {
+pub(crate) fn read_frame(stream: &mut UnixStream, deadline: Instant) -> io::Result<Vec<u8>> {
     let mut size = [0_u8; 4];
     read_before(stream, &mut size, deadline)?;
     let len = u32::from_be_bytes(size) as usize;
@@ -498,7 +511,7 @@ fn authenticated_child(stream: &UnixStream, child: &mut Child) -> io::Result<boo
     Ok(child.try_wait()?.is_none() && peer_matches(stream, child.id())?)
 }
 
-fn peer_matches(stream: &UnixStream, expected_pid: u32) -> io::Result<bool> {
+pub(crate) fn peer_matches(stream: &UnixStream, expected_pid: u32) -> io::Result<bool> {
     let mut credentials = std::mem::MaybeUninit::<libc::ucred>::uninit();
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: Linux writes at most len bytes into the live ucred allocation.
@@ -540,6 +553,10 @@ fn profile_identity(profile_dir: &Path) -> io::Result<LockIdentity> {
         device: metadata.dev(),
         inode: metadata.ino(),
     })
+}
+
+pub(crate) fn profile_lock_owned_by(profile: &Path, pid: u32) -> io::Result<bool> {
+    owns_profile_lock(profile, profile_identity(profile)?, pid)
 }
 
 fn owns_profile_lock(profile_dir: &Path, expected: LockIdentity, pid: u32) -> io::Result<bool> {
