@@ -4087,6 +4087,7 @@ pub(crate) struct AppState {
     autotag: Arc<autotag::AutoTagger>,
     store: Arc<Store>,
     _profile_lock: backup_manager::ProfileLock,
+    _armed_playback_session: Option<backup_manager::ArmedSession>,
     profile_dir: PathBuf,
     factory_reset_freeze: Arc<std::sync::Mutex<Option<storage::RestorePermit>>>,
     backup_manager: Arc<backup_manager::BackupManager>,
@@ -10983,9 +10984,9 @@ pub fn run() {
             // restored database pair is never swapped under open writers.
             let profile_lock = backup_manager::acquire_profile_lock(&dir)
                 .map_err(std::io::Error::other)?;
-            // Enable marker-derived policy only with the bounded clean publisher.
-            // Select the immutable policy under the profile lock, before setup work.
-            let recovery = recovery_mode::RecoveryMode::Normal;
+            // Arm under the profile lock before restore or any automatic work.
+            let (recovery, armed_playback_session) =
+                recovery_mode::classify_boot_marker(profile_lock.arm_session_marker());
             let automatic_work = recovery.allows_automatic_work();
             let reset_at_startup = factory_reset::prepare_startup(
                 &dir, backup_manager::pending_restore_exists(&dir).map_err(std::io::Error::other)?,
@@ -11071,6 +11072,10 @@ pub fn run() {
                 store.library_write_barrier(),
             ).map_err(std::io::Error::other)?);
             let mut diagnostics=Vec::new();
+            if armed_playback_session.is_none() {
+                diagnostics.push(recovery_mode::MARKER_STARTUP_FAILURE.to_owned());
+                log::warn!("{}", recovery_mode::MARKER_STARTUP_FAILURE);
+            }
             if let Err(error) = backup_manager::finalize_pending_restore(&dir) {
                 diagnostics.push(format!("Restore cleanup needs review: {error}"));
             }
@@ -11191,7 +11196,7 @@ pub fn run() {
             let automation = automation::AutomationService::new(app.handle().clone(), store.clone(), acquisition.clone(), artists.clone(), connections.clone(), analysis.clone(), history.clone(), dir.clone());
             automation.set_autotag_manager(autotag.clone());
             let playback = playback::PlaybackService::new_with_recovery(
-                app.handle().clone(), store.clone(), acquisition.clone(), history.clone(), recovery,
+                app.handle().clone(), store.clone(), acquisition.clone(), history.clone(), recovery, armed_playback_session.as_ref(),
             ).map_err(std::io::Error::other)?;
             let backup_manager = Arc::new(backup_manager::BackupManager::with_playback_and_staging(
                 dir.clone(),
@@ -11491,7 +11496,7 @@ pub fn run() {
             if automatic_work {
                 playlist_enrichment::start(acquisition.clone());
             }
-            app.manage(AppState { discovery, autotag, store, organize_download_jobs: Arc::default(), _profile_lock: profile_lock, profile_dir: dir, factory_reset_freeze: Arc::default(), backup_manager, import_drops, directory_browser, automation, playback, _system_media: system_media, #[cfg(target_os = "linux")] _mpris: mpris, local_audio, subsonic, jellyfin, webview_audio_transport, webview_audio_transcoder, acquisition, diagnostics: startup_diagnostics, browser, managed_provider_session, playback_provider_session_status, remote_playlists, preview_warmup_cancel:std::sync::Mutex::new(None), playback_resolution, startup_readiness, webview_identification: webview_identification::WebViewIdentification::default(), connections, artists, analysis, analysis_selection_jobs: analysis_selection::AnalysisSelectionJobs::new(), stream_analysis_selection_jobs: analysis_stream_selection::SelectedStreamAnalysisJobs::new(), loudness_analysis_jobs: Arc::default(), waveform_analysis_jobs: Arc::default(), history, playlist_watcher, provider_reads: Arc::new(provider_read_requests::ProviderReadRequests::default()), sort_availability_backfill, backup_frontend_preference_session_id });
+            app.manage(AppState { discovery, autotag, store, organize_download_jobs: Arc::default(), _profile_lock: profile_lock, _armed_playback_session: armed_playback_session, profile_dir: dir, factory_reset_freeze: Arc::default(), backup_manager, import_drops, directory_browser, automation, playback, _system_media: system_media, #[cfg(target_os = "linux")] _mpris: mpris, local_audio, subsonic, jellyfin, webview_audio_transport, webview_audio_transcoder, acquisition, diagnostics: startup_diagnostics, browser, managed_provider_session, playback_provider_session_status, remote_playlists, preview_warmup_cancel:std::sync::Mutex::new(None), playback_resolution, startup_readiness, webview_identification: webview_identification::WebViewIdentification::default(), connections, artists, analysis, analysis_selection_jobs: analysis_selection::AnalysisSelectionJobs::new(), stream_analysis_selection_jobs: analysis_stream_selection::SelectedStreamAnalysisJobs::new(), loudness_analysis_jobs: Arc::default(), waveform_analysis_jobs: Arc::default(), history, playlist_watcher, provider_reads: Arc::new(provider_read_requests::ProviderReadRequests::default()), sort_availability_backfill, backup_frontend_preference_session_id });
             startup_mark("setup.end");
             Ok(())
         })

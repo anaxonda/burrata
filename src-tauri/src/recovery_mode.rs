@@ -14,6 +14,26 @@ pub(crate) enum PlaybackIngress {
     RecoveryPlay,
 }
 
+pub(crate) const MARKER_STARTUP_FAILURE: &str =
+    "Playback recovery marker could not be secured. Saved playback state is protected.";
+
+pub(crate) fn classify_boot_marker(
+    result: std::io::Result<crate::backup_manager::ArmedSession>,
+) -> (RecoveryMode, Option<crate::backup_manager::ArmedSession>) {
+    use crate::backup_manager::PreviousSession;
+
+    match result {
+        Ok(armed) => {
+            let recovery = match armed.previous {
+                PreviousSession::FirstUse | PreviousSession::Clean => RecoveryMode::Normal,
+                PreviousSession::Unclean | PreviousSession::Unreadable => RecoveryMode::Safe,
+            };
+            (recovery, Some(armed))
+        }
+        Err(_) => (RecoveryMode::Safe, None),
+    }
+}
+
 impl RecoveryMode {
     pub(crate) fn allows_automatic_work(self) -> bool {
         self == Self::Normal

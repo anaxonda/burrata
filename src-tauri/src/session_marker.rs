@@ -30,6 +30,12 @@ pub(crate) struct ArmedSession {
     pub(crate) previous: PreviousSession,
 }
 
+impl ArmedSession {
+    pub(crate) fn id(&self) -> Uuid {
+        self.id
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Marker {
@@ -301,6 +307,48 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    #[test]
+    fn boot_classification_uses_durable_arm_and_fails_closed_on_io_error() {
+        use crate::recovery_mode::{classify_boot_marker, RecoveryMode};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let lock = acquire_profile_lock(dir.path()).unwrap();
+        let (mode, first) = classify_boot_marker(lock.arm_session_marker());
+        assert_eq!(mode, RecoveryMode::Normal);
+        let first = first.unwrap();
+        assert_eq!(first.previous, PreviousSession::FirstUse);
+        lock.mark_session_clean(&first).unwrap();
+        drop(lock);
+
+        let lock = acquire_profile_lock(dir.path()).unwrap();
+        let (mode, clean) = classify_boot_marker(lock.arm_session_marker());
+        assert_eq!(mode, RecoveryMode::Normal);
+        assert_eq!(clean.unwrap().previous, PreviousSession::Clean);
+        drop(lock);
+
+        let lock = acquire_profile_lock(dir.path()).unwrap();
+        let (mode, unclean) = classify_boot_marker(lock.arm_session_marker());
+        assert_eq!(mode, RecoveryMode::Safe);
+        assert_eq!(unclean.unwrap().previous, PreviousSession::Unclean);
+        drop(lock);
+
+        fs::write(&path, b"invalid marker").unwrap();
+        let lock = acquire_profile_lock(dir.path()).unwrap();
+        let (mode, unreadable) = classify_boot_marker(lock.arm_session_marker());
+        assert_eq!(mode, RecoveryMode::Safe);
+        assert_eq!(unreadable.unwrap().previous, PreviousSession::Unreadable);
+        drop(lock);
+
+        let lock = acquire_profile_lock(dir.path()).unwrap();
+        let before = fs::read(&path).unwrap();
+        let (mode, rejected) =
+            classify_boot_marker(lock.arm_marker_with(fail_at(WriteStep::BeforeReplace)));
+        assert_eq!(mode, RecoveryMode::Safe);
+        assert!(rejected.is_none());
+        assert_eq!(fs::read(&path).unwrap(), before);
     }
 
     #[test]

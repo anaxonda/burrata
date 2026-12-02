@@ -2808,7 +2808,7 @@ impl PlaybackService {
         acquisition: Arc<AcquisitionManager>,
         history: Arc<PlaybackHistory>,
     ) -> Result<Arc<Self>, String> {
-        Self::new_with_recovery(app, store, acquisition, history, RecoveryMode::Normal)
+        Self::new_with_recovery(app, store, acquisition, history, RecoveryMode::Normal, None)
     }
 
     pub(crate) fn new_with_recovery(
@@ -2817,6 +2817,7 @@ impl PlaybackService {
         acquisition: Arc<AcquisitionManager>,
         history: Arc<PlaybackHistory>,
         recovery_mode: RecoveryMode,
+        armed_session: Option<&crate::backup_manager::ArmedSession>,
     ) -> Result<Arc<Self>, String> {
         let migration_pending = crate::native_session_migration::needs_legacy_session(&store)?;
         let _ = store.playback_settings()?;
@@ -2847,6 +2848,10 @@ impl PlaybackService {
                 state.protect_failed_restore = true;
             }
         }
+        if recovery_mode == RecoveryMode::Safe && armed_session.is_none() {
+            state.protect_failed_restore = true;
+            state.message = crate::recovery_mode::MARKER_STARTUP_FAILURE.into();
+        }
         let observed_analysis = crate::observed_analysis::ObservedAnalysis::new(store.clone());
         let (persistence_requested, mut persistence_requests) = watch::channel(0u64);
         let analysis_event_app = app.clone();
@@ -2867,7 +2872,10 @@ impl PlaybackService {
                 checkpoint_attempts: Mutex::new(CheckpointAttempts::default()),
                 recovery_mode,
                 commands: tokio::sync::Mutex::new(()),
-                exit_fence: ExitFence::new(uuid::Uuid::new_v4()),
+                exit_fence: ExitFence::new(
+                    armed_session
+                        .map_or_else(uuid::Uuid::new_v4, crate::backup_manager::ArmedSession::id),
+                ),
                 migration_pending: AtomicBool::new(migration_pending),
                 output,
                 loudness_verification: Arc::new(
