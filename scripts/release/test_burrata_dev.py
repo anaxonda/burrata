@@ -70,24 +70,143 @@ class BurrataDevTests(unittest.TestCase):
         self.assertIn("panicked at src/lib.rs:5", output.getvalue())
         self.assertIn("error[E0425]", output.getvalue())
 
-    def test_artifacts_get_checksums_and_keep_original_manifest(self):
+    @staticmethod
+    def fake_artifact_github(write_download, run_id=12, sha=SHA):
         def github(*args, **_):
-            if args[2] == "view":
-                return json.dumps({"headSha": SHA})
-            target = Path(args[-1])
-            (target / "bundle.deb").write_bytes(b"test artifact")
-            (target / "SHA256SUMS").write_text("original manifest")
+            if args == ("gh", "repo", "view", "--json", "nameWithOwner"):
+                return json.dumps({"nameWithOwner": "owner/burrata"})
+            if args == ("gh", "run", "view", "12", "--repo", "owner/burrata",
+                        "--json", "databaseId,headSha"):
+                return json.dumps({"databaseId": run_id, "headSha": sha})
+            if args[:-1] != ("gh", "run", "download", "12", "--repo", "owner/burrata", "-D"):
+                raise AssertionError(f"Unexpected fake GitHub call: {args}")
+            write_download(Path(args[-1]))
             return ""
+        return github
 
+    def test_artifacts_without_publisher_checksums_keep_existing_inventory(self):
+        def download(target):
+            (target / "bundle.deb").write_bytes(b"test artifact")
+            (target / "SHA256SUMS").write_text("original inventory")
+
+        github = self.fake_artifact_github(download)
         with tempfile.TemporaryDirectory() as scratch, patch.object(DEV, "command", side_effect=github):
             root = Path(scratch)
             target = DEV.download_artifact(root, "12")
             self.assertEqual(target, root / ".cache" / "ci-artifacts" / f"{SHA[:12]}-12")
-            self.assertEqual((target / "files" / "SHA256SUMS").read_text(), "original manifest")
+            self.assertEqual((target / "files" / "SHA256SUMS").read_text(), "original inventory")
             digest = hashlib.sha256(b"test artifact").hexdigest()
             self.assertIn(f"{digest}  files/bundle.deb\n", (target / "SHA256SUMS").read_text())
+            self.assertEqual(json.loads((target / "artifact-provenance.json").read_text()), {
+                "schemaVersion": 1, "repository": "owner/burrata", "runId": "12", "headSha": SHA,
+                "publisherChecksums": "unavailable", "publisherManifests": [],
+                "inventoryOnlyFileCount": 2,
+            })
             with self.assertRaisesRegex(DEV.TaskError, "already exist"):
                 DEV.download_artifact(root, "12")
+
+    def test_publisher_manifest_matches_nested_installer_and_preserves_unlisted_files(self):
+        payload = b"test artifact"
+        digest = hashlib.sha256(payload).hexdigest()
+
+        def download(target):
+            bundle = target / "burrata-linux"
+            (bundle / "installers").mkdir(parents=True)
+            (bundle / "installers" / "bundle.AppImage").write_bytes(payload)
+            (bundle / "SHA256SUMS.txt").write_bytes(f"{digest.upper()} *installers/bundle.AppImage\r\n".encode())
+            (target / "other-evidence.json").write_text("{}")
+
+        with tempfile.TemporaryDirectory() as scratch, patch.object(
+            DEV, "command", side_effect=self.fake_artifact_github(download),
+        ) as run:
+            target = DEV.download_artifact(Path(scratch), "12")
+            self.assertEqual(run.call_count, 3)
+            data = json.loads((target / "artifact-provenance.json").read_text())
+            self.assertEqual(data["headSha"], SHA)
+            self.assertEqual(data["publisherChecksums"], "matched-listed-members")
+            self.assertEqual(data["inventoryOnlyFileCount"], 2)
+            self.assertEqual(data["publisherManifests"], [{
+                "manifest": "files/burrata-linux/SHA256SUMS.txt",
+                "matchedMembers": ["files/burrata-linux/installers/bundle.AppImage"],
+            }])
+            self.assertIn(f"{digest}  files/burrata-linux/installers/bundle.AppImage\n",
+                          (target / "SHA256SUMS").read_text())
+
+    def test_find_dot_manifests_match_extension_and_draft_members(self):
+        def download(target):
+            for artifact, member in (
+                ("burrata-extensions", "burrata-chrome.zip"),
+                ("draft-assets", "burrata.AppImage"),
+            ):
+                bundle = target / artifact
+                bundle.mkdir()
+                payload = artifact.encode()
+                (bundle / member).write_bytes(payload)
+                digest = hashlib.sha256(payload).hexdigest()
+                (bundle / "SHA256SUMS.txt").write_text(f"{digest}  ./{member}\n")
+
+        with tempfile.TemporaryDirectory() as scratch, patch.object(
+            DEV, "command", side_effect=self.fake_artifact_github(download),
+        ):
+            target = DEV.download_artifact(Path(scratch), "12")
+            data = json.loads((target / "artifact-provenance.json").read_text())
+            self.assertEqual(data["publisherChecksums"], "matched-listed-members")
+            self.assertEqual(data["publisherManifests"], [
+                {"manifest": "files/burrata-extensions/SHA256SUMS.txt",
+                 "matchedMembers": ["files/burrata-extensions/burrata-chrome.zip"]},
+                {"manifest": "files/draft-assets/SHA256SUMS.txt",
+                 "matchedMembers": ["files/draft-assets/burrata.AppImage"]},
+            ])
+
+    def test_bad_publisher_manifest_cleans_staging_and_never_promotes(self):
+        digest = hashlib.sha256(b"test artifact").hexdigest()
+        entry = f"{digest}  bundle.deb"
+        dot_entry = f"{digest}  ./bundle.deb"
+        cases = [
+            ("0" * 64 + "  bundle.deb", "mismatch"),
+            (f"{digest}  missing.deb", "missing member"),
+            (f"{digest}  ../bundle.deb", "Unsafe path"),
+            (f"{digest}  /bundle.deb", "Unsafe path"),
+            (f"{digest}  C:\\bundle.deb", "Unsafe path"),
+            (f"{entry}\n{entry}", "Duplicate"),
+            (f"{entry}\n{dot_entry}", "Duplicate"),
+            (f"{dot_entry}\n{entry}", "Duplicate"),
+            (f"{dot_entry}\n{dot_entry}", "Duplicate"),
+            (f"{digest}  ././bundle.deb", "Unsafe path"),
+            (f"{digest}  ./../bundle.deb", "Unsafe path"),
+            (f"{digest}  .//bundle.deb", "Unsafe path"),
+            (f"{digest}  ./", "Unsafe path"),
+            (f"{digest}  ", "Malformed"),
+            (f"\\{digest}  ./bundle\\name.deb", "Malformed"),
+            (f"{digest}  ./SHA256SUMS.txt", "self-referential"),
+            (f"{digest}  SHA256SUMS.txt", "self-referential"),
+            ("not a manifest", "Malformed"),
+            ("", "empty"),
+        ]
+        for manifest, error in cases:
+            def download(target):
+                (target / "bundle.deb").write_bytes(b"test artifact")
+                (target / "SHA256SUMS.txt").write_text(manifest + ("\n" if manifest else ""))
+
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as scratch, patch.object(
+                DEV, "command", side_effect=self.fake_artifact_github(download),
+            ):
+                root = Path(scratch)
+                with self.assertRaisesRegex(DEV.TaskError, error):
+                    DEV.download_artifact(root, "12")
+                self.assertEqual(list((root / ".cache" / "ci-artifacts").iterdir()), [])
+
+    def test_artifact_provenance_rejects_wrong_run_or_invalid_sha_before_download(self):
+        for run_id, sha, reason in ((13, SHA, "different artifact run ID"), (12, "bad-sha", "valid head SHA")):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as scratch, patch.object(
+                DEV, "command", side_effect=self.fake_artifact_github(
+                    lambda _: self.fail("unexpected download"), run_id, sha,
+                ),
+            ) as run:
+                with self.assertRaisesRegex(DEV.TaskError, reason):
+                    DEV.download_artifact(Path(scratch), "12")
+                self.assertEqual(run.call_count, 2)
+                self.assertFalse((Path(scratch) / ".cache").exists())
 
     def test_check_uses_the_measured_cap_and_preserves_existing_rustflags(self):
         with patch.dict(os.environ, {"RUSTFLAGS": "preserved"}):
