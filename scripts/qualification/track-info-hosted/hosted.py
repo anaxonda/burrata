@@ -112,7 +112,8 @@ def project_failure(raw, custody, pins, unit, *, terminal, runtime_stage_absent)
                                         (startup.get("lastStartupPhase"), startup.get("processOutcome")))
     stopped = raw.get("stoppedState") if isinstance(raw, dict) and terminal is True else None
     phase = {}
-    if (terminal is True and isinstance(raw, dict) and raw.get("passed") is False
+    if (terminal is True and runtime_stage_absent is False and isinstance(raw, dict)
+            and raw.get("passed") is False
             and raw.get("ownedUnitCollected") is True and raw.get("ownedStageRemoved") is False):
         label = raw.get("lastPhase")
         if type(label) is str and label in PANEL_FAILURE_PHASES:

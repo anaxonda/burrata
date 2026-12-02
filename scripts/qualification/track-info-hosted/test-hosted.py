@@ -64,9 +64,9 @@ class HeldHosted(unittest.TestCase):
                "bootstrapEvidence": {"bootstrapGate": "panel-actor"}, "stoppedState": "unavailable"}
         pins = {"files": {"usr/bin/burrata": "b"*64}}
 
-        def project(changes, terminal=True):
+        def project(changes, terminal=True, runtime_stage_absent=False):
             return hosted.project_failure(raw | changes, {}, pins, "fixture.service",
-                                          terminal=terminal, runtime_stage_absent=False)
+                                          terminal=terminal, runtime_stage_absent=runtime_stage_absent)
 
         for label in labels:
             with self.subTest(label=label):
@@ -82,6 +82,10 @@ class HeldHosted(unittest.TestCase):
                 self.assertNotIn("lastPhase", project({"lastPhase": label}))
         valid = {"lastPhase": labels[0]}
         self.assertNotIn("lastPhase", project(valid, terminal=False))
+        contradictory = project(valid, runtime_stage_absent=True)
+        self.assertNotIn("lastPhase", contradictory)
+        self.assertTrue(contradictory["runtimeStageRemoved"])
+        self.assertNotIn("lastPhase", project(valid, runtime_stage_absent=None))
         for invalid in ({"ownedUnitCollected": False}, {"ownedUnitCollected": 1},
                         {"ownedStageRemoved": True}, {"passed": True}):
             self.assertNotIn("lastPhase", project(valid | invalid))
