@@ -28,32 +28,142 @@ class BurrataDevTests(unittest.TestCase):
             self.assertEqual(DEV.published_branch_sha(Path("."), "topic"), SHA)
         self.assertEqual(run.call_args.args, ("git", "ls-remote", "--exit-code", "origin", "refs/heads/topic"))
 
-    def test_dispatch_verifies_returned_run(self):
-        response = {"databaseId": 12, "headSha": SHA, "url": "https://github.com/u/r/actions/runs/12"}
-        with patch.object(DEV, "published_branch_sha", return_value=SHA), \
-                patch.object(DEV, "dispatched_runs", return_value=[]), \
-                patch.object(DEV, "command", side_effect=[response["url"], json.dumps(response)]) as run:
-            self.assertEqual(DEV.dispatch_ci(Path("."), "topic", "needle", ["src/a.test.ts"]), response)
-        self.assertEqual(run.call_args_list[0].args,
-                         ("gh", "workflow", "run", "ci.yml", "--ref", "topic",
-                          "-f", "test_filter=needle", "-f", "vitest_files=src/a.test.ts"))
+    def test_gate_origin_accepts_github_clone_urls_and_rejects_other_hosts(self):
+        for url in ("git@github.com:Owner/Burrata.git", "https://github.com/Owner/Burrata",
+                    "ssh://git@github.com/Owner/Burrata.git"):
+            with self.subTest(url=url), patch.object(DEV, "command", return_value=url):
+                self.assertEqual(DEV.origin_github_repository(Path(".")), "owner/burrata")
+        for url in ("https://other.invalid/owner/burrata", "https://github.com/owner/.."):
+            with self.subTest(url=url), patch.object(DEV, "command", return_value=url):
+                with self.assertRaisesRegex(DEV.TaskError, "Expected origin"):
+                    DEV.origin_github_repository(Path("."))
 
-    def test_dispatch_rejects_ref_movement(self):
-        response = {"databaseId": 12, "headSha": "b" * 40, "url": "https://github.com/u/r/actions/runs/12"}
-        with patch.object(DEV, "published_branch_sha", return_value=SHA), \
-                patch.object(DEV, "dispatched_runs", return_value=[]), \
-                patch.object(DEV, "command", side_effect=[response["url"], json.dumps(response)]):
-            with self.assertRaisesRegex(DEV.TaskError, "expected"):
+    def fake_gate(self, common, lists, dispatch_response=None, view=None, branch_shas=(SHA, SHA)):
+        repo = "owner/burrata"
+        listings = iter(lists)
+        published = iter(branch_shas)
+        calls = []
+
+        def github(*args, **_):
+            calls.append(args)
+            if args == ("git", "remote", "get-url", "origin"):
+                return "git@github.com:Owner/Burrata.git"
+            if args == ("git", "rev-parse", "--path-format=absolute", "--git-common-dir"):
+                return str(common)
+            if args == ("git", "check-ref-format", "--branch", "topic"):
+                return "topic"
+            if args == ("git", "ls-remote", "--exit-code", "origin", "refs/heads/topic"):
+                return f"{next(published)}\trefs/heads/topic\n"
+            if args == ("gh", "run", "list", "--repo", repo, "--workflow", "ci.yml",
+                        "--commit", SHA, "--limit", "100", "--json", DEV.GATE_FIELDS):
+                return json.dumps(next(listings))
+            if args[:4] == ("gh", "workflow", "run", "ci.yml") and dispatch_response is not None:
+                self.assertEqual(args[4:8], ("--repo", repo, "--ref", "topic"))
+                if isinstance(dispatch_response, Exception):
+                    raise dispatch_response
+                return dispatch_response
+            if args == ("gh", "run", "view", "12", "--repo", repo, "--json", DEV.GATE_FIELDS):
+                return json.dumps(view)
+            self.fail(f"Unexpected command: {args}")
+        return github, calls
+
+    @staticmethod
+    def gate(event="workflow_dispatch", sha=SHA, branch="topic", run_id=12):
+        return {"databaseId": run_id, "headSha": sha, "headBranch": branch, "event": event,
+                "url": f"https://github.com/owner/burrata/actions/runs/{run_id}"}
+
+    def test_ci_reuses_push_or_dispatch_across_refs_without_triggering(self):
+        for event in ("push", "workflow_dispatch"):
+            with self.subTest(event=event), tempfile.TemporaryDirectory() as scratch:
+                common = Path(scratch)
+                chosen = self.gate(event=event, branch="prior-topic")
+                fake, calls = self.fake_gate(common, [[self.gate("pull_request", run_id=11), chosen]])
+                with patch.object(DEV, "command", side_effect=fake):
+                    result = DEV.dispatch_ci(Path("."), "topic", full=True)
+                self.assertEqual(result, {**chosen, "reused": True})
+                self.assertFalse((common / "burrata-ci-gates/owner/burrata" /
+                                  f"{SHA}.dispatch-attempted").exists())
+                self.assertEqual(sum(args[:2] == ("gh", "workflow") for args in calls), 0)
+
+    def test_ci_refuses_ambiguous_or_invalid_gate_list(self):
+        cases = [
+            ([self.gate("push"), self.gate(run_id=13)], "Several CI gates"),
+            ([self.gate(sha="b" * 40)], "invalid CI gate metadata"),
+            ([self.gate("push"), self.gate()], "conflicting CI gate metadata"),
+            ([self.gate()] * 100, "complete CI gate list"),
+        ]
+        for rows, reason in cases:
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as scratch:
+                fake, calls = self.fake_gate(Path(scratch), [rows])
+                with patch.object(DEV, "command", side_effect=fake), self.assertRaisesRegex(DEV.TaskError, reason):
+                    DEV.dispatch_ci(Path("."), "topic")
+                self.assertFalse(any(args[:2] == ("gh", "workflow") for args in calls))
+
+    def test_dispatch_verifies_returned_run_and_keeps_explicit_coverage(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            response = self.gate()
+            fake, calls = self.fake_gate(Path(scratch), [[]], response["url"], response)
+            with patch.object(DEV, "command", side_effect=fake):
+                self.assertEqual(DEV.dispatch_ci(Path("."), "topic", "needle", ["src/a.test.ts"]), response)
+            self.assertIn(
+                ("gh", "workflow", "run", "ci.yml", "--repo", "owner/burrata", "--ref", "topic",
+                 "-f", "test_filter=needle", "-f", "vitest_files=src/a.test.ts"), calls,
+            )
+
+    def test_dispatch_rejects_ref_movement_before_and_after_request(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            common = Path(scratch)
+            fake, calls = self.fake_gate(common, [[]], branch_shas=(SHA, "b" * 40))
+            with patch.object(DEV, "command", side_effect=fake), self.assertRaisesRegex(DEV.TaskError, "branch moved"):
+                DEV.dispatch_ci(Path("."), "topic")
+            self.assertFalse(any(args[:2] == ("gh", "workflow") for args in calls))
+            fake, _ = self.fake_gate(common, [[]], self.gate()["url"], self.gate(sha="b" * 40))
+            with patch.object(DEV, "command", side_effect=fake), self.assertRaisesRegex(DEV.TaskError, "expected run ID and SHA"):
                 DEV.dispatch_ci(Path("."), "topic")
 
-    def test_dispatch_legacy_cli_ignores_old_runs(self):
-        old = {"databaseId": 11, "headSha": SHA}
-        new = {"databaseId": 12, "headSha": SHA}
-        with patch.object(DEV, "published_branch_sha", return_value=SHA), \
-                patch.object(DEV, "dispatched_runs", side_effect=[[old], [old, new]]), \
-                patch.object(DEV, "command", return_value="") as run:
-            self.assertEqual(DEV.dispatch_ci(Path("."), "topic", full=True), new)
-        self.assertEqual(run.call_args.args[-2:], ("-f", "full_matrix=true"))
+    def test_legacy_dispatch_polls_only_for_the_exact_run(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            new = self.gate()
+            fake, calls = self.fake_gate(Path(scratch), [[], [], [new]], "")
+            with patch.object(DEV, "command", side_effect=fake), patch.object(DEV.time, "sleep"):
+                self.assertEqual(DEV.dispatch_ci(Path("."), "topic", full=True), new)
+            self.assertEqual(sum(args[:2] == ("gh", "workflow") for args in calls), 1)
+
+    def test_lost_dispatch_response_blocks_retry_until_an_existing_gate_is_visible(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            common = Path(scratch)
+            fake, calls = self.fake_gate(common, [[]], DEV.TaskError("transport failed"))
+            with patch.object(DEV, "command", side_effect=fake), self.assertRaisesRegex(DEV.TaskError, "transport failed"):
+                DEV.dispatch_ci(Path("."), "topic")
+            self.assertEqual(sum(args[:2] == ("gh", "workflow") for args in calls), 1)
+            fake, calls = self.fake_gate(common, [[], [self.gate()]], branch_shas=(SHA, SHA))
+            with patch.object(DEV, "command", side_effect=fake):
+                with self.assertRaisesRegex(DEV.TaskError, "dispatch was already attempted"):
+                    DEV.dispatch_ci(Path("."), "topic")
+                self.assertTrue(DEV.dispatch_ci(Path("."), "topic")["reused"])
+            self.assertFalse(any(args[:2] == ("gh", "workflow") for args in calls))
+
+    def test_gate_marker_blocks_a_racing_linked_worktree(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            common = Path(scratch)
+            fake, calls = self.fake_gate(common, [[]])
+            marker = common / "burrata-ci-gates/owner/burrata" / f"{SHA}.dispatch-attempted"
+            queries = 0
+
+            def github(*args, **kwargs):
+                nonlocal queries
+                response = fake(*args, **kwargs)
+                if args[:2] == ("git", "ls-remote"):
+                    queries += 1
+                    if queries == 2:
+                        marker.touch()  # A linked worktree claims dispatch during ref recheck.
+                return response
+
+            with patch.object(DEV, "command", side_effect=github), self.assertRaisesRegex(
+                DEV.TaskError, "Another local caller already admitted",
+            ):
+                DEV.dispatch_ci(Path("/second-worktree"), "topic")
+            self.assertFalse(any(args[:2] == ("gh", "workflow") for args in calls))
 
     def test_watch_reports_panics_and_compile_errors(self):
         log = (
@@ -91,10 +201,10 @@ class BurrataDevTests(unittest.TestCase):
 
     def test_check_uses_the_measured_cap_and_preserves_existing_rustflags(self):
         with patch.dict(os.environ, {"RUSTFLAGS": "preserved"}):
-            argv, environment = DEV.check_invocation(Path("/tmp/worktree"), Path("/srv/burrata"), 6144)
+            argv, environment = DEV.check_invocation(Path("/tmp/worktree"), Path("/srv/burrata"), 8192)
         self.assertEqual(argv, [
             "systemd-run", "--user", "--scope", "-p", "MemoryMax=5120M",
-            "-p", "MemoryHigh=4608M", "-p", "MemorySwapMax=1G", "choom", "-n", "1000",
+            "-p", "MemoryHigh=4608M", "-p", "MemorySwapMax=0", "choom", "-n", "1000",
             "--", "cargo", "check", "--manifest-path", "/tmp/worktree/src-tauri/Cargo.toml",
             "--tests", "--locked", "--color", "never",
         ])
@@ -115,10 +225,10 @@ class BurrataDevTests(unittest.TestCase):
             root = Path(scratch)
             (root / "src-tauri").mkdir()
             (root / "src-tauri" / "Cargo.toml").touch()
-            with patch.object(DEV, "available_memory_mib", return_value=6143), patch.object(DEV.subprocess, "Popen") as cargo:
+            with patch.object(DEV, "available_memory_mib", return_value=8191), patch.object(DEV.subprocess, "Popen") as cargo:
                 self.assertEqual(DEV.run_cargo_check(root, root), 3)
                 cargo.assert_not_called()
-        self.assertIn("insufficient resources, use the CI test_filter dispatch", output.getvalue())
+        self.assertIn("insufficient resources, use the existing CI gate or an approved test_filter dispatch", output.getvalue())
 
     @unittest.skipUnless(sys.platform == "linux", "check uses Linux flock")
     def test_check_lock_timeout_and_watchdog(self):
@@ -133,7 +243,7 @@ class BurrataDevTests(unittest.TestCase):
             (root / "src-tauri").mkdir()
             (root / "src-tauri" / "Cargo.toml").touch()
             (root / "src-tauri" / "resources").mkdir()
-            with patch.object(DEV, "available_memory_mib", return_value=6144), patch.object(
+            with patch.object(DEV, "available_memory_mib", return_value=8192), patch.object(
                 DEV.shutil, "disk_usage", side_effect=[SimpleNamespace(free=3 * DEV.GIB), SimpleNamespace(free=2 * DEV.GIB - 1)]
             ), patch.object(DEV.subprocess, "Popen") as cargo, patch.object(DEV, "stop_check") as stop:
                 cargo.return_value.poll.return_value = None

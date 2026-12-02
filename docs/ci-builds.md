@@ -87,11 +87,11 @@ The optimized build's thin-LTO peak is about 8–10 GB, including swap headroom.
 ## Local resource rules (when you must build or test locally)
 
 - **Free space:** keep `/home` at 4 GB free or more. `burrata-dev check` skips below 3 GB, and the watchdog stops builds at 2 GB. When space runs low, clear rebuildable build outputs and caches and finished project working files first; see `docs/orchestration.md` §9 for the order and for what needs the user's permission.
-- Run `scripts/burrata-dev check --worktree PATH` before requesting a Rust push. A warm `cargo check --tests --locked` with one build job took 124 s and peaked at 5.0 GiB without swap. Four jobs exceeded 7.5 GiB, and a 3.5 GiB cap caused an OOM kill. The helper takes the shared lock, checks for 6 GiB available RAM and 3 GiB free on `/home`, and stops below 2 GiB free. On exit 3, use a focused CI `test_filter` dispatch as the single trigger for that SHA.
+- Run `scripts/burrata-dev check --worktree PATH` before requesting a Rust push. A warm `cargo check --tests --locked` with one build job took 124 s and peaked at 5.0 GiB without swap. Four jobs exceeded 7.5 GiB, and a 3.5 GiB cap caused an OOM kill. The helper takes the shared lock, requires 8 GiB available RAM to leave a 3 GiB host reserve and meet the measured 5 GiB warm-check peak, and sets `MemorySwapMax=0`. It checks for 3 GiB free on `/home` and stops below 2 GiB free. On exit 3, use the existing exact-SHA gate or an approved focused `test_filter` dispatch if no gate exists.
 - A disposable check worktree needs the generated Tauri resources. Stage them from the prepared Burrata checkout, then remove the disposable worktree after the check.
 - Run one heavy job at a time, and never run a native build at the same time as another native build or a full Vitest run.
 - Use `CARGO_BUILD_JOBS=1` (or `-j1`) and `CARGO_INCREMENTAL=0`. For Vitest, use `--maxWorkers=1`.
-- Run inside a memory-capped scope sized from the measured `MemAvailable` minus about 1 GiB. Set `MemoryHigh` about 0.5 GiB lower. Allow bounded swap (`MemorySwapMax`) only when it is needed to complete, and record `MemoryPeak`.
+- For other approved native checks, run inside a memory-capped scope sized from the measured `MemAvailable` minus about 1 GiB. Set `MemoryHigh` about 0.5 GiB lower. Allow bounded swap (`MemorySwapMax`) only when it is needed to complete, and record `MemoryPeak`.
 - Make the compiler the OOM victim: `choom -n 1000 -- cargo …`.
 - Put build temp files on disk (`TMPDIR` under `.cache` or `target/tmp`), not on the RAM-backed `/tmp`. Keep a free-disk watchdog at 2 GiB or more.
 - Don't change `RUSTFLAGS` or profile settings, so the existing dependency artifacts stay valid.
@@ -102,7 +102,7 @@ The optimized build's thin-LTO peak is about 8–10 GB, including swap headroom.
 
 Run `scripts/burrata-dev` from a Burrata checkout with an authenticated GitHub CLI.
 
-- `scripts/burrata-dev ci "$(git branch --show-current)"` dispatches `ci.yml` and verifies the run against the branch SHA published on origin. Use `--filter NAME`, `--vitest FILE [FILE ...]`, or `--full` to select coverage. For a push-triggered run, use `ci-watch` with its existing run ID.
+- `scripts/burrata-dev ci "$(git branch --show-current)"` checks `ci.yml` for the exact published SHA on origin. It reuses a single existing push or manual gate across branches and surfaces ambiguity rather than dispatching. If no gate exists, use `--filter NAME`, `--vitest FILE [FILE ...]`, or `--full` to select coverage for the approved manual dispatch. Coverage flags apply only to a new gate. An exclusive dispatch-attempt marker shared by linked worktrees guards against local races and lost responses. Coordinate cross-host callers and external pushes separately. If the attempt is unclear, inspect GitHub Actions before proceeding.
 - `scripts/burrata-dev ci-watch RUN` waits for that run and extracts panic and error lines when it fails.
 - `scripts/burrata-dev artifact RUN` downloads that run’s artifacts to `.cache/ci-artifacts/<sha>-<run>/` and writes `SHA256SUMS` for the files it downloaded.
 - `scripts/burrata-dev check [--worktree PATH]` runs the measured local check with the shared Cargo target, a 15-minute lock wait and a systemd memory cap. It prints compiler error blocks and exits 0 for a pass, 1 for a failure or 3 when resources prevent the check.
