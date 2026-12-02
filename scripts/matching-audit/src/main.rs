@@ -5,10 +5,7 @@ mod diagnostic_metrics;
 mod legacy_discogs_credit;
 #[path = "../../../src-tauri/src/matching.rs"]
 mod matching;
-#[path = "../../../src-tauri/src/models.rs"]
-mod models;
-#[path = "../../standalone_playback_diagnostics.rs"]
-mod playback_diagnostics;
+use burrata_core::models;
 use burrata_core::recording_filename;
 #[path = "../../../src-tauri/src/recording_identity.rs"]
 mod recording_identity;
