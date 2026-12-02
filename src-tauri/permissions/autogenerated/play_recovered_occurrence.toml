@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-play-recovered-occurrence"
+description = "Enables the play_recovered_occurrence command without any pre-configured scope."
+commands.allow = ["play_recovered_occurrence"]
+
+[[permission]]
+identifier = "deny-play-recovered-occurrence"
+description = "Denies the play_recovered_occurrence command without any pre-configured scope."
+commands.deny = ["play_recovered_occurrence"]

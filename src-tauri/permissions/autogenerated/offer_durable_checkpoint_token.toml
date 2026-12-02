@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-offer-durable-checkpoint-token"
+description = "Enables the offer_durable_checkpoint_token command without any pre-configured scope."
+commands.allow = ["offer_durable_checkpoint_token"]
+
+[[permission]]
+identifier = "deny-offer-durable-checkpoint-token"
+description = "Denies the offer_durable_checkpoint_token command without any pre-configured scope."
+commands.deny = ["offer_durable_checkpoint_token"]
