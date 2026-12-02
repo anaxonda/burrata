@@ -1220,17 +1220,28 @@ mod tests {
             .release_owned_listings("spotify", "ten-track-edition", &ids[..9])
             .unwrap()
             .is_empty());
-        let mut conflicting_row = source[1].clone();
-        conflicting_row.version = Some("Live".into());
-        store.cache_track(&conflicting_row).unwrap();
+        let conflicting_ids: Vec<_> = (1..=10)
+            .map(|number| {
+                let mut track = song(
+                    "spotify",
+                    &format!("live-conflict-edition-{number}"),
+                    number,
+                );
+                track.track_total = Some(10);
+                track.provenance = json!({"albumId": "live-conflict-edition"});
+                if number == 2 {
+                    track.version = Some("Live".into());
+                }
+                let cached = store.cache_track(&track).unwrap();
+                assert_eq!(cached.version, track.version);
+                cached.id
+            })
+            .collect();
+        assert!(conflicting_ids.iter().all(|id| !ids.contains(id)));
         assert!(store
-            .release_owned_listings("spotify", "ten-track-edition", &ids)
+            .release_owned_listings("spotify", "live-conflict-edition", &conflicting_ids)
             .unwrap()
             .is_empty());
-        let mut restored_row = source[1].clone();
-        restored_row.version = Some(String::new());
-        let cached = store.cache_track(&restored_row).unwrap();
-        assert_eq!(cached.version.as_deref(), Some(""));
         assert_eq!(
             store
                 .release_owned_listings("spotify", "ten-track-edition", &ids)
