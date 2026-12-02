@@ -4517,9 +4517,9 @@ describe("saved recording navigation", () => {
       payload: { requestId: directNavigationId, target: { kind: "spotify_artist", spotifyArtistId: artistId } } });
     await settle();
     expect(document.querySelector(".spotify-artist .hero img")).toBeNull();
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", {
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({
       requestId: directNavigationId, destination: artistId, status: "complete",
-    });
+    }));
     expect(remoteCalls()).toBe(callsBeforeBack);
   });
 
@@ -5631,7 +5631,7 @@ describe("saved recording navigation", () => {
     await settle();
     expect(document.querySelector(".now-playing-view")).toBeNull();
     expect(document.querySelector("main h1")?.textContent).toBe("Downloads");
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", { requestId: "navigate-from-fullscreen", destination: "downloads", status: "complete" });
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({ requestId: "navigate-from-fullscreen", destination: "downloads", status: "complete" }));
   });
 
   it("finite playlist navigation acknowledges route separately from contents and restores Library Back Forward",async()=>{
@@ -5648,16 +5648,16 @@ describe("saved recording navigation", () => {
     const go=async(requestId:string,target:unknown)=>{eventHandlers.get("automation-ui-navigation")!({event:"automation-ui-navigation",id:1,payload:{requestId,target}});await settle();await settle();};
     await go("exact-playlist",{kind:"spotify_playlist",spotifyPlaylistId:id});
     expect(mocks.call).toHaveBeenCalledWith("browse_remote_playlist",expect.objectContaining({provider:"spotify",playlistId:`https://open.spotify.com/playlist/${id}`}));
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",{requestId:"exact-playlist",destination:id,status:"complete"});
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",expect.objectContaining({requestId:"exact-playlist",destination:id,status:"complete"}));
     expect(document.querySelector("#remote-playlist-detail-title")?.textContent).toBe("Remote playlist");
     finish({provider:"spotify",playlistId:id,title:"Verified navigation fixture",tracks:[savedTrack],nextCursor:null,total:1,complete:true});await settle();
     expect(document.querySelector("#remote-playlist-detail-title")?.textContent).toBe("Verified navigation fixture");
     await go("history-back",{kind:"history",historyDirection:"back"});
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",{requestId:"history-back",destination:"back",status:"complete"});
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",expect.objectContaining({requestId:"history-back",destination:"back",status:"complete"}));
     expect(document.querySelector("main h1")?.textContent).toBe("Library");
     expect(document.querySelector<HTMLInputElement>('[aria-label="Filter tracks"]')?.value).toBe("preserved-navigation-filter");
     await go("history-forward",{kind:"history",historyDirection:"forward"});
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",{requestId:"history-forward",destination:"forward",status:"complete"});
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",expect.objectContaining({requestId:"history-forward",destination:"forward",status:"complete"}));
     expect(document.querySelector("#remote-playlist-detail-title")?.textContent).toBe("Verified navigation fixture");
     expect(mocks.call.mock.calls.some(([command])=>["open_external_url","import_remote_playlists","resolve_playback_track","playback_command"].includes(String(command)))).toBe(false);
   });
@@ -5671,7 +5671,7 @@ describe("saved recording navigation", () => {
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
     for(const id of ["11223344556677889900aa","11223344556677889900bb"]) {
       eventHandlers.get("automation-ui-navigation")!({event:"automation-ui-navigation",id:1,payload:{requestId:id,target:{kind:"spotify_playlist",spotifyPlaylistId:id}}});await settle();await settle();
-      expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",{requestId:id,destination:id,status:"complete"});
+      expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",expect.objectContaining({requestId:id,destination:id,status:"complete"}));
       expect(document.querySelector("#remote-playlist-detail-title")?.textContent).toBe(`https://open.spotify.com/playlist/${id}`);
     }
   });
@@ -5712,7 +5712,7 @@ describe("saved recording navigation", () => {
     await go("back", {kind:"history",historyDirection:"back"});
     expect(document.querySelector('[aria-label="Sort download jobs"]')).not.toBeNull();
     expect(document.querySelector('section.settings[aria-label="Settings"]')).toBeNull();
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",{requestId:"back",destination:"back",status:"complete"});
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",expect.objectContaining({requestId:"back",destination:"back",status:"complete"}));
 
     sourceGroup("spotify").querySelector<HTMLButtonElement>('[aria-label="Search Spotify playlists"]')!.click();
     await settle(); await settle();
@@ -5742,7 +5742,7 @@ describe("saved recording navigation", () => {
     expect(timeout.closest<HTMLDetailsElement>("details#playback-advanced")?.open).toBe(false);
     expect([...timeout.options].map(option=>option.textContent)).toEqual(["20 seconds","30 seconds","45 seconds"]);
     expect(timeout.value).toBe("20");
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",{requestId:"navigate-playback-settings",destination:"settings",status:"complete"});
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",expect.objectContaining({requestId:"navigate-playback-settings",destination:"settings",status:"complete"}));
   });
 
   it("finds Jellyfin and focuses a collapsed Playback setting from Settings search", async () => {
@@ -5883,7 +5883,7 @@ describe("saved recording navigation", () => {
       expect(document.activeElement).toBe(control);
       const completionCall = mocks.call.mock.calls.findIndex(([name,args]) => name === "automation_ui_navigation_complete" && args?.requestId === "focus-playback-timeout");
       expect(scrollIntoView.mock.invocationCallOrder[0]).toBeLessThan(mocks.call.mock.invocationCallOrder[completionCall]);
-      expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",{requestId:"focus-playback-timeout",destination:"settings",status:"complete"});
+      expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",expect.objectContaining({requestId:"focus-playback-timeout",destination:"settings",status:"complete"}));
     } finally {
       if(previousScrollIntoView)Object.defineProperty(HTMLElement.prototype,"scrollIntoView",{configurable:true,value:previousScrollIntoView});
       else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
@@ -5911,9 +5911,9 @@ describe("saved recording navigation", () => {
       payload:{requestId:successId,target:{kind:"view",view:"settings"}} });
     await settle(); await settle();
     expect(document.querySelector('section.settings[aria-label="Settings"]')).not.toBeNull();
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", {
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({
       requestId:successId,destination:"settings",status:"complete",
-    });
+    }));
 
     const staleId = "navigate-settings-stale";
     eventHandlers.get("automation-ui-navigation")?.({ event:"automation-ui-navigation", id:72,
@@ -5951,7 +5951,7 @@ describe("saved recording navigation", () => {
     const requestId = "navigate-public-profile";
     eventHandlers.get("automation-ui-navigation")?.({ event: "automation-ui-navigation", id: 76, payload: { requestId, target: { kind: "spotify_profile", spotifyProfileId: owner } } });
     await settle(); await settle();
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", { requestId, destination: owner, status: "complete" });
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({ requestId, destination: owner, status: "complete" }));
     expect(document.querySelector(".remote-profile-heading strong")?.textContent).toBe(ownerUrl);
     expect(document.querySelector(".remote-source-tabs")).toBeNull();
     expect(document.querySelectorAll(".remote-result-row")).toHaveLength(1);
@@ -6859,9 +6859,9 @@ describe("saved recording navigation", () => {
     } });
     await settle();
     expect(finishToolCheck).toBeTypeOf("function");
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", {
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({
       requestId: "settings-with-pending-tool-check", destination: "settings", status: "complete",
-    });
+    }));
     finishToolCheck([]);
     await settle();
   });
@@ -6883,9 +6883,9 @@ describe("saved recording navigation", () => {
     expect(document.querySelector('.library-view-tabs button[aria-pressed="true"]')?.textContent).toBe("Artists");
     expect(mocks.call).toHaveBeenCalledWith("list_library_entities", expect.objectContaining({ kind: "artist" }));
     expect(mocks.call.mock.calls.some(([command]) => command === "list_tracks_page")).toBe(false);
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", {
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({
       requestId: "library-artists", destination: "library", status: "complete",
-    });
+    }));
   });
 
   it("navigates exact catalog artist sections without search, playback or external navigation", async () => {
@@ -6905,9 +6905,9 @@ describe("saved recording navigation", () => {
       await settle(); await settle();
       expect(mocks.call).toHaveBeenCalledWith("get_artist_profile", { artist });
       expect(document.querySelector(".artist-page .tabs button.active")?.textContent).toBe(section === "releases" ? "Discography" : section === "tracks" ? "Tracks" : "Overview");
-      expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", {
+      expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({
         requestId: `catalog-section-${index}`, destination: artist.id, status: "complete",
-      });
+      }));
     }
     expect(mocks.call).toHaveBeenCalledWith("get_artist_tracks", expect.objectContaining({ artist: { provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000" } }));
     expect(mocks.call.mock.calls.some(([command]) => ["search_artists", "open_external_url", "resolve_playback_track", "playback_command"].includes(String(command)))).toBe(false);
@@ -6921,22 +6921,36 @@ describe("saved recording navigation", () => {
     discoveryAlbumTracks=[{...savedTrack,id:"exact-release-track",sourceUrl:release.sourceUrl,provenance:{catalogProvider:"musicbrainz",releaseId}}];
     configuredMusicDirectory="/music";
     configuredPreferredDownloadSource="youtube";
+    let finishReleaseTracks: ((tracks: Track[]) => void) | undefined;
     let deferSettings=false,finishBatchSettings:((settings:Settings)=>void)|undefined;
     const originalCall=mocks.call.getMockImplementation()!;
     mocks.call.mockImplementation(async(command:string,args?:Record<string,unknown>)=>{
       if(command==="get_artist_discography")return {artist,items:[{...release,release:{provider:"musicbrainz",id:releaseGroupId},sourceUrl:`https://musicbrainz.org/release-group/${releaseGroupId}`}],nextCursor:null,warnings:[]};
       if(command==="get_artist_releases")return {artist,items:[release],nextCursor:null,warnings:[]};
+      if(command==="get_release_tracks"&&!finishReleaseTracks)return await new Promise<Track[]>(resolve=>{finishReleaseTracks=resolve;});
       if(command==="get_settings"&&deferSettings)return await new Promise<Settings>(resolve=>{finishBatchSettings=resolve;});
       return originalCall(command,args);
     });
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
     eventHandlers.get("automation-ui-navigation")!({event:"automation-ui-navigation",id:101,payload:{requestId:"exact-release-nav",target:{kind:"catalog_release",catalogArtist:artist,catalogRelease:release.release}}});
     await settle();await settle();
+    expect(document.querySelector(".release-view h1")?.textContent).toBe("Exact Release");
+    expect(mocks.call).not.toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({requestId:"exact-release-nav"}));
+    expect(finishReleaseTracks).toBeTypeOf("function");
+    const releaseRowsAvailableAt = performance.now();
+    finishReleaseTracks!(discoveryAlbumTracks);
+    await settle();await settle();
     expect(mocks.call).toHaveBeenCalledWith("get_artist_discography", { artist, cursor: null });
     expect(mocks.call).toHaveBeenCalledWith("get_artist_releases", { artist, cursor: null });
     expect(document.querySelector(".release-view h1")?.textContent).toBe("Exact Release");
     const navigationCompletion=mocks.call.mock.calls.find(([command,args])=>command==="automation_ui_navigation_complete"&&args?.requestId==="exact-release-nav")?.[1];
     expect(navigationCompletion).toMatchObject({destination:releaseId,status:"complete",trackCount:1});
+    const timings = navigationCompletion?.navigationTimings as { routeStartMs: number; firstContentMs: number; settledMs: number };
+    expect(Object.keys(timings).sort()).toEqual(["firstContentMs", "routeStartMs", "settledMs"]);
+    expect(timings.routeStartMs).toBeGreaterThanOrEqual(0);
+    expect(timings.firstContentMs).toBeGreaterThanOrEqual(timings.routeStartMs);
+    expect(timings.firstContentMs).toBeLessThanOrEqual(releaseRowsAvailableAt);
+    expect(timings.settledMs).toBeGreaterThanOrEqual(releaseRowsAvailableAt);
     expect(typeof navigationCompletion?.releaseRevision).toBe("string");
     const operationId="123e4567-e89b-42d3-a456-426614174000";
     const settingsCallsBeforeBatch=mocks.call.mock.calls.filter(([command])=>command==="get_settings").length;

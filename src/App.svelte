@@ -8930,8 +8930,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       });
 
       let activeUiNavigationRequest: string | null = null;
+      let navigationContentObserver: MutationObserver | undefined;
+      extraListeners.push(() => navigationContentObserver?.disconnect());
       const navigationListenerReady = register<{requestId:string;target:{kind:"view";view:"library"|"favorites"|"history"|"downloads"|"settings"|"radio";settingsCategory?:SettingsCategory;settingsControl?:string;settingsTarget?:string;libraryTab?:LibraryBrowserState["tab"];composerKey?:string;composerName?:string;workKey?:string}|{kind:"catalog_artist";catalogArtist:ArtistRef;catalogArtistSection?:"overview"|"releases"|"tracks"}|{kind:"catalog_release";catalogArtist:ArtistRef;catalogRelease:ArtistRef}|{kind:"spotify_artist";spotifyArtistId:string}|{kind:"spotify_profile";spotifyProfileId:string}|{kind:"spotify_playlist";spotifyPlaylistId:string}|{kind:"local_playlist";collectionId:string}|{kind:"history";historyDirection:"back"|"forward"}}>("automation-ui-navigation", request => {
+        navigationContentObserver?.disconnect();
         activeUiNavigationRequest = request.requestId;
+        const routeStartMs = performance.now();
+        let firstContentMs: number | undefined;
         const target = request.target;
         const destination = target.kind === "catalog_artist" ? (target.catalogArtist?.id ?? "") : target.kind === "catalog_release" ? (target.catalogRelease?.id ?? "") : target.kind === "view" ? target.view : target.kind === "spotify_artist" ? target.spotifyArtistId : target.kind === "spotify_profile" ? target.spotifyProfileId : target.kind === "spotify_playlist" ? target.spotifyPlaylistId : target.kind === "local_playlist" ? target.collectionId : target.historyDirection;
         const historyStack = target.kind === "history" ? (target.historyDirection === "back" ? backRoutes : forwardRoutes) : [];
@@ -8942,6 +8947,58 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         let expectedNavigation = before + 1;
         let loadedLocalPlaylistSnapshot:ReturnType<typeof localPlaylistSnapshot>|undefined;
         let classicalTarget:ResolvedClassicalTarget|null=null;
+        const beforeRestoration = routeRestorationEpoch;
+        const beforeRelease = searchReleaseRequest;
+        const main = document.querySelector<HTMLElement>("#main-content");
+        const markFirstContent = () => {
+          if (firstContentMs !== undefined || disposed || activeUiNavigationRequest !== request.requestId ||
+              !main?.isConnected || main.dataset.view !== targetView || view !== targetView ||
+              showFullNowPlaying || showFullscreenLyrics || !main.firstElementChild) return;
+          switch (target.kind) {
+            case "view":
+              if (target.settingsCategory !== undefined && settingsCategory !== target.settingsCategory) return;
+              if (target.libraryTab === undefined && navigationRequest === before) return;
+              if (target.libraryTab !== undefined && (libraryBrowser.tab !== target.libraryTab || libraryBrowser.entity)) return;
+              if ((target.composerKey !== undefined || target.composerName !== undefined || target.workKey !== undefined) &&
+                  (!classicalTarget || libraryBrowser.composerKey !== classicalTarget.composer.key ||
+                   (libraryBrowser.workKey ?? null) !== (classicalTarget.work?.key ?? null))) return;
+              break;
+            case "catalog_artist":
+              if (activeArtistRef?.provider !== target.catalogArtist?.provider || activeArtistRef?.id !== target.catalogArtist?.id ||
+                  artistSection !== (target.catalogArtistSection ?? "overview") || spotifyArtistId || spotifyAlbumId) return;
+              break;
+            case "catalog_release":
+              if (searchReleaseRequest === beforeRelease || !main.querySelector(".release-view") ||
+                  searchRelease?.release.provider !== target.catalogRelease?.provider ||
+                  searchRelease?.release.id !== target.catalogRelease?.id) return;
+              break;
+            case "spotify_artist":
+              if (spotifyArtistId !== target.spotifyArtistId || spotifyAlbumId) return;
+              break;
+            case "spotify_profile":
+              if (remoteOwner !== normalizeSpotifyUserProfileUrl(`https://open.spotify.com/user/${encodeURIComponent(target.spotifyProfileId)}`) ||
+                  remotePlaylistUrl || provider !== "spotify" || navigationRequest === before) return;
+              break;
+            case "spotify_playlist":
+              if (provider !== "spotify" || remotePlaylistUrl !== `https://open.spotify.com/playlist/${target.spotifyPlaylistId}`) return;
+              break;
+            case "local_playlist":
+              if (collectionId !== target.collectionId || activeBrowserImport) return;
+              break;
+            case "history":
+              if (!historyRoute || routeRestorationEpoch !== beforeRestoration + 1 ||
+                  collectionId !== historyRoute.collectionId || provider !== historyRoute.provider) return;
+              break;
+          }
+          firstContentMs = performance.now();
+          observer?.disconnect();
+        };
+        const observer = main && typeof MutationObserver !== "undefined"
+          ? new MutationObserver(markFirstContent)
+          : undefined;
+        navigationContentObserver = observer;
+        if (main) observer?.observe(main, { childList: true, subtree: true, characterData: true, attributes: true });
+
         void (async () => {
           try {
             if (hasSettingsControl && (target.kind !== "view" || target.view !== "settings" || target.settingsCategory !== "playback" || target.settingsControl !== "playbackStartupTimeout")) throw new Error("invalid settings control");
@@ -9053,7 +9110,6 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
               loadedLocalPlaylistSnapshot=localPlaylistSnapshot(items);
             } else {
               if (!historyRoute || !["back","forward"].includes(target.historyDirection)) throw new Error("History destination unavailable");
-              const beforeRestoration = routeRestorationEpoch;
               if (!await travelRoute(target.historyDirection)) throw new Error("History restoration did not finish");
               expectedNavigation = navigationRequest;
               if (routeRestorationEpoch !== beforeRestoration + 1 || collectionId !== historyRoute.collectionId || provider !== historyRoute.provider || (view === "source-browser" && remotePlaylistUrl !== (historyRoute.remotePlaylistUrl ?? ""))) throw new Error("History restoration was superseded");
@@ -9105,12 +9161,19 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             // Route completion is not proof that remote content has loaded.
             const albumSnapshot=target.kind==="catalog_release"?searchReleaseComponent?.captureLoadedAlbumSnapshot():undefined;
             if(target.kind==="catalog_release"&&(!albumSnapshot?.loaded||albumSnapshot.trackCount!==searchReleaseTracks.length))throw new Error("Loaded catalog release changed before completion");
+            if (observer) markFirstContent();
+            const navigationTimings = firstContentMs === undefined
+              ? undefined
+              : { routeStartMs, firstContentMs, settledMs: performance.now() };
             activeUiNavigationRequest = null;
-            void call("automation_ui_navigation_complete", {requestId:request.requestId,destination,status:"complete",...(albumSnapshot?{releaseRevision:albumSnapshot.revision,trackCount:albumSnapshot.trackCount}:{}),...(loadedLocalPlaylistSnapshot?{collectionRevision:loadedLocalPlaylistSnapshot.revision,trackCount:loadedLocalPlaylistSnapshot.trackCount}:{}),...(classicalTarget?{classicalPage:classicalPageReceipt(classicalTarget)}:{})}).catch(()=>{});
+            void call("automation_ui_navigation_complete", {requestId:request.requestId,destination,status:"complete",...(navigationTimings?{navigationTimings}:{}),...(albumSnapshot?{releaseRevision:albumSnapshot.revision,trackCount:albumSnapshot.trackCount}:{}),...(loadedLocalPlaylistSnapshot?{collectionRevision:loadedLocalPlaylistSnapshot.revision,trackCount:loadedLocalPlaylistSnapshot.trackCount}:{}),...(classicalTarget?{classicalPage:classicalPageReceipt(classicalTarget)}:{})}).catch(()=>{});
           } catch {
             if (disposed || activeUiNavigationRequest !== request.requestId) return;
             activeUiNavigationRequest = null;
             void call("automation_ui_navigation_complete", {requestId:request.requestId,destination,status:"failed"}).catch(()=>{});
+          } finally {
+            observer?.disconnect();
+            if (navigationContentObserver === observer) navigationContentObserver = undefined;
           }
         })();
       });
@@ -9147,7 +9210,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           await call("automation_layout_complete",{requestId:`local-playlist-download:${request.operationId}`,layout:receipt}).catch(()=>{});
         })();
       });
-      register<{requestId:string}>("automation-ui-navigation-cancelled", request => { if(activeUiNavigationRequest===request.requestId)activeUiNavigationRequest=null; });
+      register<{requestId:string}>("automation-ui-navigation-cancelled", request => {
+        if (activeUiNavigationRequest !== request.requestId) return;
+        navigationContentObserver?.disconnect();
+        navigationContentObserver = undefined;
+        activeUiNavigationRequest = null;
+      });
       const queueUiListenerReady=register<{requestId:string;action:QueueUiAction;context:{generation:number;queueRevision:number;entryId:string;trackId:string;rowCount:number}}>("automation-queue-ui",request=>{
         if(disposed||!/^queue-ui:[0-9a-f-]{36}$/.test(request?.requestId??""))return;
         if(queueUiController){void call("automation_layout_complete",{requestId:request.requestId,layout:{protocolVersion:1,action:request.action.action,dispatched:false,syntheticEvents:true,trustedGesture:false,movePending:true,selectedIndices:[],focusedIndex:null,rowCount:Math.min(200,queueTracks.length),errorCode:"busy",acknowledgedMoves:[],mutationState:"unchanged"}}).catch(()=>{});return;}
@@ -9607,7 +9675,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={(sectionId)=>void createNewPlaylist(sectionId)}
     onImport={() => void createNewPlaylist()} onSettings={() => void navigate("settings")} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}
     activeJobs={jobs.filter((job) => !["completed", "failed", "cancelled", "waiting_for_source", "interrupted"].includes(job.state)).length} />
-  <main id="main-content" tabindex="-1" inert={showFullNowPlaying}>
+  <main id="main-content" data-view={view} tabindex="-1" inert={showFullNowPlaying}>
     {#if workspaceTabs.length > 1}
       <WorkspaceTabs tabs={displayedWorkspaceTabs} activeId={activeWorkspaceTab} busy={restoringRoute}
         onSelect={id => void switchWorkspaceTab(id)} onClose={id => void closeWorkspaceTab(id)} onNew={() => void createWorkspaceTab()} />
