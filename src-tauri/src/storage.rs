@@ -1473,13 +1473,24 @@ impl Store {
             .map_err(err)?;
         }
         if version < 17 {
-            conn.execute_batch(
-                "BEGIN IMMEDIATE;
-                 ALTER TABLE artist_manual_links ADD COLUMN automatic_evidence TEXT;
-                 PRAGMA user_version=17;
-                 COMMIT;",
-            )
-            .map_err(err)?;
+            let has_automatic_evidence: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('artist_manual_links') WHERE name='automatic_evidence')",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(err)?;
+            if has_automatic_evidence {
+                conn.execute_batch("PRAGMA user_version=17;").map_err(err)?;
+            } else {
+                conn.execute_batch(
+                    "BEGIN IMMEDIATE;
+                     ALTER TABLE artist_manual_links ADD COLUMN automatic_evidence TEXT;
+                     PRAGMA user_version=17;
+                     COMMIT;",
+                )
+                .map_err(err)?;
+            }
         }
         server_library::initialize(&conn)?;
         bookmarks::initialize(&conn)?;

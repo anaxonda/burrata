@@ -1400,7 +1400,7 @@ mod tests {
             ..candidate(
                 "javier-unique",
                 "Javier Ruibal",
-                vec![release("Saturno", 2021, 9)],
+                vec![release("Saturno", 2010, 9)],
             )
         };
         assert!(matches!(
@@ -1411,7 +1411,7 @@ mod tests {
         // Generic single-word "Mono" is refused by U even when unique.
         let mono_cand = Candidate {
             same_name_count_in_provider: 1,
-            ..candidate("mono-1", "Mono", vec![release("Saturno", 2021, 9)])
+            ..candidate("mono-1", "Mono", vec![release("Saturno", 2010, 9)])
         };
         assert!(matches!(
             resolve_fixture("Mono", &seed, &[mono_cand]),
@@ -1422,12 +1422,12 @@ mod tests {
         let a = candidate(
             "jr-a",
             "Javier Ruibal",
-            vec![release("Otro Disco A", 2020, 8)],
+            vec![release("Otro Disco A", 2011, 8)],
         );
         let b = candidate(
             "jr-b",
             "Javier Ruibal",
-            vec![release("Otro Disco B", 2020, 8)],
+            vec![release("Otro Disco B", 2012, 8)],
         );
         assert!(matches!(
             resolve_fixture("Javier Ruibal", &seed, &[a, b]),
