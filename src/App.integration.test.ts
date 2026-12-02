@@ -12,6 +12,12 @@ import { FIXED_RESOLVER_FAILURES } from "./lib/playback-failure";
 import { filePresence } from "./lib/library-availability";
 
 const mocks = vi.hoisted(() => ({ call: vi.fn(), listen: vi.fn(), captureRadioPcm: vi.fn(), isDesktop: true }));
+const nowPlayingImport = vi.hoisted(() => ({ wait: undefined as Promise<void> | undefined, started: false }));
+vi.mock("./NowPlayingView.svelte", async importOriginal => {
+  nowPlayingImport.started = true;
+  await nowPlayingImport.wait;
+  return importOriginal();
+});
 vi.mock("./lib/api", () => ({
   call: mocks.call,
   listen: mocks.listen,
@@ -1349,6 +1355,56 @@ afterEach(async () => {
 });
 
 afterEach(() => { if (vi.isFakeTimers()) vi.useRealTimers(); });
+
+it("waits for the fullscreen panel import and keeps a pending close closed", async () => {
+  let finishImport!: () => void;
+  nowPlayingImport.wait = new Promise<void>(resolve => { finishImport = resolve; });
+  nativePlaybackSnapshot = makeNativeSnapshot({
+    status: "paused", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0,
+  });
+  const instance = mount(App, { target: document.body });
+  unmountApp = () => { void unmount(instance); };
+  await settle();
+  const requestPanel = (requestId: string, panel: "now-playing" | "closed") => {
+    eventHandlers.get("automation-player-panel")!({
+      event: "automation-player-panel", id: 1, payload: { requestId, panel },
+    });
+  };
+
+  try {
+    requestPanel("open-during-import", "now-playing");
+    await vi.waitFor(() => {
+      expect(nowPlayingImport.started).toBe(true);
+      expect(document.querySelector(".now-playing-load-state")).not.toBeNull();
+    });
+    expect(document.querySelector(".now-playing-view")).toBeNull();
+    expect(mocks.call).not.toHaveBeenCalledWith("automation_player_panel_complete",
+      expect.objectContaining({ requestId: "open-during-import" }));
+
+    requestPanel("close-during-import", "closed");
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("automation_player_panel_complete", {
+      requestId: "close-during-import", panel: "closed", status: "complete",
+    });
+    finishImport();
+    await vi.waitFor(() => {
+      expect(mocks.call).toHaveBeenCalledWith("automation_player_panel_complete", {
+        requestId: "open-during-import", panel: "now-playing", status: "failed",
+      });
+    });
+    expect(document.querySelector(".now-playing-view, .now-playing-load-state")).toBeNull();
+
+    requestPanel("open-after-import", "now-playing");
+    await settle();
+    expect(document.querySelector(".now-playing-view")).not.toBeNull();
+    expect(mocks.call).toHaveBeenCalledWith("automation_player_panel_complete", {
+      requestId: "open-after-import", panel: "now-playing", status: "complete",
+    });
+  } finally {
+    finishImport();
+    nowPlayingImport.wait = undefined;
+  }
+});
 
 describe("collapsible sidebar", () => {
   const toggle = () => document.querySelector<HTMLButtonElement>(".library-topbar .rail-toggle")!;
