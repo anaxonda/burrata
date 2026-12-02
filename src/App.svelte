@@ -1,5 +1,6 @@
 <script lang="ts">
   let { startupWarning = "" }: { startupWarning?: string } = $props();
+  import { backupSettingsContentState, backupSettingsRoot } from "./lib/backup-settings-content";
   import { modalDialog } from "./lib/modal-dialog";
   import { browserCompanionStatus } from "./lib/browser-companion-status";
   import HeartIcon from "./HeartIcon.svelte";
@@ -402,7 +403,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
     setItem: (key: string, value: string) => localStorage.setItem(key, value),
     removeItem: (key: string) => localStorage.removeItem(key),
   };
-  import { call, desktop, playable, listen } from "./lib/api";
+  import { call, desktop, playable, listen, type DesktopEventTarget } from "./lib/api";
 import { NativePlaybackBridge, nativeSnapshotFailure, type NativePositionEvent } from "./lib/native-playback";
 import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type LoudnessResourceIdentity } from "./lib/loudness-normalization";
 
@@ -8763,8 +8764,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     };
     if (desktop()) window.addEventListener("focus", refreshOpenSearchSources);
     const extraListeners: (() => void)[] = [];
-    const register = <T,>(event: string, handler: (payload: T) => void): Promise<boolean> =>
-      listen<T>(event, (e) => handler(e.payload)).then((fn) => {
+    const register = <T,>(event: string, handler: (payload: T) => void, target?: DesktopEventTarget): Promise<boolean> =>
+      listen<T>(event, (e) => handler(e.payload), target).then((fn) => {
         if (disposed) { fn(); return false; }
         extraListeners.push(fn);
         return true;
@@ -8941,6 +8942,18 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       });
 
       let activeUiNavigationRequest: string | null = null;
+      void register<{requestId:string}>("automation-inspect-backup-settings-content", request => {
+        const generation = navigationRequest;
+        const onBackupRoute = () => desktop() && view === "settings" && settingsCategory === "library"
+          && activeUiNavigationRequest === null;
+        const root = onBackupRoute() ? backupSettingsRoot(document) : null;
+        void tick().then(() => {
+          if (disposed) return;
+          const routeStillOwned = generation === navigationRequest && onBackupRoute();
+          const state = backupSettingsContentState(document, root, routeStillOwned);
+          return call("automation_layout_complete", {requestId:request.requestId,layout:{state}});
+        }).catch(()=>{});
+      }, {kind: "Webview", label: "main"});
       const navigationListenerReady = register<{requestId:string;target:{kind:"view";view:"library"|"favorites"|"history"|"downloads"|"settings"|"radio";settingsCategory?:SettingsCategory;settingsControl?:string;settingsTarget?:string;libraryTab?:LibraryBrowserState["tab"];composerKey?:string;composerName?:string;workKey?:string}|{kind:"catalog_artist";catalogArtist:ArtistRef;catalogArtistSection?:"overview"|"releases"|"tracks"}|{kind:"catalog_release";catalogArtist:ArtistRef;catalogRelease:ArtistRef}|{kind:"spotify_artist";spotifyArtistId:string}|{kind:"spotify_profile";spotifyProfileId:string}|{kind:"spotify_playlist";spotifyPlaylistId:string}|{kind:"local_playlist";collectionId:string}|{kind:"history";historyDirection:"back"|"forward"}}>("automation-ui-navigation", request => {
         activeUiNavigationRequest = request.requestId;
         const target = request.target;

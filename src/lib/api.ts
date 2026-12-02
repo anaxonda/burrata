@@ -1,4 +1,6 @@
 import { trackStartupIpc } from "./startup-timing";
+export type DesktopEventTarget = { kind: "Webview"; label: string };
+
 /** Tauri's supported global API, enabled by app.withGlobalTauri. */
 declare global {
   interface Window {
@@ -11,6 +13,7 @@ declare global {
         listen<T>(
           event: string,
           handler: (event: { event: string; id: number; payload: T }) => void,
+          options?: { target: DesktopEventTarget },
         ): Promise<() => void>;
       };
     };
@@ -30,10 +33,11 @@ export async function call<T>(
 export async function listen<T>(
   event: string,
   handler: (event: { event: string; id: number; payload: T }) => void,
+  target?: DesktopEventTarget,
 ): Promise<() => void> {
   if (!window.__TAURI__)
     throw new Error("Desktop event connection is unavailable.");
-  return window.__TAURI__.event.listen<T>(event, handler);
+  return window.__TAURI__.event.listen<T>(event, handler, target ? { target } : undefined);
 }
 export function playable(url: string): string {
   if (/^(https?:|blob:|data:|asset:)/.test(url)) return url;

@@ -4657,10 +4657,14 @@ fn set_automation_frontend_ready(
 }
 #[tauri::command]
 fn automation_layout_complete(
+    webview: tauri::Webview,
     state: State<'_, AppState>,
     request_id: String,
     layout: serde_json::Value,
 ) {
+    if !automation::accepts_layout_completion(&request_id, webview.label()) {
+        return;
+    }
     state
         .automation
         .complete_layout_request(&request_id, layout);

@@ -1640,6 +1640,21 @@ fn sanitize_artwork_diagnostics(report: &Value) -> Result<Value, ToolError> {
     }
     Ok(sanitized)
 }
+const BACKUP_CONTENT_REQUEST: &str = "backup-settings-content:";
+const BACKUP_CONTENT_WEBVIEW: &str = "main";
+
+pub(crate) fn accepts_layout_completion(request_id: &str, webview: &str) -> bool {
+    !request_id.starts_with(BACKUP_CONTENT_REQUEST) || webview == BACKUP_CONTENT_WEBVIEW
+}
+
+fn backup_settings_content_marker(state: &str) -> Value {
+    let state = match state {
+        "pending" | "rendered" | "loadFailed" => state,
+        _ => "unavailable",
+    };
+    json!({"kind":"backupSettingsContent","version":1,"state":state})
+}
+
 fn sanitize_playback_layout(report: Value) -> Result<Value, ToolError> {
     let viewport = report
         .get("viewport")
@@ -4454,6 +4469,8 @@ impl AutomationService {
         }
         let result = if id.starts_with("queue-ui:") {
             sanitize_queue_ui_result(report)
+        } else if id.starts_with(BACKUP_CONTENT_REQUEST) {
+            Ok(backup_settings_content_marker(report["state"].as_str().unwrap_or_default()))
         } else if id.starts_with("webview-media:") {
             sanitize_webview_media_inspection(report)
         } else {
@@ -4603,6 +4620,35 @@ impl AutomationService {
         }
         Ok(operation)
     }
+    async fn inspect_backup_settings_content(&self) -> Result<Value, ToolError> {
+        let unavailable = || backup_settings_content_marker("unavailable");
+        if !self.frontend_ready.load(Ordering::Acquire) {
+            return Ok(unavailable());
+        }
+        let id = format!("{BACKUP_CONTENT_REQUEST}{}", Uuid::new_v4());
+        let (tx, rx) = oneshot::channel();
+        self.pending
+            .lock()
+            .map_err(|_| ToolError::failed("Backup content inspection is unavailable"))?
+            .insert(id.clone(), tx);
+        let _pending_guard = PendingPlaybackGuard::new(self, id.clone());
+        if self
+            .app
+            .emit_to(
+                tauri::EventTarget::webview(BACKUP_CONTENT_WEBVIEW),
+                "automation-inspect-backup-settings-content",
+                json!({"requestId":id}),
+            )
+            .is_err()
+        {
+            return Ok(unavailable());
+        }
+        match tokio::time::timeout(Duration::from_secs(5), rx).await {
+            Ok(Ok(Ok(marker))) => Ok(marker),
+            _ => Ok(unavailable()),
+        }
+    }
+
     async fn inspect_playback_layout(&self) -> Result<Value, ToolError> {
         if !self.frontend_ready.load(Ordering::Acquire) {
             return Err(ToolError {
@@ -7718,6 +7764,10 @@ impl AutomationService {
                     .await
                     .map_err(ToolError::failed)?
             }
+            "inspect_backup_settings_content" => {
+                require_no_arguments(&a, name)?;
+                self.inspect_backup_settings_content().await?
+            }
             "inspect_playback_layout" => self.inspect_playback_layout().await?,
             "inspect_native_output" => {
                 require_no_arguments(&a, name)?;
@@ -9379,6 +9429,7 @@ fn tool_scope(name: &str) -> Option<&'static str> {
         | "get_remote_playlist_import_job"
         | "playback_state"
         | "capture_main_ui"
+        | "inspect_backup_settings_content"
         | "inspect_playback_layout"
         | "inspect_native_output"
         | "get_live_bpm"
@@ -10770,6 +10821,7 @@ fn tool_definitions() -> Vec<Value> {
  ("stop_managed_provider_session","Stop provider jobs and close the owned login window", "control"),
  ("get_automation_audit","Read recent automation control and manage outcomes without arguments", "read"),
  ("search_library","Search local library", "read"),("list_tracks_page","Read one filtered and sorted page from a saved library view", "read"),("query_tracks","Query a saved library view with a compact field projection, sorting and local ownership filters", "read"),("get_track","Get a library track", "read"),("library_stats","Get library counts", "read"),("list_playlists","List playlists and browser snapshot versions", "read"),("get_playlist","Get playlist tracks and browser versions", "read"),("search_tracks","Search catalog providers", "read"),("search_artists","Search artists", "read"),("get_artist_discography","Get paginated artist discography", "read"),("get_release_editions","Get editions of an artist release", "read"),("get_release_tracks","Get ordered tracks for an artist release", "read"),("get_artist_tracks","Get paginated recordings for an artist", "read"),("get_artist_collaborations","Get paginated artist relationships", "read"),("get_artist_profile","Get public artist profile and saved top tracks", "read"),("wait_for","Wait for an observed playback, operation, download, or analysis condition without changing app state","read"),("get_capabilities","Get agent protocol versions, read-safe feature availability, and tool scopes","read"),("get_app_status","Get application and playback status. Use detail=summary for a compact response.", "read"),("capture_main_ui","Capture only the main Burrata UI as a bounded PNG, without desktop capture or focus changes", "read"),("inspect_playback_layout","Inspect visible player UI geometry and report layout overlaps; read-only, returns no playback metadata", "read"),("inspect_native_output","Inspect consumed PCM statistics for the explicitly enabled synthetic installed-artifact fixture", "read"),("get_live_bpm","Read the opt-in approximate tempo estimate from the latest native playback PCM window; returns null when disabled or unavailable and never edits track metadata", "read"),("resize_app_window","Resize the main application in logical pixels", "control"),("get_song_radio","Get bounded YouTube autoplay Mix recommendations for a track; does not alter playback", "read"),("search_playback_history","Search recent playback history", "read"),("list_playback_history","List recent playback history", "read"),("get_playback_history_entry","Get a playback history entry by session ID", "read"),
+ ("inspect_backup_settings_content","Read the current Backup Settings content state without navigation or input","read"),
  ("get_changes","Read committed library, playlist and settings changes since a revision", "read"),
  ("resolve_any","Resolve a supported provider URL or typed ID to an entity reference", "read"),
  ("preview_artist_links","Evaluate artist link evidence across presets without storing links","read"),
