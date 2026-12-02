@@ -8108,7 +8108,7 @@ impl PlaybackService {
         )
     }
 
-    pub(crate) fn begin_native_ingress_drain(&self) -> Result<ExitAttempt<'_>, ExitFailure> {
+    pub(crate) fn begin_native_ingress_drain(&self) -> Result<ExitAttempt, ExitFailure> {
         self.inner.exit_fence.begin_current()
     }
 

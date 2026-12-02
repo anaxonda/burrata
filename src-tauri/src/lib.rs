@@ -11683,23 +11683,105 @@ pub fn run() {
         })
         .build(context)
         .expect("Cannot start Burrata")
-        .run(|app, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
-                let state = app.state::<AppState>();
-                state.playback.flush_checkpoint_for_exit();
-                state.sort_availability_backfill.stop();
-                if let Err(error) = tauri::async_runtime::block_on(state.playback.shutdown_identification_for_exit()) { eprintln!("Recognition shutdown: {error}"); }
-                if let Err(error) = tauri::async_runtime::block_on(state.webview_identification.shutdown_for_exit()) { eprintln!("WebView recognition shutdown: {error}"); }
-                state.managed_provider_session.shutdown();
-                let watcher = state.playlist_watcher.lock().ok().and_then(|mut state| {
-                    state.stopping = true;
-                    state.watcher.take()
-                });
-                drop(watcher);
-                state.browser.shutdown();
-                if let Some(manager)=youtube_support::global(){tauri::async_runtime::block_on(manager.shutdown_for_exit()).ok();}
+        .run(recovery_exit_handler());
+}
+
+// Keep product shutdown on the legacy path pending independent witness review.
+const ENABLE_HELD_RECOVERY_EXIT: bool = false;
+
+fn recovery_exit_handler() -> impl FnMut(&tauri::AppHandle, tauri::RunEvent) {
+    use graceful_exit::{ExitFailure, ExitRequest, ExitRequestGate, ExitWork};
+
+    let gate = Arc::new(std::sync::Mutex::new(ExitRequestGate::default()));
+    move |app, event| match event {
+        tauri::RunEvent::ExitRequested { code, api, .. }
+            if ENABLE_HELD_RECOVERY_EXIT && code != Some(tauri::RESTART_EXIT_CODE) =>
+        {
+            let request = gate
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .request(code);
+            if request == ExitRequest::Allow {
+                return;
             }
-        });
+            api.prevent_exit();
+            if request == ExitRequest::Wait {
+                return;
+            }
+            let attempt = app
+                .state::<AppState>()
+                .playback
+                .begin_native_ingress_drain();
+            let app = app.clone();
+            let gate = gate.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let worker_app = app.clone();
+                let outcome = attempt.and_then(|attempt| {
+                    attempt.coordinate(
+                        |drained| {
+                            let (send, receive) = std::sync::mpsc::channel();
+                            tauri::async_runtime::spawn_blocking(move || {
+                                let session = drained.session();
+                                let state = worker_app.state::<AppState>();
+                                let checkpoint_committed =
+                                    state.playback.final_checkpoint_after_drain(drained).is_ok();
+                                let shutdown_complete = shutdown_playback_helpers(&state);
+                                let _ = send.send(ExitWork {
+                                    session,
+                                    checkpoint_committed,
+                                    shutdown_complete,
+                                });
+                            });
+                            Ok(receive)
+                        },
+                        |_, _| Err(ExitFailure::Marker),
+                    )
+                });
+                if let Err(error) = outcome {
+                    log::warn!("Recovery exit barrier did not certify clean shutdown: {error:?}");
+                }
+                let code = code.unwrap_or(0);
+                gate.lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .ready(code);
+                app.exit(code);
+            });
+        }
+        tauri::RunEvent::Exit => {
+            let state = app.state::<AppState>();
+            if !matches!(
+                *gate.lock().unwrap_or_else(|error| error.into_inner()),
+                ExitRequestGate::Released
+            ) {
+                state.playback.flush_checkpoint_for_exit();
+                shutdown_playback_helpers(&state);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn shutdown_playback_helpers(state: &AppState) -> bool {
+    state.sort_availability_backfill.stop();
+    let native = tauri::async_runtime::block_on(state.playback.shutdown_identification_for_exit());
+    if let Err(error) = &native {
+        eprintln!("Recognition shutdown: {error}");
+    }
+    let webview = tauri::async_runtime::block_on(state.webview_identification.shutdown_for_exit());
+    if let Err(error) = &webview {
+        eprintln!("WebView recognition shutdown: {error}");
+    }
+    state.managed_provider_session.shutdown();
+    let watcher = state.playlist_watcher.lock().map(|mut state| {
+        state.stopping = true;
+        state.watcher.take()
+    });
+    let watcher_complete = watcher.is_ok();
+    drop(watcher);
+    state.browser.shutdown();
+    let youtube_complete = youtube_support::global()
+        .is_none_or(|manager| tauri::async_runtime::block_on(manager.shutdown_for_exit()).is_ok());
+    native.is_ok() && webview.is_ok() && watcher_complete && youtube_complete
 }
 
 #[cfg(test)]

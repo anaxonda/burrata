@@ -4,7 +4,7 @@
 //! must never receive the attempt, profile lock, or a clean-publication permit.
 
 use std::{
-    sync::{mpsc, Condvar, Mutex},
+    sync::{mpsc, Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -28,10 +28,54 @@ struct IngressState {
     active: usize,
 }
 
+#[derive(Default)]
+struct Ingress {
+    state: Mutex<IngressState>,
+    drained: Condvar,
+}
+
+#[derive(Clone)]
 pub(crate) struct ExitFence {
     session: Uuid,
-    ingress: Mutex<IngressState>,
-    drained: Condvar,
+    ingress: Arc<Ingress>,
+}
+
+#[derive(Default)]
+pub(crate) enum ExitRequestGate {
+    #[default]
+    Idle,
+    Waiting,
+    Ready(i32),
+    Released,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ExitRequest {
+    Begin,
+    Wait,
+    Allow,
+}
+
+impl ExitRequestGate {
+    pub(crate) fn request(&mut self, code: Option<i32>) -> ExitRequest {
+        match *self {
+            Self::Idle => {
+                *self = Self::Waiting;
+                ExitRequest::Begin
+            }
+            Self::Ready(expected) if code == Some(expected) => {
+                *self = Self::Released;
+                ExitRequest::Allow
+            }
+            _ => ExitRequest::Wait,
+        }
+    }
+
+    pub(crate) fn ready(&mut self, code: i32) {
+        if matches!(self, Self::Waiting) {
+            *self = Self::Ready(code);
+        }
+    }
 }
 
 pub(crate) struct IngressPermit<'a> {
@@ -39,8 +83,8 @@ pub(crate) struct IngressPermit<'a> {
 }
 
 /// Remains owned by the caller which holds the profile's armed marker token.
-pub(crate) struct ExitAttempt<'a> {
-    fence: &'a ExitFence,
+pub(crate) struct ExitAttempt {
+    fence: ExitFence,
     deadline: Instant,
 }
 
@@ -52,6 +96,10 @@ pub(crate) struct DrainedIngress {
 }
 
 impl DrainedIngress {
+    pub(crate) fn session(&self) -> Uuid {
+        self.session
+    }
+
     pub(crate) fn check_deadline(&self) -> Result<(), ExitFailure> {
         remaining(self.deadline, Instant::now()).map(|_| ())
     }
@@ -70,14 +118,14 @@ impl ExitFence {
     pub(crate) fn new(session: Uuid) -> Self {
         Self {
             session,
-            ingress: Mutex::default(),
-            drained: Condvar::new(),
+            ingress: Arc::default(),
         }
     }
 
     pub(crate) fn try_enter(&self) -> Result<IngressPermit<'_>, ExitFailure> {
         let mut state = self
             .ingress
+            .state
             .lock()
             .map_err(|_| ExitFailure::IngressClosed)?;
         if state.closed {
@@ -87,11 +135,11 @@ impl ExitFence {
         Ok(IngressPermit { fence: self })
     }
 
-    pub(crate) fn begin(&self, session: Uuid) -> Result<ExitAttempt<'_>, ExitFailure> {
+    pub(crate) fn begin(&self, session: Uuid) -> Result<ExitAttempt, ExitFailure> {
         self.begin_at(session, Instant::now())
     }
 
-    pub(crate) fn begin_current(&self) -> Result<ExitAttempt<'_>, ExitFailure> {
+    pub(crate) fn begin_current(&self) -> Result<ExitAttempt, ExitFailure> {
         self.begin(self.session)
     }
 
@@ -99,12 +147,13 @@ impl ExitFence {
         self.session == drained.session
     }
 
-    fn begin_at(&self, session: Uuid, started: Instant) -> Result<ExitAttempt<'_>, ExitFailure> {
+    fn begin_at(&self, session: Uuid, started: Instant) -> Result<ExitAttempt, ExitFailure> {
         if session != self.session {
             return Err(ExitFailure::WrongSession);
         }
         let mut state = self
             .ingress
+            .state
             .lock()
             .map_err(|_| ExitFailure::IngressClosed)?;
         if state.closed {
@@ -112,7 +161,7 @@ impl ExitFence {
         }
         state.closed = true;
         Ok(ExitAttempt {
-            fence: self,
+            fence: self.clone(),
             deadline: started + EXIT_BUDGET,
         })
     }
@@ -123,11 +172,12 @@ impl Drop for IngressPermit<'_> {
         let mut state = self
             .fence
             .ingress
+            .state
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         state.active -= 1;
         if state.active == 0 {
-            self.fence.drained.notify_all();
+            self.fence.ingress.drained.notify_all();
         }
     }
 }
@@ -139,11 +189,12 @@ fn remaining(deadline: Instant, now: Instant) -> Result<Duration, ExitFailure> {
         .ok_or(ExitFailure::Timeout)
 }
 
-impl ExitAttempt<'_> {
+impl ExitAttempt {
     fn wait_for_ingress(&self) -> Result<(), ExitFailure> {
         let mut state = self
             .fence
             .ingress
+            .state
             .lock()
             .map_err(|_| ExitFailure::IngressClosed)?;
         loop {
@@ -153,6 +204,7 @@ impl ExitAttempt<'_> {
             }
             state = self
                 .fence
+                .ingress
                 .drained
                 .wait_timeout(state, budget)
                 .map_err(|_| ExitFailure::IngressClosed)?
@@ -161,6 +213,10 @@ impl ExitAttempt<'_> {
     }
 
     pub(crate) fn drain_for_checkpoint(self) -> Result<DrainedIngress, ExitFailure> {
+        self.drained()
+    }
+
+    fn drained(&self) -> Result<DrainedIngress, ExitFailure> {
         self.wait_for_ingress()?;
         Ok(DrainedIngress {
             session: self.fence.session,
@@ -170,13 +226,12 @@ impl ExitAttempt<'_> {
 
     pub(crate) fn coordinate(
         self,
-        start_work: impl FnOnce() -> Result<mpsc::Receiver<ExitWork>, ExitFailure>,
+        start_work: impl FnOnce(DrainedIngress) -> Result<mpsc::Receiver<ExitWork>, ExitFailure>,
         publisher: impl FnOnce(Uuid, Instant) -> Result<(), ExitFailure>,
     ) -> Result<(), ExitFailure> {
-        self.wait_for_ingress()?;
-        remaining(self.deadline, Instant::now())?;
-        // start_work only dispatches the worker and returns its receiver.
-        self.finish(start_work()?, publisher)
+        let drained = self.drained()?;
+        drained.check_deadline()?;
+        self.finish(start_work(drained)?, publisher)
     }
 
     fn finish(
@@ -210,6 +265,7 @@ impl ExitAttempt<'_> {
             let state = self
                 .fence
                 .ingress
+                .state
                 .lock()
                 .map_err(|_| ExitFailure::IngressClosed)?;
             if state.active != 0 {
@@ -236,6 +292,41 @@ mod tests {
             checkpoint_committed: true,
             shutdown_complete: true,
         }
+    }
+
+    #[test]
+    fn repeated_exit_requests_wait_for_one_evaluated_release() {
+        let mut gate = ExitRequestGate::default();
+        assert_eq!(gate.request(None), ExitRequest::Begin);
+        assert_eq!(gate.request(Some(0)), ExitRequest::Wait);
+        assert_eq!(gate.request(None), ExitRequest::Wait);
+        gate.ready(0);
+        assert_eq!(gate.request(None), ExitRequest::Wait);
+        assert_eq!(gate.request(Some(0)), ExitRequest::Allow);
+        assert_eq!(gate.request(Some(0)), ExitRequest::Wait);
+    }
+
+    #[test]
+    fn drained_worker_gets_session_and_reports_both_outcomes_before_publication() {
+        let session = Uuid::new_v4();
+        let fence = ExitFence::new(session);
+        let attempt = fence.begin_current().unwrap();
+        assert_eq!(
+            attempt.coordinate(
+                |drained| {
+                    assert_eq!(drained.session(), session);
+                    let (send, receive) = mpsc::channel();
+                    send.send(work(session)).unwrap();
+                    Ok(receive)
+                },
+                |observed, deadline| {
+                    assert_eq!(observed, session);
+                    assert!(Instant::now() < deadline);
+                    Ok(())
+                }
+            ),
+            Ok(())
+        );
     }
 
     #[test]
@@ -299,7 +390,7 @@ mod tests {
         };
         assert_eq!(
             expired.coordinate(
-                || panic!("worker dispatched after timeout"),
+                |_| panic!("worker dispatched after timeout"),
                 |_, _| panic!("clean")
             ),
             Err(ExitFailure::Timeout)
