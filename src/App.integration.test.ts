@@ -692,6 +692,7 @@ beforeEach(() => {
           track,trackId:track?.id??null,entryId:legacy.entryIds[legacy.index]??null,status:track?"paused":"idle",position:legacy.position,volume:legacy.volume,repeat:legacy.repeat,shuffle:legacy.shuffle,queueLoudnessContexts:legacy.queueLoudnessContexts});
         return nativePlaybackSnapshot;
       }
+      case "get_playback_recovery_mode": return "normal";
       case "get_playback_snapshot": return nativePlaybackSnapshot ?? makeNativeSnapshot();
       case "get_backup_frontend_preferences": return null;
       case "ack_backup_frontend_preferences": return "acknowledged";

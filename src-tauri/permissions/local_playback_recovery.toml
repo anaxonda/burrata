@@ -1,0 +1,9 @@
+[[permission]]
+identifier = "allow-local-playback-recovery"
+description = "Allows the desktop shell to read recovery mode and resume its current recovered occurrence."
+commands.allow = ["get_playback_recovery_mode", "play_recovered_occurrence"]
+
+[[permission]]
+identifier = "allow-local-durable-checkpoint"
+description = "Allows the local main desktop shell to offer a durability token and submit an acknowledged queue or paused seek."
+commands.allow = ["offer_durable_checkpoint_token", "submit_durable_checkpoint"]

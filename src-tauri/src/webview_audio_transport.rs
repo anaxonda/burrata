@@ -228,6 +228,43 @@ pub(crate) struct WebviewAudioTransport {
     base_url: Mutex<Option<String>>,
 }
 
+#[cfg(test)]
+pub(crate) fn test_native_relay() -> (
+    Arc<WebviewAudioTransport>,
+    RegisteredNativeAudioLease,
+    watch::Receiver<bool>,
+) {
+    let transport = WebviewAudioTransport::new();
+    // Registration is in-memory. Neither address is contacted by the test.
+    transport.set_base_url("http://127.0.0.1:9".into());
+    let (stop, receiver) = watch::channel(false);
+    let lease = transport
+        .commit_native_session(Arc::new(Session {
+            id: uuid::Uuid::new_v4().to_string(),
+            token: uuid::Uuid::new_v4().to_string(),
+            generation: 7,
+            _track_id: "fenced-native".into(),
+            source: url::Url::parse("https://example.invalid/fixture").unwrap(),
+            headers: reqwest::header::HeaderMap::new(),
+            client: reqwest::Client::new(),
+            stop,
+            slots: Arc::new(tokio::sync::Semaphore::new(1)),
+            hls: Mutex::new(hls::Graph::default()),
+            allow_radio_http: false,
+            progressive: None,
+            refresh: None,
+        }))
+        .unwrap();
+    (transport, lease, receiver)
+}
+
+#[cfg(test)]
+impl WebviewAudioTransport {
+    pub(crate) fn test_native_relay_count(&self) -> usize {
+        self.native_sessions.lock().unwrap().len()
+    }
+}
+
 struct NativeLeaseInner {
     id: String,
     session: Arc<Session>,

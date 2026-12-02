@@ -37,6 +37,10 @@ use tauri::{AppHandle, Emitter};
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
+#[path = "session_marker.rs"]
+mod session_marker;
+pub(crate) use session_marker::{ArmedSession, PreviousSession};
+
 const SCHEDULE_KEY: &str = "backupSchedule.v1";
 const OWNED_ARCHIVES_KEY: &str = "backupOwnedArchives.v1";
 const PENDING_RESTORE_FILE: &str = ".burrata-pending-restore.json";
@@ -52,6 +56,8 @@ const MAX_FRONTEND_CHECKPOINTS: usize = 4;
 /// process exits, so cold restore waits on this lock before touching stores.
 pub struct ProfileLock {
     _file: File,
+    profile_dir: PathBuf,
+    marker_owner: Mutex<Option<Uuid>>,
 }
 
 pub fn acquire_profile_lock(data_dir: &Path) -> Result<ProfileLock, String> {
@@ -75,7 +81,13 @@ fn acquire_profile_lock_with_timeout(
     let started = std::time::Instant::now();
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(ProfileLock { _file: file }),
+            Ok(()) => {
+                return Ok(ProfileLock {
+                    _file: file,
+                    profile_dir,
+                    marker_owner: Mutex::new(None),
+                });
+            }
             Err(std::fs::TryLockError::Error(error)) => {
                 return Err(format!("Cannot lock Burrata profile: {error}"));
             }

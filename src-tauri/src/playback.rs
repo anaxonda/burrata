@@ -1,6 +1,8 @@
 //! Authoritative native playback session shared by the UI, automation and media controls.
+use crate::recovery_mode::{PlaybackIngress, RecoveryMode};
 use crate::{
     acquisition::AcquisitionManager,
+    graceful_exit::{ExitAttempt, ExitFailure, ExitFence, IngressPermit},
     models::{Candidate, Chapter, Track},
     native_output::{
         BufferingDiagnostics, DecoderDiagnostics, NativeOutput, OutputCommand, OutputEvent,
@@ -807,6 +809,25 @@ fn finish_preload_resolution<T>(
     }
 }
 
+fn take_manual_fade_fallback(
+    _ingress: &IngressPermit<'_>,
+    state: &mut State,
+    claimed: &Arc<AtomicBool>,
+) -> Option<PendingManualFade> {
+    if !state
+        .manual_fade
+        .as_ref()
+        .is_some_and(|request| Arc::ptr_eq(&request.claimed, claimed))
+        || claimed.swap(true, Ordering::AcqRel)
+    {
+        return None;
+    }
+    state
+        .manual_fade
+        .take()
+        .filter(|_| matches!(state.status.as_str(), "playing" | "buffering"))
+}
+
 fn cancel_preload_state(state: &mut State) {
     if let Some(cancel) = state.preload_cancel.take() {
         cancel.send_replace(true);
@@ -914,6 +935,229 @@ fn queue_context_name(value: Option<&Value>) -> Option<String> {
         .then(|| name.chars().take(MAX_QUEUE_CONTEXT_NAME_CHARS).collect())
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct CheckpointOwner {
+    queue_revision: u64,
+    entry_id: Option<String>,
+    generation: u64,
+    seek_serial: u64,
+    // Queue receipts permit position ticks. A paused seek requires the exact cursor.
+    paused_position_bits: Option<u64>,
+}
+
+impl CheckpointOwner {
+    fn from_state(state: &State, paused_seek: bool) -> Self {
+        Self {
+            queue_revision: state.queue_revision,
+            entry_id: state.entries.get(state.index).cloned(),
+            generation: state.generation,
+            seek_serial: state.seek_serial,
+            paused_position_bits: paused_seek.then(|| state.position.to_bits()),
+        }
+    }
+
+    fn matches(&self, state: &State) -> bool {
+        let paused_seek = self.paused_position_bits.is_some();
+        (!paused_seek || state.status == "paused") && *self == Self::from_state(state, paused_seek)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CheckpointStatus {
+    Pending,
+    Retrying,
+    Committed,
+    Superseded,
+}
+
+struct CheckpointRequest {
+    owner: CheckpointOwner,
+    replace_protected: bool,
+    status: watch::Sender<CheckpointStatus>,
+}
+
+impl CheckpointRequest {
+    fn register(
+        state: &mut State,
+        paused_seek: bool,
+        replace_protected: bool,
+    ) -> (String, watch::Receiver<CheckpointStatus>) {
+        let id = uuid::Uuid::new_v4().to_string();
+        let (status, receipt) = watch::channel(CheckpointStatus::Pending);
+        state.supersede_checkpoint();
+        state.checkpoint_request = Some(Self {
+            owner: CheckpointOwner::from_state(state, paused_seek),
+            replace_protected,
+            status,
+        });
+        (id, receipt)
+    }
+}
+
+#[derive(Clone)]
+struct CheckpointAttempt {
+    fingerprint: [u8; 32],
+    accepted: Value,
+    checkpoint_id: String,
+    status: watch::Receiver<CheckpointStatus>,
+}
+
+const MAX_CHECKPOINT_ATTEMPTS: usize = 128;
+struct CheckpointAttempts {
+    epoch: uuid::Uuid,
+    accepted_through: u64,
+    active: HashMap<u64, CheckpointAttempt>,
+}
+
+impl Default for CheckpointAttempts {
+    fn default() -> Self {
+        Self {
+            epoch: uuid::Uuid::new_v4(),
+            accepted_through: 0,
+            active: HashMap::new(),
+        }
+    }
+}
+
+fn canonical_checkpoint_hex(value: &str, width: usize) -> bool {
+    value.len() == width
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+impl CheckpointAttempts {
+    fn next_sequence(&self) -> Result<u64, String> {
+        self.accepted_through
+            .checked_add(1)
+            .ok_or_else(|| "Durability token sequence exhausted".into())
+    }
+
+    fn offer(&self) -> Result<String, String> {
+        Ok(format!(
+            "dc1:{}:{:016x}",
+            self.epoch.simple(),
+            self.next_sequence()?
+        ))
+    }
+
+    fn sequence(&self, token: &str) -> Result<u64, String> {
+        let invalid = "Invalid durability token";
+        let (epoch, sequence) = token
+            .strip_prefix("dc1:")
+            .and_then(|rest| rest.split_once(':'))
+            .ok_or(invalid)?;
+        if !canonical_checkpoint_hex(epoch, 32) || !canonical_checkpoint_hex(sequence, 16) {
+            return Err(invalid.into());
+        }
+        let sequence = u64::from_str_radix(sequence, 16).map_err(|_| invalid)?;
+        if sequence == 0 {
+            return Err(invalid.into());
+        }
+        if epoch != self.epoch.simple().to_string() {
+            return Err("Durability token belongs to another playback session".into());
+        }
+        Ok(sequence)
+    }
+
+    fn terminal_sequence(&self) -> Option<u64> {
+        self.active
+            .iter()
+            .filter_map(|(&sequence, attempt)| {
+                matches!(
+                    *attempt.status.borrow(),
+                    CheckpointStatus::Committed | CheckpointStatus::Superseded
+                )
+                .then_some(sequence)
+            })
+            .min()
+    }
+
+    fn retry(
+        &self,
+        sequence: u64,
+        fingerprint: [u8; 32],
+    ) -> Result<Option<CheckpointAttempt>, String> {
+        if let Some(attempt) = self.active.get(&sequence) {
+            if attempt.fingerprint != fingerprint {
+                return Err("Durability token already belongs to a different command".into());
+            }
+            return Ok(Some(attempt.clone()));
+        }
+        if sequence <= self.accepted_through {
+            return Err("Durability receipt expired for this token".into());
+        }
+        if sequence != self.next_sequence()? {
+            return Err("Durability token is out of order".into());
+        }
+        if self.active.len() >= MAX_CHECKPOINT_ATTEMPTS && self.terminal_sequence().is_none() {
+            return Err("Durability receipt capacity reached for pending operations".into());
+        }
+        Ok(None)
+    }
+
+    // Admission and acceptance hold the same command mutex. While waiting to
+    // accept, other threads can only move receipts toward terminal status.
+    fn accept(&mut self, sequence: u64, attempt: CheckpointAttempt) {
+        assert_eq!(self.accepted_through.checked_add(1), Some(sequence));
+        if self.active.len() >= MAX_CHECKPOINT_ATTEMPTS {
+            let terminal = self
+                .terminal_sequence()
+                .expect("admitted receipt has capacity");
+            self.active.remove(&terminal);
+        }
+        self.active.insert(sequence, attempt);
+        self.accepted_through = sequence;
+    }
+}
+
+fn checkpoint_fingerprint(command: &Value) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(command.to_string().as_bytes()).into()
+}
+
+async fn checkpoint_response(mut attempt: CheckpointAttempt) -> Value {
+    let wait = attempt.status.wait_for(|status| {
+        matches!(
+            status,
+            CheckpointStatus::Committed | CheckpointStatus::Superseded
+        )
+    });
+    // A closed sender without a terminal value is inconclusive, not supersession.
+    let _ = tokio::time::timeout(Duration::from_secs(1), wait).await;
+    let status = *attempt.status.borrow();
+    attempt.accepted["durableCheckpoint"] = json!({
+        "checkpointId": attempt.checkpoint_id,
+        "status": match status {
+            CheckpointStatus::Pending => "pending",
+            CheckpointStatus::Retrying => "retrying",
+            CheckpointStatus::Committed => "committed",
+            CheckpointStatus::Superseded => "superseded",
+        },
+    });
+    attempt.accepted
+}
+
+fn protected_checkpoint_replacement(
+    action: &str,
+    command: &Value,
+    durable: bool,
+) -> Result<bool, String> {
+    let explicit = command
+        .get("replaceRecoveredCheckpoint")
+        .map(|value| {
+            value
+                .as_bool()
+                .ok_or("Invalid recovery replacement confirmation")
+        })
+        .transpose()?
+        .unwrap_or(false);
+    if explicit && !(durable && action == "queue" && command["mode"] == "replace") {
+        return Err("Recovery replacement requires an acknowledged queue replacement".into());
+    }
+    Ok(explicit)
+}
+
 struct State {
     revision: u64,
     generation: u64,
@@ -936,6 +1180,8 @@ struct State {
     published_queue_revision: Option<u64>,
     persisted_queue_revision: Option<u64>,
     persisted_session: Option<PersistedSessionKey>,
+    checkpoint_request: Option<CheckpointRequest>,
+    protect_failed_restore: bool,
     index: usize,
     position: f64,
     duration: f64,
@@ -971,6 +1217,7 @@ struct State {
     radio_occurrence_id: Option<String>,
     radio_metadata_identity: Option<(String, String)>,
     last_saved: Instant,
+    last_checkpoint_commit: Option<Instant>,
     last_local_storage_failure: Option<Value>,
     last_source_failure: Option<Value>,
     last_skipped_track_failure: Option<Value>,
@@ -1052,6 +1299,8 @@ impl Default for State {
             published_queue_revision: None,
             persisted_queue_revision: None,
             persisted_session: None,
+            checkpoint_request: None,
+            protect_failed_restore: false,
             index: 0,
             position: 0.,
             duration: 0.,
@@ -1085,6 +1334,7 @@ impl Default for State {
             radio_occurrence_id: None,
             radio_metadata_identity: None,
             last_saved: Instant::now(),
+            last_checkpoint_commit: None,
             last_local_storage_failure: None,
             last_source_failure: None,
             last_skipped_track_failure: None,
@@ -1146,6 +1396,12 @@ impl Default for State {
     }
 }
 impl State {
+    fn supersede_checkpoint(&mut self) {
+        if let Some(request) = self.checkpoint_request.take() {
+            request.status.send_replace(CheckpointStatus::Superseded);
+        }
+    }
+
     fn resume_target(&self) -> (f64, bool, bool) {
         let finished = self.status == "ended";
         (
@@ -1852,6 +2108,54 @@ fn clear_current_source_failure(state: &mut State) {
     state.last_source_failure = None;
 }
 
+fn apply_native_output_position(
+    _ingress: &IngressPermit<'_>,
+    s: &mut State,
+    generation: u64,
+    seconds: f64,
+) -> Option<(f64, f64, u64, bool, Value)> {
+    if s.generation != generation || s.status != "playing" {
+        return None;
+    }
+    s.position = (seconds - s.offset).max(0.);
+    if s.end.is_none() && s.station.is_none() {
+        s.duration = s.duration.max(s.position);
+    }
+    if s.recovery > 0 && s.recovered_audio_since.is_none() {
+        s.recovered_audio_since = Some((Instant::now(), s.position));
+    }
+    if (has_native_stall_history(&s) || !s.failed_occurrence_ids.is_empty())
+        && s.healthy_output_since.is_none()
+    {
+        s.healthy_output_since = Some((Instant::now(), s.position, s.seek_serial));
+    }
+    if s.recovered_audio_since.is_some_and(|(started, position)| {
+        started.elapsed() >= Duration::from_secs(5) && s.position - position >= 5.
+    }) {
+        s.recovery = 0;
+        s.recovery_deadline = None;
+        s.recovered_audio_since = None;
+    }
+    if native_recovery_output_is_healthy(
+        s.healthy_output_since,
+        Instant::now(),
+        s.position,
+        s.seek_serial,
+    ) {
+        clear_native_stall_history(s);
+        s.failed_occurrence_ids.clear();
+        s.healthy_output_since = None;
+    }
+    s.revision += 1;
+    let save = s.last_saved.elapsed() >= Duration::from_secs(2)
+        && s.last_checkpoint_commit
+            .is_none_or(|commit| commit.elapsed() >= Duration::from_secs(2));
+    if save {
+        s.last_saved = Instant::now();
+    }
+    Some((s.position, s.duration, s.revision, save, s.chapter()))
+}
+
 fn persisted_session_key(state: &State) -> PersistedSessionKey {
     PersistedSessionKey {
         queue_revision: state.queue_revision,
@@ -1864,39 +2168,172 @@ fn persisted_session_key(state: &State) -> PersistedSessionKey {
     }
 }
 
-// The hook keeps the production snapshot/write ordering directly testable without an app.
+#[derive(Default)]
+struct PlaybackPersistence {
+    serial: Mutex<()>,
+    periodic_closed: AtomicBool,
+}
+
+impl PlaybackPersistence {
+    fn periodic(
+        &self,
+        state: &Mutex<State>,
+        migration_pending: &AtomicBool,
+        write: impl FnOnce(Option<&Value>, Option<&Value>) -> Result<(), String>,
+    ) -> bool {
+        let _serial = self
+            .serial
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if self.periodic_closed.load(Ordering::Acquire) || migration_pending.load(Ordering::Acquire)
+        {
+            return true;
+        }
+        persist_playback_state_locked(state, false, write, || {}).is_ok()
+    }
+
+    fn final_write(
+        &self,
+        drained: crate::graceful_exit::DrainedIngress,
+        state: &Mutex<State>,
+        migration_pending: &AtomicBool,
+        write: impl FnOnce(Option<&Value>, Option<&Value>) -> Result<(), String>,
+    ) -> Result<(), crate::graceful_exit::ExitFailure> {
+        use crate::graceful_exit::ExitFailure;
+
+        // Close before waiting for the serialization lock. Queued periodic
+        // work rechecks after acquiring it and cannot write past this boundary.
+        self.periodic_closed.store(true, Ordering::Release);
+        let _serial = self.serial.lock().map_err(|_| ExitFailure::Checkpoint)?;
+        drained.check_deadline()?;
+        if migration_pending.load(Ordering::Acquire) {
+            return Err(ExitFailure::Checkpoint);
+        }
+        persist_playback_state_locked(state, true, write, || {})
+            .map_err(|_| ExitFailure::Checkpoint)?;
+        // A late committed transaction preserves the coherent pair, but it
+        // cannot count toward a successful shutdown proof.
+        drained.check_deadline()
+    }
+}
+
+// Keep the production snapshot/write ordering directly testable without an app.
+#[cfg(test)]
 fn persist_playback_state<E>(
     state: &Mutex<State>,
     persistence: &Mutex<()>,
-    write: impl Fn(Option<&Value>, Option<&Value>) -> Result<(), E>,
+    write: impl FnOnce(Option<&Value>, Option<&Value>) -> Result<(), E>,
     after_snapshot: impl FnOnce(),
-) {
-    // Acquire before snapshotting: locking only the writes still permits stale overwrites.
-    let _persistence = persistence.lock().unwrap_or_else(|e| e.into_inner());
-    let (queue_revision, queue, session_key, session) = {
-        let s = state.lock().unwrap_or_else(|e| e.into_inner());
-        let queue = (s.persisted_queue_revision != Some(s.queue_revision))
-            .then(|| s.queue_checkpoint_value());
+) -> bool {
+    let _serial = persistence
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    persist_playback_state_locked(state, false, write, after_snapshot).is_ok()
+}
+
+// The caller holds serialization from snapshot through SQLite settlement.
+fn persist_playback_state_locked<E>(
+    state: &Mutex<State>,
+    final_write: bool,
+    write: impl FnOnce(Option<&Value>, Option<&Value>) -> Result<(), E>,
+    after_snapshot: impl FnOnce(),
+) -> Result<(), ()> {
+    let (queue_revision, queue, session_key, session, captured) = {
+        let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+        if s.checkpoint_request
+            .as_ref()
+            .is_some_and(|request| !request.owner.matches(&s))
+        {
+            s.supersede_checkpoint();
+        }
+        if s.protect_failed_restore
+            && !s
+                .checkpoint_request
+                .as_ref()
+                .is_some_and(|request| request.replace_protected)
+        {
+            s.supersede_checkpoint();
+            return if final_write { Err(()) } else { Ok(()) };
+        }
+        if final_write {
+            let occurrence_is_valid = if s.queue.is_empty() {
+                s.index == 0
+            } else {
+                s.index < s.queue.len()
+            };
+            if !occurrence_is_valid
+                || s.entries.len() != s.queue.len()
+                || s.entries.iter().any(|id| id.trim().is_empty())
+                || s.entries.iter().collect::<HashSet<_>>().len() != s.entries.len()
+                || !s.position.is_finite()
+                || s.position < 0.0
+            {
+                return Err(());
+            }
+        }
+        // Ownership can change while SQLite is writing. Move the receipt into
+        // this transaction so registration cannot retire it before commit settles.
+        let captured = s.checkpoint_request.take();
+        // A receipt always refers to a full queue/session transaction.
+        let queue = (final_write
+            || captured.is_some()
+            || s.persisted_queue_revision != Some(s.queue_revision))
+        .then(|| s.queue_checkpoint_value());
         let key = persisted_session_key(&s);
-        let session = (s.persisted_session.as_ref() != Some(&key)).then(|| {
+        let session = (final_write || captured.is_some() || s.persisted_session.as_ref() != Some(&key)).then(|| {
                 json!({"index":s.index,"currentEntryId":s.entries.get(s.index),"queueRevision":s.queue_revision,"position":s.position,"volume":s.volume,"repeat":s.repeat,"shuffle":s.shuffle,"finished":s.status=="ended"})
             });
-        (s.queue_revision, queue, key, session)
+        (s.queue_revision, queue, key, session, captured)
     };
     after_snapshot();
     if queue.is_none() && session.is_none() {
-        return;
+        return Ok(());
     }
     if write(queue.as_ref(), session.as_ref()).is_err() {
-        return;
+        let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(request) = captured {
+            if s.checkpoint_request.is_none() && request.owner.matches(&s) {
+                request.status.send_replace(CheckpointStatus::Retrying);
+                s.checkpoint_request = Some(request);
+            } else {
+                request.status.send_replace(CheckpointStatus::Superseded);
+            }
+        }
+        return Err(());
     }
     let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+    s.last_checkpoint_commit = Some(Instant::now());
     if queue.is_some() && s.queue_revision == queue_revision {
         s.persisted_queue_revision = Some(queue_revision);
     }
     if session.is_some() && persisted_session_key(&s) == session_key {
         s.persisted_session = Some(session_key);
     }
+    if let Some(request) = captured {
+        if request.replace_protected {
+            // Once the full pair commits, the protected pair no longer exists
+            // on disk, regardless of intervening in-memory commands.
+            s.protect_failed_restore = false;
+        }
+        request.status.send_replace(CheckpointStatus::Committed);
+    }
+    Ok(())
+}
+
+// Commands and output events wait for serialization before counting as
+// active ingress. Closing the fence rejects already-queued work at apply.
+async fn enter_native_mutation<'a>(
+    commands: &'a tokio::sync::Mutex<()>,
+    fence: &'a ExitFence,
+) -> Result<(tokio::sync::MutexGuard<'a, ()>, IngressPermit<'a>), ExitFailure> {
+    let command = commands.lock().await;
+    let ingress = fence.try_enter()?;
+    Ok((command, ingress))
+}
+
+// Keep callback-owned sources and leases together until the apply boundary.
+fn admit_resolved_payload<T>(fence: &ExitFence, payload: T) -> Option<(IngressPermit<'_>, T)> {
+    Some((fence.try_enter().ok()?, payload))
 }
 
 struct Inner {
@@ -1906,9 +2343,12 @@ struct Inner {
     history: Arc<PlaybackHistory>,
     state: Mutex<State>,
     pending_native_sources: Mutex<HashMap<String, PendingNativeSource>>,
-    persistence: Mutex<()>,
+    persistence: PlaybackPersistence,
     persistence_requested: watch::Sender<u64>,
+    checkpoint_attempts: Mutex<CheckpointAttempts>,
+    recovery_mode: RecoveryMode,
     commands: tokio::sync::Mutex<()>,
+    exit_fence: ExitFence,
     migration_pending: AtomicBool,
     output: NativeOutput,
     observed_analysis: Arc<crate::observed_analysis::ObservedAnalysis>,
@@ -2368,6 +2808,16 @@ impl PlaybackService {
         acquisition: Arc<AcquisitionManager>,
         history: Arc<PlaybackHistory>,
     ) -> Result<Arc<Self>, String> {
+        Self::new_with_recovery(app, store, acquisition, history, RecoveryMode::Normal)
+    }
+
+    pub(crate) fn new_with_recovery(
+        app: tauri::AppHandle,
+        store: Arc<Store>,
+        acquisition: Arc<AcquisitionManager>,
+        history: Arc<PlaybackHistory>,
+        recovery_mode: RecoveryMode,
+    ) -> Result<Arc<Self>, String> {
         let migration_pending = crate::native_session_migration::needs_legacy_session(&store)?;
         let _ = store.playback_settings()?;
         let (events_tx, mut events) = mpsc::unbounded_channel();
@@ -2394,6 +2844,7 @@ impl PlaybackService {
             {
                 state = State::default();
                 state.message = "Saved playback state could not be restored".into();
+                state.protect_failed_restore = true;
             }
         }
         let observed_analysis = crate::observed_analysis::ObservedAnalysis::new(store.clone());
@@ -2411,9 +2862,12 @@ impl PlaybackService {
                 history,
                 state: Mutex::new(state),
                 pending_native_sources: Mutex::new(HashMap::new()),
-                persistence: Mutex::new(()),
+                persistence: PlaybackPersistence::default(),
                 persistence_requested,
+                checkpoint_attempts: Mutex::new(CheckpointAttempts::default()),
+                recovery_mode,
                 commands: tokio::sync::Mutex::new(()),
+                exit_fence: ExitFence::new(uuid::Uuid::new_v4()),
                 migration_pending: AtomicBool::new(migration_pending),
                 output,
                 loudness_verification: Arc::new(
@@ -2430,10 +2884,23 @@ impl PlaybackService {
         tauri::async_runtime::spawn(async move {
             while persistence_requests.changed().await.is_ok() {
                 persistence_requests.borrow_and_update();
-                let Some(service) = weak.upgrade() else { break };
-                // A single writer preserves checkpoint order and coalesces position
-                // updates while SQLite is busy. Never hold the command lock here.
-                let _ = tokio::task::spawn_blocking(move || service.persist_blocking()).await;
+                let mut delay_ms = 50;
+                loop {
+                    let Some(service) = weak.upgrade() else {
+                        return;
+                    };
+                    // Retry dirty state through the same serialized writer. Coalesce
+                    // intervening requests without bypassing the retry delay.
+                    match tokio::task::spawn_blocking(move || service.persist_blocking()).await {
+                        Ok(true) => break,
+                        Ok(false) => {
+                            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                            delay_ms = (delay_ms * 2).min(1_000);
+                            persistence_requests.borrow_and_update();
+                        }
+                        Err(_) => break,
+                    }
+                }
             }
         });
         let weak = Arc::downgrade(&service);
@@ -3511,8 +3978,17 @@ impl PlaybackService {
         let _persistence = self
             .inner
             .persistence
+            .serial
             .lock()
             .map_err(|_| "Playback persistence unavailable")?;
+        if self
+            .inner
+            .persistence
+            .periodic_closed
+            .load(Ordering::Acquire)
+        {
+            return Err("Playback persistence is closed".into());
+        }
         if !crate::native_session_migration::needs_legacy_session(&self.inner.store)? {
             return Ok(self.snapshot());
         }
@@ -3613,6 +4089,9 @@ impl PlaybackService {
                     queue: None,
                     session: None,
                 });
+            }
+            if state.protect_failed_restore {
+                return Err("Saved playback checkpoint is protected after failed restore".into());
             }
             let (queue, session) = state.backup_checkpoint_values();
             (
@@ -4013,20 +4492,18 @@ impl PlaybackService {
     }
     // Caller holds the command lock, so a newer pause, seek or queue change
     // cannot interleave between checking ownership and starting the next item.
-    fn expire_generation_checked(&self, generation: u64, expected_seek_epoch: Option<u64>) -> bool {
-        let (message, diagnostic) = {
-            let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            let message =
-                deadline_failure_for_active_operation(&state, generation, expected_seek_epoch);
-            if expected_seek_epoch.is_none() && message.is_some() {
-                record_startup_transition(&state, "startup_watchdog_expired");
-            }
-            let diagnostic = message
-                .is_some()
-                .then(|| state.native_decoder_diagnostic.take())
-                .flatten();
-            (message, diagnostic)
-        };
+    fn expire_generation_checked(
+        &self,
+        ingress: &IngressPermit<'_>,
+        generation: u64,
+        expected_seek_epoch: Option<u64>,
+    ) -> bool {
+        let (message, diagnostic) = take_native_deadline_failure(
+            ingress,
+            &mut self.inner.state.lock().unwrap_or_else(|e| e.into_inner()),
+            generation,
+            expected_seek_epoch,
+        );
         if let Some(context) = diagnostic.as_ref() {
             record_native_decoder_diagnostic(
                 context,
@@ -4059,8 +4536,12 @@ impl PlaybackService {
             })
             .await
             {
-                let _command = service.inner.commands.lock().await;
-                service.expire_generation_checked(generation, Some(epoch));
+                let Ok((_command, _ingress)) =
+                    enter_native_mutation(&service.inner.commands, &service.inner.exit_fence).await
+                else {
+                    return;
+                };
+                service.expire_generation_checked(&_ingress, generation, Some(epoch));
             }
         });
     }
@@ -4073,7 +4554,79 @@ impl PlaybackService {
             == g
     }
     pub async fn execute(&self, command: Value) -> Result<Value, String> {
-        self.execute_checked(command, None, None, None).await
+        self.execute_checked(command, None, None, None, PlaybackIngress::Ordinary)
+            .await
+    }
+
+    pub(crate) async fn offer_durable_checkpoint_token(&self) -> Result<String, String> {
+        let (_command, _ingress) =
+            enter_native_mutation(&self.inner.commands, &self.inner.exit_fence)
+                .await
+                .map_err(|_| "Native playback is closing")?;
+        if self.recovery_mode() != RecoveryMode::Normal
+            || !self.native_enabled()
+            || self.inner.migration_pending.load(Ordering::Acquire)
+        {
+            return Err("Durability token unavailable for current playback mode".into());
+        }
+        self.inner.checkpoint_attempts.lock().unwrap().offer()
+    }
+
+    pub(crate) async fn execute_durable_checkpoint(&self, command: Value) -> Result<Value, String> {
+        self.execute_checked(
+            command,
+            None,
+            None,
+            None,
+            PlaybackIngress::DurableCheckpoint,
+        )
+        .await
+    }
+
+    fn accept_durable_checkpoint(
+        &self,
+        _command: &tokio::sync::MutexGuard<'_, ()>,
+        state: &mut State,
+        (sequence, fingerprint): (u64, [u8; 32]),
+        paused_seek: bool,
+        replace_protected: bool,
+    ) -> CheckpointAttempt {
+        let (checkpoint_id, status) =
+            CheckpointRequest::register(state, paused_seek, replace_protected);
+        let attempt = CheckpointAttempt {
+            fingerprint,
+            accepted: json!({
+                "queueRevision": state.queue_revision,
+                "seekSerial": state.seek_serial,
+                "position": state.position,
+            }),
+            checkpoint_id,
+            status,
+        };
+        self.inner
+            .checkpoint_attempts
+            .lock()
+            .unwrap()
+            .accept(sequence, attempt.clone());
+        attempt
+    }
+
+    pub(crate) fn recovery_mode(&self) -> RecoveryMode {
+        self.inner.recovery_mode
+    }
+
+    pub(crate) async fn play_recovered_occurrence(
+        &self,
+        entry_id: String,
+    ) -> Result<Value, String> {
+        self.execute_checked(
+            json!({"action":"resume","recoveryEntryId":entry_id}),
+            None,
+            None,
+            None,
+            PlaybackIngress::RecoveryPlay,
+        )
+        .await
     }
     pub(crate) fn queued_playback_epoch(&self) -> u64 {
         self.inner.state.lock().unwrap().queued_intent_epoch
@@ -4090,6 +4643,7 @@ impl PlaybackService {
             Some(Box::new(permit)),
             Some(expected_epoch),
             Some(Box::new(commit)),
+            PlaybackIngress::Ordinary,
         )
         .await
     }
@@ -4099,13 +4653,19 @@ impl PlaybackService {
         permit: Option<Box<dyn FnOnce() -> bool + Send>>,
         expected_epoch: Option<u64>,
         commit: Option<QueuedPlaybackCommit>,
+        ingress: PlaybackIngress,
     ) -> Result<Value, String> {
         let operation_received_at = Instant::now();
         let operation_received_wall_ms = system_time_ms();
-        let _command = self.inner.commands.lock().await;
+        let (_command, ingress_permit) =
+            enter_native_mutation(&self.inner.commands, &self.inner.exit_fence)
+                .await
+                .map_err(|_| "Native playback is closing")?;
         let playback_settings = self.inner.store.playback_settings()?;
         let budget = playback_settings.playback_startup_timeout();
-        self.inner.state.lock().unwrap().startup_budget = budget;
+        if ingress != PlaybackIngress::DurableCheckpoint {
+            self.inner.state.lock().unwrap().startup_budget = budget;
+        }
         if let Some(expected) = expected_epoch {
             let current = self.inner.state.lock().unwrap().queued_intent_epoch;
             if !crate::queued_playback::native_start_is_current(
@@ -4125,6 +4685,56 @@ impl PlaybackService {
         let action = command["action"]
             .as_str()
             .ok_or("Playback action is missing")?;
+        if !self.recovery_mode().admit_playback(action, ingress) {
+            return Err("Playback command is unavailable during safe recovery".into());
+        }
+        if ingress == PlaybackIngress::RecoveryPlay {
+            let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            let expected = command["recoveryEntryId"]
+                .as_str()
+                .filter(|entry| !entry.is_empty());
+            if state.status != "paused"
+                || expected.is_none()
+                || state.entries.get(state.index).map(String::as_str) != expected
+            {
+                return Err("Recovered queue occurrence changed".into());
+            }
+        }
+        let await_checkpoint = command
+            .get("awaitDurableCheckpoint")
+            .map(|value| value.as_bool().ok_or("Invalid durability request"))
+            .transpose()?
+            .unwrap_or(false);
+        if await_checkpoint != (ingress == PlaybackIngress::DurableCheckpoint) {
+            return Err("Durable checkpoint requires its authorized command".into());
+        }
+        let replace_protected =
+            protected_checkpoint_replacement(action, &command, await_checkpoint)?;
+        let retry_key = if await_checkpoint {
+            let token = command["durableToken"]
+                .as_str()
+                .ok_or("Durability token is required")?;
+            command["durableRequestNonce"]
+                .as_str()
+                .filter(|nonce| canonical_checkpoint_hex(nonce, 32))
+                .ok_or("Invalid durability request nonce")?;
+            // The validated nonce is part of the complete, frozen command envelope.
+            let fingerprint = checkpoint_fingerprint(&command);
+            let (sequence, retry) = {
+                let attempts = self.inner.checkpoint_attempts.lock().unwrap();
+                let sequence = attempts.sequence(token)?;
+                (sequence, attempts.retry(sequence, fingerprint)?)
+            };
+            if let Some(attempt) = retry {
+                drop(ingress_permit);
+                drop(_command);
+                return Ok(checkpoint_response(attempt).await);
+            }
+            Some((sequence, fingerprint))
+        } else {
+            None
+        };
+        let mut checkpoint = None;
         // Compare while holding commands lock, so a stale cancel cannot stop a
         // newer command between its ownership check and stop mutation.
         if let Some(expected) = command
@@ -4158,7 +4768,7 @@ impl PlaybackService {
                 return Ok(self.snapshot_without_queue());
             }
         }
-        if action == "seek" {
+        if action == "seek" && !await_checkpoint {
             let expected_entry = command
                 .get("expectedEntryId")
                 .map(|value| value.as_str().ok_or("Invalid expected queue entry ID"))
@@ -4171,7 +4781,9 @@ impl PlaybackService {
                 return Ok(self.snapshot_without_queue());
             }
         }
-        self.inner.state.lock().unwrap().handoff_id = None;
+        if !await_checkpoint {
+            self.inner.state.lock().unwrap().handoff_id = None;
+        }
         let queued_operation_id = parse_operation_id(command.get("queuedOperationId"))?;
         let client_operation_id = parse_operation_id(command.get("operationId"))?;
         let client_started_at_ms = parse_client_started_at_ms(command.get("clientStartedAtMs"))?;
@@ -4184,18 +4796,20 @@ impl PlaybackService {
             && command["trackSelection"].as_bool() == Some(true)
             && queued_operation_id.is_none()
             && commit.is_none();
-        if matches!(
-            action,
-            "queue"
-                | "remove"
-                | "remove_many"
-                | "reorder"
-                | "sort_upcoming"
-                | "shuffle"
-                | "repeat"
-                | "pause"
-                | "seek"
-        ) {
+        if !await_checkpoint
+            && matches!(
+                action,
+                "queue"
+                    | "remove"
+                    | "remove_many"
+                    | "reorder"
+                    | "sort_upcoming"
+                    | "shuffle"
+                    | "repeat"
+                    | "pause"
+                    | "seek"
+            )
+        {
             self.clear_preload();
         }
         match action {
@@ -4330,6 +4944,9 @@ impl PlaybackService {
                     s.track()
                         .is_some_and(|t| tracks.first().is_some_and(|next| next.id == t.id))
                 };
+                if await_checkpoint {
+                    self.clear_preload();
+                }
                 if mode == "replace" && !preserve {
                     self.cancel();
                 }
@@ -4379,6 +4996,16 @@ impl PlaybackService {
                         album_context.as_ref(),
                     );
                     mark_queue_changed(s);
+                    if let Some(key) = retry_key {
+                        s.handoff_id = None;
+                        checkpoint = Some(self.accept_durable_checkpoint(
+                            &_command,
+                            s,
+                            key,
+                            false,
+                            replace_protected,
+                        ));
+                    }
                 });
             }
             "select" => {
@@ -4571,6 +5198,67 @@ impl PlaybackService {
                     s.position = 0.;
                     s.message = "Stopped".into();
                 });
+            }
+            "seek" if await_checkpoint => {
+                let position = playback_position_value(command.get("position"), 0.)?;
+                let mut s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                let expected = command["expectedEntryId"]
+                    .as_str()
+                    .ok_or("Durable seek requires an expected queue entry ID")?;
+                let expected_revision = command["expectedQueueRevision"]
+                    .as_u64()
+                    .ok_or("Durable seek requires an expected queue revision")?;
+                if s.queue_revision != expected_revision
+                    || !seek_entry_is_current(&s, Some(expected))
+                {
+                    let mut snapshot = s.snapshot(self.native_enabled(), false);
+                    snapshot["durableCheckpoint"] = json!({"status":"superseded"});
+                    return Ok(snapshot);
+                }
+                if s.status != "paused"
+                    || s.output_ready
+                    || s.track().is_none()
+                    || s.station.is_some()
+                    || s.protect_failed_restore
+                {
+                    return Err(
+                        "Durable seek requires a restored paused queue without active output"
+                            .into(),
+                    );
+                }
+                if s.track()
+                    .is_some_and(|track| track.playback_range.is_some())
+                    && s.duration > 0.0
+                    && position > s.duration
+                {
+                    return Err("Position exceeds track duration".into());
+                }
+                self.cancel_locked(&mut s);
+                record_seek_context(
+                    &mut s,
+                    operation_id.clone(),
+                    operation_received_at,
+                    client_started_at_ms,
+                    click_to_ipc_ms,
+                    command_bytes,
+                );
+                s.recovered_audio_since = None;
+                s.healthy_output_since = None;
+                defer_paused_seek(&mut s);
+                s.position = position;
+                s.seek_serial += 1;
+                s.revision += 1;
+                s.handoff_id = None;
+                checkpoint = Some(self.accept_durable_checkpoint(
+                    &_command,
+                    &mut s,
+                    retry_key.expect("authorized durable seek"),
+                    true,
+                    false,
+                ));
+                drop(s);
+                self.clear_preload();
+                self.publish();
             }
             "seek" => {
                 let position = playback_position_value(command.get("position"), 0.)?;
@@ -4886,6 +5574,11 @@ impl PlaybackService {
         // stop, and queue edits cannot replace this owner between its exact
         // occurrence snapshot and the registry commit. The callback follows the
         // same command -> registry lock order as the preparation permit above.
+        if let Some(attempt) = checkpoint {
+            drop(ingress_permit);
+            drop(_command);
+            return Ok(checkpoint_response(attempt).await);
+        }
         commit_queued_playback(&_command, || self.queued_playback_acceptance(), commit)?;
         Ok(self.snapshot_without_queue())
     }
@@ -5128,6 +5821,9 @@ impl PlaybackService {
                         source_swaps,
                         failed_candidates,
                     ) = {
+                        let Ok(_ingress) = service.inner.exit_fence.try_enter() else {
+                            return;
+                        };
                         let mut state = service.inner.state.lock().unwrap();
                         let matches_request = state.generation == g
                             && state.track().is_some_and(|current| current.id == track.id);
@@ -5174,13 +5870,18 @@ impl PlaybackService {
                                 )
                             });
                     if replace_source {
-                        if let Ok(mut state) = service.inner.state.lock() {
-                            if state.generation == g {
-                                remember_failed_recurring_candidate(&mut state, candidate);
-                                state.recurring_source_swaps = state
-                                    .recurring_source_swaps
-                                    .saturating_add(1)
-                                    .min(MAX_RECURRING_SOURCE_SWAPS);
+                        {
+                            let Ok(_ingress) = service.inner.exit_fence.try_enter() else {
+                                return;
+                            };
+                            if let Ok(mut state) = service.inner.state.lock() {
+                                if state.generation == g {
+                                    remember_failed_recurring_candidate(&mut state, candidate);
+                                    state.recurring_source_swaps = state
+                                        .recurring_source_swaps
+                                        .saturating_add(1)
+                                        .min(MAX_RECURRING_SOURCE_SWAPS);
+                                }
                             }
                         }
                         let mut excluded = failed_candidates;
@@ -5358,6 +6059,11 @@ impl PlaybackService {
                     } else {
                         None
                     };
+                    let Some((_ingress, (source, buffered_audio))) =
+                        admit_resolved_payload(&service.inner.exit_fence, (source, buffered_audio))
+                    else {
+                        return;
+                    };
                     let volume = {
                         let s = service.inner.state.lock().unwrap();
                         if s.pause_when_ready {
@@ -5484,6 +6190,10 @@ impl PlaybackService {
                                 )
                                 .await
                             {
+                                let Ok(_ingress) = enriched_service.inner.exit_fence.try_enter()
+                                else {
+                                    return;
+                                };
                                 let mut state = enriched_service.inner.state.lock().unwrap();
                                 if state.generation != g {
                                     return;
@@ -5497,7 +6207,12 @@ impl PlaybackService {
                     }
                 }
                 Err(error) => {
-                    let _command = service.inner.commands.lock().await;
+                    let Ok((_command, _ingress)) =
+                        enter_native_mutation(&service.inner.commands, &service.inner.exit_fence)
+                            .await
+                    else {
+                        return;
+                    };
                     service.recover_failure(g, &error, RecoveryTrigger::SourceResolution);
                 }
             }
@@ -5535,11 +6250,18 @@ impl PlaybackService {
                 result=tokio::time::timeout_at(tokio::time::Instant::from_std(startup_deadline),ready)=>result.is_err(),
             };
             if expired {
-                let _command = deadline_service.inner.commands.lock().await;
+                let Ok((_command, _ingress)) = enter_native_mutation(
+                    &deadline_service.inner.commands,
+                    &deadline_service.inner.exit_fence,
+                )
+                .await
+                else {
+                    return;
+                };
                 if first_pcm_claimed.swap(true, Ordering::AcqRel) {
                     return;
                 }
-                deadline_service.expire_generation_checked(g, None);
+                deadline_service.expire_generation_checked(&_ingress, g, None);
             }
         });
     }
@@ -5702,6 +6424,10 @@ impl PlaybackService {
             startup,
         )
         .await;
+        let Some((_ingress, result)) = admit_resolved_payload(&self.inner.exit_fence, result)
+        else {
+            return Err("Native playback is closing".into());
+        };
         if let Ok(evidence) = playback_startup_evidence.lock() {
             if evidence.attempted || evidence.missing_download || evidence.verified_stream {
                 if let Ok(mut state) = self.inner.state.lock() {
@@ -5824,7 +6550,11 @@ impl PlaybackService {
             if !expired_owned_buffer {
                 return;
             }
-            let _command = service.inner.commands.lock().await;
+            let Ok((_command, _ingress)) =
+                enter_native_mutation(&service.inner.commands, &service.inner.exit_fence).await
+            else {
+                return;
+            };
             let still_owned = {
                 let state = service
                     .inner
@@ -6015,7 +6745,11 @@ impl PlaybackService {
         self.publish();
     }
     async fn output_event(&self, event: OutputEvent) {
-        let _command = self.inner.commands.lock().await;
+        let Ok((_command, ingress)) =
+            enter_native_mutation(&self.inner.commands, &self.inner.exit_fence).await
+        else {
+            return;
+        };
         let event = match event {
             OutputEvent::ProgressReady => {
                 let Some((generation, seconds)) = self.inner.output.take_latest_progress() else {
@@ -6114,7 +6848,7 @@ impl PlaybackService {
                 }
             }
             OutputEvent::StartupDeadlineElapsed { generation } => {
-                self.expire_generation_checked(generation, None);
+                self.expire_generation_checked(&ingress, generation, None);
             }
             OutputEvent::Started {
                 generation,
@@ -6225,49 +6959,14 @@ impl PlaybackService {
                 generation,
                 seconds,
             } => {
-                if !self.current(generation) {
+                let applied = apply_native_output_position(
+                    &ingress,
+                    &mut self.inner.state.lock().unwrap(),
+                    generation,
+                    seconds,
+                );
+                let Some((position, duration, revision, save, lite)) = applied else {
                     return;
-                }
-                let (position, duration, revision, save, lite) = {
-                    let mut s = self.inner.state.lock().unwrap();
-                    if s.generation != generation || s.status != "playing" {
-                        return;
-                    }
-                    s.position = (seconds - s.offset).max(0.);
-                    if s.end.is_none() && s.station.is_none() {
-                        s.duration = s.duration.max(s.position);
-                    }
-                    if s.recovery > 0 && s.recovered_audio_since.is_none() {
-                        s.recovered_audio_since = Some((Instant::now(), s.position));
-                    }
-                    if (has_native_stall_history(&s) || !s.failed_occurrence_ids.is_empty())
-                        && s.healthy_output_since.is_none()
-                    {
-                        s.healthy_output_since = Some((Instant::now(), s.position, s.seek_serial));
-                    }
-                    if s.recovered_audio_since.is_some_and(|(started, position)| {
-                        started.elapsed() >= Duration::from_secs(5) && s.position - position >= 5.
-                    }) {
-                        s.recovery = 0;
-                        s.recovery_deadline = None;
-                        s.recovered_audio_since = None;
-                    }
-                    if native_recovery_output_is_healthy(
-                        s.healthy_output_since,
-                        Instant::now(),
-                        s.position,
-                        s.seek_serial,
-                    ) {
-                        clear_native_stall_history(&mut s);
-                        s.failed_occurrence_ids.clear();
-                        s.healthy_output_since = None;
-                    }
-                    s.revision += 1;
-                    let save = s.last_saved.elapsed() > Duration::from_secs(10);
-                    if save {
-                        s.last_saved = Instant::now();
-                    }
-                    (s.position, s.duration, s.revision, save, s.chapter())
                 };
                 let _=self.inner.app.emit("native-playback-position",json!({"generation":generation,"revision":revision,"position":position,"duration":duration,"buffering":false,"chapter":lite}));
                 self.inner.updates.send_modify(|snapshot| {
@@ -6338,7 +7037,7 @@ impl PlaybackService {
             }
             OutputEvent::Ended { generation } => {
                 if self.current(generation) {
-                    let (premature, eof_snapshot, seek_without_audio) = {
+                    let (premature, eof_snapshot, seek_without_audio, seek_serial, occurrence) = {
                         let s = self.inner.state.lock().unwrap();
                         if matches!(s.status.as_str(), "failed" | "paused" | "idle" | "ended") {
                             return;
@@ -6350,6 +7049,8 @@ impl PlaybackService {
                                 && s.generation == generation)
                                 .then(|| s.snapshot(true, false)),
                             seek_ended_without_audio(&s, generation),
+                            s.seek_serial,
+                            s.entries.get(s.index).cloned(),
                         )
                     };
                     if premature {
@@ -6375,19 +7076,26 @@ impl PlaybackService {
                                 && state.station.is_none())
                             .then_some(state.position)
                         };
-                        if let Some(duration) = duration {
+                        let _eof_ingress = if let Some(duration) = duration {
+                            drop(ingress);
                             let tap = self.inner.output.tap();
                             let _ = tauri::async_runtime::spawn_blocking(move || {
                                 tap.mark_verified_end(generation, duration)
                             })
                             .await;
-                        }
-                        if !self.current(generation) {
-                            return;
-                        }
+                            let Ok(readmitted) = self.inner.exit_fence.try_enter() else {
+                                return;
+                            };
+                            readmitted
+                        } else {
+                            ingress
+                        };
                         let eof_snapshot = {
                             let mut state = self.inner.state.lock().unwrap();
-                            if !finish_clean_eof(&mut state, generation, seek_without_audio) {
+                            if state.seek_serial != seek_serial
+                                || state.entries.get(state.index) != occurrence.as_ref()
+                                || !finish_clean_eof(&mut state, generation, seek_without_audio)
+                            {
                                 return;
                             }
                             (self.native_enabled() && crate::playback_diagnostics::is_enabled())
@@ -6502,7 +7210,11 @@ impl PlaybackService {
     pub fn crossfade_settings_changed(&self) {
         let service = self.clone();
         tauri::async_runtime::spawn(async move {
-            let _command = service.inner.commands.lock().await;
+            let Ok((_command, _ingress)) =
+                enter_native_mutation(&service.inner.commands, &service.inner.exit_fence).await
+            else {
+                return;
+            };
             let invalidated = {
                 let mut state = service
                     .inner
@@ -6562,8 +7274,12 @@ impl PlaybackService {
                 .await
                 .is_err()
             {
-                let _command = service.inner.commands.lock().await;
-                service.expire_generation_checked(generation, None);
+                let Ok((_command, _ingress)) =
+                    enter_native_mutation(&service.inner.commands, &service.inner.exit_fence).await
+                else {
+                    return;
+                };
+                service.expire_generation_checked(&_ingress, generation, None);
             }
         });
     }
@@ -6676,22 +7392,13 @@ impl PlaybackService {
     }
 
     async fn fallback_manual_fade(&self, claimed: &Arc<AtomicBool>) {
-        let _command = self.inner.commands.lock().await;
-        let fallback = {
-            let mut state = self.inner.state.lock().unwrap();
-            if !state
-                .manual_fade
-                .as_ref()
-                .is_some_and(|request| Arc::ptr_eq(&request.claimed, claimed))
-                || claimed.swap(true, Ordering::AcqRel)
-            {
-                return;
-            }
-            state
-                .manual_fade
-                .take()
-                .filter(|_| matches!(state.status.as_str(), "playing" | "buffering"))
+        let Ok((_command, _ingress)) =
+            enter_native_mutation(&self.inner.commands, &self.inner.exit_fence).await
+        else {
+            return;
         };
+        let fallback =
+            take_manual_fade_fallback(&_ingress, &mut self.inner.state.lock().unwrap(), claimed);
         if let Some(request) = fallback {
             self.start_manual_target(request);
         }
@@ -6718,6 +7425,9 @@ impl PlaybackService {
     }
 
     fn prepare_next(&self) {
+        if !self.recovery_mode().allows_automatic_work() {
+            return;
+        }
         let (owner, track, candidate, cancel, manual, following) = {
             let mut s = self.inner.state.lock().unwrap();
             if s.status != "playing"
@@ -6815,6 +7525,10 @@ impl PlaybackService {
                 return;
             }
             if let Err(error) = activation {
+                let Ok(_ingress) = service.inner.exit_fence.try_enter() else {
+                    span.finish("cancelled");
+                    return;
+                };
                 let mut state = service
                     .inner
                     .state
@@ -7033,6 +7747,12 @@ impl PlaybackService {
                         .await
                 }
                 _ => None,
+            };
+            let Some((_ingress, (resolved, buffered_audio))) =
+                admit_resolved_payload(&service.inner.exit_fence, (resolved, buffered_audio))
+            else {
+                span.finish("cancelled");
+                return;
             };
             let mut s = service.inner.state.lock().unwrap();
             let preparation_current = preload_preparation_is_current(&s, &owner);
@@ -7361,21 +8081,44 @@ impl PlaybackService {
             .persistence_requested
             .send_modify(|revision| *revision = revision.wrapping_add(1));
     }
-    fn persist_blocking(&self) {
-        if self.inner.migration_pending.load(Ordering::Acquire) {
-            return;
-        }
-        persist_playback_state(
+    fn persist_blocking(&self) -> bool {
+        self.inner.persistence.periodic(
             &self.inner.state,
-            &self.inner.persistence,
+            &self.inner.migration_pending,
             |queue, session| self.inner.store.save_playback_checkpoint(queue, session),
-            || {},
-        );
+        )
     }
+
+    pub(crate) fn begin_native_ingress_drain(&self) -> Result<ExitAttempt<'_>, ExitFailure> {
+        self.inner.exit_fence.begin_current()
+    }
+
+    pub(crate) fn final_checkpoint_after_drain(
+        &self,
+        drained: crate::graceful_exit::DrainedIngress,
+    ) -> Result<(), crate::graceful_exit::ExitFailure> {
+        if !self.inner.exit_fence.owns_drain(&drained) {
+            return Err(ExitFailure::WrongSession);
+        }
+        self.inner.persistence.final_write(
+            drained,
+            &self.inner.state,
+            &self.inner.migration_pending,
+            |queue, session| self.inner.store.save_playback_checkpoint(queue, session),
+        )
+    }
+
     pub fn flush_checkpoint_for_exit(&self) {
         self.persist_blocking();
     }
     fn advance(&self, direction: i32, ended: bool) {
+        if ended && !self.recovery_mode().allows_automatic_work() {
+            self.change(|s| {
+                s.status = "ended".into();
+                s.message = "Playback finished in safe mode".into();
+            });
+            return;
+        }
         if ended {
             let request = self.inner.state.lock().unwrap().manual_fade.take();
             if let Some(request) = request {
@@ -7420,6 +8163,9 @@ impl PlaybackService {
         }
     }
     fn radio_event(&self, event: RadioEvent) {
+        let Ok(_ingress) = self.inner.exit_fence.try_enter() else {
+            return;
+        };
         let RadioEvent::Metadata {
             generation,
             station: event_station,
@@ -9135,6 +9881,23 @@ fn can_retry_failed_stream_at_stage(state: &State, message: &str, output_failed:
         && failure.category != crate::playback_failure::FailureCategory::Cancelled
         && (failure.category != crate::playback_failure::FailureCategory::Output
             || decoder_terminated)
+}
+
+fn take_native_deadline_failure(
+    _ingress: &IngressPermit<'_>,
+    state: &mut State,
+    generation: u64,
+    expected_seek_epoch: Option<u64>,
+) -> (Option<&'static str>, Option<NativeDecoderDiagnosticContext>) {
+    let message = deadline_failure_for_active_operation(state, generation, expected_seek_epoch);
+    if expected_seek_epoch.is_none() && message.is_some() {
+        record_startup_transition(state, "startup_watchdog_expired");
+    }
+    let diagnostic = message
+        .is_some()
+        .then(|| state.native_decoder_diagnostic.take())
+        .flatten();
+    (message, diagnostic)
 }
 
 fn deadline_failure_for_active_operation(
@@ -16309,6 +17072,717 @@ mod tests {
             current.persisted_session.as_ref(),
             Some(&persisted_session_key(&current))
         );
+    }
+
+    fn receipt_fixture() -> State {
+        State {
+            queue: vec![Track::default(), Track::default()],
+            entries: vec!["first".into(), "second".into()],
+            index: 1,
+            status: "paused".into(),
+            position: 12.5,
+            seek_serial: 7,
+            ..State::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn still_current_source_and_preload_callbacks_release_owned_relays_after_close() {
+        let (mut state, owner, cancel) = preparation_fixture();
+        let fence = ExitFence::new(uuid::Uuid::new_v4());
+        let (transport, playback_lease, playback_stop) =
+            crate::webview_audio_transport::test_native_relay();
+        let (preload_transport, preload_lease, preload_stop) =
+            crate::webview_audio_transport::test_native_relay();
+
+        let (permit, playback_lease) = admit_resolved_payload(&fence, playback_lease).unwrap();
+        assert_eq!(transport.test_native_relay_count(), 1);
+        drop(permit);
+        assert!(fence
+            .begin_current()
+            .unwrap()
+            .drain_for_checkpoint()
+            .is_ok());
+
+        assert!(!*cancel.borrow());
+        assert!(preload_preparation_is_current(&state, &owner));
+        assert!(admit_resolved_payload(&fence, playback_lease).is_none());
+        if let Some((_permit, result)) =
+            admit_resolved_payload(&fence, Ok::<_, String>(preload_lease))
+        {
+            let _ = finish_preload_resolution(&mut state, &owner, result);
+            panic!("still-current preload callback was admitted");
+        }
+        assert!(preload_preparation_is_current(&state, &owner));
+        assert!(state.preload.is_none());
+        assert_eq!(transport.test_native_relay_count(), 0);
+        assert_eq!(preload_transport.test_native_relay_count(), 0);
+        assert!(*playback_stop.borrow());
+        assert!(*preload_stop.borrow());
+    }
+
+    #[tokio::test]
+    async fn still_current_timer_and_manual_fade_cannot_apply_after_close() {
+        let commands = tokio::sync::Mutex::new(());
+        let fence = ExitFence::new(uuid::Uuid::new_v4());
+        let mut state = State {
+            generation: 7,
+            status: "buffering".into(),
+            seek_watchdog_epoch: 3,
+            ..receipt_fixture()
+        };
+        let claimed = Arc::new(AtomicBool::new(false));
+        let deadline = tokio::time::Instant::now();
+        state.manual_fade = Some(PendingManualFade {
+            index: 1,
+            entry: state.entries[1].clone(),
+            seconds: 5,
+            preparation: PreloadResolution::ManualSelection {
+                startup_deadline: deadline,
+                soft_deadline: deadline,
+            },
+            claimed: claimed.clone(),
+            replacement: None,
+        });
+        assert!(deadline_failure_for_active_operation(&state, 7, Some(3)).is_some());
+        assert!(fence
+            .begin_current()
+            .unwrap()
+            .drain_for_checkpoint()
+            .is_ok());
+        if let Ok((_serial, permit)) = enter_native_mutation(&commands, &fence).await {
+            let _ = take_native_deadline_failure(&permit, &mut state, 7, Some(3));
+            let _ = take_manual_fade_fallback(&permit, &mut state, &claimed);
+            panic!("still-current timer callback was admitted");
+        }
+        assert!(deadline_failure_for_active_operation(&state, 7, Some(3)).is_some());
+        assert!(state.manual_fade.is_some());
+        assert!(!claimed.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn native_output_position_queued_at_commands_cannot_apply_after_close() {
+        let commands = tokio::sync::Mutex::new(());
+        let fence = ExitFence::new(uuid::Uuid::new_v4());
+        let mut state = State {
+            generation: 7,
+            status: "playing".into(),
+            last_saved: Instant::now() - Duration::from_secs(3),
+            ..receipt_fixture()
+        };
+        let (serial, permit) = enter_native_mutation(&commands, &fence).await.unwrap();
+        let first = apply_native_output_position(&permit, &mut state, 7, 18.0).unwrap();
+        assert!(first.3, "positive control must make persistence due");
+        drop(permit);
+        drop(serial);
+        let baseline = (state.revision, state.position, state.last_saved);
+
+        let serialization = commands.lock().await;
+        let pending = enter_native_mutation(&commands, &fence);
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("callback admission escaped command serialization"),
+            _ = std::future::ready(()) => {}
+        }
+        let attempt = fence.begin_current().unwrap();
+        assert!(attempt.drain_for_checkpoint().is_ok());
+        drop(serialization);
+
+        let event = OutputEvent::Position {
+            generation: 7,
+            seconds: 99.0,
+        };
+        if let Ok((_command, permit)) = pending.await {
+            let OutputEvent::Position {
+                generation,
+                seconds,
+            } = event
+            else {
+                unreachable!();
+            };
+            let _ = apply_native_output_position(&permit, &mut state, generation, seconds);
+            panic!("still-current late callback was admitted");
+        }
+        assert_eq!((state.revision, state.position, state.last_saved), baseline);
+    }
+
+    #[tokio::test]
+    async fn native_command_gate_rejects_admission_before_checkpoint_ledger_changes() {
+        let commands = tokio::sync::Mutex::new(());
+        let fence = ExitFence::new(uuid::Uuid::new_v4());
+        let mut attempts = CheckpointAttempts::default();
+        let mut state = receipt_fixture();
+        let original_revision = state.queue_revision;
+        let offer = attempts.offer().unwrap();
+        let serialization = commands.lock().await;
+        let pending = enter_native_mutation(&commands, &fence);
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("command admission escaped serialization"),
+            _ = std::future::ready(()) => {}
+        }
+        let drained = fence
+            .begin_current()
+            .unwrap()
+            .drain_for_checkpoint()
+            .unwrap();
+        assert!(fence.owns_drain(&drained));
+        assert!(!ExitFence::new(uuid::Uuid::new_v4()).owns_drain(&drained));
+        drop(serialization);
+        match pending.await {
+            Err(ExitFailure::IngressClosed) => {}
+            Err(other) => panic!("unexpected admission error: {other:?}"),
+            Ok((_command, _ingress)) => {
+                let sequence = attempts.sequence(&offer).unwrap();
+                state.queue_revision += 1;
+                let (checkpoint_id, status) = CheckpointRequest::register(&mut state, false, false);
+                attempts.accept(
+                    sequence,
+                    CheckpointAttempt {
+                        fingerprint: [1; 32],
+                        accepted: json!({}),
+                        checkpoint_id,
+                        status,
+                    },
+                );
+            }
+        }
+        assert_eq!(state.queue_revision, original_revision);
+        assert!(state.checkpoint_request.is_none());
+        assert_eq!(attempts.offer().unwrap(), offer);
+        assert_eq!(attempts.accepted_through, 0);
+    }
+
+    #[test]
+    fn final_checkpoint_rejects_late_callback_and_serialized_periodic_writer() {
+        use crate::graceful_exit::{ExitFailure, ExitFence};
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("final-checkpoint.sqlite")).unwrap();
+        let session_id = uuid::Uuid::new_v4();
+        let fence = ExitFence::new(session_id);
+        let state = Mutex::new(receipt_fixture());
+        let writer = PlaybackPersistence::default();
+        let migration_pending = AtomicBool::new(false);
+
+        // A previously admitted callback may finish its mutation after closure.
+        let admitted = fence.try_enter().unwrap();
+        let attempt = fence.begin(session_id).unwrap();
+        state.lock().unwrap().position = 18.0;
+        drop(admitted);
+        let drained = attempt.drain_for_checkpoint().unwrap();
+
+        let (write_started, started) = std::sync::mpsc::channel();
+        let (queued_writer, queued) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let writer = &writer;
+            let state = &state;
+            let migration_pending = &migration_pending;
+            let store = &store;
+            let final_write = scope.spawn(move || {
+                writer.final_write(drained, state, migration_pending, |queue, session| {
+                    assert!(queue.is_some() && session.is_some());
+                    write_started.send(()).unwrap();
+                    queued.recv_timeout(Duration::from_secs(2)).unwrap();
+                    store.save_playback_checkpoint(queue, session)
+                })
+            });
+            started.recv_timeout(Duration::from_secs(2)).unwrap();
+
+            // This event has the same current occurrence. The exit fence,
+            // rather than stale ownership, must reject it before mutation.
+            let late_callback = || {
+                let _permit = fence.try_enter()?;
+                state.lock().unwrap().position = 99.0;
+                Ok::<(), ExitFailure>(())
+            };
+            assert_eq!(late_callback(), Err(ExitFailure::IngressClosed));
+            let periodic = scope.spawn(move || {
+                // The final transaction owns serial here. Prove this worker
+                // cannot take it and then run the real periodic entry point.
+                assert!(matches!(
+                    writer.serial.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ));
+                queued_writer.send(()).unwrap();
+                writer.periodic(state, migration_pending, |_, _| {
+                    panic!("late periodic write")
+                })
+            });
+            assert_eq!(final_write.join().unwrap(), Ok(()));
+            assert!(periodic.join().unwrap());
+        });
+
+        let queue = store
+            .get_json_preference("nativePlaybackQueue.v1")
+            .unwrap()
+            .unwrap();
+        let session = store
+            .get_json_preference("nativePlaybackSession.v1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(queue["entryIds"], json!(["first", "second"]));
+        assert_eq!(session["currentEntryId"], "second");
+        assert_eq!(session["queueRevision"], queue["queueRevision"]);
+        assert_eq!(session["position"], json!(18.0));
+    }
+
+    #[test]
+    fn final_checkpoint_protection_migration_and_sqlite_failure_are_unsuccessful() {
+        use crate::graceful_exit::{ExitFailure, ExitFence};
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("failed-final.sqlite")).unwrap();
+        let queue = json!({"queueRevision": 9, "entryIds": ["saved"]});
+        let session = json!({"queueRevision": 9, "currentEntryId": "saved", "position": 4.0});
+        store
+            .save_playback_checkpoint(Some(&queue), Some(&session))
+            .unwrap();
+        store.install_checkpoint_commit_probe(|| true).unwrap();
+        for (protected, migrating) in [(true, false), (false, true), (false, false)] {
+            let session_id = uuid::Uuid::new_v4();
+            let fence = ExitFence::new(session_id);
+            let drained = fence
+                .begin(session_id)
+                .unwrap()
+                .drain_for_checkpoint()
+                .unwrap();
+            let writer = PlaybackPersistence::default();
+            let state = Mutex::new(State {
+                protect_failed_restore: protected,
+                ..receipt_fixture()
+            });
+            let result =
+                writer.final_write(drained, &state, &AtomicBool::new(migrating), |q, s| {
+                    assert!(!protected && !migrating);
+                    store.save_playback_checkpoint(q, s)
+                });
+            assert_eq!(result, Err(ExitFailure::Checkpoint));
+            assert_eq!(
+                store.get_json_preference("nativePlaybackQueue.v1").unwrap(),
+                Some(queue.clone())
+            );
+            assert_eq!(
+                store
+                    .get_json_preference("nativePlaybackSession.v1")
+                    .unwrap(),
+                Some(session.clone())
+            );
+        }
+    }
+
+    #[test]
+    fn durable_checkpoint_busy_commit_retains_old_pair_and_retries() {
+        let mut initial = receipt_fixture();
+        let (id, receipt) = CheckpointRequest::register(&mut initial, true, false);
+        let mut attempts = CheckpointAttempts::default();
+        attempts.accept(
+            1,
+            CheckpointAttempt {
+                fingerprint: [1; 32],
+                accepted: json!({}),
+                checkpoint_id: id,
+                status: receipt.clone(),
+            },
+        );
+        let replay = attempts.retry(1, [1; 32]).unwrap().unwrap();
+        let state = Mutex::new(initial);
+        let writer = Mutex::new(());
+        let mut disk = (json!({"entryIds":["old"]}), json!({"position":4.0}));
+        let baseline = disk.clone();
+        assert!(!persist_playback_state(
+            &state,
+            &writer,
+            |_, _| Err::<(), ()>(()),
+            || {}
+        ));
+        assert_eq!(*receipt.borrow(), CheckpointStatus::Retrying);
+        assert_eq!(*replay.status.borrow(), CheckpointStatus::Retrying);
+        assert_eq!(disk, baseline);
+        assert!(persist_playback_state(
+            &state,
+            &writer,
+            |queue, session| {
+                assert_eq!(*receipt.borrow(), CheckpointStatus::Retrying);
+                disk = (queue.unwrap().clone(), session.unwrap().clone());
+                Ok::<(), ()>(())
+            },
+            || {}
+        ));
+        assert_eq!(*receipt.borrow(), CheckpointStatus::Committed);
+        assert_eq!(*replay.status.borrow(), CheckpointStatus::Committed);
+        assert_eq!(disk.0["entryIds"], json!(["first", "second"]));
+        assert_eq!(disk.1["currentEntryId"], json!("second"));
+        assert_eq!(disk.1["position"], json!(12.5));
+    }
+
+    #[test]
+    fn durable_checkpoint_old_snapshot_cannot_acknowledge_new_request() {
+        let state = Mutex::new(receipt_fixture());
+        let writer = Mutex::new(());
+        let later = std::cell::RefCell::new(None::<watch::Receiver<CheckpointStatus>>);
+        assert!(persist_playback_state(
+            &state,
+            &writer,
+            |_, session| {
+                assert_eq!(session.unwrap()["position"], json!(12.5));
+                assert_eq!(
+                    *later.borrow().as_ref().unwrap().borrow(),
+                    CheckpointStatus::Pending
+                );
+                Ok::<(), ()>(())
+            },
+            || {
+                let mut changed = state.lock().unwrap();
+                changed.position = 22.0;
+                changed.seek_serial += 1;
+                *later.borrow_mut() =
+                    Some(CheckpointRequest::register(&mut changed, true, false).1);
+            }
+        ));
+        let later: watch::Receiver<CheckpointStatus> = later.into_inner().unwrap();
+        assert_eq!(*later.borrow(), CheckpointStatus::Pending);
+        assert!(persist_playback_state(
+            &state,
+            &writer,
+            |_, session| {
+                assert_eq!(session.unwrap()["position"], json!(22.0));
+                Ok::<(), ()>(())
+            },
+            || {}
+        ));
+        assert_eq!(*later.borrow(), CheckpointStatus::Committed);
+    }
+
+    #[test]
+    fn durable_checkpoint_commits_captured_owner_and_equivalent_waiters() {
+        let mut initial = receipt_fixture();
+        let (id, receipt) = CheckpointRequest::register(&mut initial, false, false);
+        let mut attempts = CheckpointAttempts::default();
+        attempts.accept(
+            1,
+            CheckpointAttempt {
+                fingerprint: [1; 32],
+                accepted: json!({}),
+                checkpoint_id: id.clone(),
+                status: receipt.clone(),
+            },
+        );
+        let replay = attempts.retry(1, [1; 32]).unwrap().unwrap();
+        assert_eq!(replay.checkpoint_id, id);
+        assert!(attempts.retry(1, [2; 32]).is_err());
+        let state = Mutex::new(initial);
+        assert!(persist_playback_state(
+            &state,
+            &Mutex::new(()),
+            |_, _| {
+                let mut state = state.lock().unwrap();
+                state.index = 0;
+                state.queue_revision += 1;
+                Ok::<(), ()>(())
+            },
+            || {}
+        ));
+        assert_eq!(*receipt.borrow(), CheckpointStatus::Committed);
+        assert_eq!(*replay.status.borrow(), CheckpointStatus::Committed);
+    }
+
+    #[test]
+    fn protected_checkpoint_settles_captured_authority_inside_sqlite_transaction() {
+        for rollback in [false, true] {
+            for register_new in [false, true] {
+                let directory = tempfile::tempdir().unwrap();
+                let path = directory.path().join("captured-checkpoint.sqlite");
+                let store = Store::open(&path).unwrap();
+                let old_queue = json!({"entryIds":["saved"],"queueRevision":9});
+                let old_session =
+                    json!({"currentEntryId":"saved","queueRevision":9,"position":4.0});
+                store
+                    .save_playback_checkpoint(Some(&old_queue), Some(&old_session))
+                    .unwrap();
+
+                let mut initial = receipt_fixture();
+                initial.protect_failed_restore = true;
+                let (_, captured) = CheckpointRequest::register(&mut initial, false, true);
+                let state = Arc::new(Mutex::new(initial));
+                let newer = Arc::new(Mutex::new(None::<watch::Receiver<CheckpointStatus>>));
+                let probe_state = Arc::clone(&state);
+                let probe_newer = Arc::clone(&newer);
+                let probe_captured = captured.clone();
+                store
+                    .install_checkpoint_commit_probe(move || {
+                        let mut current = probe_state.lock().unwrap();
+                        assert_eq!(*probe_captured.borrow(), CheckpointStatus::Pending);
+                        current.queue_revision += 1;
+                        current.index = 0;
+                        if register_new {
+                            let (_, receipt) =
+                                CheckpointRequest::register(&mut current, false, false);
+                            *probe_newer.lock().unwrap() = Some(receipt);
+                        }
+                        assert_eq!(*probe_captured.borrow(), CheckpointStatus::Pending);
+                        rollback
+                    })
+                    .unwrap();
+
+                let committed = persist_playback_state(
+                    &state,
+                    &Mutex::new(()),
+                    |queue, session| store.save_playback_checkpoint(queue, session),
+                    || {},
+                );
+                assert_eq!(committed, !rollback);
+                assert_eq!(state.lock().unwrap().protect_failed_restore, rollback);
+                assert_eq!(
+                    *captured.borrow(),
+                    if rollback {
+                        CheckpointStatus::Superseded
+                    } else {
+                        CheckpointStatus::Committed
+                    }
+                );
+                if register_new {
+                    let receipt = newer.lock().unwrap();
+                    assert_eq!(
+                        *receipt.as_ref().unwrap().borrow(),
+                        CheckpointStatus::Pending
+                    );
+                }
+                drop(store);
+                let stopped = Store::open(&path).unwrap();
+                let queue = stopped
+                    .get_json_preference("nativePlaybackQueue.v1")
+                    .unwrap()
+                    .unwrap();
+                let session = stopped
+                    .get_json_preference("nativePlaybackSession.v1")
+                    .unwrap()
+                    .unwrap();
+                if rollback {
+                    assert_eq!(queue, old_queue);
+                    assert_eq!(session, old_session);
+                } else {
+                    assert_eq!(queue["entryIds"], json!(["first", "second"]));
+                    assert_eq!(session["currentEntryId"], "second");
+                    assert_eq!(session["queueRevision"], queue["queueRevision"]);
+                    assert_eq!(session["position"], json!(12.5));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn protected_checkpoint_current_request_retries_real_rollback() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("retry-checkpoint.sqlite")).unwrap();
+        let old_queue = json!({"entryIds":["saved"],"queueRevision":9});
+        let old_session = json!({"currentEntryId":"saved","queueRevision":9,"position":4.0});
+        store
+            .save_playback_checkpoint(Some(&old_queue), Some(&old_session))
+            .unwrap();
+        let mut initial = receipt_fixture();
+        initial.protect_failed_restore = true;
+        let (_, receipt) = CheckpointRequest::register(&mut initial, false, true);
+        let state = Mutex::new(initial);
+        let writer = Mutex::new(());
+        let mut first = true;
+        store
+            .install_checkpoint_commit_probe(move || std::mem::replace(&mut first, false))
+            .unwrap();
+
+        assert!(!persist_playback_state(
+            &state,
+            &writer,
+            |queue, session| store.save_playback_checkpoint(queue, session),
+            || {}
+        ));
+        assert!(state.lock().unwrap().protect_failed_restore);
+        assert_eq!(*receipt.borrow(), CheckpointStatus::Retrying);
+        assert_eq!(
+            store.get_json_preference("nativePlaybackQueue.v1").unwrap(),
+            Some(old_queue)
+        );
+        assert_eq!(
+            store
+                .get_json_preference("nativePlaybackSession.v1")
+                .unwrap(),
+            Some(old_session)
+        );
+
+        assert!(persist_playback_state(
+            &state,
+            &writer,
+            |queue, session| store.save_playback_checkpoint(queue, session),
+            || {}
+        ));
+        assert!(!state.lock().unwrap().protect_failed_restore);
+        assert_eq!(*receipt.borrow(), CheckpointStatus::Committed);
+    }
+
+    #[test]
+    fn checkpoint_shared_offer_accepts_only_one_distinct_intent() {
+        let attempts = Mutex::new(CheckpointAttempts::default());
+        let offered = attempts.lock().unwrap().offer().unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let run = |nonce: &str| {
+            let envelope = json!({
+                "action": "seek",
+                "position": 12.5,
+                "durableToken": &offered,
+                "durableRequestNonce": nonce,
+            });
+            let fingerprint = checkpoint_fingerprint(&envelope);
+            barrier.wait();
+            let mut attempts = attempts.lock().unwrap();
+            let sequence = attempts.sequence(&offered).unwrap();
+            match attempts.retry(sequence, fingerprint) {
+                Ok(None) => {
+                    let (_, status) = watch::channel(CheckpointStatus::Pending);
+                    attempts.accept(
+                        sequence,
+                        CheckpointAttempt {
+                            fingerprint,
+                            accepted: json!({}),
+                            checkpoint_id: "winner".into(),
+                            status,
+                        },
+                    );
+                    Some(fingerprint)
+                }
+                Err(error) => {
+                    assert_eq!(
+                        error,
+                        "Durability token already belongs to a different command"
+                    );
+                    None
+                }
+                Ok(Some(_)) => panic!("another nonce cannot retry the winner"),
+            }
+        };
+        let results = std::thread::scope(|scope| {
+            let left = scope.spawn(|| run("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+            let right = scope.spawn(|| run("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
+            [left.join().unwrap(), right.join().unwrap()]
+        });
+        let mut accepted = results.into_iter().flatten();
+        let winner = accepted.next().unwrap();
+        assert!(accepted.next().is_none());
+        let attempts = attempts.lock().unwrap();
+        assert_eq!(attempts.accepted_through, 1);
+        assert_eq!(
+            attempts.retry(1, winner).unwrap().unwrap().checkpoint_id,
+            "winner"
+        );
+    }
+
+    #[test]
+    fn checkpoint_receipt_ledger_reclaims_terminal_payloads_without_replay() {
+        let mut attempts = CheckpointAttempts::default();
+        let first = attempts.offer().unwrap();
+        let (captured, status) = watch::channel(CheckpointStatus::Pending);
+        attempts.accept(
+            1,
+            CheckpointAttempt {
+                fingerprint: [1; 32],
+                accepted: json!({}),
+                checkpoint_id: "captured".into(),
+                status,
+            },
+        );
+        let replay = attempts.retry(1, [1; 32]).unwrap().unwrap();
+        assert_eq!(replay.checkpoint_id, "captured");
+        assert!(attempts.retry(1, [2; 32]).is_err());
+        let expired = attempts.offer().unwrap();
+        for _ in 0..4096 {
+            let sequence = attempts.sequence(&attempts.offer().unwrap()).unwrap();
+            assert!(attempts.retry(sequence, [3; 32]).unwrap().is_none());
+            let (_, status) = watch::channel(CheckpointStatus::Committed);
+            attempts.accept(
+                sequence,
+                CheckpointAttempt {
+                    fingerprint: [3; 32],
+                    accepted: json!({}),
+                    checkpoint_id: sequence.to_string(),
+                    status,
+                },
+            );
+            assert!(attempts.active.len() <= MAX_CHECKPOINT_ATTEMPTS);
+        }
+        assert_eq!(attempts.sequence(&first).unwrap(), 1);
+        assert_eq!(*replay.status.borrow(), CheckpointStatus::Pending);
+        captured.send_replace(CheckpointStatus::Committed);
+        assert_eq!(
+            *attempts.retry(1, [1; 32]).unwrap().unwrap().status.borrow(),
+            CheckpointStatus::Committed
+        );
+        let sequence = attempts.sequence(&expired).unwrap();
+        for fingerprint in [[3; 32], [4; 32]] {
+            assert_eq!(
+                attempts.retry(sequence, fingerprint).err().as_deref(),
+                Some("Durability receipt expired for this token")
+            );
+        }
+        assert!(CheckpointAttempts::default().sequence(&first).is_err());
+
+        let (_, pending) = watch::channel(CheckpointStatus::Retrying);
+        for attempt in attempts.active.values_mut() {
+            attempt.status = pending.clone();
+        }
+        let offer = attempts.offer().unwrap();
+        let next = attempts.sequence(&offer).unwrap();
+        assert!(attempts.retry(next, [5; 32]).is_err());
+        assert_eq!(attempts.offer().unwrap(), offer);
+        assert!(attempts.retry(next + 1, [5; 32]).is_err());
+        assert!(attempts.sequence("ordinary-uuid").is_err());
+        attempts.accepted_through = u64::MAX;
+        assert!(attempts.offer().is_err());
+    }
+
+    #[test]
+    fn failed_restore_keeps_checkpoint_through_automatic_queue_replace() {
+        let automatic_replace = json!({
+            "action":"queue", "mode":"replace", "origin":"context", "tracks":[]
+        });
+        assert!(!protected_checkpoint_replacement("queue", &automatic_replace, false).unwrap());
+        assert!(!protected_checkpoint_replacement("queue", &automatic_replace, true).unwrap());
+        let state = Mutex::new(State {
+            protect_failed_restore: true,
+            ..receipt_fixture()
+        });
+        let writer = Mutex::new(());
+        let (_, automatic) = CheckpointRequest::register(&mut state.lock().unwrap(), false, false);
+        assert!(persist_playback_state(
+            &state,
+            &writer,
+            |_, _| -> Result<(), ()> {
+                panic!("unconfirmed replacement overwrote protected checkpoint");
+            },
+            || {}
+        ));
+        assert_eq!(*automatic.borrow(), CheckpointStatus::Superseded);
+        assert!(state.lock().unwrap().protect_failed_restore);
+        let explicit = json!({"action":"queue","mode":"replace","replaceRecoveredCheckpoint":true});
+        assert!(protected_checkpoint_replacement("queue", &explicit, false).is_err());
+        assert!(protected_checkpoint_replacement("queue", &explicit, true).unwrap());
+        let (_, accepted) = CheckpointRequest::register(&mut state.lock().unwrap(), false, true);
+        assert!(!persist_playback_state(
+            &state,
+            &writer,
+            |_, _| Err::<(), ()>(()),
+            || {}
+        ));
+        assert!(state.lock().unwrap().protect_failed_restore);
+        assert_eq!(*accepted.borrow(), CheckpointStatus::Retrying);
+        assert!(persist_playback_state(
+            &state,
+            &writer,
+            |_, _| Ok::<(), ()>(()),
+            || {}
+        ));
+        assert!(!state.lock().unwrap().protect_failed_restore);
+        assert_eq!(*accepted.borrow(), CheckpointStatus::Committed);
     }
 
     #[test]

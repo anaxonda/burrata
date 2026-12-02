@@ -7813,15 +7813,19 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   // wait until the shell is interactive (or startup has failed), so they do not
   // compete with backup hydration and native playback restore for IPC.
   let startupDeferredTasks: (() => void)[] | null = [];
+  let recoveryMode = $state<"pending" | "normal" | "safe">("pending");
   function afterStartup(task: () => void) {
+    if (desktop() && recoveryMode === "safe") return;
     if (startupDeferredTasks) startupDeferredTasks.push(task);
     else task();
   }
   $effect(() => {
+    if (desktop() && recoveryMode === "pending") return;
     if (startupPending && !startupError) return;
     const tasks = startupDeferredTasks;
     if (!tasks) return;
     startupDeferredTasks = null;
+    if (desktop() && recoveryMode === "safe") return;
     untrack(() => {
       startupMark("deferred.begin");
       for (const task of tasks) { try { task(); } catch { /* Each deferred read reports its own failures. */ } }
@@ -8689,7 +8693,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const restorePlayback = async () => {
       playbackStartupError = null;
       try {
-        await timeStartupStep("playback.migrate", () => migrateNativePlayback(call, backupStartupReadStorage, {volume,shuffle:shuffleEnabled}, restored ? {queue:restored.snapshot(),position} : undefined));
+        const mode = await call<"normal" | "safe">("get_playback_recovery_mode");
+        if (disposed) return;
+        if (mode !== "normal" && mode !== "safe") throw new Error("Playback recovery mode unavailable");
+        recoveryMode = mode;
+        if (mode === "normal") await timeStartupStep("playback.migrate", () => migrateNativePlayback(call, backupStartupReadStorage, {volume,shuffle:shuffleEnabled}, restored ? {queue:restored.snapshot(),position} : undefined));
         if (disposed) return;
         await timeStartupStep("playback.nativeInit", () => nativeBridge.initialize(snapshot => {
           if (!disposed) applyNativeSnapshot(snapshot);
@@ -8705,7 +8713,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const retryPlayback = () => { void restorePlayback(); };
     if (desktop()) { retryPlaybackStartup = retryPlayback; retryPlayback(); }
     const deferred = (task: () => void) => afterStartup(() => { if (!disposed) task(); });
-    if (playingTrack) void cacheCover(playingTrack);
+    if (playingTrack && !desktop()) void cacheCover(playingTrack);
+    else if (playingTrack) deferred(() => { if (playingTrack) void cacheCover(playingTrack); });
     if (desktop()) deferred(() => {
       void call<{ setupComplete: boolean; musicDirectory?: string | null }>("get_release_setup").then(status => {
         const musicDirectory = status?.musicDirectory === undefined ? settings.musicDirectory : status.musicDirectory;
@@ -8742,13 +8751,16 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           .catch(() => {});
       }
     });
-    const automationTimer = setInterval(() => { void queuedPlaybackOutbox.flush();  }, 1000);
-    const recheckDownloads = () => { if (!disposed) void recheckVisibleDownloads(); };
+    const allowAutomatic = () => !desktop() || recoveryMode === "normal";
+    const automationTimer = setInterval(() => { if (allowAutomatic()) void queuedPlaybackOutbox.flush(); }, 1000);
+    const recheckDownloads = () => {
+      if (!disposed && allowAutomatic()) void recheckVisibleDownloads();
+    };
     const downloadsAvailabilityTimer = setInterval(recheckDownloads, 30_000);
     window.addEventListener("focus", recheckDownloads);
     document.addEventListener("visibilitychange", recheckDownloads);
     const syncTimer = setInterval(() => {
-      if (desktop()) void runPeriodicPlaylistSyncFallback(
+      if (desktop() && allowAutomatic()) void runPeriodicPlaylistSyncFallback(
         () => call<boolean>("playlist_watcher_running"),
         syncMirrors,
       );
@@ -9541,6 +9553,22 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       <button type="button" onclick={() => retryPlaybackStartup?.()}>Retry playback restore</button>
     {:else}<p>{backupHydrationReady ? "Restoring saved playback…" : "Starting Burrata…"}</p>{/if}
   </div>
+{/if}
+{#if recoveryMode === "safe" && !startupPending}
+  <section class="banner" aria-label="Playback recovery">
+    <p>Burrata opened in safe mode after an unexpected exit.
+      {nativeSnapshot?.status === "paused" ? "Your saved queue is paused." : "Automatic playback is off."}
+      Background work is paused for this session.</p>
+    {#if nativeSnapshot?.status === "paused" && nativeSnapshot.entryId}
+      <button type="button" onclick={async () => {
+        const entryId = nativeSnapshot?.entryId;
+        if (!entryId) return;
+        try { await call("play_recovered_occurrence", {entryId}); }
+        catch (failure) { error = String(failure); }
+      }}>Play recovered queue</button>
+    {/if}
+    <button type="button" disabled title="Requires the clean shutdown coordinator">Restart normally</button>
+  </section>
 {/if}
 {#snippet notifications(fullscreen: boolean)}
   {@const floatingNotice = notice && !queueUndoInPanel}

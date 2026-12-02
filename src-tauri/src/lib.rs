@@ -56,6 +56,7 @@ pub mod discovery;
 mod download_verification;
 pub mod external_player;
 mod factory_reset;
+mod graceful_exit;
 mod import_drop;
 mod import_metadata;
 pub mod imports;
@@ -137,6 +138,7 @@ mod recording_match_context;
 mod recording_match_corpus;
 mod recording_timing_identity;
 mod recording_verification;
+mod recovery_mode;
 pub mod remote_playlists;
 pub mod restore_work_policy;
 pub(crate) mod search_plan;
@@ -4503,6 +4505,35 @@ fn get_playback_snapshot(state: State<'_, AppState>) -> serde_json::Value {
     state.playback.snapshot()
 }
 #[tauri::command]
+async fn offer_durable_checkpoint_token(state: State<'_, AppState>) -> Result<String> {
+    state.playback.offer_durable_checkpoint_token().await
+}
+
+#[tauri::command]
+async fn submit_durable_checkpoint(
+    state: State<'_, AppState>,
+    command: serde_json::Value,
+) -> Result<serde_json::Value> {
+    state.playback.execute_durable_checkpoint(command).await
+}
+
+#[tauri::command]
+fn get_playback_recovery_mode(state: State<'_, AppState>) -> &'static str {
+    match state.playback.recovery_mode() {
+        recovery_mode::RecoveryMode::Normal => "normal",
+        recovery_mode::RecoveryMode::Safe => "safe",
+    }
+}
+
+#[tauri::command]
+async fn play_recovered_occurrence(
+    state: State<'_, AppState>,
+    entry_id: String,
+) -> Result<serde_json::Value> {
+    state.playback.play_recovered_occurrence(entry_id).await
+}
+
+#[tauri::command]
 async fn playback_command(
     state: State<'_, AppState>,
     command: serde_json::Value,
@@ -8771,6 +8802,9 @@ async fn prepare_upcoming_playback_source(
     request_id: String,
     handoff_in_ms: u64,
 ) -> Result<()> {
+    if !state.playback.recovery_mode().allows_automatic_work() {
+        return Ok(());
+    }
     let trace_enabled =
         playback_trace_is_enabled(std::env::var("BURRATA_PLAYBACK_TRACE").ok().as_deref());
     let trace_request_id = trace_enabled.then(|| request_id.clone());
@@ -10957,6 +10991,10 @@ pub fn run() {
             // restored database pair is never swapped under open writers.
             let profile_lock = backup_manager::acquire_profile_lock(&dir)
                 .map_err(std::io::Error::other)?;
+            // Enable marker-derived policy only with the bounded clean publisher.
+            // Select the immutable policy under the profile lock, before setup work.
+            let recovery = recovery_mode::RecoveryMode::Normal;
+            let automatic_work = recovery.allows_automatic_work();
             let reset_at_startup = factory_reset::prepare_startup(
                 &dir, backup_manager::pending_restore_exists(&dir).map_err(std::io::Error::other)?,
             ).map_err(std::io::Error::other)?;
@@ -10964,7 +11002,7 @@ pub fn run() {
             // Keep already registered standard hosts on this app's protocol;
             // isolated/custom profiles must not replace the normal profile's host.
             startup_mark("browser_host.refresh.begin");
-            let browser_host_refresh = if default_profile {
+            let browser_host_refresh = if default_profile && automatic_work {
                 let resources = resources.clone();
                 match std::thread::Builder::new().name("burrata-browser-host-refresh".into())
                     .spawn(move || install_integration::refresh_registered_host(&resources))
@@ -11147,18 +11185,22 @@ pub fn run() {
             let discovery = Arc::new(discovery::DiscoveryService::new(artists.clone(), acquisition.clone(), store.clone(), connections.clone()));
             let autotag = autotag::AutoTagger::new(app.handle().clone(), store.clone(), artists.clone(), connections.clone());
             acquisition.set_autotag_manager(autotag.clone());
-            acquisition.start_download_watch_scheduler();
-            let recovery_acquisition = acquisition.clone();
+            if automatic_work {
+                acquisition.start_download_watch_scheduler();
+                let recovery_acquisition = acquisition.clone();
             let recovery_settings = settings.clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = recovery_acquisition.resume_interrupted_soulseek(recovery_settings).await {
                     eprintln!("Soulseek job recovery failed: {error}");
                 }
             });
+            }
             let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
             let automation = automation::AutomationService::new(app.handle().clone(), store.clone(), acquisition.clone(), artists.clone(), connections.clone(), analysis.clone(), history.clone(), dir.clone());
             automation.set_autotag_manager(autotag.clone());
-            let playback = playback::PlaybackService::new(app.handle().clone(), store.clone(), acquisition.clone(), history.clone()).map_err(std::io::Error::other)?;
+            let playback = playback::PlaybackService::new_with_recovery(
+                app.handle().clone(), store.clone(), acquisition.clone(), history.clone(), recovery,
+            ).map_err(std::io::Error::other)?;
             let backup_manager = Arc::new(backup_manager::BackupManager::with_playback_and_staging(
                 dir.clone(),
                 store.clone(),
@@ -11166,7 +11208,9 @@ pub fn run() {
                 playback.clone(),
                 backup_staging,
             ));
-            backup_manager.start_scheduler(app.handle().clone());
+            if automatic_work {
+                backup_manager.start_scheduler(app.handle().clone());
+            }
             automation.set_playback_service(playback.clone());
             let system_media = match system_media::SystemMediaService::start(app.handle().clone(), playback.clone()) { Ok(service)=>Some(service),Err(error)=>{diagnostics.push(format!("System media controls unavailable: {error}"));None} };
             let local_audio = local_audio::LocalAudioManager::new(store.clone());
@@ -11199,7 +11243,7 @@ pub fn run() {
             let managed_provider_session = managed_provider_session::ManagedProviderSession::new(app.handle().clone(), browser.clone(), dir.clone());
             let playback_resolution = Arc::new(std::sync::Mutex::new(PlaybackResolutionGate::default()));
             let startup_readiness = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            {
+            if automatic_work {
                 let facts_store = store.clone();
                 let facts_app = app.handle().clone();
                 let readiness = startup_readiness.clone();
@@ -11296,7 +11340,7 @@ pub fn run() {
             // playback analysis uses resource-bound caches; explicit tagging
             // and newly acquired-file processing keep their separate actions.
             let startup_diagnostics = Arc::new(std::sync::Mutex::new(diagnostics));
-            {
+            if automatic_work {
                 let store = store.clone();
                 let automation = automation.clone();
                 let readiness = startup_readiness.clone();
@@ -11323,7 +11367,7 @@ pub fn run() {
                 });
             }
 
-            {
+            if automatic_work {
                 let app = app.handle().clone();
                 let store = store.clone();
                 let history = history.clone();
@@ -11362,8 +11406,8 @@ pub fn run() {
             ));
             // Fill library search text for listings saved before it existed; the
             // worker yields to playback startup and stops once nothing is stale.
-            sort_availability_backfill.request();
-            {
+            if automatic_work {
+                sort_availability_backfill.request();
                 // Rebuild the artist/album projection in the background once it has
                 // been stale for a few seconds (pages keep serving the previous one),
                 // at most every 20 s during bulk changes, and never during playback start.
@@ -11440,7 +11484,7 @@ pub fn run() {
                 });
             }
             let playback_provider_session_status = std::sync::Mutex::new(managed_provider_session.status());
-            {
+            if automatic_work {
                 // The saved-source scan reads a library page under the store lock
                 // (~1 s on large debug profiles). Running it here blocked setup on
                 // the main thread, delaying every startup IPC; run it after the
@@ -11452,7 +11496,9 @@ pub fn run() {
                 });
             }
             // Throttled, pausable; waits well after startup before its first lookup.
-            playlist_enrichment::start(acquisition.clone());
+            if automatic_work {
+                playlist_enrichment::start(acquisition.clone());
+            }
             app.manage(AppState { discovery, autotag, store, organize_download_jobs: Arc::default(), _profile_lock: profile_lock, profile_dir: dir, factory_reset_freeze: Arc::default(), backup_manager, import_drops, directory_browser, automation, playback, _system_media: system_media, #[cfg(target_os = "linux")] _mpris: mpris, local_audio, subsonic, jellyfin, webview_audio_transport, webview_audio_transcoder, acquisition, diagnostics: startup_diagnostics, browser, managed_provider_session, playback_provider_session_status, remote_playlists, preview_warmup_cancel:std::sync::Mutex::new(None), playback_resolution, startup_readiness, webview_identification: webview_identification::WebViewIdentification::default(), connections, artists, analysis, analysis_selection_jobs: analysis_selection::AnalysisSelectionJobs::new(), stream_analysis_selection_jobs: analysis_stream_selection::SelectedStreamAnalysisJobs::new(), loudness_analysis_jobs: Arc::default(), waveform_analysis_jobs: Arc::default(), history, playlist_watcher, provider_reads: Arc::new(provider_read_requests::ProviderReadRequests::default()), sort_availability_backfill, backup_frontend_preference_session_id });
             startup_mark("setup.end");
             Ok(())
@@ -11468,6 +11514,8 @@ pub fn run() {
             inspect_backup, consume_import_drop, create_backup, estimate_backup, get_backup_job, get_active_backup_job, cancel_backup_job, restore_backup, get_restore_work_policy, review_restored_automatic_work, choose_backup_restore_root, get_backup_schedule, set_backup_schedule, choose_backup_schedule_destination, get_backup_frontend_preferences, ack_backup_frontend_preferences, get_backup_playback_restore, ack_backup_playback_restore,
             get_release_setup, complete_release_setup, check_library_files, pick_directory, preview_relocate_assets, relocate_assets, undo_relocate_assets, get_relocate_assets_undo, repair_soulseek_metadata, get_radio_recognition, set_radio_recognition, choose_music_directory,
             migrate_native_playback, get_playback_snapshot, playback_command,
+            get_playback_recovery_mode, play_recovered_occurrence,
+            offer_durable_checkpoint_token, submit_durable_checkpoint,
             get_browser_install_status, register_browser_host, unregister_browser_host,
             get_subsonic_status, connect_subsonic, disconnect_subsonic, set_subsonic_preferences,
             browse_subsonic, get_subsonic_track_artwork, refresh_subsonic, seed_subsonic,

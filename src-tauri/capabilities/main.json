@@ -330,6 +330,8 @@
     "allow-youtube-support-diagnose",
     "allow-migrate-native-playback",
     "allow-get-playback-snapshot",
+    "allow-local-playback-recovery",
+    "allow-local-durable-checkpoint",
     "allow-get-live-bpm",
     "allow-get-live-playback-estimates",
     "allow-get-playback-waveform",

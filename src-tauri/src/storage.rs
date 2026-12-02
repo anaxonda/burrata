@@ -2246,6 +2246,33 @@ impl Store {
     ) -> Result<()> {
         self.save_playback_checkpoint_and_engine(queue, session, None)
     }
+    #[cfg(test)]
+    pub(crate) fn install_checkpoint_commit_probe(
+        &self,
+        probe: impl FnMut() -> bool + Send + 'static,
+    ) -> Result<()> {
+        let conn = self.lock_connection()?;
+        let mut probe = probe;
+        conn.create_scalar_function(
+            "test_checkpoint_commit_probe",
+            0,
+            FunctionFlags::SQLITE_UTF8,
+            move |_| Ok(i32::from(probe())),
+        )
+        .map_err(err)?;
+        // The Store writes the queue first. This hook runs inside that same
+        // transaction, immediately before SQLite updates the session row.
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER test_checkpoint_session_probe
+             BEFORE UPDATE ON settings WHEN NEW.key = 'nativePlaybackSession.v1'
+             BEGIN
+                 SELECT CASE WHEN test_checkpoint_commit_probe() = 1
+                     THEN RAISE(ABORT, 'checkpoint probe rollback') END;
+             END;",
+        )
+        .map_err(err)
+    }
+
     /// Engine selection and its complete session must commit together.
     pub fn save_playback_checkpoint_and_engine(
         &self,
