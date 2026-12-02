@@ -1,10 +1,10 @@
 //! Held Linux supervisor interface. This module has no marker writer or launcher.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::OpenOptions,
-    io::{self, Read},
+    io::{self, Read, Write},
     os::{
         fd::AsRawFd,
         unix::fs::{MetadataExt, OpenOptionsExt},
@@ -28,21 +28,212 @@ struct LockIdentity {
     inode: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct AttemptId {
     session: Uuid,
     attempt: Uuid,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExitRequestFrame {
+    identity: AttemptId,
+    requested_ns: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ExitGrant {
+    request: ExitRequestFrame,
+    cutoff_ns: u64,
+}
+
+impl ExitRequestFrame {
+    pub(crate) fn first_at(session: Uuid, requested_ns: u64) -> Self {
+        Self {
+            identity: AttemptId {
+                session,
+                attempt: Uuid::new_v4(),
+            },
+            requested_ns,
+        }
+    }
+
+    fn grant(self, now_ns: u64) -> Option<ExitGrant> {
+        let cutoff_ns = self
+            .requested_ns
+            .checked_add(super::graceful_exit::EXIT_BUDGET.as_nanos() as u64)?;
+        if self.identity.session.is_nil()
+            || self.identity.attempt.is_nil()
+            || self.requested_ns > now_ns
+            || now_ns >= cutoff_ns
+        {
+            return None;
+        }
+        Some(ExitGrant {
+            request: self,
+            cutoff_ns,
+        })
+    }
+
+    pub(crate) fn bind(
+        self,
+        stream: &mut UnixStream,
+        attempt: &mut super::graceful_exit::ExitAttempt,
+    ) -> io::Result<()> {
+        let expected = self.grant(monotonic_ns()?).ok_or_else(expired)?;
+        let deadline = local_deadline(expected.cutoff_ns)?;
+        write_frame(stream, &self, deadline)?;
+        let reply: ExitGrant =
+            serde_json::from_slice(&read_frame(stream, deadline)?).map_err(io::Error::other)?;
+        if reply != expected {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "wrong Recovery exit grant",
+            ));
+        }
+        attempt
+            .bind_witness(self.identity.session, self.identity.attempt, deadline)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Recovery attempt rejected"))
+    }
+}
+
+#[derive(PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ExitRelease {
+    identity: AttemptId,
+}
+
+impl ExitRequestFrame {
+    pub(crate) fn prepare(self, profile_dir: &Path, deadline: Instant) -> io::Result<[u8; 32]> {
+        if Instant::now() >= deadline {
+            return Err(expired());
+        }
+        let data = serde_json::to_vec(&Prepared {
+            identity: self.identity,
+            phase: "prepared".into(),
+        })
+        .map_err(io::Error::other)?;
+        let mut staged = tempfile::NamedTempFile::new_in(profile_dir)?;
+        staged.write_all(&data)?;
+        staged.as_file().sync_all()?;
+        if Instant::now() >= deadline {
+            return Err(expired());
+        }
+        staged
+            .persist(profile_dir.join(PREPARED_MARKER))
+            .map_err(|error| error.error)?;
+        crate::backup_archive::sync_directory(profile_dir)?;
+        if Instant::now() >= deadline {
+            return Err(expired());
+        }
+        Ok(Sha256::digest(data).into())
+    }
+
+    pub(crate) fn report_completed_work(
+        self,
+        stream: &mut UnixStream,
+        digest: [u8; 32],
+        deadline: Instant,
+    ) -> io::Result<()> {
+        let work = Work {
+            identity: self.identity,
+            checkpoint: true,
+            shutdown: true,
+            synced: true,
+            digest,
+        };
+        write_frame(stream, &work, deadline)?;
+        let received: ExitRelease =
+            serde_json::from_slice(&read_frame(stream, deadline)?).map_err(io::Error::other)?;
+        if received
+            != (ExitRelease {
+                identity: self.identity,
+            })
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "wrong Recovery release",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn expired() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "Recovery exit cutoff reached")
+}
+
+pub(crate) fn monotonic_ns() -> io::Result<u64> {
+    let mut value = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    // SAFETY: Linux writes a timespec to the live allocation on success.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, value.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: A successful clock_gettime initialized the complete timespec.
+    let value = unsafe { value.assume_init() };
+    u64::try_from(value.tv_sec)
+        .ok()
+        .and_then(|secs| secs.checked_mul(1_000_000_000))
+        .and_then(|secs| secs.checked_add(u64::try_from(value.tv_nsec).ok()?))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid monotonic clock"))
+}
+
+fn local_deadline(cutoff_ns: u64) -> io::Result<Instant> {
+    // Sample Instant first so scheduling delay can only shorten the projection.
+    let local = Instant::now();
+    let remaining = cutoff_ns
+        .checked_sub(monotonic_ns()?)
+        .filter(|value| *value != 0)
+        .ok_or_else(expired)?;
+    local
+        .checked_add(Duration::from_nanos(remaining))
+        .ok_or_else(expired)
+}
+
+fn write_frame(
+    stream: &mut UnixStream,
+    body: &impl Serialize,
+    deadline: Instant,
+) -> io::Result<()> {
+    let body = serde_json::to_vec(body).map_err(io::Error::other)?;
+    if body.len() > MAX_FRAME {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "oversized Recovery frame",
+        ));
+    }
+    let mut data = (body.len() as u32).to_be_bytes().to_vec();
+    data.extend_from_slice(&body);
+    let mut pending = data.as_slice();
+    while !pending.is_empty() {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|value| !value.is_zero())
+            .ok_or_else(expired)?;
+        stream.set_write_timeout(Some(remaining.min(IO_LIMIT)))?;
+        match stream.write(pending) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(count) => pending = &pending[count..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    if Instant::now() >= deadline {
+        return Err(expired());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Prepared {
     identity: AttemptId,
     phase: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Work {
     identity: AttemptId,
@@ -147,17 +338,28 @@ impl RecoveryWitness {
         })
     }
 
-    /// The trusted supervisor calls this once on the initial exit request.
-    /// This deadline is the same duration as the held application barrier.
-    pub(crate) fn begin(&mut self, session: Uuid, attempt: Uuid) -> bool {
-        if self.decision.is_some() || session.is_nil() || attempt.is_nil() {
-            return false;
+    /// Only the exact lock-owning predecessor can bind the first exit request.
+    pub(crate) fn begin(&mut self, stream: &mut UnixStream, session: Uuid) -> io::Result<bool> {
+        if self.decision.is_some() || !authenticated_child(stream, &mut self.predecessor)? {
+            return Ok(false);
         }
-        self.decision = Some(Decision::new(
-            AttemptId { session, attempt },
-            Instant::now(),
-        ));
-        true
+        let frame = read_frame(stream, Instant::now() + IO_LIMIT)?;
+        let request: ExitRequestFrame = serde_json::from_slice(&frame).map_err(io::Error::other)?;
+        if request.identity.session != session
+            || !authenticated_child(stream, &mut self.predecessor)?
+            || !owns_profile_lock(&self.profile_dir, self.profile, self.predecessor.id())?
+        {
+            return Ok(false);
+        }
+        let Some(grant) = request.grant(monotonic_ns()?) else {
+            return Ok(false);
+        };
+        let deadline = local_deadline(grant.cutoff_ns)?;
+        let mut decision = Decision::new(request.identity, Instant::now());
+        decision.deadline = deadline;
+        self.decision = Some(decision);
+        write_frame(stream, &grant, deadline)?;
+        Ok(true)
     }
 
     pub(crate) fn accept_work(&mut self, stream: &mut UnixStream) -> io::Result<bool> {
@@ -180,12 +382,27 @@ impl RecoveryWitness {
         Ok(decision.accept(work, fingerprint, Instant::now()))
     }
 
-    /// Permission to ask the exact predecessor to exit. The caller sends the
-    /// graceful control message only after this succeeds.
-    pub(crate) fn release_predecessor(&mut self) -> bool {
-        self.decision
-            .as_mut()
-            .is_some_and(|state| state.release(Instant::now()))
+    /// Send release only after timely, authenticated work. A transport
+    /// failure permanently disqualifies this attempt.
+    pub(crate) fn release_predecessor(&mut self, stream: &mut UnixStream) -> io::Result<bool> {
+        let Some(decision) = self.decision.as_mut() else {
+            return Ok(false);
+        };
+        if !authenticated_child(stream, &mut self.predecessor)? || !decision.release(Instant::now())
+        {
+            return Ok(false);
+        }
+        if let Err(error) = write_frame(
+            stream,
+            &ExitRelease {
+                identity: decision.identity,
+            },
+            decision.deadline,
+        ) {
+            decision.finished = true;
+            return Err(error);
+        }
+        Ok(true)
     }
 
     /// Poll actual OS wait disposition. No peer can submit an exit status.
@@ -416,6 +633,85 @@ mod tests {
             synced: true,
             digest,
         }
+    }
+
+    #[test]
+    fn coordinator_carries_grant_through_drain_and_reports_only_synced_work() {
+        use crate::graceful_exit::{ExitFence, ExitWork};
+
+        let dir = tempfile::tempdir().unwrap();
+        let session = Uuid::new_v4();
+        let fence = ExitFence::new(session);
+        let mut attempt = fence.begin_current().unwrap();
+        let request = ExitRequestFrame::first_at(session, monotonic_ns().unwrap());
+        let (mut app, mut peer) = UnixStream::pair().unwrap();
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let io_deadline = Instant::now() + IO_LIMIT;
+                let received: ExitRequestFrame =
+                    serde_json::from_slice(&read_frame(&mut peer, io_deadline).unwrap()).unwrap();
+                assert_eq!(received, request);
+                let grant = received.grant(monotonic_ns().unwrap()).unwrap();
+                write_frame(&mut peer, &grant, io_deadline).unwrap();
+                let work: Work =
+                    serde_json::from_slice(&read_frame(&mut peer, io_deadline).unwrap()).unwrap();
+                assert_eq!(work.identity, received.identity);
+                assert_eq!(
+                    Some(work.digest),
+                    prepared_digest(dir.path(), work.identity).unwrap()
+                );
+                assert!(work.checkpoint && work.shutdown && work.synced);
+                write_frame(
+                    &mut peer,
+                    &ExitRelease {
+                        identity: received.identity,
+                    },
+                    io_deadline,
+                )
+                .unwrap();
+            });
+            request.bind(&mut app, &mut attempt).unwrap();
+            assert!(fence.begin_current().is_err());
+            attempt
+                .coordinate(
+                    |drained| {
+                        assert_eq!(drained.witness_attempt(), Some(request.identity.attempt));
+                        let digest = request.prepare(dir.path(), drained.deadline()).unwrap();
+                        let (send, receive) = std::sync::mpsc::channel();
+                        send.send(ExitWork {
+                            session,
+                            witness_attempt: drained.witness_attempt(),
+                            checkpoint_committed: true,
+                            shutdown_complete: true,
+                            prepared_digest: Some(digest),
+                        })
+                        .unwrap();
+                        Ok(receive)
+                    },
+                    |_, deadline, digest| {
+                        request
+                            .report_completed_work(&mut app, digest.unwrap(), deadline)
+                            .unwrap();
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            worker.join().unwrap();
+        });
+        assert!(!dir.path().join(".burrata-session-marker.json").exists());
+    }
+
+    #[test]
+    fn grant_uses_first_request_even_with_delayed_supervisor() {
+        let request = ExitRequestFrame {
+            identity: fixture().0,
+            requested_ns: 10,
+        };
+        let cutoff = 10 + crate::graceful_exit::EXIT_BUDGET.as_nanos() as u64;
+        assert!(request.grant(9).is_none());
+        assert_eq!(request.grant(cutoff - 1).unwrap().cutoff_ns, cutoff);
+        assert!(request.grant(cutoff).is_none());
+        assert!(request.grant(cutoff + 1).is_none());
     }
 
     #[test]

@@ -11692,6 +11692,15 @@ pub fn run() {
 const ENABLE_HELD_RECOVERY_EXIT: bool = false;
 
 fn recovery_exit_handler() -> impl FnMut(&tauri::AppHandle, tauri::RunEvent) {
+    #[cfg(target_os = "linux")]
+    return held_recovery_exit_handler(None);
+    #[cfg(not(target_os = "linux"))]
+    return held_recovery_exit_handler();
+}
+
+fn held_recovery_exit_handler(
+    #[cfg(target_os = "linux")] mut witness: Option<std::os::unix::net::UnixStream>,
+) -> impl FnMut(&tauri::AppHandle, tauri::RunEvent) {
     use graceful_exit::{ExitFailure, ExitRequest, ExitRequestGate, ExitWork};
 
     let gate = Arc::new(std::sync::Mutex::new(ExitRequestGate::default()));
@@ -11699,6 +11708,8 @@ fn recovery_exit_handler() -> impl FnMut(&tauri::AppHandle, tauri::RunEvent) {
         tauri::RunEvent::ExitRequested { code, api, .. }
             if ENABLE_HELD_RECOVERY_EXIT && code != Some(tauri::RESTART_EXIT_CODE) =>
         {
+            #[cfg(target_os = "linux")]
+            let requested_ns = recovery_witness_linux::monotonic_ns();
             let request = gate
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -11710,39 +11721,102 @@ fn recovery_exit_handler() -> impl FnMut(&tauri::AppHandle, tauri::RunEvent) {
             if request == ExitRequest::Wait {
                 return;
             }
-            let attempt = app
-                .state::<AppState>()
-                .playback
-                .begin_native_ingress_drain();
+            let state = app.state::<AppState>();
+            #[cfg(target_os = "linux")]
+            let (supervised, mut witness) = {
+                let supervised = witness.is_some();
+                let witness = witness
+                    .take()
+                    .map(|stream| {
+                        let marker = state
+                            ._armed_playback_session
+                            .as_ref()
+                            .ok_or(ExitFailure::Marker)?;
+                        let requested_ns = requested_ns.map_err(|_| ExitFailure::Marker)?;
+                        let request = recovery_witness_linux::ExitRequestFrame::first_at(
+                            marker.id(),
+                            requested_ns,
+                        );
+                        Ok::<_, ExitFailure>((request, stream))
+                    })
+                    .transpose();
+                (supervised, witness)
+            };
+            let attempt = state.playback.begin_native_ingress_drain();
             let app = app.clone();
             let gate = gate.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 let worker_app = app.clone();
-                let outcome = attempt.and_then(|attempt| {
+                let outcome = attempt.and_then(|mut attempt| {
+                    #[cfg(target_os = "linux")]
+                    if let Some((request, stream)) =
+                        witness.as_mut().map_err(|_| ExitFailure::Marker)?
+                    {
+                        request
+                            .bind(stream, &mut attempt)
+                            .map_err(|_| ExitFailure::Marker)?;
+                    }
+
+                    #[cfg(target_os = "linux")]
+                    let prepare_request = witness
+                        .as_ref()
+                        .ok()
+                        .and_then(|binding| binding.as_ref())
+                        .map(|(request, _)| *request);
                     attempt.coordinate(
                         |drained| {
                             let (send, receive) = std::sync::mpsc::channel();
                             tauri::async_runtime::spawn_blocking(move || {
                                 let session = drained.session();
+                                let witness_attempt = drained.witness_attempt();
+                                #[cfg(target_os = "linux")]
+                                let deadline = drained.deadline();
                                 let state = worker_app.state::<AppState>();
                                 let checkpoint_committed =
                                     state.playback.final_checkpoint_after_drain(drained).is_ok();
                                 let shutdown_complete = shutdown_playback_helpers(&state);
+                                #[cfg(target_os = "linux")]
+                                let prepared_digest = prepare_request
+                                    .filter(|_| checkpoint_committed && shutdown_complete)
+                                    .and_then(|request| {
+                                        request.prepare(&state.profile_dir, deadline).ok()
+                                    });
+                                #[cfg(not(target_os = "linux"))]
+                                let prepared_digest = None;
                                 let _ = send.send(ExitWork {
                                     session,
+                                    witness_attempt,
                                     checkpoint_committed,
                                     shutdown_complete,
+                                    prepared_digest,
                                 });
                             });
                             Ok(receive)
                         },
-                        |_, _| Err(ExitFailure::Marker),
+                        |_, deadline, prepared_digest| {
+                            #[cfg(target_os = "linux")]
+                            if let (Ok(Some((request, stream))), Some(digest)) =
+                                (witness.as_mut(), prepared_digest)
+                            {
+                                return request
+                                    .report_completed_work(stream, digest, deadline)
+                                    .map_err(|_| ExitFailure::Marker);
+                            }
+                            let _ = (deadline, prepared_digest);
+                            Err(ExitFailure::Marker)
+                        },
                     )
                 });
-                if let Err(error) = outcome {
+                if let Err(error) = &outcome {
                     log::warn!("Recovery exit barrier did not certify clean shutdown: {error:?}");
                 }
                 let code = code.unwrap_or(0);
+                #[cfg(target_os = "linux")]
+                let code = if supervised && outcome.is_err() && code == 0 {
+                    1
+                } else {
+                    code
+                };
                 gate.lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .ready(code);

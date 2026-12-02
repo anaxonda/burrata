@@ -85,6 +85,7 @@ pub(crate) struct IngressPermit<'a> {
 /// Remains owned by the caller which holds the profile's armed marker token.
 pub(crate) struct ExitAttempt {
     fence: ExitFence,
+    witness_attempt: Option<Uuid>,
     deadline: Instant,
 }
 
@@ -92,12 +93,21 @@ pub(crate) struct ExitAttempt {
 /// off checkpoint work only. Clean publication remains coordinator-owned.
 pub(crate) struct DrainedIngress {
     session: Uuid,
+    witness_attempt: Option<Uuid>,
     deadline: Instant,
 }
 
 impl DrainedIngress {
     pub(crate) fn session(&self) -> Uuid {
         self.session
+    }
+
+    pub(crate) fn witness_attempt(&self) -> Option<Uuid> {
+        self.witness_attempt
+    }
+
+    pub(crate) fn deadline(&self) -> Instant {
+        self.deadline
     }
 
     pub(crate) fn check_deadline(&self) -> Result<(), ExitFailure> {
@@ -110,8 +120,10 @@ impl DrainedIngress {
 /// when the previous authoritative pair is already verified durable.
 pub(crate) struct ExitWork {
     pub(crate) session: Uuid,
+    pub(crate) witness_attempt: Option<Uuid>,
     pub(crate) checkpoint_committed: bool,
     pub(crate) shutdown_complete: bool,
+    pub(crate) prepared_digest: Option<[u8; 32]>,
 }
 
 impl ExitFence {
@@ -162,6 +174,7 @@ impl ExitFence {
         state.closed = true;
         Ok(ExitAttempt {
             fence: self.clone(),
+            witness_attempt: None,
             deadline: started + EXIT_BUDGET,
         })
     }
@@ -190,6 +203,22 @@ fn remaining(deadline: Instant, now: Instant) -> Result<Duration, ExitFailure> {
 }
 
 impl ExitAttempt {
+    pub(crate) fn bind_witness(
+        &mut self,
+        session: Uuid,
+        attempt: Uuid,
+        deadline: Instant,
+    ) -> Result<(), ExitFailure> {
+        if session != self.fence.session || attempt.is_nil() || self.witness_attempt.is_some() {
+            return Err(ExitFailure::WrongSession);
+        }
+        let deadline = self.deadline.min(deadline);
+        remaining(deadline, Instant::now())?;
+        self.deadline = deadline;
+        self.witness_attempt = Some(attempt);
+        Ok(())
+    }
+
     fn wait_for_ingress(&self) -> Result<(), ExitFailure> {
         let mut state = self
             .fence
@@ -220,6 +249,7 @@ impl ExitAttempt {
         self.wait_for_ingress()?;
         Ok(DrainedIngress {
             session: self.fence.session,
+            witness_attempt: self.witness_attempt,
             deadline: self.deadline,
         })
     }
@@ -227,7 +257,7 @@ impl ExitAttempt {
     pub(crate) fn coordinate(
         self,
         start_work: impl FnOnce(DrainedIngress) -> Result<mpsc::Receiver<ExitWork>, ExitFailure>,
-        publisher: impl FnOnce(Uuid, Instant) -> Result<(), ExitFailure>,
+        publisher: impl FnOnce(Uuid, Instant, Option<[u8; 32]>) -> Result<(), ExitFailure>,
     ) -> Result<(), ExitFailure> {
         let drained = self.drained()?;
         drained.check_deadline()?;
@@ -237,7 +267,7 @@ impl ExitAttempt {
     fn finish(
         self,
         result: mpsc::Receiver<ExitWork>,
-        publisher: impl FnOnce(Uuid, Instant) -> Result<(), ExitFailure>,
+        publisher: impl FnOnce(Uuid, Instant, Option<[u8; 32]>) -> Result<(), ExitFailure>,
     ) -> Result<(), ExitFailure> {
         let budget = remaining(self.deadline, Instant::now())?;
         let work = result.recv_timeout(budget).map_err(|error| match error {
@@ -255,10 +285,10 @@ impl ExitAttempt {
         self,
         work: ExitWork,
         now: Instant,
-        publisher: impl FnOnce(Uuid, Instant) -> Result<(), ExitFailure>,
+        publisher: impl FnOnce(Uuid, Instant, Option<[u8; 32]>) -> Result<(), ExitFailure>,
     ) -> Result<(), ExitFailure> {
         remaining(self.deadline, now)?;
-        if work.session != self.fence.session {
+        if work.session != self.fence.session || work.witness_attempt != self.witness_attempt {
             return Err(ExitFailure::WrongSession);
         }
         {
@@ -278,7 +308,10 @@ impl ExitAttempt {
         if !work.shutdown_complete {
             return Err(ExitFailure::Shutdown);
         }
-        publisher(work.session, self.deadline)
+        if self.witness_attempt.is_some() && work.prepared_digest.is_none() {
+            return Err(ExitFailure::Marker);
+        }
+        publisher(work.session, self.deadline, work.prepared_digest)
     }
 }
 
@@ -289,9 +322,42 @@ mod tests {
     fn work(session: Uuid) -> ExitWork {
         ExitWork {
             session,
+            witness_attempt: None,
             checkpoint_committed: true,
             shutdown_complete: true,
+            prepared_digest: None,
         }
+    }
+
+    #[test]
+    fn witness_binding_cannot_extend_or_repeat_and_late_worker_cannot_publish() {
+        let session = Uuid::new_v4();
+        let witness = Uuid::new_v4();
+        let now = Instant::now();
+        let fence = ExitFence::new(session);
+        let mut exit = fence.begin_at(session, now).unwrap();
+        let cutoff = now + EXIT_BUDGET / 2;
+        exit.bind_witness(session, witness, cutoff).unwrap();
+        assert_eq!(exit.deadline, cutoff);
+        assert_eq!(
+            exit.bind_witness(session, Uuid::new_v4(), now + EXIT_BUDGET),
+            Err(ExitFailure::WrongSession)
+        );
+        assert_eq!(
+            exit.finish_at(work(session), now, |_, _, _| panic!("unbound worker")),
+            Err(ExitFailure::WrongSession)
+        );
+        let second_fence = ExitFence::new(session);
+        let mut exit = second_fence.begin_at(session, now).unwrap();
+        exit.bind_witness(session, witness, cutoff).unwrap();
+        let bound = ExitWork {
+            witness_attempt: Some(witness),
+            ..work(session)
+        };
+        assert_eq!(
+            exit.finish_at(bound, cutoff, |_, _, _| panic!("late worker")),
+            Err(ExitFailure::Timeout)
+        );
     }
 
     #[test]
@@ -319,7 +385,7 @@ mod tests {
                     send.send(work(session)).unwrap();
                     Ok(receive)
                 },
-                |observed, deadline| {
+                |observed, deadline, _| {
                     assert_eq!(observed, session);
                     assert!(Instant::now() < deadline);
                     Ok(())
@@ -338,7 +404,7 @@ mod tests {
         let exit = fence.begin_at(session, now).unwrap();
         assert!(matches!(fence.try_enter(), Err(ExitFailure::IngressClosed)));
         assert_eq!(
-            exit.finish_at(work(session), now, |_, _| panic!("active ingress")),
+            exit.finish_at(work(session), now, |_, _, _| panic!("active ingress")),
             Err(ExitFailure::IngressClosed)
         );
         drop(active);
@@ -363,14 +429,14 @@ mod tests {
             ..exit
         };
         assert_eq!(
-            expired.finish(receive, |_, _| panic!("late publication")),
+            expired.finish(receive, |_, _, _| panic!("late publication")),
             Err(ExitFailure::Timeout)
         );
 
         let fence = ExitFence::new(session);
         let exit = fence.begin_at(session, now).unwrap();
         assert_eq!(
-            exit.finish_at(work(session), now + EXIT_BUDGET, |_, _| panic!(
+            exit.finish_at(work(session), now + EXIT_BUDGET, |_, _, _| panic!(
                 "cutoff is exclusive"
             )),
             Err(ExitFailure::Timeout)
@@ -391,7 +457,7 @@ mod tests {
         assert_eq!(
             expired.coordinate(
                 |_| panic!("worker dispatched after timeout"),
-                |_, _| panic!("clean")
+                |_, _, _| panic!("clean")
             ),
             Err(ExitFailure::Timeout)
         );
@@ -422,7 +488,7 @@ mod tests {
             let fence = ExitFence::new(session);
             let exit = fence.begin_at(session, now).unwrap();
             assert_eq!(
-                exit.finish_at(result, now, |_, _| panic!("failed work cannot clean")),
+                exit.finish_at(result, now, |_, _, _| panic!("failed work cannot clean")),
                 Err(expected)
             );
         }
@@ -438,7 +504,7 @@ mod tests {
             exit.finish_at(
                 work(session),
                 now + Duration::from_secs(4),
-                |owner, deadline| {
+                |owner, deadline, _| {
                     assert_eq!(owner, session);
                     assert_eq!(deadline, now + EXIT_BUDGET);
                     Err(ExitFailure::Marker)
