@@ -1,0 +1,117 @@
+name: Recovery route source gate
+
+on:
+  push:
+    branches: [codex3-recovery-package-route-source-gate]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recovery-route-source-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Recovery route native (ubuntu-22.04)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: 'true'
+      RUST_MIN_STACK: '16777216'
+      BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
+      BURRATA_DIRECT_YOUTUBE: '0'
+      BURRATA_BANDCAMP_PLAYBACK: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Verify exact attempt and checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/codex3-recovery-package-route-source-gate
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = dda0fae91c4c8c5a4226f931b92e2b0c323dfe08
+          printf 'commit=%s tree=%s run=%s attempt=%s runner=%s\n' \
+            "$GITHUB_SHA" "$(git rev-parse 'HEAD^{tree}')" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_NAME"
+          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          free -h
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.21.0'
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> src-tauri/target
+          shared-key: ci-test-Linux-X64-mold
+          save-if: false
+      - name: Install Linux test prerequisites and verify mold
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake curl ffmpeg file gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav libasound2-dev libdbus-1-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf rpm libfuse2 mold
+          linker_dir="$RUNNER_TEMP/burrata-mold"
+          mkdir -p "$linker_dir"
+          ln -s "$(command -v mold)" "$linker_dir/ld.bfd"
+          printf 'fn main() {}\n' | rustc -C "link-arg=-B$linker_dir/" -C link-arg=-fuse-ld=bfd -o "$linker_dir/probe" -
+          readelf -p .comment "$linker_dir/probe" | grep -i mold
+          printf 'RUSTFLAGS=-C link-arg=-B%s/ -C link-arg=-fuse-ld=bfd\n' "$linker_dir" >> "$GITHUB_ENV"
+      - name: Prepare frontend inputs for native compilation
+        timeout-minutes: 10
+        run: |
+          npm ci
+          npm run build
+          npm run build:mcp
+      - name: Compile default mode
+        timeout-minutes: 20
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml --lib --bin burrata
+      - name: Compile qualification mode and link fixture harness
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo check --locked --manifest-path src-tauri/Cargo.toml --lib --bin burrata --features recovery-package-qualification
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --features recovery-package-qualification \
+            --no-run --message-format=json > "$RUNNER_TEMP/recovery-native-artifacts.jsonl"
+      - name: Run exact Recovery ownership and journal fixtures
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          executable="$(jq -ers '[.[] | select(.reason == "compiler-artifact" and .target.name == "burrata_lib" and .profile.test and .executable != null) | .executable] | if length == 1 then .[0] else error("expected one Recovery libtest executable") end' "$RUNNER_TEMP/recovery-native-artifacts.jsonl")"
+          test -x "$executable"
+          fixtures=(
+            recovery_supervisor_linux::tests::launcher_authenticates_a_direct_child_and_rejects_missing_lock
+            recovery_supervisor_linux::tests::bootstrap_rejection_reaps_a_child_that_does_not_exit_on_disconnect
+            recovery_witness_linux::tests::lock_evidence_requires_exclusive_original_inode_and_peer_owner
+            recovery_witness_linux::tests::successful_disposition_requires_release_and_proof_is_one_use
+            backup_manager::tests::profile_lock_reports_contention_and_releases_with_owner
+            backup_manager::tests::unadmitted_restore_keeps_prepared_journal_and_database
+            backup_manager::tests::cold_restore_prepared_phase_installs_pair_and_commits_journal
+            backup_manager::tests::cold_restore_swapping_phase_rolls_back_interrupted_install
+            backup_manager::tests::cold_restore_committed_phase_is_idempotent_until_profile_opens
+            factory_reset::tests::unadmitted_reset_keeps_staged_journal_and_database
+            factory_reset::tests::startup_moves_only_owned_state_without_a_backup_and_requires_matching_ui_receipt
+          )
+          "$executable" --list --exact "${fixtures[@]}" | tee "$RUNNER_TEMP/recovery-native-selected.txt"
+          diff -u <(printf '%s\n' "${fixtures[@]}" | sort) \
+            <(sed -n 's/: test$//p' "$RUNNER_TEMP/recovery-native-selected.txt" | sort)
+          "$executable" --exact --test-threads=1 "${fixtures[@]}"
+      - name: Report native cache and disk use
+        if: always()
+        run: |
+          sccache --show-stats
+          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"

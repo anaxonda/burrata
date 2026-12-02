@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    branches-ignore: [codex3-recovery-package-route-source-gate]
+    tags: ["**"]
   pull_request:
   schedule:
     - cron: '17 9 * * *'
