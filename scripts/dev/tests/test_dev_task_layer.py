@@ -61,7 +61,7 @@ class FakeSmoke:
         self.test.assertEqual(discovery, self.temp / "data/org.burrata.discovery/automation-read.json")
         self.calls.append("discovery")
         if self.fail:
-            raise ValueError("synthetic-private-secret")
+            raise ValueError("sample-private-marker")
 
     def private_automation(self, discovery, tool, args, timeout):
         self.test.assertEqual(discovery.name, "automation-read.json")
@@ -72,7 +72,7 @@ class FakeSmoke:
     def wait_for_interactive(self, _app, _discovery, _started):
         self.calls.append("interactive")
         return dict(launchToInteractiveMs=1500, pageToInteractiveMs=700,
-                    secret="synthetic-private-secret")
+                    secret="sample-private-marker")
 
     def stop_process(self, process, temp):
         self.test.assertEqual(temp, self.temp)
@@ -96,7 +96,7 @@ class DevTaskLayerTest(unittest.TestCase):
             "binarySha256": hashlib.sha256(self.candidate.read_bytes()).hexdigest(),
             "checks": {"startupTiming": {"launchToInteractiveMs": 100},
                        "nativeAudio": {"sampled": True}, "queueUndo": {"observedBranch": "C"}},
-            "path": "/synthetic-private-secret",
+            "path": "/sample-private-marker",
         }
 
     def test_startup_and_auth_discovery_use_private_roots_and_ordered_cleanup(self):
@@ -132,7 +132,7 @@ class DevTaskLayerTest(unittest.TestCase):
         name = worker.save_receipt(worker.read_receipt(receipt))
         output = self.root / ".cache/evidence" / name
         self.assertEqual(output.stat().st_mode & 0o777, 0o600)
-        self.assertNotIn("synthetic-private-secret", output.read_text())
+        self.assertNotIn("sample-private-marker", output.read_text())
         data = json.loads(output.read_text())
         self.assertEqual(data["kind"], "installed-ci")
         self.assertEqual(data["binarySha256"], self.ci["binarySha256"])
