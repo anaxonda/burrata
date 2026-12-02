@@ -8043,7 +8043,11 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.some(([command]) => command === "list_assets")).toBe(false);
   });
 
-  it("restores the selected artist profile through back and forward without adding a route loop", async () => {
+  it("reports Artist Overview scroll without echoing DOM writes and restores it through Back and Forward", async () => {
+    artistProfileTopTracks = Array.from({ length: 19 }, (_, index) => ({
+      ...savedTrack, id: `artist-scroll-${index}`, providerId: `artist-scroll-${index}`,
+      title: `Artist recording ${index + 1}`,
+    }));
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
@@ -8054,12 +8058,32 @@ describe("saved recording navigation", () => {
     await settle();
     expect(document.querySelector(".artist-heading")?.textContent).toContain("Visible Artist");
     expect(mocks.call.mock.calls.filter(([command]) => command === "get_artist_profile")).toHaveLength(1);
+    expect(document.body.textContent).toContain("19 of 19 loaded tracks");
+    const artistPage = document.querySelector<HTMLElement>(".artist-page")!;
+    const setScrollTop = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!.set!;
+    const scrollWrites = vi.spyOn(artistPage, "scrollTop", "set");
+    for (const position of [180, 360, 720, 720, 360]) {
+      setScrollTop.call(artistPage, position);
+      artistPage.dispatchEvent(new Event("scroll"));
+      await settle();
+      expect(artistPage.scrollTop).toBe(position);
+    }
+    expect(scrollWrites).not.toHaveBeenCalled();
 
     (document.querySelector('[aria-label="Go back"]') as HTMLButtonElement).click();
     await settle();
     expect(document.querySelector(".artist-result")?.textContent).toContain("Visible Artist");
     (document.querySelector('[aria-label="Go forward"]') as HTMLButtonElement).click();
     await settle();
+    expect(document.querySelector<HTMLElement>(".artist-page")!.scrollTop).toBe(360);
+    const discography = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Artist sections"] button')]
+      .find(button => button.textContent?.trim() === "Discography")!;
+    discography.click();
+    await settle();
+    expect(document.querySelector<HTMLElement>(".artist-page")!.scrollTop).toBe(0);
+    document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
+    await settle();
+    expect(document.querySelector<HTMLElement>(".artist-page")!.scrollTop).toBe(360);
     expect(document.querySelector(".artist-heading")?.textContent).toContain("Visible Artist");
     expect(mocks.call.mock.calls.filter(([command]) => command === "get_artist_profile")).toHaveLength(1);
 
