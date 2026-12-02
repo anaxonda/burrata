@@ -10890,6 +10890,60 @@ describe("native playback frontend", () => {
     expect(document.querySelector('[aria-label="Playback position, waveform"]')).toBeNull();
   });
 
+  it.each([["collapsed rail", 800], ["expanded sidebar", 1280]])(
+    "returns an open Search album to main Search from the %s",
+    async (_layout, width) => {
+      vi.stubGlobal("innerWidth", width);
+      discoveryAlbum = {
+        release: { provider: "musicbrainz", id: "sidebar-search-album" },
+        title: "Sidebar Search Album",
+        sourceUrl: "https://musicbrainz.org/release/sidebar-search-album",
+        tracks: [],
+        credits: [{ name: "Visible Artist", role: "artist",
+          artist: { provider: "musicbrainz", id: "artist-1" }, sourceUrl: "https://musicbrainz.org/artist/artist-1" }],
+      };
+      discoveryAlbumTracks = [{ ...savedTrack, id: "sidebar-album-track", title: "Sidebar Album Song" }];
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+
+      const sidebar = document.querySelector(".library-sidebar")!;
+      const searchButton = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Search"]')!;
+      expect(sidebar.classList.contains("compact")).toBe(width === 800);
+      searchButton.click();
+      await settle();
+      await selectSearchSources(["MusicBrainz"]);
+      [...document.querySelectorAll<HTMLButtonElement>(".filters button")]
+        .find(button => button.textContent?.trim() === "Albums")!.click();
+      await settle();
+      await searchDiscovery("Sidebar album query", ["musicbrainz"]);
+      document.querySelector<HTMLButtonElement>(".source-results .open-result")!.click();
+      await settle();
+      expect(document.querySelector(".release-view h1")?.textContent).toBe("Sidebar Search Album");
+
+      const searchInput = () => document.querySelector<HTMLInputElement>('main [aria-label="Search music"]');
+      expect(searchInput()).toBeNull();
+      searchButton.click();
+      await settle();
+      expect(document.querySelector(".release-view")).toBeNull();
+      expect(searchInput()).not.toBeNull();
+
+      const input = searchInput()!;
+      input.value = "Keep this Search query";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+      searchButton.click();
+      await settle();
+      expect(searchInput()).toBe(input);
+      expect(input.value).toBe("Keep this Search query");
+
+      document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
+      await settle();
+      expect(document.querySelector(".release-view h1")?.textContent).toBe("Sidebar Search Album");
+      expect(document.querySelector(".release-view .track-title")?.textContent).toBe("Sidebar Album Song");
+    },
+  );
+
   it("restores directory, search, album, and artist routes while discarding a late album response after Back", async () => {
     const {providerNavigationSnapshots}=await import("./lib/provider-navigation-snapshots");providerNavigationSnapshots.clear();
     directoryBrowserPage={rootId:"folder-root",path:"/music",relativePath:"",breadcrumbs:[{name:"Music",relativePath:""}],directories:[{name:"Jazz",relativePath:"Jazz"}],files:[],total:0,offset:0,limit:200};
