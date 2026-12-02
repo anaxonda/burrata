@@ -85,6 +85,21 @@ class BurrataDevTests(unittest.TestCase):
                                   f"{SHA}.dispatch-attempted").exists())
                 self.assertEqual(sum(args[:2] == ("gh", "workflow") for args in calls), 0)
 
+    def test_existing_push_keeps_run_visible_but_does_not_claim_requested_coverage(self):
+        chosen = self.gate(event="push")
+        for flags, expected in (([], 0), (["--full"], 4), (["--filter", "case"], 4),
+                                (["--vitest", "src/a.test.ts"], 4)):
+            with self.subTest(flags=flags), tempfile.TemporaryDirectory() as scratch:
+                fake, calls = self.fake_gate(Path(scratch), [[chosen]])
+                output, errors = io.StringIO(), io.StringIO()
+                with patch.object(DEV, "repository_root", return_value=Path(".")), \
+                        patch.object(DEV, "command", side_effect=fake), \
+                        contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                    self.assertEqual(DEV.main(["ci", "topic", *flags]), expected)
+                self.assertEqual(output.getvalue().strip(), f"12 {SHA} {chosen['url']}")
+                self.assertEqual("Requested coverage was not confirmed" in errors.getvalue(), bool(flags))
+                self.assertFalse(any(args[:2] == ("gh", "workflow") for args in calls))
+
     def test_ci_refuses_ambiguous_or_invalid_gate_list(self):
         cases = [
             ([self.gate("push"), self.gate(run_id=13)], "Several CI gates"),

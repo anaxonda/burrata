@@ -43,6 +43,7 @@ def published_branch_sha(root, branch):
 
 
 GATE_EVENTS = {"push", "workflow_dispatch"}
+CI_COVERAGE_UNCONFIRMED = 4
 GATE_FIELDS = "databaseId,headSha,headBranch,event,url"
 
 
@@ -432,8 +433,11 @@ def main(argv=None):
             run = dispatch_ci(root, args.branch, args.test_filter, args.vitest, args.full)
             print(f"{run['databaseId']} {run['headSha']} {run['url']}")
             if run.get("reused"):
-                print(f"Reused existing {run['event']} CI gate; requested coverage flags were not applied.",
-                      file=sys.stderr)
+                print(f"Reused existing {run['event']} CI gate.", file=sys.stderr)
+                if args.full or args.test_filter or args.vitest:
+                    print("Requested coverage was not confirmed. Inspect the existing run.",
+                          file=sys.stderr)
+                    return CI_COVERAGE_UNCONFIRMED
         elif args.action == "ci-watch":
             return watch_ci(root, args.run)
         else:

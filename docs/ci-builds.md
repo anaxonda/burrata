@@ -102,7 +102,19 @@ The optimized build's thin-LTO peak is about 8–10 GB, including swap headroom.
 
 Run `scripts/burrata-dev` from a Burrata checkout with an authenticated GitHub CLI.
 
-- `scripts/burrata-dev ci "$(git branch --show-current)"` checks `ci.yml` for the exact published SHA on origin. It reuses a single existing push or manual gate across branches and surfaces ambiguity rather than dispatching. If no gate exists, use `--filter NAME`, `--vitest FILE [FILE ...]`, or `--full` to select coverage for the approved manual dispatch. Coverage flags apply only to a new gate. An exclusive dispatch-attempt marker shared by linked worktrees guards against local races and lost responses. Coordinate cross-host callers and external pushes separately. If the attempt is unclear, inspect GitHub Actions before proceeding.
+- `scripts/burrata-dev ci "$(git branch --show-current)"` checks `ci.yml` for the exact published SHA on origin. It reuses a single existing push or manual gate across branches and surfaces ambiguity rather than dispatching. If no gate exists, use `--filter NAME`, `--vitest FILE [FILE ...]`, or `--full` to select coverage for the approved manual dispatch. If an existing gate is reused with explicit coverage flags, the command prints the run ID and exits 4 because it cannot confirm those flags. An exclusive dispatch-attempt marker shared by linked worktrees guards against local races and lost responses. Coordinate cross-host callers and external pushes separately.
 - `scripts/burrata-dev ci-watch RUN` waits for that run and extracts panic and error lines when it fails.
 - `scripts/burrata-dev artifact RUN` downloads that run’s artifacts to `.cache/ci-artifacts/<sha>-<run>/` and writes `SHA256SUMS` for the files it downloaded.
 - `scripts/burrata-dev check [--worktree PATH]` runs the measured local check with the shared Cargo target, a 15-minute lock wait and a systemd memory cap. It prints compiler error blocks and exits 0 for a pass, 1 for a failure or 3 when resources prevent the check.
+
+### Recovering a rejected CI dispatch
+
+If GitHub authoritatively rejected the request before execution, the branch owner
+can clear the attempt marker after checking the exact repository and SHA for any
+push or dispatch gate and confirming no caller is still submitting. Find the
+common Git directory with `git rev-parse --path-format=absolute --git-common-dir`.
+Remove only its `burrata-ci-gates/<owner>/<repo>/<full-sha>.dispatch-attempted`
+file, using the lowercase GitHub owner and repo. Resolve the rejection, then
+rerun `burrata-dev ci` so it checks for an existing gate again. Keep the marker
+after a timeout, transport error, or uncertain outcome. An empty run list by
+itself does not establish rejection.
