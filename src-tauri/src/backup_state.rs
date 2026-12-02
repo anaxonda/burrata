@@ -336,6 +336,10 @@ const SETTINGS_MIN_READERS: &[(SettingsFormat, &str)] = &[
         "0.1.67",
     ),
     (
+        SettingsFormat::FrontendKey("burrata.layout.sidebar-collapsed.v1"),
+        "0.1.67",
+    ),
+    (
         SettingsFormat::FrontendKey("burrata.playback-display.v1"),
         "0.1.67",
     ),
@@ -6629,9 +6633,14 @@ mod tests {
                     true,
                 ),
                 SettingsFormat::NativePrefix(key) => (key, include_str!("storage.rs"), false),
-                SettingsFormat::FrontendKey(key) => {
-                    (key, include_str!("../../src/lib/playback-display.ts"), true)
-                }
+                SettingsFormat::FrontendKey(key) => (
+                    key,
+                    concat!(
+                        include_str!("../../src/lib/playback-display.ts"),
+                        include_str!("../../src/lib/backup-frontend-preferences.ts")
+                    ),
+                    true,
+                ),
             };
             assert!(
                 if literal {
@@ -6653,6 +6662,7 @@ mod tests {
                 "migration.libraryAssetDuration.v1",
                 "migration.soulseekMetadataRepair.v1",
                 "migration.soulseekMetadataRepair.cursor.v1",
+                "burrata.layout.sidebar-collapsed.v1",
                 "burrata.playback-display.v1",
             ])
         );
