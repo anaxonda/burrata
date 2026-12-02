@@ -6,6 +6,13 @@
   "license": "GPL-3.0-or-later",
   "scripts": {
     "dev": "vite --configLoader runner --host 127.0.0.1",
+    "dev:profile": "node scripts/dev/dev.mjs profile",
+    "dev:harness": "node scripts/dev/dev.mjs harness",
+    "dev:receipt": "node scripts/dev/dev.mjs receipt",
+    "dev:artifact": "node scripts/dev/dev.mjs artifact",
+    "dev:check": "node scripts/dev/dev.mjs check",
+    "dev:ci": "node scripts/dev/dev.mjs ci",
+    "dev:ci-watch": "node scripts/dev/dev.mjs ci-watch",
     "build": "vite build --configLoader runner",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "tauri": "tauri",
