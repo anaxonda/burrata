@@ -3996,6 +3996,9 @@ impl PlaybackService {
             let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             let message =
                 deadline_failure_for_active_operation(&state, generation, expected_seek_epoch);
+            if expected_seek_epoch.is_none() && message.is_some() {
+                record_startup_transition(&state, "startup_watchdog_expired");
+            }
             let diagnostic = message
                 .is_some()
                 .then(|| state.native_decoder_diagnostic.take())
@@ -5074,7 +5077,8 @@ impl PlaybackService {
         // This deadline includes reader/decoder readiness after URL resolution.
         // A successful first-audio event ends the watchdog permanently, so later
         // steady-playback buffering is not mistaken for a startup timeout.
-        self.watch_startup_deadline(g, startup_deadline, rx.clone());
+        let first_pcm_claimed = Arc::new(AtomicBool::new(false));
+        self.watch_startup_deadline(g, startup_deadline, rx.clone(), first_pcm_claimed.clone());
         let service = self.clone();
         tauri::async_runtime::spawn(async move {
             let activation = if service.current(g) && !*rx.borrow() {
@@ -5214,14 +5218,34 @@ impl PlaybackService {
             }
             match result {
                 Ok(resolved) => {
-                    let primary_deadline = {
+                    let first_pcm_gate = {
                         let state = service.inner.state.lock().unwrap();
-                        (state.generation == g && !state.startup_source_rescue && recovery == 0)
+                        (state.generation == g
+                            && state.first_audio_ms.is_none()
+                            && state.seek_requested.is_none()
+                            && recovery == 0)
                             .then(|| state.startup_primary_deadline.get().copied())
                             .flatten()
+                            .map(|cutoff| crate::native_output::FirstPcmGate {
+                                generation: g,
+                                deadline: if state.startup_source_rescue {
+                                    startup_deadline
+                                } else {
+                                    cutoff.into_std()
+                                },
+                                boundary_claimed: first_pcm_claimed.clone(),
+                            })
                     };
-                    if let Some(deadline) = primary_deadline {
-                        service.watch_startup_deadline(g, deadline.into_std(), rx.clone());
+                    if let Some(gate) = first_pcm_gate
+                        .as_ref()
+                        .filter(|gate| gate.deadline < startup_deadline)
+                    {
+                        service.watch_startup_deadline(
+                            g,
+                            gate.deadline,
+                            rx.clone(),
+                            first_pcm_claimed.clone(),
+                        );
                     }
                     let crate::playback_sources::ResolvedSource {
                         mut source,
@@ -5395,6 +5419,7 @@ impl PlaybackService {
                                 .send(OutputCommand::LoadWithNormalizationPlan {
                                     generation: g,
                                     startup_deadline,
+                                    first_pcm_gate,
                                     allow_startup_reserve: !resume
                                         && offset == 0.
                                         && end.is_none()
@@ -5470,6 +5495,7 @@ impl PlaybackService {
         g: u64,
         startup_deadline: Instant,
         mut cancel: watch::Receiver<bool>,
+        first_pcm_claimed: Arc<AtomicBool>,
     ) {
         let deadline_service = self.clone();
         let mut startup_updates = self.subscribe();
@@ -5496,11 +5522,8 @@ impl PlaybackService {
             };
             if expired {
                 let _command = deadline_service.inner.commands.lock().await;
-                {
-                    let state = deadline_service.inner.state.lock().unwrap();
-                    if deadline_failure_for_active_operation(&state, g, None).is_some() {
-                        record_startup_transition(&state, "startup_watchdog_expired");
-                    }
+                if first_pcm_claimed.swap(true, Ordering::AcqRel) {
+                    return;
                 }
                 deadline_service.expire_generation_checked(g, None);
             }
@@ -6076,8 +6099,12 @@ impl PlaybackService {
                     }
                 }
             }
+            OutputEvent::StartupDeadlineElapsed { generation } => {
+                self.expire_generation_checked(generation, None);
+            }
             OutputEvent::Started {
                 generation,
+                first_pcm_at,
                 duration,
                 sample_rate,
                 channels,
@@ -6088,15 +6115,6 @@ impl PlaybackService {
                 }
                 let mut s = self.inner.state.lock().unwrap();
                 if s.generation != generation || matches!(s.status.as_str(), "idle" | "failed") {
-                    return;
-                }
-                if s.first_audio_ms.is_none()
-                    && (s.startup_primary_deadline.get().is_some() || s.startup_source_rescue)
-                    && Instant::now() >= restart_deadline(&s)
-                    && matches!(s.status.as_str(), "resolving" | "buffering")
-                {
-                    drop(s);
-                    self.expire_generation_checked(generation, None);
                     return;
                 }
                 let pause_on_ready = s.pause_when_ready || s.status == "paused";
@@ -6110,13 +6128,18 @@ impl PlaybackService {
                     s.pending_seek_generation = None;
                     s.seek_watchdog_epoch = s.seek_watchdog_epoch.wrapping_add(1);
                     note_audio_started(&mut s);
+                    let first_pcm_at = first_pcm_at.unwrap_or_else(Instant::now);
                     if s.first_audio_ms.is_none() {
-                        s.first_audio_ms = Some(s.request_started.elapsed().as_millis() as u64);
+                        s.first_audio_ms = Some(
+                            first_pcm_at
+                                .saturating_duration_since(s.request_started)
+                                .as_millis() as u64,
+                        );
                     }
                     if s.operation_first_audio_ms.is_none() {
-                        s.operation_first_audio_ms = s
-                            .operation_received_at
-                            .map(|at| at.elapsed().as_millis() as u64);
+                        s.operation_first_audio_ms = s.operation_received_at.map(|at| {
+                            first_pcm_at.saturating_duration_since(at).as_millis() as u64
+                        });
                     }
                     s.status = if pause_on_ready { "paused" } else { "playing" }.into();
                     if s.recovery > 0 && s.recovered_audio_since.is_none() {

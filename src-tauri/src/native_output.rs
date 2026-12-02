@@ -410,6 +410,13 @@ pub enum FailedNativeAttemptReason {
 }
 
 #[derive(Debug)]
+pub struct FirstPcmGate {
+    pub(crate) generation: u64,
+    pub(crate) deadline: Instant,
+    pub(crate) boundary_claimed: Arc<AtomicBool>,
+}
+
+#[derive(Debug)]
 pub enum OutputCommand {
     Load {
         generation: u64,
@@ -437,6 +444,7 @@ pub enum OutputCommand {
     LoadWithNormalizationPlan {
         generation: u64,
         startup_deadline: Instant,
+        first_pcm_gate: Option<FirstPcmGate>,
         allow_startup_reserve: bool,
         source: AudioSource,
         position: f64,
@@ -634,6 +642,7 @@ pub enum OutputEvent {
     },
     Started {
         generation: u64,
+        first_pcm_at: Option<Instant>,
         duration: Option<f64>,
         sample_rate: u32,
         channels: u16,
@@ -648,6 +657,9 @@ pub enum OutputEvent {
         diagnostics: Option<BufferingDiagnostics>,
     },
     Ended {
+        generation: u64,
+    },
+    StartupDeadlineElapsed {
         generation: u64,
     },
     LocalStorageFailed {
@@ -829,11 +841,18 @@ struct DecoderSession {
     active_cancel: std::sync::Mutex<std::sync::Weak<AtomicBool>>,
     cancel_download: std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     startup_deadline: std::sync::Mutex<Option<Instant>>,
+    first_pcm_gate: std::sync::OnceLock<FirstPcmGate>,
     // A queued decoder may fail before its occurrence becomes active. The
     // output worker, never the mixer callback, delivers this retained failure.
     retained_failure: std::sync::Mutex<Option<String>>,
 }
 impl DecoderSession {
+    fn first_pcm_gate(&self, generation: u64) -> Option<&FirstPcmGate> {
+        self.first_pcm_gate
+            .get()
+            .filter(|gate| gate.generation == generation)
+    }
+
     fn http_download_failed(&self) -> bool {
         self.http_download
             .lock()
@@ -1295,6 +1314,7 @@ fn run_worker(
         // to provide a resource-specific value before first output.
         let mut initial_gain_db = 0.0_f32;
         let mut normalization_plan = None;
+        let mut first_pcm_gate = None;
         let mut crossfade_seconds = None;
         let command = match command {
             Ok(OutputCommand::LoadWithNormalization {
@@ -1319,6 +1339,7 @@ fn run_worker(
             Ok(OutputCommand::LoadWithNormalizationPlan {
                 generation,
                 startup_deadline,
+                first_pcm_gate: gate,
                 allow_startup_reserve,
                 source,
                 position,
@@ -1326,6 +1347,7 @@ fn run_worker(
                 plan,
             }) => {
                 normalization_plan = Some(plan);
+                first_pcm_gate = gate;
                 Ok(OutputCommand::Load {
                     generation,
                     startup_deadline,
@@ -1437,6 +1459,9 @@ fn run_worker(
                 }
                 let decoder_session = Arc::new(DecoderSession::default());
                 decoder_session.set_startup_deadline(Some(startup_deadline));
+                if let Some(gate) = first_pcm_gate {
+                    let _ = decoder_session.first_pcm_gate.set(gate);
+                }
                 let mut started = start_playback_with_reserve_policy_and_gain(
                     sink.as_ref().expect("sink opened").mixer(),
                     volume,
@@ -1905,6 +1930,7 @@ fn run_worker(
                 }
                 let _ = events.send(OutputEvent::Started {
                     generation: current.generation,
+                    first_pcm_at: None,
                     duration: current.source_duration,
                     sample_rate: current.source_sample_rate,
                     channels: current.source_channels,
@@ -2714,6 +2740,9 @@ impl Iterator for QueuedSamples {
             self.exhausted = true;
             return None;
         }
+        if !self.started && self.reject_expired_first_pcm(Instant::now()) {
+            return None;
+        }
         // Selection is the mixer reaching this occurrence, not first PCM. This
         // transfers ownership of a buffering preload so its startup is bounded.
         if !self.activated && self.active_generation.load(Ordering::Acquire) != self.generation {
@@ -3014,6 +3043,31 @@ impl QueuedSamples {
         let _ = self.activation_tx.send(activation);
         true
     }
+    fn reject_expired_first_pcm(&mut self, now: Instant) -> bool {
+        let Some(gate) = self.decoder_session.first_pcm_gate(self.generation) else {
+            return false;
+        };
+        if now < gate.deadline && !gate.boundary_claimed.load(Ordering::Acquire) {
+            return false;
+        }
+        let notify = !gate.boundary_claimed.swap(true, Ordering::AcqRel);
+        self.discard_startup_pcm(notify);
+        true
+    }
+
+    fn discard_startup_pcm(&mut self, notify: bool) {
+        // Suppress normal EOF and stop the producer before the service can
+        // consume the deadline event. The watchdog and mixer share one claim.
+        self.exhausted = true;
+        self.decode_failed.store(true, Ordering::Release);
+        self.cancelled.store(true, Ordering::Release);
+        if notify {
+            let _ = self.events.send(OutputEvent::StartupDeadlineElapsed {
+                generation: self.generation,
+            });
+        }
+    }
+
     fn begin_track(&mut self) -> bool {
         if !self.activated {
             if !self.activate() {
@@ -3032,10 +3086,26 @@ impl QueuedSamples {
             self.normalization_ramp_total = 0;
             self.normalization_ramp_remaining = 0;
         }
+        let first_pcm_at = if let Some(gate) = self.decoder_session.first_pcm_gate(self.generation)
+        {
+            if gate.boundary_claimed.swap(true, Ordering::AcqRel) {
+                self.discard_startup_pcm(false);
+                return false;
+            }
+            let now = Instant::now();
+            if now >= gate.deadline {
+                self.discard_startup_pcm(true);
+                return false;
+            }
+            Some(now)
+        } else {
+            None
+        };
         self.started = true;
         let duration = f64::from_bits(self.duration_bits.load(Ordering::Relaxed));
         let _ = self.events.send(OutputEvent::Started {
             generation: self.generation,
+            first_pcm_at,
             duration: duration.is_finite().then_some(duration),
             sample_rate: self.source_rate.load(Ordering::Relaxed),
             channels: self
@@ -4902,6 +4972,80 @@ mod tests {
             exhausted: false,
         };
         (queued, event_rx, activation_rx)
+    }
+
+    #[test]
+    fn mi_gente_prefilled_pcm_is_discarded_at_the_primary_and_rescue_cutoffs() {
+        for generation in [1, 2] {
+            let (mut voice, mut events, activations) =
+                queued_gain_fixture_with_observers(48_000, 2, 0.0);
+            voice.generation = generation;
+            voice.active_generation.store(generation, Ordering::Release);
+            voice.pending.extend([0.25, 0.5]);
+            let boundary_claimed = Arc::new(AtomicBool::new(false));
+            voice
+                .decoder_session
+                .first_pcm_gate
+                .set(FirstPcmGate {
+                    generation,
+                    deadline: Instant::now(),
+                    boundary_claimed: boundary_claimed.clone(),
+                })
+                .unwrap();
+
+            let mut mixer = NativeCrossfadeSource::new(
+                voice,
+                Arc::new(std::sync::Mutex::new(None)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            assert_eq!(mixer.next(), None);
+            assert!(boundary_claimed.load(Ordering::Acquire));
+            let voice = mixer.primary.as_ref().unwrap();
+            assert_eq!(voice.samples_played.load(Ordering::Acquire), 0);
+            assert!(voice.decode_failed.load(Ordering::Acquire));
+            assert!(activations.try_recv().is_err());
+            assert!(matches!(
+                events.try_recv(),
+                Ok(OutputEvent::StartupDeadlineElapsed { generation: found }) if found == generation
+            ));
+            assert_eq!(mixer.next(), None);
+            assert!(events.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn mi_gente_in_budget_first_pcm_claims_startup_before_the_started_receipt() {
+        let (mut voice, mut events, _activations) =
+            queued_gain_fixture_with_observers(48_000, 2, 0.0);
+        voice.pending.extend([0.25, 0.5]);
+        let boundary_claimed = Arc::new(AtomicBool::new(false));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        voice
+            .decoder_session
+            .first_pcm_gate
+            .set(FirstPcmGate {
+                generation: 1,
+                deadline,
+                boundary_claimed: boundary_claimed.clone(),
+            })
+            .unwrap();
+
+        let mut mixer = NativeCrossfadeSource::new(
+            voice,
+            Arc::new(std::sync::Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert_eq!(mixer.next(), Some(0.25));
+        // The command-side watchdog sees the claim even without consuming Started.
+        assert!(boundary_claimed.swap(true, Ordering::AcqRel));
+        assert!(matches!(
+            events.try_recv(),
+            Ok(OutputEvent::Started { generation: 1, first_pcm_at: Some(at), .. }) if at < deadline
+        ));
+        assert_eq!(mixer.next(), Some(0.5));
+        assert!(events.try_recv().is_err());
     }
 
     #[test]

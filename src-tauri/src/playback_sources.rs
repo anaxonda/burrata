@@ -12793,18 +12793,18 @@ fn missing_download_startup_deadline(
     track: &Track,
     settings: &Settings,
 ) -> PlaybackDeadline {
-    let Some(startup) = startup.filter(|startup| !startup.rescue) else {
+    let Some(startup) = startup else {
         return deadline;
     };
-    if startup_fallback_order(track, settings).is_empty() {
-        return deadline;
-    }
     // The observed successful retry took about eight seconds including output.
-    let reserve = (deadline.remaining() / 2).min(Duration::from_secs(9));
+    // A missing download without an alternate still has an absolute PCM cutoff.
+    let reserve = if !startup.rescue && !startup_fallback_order(track, settings).is_empty() {
+        (deadline.remaining() / 2).min(Duration::from_secs(9))
+    } else {
+        Duration::ZERO
+    };
     let cutoff = deadline.instant() - reserve;
-    if !reserve.is_zero() {
-        let _ = startup.primary_deadline.set(cutoff);
-    }
+    let _ = startup.primary_deadline.set(cutoff);
     PlaybackDeadline::at(cutoff)
 }
 
@@ -17980,6 +17980,27 @@ mod tests {
         assert_eq!(prepared.local_availability, "missing");
         assert_eq!(prepared.duration_seconds, Some(307.0));
         assert!(prepared.local_path.is_none());
+
+        let no_alternate = NativeStartupResolution {
+            generation: 9,
+            rescue: false,
+            recorded_acquisition_attempted: Default::default(),
+            primary_deadline: Default::default(),
+        };
+        let settings = Settings {
+            streaming_fallback_enabled: false,
+            ..Settings::default()
+        };
+        let deadline = PlaybackDeadline::after(Duration::from_secs(20));
+        assert_eq!(
+            missing_download_startup_deadline(deadline, Some(&no_alternate), &prepared, &settings)
+                .instant(),
+            deadline.instant(),
+        );
+        assert_eq!(
+            no_alternate.primary_deadline.get(),
+            Some(&deadline.instant())
+        );
 
         for (has_locator, ready_hint) in [(true, false), (false, false), (true, true)] {
             let mut prepared = prepared.clone();
