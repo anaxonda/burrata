@@ -359,6 +359,32 @@ mod tests {
     }
 
     #[test]
+    fn schema_16_upgrade_adds_automatic_evidence_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite");
+        drop(Store::open(&path).unwrap());
+        let legacy = Connection::open(&path).unwrap();
+        legacy
+            .execute_batch(
+                "ALTER TABLE artist_manual_links DROP COLUMN automatic_evidence;
+                 PRAGMA user_version=16;",
+            )
+            .unwrap();
+        drop(legacy);
+
+        let upgraded = Store::open(&path).unwrap();
+        assert_eq!(schema_version(&path), 17);
+        let evidence_columns: i64 = upgraded.lock_read_connection().unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('artist_manual_links') WHERE name='automatic_evidence'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(evidence_columns, 1);
+    }
+
+    #[test]
     fn schema_15_upgrade_preserves_library_data_and_reopening_preserves_decisions() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("library.sqlite");
@@ -419,7 +445,8 @@ mod tests {
     #[test]
     fn auto_links_persist_respect_unlinks_and_remove_only_auto_on_contradiction() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let path = dir.path().join("library.sqlite");
+        let store = Store::open(&path).unwrap();
         let mb1 = ArtistRef {
             provider: "musicbrainz".into(),
             id: "11111111-1111-4111-8111-111111111111".into(),
@@ -447,7 +474,16 @@ mod tests {
             .unwrap()
             .execute("DELETE FROM provider_cache", [])
             .unwrap();
+        let before = store.artist_overrides(&mb1).unwrap().auto_links;
+        drop(store);
+        let legacy = Connection::open(&path).unwrap();
+        legacy.execute_batch("PRAGMA user_version=15;").unwrap();
+        drop(legacy);
+
+        let store = Store::open(&path).unwrap();
+        assert_eq!(schema_version(&path), 17);
         let overrides = store.artist_overrides(&mb1).unwrap();
+        assert_eq!(overrides.auto_links, before);
         assert!(overrides.links.is_empty());
         assert_eq!(overrides.auto_links.len(), 1);
         assert_eq!(overrides.auto_links[0].evidence.kind_code(), "U");

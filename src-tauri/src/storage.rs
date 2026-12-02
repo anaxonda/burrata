@@ -1202,7 +1202,7 @@ impl Store {
         path: &Path,
         mut mark: impl FnMut(crate::startup_phases::Phase),
     ) -> Result<Self> {
-        let conn = Connection::open(path).map_err(err)?;
+        let mut conn = Connection::open(path).map_err(err)?;
         crate::track_sort_text::register_sqlite(&conn)?;
         crate::track_sort_sql::register_availability_aggregate(&conn).map_err(err)?;
         conn.create_scalar_function(
@@ -1473,24 +1473,29 @@ impl Store {
             .map_err(err)?;
         }
         if version < 17 {
-            let has_automatic_evidence: bool = conn
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('artist_manual_links') WHERE name='automatic_evidence')",
-                    [],
-                    |row| row.get(0),
-                )
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(err)?;
-            if has_automatic_evidence {
-                conn.execute_batch("PRAGMA user_version=17;").map_err(err)?;
-            } else {
-                conn.execute_batch(
-                    "BEGIN IMMEDIATE;
-                     ALTER TABLE artist_manual_links ADD COLUMN automatic_evidence TEXT;
-                     PRAGMA user_version=17;
-                     COMMIT;",
-                )
+            let current_version: i64 = tx
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
                 .map_err(err)?;
+            if current_version < 17 {
+                let has_automatic_evidence: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('artist_manual_links') WHERE name='automatic_evidence')",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(err)?;
+                if !has_automatic_evidence {
+                    tx.execute_batch(
+                        "ALTER TABLE artist_manual_links ADD COLUMN automatic_evidence TEXT;",
+                    )
+                    .map_err(err)?;
+                }
+                tx.execute_batch("PRAGMA user_version=17;").map_err(err)?;
             }
+            tx.commit().map_err(err)?;
         }
         server_library::initialize(&conn)?;
         bookmarks::initialize(&conn)?;
