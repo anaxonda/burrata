@@ -7107,8 +7107,9 @@ describe("saved recording navigation", () => {
     } });
     await settle(); await settle();
     expect(document.querySelector(".release-view h1")?.textContent).toBe(albumTitle);
-    document.querySelector<HTMLDetailsElement>(".album-actions-menu")!.querySelector("summary")!.click();
-    const soulseekAction = document.querySelector<HTMLButtonElement>(`[aria-label="Search album ${albumTitle} on Soulseek"]`)!;
+    const more = document.querySelector<HTMLDetailsElement>(".album-actions-menu.more-menu")!;
+    more.querySelector("summary")!.click();
+    const soulseekAction = more.querySelector<HTMLButtonElement>(`[aria-label="Search album ${albumTitle} on Soulseek"]`)!;
     expect(soulseekAction.disabled).toBe(false);
     soulseekAction.click();
     await settle(); await settle();
