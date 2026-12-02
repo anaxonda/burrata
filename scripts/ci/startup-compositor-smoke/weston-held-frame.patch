@@ -1,0 +1,368 @@
+--- a/libweston/backend-headless/headless.c
++++ b/libweston/backend-headless/headless.c
+@@ -65,14 +65,28 @@
+ 	struct weston_head base;
+ };
+ 
++struct held_frame {
++	bool configured, active, failed, pending, useful, initialized_pixels;
++	int fd;
++	pid_t pid;
++	uid_t uid;
++	uint64_t start_ticks, serial;
++	uint32_t resource_id;
++	struct weston_view *owner;
++	struct wl_listener unmap, destroy;
++};
++
+ struct headless_output {
+ 	struct weston_output base;
+ 
+ 	struct weston_mode mode;
+ 	struct wl_event_source *finish_frame_timer;
++	struct held_frame held;
+ 	uint32_t *image_buf;
+ 	pixman_image_t *image;
+ };
++
++#include "held-frame-implementation.h"
+ 
+ static const uint32_t headless_formats[] = {
+ 	DRM_FORMAT_XRGB8888,
+@@ -115,6 +129,7 @@
+ 	struct timespec ts;
+ 
+ 	weston_compositor_read_presentation_clock(output->base.compositor, &ts);
++	held_finish(output, &ts);
+ 	weston_output_finish_frame(&output->base, &ts, 0);
+ 
+ 	return 1;
+@@ -129,11 +144,13 @@
+ 	struct weston_compositor *ec = output->base.compositor;
+ 
+ 	ec->renderer->repaint_output(&output->base, damage);
++	held_repaint(output, damage);
+ 
+ 	pixman_region32_subtract(&ec->primary_plane.damage,
+ 				 &ec->primary_plane.damage, damage);
+ 
+-	wl_event_source_timer_update(output->finish_frame_timer, 16);
++	if (wl_event_source_timer_update(output->finish_frame_timer, 16) < 0)
++		held_revoke(&output->held);
+ 
+ 	return 0;
+ }
+@@ -164,6 +181,7 @@
+ 	if (!output->base.enabled)
+ 		return 0;
+ 
++	held_revoke(&output->held);
+ 	wl_event_source_remove(output->finish_frame_timer);
+ 
+ 	switch (b->renderer_type) {
+@@ -251,6 +269,7 @@
+ 	struct wl_event_loop *loop;
+ 	int ret = 0;
+ 
++	held_configure(&output->held);
+ 	loop = wl_display_get_event_loop(b->compositor->wl_display);
+ 	output->finish_frame_timer =
+ 		wl_event_loop_add_timer(loop, finish_frame_handler, output);
+--- /dev/null
++++ b/libweston/backend-headless/held-frame-implementation.h
+@@ -0,0 +1,263 @@
++/* Private Burrata qualification instrumentation for the pinned headless backend. */
++#include <errno.h>
++#include <fcntl.h>
++#include <inttypes.h>
++#include <limits.h>
++#include <stdio.h>
++#include <sys/socket.h>
++#include <unistd.h>
++
++#define HELD_FRAME_MAX 4096
++#define HELD_CROP_SIZE 16
++#define HELD_CROP_X 384
++#define HELD_CROP_Y 256
++
++static bool
++held_send(struct held_frame *f, const char *packet)
++{
++	size_t length = strlen(packet);
++	ssize_t sent = send(f->fd, packet, length, MSG_DONTWAIT | MSG_NOSIGNAL);
++	return sent >= 0 && (size_t)sent == length;
++}
++
++static void
++held_revoke(struct held_frame *f)
++{
++	if (!f->failed && f->active) {
++		held_send(f, "revoked");
++		shutdown(f->fd, SHUT_WR);
++	}
++	f->failed = true;
++	f->pending = false;
++	if (f->owner) {
++		wl_list_remove(&f->unmap.link);
++		wl_list_remove(&f->destroy.link);
++		f->owner = NULL;
++	}
++}
++
++static void
++held_unmap(struct wl_listener *listener, void *data)
++{
++	struct held_frame *f = container_of(listener, struct held_frame, unmap);
++	(void)data;
++	held_revoke(f);
++}
++
++static void
++held_destroy(struct wl_listener *listener, void *data)
++{
++	struct held_frame *f = container_of(listener, struct held_frame, destroy);
++	(void)data;
++	held_revoke(f);
++}
++
++static bool
++held_number(const char *name, uint64_t *value)
++{
++	const char *text = getenv(name);
++	char *end;
++	if (!text || *text < '0' || *text > '9')
++		return false;
++	errno = 0;
++	*value = strtoull(text, &end, 10);
++	return !errno && *end == '\0';
++}
++
++static void
++held_configure(struct held_frame *f)
++{
++	uint64_t fd, pid, uid, ticks;
++	int type;
++	socklen_t length = sizeof type;
++	struct sockaddr_storage peer;
++	socklen_t peer_length = sizeof peer;
++
++	if (f->configured)
++		return;
++	f->configured = true;
++	if (!getenv("BURRATA_HELD_FRAME_FD"))
++		return;
++	if (!held_number("BURRATA_HELD_FRAME_FD", &fd) || fd < 3 || fd > INT_MAX ||
++	    !held_number("BURRATA_HELD_FRAME_PID", &pid) || pid == 0 || pid > INT_MAX ||
++	    !held_number("BURRATA_HELD_FRAME_UID", &uid) || uid == 0 || uid >= UINT32_MAX ||
++	    !held_number("BURRATA_HELD_FRAME_TICKS", &ticks) || ticks == 0 ||
++	    getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) < 0 ||
++	    type != SOCK_SEQPACKET ||
++	    getpeername(fd, (struct sockaddr *)&peer, &peer_length) < 0 ||
++	    peer.ss_family != AF_UNIX ||
++	    fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
++		f->failed = true;
++		return;
++	}
++	f->fd = fd;
++	f->pid = pid;
++	f->uid = uid;
++	f->start_ticks = ticks;
++	f->active = true;
++}
++
++static bool
++held_process_current(const struct held_frame *f)
++{
++	char path[64], line[4096], *cursor, *end;
++	FILE *file;
++	uint64_t ticks;
++	int field;
++
++	snprintf(path, sizeof path, "/proc/%jd/stat", (intmax_t)f->pid);
++	file = fopen(path, "r");
++	if (!file)
++		return false;
++	if (!fgets(line, sizeof line, file)) {
++		fclose(file);
++		return false;
++	}
++	fclose(file);
++	cursor = strrchr(line, ')');
++	if (!cursor || cursor[1] != ' ')
++		return false;
++	cursor += 2;
++	if (*cursor == 'Z' || *cursor == 'X')
++		return false;
++	for (field = 3; field < 22; field++) {
++		cursor = strchr(cursor, ' ');
++		if (!cursor)
++			return false;
++		cursor++;
++	}
++	errno = 0;
++	ticks = strtoull(cursor, &end, 10);
++	return !errno && end > cursor && *end == ' ' && ticks == f->start_ticks;
++}
++
++/* Match four fixed solid swatches in the synthetic artwork, in output RGB order. */
++static bool
++held_classify(const uint32_t *pixels, int stride)
++{
++	static const uint32_t rgb[2][2] = {
++		{ 0x173b73, 0xd04e26 },
++		{ 0x3e9c62, 0xb82a83 },
++	};
++	int x, y;
++
++	for (y = 0; y < HELD_CROP_SIZE; y++)
++		for (x = 0; x < HELD_CROP_SIZE; x++)
++			if ((pixels[y * stride + x] & 0xffffffu) != rgb[y / 8][x / 8])
++				return false;
++	return true;
++}
++
++static void
++held_repaint(struct headless_output *output, pixman_region32_t *damage)
++{
++	struct held_frame *f = &output->held;
++	struct weston_output *base = &output->base;
++	struct weston_paint_node *node;
++	struct weston_view *owner = NULL;
++	bool covered = false;
++	pixman_box32_t box = { HELD_CROP_X, HELD_CROP_Y,
++			     HELD_CROP_X + HELD_CROP_SIZE, HELD_CROP_Y + HELD_CROP_SIZE };
++	char packet[180];
++	struct timespec observed;
++	int stride;
++
++	held_configure(f);
++	if (!f->active || f->failed)
++		return;
++	if (f->pending || f->serial == HELD_FRAME_MAX || !held_process_current(f) ||
++	    !output->image || pixman_image_get_format(output->image) != PIXMAN_x8r8g8b8 ||
++	    base->compositor->presentation_clock != CLOCK_MONOTONIC ||
++	    wl_list_length(&base->compositor->output_list) != 1 ||
++	    base->x != 0 || base->y != 0 || base->current_scale != 1 ||
++	    base->transform != WL_OUTPUT_TRANSFORM_NORMAL ||
++	    pixman_image_get_width(output->image) < box.x2 ||
++	    pixman_image_get_height(output->image) < box.y2)
++		goto invalid;
++
++	/* The paint list is front to back. Reject every intersecting view above Main,
++	 * even if its pixels might be transparent. */
++	wl_list_for_each(node, &base->paint_node_z_order_list, z_order_link) {
++		struct weston_view *view = node->view;
++		struct weston_surface *surface = node->surface;
++		pid_t pid;
++		uid_t uid;
++		gid_t gid;
++
++		if (surface->resource && surface->role_name &&
++		    strcmp(surface->role_name, "xdg_toplevel") == 0) {
++			wl_client_get_credentials(wl_resource_get_client(surface->resource),
++						  &pid, &uid, &gid);
++			if (pid == f->pid && uid == f->uid) {
++				if (owner || covered || !weston_view_is_mapped(view) ||
++				    view->output != base || view->plane != &base->compositor->primary_plane ||
++				    view->alpha != 1.0f || !node->surf_xform_valid ||
++				    !pixman_renderer_held_opaque_crop(view, &box))
++					goto invalid;
++				owner = view;
++			}
++		}
++		if (!owner && pixman_region32_contains_rectangle(&view->transform.boundingbox, &box)
++		    != PIXMAN_REGION_OUT)
++			covered = true;
++	}
++
++	if (!owner) {
++		if (f->owner)
++			goto invalid;
++		return;
++	}
++	if (f->owner && f->owner != owner)
++		goto invalid;
++	if (!f->owner) {
++		f->owner = owner;
++		f->resource_id = wl_resource_get_id(owner->surface->resource);
++		f->unmap.notify = held_unmap;
++		f->destroy.notify = held_destroy;
++		wl_signal_add(&owner->unmap_signal, &f->unmap);
++		wl_signal_add(&owner->destroy_signal, &f->destroy);
++		if (clock_gettime(CLOCK_MONOTONIC, &observed) < 0)
++			goto invalid;
++		snprintf(packet, sizeof packet, "map %u %u %jd %ld", base->id,
++			 f->resource_id, (intmax_t)observed.tv_sec, observed.tv_nsec);
++		if (!held_send(f, packet))
++			goto invalid;
++	}
++	/* Establish every pixel on the first captured repaint. Later partial
++	 * damage preserves pixels from the preceding verified owned repaint. */
++	if (!f->initialized_pixels &&
++	    pixman_region32_contains_rectangle(damage, &box) != PIXMAN_REGION_IN)
++		goto invalid;
++	f->initialized_pixels = true;
++	stride = pixman_image_get_stride(output->image) / (int)sizeof(uint32_t);
++	f->useful = held_classify(pixman_image_get_data(output->image) +
++				  HELD_CROP_Y * stride + HELD_CROP_X, stride);
++	f->serial++;
++	f->pending = true;
++	return;
++
++invalid:
++	held_revoke(f);
++}
++
++static void
++held_finish(struct headless_output *output, const struct timespec *ts)
++{
++	struct held_frame *f = &output->held;
++	char packet[180];
++
++	if (!f->active || f->failed || !f->owner)
++		return;
++	if (!f->pending || !held_process_current(f) ||
++	    output->base.compositor->presentation_clock != CLOCK_MONOTONIC ||
++	    ts->tv_sec < 0 || ts->tv_nsec < 0 || ts->tv_nsec >= 1000000000L) {
++		held_revoke(f);
++		return;
++	}
++	f->pending = false;
++	snprintf(packet, sizeof packet, "frame %u %u %" PRIu64 " %jd %ld %d",
++		 output->base.id, f->resource_id, f->serial, (intmax_t)ts->tv_sec,
++		 ts->tv_nsec, f->useful);
++	if (!held_send(f, packet))
++		held_revoke(f);
++}
+--- a/libweston/pixman-renderer.c
++++ b/libweston/pixman-renderer.c
+@@ -520,6 +520,17 @@
+ out:
+ 	pixman_region32_fini(&repaint);
+ }
++WL_EXPORT bool
++pixman_renderer_held_opaque_crop(struct weston_view *view, pixman_box32_t *box)
++{
++	struct pixman_surface_state *ps = get_surface_state(view->surface);
++
++	return ps && ps->image && view_transformation_is_translation(view) &&
++	       pixman_region32_contains_rectangle(&view->transform.boundingbox, box) == PIXMAN_REGION_IN &&
++	       pixman_region32_contains_rectangle(&view->transform.opaque, box) == PIXMAN_REGION_IN &&
++	       pixman_region32_contains_rectangle(&view->clip, box) == PIXMAN_REGION_OUT;
++}
++
+ static void
+ repaint_surfaces(struct weston_output *output, pixman_region32_t *damage)
+ {
+--- a/libweston/pixman-renderer.h
++++ b/libweston/pixman-renderer.h
+@@ -29,6 +29,9 @@
+ #include "backend.h"
+ #include "libweston-internal.h"
+ 
++bool
++pixman_renderer_held_opaque_crop(struct weston_view *view, pixman_box32_t *box);
++
+ int
+ pixman_renderer_init(struct weston_compositor *ec);
+ 

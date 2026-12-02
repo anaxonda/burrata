@@ -1,0 +1,93 @@
+--- a/libweston/backend-headless/headless.c
++++ b/libweston/backend-headless/headless.c
+@@ -66,6 +66,7 @@
+ };
+ 
+ struct held_frame {
++	bool smoke_bootstrap_seen;
+ 	bool configured, active, failed, pending, useful, initialized_pixels;
+ 	int fd;
+ 	pid_t pid;
+@@ -117,6 +118,13 @@
+ 	struct timespec ts;
+ 
+ 	weston_compositor_read_presentation_clock(output->compositor, &ts);
++	struct held_frame *held = &to_headless_output(output)->held;
++	if (held->active && !held->smoke_bootstrap_seen &&
++	    getenv("BURRATA_HELD_COMPOSITOR_SMOKE")) {
++		held->smoke_bootstrap_seen = true;
++		if (!held_send(held, "bootstrap"))
++			held_revoke(held);
++	}
+ 	weston_output_finish_frame(output, &ts, WP_PRESENTATION_FEEDBACK_INVALID);
+ 
+ 	return 0;
+--- a/libweston/backend-headless/held-frame-implementation.h
++++ b/libweston/backend-headless/held-frame-implementation.h
+@@ -41,6 +41,8 @@
+ {
+ 	struct held_frame *f = container_of(listener, struct held_frame, unmap);
+ 	(void)data;
++	if (getenv("BURRATA_HELD_COMPOSITOR_SMOKE"))
++		held_send(f, "unmap");
+ 	held_revoke(f);
+ }
+ 
+@@ -155,7 +157,7 @@
+ 	struct weston_output *base = &output->base;
+ 	struct weston_paint_node *node;
+ 	struct weston_view *owner = NULL;
+-	bool covered = false;
++	bool covered = false, foreign = false;
+ 	pixman_box32_t box = { HELD_CROP_X, HELD_CROP_Y,
+ 			     HELD_CROP_X + HELD_CROP_SIZE, HELD_CROP_Y + HELD_CROP_SIZE };
+ 	char packet[180];
+@@ -189,6 +191,8 @@
+ 			wl_client_get_credentials(wl_resource_get_client(surface->resource),
+ 						  &pid, &uid, &gid);
+ 			if (pid == f->pid && uid == f->uid) {
++				if (covered && foreign && getenv("BURRATA_HELD_COMPOSITOR_SMOKE"))
++					held_send(f, "foreign-overlap");
+ 				if (owner || covered || !weston_view_is_mapped(view) ||
+ 				    view->output != base || view->plane != &base->compositor->primary_plane ||
+ 				    view->alpha != 1.0f || !node->surf_xform_valid ||
+@@ -198,8 +202,14 @@
+ 			}
+ 		}
+ 		if (!owner && pixman_region32_contains_rectangle(&view->transform.boundingbox, &box)
+-		    != PIXMAN_REGION_OUT)
++		    != PIXMAN_REGION_OUT) {
+ 			covered = true;
++			if (surface->resource) {
++				wl_client_get_credentials(wl_resource_get_client(surface->resource),
++							  &pid, &uid, &gid);
++				foreign |= pid != f->pid;
++			}
++		}
+ 	}
+ 
+ 	if (!owner) {
+--- a/kiosk-shell/kiosk-shell.c
++++ b/kiosk-shell/kiosk-shell.c
+@@ -27,6 +27,7 @@
+ #include <linux/input.h>
+ #include <stdbool.h>
+ #include <stdint.h>
++#include <stdlib.h>
+ #include <string.h>
+ 
+ #include "kiosk-shell.h"
+@@ -801,6 +802,13 @@
+ 		if (seat && kiosk_seat)
+ 			kiosk_shell_surface_activate(shsurf, kiosk_seat,
+ 						     WESTON_ACTIVATE_FLAG_NONE);
++		else if (getenv("BURRATA_HELD_COMPOSITOR_SMOKE")) {
++			weston_layer_entry_remove(&shsurf->view->layer_link);
++			weston_layer_entry_insert(&shsurf->shell->normal_layer.view_list,
++						  &shsurf->view->layer_link);
++			weston_view_geometry_dirty(shsurf->view);
++			weston_surface_damage(surface);
++		}
+ 	}
+ 
+ 	if (!is_fullscreen && (sx != 0 || sy != 0)) {
