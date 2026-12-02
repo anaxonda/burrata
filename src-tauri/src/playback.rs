@@ -5220,21 +5220,13 @@ impl PlaybackService {
                 Ok(resolved) => {
                     let first_pcm_gate = {
                         let state = service.inner.state.lock().unwrap();
-                        (state.generation == g
-                            && state.first_audio_ms.is_none()
-                            && state.seek_requested.is_none()
-                            && recovery == 0)
-                            .then(|| state.startup_primary_deadline.get().copied())
-                            .flatten()
-                            .map(|cutoff| crate::native_output::FirstPcmGate {
+                        startup_pcm_deadline(&state, g, startup_deadline).map(|deadline| {
+                            crate::native_output::FirstPcmGate {
                                 generation: g,
-                                deadline: if state.startup_source_rescue {
-                                    startup_deadline
-                                } else {
-                                    cutoff.into_std()
-                                },
+                                deadline,
                                 boundary_claimed: first_pcm_claimed.clone(),
-                            })
+                            }
+                        })
                     };
                     if let Some(gate) = first_pcm_gate
                         .as_ref()
@@ -9406,6 +9398,24 @@ fn reset_seek_metrics_for_start(state: &mut State, resume: bool) {
         state.seek_first_audio_ms = None;
         state.seek_operation_first_audio_ms = None;
     }
+}
+
+fn startup_pcm_deadline(state: &State, generation: u64, absolute: Instant) -> Option<Instant> {
+    if state.generation != generation
+        || state.first_audio_ms.is_some()
+        || state.seek_requested.is_some()
+        || state.explicit_source
+    {
+        return None;
+    }
+    // Local preflight sets this marker only for an automatic missing download.
+    // An owned transport refresh bypasses that preflight but retains the marker.
+    let primary = state.startup_primary_deadline.get()?.into_std();
+    Some(if state.startup_source_rescue || state.recovery > 0 {
+        absolute
+    } else {
+        primary.min(absolute)
+    })
 }
 
 fn restart_deadline(state: &State) -> Instant {
@@ -16454,6 +16464,31 @@ mod reliability_policy_tests {
                 .unwrap_err(),
             "Playback startup timed out"
         );
+    }
+
+    #[test]
+    fn mi_gente_owned_pre_audio_transport_refresh_keeps_pcm_gate() {
+        let mut state = State::default();
+        state.generation = 3;
+        let primary = Instant::now() + Duration::from_secs(11);
+        let absolute = primary + Duration::from_secs(9);
+        assert_eq!(startup_pcm_deadline(&state, 3, absolute), None);
+        state.startup_primary_deadline.set(primary.into()).unwrap();
+        assert_eq!(startup_pcm_deadline(&state, 3, absolute), Some(primary));
+
+        state.generation = 4;
+        state.recovery = 1;
+        assert_eq!(startup_pcm_deadline(&state, 4, absolute), Some(absolute));
+        assert_eq!(startup_pcm_deadline(&state, 3, absolute), None);
+
+        state.explicit_source = true;
+        assert_eq!(startup_pcm_deadline(&state, 4, absolute), None);
+        state.explicit_source = false;
+        state.seek_requested = Some(primary);
+        assert_eq!(startup_pcm_deadline(&state, 4, absolute), None);
+        state.seek_requested = None;
+        state.first_audio_ms = Some(200);
+        assert_eq!(startup_pcm_deadline(&state, 4, absolute), None);
     }
 
     #[test]
