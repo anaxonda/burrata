@@ -2887,6 +2887,14 @@ pub fn apply_pending_restore_with_staging(
     data_dir: &Path,
     staging: &BackupStaging,
 ) -> Result<bool, String> {
+    apply_pending_restore_with_admission(data_dir, staging, true)
+}
+
+pub(crate) fn apply_pending_restore_with_admission(
+    data_dir: &Path,
+    staging: &BackupStaging,
+    admit_staged: bool,
+) -> Result<bool, String> {
     let journal_path = data_dir.join(PENDING_RESTORE_FILE);
     if !journal_path.exists() {
         return Ok(false);
@@ -2915,6 +2923,7 @@ pub fn apply_pending_restore_with_staging(
         return Err("Pre-restore recovery archive is missing".into());
     }
     match pending.phase.as_str() {
+        "prepared" if !admit_staged => Ok(false),
         "prepared" => {
             if !expected_recovery_archive.is_file() {
                 return Err("Pre-restore recovery archive is missing".into());
@@ -3273,7 +3282,9 @@ impl BackupManager {
                 Some(error),
             ),
         }
-        if self.pending_exists() {
+        if self.pending_exists()
+            && !crate::request_staged_recovery_restart(app, crate::StagedRecoveryRestart::Restore)
+        {
             app.restart();
         }
         self.release_job(job_id);
@@ -4565,6 +4576,22 @@ mod tests {
         };
         atomic_json(&data_dir.join(PENDING_RESTORE_FILE), &pending).unwrap();
         pending
+    }
+
+    #[test]
+    fn unadmitted_restore_keeps_prepared_journal_and_database() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path();
+        let database = profile.join("burrata.sqlite");
+        fs::write(&database, b"original").unwrap();
+        write_pending(profile, Uuid::new_v4(), "prepared");
+        let journal = profile.join(PENDING_RESTORE_FILE);
+        let before = fs::read(&journal).unwrap();
+        let staging = BackupStaging::open(profile).unwrap();
+
+        assert!(!apply_pending_restore_with_admission(profile, &staging, false).unwrap());
+        assert_eq!(fs::read(&database).unwrap(), b"original");
+        assert_eq!(fs::read(&journal).unwrap(), before);
     }
 
     fn create_manager(data_dir: &Path) -> BackupManager {

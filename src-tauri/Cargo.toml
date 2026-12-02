@@ -8,6 +8,8 @@ license = "GPL-3.0-or-later"
 
 [features]
 default = []
+# Held Linux package qualification only. Ordinary release builds omit it.
+recovery-package-qualification = []
 custom-protocol = ["tauri/custom-protocol"]
 experimental-opus = ["dep:symphonia-experiment", "dep:symphonia-opus-adapter"]
 # Diagnostic-only early playback verification overlap experiment. Disabled in

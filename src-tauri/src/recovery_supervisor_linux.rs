@@ -1,13 +1,16 @@
 //! Held Linux entry path. The product switch is kept off.
 
-use crate::recovery_witness_linux::{peer_matches, read_frame, write_frame, RecoveryWitness};
+use crate::recovery_witness_linux::{
+    peer_matches, read_frame, write_frame, RecoveryWitness, RestartIntent,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::{OsStr, OsString},
-    fs, io,
+    fs,
+    io::{self, Read},
     os::{
         fd::AsRawFd,
-        unix::fs::{MetadataExt, PermissionsExt},
+        unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
         unix::net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
@@ -16,6 +19,9 @@ use std::{
 };
 use uuid::Uuid;
 
+const QUALIFY: &str = "BURRATA_RECOVERY_QUALIFY";
+const REOPEN: &str = "BURRATA_RECOVERY_QUALIFY_REOPEN";
+const FAULT: &str = "BURRATA_RECOVERY_QUALIFY_FAULT";
 const BOOT_SOCKET: &str = "BURRATA_HELD_RECOVERY_SOCKET";
 const BOOT_TOKEN: &str = "BURRATA_HELD_RECOVERY_TOKEN";
 const BOOT_PARENT: &str = "BURRATA_HELD_RECOVERY_PARENT";
@@ -37,20 +43,107 @@ pub(crate) struct Bootstrap {
 #[serde(deny_unknown_fields)]
 struct Hello {
     token: Uuid,
-    session: Uuid,
+    previous: Option<Uuid>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Accepted {
-    session: Uuid,
+pub(crate) struct Accepted {
+    pub(crate) clean_previous: bool,
+    pub(crate) restart: Option<RestartIntent>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Armed {
+    session: Option<Uuid>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ready {
+    session: Option<Uuid>,
 }
 
 fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, reason)
 }
 
+fn qualified_profile(profile: &Path, nonce: Uuid) -> io::Result<PathBuf> {
+    let canonical = profile.canonicalize()?;
+    if canonical != profile
+        || canonical.parent() != Some(Path::new("/tmp"))
+        || !canonical
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| name.starts_with("burrata-recovery-qualification-"))
+    {
+        return Err(invalid("Recovery requires a dedicated synthetic profile"));
+    }
+    // SAFETY: geteuid has no memory arguments.
+    let uid = unsafe { libc::geteuid() };
+    let metadata = fs::symlink_metadata(&canonical)?;
+    if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o7777 != 0o700 {
+        return Err(invalid("Recovery synthetic profile permissions differ"));
+    }
+    let marker = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(canonical.join(".burrata-recovery-qualification"))?;
+    let metadata = marker.metadata()?;
+    if !metadata.is_file()
+        || metadata.uid() != uid
+        || metadata.nlink() != 1
+        || metadata.mode() & 0o7777 != 0o600
+    {
+        return Err(invalid("Recovery admission sentinel permissions differ"));
+    }
+    let mut value = String::new();
+    marker.take(64).read_to_string(&mut value)?;
+    if value != nonce.to_string() {
+        return Err(invalid("Recovery admission sentinel differs"));
+    }
+    Ok(canonical)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ExitFault {
+    None,
+    FinalWrite,
+    WithholdWork,
+}
+
+pub(crate) fn exit_fault() -> io::Result<ExitFault> {
+    match std::env::var_os(FAULT).as_deref().and_then(OsStr::to_str) {
+        None if std::env::var_os(FAULT).is_none() => Ok(ExitFault::None),
+        Some("final-write") => Ok(ExitFault::FinalWrite),
+        Some("withhold-work") => Ok(ExitFault::WithholdWork),
+        _ => Err(invalid("invalid Recovery qualification fault")),
+    }
+}
+
 pub(crate) fn enter() -> io::Result<Entry> {
+    let Some(nonce) = std::env::var_os(QUALIFY) else {
+        return Ok(Entry::Direct);
+    };
+    let nonce = nonce
+        .to_str()
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .filter(|nonce| !nonce.is_nil())
+        .ok_or_else(|| invalid("invalid Recovery qualification nonce"))?;
+    if std::env::var_os("BURRATA_MULTI_INSTANCE").as_deref() != Some(OsStr::new("1")) {
+        return Err(invalid(
+            "Recovery qualification requires isolated instance routing",
+        ));
+    }
+    exit_fault()?;
+    let profile = std::env::var_os("BURRATA_APP_DATA")
+        .ok_or_else(|| invalid("missing Recovery synthetic profile"))?;
+    let profile = qualified_profile(Path::new(&profile), nonce)?;
+    enter_qualified(&profile)
+}
+
+fn enter_qualified(profile: &Path) -> io::Result<Entry> {
     let fields = (
         std::env::var_os(BOOT_SOCKET),
         std::env::var_os(BOOT_TOKEN),
@@ -75,23 +168,22 @@ pub(crate) fn enter() -> io::Result<Entry> {
             }))
         }
         (None, None, None) => {
-            // Validate the existing explicit profile override on both sides.
-            // Default-profile launcher qualification is held separately.
-            let Some(profile) = std::env::var_os("BURRATA_APP_DATA") else {
-                return Ok(Entry::Direct);
-            };
-            let profile = Path::new(&profile).canonicalize()?;
             let executable = std::env::current_exe()?.canonicalize()?;
             let args: Vec<_> = std::env::args_os().skip(1).collect();
-            supervise(&executable, &args, &profile).map(Entry::Supervised)
+            let reopen = match std::env::var_os(REOPEN) {
+                None => false,
+                Some(value) if value == OsStr::new("1") => true,
+                _ => return Err(invalid("invalid Recovery qualification reopen control")),
+            };
+            supervise(&executable, &args, &[], profile, reopen).map(Entry::Supervised)
         }
         _ => Err(invalid("incomplete Recovery bootstrap")),
     }
 }
 
 impl Bootstrap {
-    /// Called after the child owns the canonical profile lock and has armed.
-    pub(crate) fn attach(self, session: Uuid) -> io::Result<UnixStream> {
+    /// Called after the child owns the canonical profile lock but before it arms.
+    pub(crate) fn attach(self, previous: Option<Uuid>) -> io::Result<(UnixStream, Accepted)> {
         let deadline = Instant::now() + BOOT_BUDGET;
         // SAFETY: getppid has no memory arguments.
         if u32::try_from(unsafe { libc::getppid() }) != Ok(self.parent) {
@@ -105,16 +197,24 @@ impl Bootstrap {
             &mut stream,
             &Hello {
                 token: self.token,
-                session,
+                previous,
             },
             deadline,
         )?;
         let reply: Accepted = serde_json::from_slice(&read_frame(&mut stream, deadline)?)
             .map_err(io::Error::other)?;
-        if reply.session != session {
-            return Err(invalid("Recovery bootstrap session differs"));
+        Ok((stream, reply))
+    }
+
+    pub(crate) fn report_armed(stream: &mut UnixStream, session: Option<Uuid>) -> io::Result<()> {
+        let deadline = Instant::now() + BOOT_BUDGET;
+        write_frame(stream, &Armed { session }, deadline)?;
+        let ready: Ready =
+            serde_json::from_slice(&read_frame(stream, deadline)?).map_err(io::Error::other)?;
+        if ready.session != session {
+            return Err(invalid("Recovery armed session differs"));
         }
-        Ok(stream)
+        Ok(())
     }
 }
 
@@ -142,39 +242,66 @@ fn configure_child(
         .env(BOOT_PARENT, std::process::id().to_string());
 }
 
-fn supervise(executable: &Path, args: &[OsString], profile: &Path) -> io::Result<ExitStatus> {
+fn supervise(
+    executable: &Path,
+    args: &[OsString],
+    successor_args: &[OsString],
+    profile: &Path,
+    reopen: bool,
+) -> io::Result<ExitStatus> {
     let private = tempfile::tempdir()?;
     fs::set_permissions(private.path(), fs::Permissions::from_mode(0o700))?;
     let path = private.path().join("ipc");
     let listener = UnixListener::bind(&path)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
-    let token = Uuid::new_v4();
     let expected_executable = inode(executable)?;
-    let mut command = Command::new(executable);
-    configure_child(&mut command, args, profile, path.as_os_str(), token);
-    let mut child = command.spawn()?;
-    let result = await_bootstrap(&listener, &mut child, expected_executable, profile, token);
-    let (stream, session) = match result {
-        Ok(Some(binding)) => binding,
-        Ok(None) => return child.wait(), // Existing-instance forward or early exit.
-        Err(error) => {
-            let _ = child.wait();
-            return Err(error);
+    let mut predecessor: Option<(RecoveryWitness, Option<RestartIntent>)> = None;
+    loop {
+        let token = Uuid::new_v4();
+        let mut command = Command::new(executable);
+        let child_args = if predecessor.is_none() {
+            args
+        } else {
+            successor_args
+        };
+        configure_child(&mut command, child_args, profile, path.as_os_str(), token);
+        let mut child = command.spawn()?;
+        let result = await_bootstrap(
+            &listener,
+            &mut child,
+            expected_executable,
+            profile,
+            token,
+            predecessor.as_mut(),
+        );
+        let (stream, session) = match result {
+            Ok(Some(binding)) => binding,
+            Ok(None) => return child.wait(),
+            Err(error) => {
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
+        let mut witness = match RecoveryWitness::new(child, profile) {
+            Ok(witness) => witness,
+            Err((error, mut child)) => {
+                drop(stream);
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
+        let certified = drive_exit(&mut witness, stream, session).unwrap_or(false);
+        let status = witness.wait_predecessor()?;
+        if predecessor.is_some() || !status.success() || !certified {
+            return Ok(status);
         }
-    };
-    let mut witness = match RecoveryWitness::new(child, profile) {
-        Ok(witness) => witness,
-        Err((error, mut child)) => {
-            drop(stream);
-            let _ = child.wait();
-            return Err(error);
+        let restart = witness.take_certified_restart();
+        if restart.is_none() && !reopen {
+            return Ok(status);
         }
-    };
-    let _ = drive_exit(&mut witness, stream, session);
-    // Proof, successor scheduling and restart are still held. Reap even
-    // when no exit handshake arrived or an attempted handshake failed.
-    witness.wait_predecessor()
+        predecessor = Some((witness, restart));
+    }
 }
 
 fn await_bootstrap(
@@ -183,6 +310,7 @@ fn await_bootstrap(
     expected_executable: (u64, u64),
     profile: &Path,
     token: Uuid,
+    mut predecessor: Option<&mut (RecoveryWitness, Option<RestartIntent>)>,
 ) -> io::Result<Option<(UnixStream, Uuid)>> {
     let deadline = Instant::now() + BOOT_BUDGET;
     while Instant::now() < deadline {
@@ -208,19 +336,43 @@ fn await_bootstrap(
             .map_err(io::Error::other)?;
         if child.try_wait()?.is_some()
             || hello.token != token
-            || hello.session.is_nil()
             || !crate::recovery_witness_linux::profile_lock_owned_by(profile, pid)?
         {
             return Err(invalid("Recovery child bootstrap or lock differs"));
         }
+        let (clean_previous, restart) = match predecessor.as_mut() {
+            Some((witness, restart)) => {
+                let clean = witness.claim_bootstrap(&stream, child, hello.previous)?;
+                (clean, if clean { *restart } else { None })
+            }
+            _ => (false, None),
+        };
         write_frame(
             &mut stream,
             &Accepted {
-                session: hello.session,
+                clean_previous,
+                restart,
             },
             deadline,
         )?;
-        return Ok(Some((stream, hello.session)));
+        let armed: Armed = serde_json::from_slice(&read_frame(&mut stream, deadline)?)
+            .map_err(io::Error::other)?;
+        if child.try_wait()?.is_some()
+            || !crate::recovery_witness_linux::profile_lock_owned_by(profile, pid)?
+        {
+            return Err(invalid("Recovery child lost its profile lock"));
+        }
+        write_frame(
+            &mut stream,
+            &Ready {
+                session: armed.session,
+            },
+            deadline,
+        )?;
+        let Some(session) = armed.session.filter(|session| !session.is_nil()) else {
+            return Ok(None);
+        };
+        return Ok(Some((stream, session)));
     }
     Err(io::Error::new(
         io::ErrorKind::TimedOut,
@@ -232,11 +384,11 @@ fn drive_exit(
     witness: &mut RecoveryWitness,
     mut stream: UnixStream,
     session: Uuid,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     // Wait without starting the exit budget while the predecessor is active.
     loop {
         if witness.predecessor_exited()? {
-            return Ok(());
+            return Ok(false);
         }
         let mut fd = libc::pollfd {
             fd: stream.as_raw_fd(),
@@ -247,7 +399,7 @@ fn drive_exit(
         let ready = unsafe { libc::poll(&mut fd, 1, 100) };
         if ready > 0 {
             if fd.revents & libc::POLLIN == 0 {
-                return Ok(());
+                return Ok(false);
             }
             break;
         }
@@ -259,11 +411,14 @@ fn drive_exit(
         && witness.accept_work(&mut stream)?
         && witness.release_predecessor(&mut stream)?
     {
-        while witness.poll_exit()?.is_none() {
+        loop {
+            if let Some(certified) = witness.poll_exit()? {
+                return Ok(certified);
+            }
             std::thread::sleep(Duration::from_millis(2));
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -277,7 +432,7 @@ mod tests {
     #[test]
     fn launcher_authenticates_a_direct_child_and_rejects_missing_lock() {
         let executable = std::env::current_exe().unwrap();
-        let run = |role: &str| {
+        let run = |role: &str, reopen: bool| {
             let profile = tempfile::tempdir().unwrap();
             fs::write(profile.path().join("fixture-role"), role).unwrap();
             let args = [
@@ -285,13 +440,19 @@ mod tests {
                 "recovery_supervisor_linux::tests::supervised_bootstrap_child",
             ]
             .map(OsString::from);
-            let result = supervise(&executable, &args, profile.path());
-            assert!(!profile.path().join(".burrata-session-marker.json").exists());
+            let result = supervise(&executable, &args, &args, profile.path(), reopen);
+            assert_eq!(
+                profile.path().join("fresh-successor").exists(),
+                matches!(role, "staged") || (role == "owns-lock" && reopen)
+            );
             result
         };
-        assert!(run("owns-lock").unwrap().success());
+        assert!(run("owns-lock", false).unwrap().success());
+        assert!(run("owns-lock", true).unwrap().success());
+        assert!(run("staged", false).unwrap().success());
+        assert!(!run("failed", true).unwrap().success());
         assert_eq!(
-            run("missing-lock").unwrap_err().kind(),
+            run("missing-lock", false).unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
     }
@@ -302,43 +463,58 @@ mod tests {
             return;
         }
         let profile = PathBuf::from(std::env::var_os("BURRATA_APP_DATA").unwrap());
-        let Entry::Child(bootstrap) = enter().unwrap() else {
+        let Entry::Child(bootstrap) = enter_qualified(&profile).unwrap() else {
             panic!("expected fixture child")
         };
-        let session = Uuid::new_v4();
         let role = fs::read_to_string(profile.join("fixture-role")).unwrap();
         if role == "missing-lock" {
-            assert!(bootstrap.attach(session).is_err());
+            assert!(bootstrap.attach(None).is_err());
             return;
         }
-        let _lock = crate::backup_manager::acquire_profile_lock(&profile).unwrap();
-        let mut stream = bootstrap.attach(session).unwrap();
+        let lock = crate::backup_manager::acquire_profile_lock(&profile).unwrap();
+        let previous = lock.previous_armed_session().unwrap();
+        let (mut stream, accepted) = bootstrap.attach(previous).unwrap();
+        assert_eq!(accepted.clean_previous, previous.is_some());
+        assert_eq!(
+            accepted.restart,
+            (previous.is_some() && role == "staged").then_some(RestartIntent::Restore)
+        );
+        let marker = lock.arm_session_marker().unwrap();
+        let session = marker.id();
+        Bootstrap::report_armed(&mut stream, Some(session)).unwrap();
+        if let Some(previous) = previous {
+            assert_ne!(session, previous);
+            fs::write(profile.join("fresh-successor"), b"claimed").unwrap();
+            return;
+        }
         let fence = ExitFence::new(session);
-        let request = ExitRequestFrame::first_at(session, monotonic_ns().unwrap());
+        let request = ExitRequestFrame::first_at(session, monotonic_ns().unwrap()).with_restart(
+            (role == "staged").then_some(crate::recovery_witness_linux::RestartIntent::Restore),
+        );
         let mut attempt = fence.begin_current().unwrap();
         request.bind(&mut stream, &mut attempt).unwrap();
-        attempt
-            .coordinate(
-                |drained| {
-                    let digest = request.prepare(&profile, drained.deadline()).unwrap();
-                    let (send, receive) = std::sync::mpsc::channel();
-                    send.send(ExitWork {
-                        session,
-                        witness_attempt: drained.witness_attempt(),
-                        checkpoint_committed: true,
-                        shutdown_complete: true,
-                        prepared_digest: Some(digest),
-                    })
+        let result = attempt.coordinate(
+            |drained| {
+                let digest = request.prepare(&profile, drained.deadline()).unwrap();
+                let (send, receive) = std::sync::mpsc::channel();
+                send.send(ExitWork {
+                    session,
+                    witness_attempt: drained.witness_attempt(),
+                    checkpoint_committed: role != "failed",
+                    shutdown_complete: true,
+                    prepared_digest: Some(digest),
+                })
+                .unwrap();
+                Ok(receive)
+            },
+            |_, deadline, digest| {
+                request
+                    .report_completed_work(&mut stream, digest.unwrap(), deadline)
                     .unwrap();
-                    Ok(receive)
-                },
-                |_, deadline, digest| {
-                    request
-                        .report_completed_work(&mut stream, digest.unwrap(), deadline)
-                        .unwrap();
-                    Ok(())
-                },
-            )
-            .unwrap();
+                Ok(())
+            },
+        );
+        // A failing fixture exits via the test harness with nonzero status.
+        result.unwrap();
     }
 }

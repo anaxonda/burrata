@@ -68,6 +68,14 @@ fn invalid(message: &'static str) -> io::Error {
 }
 
 impl ProfileLock {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn previous_armed_session(&self) -> io::Result<Option<Uuid>> {
+        Ok(match read_marker(&self.profile_dir.join(FILE_NAME))? {
+            ReadMarker::Valid(marker) if marker.phase == Phase::Armed => Some(marker.session_id),
+            _ => None,
+        })
+    }
+
     pub(crate) fn arm_session_marker(&self) -> io::Result<ArmedSession> {
         self.arm_marker_with(|_| Ok(()))
     }

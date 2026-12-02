@@ -36,10 +36,17 @@ struct AttemptId {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) enum RestartIntent {
+    Restore,
+    Reset,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ExitRequestFrame {
     identity: AttemptId,
     requested_ns: u64,
+    restart: Option<RestartIntent>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -57,7 +64,13 @@ impl ExitRequestFrame {
                 attempt: Uuid::new_v4(),
             },
             requested_ns,
+            restart: None,
         }
+    }
+
+    pub(crate) fn with_restart(mut self, restart: Option<RestartIntent>) -> Self {
+        self.restart = restart;
+        self
     }
 
     fn grant(self, now_ns: u64) -> Option<ExitGrant> {
@@ -256,6 +269,7 @@ struct Decision {
     released: bool,
     finished: bool,
     proof: Option<Fingerprint>,
+    restart: Option<RestartIntent>,
 }
 
 impl Decision {
@@ -267,6 +281,7 @@ impl Decision {
             released: false,
             finished: false,
             proof: None,
+            restart: None,
         }
     }
 
@@ -370,6 +385,7 @@ impl RecoveryWitness {
         let deadline = local_deadline(grant.cutoff_ns)?;
         let mut decision = Decision::new(request.identity, Instant::now());
         decision.deadline = deadline;
+        decision.restart = request.restart;
         self.decision = Some(decision);
         write_frame(stream, &grant, deadline)?;
         Ok(true)
@@ -440,6 +456,41 @@ impl RecoveryWitness {
             fingerprint,
             Instant::now(),
         )))
+    }
+
+    pub(crate) fn take_certified_restart(&mut self) -> Option<RestartIntent> {
+        let decision = self.decision.as_mut()?;
+        decision.proof?;
+        decision.restart.take()
+    }
+
+    pub(crate) fn claim_bootstrap(
+        &mut self,
+        stream: &UnixStream,
+        successor: &mut Child,
+        previous: Option<Uuid>,
+    ) -> io::Result<bool> {
+        let Some(decision) = self.decision.as_mut() else {
+            return Ok(false);
+        };
+        if !authenticated_child(stream, successor)?
+            || !owns_profile_lock(&self.profile_dir, self.profile, successor.id())?
+        {
+            return Ok(false);
+        }
+        if previous != Some(decision.identity.session) {
+            decision.proof.take();
+            return Ok(false);
+        }
+        let fingerprint = prepared_digest(&self.profile_dir, decision.identity)
+            .ok()
+            .flatten();
+        Ok(decision.claim(
+            Claim {
+                identity: decision.identity,
+            },
+            fingerprint,
+        ))
     }
 
     /// A separate supervised successor must own the existing lock under its
@@ -723,6 +774,7 @@ mod tests {
         let request = ExitRequestFrame {
             identity: fixture().0,
             requested_ns: 10,
+            restart: None,
         };
         let cutoff = 10 + crate::graceful_exit::EXIT_BUDGET.as_nanos() as u64;
         assert!(request.grant(9).is_none());

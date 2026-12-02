@@ -105,6 +105,14 @@ pub(crate) fn stage(profile: &Path, protected_paths: &[PathBuf]) -> Result<(), S
 }
 
 pub(crate) fn prepare_startup(profile: &Path, restore_pending: bool) -> Result<Startup, String> {
+    prepare_startup_with_admission(profile, restore_pending, true)
+}
+
+pub(crate) fn prepare_startup_with_admission(
+    profile: &Path,
+    restore_pending: bool,
+    admit_staged: bool,
+) -> Result<Startup, String> {
     let Some(mut journal) = read_journal(profile)? else {
         return Ok(Startup::Idle);
     };
@@ -114,6 +122,9 @@ pub(crate) fn prepare_startup(profile: &Path, restore_pending: bool) -> Result<S
         return Ok(Startup::Idle);
     }
     if matches!(journal.phase, Phase::Staged) {
+        if !admit_staged {
+            return Ok(Startup::Idle);
+        }
         let prepare = || {
             if restore_pending {
                 return Err("A library restore was already staged. Finish that restore and retry the factory reset.".into());
@@ -455,6 +466,29 @@ mod tests {
         for value in ["Reset", "reset", " RESET", "RESET ", ""] {
             assert!(validate_confirmation(value).is_err());
         }
+    }
+
+    #[test]
+    fn unadmitted_reset_keeps_staged_journal_and_database() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path();
+        let database = profile.join("burrata.sqlite");
+        fs::write(&database, b"original").unwrap();
+        stage(profile, &[]).unwrap();
+
+        assert!(matches!(
+            prepare_startup_with_admission(profile, false, false).unwrap(),
+            Startup::Idle
+        ));
+        assert_eq!(fs::read(&database).unwrap(), b"original");
+        assert!(matches!(
+            read_journal(profile).unwrap().unwrap().phase,
+            Phase::Staged
+        ));
+        assert!(matches!(
+            prepare_startup_with_admission(profile, false, true).unwrap(),
+            Startup::ApplyCredentials { .. }
+        ));
     }
 
     #[test]

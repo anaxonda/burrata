@@ -1186,7 +1186,9 @@ async fn factory_reset(
     })
     .await
     .map_err(|error| error.to_string())??;
-    app.request_restart();
+    if !request_staged_recovery_restart(&app, StagedRecoveryRestart::Reset) {
+        app.request_restart();
+    }
     Ok(())
 }
 
@@ -4092,6 +4094,10 @@ pub(crate) struct AppState {
     store: Arc<Store>,
     _profile_lock: backup_manager::ProfileLock,
     _armed_playback_session: Option<backup_manager::ArmedSession>,
+    #[cfg(target_os = "linux")]
+    qualified_recovery: bool,
+    #[cfg(target_os = "linux")]
+    staged_recovery_restart: std::sync::Mutex<Option<StagedRecoveryRestart>>,
     profile_dir: PathBuf,
     factory_reset_freeze: Arc<std::sync::Mutex<Option<storage::RestorePermit>>>,
     backup_manager: Arc<backup_manager::BackupManager>,
@@ -10926,7 +10932,7 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     let setup_witness = witness_stream.clone();
     #[cfg(target_os = "linux")]
-    let bootstrap = if ENABLE_HELD_RECOVERY_EXIT {
+    let bootstrap = if cfg!(feature = "recovery-package-qualification") {
         match recovery_supervisor_linux::enter() {
             Ok(recovery_supervisor_linux::Entry::Direct) => None,
             Ok(recovery_supervisor_linux::Entry::Child(bootstrap)) => Some(bootstrap),
@@ -11008,20 +11014,43 @@ pub fn run() {
             // restored database pair is never swapped under open writers.
             let profile_lock = backup_manager::acquire_profile_lock(&dir)
                 .map_err(std::io::Error::other)?;
-            // Arm under the profile lock before restore or any automatic work.
-            let (recovery, armed_playback_session) =
-                recovery_mode::classify_boot_marker(profile_lock.arm_session_marker());
+            // Claim before the fresh arm, while this child owns the profile lock.
             #[cfg(target_os = "linux")]
-            if let Some(bootstrap) = bootstrap {
-                let marker = armed_playback_session.as_ref().ok_or_else(|| {
-                    std::io::Error::other(recovery_mode::MARKER_STARTUP_FAILURE)
-                })?;
-                let stream = bootstrap.attach(marker.id())?;
+            let qualified_recovery = bootstrap.is_some();
+            #[cfg(not(target_os = "linux"))]
+            let qualified_recovery = false;
+            #[cfg(target_os = "linux")]
+            let binding = bootstrap
+                .map(|bootstrap| bootstrap.attach(profile_lock.previous_armed_session()?))
+                .transpose()?;
+            let (recovery, armed_playback_session) = if qualified_recovery {
+                recovery_mode::classify_boot_marker(profile_lock.arm_session_marker())
+            } else {
+                (recovery_mode::RecoveryMode::Normal, None)
+            };
+            #[cfg(target_os = "linux")]
+            let (recovery, restart) = if let Some((mut stream, accepted)) = binding {
+                recovery_supervisor_linux::Bootstrap::report_armed(
+                    &mut stream, armed_playback_session.as_ref().map(backup_manager::ArmedSession::id),
+                )?;
                 *setup_witness.lock().map_err(|_| std::io::Error::other("Recovery transport unavailable"))? = Some(stream);
-            }
+                if accepted.clean_previous && armed_playback_session.as_ref().is_some_and(|marker| {
+                    marker.previous == backup_manager::PreviousSession::Unclean
+                }) {
+                    (recovery_mode::RecoveryMode::Normal, accepted.restart)
+                } else {
+                    (recovery, None)
+                }
+            } else {
+                (recovery, None)
+            };
+            #[cfg(not(target_os = "linux"))]
+            let restart: Option<StagedRecoveryRestart> = None;
+            let admit_reset = !qualified_recovery || matches!(restart, Some(StagedRecoveryRestart::Reset));
+            let admit_restore = !qualified_recovery || matches!(restart, Some(StagedRecoveryRestart::Restore));
             let automatic_work = recovery.allows_automatic_work();
-            let reset_at_startup = factory_reset::prepare_startup(
-                &dir, backup_manager::pending_restore_exists(&dir).map_err(std::io::Error::other)?,
+            let reset_at_startup = factory_reset::prepare_startup_with_admission(
+                &dir, backup_manager::pending_restore_exists(&dir).map_err(std::io::Error::other)?, admit_reset,
             ).map_err(std::io::Error::other)?;
             // A browser extension updates independently of the desktop app.
             // Keep already registered standard hosts on this app's protocol;
@@ -11043,7 +11072,7 @@ pub fn run() {
             };
             let backup_staging = backup_staging::BackupStaging::open(&dir)?;
             backup_staging.cleanup_abandoned()?;
-            let restored_profile = backup_manager::apply_pending_restore_with_staging(&dir, &backup_staging)
+            let restored_profile = backup_manager::apply_pending_restore_with_admission(&dir, &backup_staging, admit_restore)
                 .map_err(std::io::Error::other)?;
             // Asset protocol grants are process-local. Restored playback can already
             // contain asset:// artwork URLs and skip the HTTPS cache command, so
@@ -11104,7 +11133,7 @@ pub fn run() {
                 store.library_write_barrier(),
             ).map_err(std::io::Error::other)?);
             let mut diagnostics=Vec::new();
-            if armed_playback_session.is_none() {
+            if qualified_recovery && armed_playback_session.is_none() {
                 diagnostics.push(recovery_mode::MARKER_STARTUP_FAILURE.to_owned());
                 log::warn!("{}", recovery_mode::MARKER_STARTUP_FAILURE);
             }
@@ -11528,7 +11557,7 @@ pub fn run() {
             if automatic_work {
                 playlist_enrichment::start(acquisition.clone());
             }
-            app.manage(AppState { discovery, autotag, store, organize_download_jobs: Arc::default(), _profile_lock: profile_lock, _armed_playback_session: armed_playback_session, profile_dir: dir, factory_reset_freeze: Arc::default(), backup_manager, import_drops, directory_browser, automation, playback, _system_media: system_media, #[cfg(target_os = "linux")] _mpris: mpris, local_audio, subsonic, jellyfin, webview_audio_transport, webview_audio_transcoder, acquisition, diagnostics: startup_diagnostics, browser, managed_provider_session, playback_provider_session_status, remote_playlists, preview_warmup_cancel:std::sync::Mutex::new(None), playback_resolution, startup_readiness, webview_identification: webview_identification::WebViewIdentification::default(), connections, artists, analysis, analysis_selection_jobs: analysis_selection::AnalysisSelectionJobs::new(), stream_analysis_selection_jobs: analysis_stream_selection::SelectedStreamAnalysisJobs::new(), loudness_analysis_jobs: Arc::default(), waveform_analysis_jobs: Arc::default(), history, playlist_watcher, provider_reads: Arc::new(provider_read_requests::ProviderReadRequests::default()), sort_availability_backfill, backup_frontend_preference_session_id });
+            app.manage(AppState { discovery, autotag, store, organize_download_jobs: Arc::default(), _profile_lock: profile_lock, _armed_playback_session: armed_playback_session, #[cfg(target_os = "linux")] qualified_recovery, #[cfg(target_os = "linux")] staged_recovery_restart: std::sync::Mutex::new(None), profile_dir: dir, factory_reset_freeze: Arc::default(), backup_manager, import_drops, directory_browser, automation, playback, _system_media: system_media, #[cfg(target_os = "linux")] _mpris: mpris, local_audio, subsonic, jellyfin, webview_audio_transport, webview_audio_transcoder, acquisition, diagnostics: startup_diagnostics, browser, managed_provider_session, playback_provider_session_status, remote_playlists, preview_warmup_cancel:std::sync::Mutex::new(None), playback_resolution, startup_readiness, webview_identification: webview_identification::WebViewIdentification::default(), connections, artists, analysis, analysis_selection_jobs: analysis_selection::AnalysisSelectionJobs::new(), stream_analysis_selection_jobs: analysis_stream_selection::SelectedStreamAnalysisJobs::new(), loudness_analysis_jobs: Arc::default(), waveform_analysis_jobs: Arc::default(), history, playlist_watcher, provider_reads: Arc::new(provider_read_requests::ProviderReadRequests::default()), sort_availability_backfill, backup_frontend_preference_session_id });
             startup_mark("setup.end");
             Ok(())
         })
@@ -11717,26 +11746,70 @@ pub fn run() {
         .expect("Cannot start Burrata")
         .run({
             #[cfg(target_os = "linux")]
-            let handler = held_recovery_exit_handler(witness_stream.lock().unwrap_or_else(|error| error.into_inner()).take());
+            let handler = held_recovery_exit_handler(witness_stream);
             #[cfg(not(target_os = "linux"))]
             let handler = held_recovery_exit_handler();
             handler
         });
 }
 
-// Keep product shutdown on the legacy path pending independent witness review.
-const ENABLE_HELD_RECOVERY_EXIT: bool = false;
+#[cfg(target_os = "linux")]
+pub(crate) use recovery_witness_linux::RestartIntent as StagedRecoveryRestart;
+
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone, Copy)]
+pub(crate) enum StagedRecoveryRestart {
+    Restore,
+    Reset,
+}
+
+pub(crate) fn request_staged_recovery_restart(
+    app: &tauri::AppHandle,
+    intent: StagedRecoveryRestart,
+) -> bool {
+    #[cfg(target_os = "linux")]
+    if let Some(state) = app.try_state::<AppState>() {
+        if state.qualified_recovery {
+            let mut staged = state
+                .staged_recovery_restart
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if staged.is_none() {
+                *staged = Some(intent);
+            }
+            drop(staged);
+            app.exit(0);
+            return true;
+        }
+    }
+    let _ = (app, intent);
+    false
+}
 
 fn held_recovery_exit_handler(
-    #[cfg(target_os = "linux")] mut witness: Option<std::os::unix::net::UnixStream>,
+    #[cfg(target_os = "linux")] witness: Arc<
+        std::sync::Mutex<Option<std::os::unix::net::UnixStream>>,
+    >,
 ) -> impl FnMut(&tauri::AppHandle, tauri::RunEvent) {
     use graceful_exit::{ExitFailure, ExitRequest, ExitRequestGate, ExitWork};
 
     let gate = Arc::new(std::sync::Mutex::new(ExitRequestGate::default()));
     move |app, event| match event {
-        tauri::RunEvent::ExitRequested { code, api, .. }
-            if ENABLE_HELD_RECOVERY_EXIT && code != Some(tauri::RESTART_EXIT_CODE) =>
-        {
+        tauri::RunEvent::ExitRequested { code, api, .. } => {
+            // Tauri runs setup after constructing this event handler.
+            #[cfg(target_os = "linux")]
+            let supervised = app
+                .try_state::<AppState>()
+                .is_some_and(|state| state.qualified_recovery);
+            #[cfg(not(target_os = "linux"))]
+            let supervised = false;
+            if !supervised {
+                return;
+            }
+            if code == Some(tauri::RESTART_EXIT_CODE) {
+                api.prevent_exit();
+                return;
+            }
             #[cfg(target_os = "linux")]
             let requested_ns = recovery_witness_linux::monotonic_ns();
             let request = gate
@@ -11752,9 +11825,10 @@ fn held_recovery_exit_handler(
             }
             let state = app.state::<AppState>();
             #[cfg(target_os = "linux")]
-            let (supervised, mut witness) = {
-                let supervised = witness.is_some();
+            let mut witness = {
                 let witness = witness
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
                     .take()
                     .map(|stream| {
                         let marker = state
@@ -11765,11 +11839,20 @@ fn held_recovery_exit_handler(
                         let request = recovery_witness_linux::ExitRequestFrame::first_at(
                             marker.id(),
                             requested_ns,
-                        );
+                        )
+                        .with_restart(if code == Some(0) {
+                            state
+                                .staged_recovery_restart
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .take()
+                        } else {
+                            None
+                        });
                         Ok::<_, ExitFailure>((request, stream))
                     })
                     .transpose();
-                (supervised, witness)
+                witness
             };
             let attempt = state.playback.begin_native_ingress_drain();
             let app = app.clone();
@@ -11801,6 +11884,22 @@ fn held_recovery_exit_handler(
                                 #[cfg(target_os = "linux")]
                                 let deadline = drained.deadline();
                                 let state = worker_app.state::<AppState>();
+                                #[cfg(target_os = "linux")]
+                                let checkpoint_committed =
+                                    match recovery_supervisor_linux::exit_fault() {
+                                        Ok(recovery_supervisor_linux::ExitFault::None) => state
+                                            .playback
+                                            .final_checkpoint_after_drain(drained)
+                                            .is_ok(),
+                                        Ok(recovery_supervisor_linux::ExitFault::WithholdWork) => {
+                                            // Keep the result channel alive past the shared cutoff.
+                                            std::thread::sleep(graceful_exit::EXIT_BUDGET);
+                                            return;
+                                        }
+                                        Ok(recovery_supervisor_linux::ExitFault::FinalWrite)
+                                        | Err(_) => false,
+                                    };
+                                #[cfg(not(target_os = "linux"))]
                                 let checkpoint_committed =
                                     state.playback.final_checkpoint_after_drain(drained).is_ok();
                                 let shutdown_complete = shutdown_playback_helpers(&state);
