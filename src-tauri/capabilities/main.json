@@ -24,6 +24,7 @@
     "allow-get-playing-track-detections",
     "allow-get-saved-track-detections",
     "allow-list-track-bookmarks",
+    "allow-list-release-owned-tracks",
     "allow-local-ownership",
     "allow-filter-owned-for-download",
     "allow-create-track-bookmark",

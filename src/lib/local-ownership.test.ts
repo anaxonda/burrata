@@ -1,3 +1,7 @@
+import albumOwnershipSource from "./album-ownership.svelte.ts?raw";
+import manifest from "../../src-tauri/build.rs?raw";
+import handlers from "../../src-tauri/src/lib.rs?raw";
+import capability from "../../src-tauri/capabilities/main.json";
 import { describe, expect, it, vi } from "vitest";
 import { createOwnershipCache, ownedTrackIds, partitionAlbumDownload } from "./local-ownership";
 import type { Track } from "./types";
@@ -38,4 +42,13 @@ describe("ownership reads", () => {
     expect(result.owned).toEqual([items[2]]);
     expect(result.remaining).toEqual([items[0], items[1], items[3]]);
   });
+});
+
+it("registers the exact release ownership command for the catalog album view", () => {
+  const command = "list_release_owned_tracks";
+  expect(albumOwnershipSource).toContain(`"${command}"`);
+  expect(manifest.match(/^    "list_release_owned_tracks",$/gm)).toHaveLength(1);
+  expect(handlers).toContain(`async fn ${command}(`);
+  expect(handlers.match(/^            list_release_owned_tracks,$/gm)).toHaveLength(1);
+  expect(capability.permissions.filter(permission => permission === "allow-list-release-owned-tracks")).toHaveLength(1);
 });

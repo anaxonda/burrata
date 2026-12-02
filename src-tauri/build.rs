@@ -95,6 +95,7 @@ const COMMANDS: &[&str] = &[
     "get_playing_track_detections",
     "get_saved_track_detections",
     "list_track_bookmarks",
+    "list_release_owned_tracks",
     "local_ownership",
     "filter_owned_for_download",
     "create_track_bookmark",
