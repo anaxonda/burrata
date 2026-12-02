@@ -122,6 +122,20 @@ describe("AlbumDetailView", () => {
     expect(Boolean(target.querySelector('[aria-label="Search album Example Album on Soulseek"]'))).toBe(available);
   });
 
+  it("shows a safe message when Soulseek search from More fails", async () => {
+    const privateDetail = "fixture-provider-error: /private/provider/fixture.flac";
+    const onSearchAlbumSoulseek = vi.fn().mockRejectedValue(new Error(privateDetail));
+    const target = render({ onSearchAlbumSoulseek, soulseekSearchAvailable: true });
+    const more = target.querySelector<HTMLDetailsElement>(".more-menu")!;
+    more.querySelector("summary")!.click();
+    more.querySelector<HTMLButtonElement>('[aria-label="Search album Example Album on Soulseek"]')!.click();
+    await settle();
+
+    expect(onSearchAlbumSoulseek).toHaveBeenCalledOnce();
+    expect(target.textContent).not.toContain(privateDetail);
+    expect(target.querySelector(".album-action-status")?.textContent).toBe("Could not open Soulseek album search.");
+  });
+
   it("resolves full canonical scope for album-wide play, queue, and download despite a one-row page", async () => {
     const resolveAlbumTracks = vi.fn(async () => [trackB, trackA]);
     const onPlayAlbum = vi.fn(); const onQueueAlbum = vi.fn(); const onDownloadAlbum = vi.fn();

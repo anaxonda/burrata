@@ -237,7 +237,7 @@
   async function searchSoulseek() {
     if (!onSearchAlbumSoulseek || !soulseekSearchAvailable) return;
     try { await onSearchAlbumSoulseek(); localActionStatus = "Opened Soulseek album search."; if (moreMenu) moreMenu.open = false; }
-    catch (failure) { if (!destroyed) localActionStatus = `Soulseek album search failed: ${failure instanceof Error ? failure.message : String(failure)}`; }
+    catch { if (!destroyed) localActionStatus = "Could not open Soulseek album search."; }
   }
   async function runAlbumCallback(label: string, callback: (tracks: Track[]) => unknown | Promise<unknown>) {
     localActionStatus = "";
