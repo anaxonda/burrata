@@ -1,5 +1,6 @@
 from pathlib import Path
 import os
+import runpy
 import subprocess
 import sys
 import unittest
@@ -54,6 +55,36 @@ class HeldHosted(unittest.TestCase):
             project(raw, terminal=False)
         with self.assertRaisesRegex(ValueError, "track-info-receipt"):
             project(raw, runtime_stage_absent=False)
+
+    def test_failure_projects_only_owned_allowlisted_panel_phase(self):
+        labels = runpy.run_path(str(HERE / "runtime/f58_readiness_checkpoint.review.py"))["PHASES"]
+        self.assertEqual(hosted.PANEL_FAILURE_PHASES, set(labels))
+        raw = {"passed": False, "ownedUnitCollected": True, "ownedStageRemoved": False,
+               "panelEvidence": {"panelBTitleShowing": None, "panelClosed": None},
+               "bootstrapEvidence": {"bootstrapGate": "panel-actor"}, "stoppedState": "unavailable"}
+        pins = {"files": {"usr/bin/burrata": "b"*64}}
+
+        def project(changes, terminal=True):
+            return hosted.project_failure(raw | changes, {}, pins, "fixture.service",
+                                          terminal=terminal, runtime_stage_absent=False)
+
+        for label in labels:
+            with self.subTest(label=label):
+                result = project({"lastPhase": label})
+                self.assertEqual(result["lastPhase"], label)
+                self.assertEqual(result["bootstrapGate"], "panel-actor")
+                self.assertTrue(result["ownedUnitCollected"])
+                self.assertFalse(result["runtimeStageRemoved"])
+                self.assertFalse(result["packageStageRemoved"])
+        for label in (None, 1, [], {}, "unreported", "private-app-bootstrap", "receipt-validation",
+                      "track-info-selection\n", "track-info-selection-decoy"):
+            with self.subTest(label=label):
+                self.assertNotIn("lastPhase", project({"lastPhase": label}))
+        valid = {"lastPhase": labels[0]}
+        self.assertNotIn("lastPhase", project(valid, terminal=False))
+        for invalid in ({"ownedUnitCollected": False}, {"ownedUnitCollected": 1},
+                        {"ownedStageRemoved": True}, {"passed": True}):
+            self.assertNotIn("lastPhase", project(valid | invalid))
 
     def test_runtime_entry_refuses_unapproved_mode(self):
         result = subprocess.run(["bash", str(HERE / "private-runtime.sh")], env={},

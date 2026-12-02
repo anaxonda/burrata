@@ -23,6 +23,24 @@ STAGE = Path("/var/tmp")
 ARTIFACT = 15628904070
 SOURCE_RUN = 46920303988
 GIB = 1024**3
+PANEL_FAILURE_PHASES = frozenset((
+    "track-info-ax-bind",
+    "track-info-x-window",
+    "track-info-private-focus",
+    "track-info-b-activated",
+    "track-info-b-root",
+    "track-info-b-panel",
+    "track-info-b-projection",
+    "track-info-b-stale",
+    "track-info-b-file",
+    "track-info-b-queue",
+    "track-info-b-ready",
+    "track-info-b-post-focus",
+    "track-info-selection",
+    "track-info-title",
+    "track-info-pre-dispatch",
+    "track-info-escape",
+))
 
 
 def hosted_admission(env):
@@ -93,11 +111,17 @@ def project_failure(raw, custody, pins, unit, *, terminal, runtime_stage_absent)
     fixed_bootstrap = project_bootstrap((startup.get("bootstrapGate"),),
                                         (startup.get("lastStartupPhase"), startup.get("processOutcome")))
     stopped = raw.get("stoppedState") if isinstance(raw, dict) and terminal is True else None
+    phase = {}
+    if (terminal is True and isinstance(raw, dict) and raw.get("passed") is False
+            and raw.get("ownedUnitCollected") is True and raw.get("ownedStageRemoved") is False):
+        label = raw.get("lastPhase")
+        if type(label) is str and label in PANEL_FAILURE_PHASES:
+            phase["lastPhase"] = label
     return {"schema": "burrata.hosted-track-info.v1", **custody, "unit": unit,
             "binarySha256": pins["files"]["usr/bin/burrata"], "passed": False,
             "ownedUnitCollected": terminal is True, "runtimeStageRemoved": runtime_stage_absent is True,
             "packageStageRemoved": False, "stoppedState": stopped if stopped in ("unchanged", "drift") else "unavailable",
-            **evidence, **fixed_bootstrap}
+            **evidence, **fixed_bootstrap, **phase}
 
 
 def consume_after_review(archive, metadata, result):
