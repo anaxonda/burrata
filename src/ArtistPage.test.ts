@@ -218,16 +218,24 @@ describe("ArtistPage", () => {
     ["available", "No Last.fm top tracks to display for this artist."],
   ])("shows the specific Last.fm empty state for %s", async (status, message) => {
     const ref = artist("lastfm-coverage-artist", "Fixture Artist");
+    const getArtistProfile = vi.fn(async () => ({
+      ...profile(ref),
+      sourceCoverage: [{ provider: "lastfm", status, detail: "" }],
+    }));
     const target = render({
-      initialArtistRef: ref.artist,
-      initialSection: "overview",
-      getArtistProfile: async () => ({
-        ...profile(ref),
-        sourceCoverage: [{ provider: "lastfm", status, detail: "" }],
-      }),
+      initialArtistRef: ref.artist, initialSection: "overview", getArtistProfile,
     });
     await settle();
     expect(target.querySelector(".top-tracks")?.textContent).toContain(message);
+    const retry = [...target.querySelectorAll<HTMLButtonElement>(".top-tracks button")]
+      .find(button => button.textContent === "Retry Last.fm");
+    if (status === "unavailable") {
+      retry!.click();
+      await settle();
+      expect(getArtistProfile).toHaveBeenCalledTimes(2);
+    } else {
+      expect(retry).toBeUndefined();
+    }
   });
 
   it("saves a verified complete release when its album card has no reported track count", async () => {

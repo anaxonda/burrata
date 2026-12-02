@@ -30,6 +30,26 @@ const PROVIDERS: &[&str] = &[
     "monochrome",
 ];
 
+struct NavigationSources<'a> {
+    store: &'a crate::storage::Store,
+    artists: &'a crate::artists::ArtistService,
+    connections: &'a std::sync::Arc<crate::connections::ConnectionManager>,
+    remote_playlists: Option<&'a crate::remote_playlists::RemotePlaylistService>,
+    discovery: Option<&'a crate::discovery::DiscoveryService>,
+}
+
+impl<'a> From<&'a AppState> for NavigationSources<'a> {
+    fn from(state: &'a AppState) -> Self {
+        Self {
+            store: &state.store,
+            artists: &state.artists,
+            connections: &state.connections,
+            remote_playlists: Some(&state.remote_playlists),
+            discovery: Some(&state.discovery),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Suggestion {
@@ -102,7 +122,7 @@ async fn bounded<T>(
 }
 
 async fn candidates(
-    state: &AppState,
+    state: &NavigationSources<'_>,
     provider: &str,
     query: &str,
 ) -> Result<(Vec<ArtistSearchResult>, bool), String> {
@@ -113,7 +133,10 @@ async fn candidates(
         "spotify" => {
             let rows = bounded(
                 "Spotify artist search",
-                state.remote_playlists.navigation_artist_search(query),
+                state
+                    .remote_playlists
+                    .ok_or("Spotify is unavailable")?
+                    .navigation_artist_search(query),
             )
             .await?;
             let complete = rows.len() < 5;
@@ -129,18 +152,21 @@ async fn candidates(
         "bandcamp" => {
             let page = bounded(
                 "Bandcamp artist search",
-                state.discovery.search_source(
-                    DiscoveryRequest {
-                        query: query.into(),
-                        source_ids: vec![provider.into()],
-                        kinds: vec!["artist".into()],
-                        cursor: None,
-                        limit: Some(5),
-                        isrc: None,
-                        exact_video_url: false,
-                    },
-                    provider,
-                ),
+                state
+                    .discovery
+                    .ok_or("Bandcamp is unavailable")?
+                    .search_source(
+                        DiscoveryRequest {
+                            query: query.into(),
+                            source_ids: vec![provider.into()],
+                            kinds: vec!["artist".into()],
+                            cursor: None,
+                            limit: Some(5),
+                            isrc: None,
+                            exact_video_url: false,
+                        },
+                        provider,
+                    ),
             )
             .await?;
             if !page.warnings.is_empty() && page.results.is_empty() {
@@ -201,7 +227,7 @@ pub(crate) async fn suggestions(
     provider: &str,
     query: &str,
 ) -> Result<Vec<Suggestion>, String> {
-    Ok(candidates(state, provider, query)
+    Ok(candidates(&NavigationSources::from(state), provider, query)
         .await?
         .0
         .into_iter()
@@ -209,7 +235,7 @@ pub(crate) async fn suggestions(
         .filter(|row| row.artist_type.as_deref() != Some("Label"))
         .map(|row| {
             let verified_links =
-                catalog_artist_crosswalk::cached_musicbrainz(&state.store, &row.artist)
+                catalog_artist_crosswalk::cached_musicbrainz(state.store, &row.artist)
                     .into_iter()
                     .collect();
             Suggestion {
@@ -272,7 +298,10 @@ fn spotify_releases(
         .collect()
 }
 
-async fn evidence(state: &AppState, artist: &ArtistRef) -> Result<CachedEvidence, String> {
+async fn evidence(
+    state: &NavigationSources<'_>,
+    artist: &ArtistRef,
+) -> Result<CachedEvidence, String> {
     let provider = artist.provider.as_str();
     let mut catalog = CatalogEvidence::default();
     let mut is_label = false;
@@ -283,6 +312,7 @@ async fn evidence(state: &AppState, artist: &ArtistRef) -> Result<CachedEvidence
                     "Spotify artist releases",
                     state
                         .remote_playlists
+                        .ok_or("Spotify is unavailable")?
                         .navigation_artist_releases(&artist.id),
                 )
                 .await?,
@@ -310,7 +340,7 @@ async fn evidence(state: &AppState, artist: &ArtistRef) -> Result<CachedEvidence
             if provider == "youtube-music" {
                 for item in items.iter_mut().take(100) {
                     if let Some(cached) = crate::youtube_music::catalog::cached_release_tracks(
-                        &state.store,
+                        state.store,
                         &item.release.id,
                     ) {
                         if item.track_count.is_none() {
@@ -367,7 +397,10 @@ async fn evidence(state: &AppState, artist: &ArtistRef) -> Result<CachedEvidence
     Ok(CachedEvidence { is_label, catalog })
 }
 
-async fn check_musicbrainz_name_uniqueness(state: &AppState, seed: &Seed) -> Result<bool, String> {
+async fn check_musicbrainz_name_uniqueness(
+    state: &NavigationSources<'_>,
+    seed: &Seed,
+) -> Result<bool, String> {
     let (rows, complete) = bounded(
         "MusicBrainz artist name search",
         state.artists.navigation_musicbrainz_name_search(&seed.name),
@@ -418,7 +451,7 @@ fn referenced_artists(provider: &str, seed: &Seed) -> Vec<ArtistRef> {
 }
 
 async fn gather_provider_candidates(
-    state: &AppState,
+    state: &NavigationSources<'_>,
     seed: &Seed,
     provider: &str,
     write_cache: bool,
@@ -535,7 +568,7 @@ async fn gather_provider_candidates(
 }
 
 fn include_linked_catalogs(
-    state: &AppState,
+    state: &NavigationSources<'_>,
     anchor: &ArtistRef,
     target_provider: &str,
     catalog: &mut CatalogEvidence,
@@ -567,6 +600,8 @@ pub(crate) async fn resolve(
     mut seed: Seed,
     provider: String,
 ) -> Result<Resolution, String> {
+    let sources = NavigationSources::from(state);
+    let state = &sources;
     if !provider_identity(&seed.artist.provider, &seed.artist.id)
         || !PROVIDERS.contains(&provider.as_str())
         || seed.artist.provider == provider
@@ -720,13 +755,43 @@ pub(crate) async fn preview_artist_links(
     anchor: ArtistRef,
     custom_settings: Option<ArtistLinkingSettings>,
 ) -> Result<ArtistLinkPreview, String> {
+    preview_from_sources(
+        &NavigationSources::from(state),
+        anchor,
+        custom_settings,
+        PROVIDERS,
+    )
+    .await
+}
+
+async fn preview_from_sources(
+    state: &NavigationSources<'_>,
+    anchor: ArtistRef,
+    settings: Option<ArtistLinkingSettings>,
+    providers: &[&str],
+) -> Result<ArtistLinkPreview, String> {
+    crate::storage::with_read_only_catalog_request(evaluate_preview(
+        state, anchor, settings, providers,
+    ))
+    .await
+}
+
+async fn evaluate_preview(
+    state: &NavigationSources<'_>,
+    anchor: ArtistRef,
+    custom_settings: Option<ArtistLinkingSettings>,
+    requested_providers: &[&str],
+) -> Result<ArtistLinkPreview, String> {
     if !provider_identity(&anchor.provider, &anchor.id) {
         return Err("Invalid anchor artist identity".into());
     }
     let seed = if anchor.provider == "spotify" {
         let page = bounded(
             "Spotify artist profile",
-            state.remote_playlists.browse_artist(&anchor.id, None),
+            state
+                .remote_playlists
+                .ok_or("Spotify is unavailable")?
+                .browse_artist(&anchor.id, None),
         )
         .await?;
         Seed {
@@ -773,7 +838,7 @@ pub(crate) async fn preview_artist_links(
         }
     };
     let overrides = state.store.artist_overrides(&anchor)?;
-    let target_providers = PROVIDERS
+    let target_providers = requested_providers
         .iter()
         .copied()
         .filter(|provider| *provider != anchor.provider)
@@ -920,8 +985,105 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn preview_artist_links_keeps_cold_provider_reads_out_of_storage() {
+        use axum::{routing::get, Json, Router};
+        use std::sync::Arc;
+
+        const MBID: &str = "11111111-1111-4111-8111-111111111111";
+        const MONO_ID: &str = "123456789012345678";
+        let app = Router::new()
+            .route("/ws/2/artist/{id}", get(|| async {
+                Json(json!({"id":MBID,"name":"Javier Ruibal","relations":[
+                    {"type":"discogs","url":{"resource":"https://www.discogs.com/artist/643508"}}
+                ]}))
+            }))
+            .route("/ws/2/artist", get(|| async {
+                Json(json!({"count":1,"artists":[{"id":MBID,"name":"Javier Ruibal"}]}))
+            }))
+            .route("/ws/2/release-group", get(|| async {
+                Json(json!({"release-group-count":1,"release-groups":[{
+                    "id":"22222222-2222-4222-8222-222222222222",
+                    "title":"Padre Coraje","primary-type":"Album","first-release-date":"2002"
+                }]}))
+            }))
+            .route("/search/artists", get(|| async {
+                Json(json!({"artists":[{"artistId":MONO_ID,"displayName":"Javier Ruibal"}]}))
+            }))
+            .route("/artists/{id}", get(|| async {
+                Json(json!({"artist":{"artistId":MONO_ID,"displayName":"Javier Ruibal"},
+                    "albums":[{"releaseId":"223456789012345678","title":"Padre Coraje","releaseType":"ALBUM",
+                        "artists":[{"artistId":MONO_ID,"displayName":"Javier Ruibal"}]}]}))
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.sqlite");
+        let store = Arc::new(Store::open(&db).unwrap());
+        store
+            .set_provider_cache(
+                "artists.profile.musicbrainz",
+                MBID,
+                &json!({"expired":true}),
+                0,
+            )
+            .unwrap();
+        let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
+        let mut artists = crate::artists::ArtistService::new(store.clone()).unwrap();
+        artists.use_artist_fixture_endpoints(&origin);
+        let sources = NavigationSources {
+            store: &store,
+            artists: &artists,
+            connections: &connections,
+            remote_playlists: None,
+            discovery: None,
+        };
+        let anchor = ArtistRef {
+            provider: "musicbrainz".into(),
+            id: MBID.into(),
+        };
+        let read =
+            rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        let snapshot = || {
+            let rows = |sql| {
+                let mut query = read.prepare(sql).unwrap();
+                let mapped = query.query_map([], |row| row.get::<_, String>(0)).unwrap();
+                mapped.collect::<rusqlite::Result<Vec<_>>>().unwrap()
+            };
+            [
+                rows("SELECT json_array(namespace,key,payload,expires_at) FROM provider_cache ORDER BY namespace,key"),
+                rows("SELECT json_array(provider,provider_artist_id,artist_id,updated_at) FROM artist_mappings ORDER BY provider,provider_artist_id"),
+                rows("SELECT json_array(source_provider,source_id,target_provider,target_id,automatic_evidence) FROM artist_manual_links ORDER BY source_provider,source_id,target_provider"),
+                rows("SELECT json_array(first_provider,first_id,second_provider,second_id) FROM artist_manual_unlinks ORDER BY first_provider,first_id,second_provider,second_id"),
+            ]
+        };
+        let before = snapshot();
+        let preview = preview_from_sources(&sources, anchor.clone(), None, &["monochrome"])
+            .await
+            .unwrap();
+        assert!(preview.unavailable_providers.is_empty());
+        let [candidate] = preview.providers["monochrome"].as_slice() else {
+            panic!("Expected one real provider candidate");
+        };
+        assert_eq!(candidate.balanced, "link:R1");
+        assert!(candidate.catalog_available);
+        assert_eq!(snapshot(), before);
+
+        artists
+            .get_artist_profile(&anchor, &ArtistCredentials::default())
+            .await
+            .unwrap();
+        let after = snapshot();
+        assert!(after[0].len() > before[0].len());
+        assert!(after[1].len() > before[1].len());
+        server.abort();
+    }
+
     #[test]
-    fn preview_candidates_performs_zero_database_writes() {
+    fn preview_candidates_reports_preset_decisions() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
         let anchor = ArtistRef {

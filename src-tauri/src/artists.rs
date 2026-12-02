@@ -266,6 +266,12 @@ impl ArtistService {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn use_artist_fixture_endpoints(&mut self, origin: &str) {
+        self.endpoints.musicbrainz = format!("{origin}/ws/2");
+        self.endpoints.monochrome = origin.to_owned();
+    }
+
     async fn get_json(
         &self,
         namespace: &str,

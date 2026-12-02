@@ -104,6 +104,7 @@
   let searchHasMore = $state(false);
   let selectedArtist = $state<ArtistSearchResult | null>(null);
   let profile = $state<ArtistProfile | null>(null);
+  let lastfmRetryGeneration = $state<number>();
   const bandcampLabel = $derived(selectedArtist?.artist.provider === "bandcamp" && selectedArtist.artistType === "Label");
   type TopProvider = "youtube-music" | "spotify" | "lastfm";
   let topChoice = $state<TopProvider | null>(null);
@@ -1640,6 +1641,21 @@
   }
 
   function message(cause: unknown): string { return cause instanceof Error ? cause.message : String(cause); }
+  async function retryLastfmProfile() {
+    const artist = selectedArtist?.artist;
+    const generation = requestGeneration;
+    if (!artist || lastfmRetryGeneration === generation) return;
+    lastfmRetryGeneration = generation;
+    try {
+      const refreshed = await getArtistProfile(artist);
+      if (generation === requestGeneration && !navigationDestroyed) profile = refreshed;
+    } catch {
+      // The existing unavailable state remains available for another retry.
+    } finally {
+      if (lastfmRetryGeneration === generation) lastfmRetryGeneration = undefined;
+    }
+  }
+
   const bandcampUnavailable = "Couldn't read this Bandcamp page. Open it in the browser or retry.";
   function friendlyProfileError(cause: unknown, artist: ArtistSearchResult | null): string {
     if (typeof cause === "object" && cause !== null) {
@@ -1809,7 +1825,10 @@
           {#if topProvider === "lastfm" && lastfmCoverage?.status === "not configured"}
             <p class="muted">Connect Last.fm in Settings to load top tracks.</p>
           {:else if topProvider === "lastfm" && lastfmCoverage?.status === "unavailable"}
-            <p class="muted">Last.fm profile details could not be loaded for this artist.</p>
+            <p class="muted">Last.fm profile details could not be loaded for this artist.
+              <button type="button" disabled={lastfmRetryGeneration !== undefined}
+                onclick={() => void retryLastfmProfile()}>Retry Last.fm</button>
+            </p>
           {:else if topProvider === "lastfm"}
             <p class="muted">No Last.fm top tracks to display for this artist.</p>
           {:else}
