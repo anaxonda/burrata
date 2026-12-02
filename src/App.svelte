@@ -8966,11 +8966,37 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         let classicalTarget:ResolvedClassicalTarget|null=null;
         const beforeRestoration = routeRestorationEpoch;
         const beforeRelease = searchReleaseRequest;
+        let restoredHistoryContent = false;
         const main = document.querySelector<HTMLElement>("#main-content");
+        const destinationShell = () => {
+          switch (view) {
+            case "artist": return spotifyArtistId || spotifyAlbumId ? ".spotify-artist" : ".artist-page";
+            case "charts":
+            case "collections":
+            case "favorites": return ".workspace .track-area";
+            case "directory-browser": return ".directory-browser";
+            case "downloads": return "section.queue";
+            case "history": return ".history-page";
+            case "library": return mediaServerScope ? ".subsonic-library"
+              : libraryBrowser.tab !== "tracks" || libraryBrowser.entity ? ".library-browser"
+              : ".workspace .track-area";
+            case "radio": return ".radio-page";
+            case "search": return searchRelease ? ".release-view" : ".search-panel";
+            case "settings": return "section.settings";
+            case "source-browser": return remotePlaylistUrl ? ".remote-playlist-detail"
+              : provider === "spotify" || provider === "youtube"
+                ? remoteOwner ? ".remote-playlists" : ".provider-search-fallback"
+                : ".presets";
+            default: return null;
+          }
+        };
         const markFirstContent = () => {
           if (firstContentMs !== undefined || disposed || activeUiNavigationRequest !== request.requestId ||
               !main?.isConnected || main.dataset.view !== targetView || view !== targetView ||
-              showFullNowPlaying || showFullscreenLyrics || !main.firstElementChild) return;
+              showFullNowPlaying || showFullscreenLyrics) return;
+          const selector = destinationShell();
+          const shell = selector && main.querySelector(selector);
+          if (!shell || shell.closest("[hidden], [inert]")) return;
           switch (target.kind) {
             case "view":
               if (target.settingsCategory !== undefined && settingsCategory !== target.settingsCategory) return;
@@ -8985,7 +9011,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
                   artistSection !== (target.catalogArtistSection ?? "overview") || spotifyArtistId || spotifyAlbumId) return;
               break;
             case "catalog_release":
-              if (searchReleaseRequest === beforeRelease || !main.querySelector(".release-view") ||
+              if (searchReleaseRequest === beforeRelease ||
                   searchRelease?.release.provider !== target.catalogRelease?.provider ||
                   searchRelease?.release.id !== target.catalogRelease?.id) return;
               break;
@@ -9005,6 +9031,19 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             case "history":
               if (!historyRoute || routeRestorationEpoch !== beforeRestoration + 1 ||
                   collectionId !== historyRoute.collectionId || provider !== historyRoute.provider) return;
+              if (historyRoute.importId && (!restoredHistoryContent || activeBrowserImport?.id !== historyRoute.importId)) return;
+              if (historyRoute.chartId && (!restoredHistoryContent || chart?.id !== historyRoute.chartId)) return;
+              if (historyRoute.view === "source-browser" &&
+                  (remoteOwner !== (historyRoute.remoteOwner ?? "") || remotePlaylistUrl !== (historyRoute.remotePlaylistUrl ?? ""))) return;
+              if (historyRoute.view === "artist" &&
+                  (!restoredHistoryContent || spotifyArtistId !== (historyRoute.spotifyArtistId ?? "") ||
+                   spotifyAlbumId !== (historyRoute.spotifyAlbumId ?? "") ||
+                   activeArtistRef?.provider !== historyRoute.artistRef?.provider ||
+                   activeArtistRef?.id !== historyRoute.artistRef?.id || artistSection !== historyRoute.artistSection)) return;
+              if (historyRoute.view === "search" &&
+                  (historyRoute.searchReleaseSnapshotKey || historyRoute.searchNavigationSnapshotKey) &&
+                  (!restoredHistoryContent || searchNavigationSnapshotKey?.startsWith("expired:"))) return;
+              if (historyRoute.view === "directory-browser" && historyRoute.directorySnapshot && !restoredHistoryContent) return;
               break;
           }
           firstContentMs = performance.now();
@@ -9128,6 +9167,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             } else {
               if (!historyRoute || !["back","forward"].includes(target.historyDirection)) throw new Error("History destination unavailable");
               if (!await travelRoute(target.historyDirection)) throw new Error("History restoration did not finish");
+              restoredHistoryContent = true;
               expectedNavigation = navigationRequest;
               if (routeRestorationEpoch !== beforeRestoration + 1 || collectionId !== historyRoute.collectionId || provider !== historyRoute.provider || (view === "source-browser" && remotePlaylistUrl !== (historyRoute.remotePlaylistUrl ?? ""))) throw new Error("History restoration was superseded");
             }
