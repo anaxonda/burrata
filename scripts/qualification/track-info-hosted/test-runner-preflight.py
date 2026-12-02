@@ -1,3 +1,4 @@
+from contextlib import redirect_stdout
 import hashlib
 import io
 from pathlib import Path
@@ -12,6 +13,7 @@ from urllib.request import Request
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import runner_preflight as runner
+import mounted_imports as mounted
 
 FETCH = runpy.run_path(str(HERE / "artifact-archive.py"))
 
@@ -24,7 +26,9 @@ class Response(io.BytesIO):
 class Preflight(unittest.TestCase):
     def test_jammy_capabilities_and_fixed_fails(self):
         for fail, expected in ((None, None), ("os", "runner-os"), ("dependency", "runner-dependency"),
-                               ("bwrap", "runner-bwrap"), ("gi", "runner-runtime-capability"),
+                               ("bwrap", "runner-bwrap"), ("mount", "runner-probe-mount"),
+                               ("malformed", "runner-probe-process"),
+                               *((code.decode().strip(), code.decode().strip()) for code in sorted(runner.PROBE_FAILURES)),
                                ("user", "runner-user-manager")):
             with self.subTest(fail=fail), tempfile.TemporaryDirectory() as temp:
                 path = Path(temp) / "os-release"
@@ -33,9 +37,15 @@ class Preflight(unittest.TestCase):
                 def command(argv, **options):
                     calls.append(argv)
                     if ((fail == "bwrap" and argv[-1] == "/usr/bin/true")
-                            or (fail == "gi" and argv[-1] == "/input/mounted_imports.py")
+                            or (fail == "mount" and "/usr/bin/test" in argv)
                             or (fail == "user" and argv[0] == "/usr/bin/systemctl")):
                         raise subprocess.CalledProcessError(1, argv)
+                    if argv[-1] == "/input/mounted_imports.py" and "/usr/bin/python3" in argv:
+                        if fail == "malformed":
+                            return SimpleNamespace(returncode=1, stdout=b"runner-probe-x11\nextra\n")
+                        if expected and expected.encode() + b"\n" in runner.PROBE_FAILURES:
+                            return SimpleNamespace(returncode=1, stdout=expected.encode() + b"\n")
+                        return SimpleNamespace(returncode=0, stdout=b"runner-probe-passed\n")
                     value = (b"/usr/libexec/at-spi2-registryd\n" if argv[-1] == "at-spi2-core" else
                              b"/usr/share/tesseract-ocr/5/tessdata/eng.traineddata\n"
                              if argv[-1] == "tesseract-ocr-eng" else b"")
@@ -48,10 +58,24 @@ class Preflight(unittest.TestCase):
                         check()
                 else:
                     check()
+                    base = next(argv[:-1] for argv in calls if argv[-1] == "/usr/bin/true")
+                    self.assertEqual(calls[-1][:-4], calls[-2][:-3])
+                    self.assertEqual(calls[-1][:len(base)], base)
                     self.assertIn("--unshare-all", calls[-1])
                     self.assertIn("--ro-bind", calls[-1])
                     self.assertEqual(calls[-1][-1], "/input/mounted_imports.py")
                     self.assertTrue(any("stage-python.sh" in argv[1] for argv in calls if len(argv) > 1))
+
+    def test_probe_reports_first_fixed_failure_without_exception_details(self):
+        def fail():
+            raise RuntimeError("/private/decoy")
+        def later():
+            self.fail("later phase ran")
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = mounted.probe((("runner-probe-x11", fail), ("runner-probe-imports", later)))
+        self.assertEqual(code, 1)
+        self.assertEqual(output.getvalue(), "runner-probe-x11\n")
 
     def test_secret_is_not_copied_to_https_redirect(self):
         request = Request(FETCH["URL"])

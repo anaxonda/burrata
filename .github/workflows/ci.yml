@@ -859,7 +859,7 @@ jobs:
     timeout-minutes: 16
     env:
       TRACK_INFO_REVIEWED_SHA: ${{ github.sha }}
-      TRACK_INFO_MANIFEST_SHA: 7bd1e3c954f3c79a28633354e0d1ba8b1ce9852a3b15176f5ec5ea009459429a
+      TRACK_INFO_MANIFEST_SHA: 192aebefe21286f8c9350d972356abcb510462d5a5a6fa4b4898a7e0f9b008f9
       TRACK_INFO_PRODUCT: ${{ github.workspace }}/product
     steps:
       - uses: actions/checkout@v7
@@ -884,25 +884,10 @@ jobs:
           test "$(git -C "$TRACK_INFO_PRODUCT" rev-parse 'HEAD^{tree}')" = 555999c339c8c1fbf312e2897bcf2f5c4e418cae
           sudo apt-get update || { echo runner-dependency >&2; exit 1; }
           sudo apt-get install -y at-spi2-core bubblewrap dbus-x11 gir1.2-atspi-2.0 python3-gi python3-pil pulseaudio pulseaudio-utils weston xwayland xauth xdotool x11-utils x11-apps libxcb-res0 tesseract-ocr tesseract-ocr-eng libgtk-3-0 libwebkit2gtk-4.1-0 || { echo runner-dependency >&2; exit 1; }
-      - name: Verify and use the pinned same-run package
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Diagnose mounted Jammy prerequisites without a package
         run: |
           set -euo pipefail
-          umask 077
-          directory="$RUNNER_TEMP/exact-track-info"
-          mkdir -m 700 "$directory"
-          gh api repos/anaxonda/burrata/actions/artifacts/15628904070 > "$directory/artifact.json"
           cd scripts/qualification/track-info-hosted
-          /usr/bin/python3 -I -B - "$directory/artifact.json" <<'PY'
-          import runpy, sys
-          from pathlib import Path
-          held = runpy.run_path('hosted.py')
-          held['hosted_admission'](__import__('os').environ)
-          load = held['downloads'].load
-          held['artifact_admission'](load(Path(sys.argv[1]), 8192), load(Path('artifact-envelope.json'), 8192))
-          held['resources']()
-          PY
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           manager="user@$(id -u).service"
@@ -918,20 +903,3 @@ jobs:
             started=1
           fi
           /usr/bin/python3 -I -B runner_preflight.py
-          timeout --kill-after=5s 150s /usr/bin/python3 -I -B artifact-archive.py "$directory/artifact.json" "$directory/package.zip" ||
-            { echo hosted-artifact-transfer >&2; exit 1; }
-          unset GH_TOKEN
-          /usr/bin/python3 -I -B - "$directory" <<'PY'
-          from pathlib import Path
-          import runpy, sys
-          directory = Path(sys.argv[1])
-          held = runpy.run_path('hosted.py')
-          held['consume_after_review'](directory/'package.zip', held['downloads'].load(directory/'artifact.json', 8192),
-                                       directory/'track-info-receipt.json')
-          PY
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: exact-292e800-track-info-receipt
-          path: ${{ runner.temp }}/exact-track-info/track-info-receipt.json
-          if-no-files-found: ignore

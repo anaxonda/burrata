@@ -1,18 +1,23 @@
 """Fail closed on the selected Jammy host before consuming any archive."""
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hosted import resources
 
 BINARIES = ("bwrap", "systemctl", "systemd-run", "Xwayland", "weston", "xauth", "xdotool",
             "xwd", "xwininfo", "dbus-daemon", "dbus-send", "pactl", "pulseaudio", "tesseract")
-import json
-import tempfile
 
 HERE = Path(__file__).resolve().parent
+
+PROBE_FAILURES = frozenset(code.encode() + b"\n" for code in (
+    "runner-probe-mount", "runner-probe-isolation", "runner-probe-python",
+    "runner-probe-accessibility", "runner-probe-x11", "runner-probe-imports",
+))
 
 
 class Refused(ValueError):
@@ -73,13 +78,23 @@ def check(run=subprocess.run, *, os_release=Path("/etc/os-release"), executable=
         }}))
         checked(["/usr/bin/bash", str(HERE / "stage-python.sh"), str(stage), product, str(pins)],
                 "runner-input-stage")
-        checked([*bwrap, "--ro-bind", str(inputs), "/input", "/usr/bin/python3", "-I", "-B",
-                 "/input/mounted_imports.py"], "runner-runtime-capability")
+        mounted = [*bwrap, "--ro-bind", str(inputs), "/input"]
+        checked([*mounted, "/usr/bin/test", "-r", "/input/mounted_imports.py"], "runner-probe-mount")
+        try:
+            result = run([*mounted, "/usr/bin/python3", "-I", "-B", "/input/mounted_imports.py"],
+                         check=False, capture_output=True, timeout=8)
+        except (OSError, subprocess.SubprocessError):
+            raise Refused("runner-probe-process") from None
+        if result.returncode == 1 and result.stdout in PROBE_FAILURES:
+            raise Refused(result.stdout.decode("ascii").strip())
+        if result.returncode != 0 or result.stdout != b"runner-probe-passed\n":
+            raise Refused("runner-probe-process")
 
 
 if __name__ == "__main__":
     try:
         check()
+        print("runner-probe-passed")
     except Refused as error:
         raise SystemExit(str(error)) from None
     except OSError:
