@@ -1,10 +1,15 @@
+import hashlib
+import json
 import pathlib
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from check_crate_qualification import check_receipts
+from check_crate_qualification import COMMANDS, check_receipts
+
+
+EXPECTED_SHA = "a" * 40
 
 
 CARGO_OK = "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
@@ -45,18 +50,33 @@ class CrateQualificationTests(unittest.TestCase):
             self.write(name, contents)
 
     def write(self, name, contents):
-        (self.root / name).write_text(contents, encoding="utf-8")
+        content = contents.encode("utf-8")
+        (self.root / name).write_bytes(content)
+        self.write_receipt(name, {
+            "sha": EXPECTED_SHA,
+            "log": name,
+            "argv": COMMANDS[name],
+            "exitCode": 0,
+            "sha256": hashlib.sha256(content).hexdigest(),
+        })
+
+    def write_receipt(self, name, receipt):
+        (self.root / f"{name}.json").write_text(json.dumps(receipt), encoding="utf-8")
+
+    def update_receipt(self, name, **fields):
+        receipt = json.loads((self.root / f"{name}.json").read_text(encoding="utf-8"))
+        self.write_receipt(name, receipt | fields)
 
     def test_accepts_complete_receipts_and_zero_test_doctest_tail(self):
         self.write("core-tests.log", CORE + CARGO_OK + CARGO_OK.replace("2 passed", "0 passed"))
-        check_receipts(self.root)
+        check_receipts(self.root, EXPECTED_SHA)
 
     def test_rejects_zero_core_or_app_results(self):
         for name in ("core-tests.log", "app-tests.log"):
             with self.subTest(name=name):
                 self.write(name, CARGO_OK.replace("2 passed", "0 passed"))
                 with self.assertRaisesRegex(ValueError, f"{name}: too few passing tests"):
-                    check_receipts(self.root)
+                    check_receipts(self.root, EXPECTED_SHA)
                 self.write(name, RECEIPTS[name])
 
     def test_rejects_ignored_or_missing_fixture_even_with_positive_total(self):
@@ -65,13 +85,13 @@ class CrateQualificationTests(unittest.TestCase):
                 first, second = fixtures.splitlines(keepends=True)
                 self.write(name, first.replace("... ok", "... ignored") + second + CARGO_OK)
                 with self.assertRaisesRegex(ValueError, "exactly one passing result"):
-                    check_receipts(self.root)
+                    check_receipts(self.root, EXPECTED_SHA)
                 self.write(name, RECEIPTS[name])
 
     def test_rejects_failed_summary_even_with_expected_fixtures(self):
         self.write("app-tests.log", APP + CARGO_OK + "test result: FAILED. 0 passed; 1 failed;\n")
         with self.assertRaisesRegex(ValueError, "unsuccessful Cargo test summary"):
-            check_receipts(self.root)
+            check_receipts(self.root, EXPECTED_SHA)
 
     def test_rejects_each_missing_standalone_receipt(self):
         for name, contents in RECEIPTS.items():
@@ -80,7 +100,7 @@ class CrateQualificationTests(unittest.TestCase):
             with self.subTest(name=name):
                 (self.root / name).unlink()
                 with self.assertRaises(FileNotFoundError):
-                    check_receipts(self.root)
+                    check_receipts(self.root, EXPECTED_SHA)
                 self.write(name, contents)
 
     def test_rejects_partial_or_conflicting_audit_summaries(self):
@@ -94,14 +114,42 @@ class CrateQualificationTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.write(name, contents)
                 with self.assertRaisesRegex(ValueError, f"{name}: expected one complete"):
-                    check_receipts(self.root)
+                    check_receipts(self.root, EXPECTED_SHA)
                 self.write(name, RECEIPTS[name])
+
+    def test_rejects_mixed_sha_even_when_the_log_and_digest_agree(self):
+        self.update_receipt("heldout.log", sha="b" * 40)
+        with self.assertRaisesRegex(ValueError, r"heldout.log.json: candidate SHA"):
+            check_receipts(self.root, EXPECTED_SHA)
+
+    def test_rejects_mislabeled_or_failed_command_receipts(self):
+        for fields, error in (
+            ({"log": "app-tests.log"}, "receipt must name its own log"),
+            ({"argv": COMMANDS["app-tests.log"]}, "unexpected command"),
+            ({"exitCode": 1}, "exit code 0"),
+            ({"exitCode": False}, "exit code 0"),
+        ):
+            with self.subTest(fields=fields):
+                self.write("core-tests.log", CORE + CARGO_OK)
+                self.update_receipt("core-tests.log", **fields)
+                with self.assertRaisesRegex(ValueError, error):
+                    check_receipts(self.root, EXPECTED_SHA)
+
+    def test_rejects_a_replaced_log_even_when_its_summary_passes(self):
+        (self.root / "matrix.log").write_text("extra output\n" + RECEIPTS["matrix.log"], encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "SHA-256 does not match"):
+            check_receipts(self.root, EXPECTED_SHA)
+
+    def test_rejects_missing_command_receipt(self):
+        (self.root / "corpus.log.json").unlink()
+        with self.assertRaises(FileNotFoundError):
+            check_receipts(self.root, EXPECTED_SHA)
 
     def test_cli_rejects_incomplete_receipts_with_nonzero_exit(self):
         (self.root / "heldout.log").unlink()
         checker = pathlib.Path(__file__).with_name("check_crate_qualification.py")
         result = subprocess.run(
-            [sys.executable, str(checker), str(self.root)],
+            [sys.executable, str(checker), "--expected-sha", EXPECTED_SHA, str(self.root)],
             capture_output=True, text=True, check=False,
         )
         self.assertEqual(result.returncode, 1)
