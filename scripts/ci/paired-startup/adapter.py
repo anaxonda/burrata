@@ -8,7 +8,7 @@ from types import ModuleType, SimpleNamespace
 
 HARNESS_BLOB = "6f6ac4b7b6bcfbee5a9f1d3271f5e2758bbc791e"
 HARD_GATE_MS = 5000
-ORDER = ("A", "B", "B", "A")
+ORDER = ("B", "C", "C", "B")
 RUNTIME_KEYS = (
     "XDG_RUNTIME_DIR", "GDK_BACKEND", "WAYLAND_DISPLAY", "LIBGL_ALWAYS_SOFTWARE",
     "PULSE_SERVER", "PULSE_SINK", "PULSE_SOURCE",
@@ -22,10 +22,14 @@ class Arm:
 
 
 ARMS = {
-    "A": Arm("956405dc1a3763fa6b08f388ef8e1b73b1c75a28df2ce1d9e92fa8a9169f82d3",
-             "d43a3a170eac037140d90f84d741ddaac63207d8df73ec35d49d26f507cc72c8"),
-    "B": Arm("943e0be9d224cb0e6499cc37cf77da0ea9dae977f8b944d5098415f6e23ae161",
-             "261dba918ebb0124b9fbf97c0cee302aeb02fb458742f96864dff1d771aeb01d"),
+    "B": Arm(
+        "8fb8e4a5bc37709d93b9fe8fb9ebad145c4e8b51249d22a5957014d1f223d816",
+        "4987d541df1dcc925f4e37c89f6f130302f5b23426588d77538dfb94e1cbee19",
+    ),
+    "C": Arm(
+        "964d8fb46fd0ff433b2c4d20f6ef96e1385b28f9a469c44d0dace3a738eb2754",
+        "c41f72998597906ebe44379010efef78ed145292dc810332b6639d3cf19cecf6",
+    ),
 }
 
 

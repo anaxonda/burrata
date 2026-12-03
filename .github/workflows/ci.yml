@@ -709,7 +709,7 @@ jobs:
 
   paired-startup:
     name: paired-startup
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.startup_diagnostic && github.run_attempt == '1' && github.ref == 'refs/heads/codex-step-a-startup-diagnostic' && inputs.startup_diagnostic_sha == github.sha && inputs.startup_diagnostic_sha == github.workflow_sha && !inputs.tests_only && !inputs.linux_only && !inputs.full_matrix && !inputs.test_filter && !inputs.test_all_targets && !inputs.vitest_files && !inputs.playback_redteam && !inputs.live_only }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.startup_diagnostic && github.run_attempt == '1' && github.ref == 'refs/heads/codex4-step-c-paired-startup' && inputs.startup_diagnostic_sha == github.sha && inputs.startup_diagnostic_sha == github.workflow_sha && !inputs.tests_only && !inputs.linux_only && !inputs.full_matrix && !inputs.test_filter && !inputs.test_all_targets && !inputs.vitest_files && !inputs.playback_redteam && !inputs.live_only }}
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:
@@ -731,7 +731,7 @@ jobs:
       - name: Verify exact paired-startup payload
         working-directory: scripts/ci/paired-startup
         run: |
-          printf '%s  %s\n' '00d3c67cdb17a76393148b7b44eb041caef2587d93390437a9edb3072b616df6' PAYLOAD.SHA256 | sha256sum --check --strict
+          printf '%s  %s\n' '805cb96908f7e5fc852f74cb5c74addebbb77f2aae03523f217c03f2709ec59d' PAYLOAD.SHA256 | sha256sum --check --strict
           sha256sum --check --strict PAYLOAD.SHA256
       - name: Install private display and audio dependencies
         run: |

@@ -123,7 +123,7 @@ def coordinate(ports, scratch_parent: Path, *, run_id: int, job_id: int) -> byte
     receipt = {"schemaVersion": 1, "purpose": "startup-diagnostic",
                "runId": run_id, "jobId": job_id, "harnessBlob": adapter.HARNESS_BLOB,
                "productionCeilingMs": adapter.HARD_GATE_MS, "inputs": {}, "samples": [],
-               "status": "inconclusive", "failedStage": None, "pairedLaunchDeltaMs": None,
+               "status": "inconclusive", "failedStage": None, "pairedLaunchDeltaMs": None, "deltaDirection": "C-minus-B",
                "packageAttempts": []}
     stage = "preflight"
     root = Path(mkdtemp(prefix="held-startup-", dir=scratch_parent))
@@ -154,10 +154,11 @@ def coordinate(ports, scratch_parent: Path, *, run_id: int, job_id: int) -> byte
             stage = "dependency-prerequisites"
             declarations = {label: ports.prerequisite_digest(root / f"{label}.deb") for label in ARCHIVES}
             receipt["dependencyPrerequisites"] = {
-                "declarationsSha256": declarations, "matched": declarations["A"] == declarations["B"]}
+                "declarationsSha256": declarations, "matched": declarations["B"] == declarations["C"]}
             if not receipt["dependencyPrerequisites"]["matched"]:
                 raise ValueError("DEB prerequisites differ across arms")
             dependency_baseline = None
+            runtime_baseline = None
             for ordinal, label in enumerate(adapter.ORDER, start=1):
                 stage = "sample-budget"
                 ports.check_budget()
@@ -183,6 +184,13 @@ def coordinate(ports, scratch_parent: Path, *, run_id: int, job_id: int) -> byte
                         dependency_baseline = dependency_digest
                     if dependency_digest != dependency_baseline:
                         raise ValueError("installed dependencies drifted")
+                    stage = "installed-runtime-versions"
+                    runtime_versions = ports.installed_runtime_versions()
+                    if runtime_baseline is None:
+                        runtime_baseline = runtime_versions
+                        receipt["installedRuntimeVersions"] = runtime_versions
+                    if runtime_versions != runtime_baseline:
+                        raise ValueError("installed runtime versions drifted")
                     stage = "scope-creation"
                     sample_root = root / f"sample-{ordinal}"
                     sample_root.mkdir(mode=0o700)

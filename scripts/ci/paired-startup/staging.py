@@ -15,13 +15,26 @@ class Archive:
     commit: str
     size: int
     digest: str
+    branch: str
 
 
 ARCHIVES = {
-    "A": Archive(46835009215, 15587262181, "8c7cd58bc455f2de708c8b319f86ddc49a36563b",
-                 923975709, "956405dc1a3763fa6b08f388ef8e1b73b1c75a28df2ce1d9e92fa8a9169f82d3"),
-    "B": Archive(46863744716, 15600436857, "dcb1ca7d72ab24e5feb188423a960c0a08238b06",
-                 923767898, "943e0be9d224cb0e6499cc37cf77da0ea9dae977f8b944d5098415f6e23ae161"),
+    "B": Archive(
+        46923819472,
+        15635610606,
+        "7c0865bb84ec856632c3641a02fe6f15b8e5a9da",
+        923994899,
+        "8fb8e4a5bc37709d93b9fe8fb9ebad145c4e8b51249d22a5957014d1f223d816",
+        "codex4-step-b-reader-qualification",
+    ),
+    "C": Archive(
+        47197833839,
+        15775066803,
+        "abb62185e8f1325647a497a9db7a89bbb18bd409",
+        924079467,
+        "964d8fb46fd0ff433b2c4d20f6ef96e1385b28f9a469c44d0dace3a738eb2754",
+        "codex4-step-c-wire-qualification",
+    ),
 }
 DEB_LIMIT = 1024 ** 3
 MANIFEST_LIMIT = 16 * 1024
@@ -35,6 +48,9 @@ def verify_metadata(pin: Archive, meta: dict) -> None:
     if (any(type(value) is not int for value in identifiers)
             or identifiers != (pin.artifact, pin.run, pin.size)
             or run.get("head_sha") != pin.commit
+            or run.get("head_branch") != pin.branch
+            or any(type(run.get(key)) is not int or run[key] != 1418340341
+                   for key in ("repository_id", "head_repository_id"))
             or meta.get("name") != f"burrata-linux-{pin.commit}"
             or meta.get("digest") != f"sha256:{pin.digest}"):
         raise ValueError("artifact identity mismatch")

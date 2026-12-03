@@ -5,7 +5,7 @@ from pathlib import Path
 
 from held_route import Route, run
 
-APPROVED_REF = "refs/heads/codex-step-a-startup-diagnostic"
+APPROVED_REF = "refs/heads/codex4-step-c-paired-startup"
 
 
 def main():

@@ -354,6 +354,17 @@ class GitHubPorts:
             raise ValueError("installed dependency inventory unavailable")
         return sha256(b"\n".join(sorted(rows))).hexdigest()
 
+    def installed_runtime_versions(self):
+        packages = (*RUNTIME_PACKAGES, "libwebkit2gtk-4.1-0", "libgtk-3-0")
+        versions = {}
+        for name in packages:
+            raw = checked(self.command("dpkg-query", "-W", "-f=${db:Status-Abbrev}\t${Version}", name))
+            status, version = raw.decode("ascii").split("\t")
+            if status != "ii " or not re.fullmatch(r"[A-Za-z0-9.+:~_-]{1,96}", version):
+                raise ValueError("installed runtime version unavailable")
+            versions[name] = version
+        return versions
+
     def package_lease(self, installer):
         return AptDebLease(self, installer)
 
