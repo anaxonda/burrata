@@ -498,6 +498,45 @@ mod tests {
         recovery_witness_linux::{monotonic_ns, ExitRequestFrame},
     };
 
+    const STAGED_PROGRESS: &str = "fixture-staged-progress";
+
+    fn staged_progress(profile: &Path, stage: u8) {
+        // Best effort: diagnostic I/O never decides whether a child can proceed.
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(profile.join(STAGED_PROGRESS))
+        {
+            let _ = std::io::Write::write_all(&mut file, &[stage]);
+        }
+    }
+
+    fn staged_failure(profile: &Path) -> String {
+        use std::io::Read as _;
+
+        let Ok(file) = fs::File::open(profile.join(STAGED_PROGRESS)) else {
+            return "unavailable".into();
+        };
+        let mut bytes = Vec::new();
+        if file.take(17).read_to_end(&mut bytes).is_err() || bytes.len() > 16 {
+            return "unavailable".into();
+        }
+        bytes
+            .into_iter()
+            .map(|stage| match stage {
+                b'S' => "entered",
+                b'L' => "lock-acquired",
+                b'0' => "accepted(clean=false,restore=false)",
+                b'1' => "accepted(clean=false,restore=true)",
+                b'2' => "accepted(clean=true,restore=false)",
+                b'3' => "accepted(clean=true,restore=true)",
+                b'R' => "armed-ready",
+                _ => "unknown",
+            })
+            .collect::<Vec<_>>()
+            .join(" -> ")
+    }
+
     #[test]
     fn launcher_authenticates_a_direct_child_and_rejects_missing_lock() {
         let executable = std::env::current_exe().unwrap();
@@ -510,10 +549,21 @@ mod tests {
             ]
             .map(OsString::from);
             let result = supervise(&executable, &args, &args, profile.path(), reopen);
-            assert_eq!(
-                profile.path().join("fresh-successor").exists(),
-                matches!(role, "staged") || (role == "owns-lock" && reopen)
-            );
+            let successor = profile.path().join("fresh-successor").exists();
+            let expected = matches!(role, "staged") || (role == "owns-lock" && reopen);
+            if successor != expected
+                || (role == "staged" && !matches!(&result, Ok(status) if status.success()))
+            {
+                let outcome = match &result {
+                    Ok(status) if status.success() => "child-success".into(),
+                    Ok(_) => "child-unsuccessful".into(),
+                    Err(error) => format!("io-{:?}", error.kind()),
+                };
+                let progress = staged_failure(profile.path());
+                panic!(
+                    "role={role} reopen={reopen} successor={successor} expected={expected} outcome={outcome} staged_progress={progress}"
+                );
+            }
             result
         };
         assert!(run("owns-lock", false).unwrap().success());
@@ -588,9 +638,23 @@ mod tests {
             }
             return;
         }
+        let staged = role == "staged";
+        if staged {
+            staged_progress(&profile, b'S');
+        }
         let lock = crate::backup_manager::acquire_profile_lock(&profile).unwrap();
+        if staged {
+            staged_progress(&profile, b'L');
+        }
         let previous = lock.previous_armed_session().unwrap();
         let (mut stream, accepted) = bootstrap.attach(previous).unwrap();
+        if staged {
+            staged_progress(
+                &profile,
+                b'0' + 2 * u8::from(accepted.clean_previous)
+                    + u8::from(accepted.restart == Some(RestartIntent::Restore)),
+            );
+        }
         assert_eq!(accepted.clean_previous, previous.is_some());
         assert_eq!(
             accepted.restart,
@@ -599,6 +663,9 @@ mod tests {
         let marker = lock.arm_session_marker().unwrap();
         let session = marker.id();
         Bootstrap::report_armed(&mut stream, Some(session)).unwrap();
+        if staged {
+            staged_progress(&profile, b'R');
+        }
         if let Some(previous) = previous {
             assert_ne!(session, previous);
             fs::write(profile.join("fresh-successor"), b"claimed").unwrap();
