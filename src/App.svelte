@@ -148,7 +148,7 @@
   import { onMount, onDestroy, tick, setContext, untrack } from "svelte";
   import { FAVORITE_MEMBERSHIP, type FavoriteMembership } from "./lib/favorite-membership";
   import { createQueuedPlaybackOutbox, type QueuedPlayRequest } from "./lib/queued-playback";
-  import { startupMark, takeStartupTimingReport, timeStartupStep } from "./lib/startup-timing";
+  import { observeStartupReadiness, reportStartupReadiness, startupMark, takeStartupTimingReport, timeStartupStep, type StartupReadinessPhase } from "./lib/startup-timing";
   import { createAutomationPlaybackPublisher, queueProjectionRevision, type PlaybackStateAck } from "./lib/automation-playback-publisher";
 
   import { measurePlaybackLayout } from "./lib/playback-layout";
@@ -7941,13 +7941,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
 
   async function applyPendingBackupFrontendPreferences(): Promise<boolean> {
     if (!desktop()) return true;
-    const pendingPlayback = timeStartupStep("hydration.playbackRead", () =>
-      call<PendingBackupPlaybackRestore | null>("get_backup_playback_restore"));
+    const pendingPlayback = observeStartupReadiness("hydration.playbackRead", timeStartupStep("hydration.playbackRead", () =>
+      call<PendingBackupPlaybackRestore | null>("get_backup_playback_restore")));
     // Read both independent handoffs together. Apply preferences first and keep
     // the playback read handled even when preference hydration fails.
     void pendingPlayback.catch(() => {});
     try {
-      await timeStartupStep("hydration.preferences", hydrateBackupFrontendPreferences);
+      await observeStartupReadiness("hydration.preferences", timeStartupStep("hydration.preferences", hydrateBackupFrontendPreferences));
     } catch (failure) {
       // Keep the native pending envelope so the next startup can retry.
       backupHydrationError = String(failure);
@@ -7956,12 +7956,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     }
     try {
       await pendingPlayback;
-      await timeStartupStep("hydration.playbackApply", () => applyPendingBackupPlaybackRestore(
+      await observeStartupReadiness("hydration.playbackApply", timeStartupStep("hydration.playbackApply", () => applyPendingBackupPlaybackRestore(
         () => pendingPlayback,
         localStorage,
         (nonce, receiptSessionId) => call<BackupPlaybackRestoreAck>("ack_backup_playback_restore", { nonce, receiptSessionId }),
         values => values.forEach((value, key) => backupStartupStorageOverrides.set(key, value)),
-      ));
+      )));
       return true;
     } catch (failure) {
       backupHydrationError = String(failure);
@@ -8009,7 +8009,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       { desktop: desktop(), hydrated: backupHydrationReady, engineOwned: playbackControlsOwned },
     );
   });
-  const backupFrontendHydration = timeStartupStep("hydration", () => applyPendingBackupFrontendPreferences());
+  const backupFrontendHydration = observeStartupReadiness("hydration", timeStartupStep("hydration", () => applyPendingBackupFrontendPreferences()), Boolean);
 
   async function pausePlaybackForRestoreCheckpoint(request: BackupCheckpointRequest) {
     cancelPendingArtistPlayback();
@@ -8841,6 +8841,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
   function initializeAppLifecycle(): () => void {
     startupMark("lifecycle.begin");
+    reportStartupReadiness("lifecycle.begin", "passed");
     let disposed = false;
     // Restore local playback state first, then start native playback restore
     // before any other startup reads: it is the only IPC the shell waits on.
@@ -8858,16 +8859,16 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const publishFrontendReady = () => {
       if (disposed || !frontendListenersReady || !playbackControlsOwned) return;
       const report = takeStartupTimingReport();
-      void call("set_automation_frontend_ready", report ? {ready:true, ...report} : {ready:true}).catch(()=>{});
+      void observeStartupReadiness("ready.ipc", call("set_automation_frontend_ready", report ? {ready:true, ...report} : {ready:true})).catch(()=>{});
     };
     const restorePlayback = async () => {
       playbackStartupError = null;
       try {
-        await timeStartupStep("playback.migrate", () => migrateNativePlayback(call, backupStartupReadStorage, {volume,shuffle:shuffleEnabled}, restored ? {queue:restored.snapshot(),position} : undefined));
+        await observeStartupReadiness("playback.migrate", timeStartupStep("playback.migrate", () => migrateNativePlayback(call, backupStartupReadStorage, {volume,shuffle:shuffleEnabled}, restored ? {queue:restored.snapshot(),position} : undefined)));
         if (disposed) return;
-        await timeStartupStep("playback.nativeInit", () => nativeBridge.initialize(snapshot => {
+        await observeStartupReadiness("playback.nativeInit", timeStartupStep("playback.nativeInit", () => nativeBridge.initialize(snapshot => {
           if (!disposed) applyNativeSnapshot(snapshot);
-        }, event => { if (!disposed) applyNativePosition(event); }));
+        }, event => { if (!disposed) applyNativePosition(event); })));
         if (disposed) { nativeBridge.dispose(); return; }
         playbackControlsOwned = true;
         startupMark("shell.interactive");
@@ -8937,12 +8938,25 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     };
     if (desktop()) window.addEventListener("focus", refreshOpenSearchSources);
     const extraListeners: (() => void)[] = [];
-    const register = <T,>(event: string, handler: (payload: T) => void): Promise<boolean> =>
-      listen<T>(event, (e) => handler(e.payload)).then((fn) => {
+    const readinessListeners: Readonly<Partial<Record<string, StartupReadinessPhase>>> = {
+      "automation-inspect-playback-layout": "listener.layout",
+      "automation-queue-ui": "listener.queue",
+      "automation-queue-ui-cancelled": "listener.queueCancel",
+      "automation-search-ui": "listener.search",
+      "automation-player-panel": "listener.panel",
+      "automation-ui-navigation": "listener.navigation",
+      "automation-identify-playing-audio": "listener.identify",
+      "automation-identify-cancelled": "listener.identifyCancel",
+    };
+    const register = <T,>(event: string, handler: (payload: T) => void): Promise<boolean> => {
+      const pending = listen<T>(event, (e) => handler(e.payload)).then((fn) => {
         if (disposed) { fn(); return false; }
         extraListeners.push(fn);
         return true;
       }).catch((e) => { error = String(e); return false; });
+      const phase = readinessListeners[event];
+      return phase ? observeStartupReadiness(phase, pending, Boolean) : pending;
+    };
     void register<StreamAnalysisUpdatedEvent>("stream-analysis-updated", event => { void applyStreamAnalysisUpdated(event); })
       .then(ready => { if (!disposed) cachedStreamAnalysisEventsReady = ready; });
     register<BackupCheckpointRequest>("backup-checkpoint-request", request => {
@@ -9639,6 +9653,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
   onMount(() => {
     startupMark("shell.mounted");
+    reportStartupReadiness("shell.mounted", "passed");
     let canceled = false;
     let cleanup: (() => void) | undefined;
     let attempt = 0;
@@ -9663,7 +9678,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     retryBackupStartup = () => {
       backupHydrationError = null;
       backupHydrationFailureKind = null;
-      start(applyPendingBackupFrontendPreferences());
+      start(observeStartupReadiness("hydration", applyPendingBackupFrontendPreferences(), Boolean));
     };
     start(backupFrontendHydration);
     return () => { canceled = true; attempt++; retryBackupStartup = null; cleanup?.(); };

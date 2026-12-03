@@ -4655,6 +4655,13 @@ fn playback_snapshot_track_id(snapshot: &serde_json::Value) -> Option<String> {
         .map(str::to_owned)
 }
 #[tauri::command]
+fn record_startup_readiness_phase(window: tauri::WebviewWindow, phase: String, status: String) {
+    if window.label() == "main" {
+        startup_phases::record_readiness(&phase, &status);
+    }
+}
+
+#[tauri::command]
 fn set_automation_frontend_ready(
     state: State<'_, AppState>,
     ready: bool,
@@ -10958,6 +10965,7 @@ pub fn run() {
     }
     app_builder()
         .append_invoke_initialization_script(webview_media_event_trace_script())
+        .append_invoke_initialization_script(startup_phases::readiness_init_script())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let backup_frontend_preference_session_id = uuid::Uuid::new_v4().to_string();
@@ -11534,7 +11542,7 @@ pub fn run() {
             get_sidebar_layout,
             save_sidebar_layout,
             list_search_sources, register_chapter_track, search_source, catalog_artist_crosswalk, catalog_artist_corroborate, get_artist_overrides, set_artist_override, catalog_artist_suggestions, catalog_search_identity_links, catalog_search_release_links, catalog_search_verified_playback_links, poll_search_source, inspect_youtube_source, enrich_search_result, get_autotag_jobs, get_autotag_settings, save_autotag_settings, retry_autotag, repair_download_source_tags, review_autotag_candidate, apply_autotag_review, apply_recognition_review,
-            get_browser_status, get_automation_status, set_automation_permissions, automation_playback_state, automation_playback_complete, automation_queued_playback_accept, automation_queued_playback_update, automation_queued_playback_status, automation_identify_complete, set_automation_frontend_ready, automation_layout_complete, automation_search_ui_complete, automation_search_controls_complete, automation_player_panel_complete, automation_ui_navigation_complete,
+            get_browser_status, get_automation_status, set_automation_permissions, automation_playback_state, automation_playback_complete, automation_queued_playback_accept, automation_queued_playback_update, automation_queued_playback_status, automation_identify_complete, set_automation_frontend_ready, record_startup_readiness_phase, automation_layout_complete, automation_search_ui_complete, automation_search_controls_complete, automation_player_panel_complete, automation_ui_navigation_complete,
             request_browser_import,
             import_collection_url,
             preview_collection_import,
@@ -11678,11 +11686,12 @@ pub fn run() {
             // main thread, so a slow one here is UI-freezing work to move off it.
             let trace = std::env::var("BURRATA_STARTUP_TRACE").is_ok_and(|value| value == "1");
             move |invoke: tauri::ipc::Invoke| {
-                let trace_start = trace.then(|| {
+                let readiness_diagnostic = invoke.message.command() == "record_startup_readiness_phase";
+                let trace_start = (trace && !readiness_diagnostic).then(|| {
                     (invoke.message.command().to_owned(), std::time::Instant::now())
                 });
                 let handled = handler(invoke);
-                if handled {
+                if handled && !readiness_diagnostic {
                     startup_phases::mark_ipc_served();
                 }
                 if let Some((command, started)) = trace_start {

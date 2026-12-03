@@ -38,6 +38,44 @@ export async function timeStartupStep<T>(name: string, work: () => Promise<T>): 
   }
 }
 
+export type StartupReadinessPhase =
+  "shell.mounted" |
+  "hydration" |
+  "hydration.preferences" |
+  "hydration.playbackRead" |
+  "hydration.playbackApply" |
+  "lifecycle.begin" |
+  "playback.migrate" |
+  "playback.nativeInit" |
+  "listener.layout" |
+  "listener.queue" |
+  "listener.queueCancel" |
+  "listener.search" |
+  "listener.panel" |
+  "listener.navigation" |
+  "listener.identify" |
+  "listener.identifyCancel" |
+  "ready.ipc";
+type ReadinessStatus = "started" | "passed" | "refused";
+
+export function reportStartupReadiness(phase: StartupReadinessPhase, status: ReadinessStatus): void {
+  if (!(globalThis as { __BURRATA_READINESS_DIAGNOSTIC__?: boolean }).__BURRATA_READINESS_DIAGNOSTIC__) return;
+  try {
+    void window.__TAURI__?.core.invoke("record_startup_readiness_phase", { phase, status }).catch(() => {});
+  } catch { /* Diagnostics do not change startup outcomes. */ }
+}
+
+/** Observe the existing promise without adding a dependency to the startup path. */
+export function observeStartupReadiness<T>(
+  phase: StartupReadinessPhase, pending: Promise<T>, passed: (value: T) => boolean = () => true,
+): Promise<T> {
+  if (!(globalThis as { __BURRATA_READINESS_DIAGNOSTIC__?: boolean }).__BURRATA_READINESS_DIAGNOSTIC__) return pending;
+  reportStartupReadiness(phase, "started");
+  void pending.then(value => reportStartupReadiness(phase, passed(value) ? "passed" : "refused"),
+                    () => reportStartupReadiness(phase, "refused"));
+  return pending;
+}
+
 /** Count IPC calls issued before the shell is interactive and keep the slowest commands. */
 export function trackStartupIpc<T>(command: string, pending: Promise<T>): Promise<T> {
   if (!collecting) return pending;

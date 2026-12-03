@@ -254,6 +254,7 @@
     "allow-automation-queued-playback-accept",
     "allow-automation-identify-complete",
     "allow-set-automation-frontend-ready",
+    "allow-record-startup-readiness-phase",
     "allow-automation-layout-complete",
     "allow-automation-search-ui-complete",
     "allow-automation-search-controls-complete",

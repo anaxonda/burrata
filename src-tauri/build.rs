@@ -174,6 +174,7 @@ const COMMANDS: &[&str] = &[
     "automation_queued_playback_accept",
     "automation_identify_complete",
     "set_automation_frontend_ready",
+    "record_startup_readiness_phase",
     "automation_layout_complete",
     "automation_search_ui_complete",
     "automation_search_controls_complete",
