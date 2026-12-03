@@ -17,10 +17,13 @@ stage="$(mktemp -d /var/tmp/burrata-combined-package.XXXXXX)"
 collection_marker="$stage/collection-confirmed"
 volume="$stage/extraction"
 scope_pending=0
+extractor_pending=0
 package_can_be_removed() {
-  [[ "$scope_pending" == 0 ]] ||
-    [[ -f "$collection_marker" && ! -L "$collection_marker" &&
-       "$(cat -- "$collection_marker")" == collected ]]
+  [[ "$extractor_pending" == 0 ]] && {
+    [[ "$scope_pending" == 0 ]] ||
+      [[ -f "$collection_marker" && ! -L "$collection_marker" &&
+         "$(cat -- "$collection_marker")" == collected ]]
+  }
 }
 remove_package_stage() {
   if package_can_be_removed; then
@@ -29,7 +32,7 @@ remove_package_stage() {
     fi
     rm -rf --one-file-system -- "$stage"
   else
-    printf 'Retained extracted package because private collection was unconfirmed (%s).\n' "$stage" >&2
+    printf 'Retained extracted package because extractor or private collection was unconfirmed (%s).\n' "$stage" >&2
   fi
 }
 trap remove_package_stage EXIT
@@ -43,12 +46,43 @@ config_digest="$(sha256sum "$config" | cut -d' ' -f1)"
 python3 -B "$here/release_intake.py" "$archive" "$run" "$artifact" "$stage/verified" "$config" "$here/release-archive-verifier.py" > "$stage/receipt.json"
 name="$(jq -er '.appImage' "$stage/receipt.json")"
 app="$stage/verified/$name"
-chmod u+x -- "$app"
+custody="$here/custody-receipt.json"
+root="$volume/squashfs-root"
+env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -B "$here/verify_expanded_payload.py" "$app" "$custody"
+offset="$(env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -B "$here/appimage_custody_offset.py" "$app")"
 mkdir "$volume"
 test "$(df -B1 --output=avail /var/tmp | tail -1)" -ge "$((6 * 1024**3 + EXPANSION_BYTES))"
 mount_expansion_volume "$stage/extraction.ext4" "$volume"
-timeout 90s bwrap --unshare-all --die-with-parent --clearenv --setenv PATH /usr/bin --setenv LANG C.UTF-8 --ro-bind /usr /usr --ro-bind /lib /lib   --ro-bind /lib64 /lib64 --proc /proc --dev /dev --bind "$stage/extraction" /work   --ro-bind "$app" /fixture.AppImage --chdir /work /fixture.AppImage --appimage-extract >/dev/null
-test -d "$stage/extraction/squashfs-root" && test ! -L "$stage/extraction/squashfs-root"
+require_expansion_headroom "$volume"
+unit="burrata-expansion-$(cat /proc/sys/kernel/random/uuid).service"
+extractor_pending=1
+extract_status=0
+systemd-run --user --wait --pipe --quiet --collect --unit="$unit" \
+  --property=KillMode=control-group --property=RuntimeMaxSec=90 --property=MemoryMax=1024M \
+  /usr/bin/bwrap --unshare-all --die-with-parent --new-session --clearenv \
+  --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 --proc /proc --dev /dev \
+  --setenv PATH /usr/bin:/bin --setenv LANG C.UTF-8 --chdir /out \
+  --ro-bind "$app" /fixture.AppImage --bind "$volume" /out \
+  /usr/bin/bash -euc '
+    (set -o noclobber; printf "%s\n" "$1" > /out/scope-entered)
+    exec /usr/bin/unsquashfs -strict-errors -no-wildcards -no-xattrs -no-progress -processors 2 \
+      -d /out/squashfs-root -o "$2" /fixture.AppImage
+  ' custody "$unit" "$offset" >/dev/null || extract_status=$?
+systemctl --user stop "$unit" >/dev/null 2>&1 || true
+[[ -f "$volume/scope-entered" && ! -L "$volume/scope-entered" &&
+   "$(cat "$volume/scope-entered")" == "$unit" ]] || exit 1
+for tick in {1..40}; do
+  if state="$(systemctl --user show "$unit" --property=LoadState,ActiveState,MainPID --no-pager)" &&
+     grep -qx 'LoadState=not-found' <<<"$state" &&
+     grep -qx 'ActiveState=inactive' <<<"$state" && grep -qx 'MainPID=0' <<<"$state"; then
+    extractor_pending=0
+    break
+  fi
+  sleep .1
+done
+test "$extractor_pending" = 0
+test "$extract_status" = 0 || exit "$extract_status"
+env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -B "$here/verify_expanded_payload.py" "$app" "$custody" "$root"
 # Preserve the /pkg backing directory from this point until the host confirms collection.
 scope_pending=1
 status=0

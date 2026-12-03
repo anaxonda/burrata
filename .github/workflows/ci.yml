@@ -55,7 +55,7 @@ jobs:
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
-    if: github.ref != 'refs/heads/codex2-combined-desktop-observer-held' && (github.event_name != 'schedule' || github.ref == 'refs/heads/main')
+    if: github.ref != 'refs/heads/codex2-combined-desktop-observer-expansion-held' && (github.event_name != 'schedule' || github.ref == 'refs/heads/main')
     permissions:
       contents: read
       pull-requests: read
@@ -703,7 +703,7 @@ jobs:
     name: Combined private desktop observer
     if: >-
       github.event_name == 'workflow_dispatch' && github.repository == 'anaxonda/burrata' &&
-      github.ref == 'refs/heads/codex2-combined-desktop-observer-held' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/codex2-combined-desktop-observer-expansion-held' && github.run_attempt == 1 &&
       inputs.live_only && inputs.linux_only && inputs.tests_only &&
       inputs.test_filter && inputs.vitest_files &&
       !inputs.full_matrix && !inputs.test_all_targets && !inputs.playback_redteam
@@ -715,7 +715,7 @@ jobs:
     env:
       PRODUCT_SHA: bdc1de64e03d770214338cc7bcd04fb7a6e973c3
       PRODUCT_TREE: 90c4ed87ddccd1b16361ceb567dc9249a3759860
-      BUNDLE_MANIFEST: c2dae947c280e23657c28c511f1bcdc91a360621259c7bd10bdfbf95d4afc865
+      BUNDLE_MANIFEST: 93f95b5db286ffb3f69f3b78306b77e4e96eff5f6c353a172b7da06d7f87d8b4
       ENTRY_MANIFEST: 73b13e04f775c42a90942bc0a44ed44e0bd287deaec9b9d3394121fc296e0a8f
       BUNDLE: scripts/qualification/combined-desktop/bundle
       ENTRY: scripts/qualification/combined-desktop/entry
@@ -740,8 +740,9 @@ jobs:
       - name: Prepare owned Jammy runtime
         run: |
           sudo apt-get update
-          sudo apt-get install -y at-spi2-core bubblewrap dbus-x11 gir1.2-atspi-2.0 libgtk-3-0 libwebkit2gtk-4.1-0 e2fsprogs python3-cairo python3-gi python3-jsonschema pulseaudio pulseaudio-utils weston
+          sudo apt-get install -y at-spi2-core bubblewrap dbus-x11 gir1.2-atspi-2.0 libgtk-3-0 libwebkit2gtk-4.1-0 e2fsprogs python3-cairo python3-gi python3-jsonschema pulseaudio pulseaudio-utils squashfs-tools weston
           test -x /usr/bin/weston-info
+          test -x /usr/bin/unsquashfs
           /usr/bin/python3 -c 'from jsonschema import Draft7Validator; import cairo'
       - name: Admit and observe the exact producer once
         env:
