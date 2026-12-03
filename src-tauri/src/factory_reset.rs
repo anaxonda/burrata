@@ -69,7 +69,15 @@ pub(crate) fn validate_confirmation(confirmation: &str) -> Result<(), String> {
     }
 }
 
-pub(crate) fn stage(profile: &Path, protected_paths: &[PathBuf]) -> Result<(), String> {
+pub(crate) fn stage(
+    profile: &Path,
+    protected_paths: &[PathBuf],
+) -> Result<(), crate::FactoryResetFailure> {
+    use crate::FactoryResetFailure::{
+        ProtectedDestination, ResetInventory, ResetJournalExists, ResetJournalRead,
+        ResetJournalWrite,
+    };
+
     for path in protected_paths {
         // Check both the configured name and its resolved location when it
         // exists. Existing download/backup folders cannot be part of the reset.
@@ -81,17 +89,19 @@ pub(crate) fn stage(profile: &Path, protected_paths: &[PathBuf]) -> Result<(), S
                     .as_ref()
                     .is_some_and(|path| path.starts_with(&owned))
             {
-                return Err(format!("Move the library or backup destination out of Burrata's {directory} folder before resetting."));
+                return Err(ProtectedDestination(format!("Move the library or backup destination out of Burrata's {directory} folder before resetting.")));
             }
         }
     }
-    inventory(profile)?;
-    let existing = read_journal(profile)?;
+    inventory(profile).map_err(ResetInventory)?;
+    let existing = read_journal(profile).map_err(ResetJournalRead)?;
     if existing
         .as_ref()
         .is_some_and(|journal| !matches!(journal.phase, Phase::Failed { .. }))
     {
-        return Err("A factory reset is already pending. Restart Burrata to finish it.".into());
+        return Err(ResetJournalExists(
+            "A factory reset is already pending. Restart Burrata to finish it.".into(),
+        ));
     }
     write_journal(
         profile,
@@ -102,6 +112,7 @@ pub(crate) fn stage(profile: &Path, protected_paths: &[PathBuf]) -> Result<(), S
         },
         existing.is_none(),
     )
+    .map_err(ResetJournalWrite)
 }
 
 pub(crate) fn prepare_startup(profile: &Path, restore_pending: bool) -> Result<Startup, String> {

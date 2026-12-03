@@ -41,7 +41,14 @@ SEEK_FAILURES = {
 
 
 RESET_FAILURES = {
-    "reset_prepare", "reset_permit", "reset_job_reservation", "reset_journal_staging",
+    "reset_prepare", "reset_permit", "reset_job_reservation",
+    "reset_pending_restore_probe",
+    "reset_pending_restore_present",
+    "reset_protected_destination",
+    "reset_inventory",
+    "reset_journal_read",
+    "reset_journal_exists",
+    "reset_journal_write",
 }
 
 

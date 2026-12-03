@@ -1162,7 +1162,13 @@ pub(crate) enum FactoryResetFailure {
     Prepare(String),
     Permit(String),
     JobReservation(String),
-    JournalStaging(String),
+    PendingRestoreProbe(String),
+    PendingRestorePresent(String),
+    ProtectedDestination(String),
+    ResetInventory(String),
+    ResetJournalRead(String),
+    ResetJournalExists(String),
+    ResetJournalWrite(String),
 }
 
 impl FactoryResetFailure {
@@ -1171,7 +1177,13 @@ impl FactoryResetFailure {
             Self::Prepare(message)
             | Self::Permit(message)
             | Self::JobReservation(message)
-            | Self::JournalStaging(message) => message,
+            | Self::PendingRestoreProbe(message)
+            | Self::PendingRestorePresent(message)
+            | Self::ProtectedDestination(message)
+            | Self::ResetInventory(message)
+            | Self::ResetJournalRead(message)
+            | Self::ResetJournalExists(message)
+            | Self::ResetJournalWrite(message) => message,
         }
     }
 
@@ -1181,7 +1193,13 @@ impl FactoryResetFailure {
             Self::Prepare(_) => "reset_prepare",
             Self::Permit(_) => "reset_permit",
             Self::JobReservation(_) => "reset_job_reservation",
-            Self::JournalStaging(_) => "reset_journal_staging",
+            Self::PendingRestoreProbe(_) => "reset_pending_restore_probe",
+            Self::PendingRestorePresent(_) => "reset_pending_restore_present",
+            Self::ProtectedDestination(_) => "reset_protected_destination",
+            Self::ResetInventory(_) => "reset_inventory",
+            Self::ResetJournalRead(_) => "reset_journal_read",
+            Self::ResetJournalExists(_) => "reset_journal_exists",
+            Self::ResetJournalWrite(_) => "reset_journal_write",
         }
     }
 }
