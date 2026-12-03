@@ -60,8 +60,8 @@ def main_elf(deb):
 
 TARGET = "x86_64-unknown-linux-gnu"
 SOURCES = {
-    "A": ("a55b883a17757bf940560bfa0075d5b6d7e00b54", "5f4c1f166940d40cf1278faafe89ce452e1a98c5"),
-    "B": ("9f40aa8e110f4ea00e308d12cbbc881ff5843dd8", "ba005c7a050e57bb83590c087b7d7770f02f7412"),
+    "A": ("61476387a2f0d38ecc0bf2d7d21d1db6cb81eea1", "f377e72675599633cf9d42743efc11dbac71e1f4"),
+    "B": ("395391d6dfd2850464c801b85f6b18230e3c048e", "8621884ab039ac1a109986dddc0b4195dca2e758"),
 }
 
 

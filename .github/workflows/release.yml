@@ -100,11 +100,11 @@ jobs:
             [[ "$WORKFLOW_EVENT:$GITHUB_RUN_ATTEMPT" == workflow_dispatch:1 ]]
             [[ "$head_commit" == "$GITHUB_SHA" && "$head_commit" == "$GITHUB_WORKFLOW_SHA" && "$head_commit" == "$REQUESTED_SOURCE_REF" ]]
             [[ "$LINUX_ONLY:$EXTENSIONS_ONLY:$DEFER_AUDIO" == true:false:false && -z "$REQUESTED_TAG" ]]
-            git merge-base --is-ancestor 9f40aa8e110f4ea00e308d12cbbc881ff5843dd8 "$head_commit"
-            test "$(git rev-parse a55b883a17757bf940560bfa0075d5b6d7e00b54^{tree})" = 5f4c1f166940d40cf1278faafe89ce452e1a98c5
-            test "$(git rev-parse 9f40aa8e110f4ea00e308d12cbbc881ff5843dd8^{tree})" = ba005c7a050e57bb83590c087b7d7770f02f7412
-            test "$(git diff --binary --full-index a55b883a17757bf940560bfa0075d5b6d7e00b54 9f40aa8e110f4ea00e308d12cbbc881ff5843dd8 | sha256sum | cut -d' ' -f1)" = 84e2fe6b1d429ead36042aa6f25a7fb1127cd6e002b4500ca69cadd47495967a
-            build_matrix='{"include":[{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-22.04","bundles":"deb","label":"startup-A","startup_arm":"A","commit":"a55b883a17757bf940560bfa0075d5b6d7e00b54","tree":"5f4c1f166940d40cf1278faafe89ce452e1a98c5"},{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-22.04","bundles":"deb","label":"startup-B","startup_arm":"B","commit":"9f40aa8e110f4ea00e308d12cbbc881ff5843dd8","tree":"ba005c7a050e57bb83590c087b7d7770f02f7412"}]}'
+            git merge-base --is-ancestor 395391d6dfd2850464c801b85f6b18230e3c048e "$head_commit"
+            test "$(git rev-parse 61476387a2f0d38ecc0bf2d7d21d1db6cb81eea1^{tree})" = f377e72675599633cf9d42743efc11dbac71e1f4
+            test "$(git rev-parse 395391d6dfd2850464c801b85f6b18230e3c048e^{tree})" = 8621884ab039ac1a109986dddc0b4195dca2e758
+            test "$(git diff --binary --full-index 61476387a2f0d38ecc0bf2d7d21d1db6cb81eea1 395391d6dfd2850464c801b85f6b18230e3c048e | sha256sum | cut -d' ' -f1)" = 84e2fe6b1d429ead36042aa6f25a7fb1127cd6e002b4500ca69cadd47495967a
+            build_matrix='{"include":[{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-22.04","bundles":"deb","label":"startup-A","startup_arm":"A","commit":"61476387a2f0d38ecc0bf2d7d21d1db6cb81eea1","tree":"f377e72675599633cf9d42743efc11dbac71e1f4"},{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-22.04","bundles":"deb","label":"startup-B","startup_arm":"B","commit":"395391d6dfd2850464c801b85f6b18230e3c048e","tree":"8621884ab039ac1a109986dddc0b4195dca2e758"}]}'
           fi
           package_version="$(node -p "require('./package.json').version")"
           tauri_version="$(node -e "console.log(require('./src-tauri/tauri.conf.json').version)")"
