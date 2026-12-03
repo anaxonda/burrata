@@ -7,6 +7,9 @@ on:
     - cron: '17 9 * * *'
   workflow_dispatch:
     inputs:
+      startup_compositor_closure:
+        type: boolean
+        default: false
       startup_compositor_smoke:
         type: boolean
         required: false
@@ -714,7 +717,7 @@ jobs:
 
   paired-populated-startup:
     # Held draft. Exact package and runtime adapters must be reviewed before enablement.
-    if: ${{ false && github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke }}
+    if: ${{ false && github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure }}
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -724,7 +727,7 @@ jobs:
 
   startup-compositor-smoke:
     # Held pending exact review. One isolated compositor-only attempt.
-    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && inputs.startup_compositor_smoke }}
+    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && inputs.startup_compositor_smoke && !inputs.startup_compositor_closure }}
     runs-on: ubuntu-22.04
     timeout-minutes: 12
     permissions:
@@ -738,3 +741,20 @@ jobs:
         env:
           HELD_SMOKE_SHA: ${{ inputs.startup_diagnostic_sha }}
         run: bash scripts/ci/startup-compositor-smoke/hosted.sh
+
+  isolated-jammy-closure:
+    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && inputs.startup_compositor_closure }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify frozen signed Jammy dependency closure
+        env:
+          BURRATA_JAMMY_CLOSURE_REVIEWED: '1'
+          HELD_CLOSURE_SHA: ${{ inputs.startup_diagnostic_sha }}
+        run: bash scripts/ci/isolated-jammy-closure/run-held.sh
