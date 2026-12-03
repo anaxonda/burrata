@@ -1,0 +1,95 @@
+--- a/src-tauri/src/playback.rs
++++ b/src-tauri/src/playback.rs
+@@ -17306,3 +17306,92 @@
+         assert!(engine_switch_checkpoint(&invalid).is_err());
+     }
+ }
++
++// Held test-only module appended to C's playback.rs.
++#[cfg(test)]
++mod held_c_writer_runtime {
++    use super::*;
++
++    #[test]
++    fn writes_core_candidates_and_split_checkpoint() {
++        let read = |key| -> Value {
++            serde_json::from_slice(&std::fs::read(std::env::var_os(key).unwrap()).unwrap()).unwrap()
++        };
++        let cases = read("BURRATA_HELD_CANDIDATES");
++        let candidates: serde_json::Map<String, Value> = cases
++            .as_array()
++            .unwrap()
++            .iter()
++            .map(|row| {
++                let parsed =
++                    serde_json::from_value::<burrata_core::models::Candidate>(row["input"].clone());
++                assert_eq!(parsed.is_ok(), row["expectDecode"].as_bool().unwrap());
++                let value = parsed
++                    .map(|candidate| serde_json::to_value(candidate).unwrap())
++                    .unwrap_or(Value::Null);
++                (row["name"].as_str().unwrap().to_owned(), value)
++            })
++            .collect();
++
++        let hydration = read("BURRATA_HELD_HYDRATION_FIXTURE");
++        let mut hydration_tracks = serde_json::Map::new();
++        for row in hydration["cases"].as_array().unwrap() {
++            let name = row["name"].as_str().unwrap();
++            let parsed =
++                serde_json::from_value::<burrata_core::models::Track>(row["track"].clone());
++            assert_eq!(
++                parsed.is_ok(),
++                row["expectDecode"].as_bool().unwrap(),
++                "{name}"
++            );
++            let record = if let Ok(mut track) = parsed {
++                let mut unchanged = serde_json::to_value(&track).unwrap();
++                let mut thresholds = Vec::new();
++                let error = track
++                    .hydrate_chapter_range_with(|threshold| thresholds.push(threshold))
++                    .err();
++                let wire = serde_json::to_value(track).unwrap();
++                let mut unaffected = wire.clone();
++                for key in ["playbackRange", "durationSeconds"] {
++                    unchanged.as_object_mut().unwrap().remove(key);
++                    unaffected.as_object_mut().unwrap().remove(key);
++                }
++                assert_eq!(unaffected, unchanged, "{name}");
++                json!({"wire": wire, "error": error, "callbackThresholds": thresholds})
++            } else {
++                Value::Null
++            };
++            assert!(hydration_tracks.insert(name.to_owned(), record).is_none());
++        }
++
++        let fixture = read("BURRATA_HELD_CHECKPOINT_FIXTURE");
++        let mut session = fixture["settings"][SESSION_KEY].clone();
++        merge_persisted_queue(&mut session, &fixture["settings"][QUEUE_KEY]).unwrap();
++        let mut state = State::default();
++        restore_state(&mut state, &session).unwrap();
++        state.hydrate_selected_chapter_for_start().unwrap();
++        let written = std::cell::RefCell::new(None);
++        persist_playback_state(
++            &Mutex::new(state),
++            &Mutex::new(()),
++            |queue, session| {
++                written.replace(Some(json!({
++                    "queue": queue.unwrap(), "session": session.unwrap(),
++                })));
++                Ok::<_, ()>(())
++            },
++            || {},
++        );
++        let checkpoint = written.into_inner().expect("actual persistence callback");
++        let file = std::fs::OpenOptions::new()
++            .write(true)
++            .create_new(true)
++            .open(std::env::var_os("BURRATA_HELD_RUNTIME_OUT").unwrap())
++            .unwrap();
++        serde_json::to_writer(
++            file,
++            &json!({"candidates": candidates, "checkpoint": checkpoint, "hydrationTracks": hydration_tracks}),
++        )
++        .unwrap();
++    }
++}

@@ -1,0 +1,139 @@
+diff --git a/src-tauri/src/managed_provider_session.rs b/src-tauri/src/managed_provider_session.rs
+--- a/src-tauri/src/managed_provider_session.rs
++++ b/src-tauri/src/managed_provider_session.rs
+@@ -5682,6 +5682,7 @@
+         let temp = tempfile::tempdir().unwrap();
+         let worker = temp.path().join("spotify-error.mjs");
+         fs::write(&worker, "process.stdout.write(JSON.stringify({ok:false,error:{code:'SIGN_IN_REQUIRED',message:'private details must not escape',phase:'account_profile',httpStatus:401}}));").unwrap();
++        let started = std::time::Instant::now();
+         let error = run_worker_process_typed(
+             "node".into(),
+             worker.clone(),
+@@ -5692,6 +5693,14 @@
+         )
+         .await
+         .unwrap_err();
++        if std::env::var_os("BURRATA_WINDOWS_DIAGNOSTIC").is_some() {
++            eprintln!(
++                "windows-native-diagnostic fixture=spotify kind={:?} transport={:?} elapsed_ms={}",
++                error.kind,
++                error.transport_reason,
++                started.elapsed().as_millis()
++            );
++        }
+         assert_eq!(error.kind, NativeWorkerFailureKind::SignInRequired);
+         assert!(error.invalidates_token());
+         let safe = error.to_string();
+@@ -5903,6 +5912,7 @@
+             )
+             .unwrap();
+             let request = serde_json::json!({"operation":"createVerificationPlaylist","creationRequestId":if matched {"0123456789abcdef0123456789abcdef"} else {"abcdef0123456789abcdef0123456789"}});
++            let started = std::time::Instant::now();
+             let failure = run_worker_process_typed(
+                 "node".into(),
+                 worker.clone(),
+@@ -5913,6 +5923,15 @@
+             )
+             .await
+             .unwrap_err();
++            if std::env::var_os("BURRATA_WINDOWS_DIAGNOSTIC").is_some() {
++                eprintln!(
++                    "windows-native-diagnostic fixture=creation-receipt kind={:?} transport={:?} elapsed_ms={} matched={matched} dispatched={dispatched} has_receipt={}",
++                    failure.kind,
++                    failure.transport_reason,
++                    started.elapsed().as_millis(),
++                    failure.creation_receipt.is_some()
++                );
++            }
+             assert_eq!(failure.creation_receipt.is_some(), matched);
+             if matched {
+                 assert_eq!(
+diff --git a/src-tauri/src/native_http.rs b/src-tauri/src/native_http.rs
+--- a/src-tauri/src/native_http.rs
++++ b/src-tauri/src/native_http.rs
+@@ -865,6 +865,10 @@
+ 
+     async fn exercise_seek_cancellation(withhold_handshake: bool) -> SeekCancellationOutcome {
+         use std::io::{Seek, SeekFrom};
++        use std::sync::{
++            Arc,
++            atomic::{AtomicU8, Ordering},
++        };
+         use stream_download::{
+             http::HttpStream, storage::memory::MemoryStorageProvider, Settings, StreamDownload,
+         };
+@@ -888,6 +892,10 @@
+         let (origin_finished, mut origin_result) = tokio::sync::oneshot::channel();
+         let (release, released) = std::sync::mpsc::channel();
+         let (seek_started, wait_for_seek) = std::sync::mpsc::channel();
++        let origin_stage = Arc::new(AtomicU8::new(0));
++        let origin_update = Arc::clone(&origin_stage);
++        let seek_stage = Arc::new(AtomicU8::new(0));
++        let seek_update = Arc::clone(&seek_stage);
+         let origin = thread::spawn(move || {
+             let origin_ok = (|| {
+                 let accept_until =
+@@ -939,18 +947,22 @@
+                 read_request(&mut initial);
+                 initial.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 65536\r\nAccept-Ranges: bytes\r\nETag: \"recording-v1\"\r\nConnection: keep-alive\r\n\r\n0123456789abcdef").unwrap();
+                 initial.flush().unwrap();
++                origin_update.store(1, Ordering::Relaxed);
+                 if wait_for_seek.recv_timeout(Duration::from_secs(10)).is_err() {
+                     return false;
+                 }
++                origin_update.store(2, Ordering::Relaxed);
+                 let Some(mut ranged) = accept_until(&listener, "uncached range").unwrap() else {
+                     return false;
+                 };
++                origin_update.store(3, Ordering::Relaxed);
+                 let request = read_request(&mut ranged).to_ascii_lowercase();
+                 assert!(
+                     request.contains("range: bytes=32768-65535\r\n"),
+                     "{request}"
+                 );
+                 assert!(request.contains("if-range: \"recording-v1\"\r\n"));
++                origin_update.store(4, Ordering::Relaxed);
+                 request_received.send(()).unwrap();
+                 if withhold_handshake {
+                     drop(range_seen);
+@@ -1018,20 +1030,37 @@
+         let seek_worker = thread::spawn(move || {
+             let mut reader = reader;
+             let mut prefix = [0; 8];
++            seek_update.store(1, Ordering::Relaxed);
+             let result = reader.read_exact(&mut prefix).and_then(|()| {
+                 if &prefix != b"01234567" {
+                     return Err(std::io::Error::other("initial response bytes mismatch"));
+                 }
++                seek_update.store(2, Ordering::Relaxed);
+                 seek_started
+                     .send(())
+                     .map_err(|_| std::io::Error::other("fixture stopped before the seek"))?;
++                seek_update.store(3, Ordering::Relaxed);
+                 reader.seek(SeekFrom::Start(32768))
+             });
++            seek_update.store(if result.is_ok() { 4 } else { 5 }, Ordering::Relaxed);
+             let _ = seek_done.send(result);
+         });
+-        let request_observed = tokio::time::timeout(Duration::from_secs(10), pending_request)
+-            .await
+-            .is_ok_and(|result| result.is_ok());
++        let watch_started = Instant::now();
++        let observation = tokio::time::timeout(Duration::from_secs(10), pending_request).await;
++        let request_observed = matches!(&observation, Ok(Ok(())));
++        if std::env::var_os("BURRATA_WINDOWS_DIAGNOSTIC").is_some() {
++            let result = match observation {
++                Ok(Ok(())) => "validated",
++                Ok(Err(_)) => "origin-channel-closed",
++                Err(_) => "observer-timeout",
++            };
++            eprintln!(
++                "windows-native-diagnostic fixture=range withheld={withhold_handshake} request={result} elapsed_ms={} origin_stage={} seek_stage={}",
++                watch_started.elapsed().as_millis(),
++                origin_stage.load(Ordering::Relaxed),
++                seek_stage.load(Ordering::Relaxed)
++            );
++        }
+         if !request_observed {
+             cancel.cancel();
+             let _ = release.send(());

@@ -1,0 +1,130 @@
+--- a/src-tauri/src/playback.rs
++++ b/src-tauri/src/playback.rs
+@@ -17306,3 +17306,127 @@
+         assert!(engine_switch_checkpoint(&invalid).is_err());
+     }
+ }
++
++// Held test-only module appended to B's playback.rs.
++#[cfg(test)]
++mod held_b_reader_runtime {
++    use super::*;
++
++    #[test]
++    fn reads_c_candidates_and_split_checkpoint() {
++        let read = |key| -> Value {
++            serde_json::from_slice(&std::fs::read(std::env::var_os(key).unwrap()).unwrap()).unwrap()
++        };
++        let fixture = read("BURRATA_HELD_CANDIDATES");
++        let emitted = read("BURRATA_HELD_C_RUNTIME");
++        // Deliberately use B's own pre-extraction app DTO for both paths.
++        let decode = |value| {
++            serde_json::from_value::<crate::models::Candidate>(value)
++                .map(|candidate| serde_json::to_value(candidate).unwrap())
++        };
++        let mut from_raw = serde_json::Map::new();
++        let mut from_c = serde_json::Map::new();
++        for row in fixture.as_array().unwrap() {
++            let name = row["name"].as_str().unwrap();
++            let decoded = decode(row["input"].clone());
++            assert_eq!(decoded.is_ok(), row["expectDecode"].as_bool().unwrap());
++            if let Ok(baseline) = decoded {
++                let older = decode(emitted["candidates"][name].clone()).unwrap();
++                assert_eq!(older, baseline);
++                from_c.insert(name.to_owned(), older);
++                from_raw.insert(name.to_owned(), baseline);
++            } else {
++                assert!(emitted["candidates"].get(name).unwrap().is_null());
++                from_raw.insert(name.to_owned(), Value::Null);
++            }
++        }
++        let hydration = read("BURRATA_HELD_HYDRATION_FIXTURE");
++        let mut hydration_tracks = serde_json::Map::new();
++        let mut hydration_from_c = serde_json::Map::new();
++        for row in hydration["cases"].as_array().unwrap() {
++            let name = row["name"].as_str().unwrap();
++            let parsed = serde_json::from_value::<crate::models::Track>(row["track"].clone());
++            assert_eq!(
++                parsed.is_ok(),
++                row["expectDecode"].as_bool().unwrap(),
++                "{name}"
++            );
++            let record = if let Ok(mut track) = parsed {
++                let mut unchanged = serde_json::to_value(&track).unwrap();
++                let mut thresholds = Vec::new();
++                let error = track
++                    .hydrate_chapter_range_with(|threshold| thresholds.push(threshold))
++                    .err();
++                let wire = serde_json::to_value(track).unwrap();
++                let mut unaffected = wire.clone();
++                for key in ["playbackRange", "durationSeconds"] {
++                    unchanged.as_object_mut().unwrap().remove(key);
++                    unaffected.as_object_mut().unwrap().remove(key);
++                }
++                assert_eq!(unaffected, unchanged, "{name}");
++                json!({"wire": wire, "error": error, "callbackThresholds": thresholds})
++            } else {
++                Value::Null
++            };
++            let written = emitted["hydrationTracks"].get(name).unwrap();
++            assert_eq!(written, &record, "{name}");
++            if !record.is_null() {
++                // Deserialize C's actual output with B's DTO, without hydrating it again.
++                let reread =
++                    serde_json::from_value::<crate::models::Track>(written["wire"].clone())
++                        .unwrap();
++                let wire = serde_json::to_value(reread).unwrap();
++                assert_eq!(wire, written["wire"], "{name}");
++                hydration_from_c.insert(name.to_owned(), wire);
++            }
++            assert!(hydration_tracks.insert(name.to_owned(), record).is_none());
++        }
++
++        let checkpoint = &emitted["checkpoint"];
++        let queue = &checkpoint["queue"];
++        let session = &checkpoint["session"];
++        assert!(session.get("tracks").is_none());
++        let restore = |queue: &Value, mut session: Value| {
++            merge_persisted_queue(&mut session, queue)?;
++            let mut state = State::default();
++            restore_state(&mut state, &session)?;
++            Ok::<_, String>(state)
++        };
++        let restored = restore(queue, session.clone()).unwrap();
++        assert_eq!(restored.entries, vec!["fixture-first", "fixture-second"]);
++        assert_eq!(restored.index, 1);
++        assert_eq!(restored.position, 3.5);
++        assert_eq!(restored.queue_revision, 7);
++        assert_eq!(restored.status, "paused");
++        assert_eq!(
++            serde_json::to_value(&restored.queue).unwrap(),
++            queue["tracks"]
++        );
++        let mut duplicates = queue.clone();
++        duplicates["entryIds"] = json!(["fixture-second", "fixture-second"]);
++        let duplicate = restore(&duplicates, session.clone()).err().unwrap();
++        assert_eq!(
++            duplicate,
++            "Saved playback occurrence IDs must be unique and match the queue"
++        );
++        let mut stale = session.clone();
++        stale["queueRevision"] = json!(6);
++        let revision = restore(queue, stale).err().unwrap();
++        assert_eq!(
++            revision,
++            "Saved playback queue and session revisions do not match"
++        );
++        let file = std::fs::OpenOptions::new()
++            .write(true)
++            .create_new(true)
++            .open(std::env::var_os("BURRATA_HELD_RUNTIME_OUT").unwrap())
++            .unwrap();
++        serde_json::to_writer(file, &json!({
++            "fromRaw": from_raw, "fromC": from_c,
++            "hydrationTracks": hydration_tracks, "hydrationFromC": hydration_from_c,
++            "checkpoint": {"entry": restored.entries[restored.index], "revision": restored.queue_revision,
++                           "position": restored.position, "status": restored.status, "tracks": restored.queue},
++            "duplicateError": duplicate, "revisionError": revision,
++        })).unwrap();
++    }
++}

@@ -1,0 +1,372 @@
+[
+  {
+    "name": "legacy-omission",
+    "input": {
+      "id": "fixture:candidate",
+      "provider": "slskd",
+      "url": "slskd://fixture/track.flac",
+      "title": "Synthetic",
+      "formats": [
+        {
+          "id": "flac",
+          "codec": "flac",
+          "extension": "flac",
+          "lossless": true
+        }
+      ],
+      "permission": "allowed",
+      "confidence": "exact",
+      "score": 1,
+      "reasons": [],
+      "official": false
+    },
+    "expectDecode": true,
+    "absent": [
+      "/chapters",
+      "/source",
+      "/sourceMetadata"
+    ],
+    "equals": {
+      "/uploader": null,
+      "/formats/0/bitDepth": null,
+      "/formats/0/sampleRate": null,
+      "/formats/0/sizeBytes": null
+    }
+  },
+  {
+    "name": "explicit-null-and-empty",
+    "input": {
+      "id": "fixture:candidate",
+      "provider": "slskd",
+      "url": "slskd://fixture/track.flac",
+      "title": "Synthetic",
+      "formats": [
+        {
+          "id": "flac",
+          "codec": "flac",
+          "extension": "flac",
+          "lossless": true
+        }
+      ],
+      "permission": "allowed",
+      "confidence": "exact",
+      "score": 1,
+      "reasons": [],
+      "official": false,
+      "chapters": [],
+      "source": null,
+      "sourceMetadata": null
+    },
+    "expectDecode": true,
+    "absent": [
+      "/source",
+      "/sourceMetadata"
+    ],
+    "equals": {
+      "/chapters": []
+    }
+  },
+  {
+    "name": "nested-and-typed-origin",
+    "input": {
+      "id": "fixture:candidate",
+      "provider": "slskd",
+      "url": "slskd://fixture/track.flac",
+      "title": "Synthetic",
+      "formats": [
+        {
+          "id": "flac",
+          "codec": "flac",
+          "extension": "flac",
+          "lossless": true
+        }
+      ],
+      "permission": "allowed",
+      "confidence": "exact",
+      "score": 1,
+      "reasons": [],
+      "official": false,
+      "chapters": [
+        {
+          "id": "second",
+          "title": "Nested chapter",
+          "startTime": 10,
+          "endTime": 20,
+          "confidence": "exact",
+          "suggestedTrack": {
+            "id": "chapter:fixture",
+            "provider": "chapter",
+            "providerId": "local:fixture-parent:chapter-2",
+            "sourceUrl": "https://fixture.invalid/parent",
+            "artist": "Synthetic Artist",
+            "title": "Synthetic Chapter",
+            "favorite": false,
+            "durationSeconds": 99,
+            "dateAdded": {
+              "legacy": 17
+            },
+            "assetId": "fixture-asset",
+            "playbackRange": {
+              "parentTrackId": "saved-parent",
+              "chapterId": "saved-chapter",
+              "sourceUrl": "https://fixture.invalid/saved",
+              "startTime": 10,
+              "endTime": 20,
+              "parentTitle": "Saved parent",
+              "parentDurationSeconds": 20
+            },
+            "provenance": {
+              "chapter": {
+                "startSeconds": 10.5,
+                "endSeconds": 19.5
+              },
+              "other": [
+                "retained",
+                42
+              ]
+            }
+          },
+          "suggestionConfidence": null
+        }
+      ],
+      "source": {
+        "kind": "soulseek",
+        "username": "fixture",
+        "filename": "track.flac",
+        "size_bytes": 42,
+        "bitrate_kbps": 900,
+        "search_id": "fixture-search",
+        "batch_id": null,
+        "transfer_id": "fixture-transfer"
+      },
+      "sourceMetadata": {
+        "opaque": [
+          42,
+          false
+        ]
+      }
+    },
+    "expectDecode": true,
+    "absent": [
+      "/chapters/0/suggestionConfidence",
+      "/source/batch_id",
+      "/source/sizeBytes"
+    ],
+    "equals": {
+      "/source/kind": "soulseek",
+      "/source/size_bytes": 42,
+      "/source/search_id": "fixture-search",
+      "/source/bitrate_kbps": 900,
+      "/source/transfer_id": "fixture-transfer",
+      "/chapters/0/startTime": 10.0,
+      "/chapters/0/endTime": 20.0,
+      "/chapters/0/suggestedTrack/playbackRange": {
+        "parentTrackId": "saved-parent",
+        "chapterId": "saved-chapter",
+        "sourceUrl": "https://fixture.invalid/saved",
+        "startTime": 10.0,
+        "endTime": 20.0,
+        "parentTitle": "Saved parent",
+        "parentDurationSeconds": 20.0
+      },
+      "/chapters/0/suggestedTrack/dateAdded": {
+        "legacy": 17
+      },
+      "/chapters/0/suggestedTrack/provenance": {
+        "chapter": {
+          "startSeconds": 10.5,
+          "endSeconds": 19.5
+        },
+        "other": [
+          "retained",
+          42
+        ]
+      },
+      "/chapters/0/suggestedTrack/localAvailability": "none",
+      "/sourceMetadata": {
+        "opaque": [
+          42,
+          false
+        ]
+      }
+    }
+  },
+  {
+    "name": "null-chapters-omitted",
+    "input": {
+      "id": "fixture:candidate",
+      "provider": "slskd",
+      "url": "slskd://fixture/track.flac",
+      "title": "Synthetic",
+      "formats": [
+        {
+          "id": "flac",
+          "codec": "flac",
+          "extension": "flac",
+          "lossless": true
+        }
+      ],
+      "permission": "allowed",
+      "confidence": "exact",
+      "score": 1,
+      "reasons": [],
+      "official": false,
+      "chapters": null
+    },
+    "expectDecode": true,
+    "absent": [
+      "/chapters"
+    ],
+    "equals": {}
+  },
+  {
+    "name": "missing-required-formats",
+    "input": {
+      "id": "fixture:candidate",
+      "provider": "slskd",
+      "url": "slskd://fixture/track.flac",
+      "title": "Synthetic",
+      "permission": "allowed",
+      "confidence": "exact",
+      "score": 1,
+      "reasons": [],
+      "official": false
+    },
+    "expectDecode": false
+  },
+  {
+    "name": "camel-source-size-is-not-an-alias",
+    "input": {
+      "id": "fixture:candidate",
+      "provider": "slskd",
+      "url": "slskd://fixture/track.flac",
+      "title": "Synthetic",
+      "formats": [
+        {
+          "id": "flac",
+          "codec": "flac",
+          "extension": "flac",
+          "lossless": true
+        }
+      ],
+      "permission": "allowed",
+      "confidence": "exact",
+      "score": 1,
+      "reasons": [],
+      "official": false,
+      "source": {
+        "kind": "soulseek",
+        "username": "fixture",
+        "filename": "track.flac",
+        "bitrate_kbps": 900,
+        "search_id": "fixture-search",
+        "batch_id": null,
+        "transfer_id": "fixture-transfer",
+        "sizeBytes": 42
+      }
+    },
+    "expectDecode": false
+  },
+  {
+    "name": "legacy-seconds-are-not-chapter-wire-keys",
+    "input": {
+      "id": "fixture:candidate",
+      "provider": "slskd",
+      "url": "slskd://fixture/track.flac",
+      "title": "Synthetic",
+      "formats": [
+        {
+          "id": "flac",
+          "codec": "flac",
+          "extension": "flac",
+          "lossless": true
+        }
+      ],
+      "permission": "allowed",
+      "confidence": "exact",
+      "score": 1,
+      "reasons": [],
+      "official": false,
+      "chapters": [
+        {
+          "id": "second",
+          "title": "Nested chapter",
+          "confidence": "exact",
+          "suggestedTrack": {
+            "id": "chapter:fixture",
+            "provider": "chapter",
+            "providerId": "local:fixture-parent:chapter-2",
+            "sourceUrl": "https://fixture.invalid/parent",
+            "artist": "Synthetic Artist",
+            "title": "Synthetic Chapter",
+            "favorite": false,
+            "durationSeconds": 99,
+            "dateAdded": {
+              "legacy": 17
+            },
+            "assetId": "fixture-asset",
+            "playbackRange": {
+              "parentTrackId": "saved-parent",
+              "chapterId": "saved-chapter",
+              "sourceUrl": "https://fixture.invalid/saved",
+              "startTime": 10,
+              "endTime": 20,
+              "parentTitle": "Saved parent",
+              "parentDurationSeconds": 20
+            },
+            "provenance": {
+              "chapter": {
+                "startSeconds": 10.5,
+                "endSeconds": 19.5
+              },
+              "other": [
+                "retained",
+                42
+              ]
+            }
+          },
+          "suggestionConfidence": null,
+          "startSeconds": 10,
+          "endSeconds": 20
+        }
+      ]
+    },
+    "expectDecode": false
+  },
+  {
+    "name": "typed-soulseek-size-above-u32",
+    "input": {
+      "id": "fixture:candidate",
+      "provider": "slskd",
+      "url": "slskd://fixture/track.flac",
+      "title": "Synthetic",
+      "formats": [
+        {
+          "id": "flac",
+          "codec": "flac",
+          "extension": "flac",
+          "lossless": true
+        }
+      ],
+      "permission": "allowed",
+      "confidence": "exact",
+      "score": 1,
+      "reasons": [],
+      "official": false,
+      "source": {
+        "kind": "soulseek",
+        "username": "fixture",
+        "filename": "track.flac",
+        "size_bytes": 4294967296
+      }
+    },
+    "expectDecode": true,
+    "equals": {
+      "/source/kind": "soulseek",
+      "/source/size_bytes": 4294967296
+    },
+    "absent": [
+      "/source/sizeBytes"
+    ]
+  }
+]
