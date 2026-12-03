@@ -1446,6 +1446,65 @@ describe("collapsible sidebar", () => {
 
   afterEach(() => localStorage.removeItem(SIDEBAR_COLLAPSED_KEY));
 
+  it.each([true, false])("uses cached layout before hydration and restored layout after it (collapsed cache %s)", async cachedCollapsed => {
+    await resize(1280);
+    const cachedLayout = {
+      [SIDEBAR_COLLAPSED_KEY]: String(cachedCollapsed),
+      "burrata.layout.sidebar.v1": "240",
+      "burrata.layout.info.v1": "360",
+    };
+    const writeCachedLayout = () => {
+      for (const [key, value] of Object.entries(cachedLayout)) localStorage.setItem(key, value);
+    };
+    writeCachedLayout();
+
+    const original = mocks.call.getMockImplementation()!;
+    let finishPreferences!: (preferences: {
+      nonce: string;
+      currentSessionId: string;
+      preferences: Record<string, unknown>;
+    }) => void;
+    const pending = new Promise<unknown>(resolve => { finishPreferences = resolve; });
+    mocks.call.mockImplementation((command, args) => {
+      if (command === "get_backup_frontend_preferences") return pending;
+      // Simulate a WebKit rollback after verified local writes, before startup consumes the restore overrides.
+      if (command === "ack_backup_frontend_preferences") writeCachedLayout();
+      return original(command, args);
+    });
+
+    try {
+      await mountShell();
+      const shell = document.querySelector<HTMLElement>(".app-shell")!;
+      expect(shell.inert).toBe(true);
+      expect(toggle().getAttribute("aria-expanded")).toBe(String(!cachedCollapsed));
+      expect(shell.style.getPropertyValue("--library-sidebar-width")).toBe(cachedCollapsed ? "64px" : "240px");
+      expect(shell.style.getPropertyValue("--info-panel-width")).toMatch(/360px\)$/);
+      expect(mocks.call).not.toHaveBeenCalledWith("migrate_native_playback", expect.anything());
+
+      finishPreferences({
+        nonce: "344e4567-e89b-42d3-a456-426614174000",
+        currentSessionId: "445e4567-e89b-42d3-a456-426614174000",
+        preferences: {
+          [SIDEBAR_COLLAPSED_KEY]: !cachedCollapsed,
+          "burrata.layout.sidebar.v1": 280,
+          "burrata.layout.info.v1": 400,
+        },
+      });
+      await settle();
+      expect(shell.inert).toBe(false);
+      expect(toggle().getAttribute("aria-expanded")).toBe(String(cachedCollapsed));
+      expect(shell.style.getPropertyValue("--info-panel-width")).toMatch(/400px\)$/);
+      if (!cachedCollapsed) {
+        expect(shell.style.getPropertyValue("--library-sidebar-width")).toBe("64px");
+        toggle().click();
+        await settle();
+      }
+      expect(shell.style.getPropertyValue("--library-sidebar-width")).toBe("280px");
+    } finally {
+      for (const key of Object.keys(cachedLayout)) localStorage.removeItem(key);
+    }
+  });
+
   it("collapses and expands from the visible toggle and restores the saved choice on reload", async () => {
     await resize(1280);
     const instance = await mountShell();
