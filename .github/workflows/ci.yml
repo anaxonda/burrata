@@ -7,6 +7,9 @@ on:
     - cron: '17 9 * * *'
   workflow_dispatch:
     inputs:
+      startup_cache_preflight:
+        type: boolean
+        default: false
       startup_compositor_closure:
         type: boolean
         default: false
@@ -717,7 +720,7 @@ jobs:
 
   paired-populated-startup:
     # Held draft. Exact package and runtime adapters must be reviewed before enablement.
-    if: ${{ false && github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure }}
+    if: ${{ false && github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && !inputs.startup_cache_preflight }}
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -727,7 +730,7 @@ jobs:
 
   startup-compositor-smoke:
     # Held pending exact review. One isolated compositor-only attempt.
-    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && inputs.startup_compositor_smoke && !inputs.startup_compositor_closure }}
+    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && !inputs.startup_cache_preflight }}
     runs-on: ubuntu-22.04
     timeout-minutes: 36
     permissions:
@@ -743,7 +746,7 @@ jobs:
         run: bash scripts/ci/isolated-compositor-smoke/hosted.sh
 
   isolated-jammy-closure:
-    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && inputs.startup_compositor_closure }}
+    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && inputs.startup_compositor_closure && !inputs.startup_cache_preflight }}
     runs-on: ubuntu-22.04
     timeout-minutes: 8
     permissions:
@@ -758,3 +761,20 @@ jobs:
           BURRATA_JAMMY_CLOSURE_REVIEWED: '1'
           HELD_CLOSURE_SHA: ${{ inputs.startup_diagnostic_sha }}
         run: bash scripts/ci/isolated-jammy-closure/run-held.sh
+
+  isolated-jammy-cache-preflight:
+    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && inputs.startup_cache_preflight }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Classify exact APT cache binding without archives
+        env:
+          BURRATA_JAMMY_CACHE_PREFLIGHT_REVIEWED: '1'
+          HELD_CACHE_PREFLIGHT_SHA: ${{ inputs.startup_diagnostic_sha }}
+        run: bash scripts/ci/isolated-jammy-cache-preflight/hosted.sh
