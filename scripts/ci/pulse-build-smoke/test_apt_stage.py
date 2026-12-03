@@ -52,3 +52,40 @@ class HeldDiagnosticTest(unittest.TestCase):
                     ["bash", "-c", 'source "$1"; apt_error_class "$2"', "_", str(ROOT / "apt-diagnostic.sh"),
                      str(log)], text=True)
                 self.assertEqual(captured.strip(), expected)
+
+    def test_symlink_missing_and_fifo_are_unverified_without_losing_collection(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "target"
+            target.write_text("must not be read")
+            link = root / "link"
+            link.symlink_to(target)
+            import os
+            fifo = root / "fifo"
+            os.mkfifo(fifo)
+            for path in (link, fifo, root / "missing"):
+                raw = result.read_worker_receipt(path)
+                self.assertEqual(raw, b"")
+                receipt = result.project(raw, "100", "a" * 40, "1")
+                self.assertTrue(receipt["scopeCollected"])
+                self.assertEqual(receipt["phase"], "worker-evidence-unverified")
+
+    def test_inspect_must_succeed_even_with_matching_stdout(self):
+        with TemporaryDirectory() as directory:
+            capture = Path(directory) / "capture"
+            capture.touch()
+            for inspect_status, stdout, expected in (
+                ("1", "exited|100", "unverified"),
+                ("0", "exited|1", "unverified"),
+                ("0", "exited|100", "100"),
+            ):
+                result_text = subprocess.check_output(
+                    ["bash", "-c", '''
+                     source "$1"
+                     # The mock's status and output are inherited globals.
+                     INSPECT_STATUS="$2" INSPECT_OUTPUT="$3"
+                     timeout() { printf '%s\n' "$INSPECT_OUTPUT"; return "$INSPECT_STATUS"; }
+                     apt_observe_worker_status cid 100 0 "$4"
+                     ''', "_", str(ROOT / "apt-diagnostic.sh"), inspect_status, stdout, str(capture)],
+                    text=True)
+                self.assertEqual(result_text.strip(), expected)

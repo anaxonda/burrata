@@ -1,6 +1,7 @@
 """Project a bounded worker diagnostic only after exact container collection."""
 import json
-from pathlib import Path
+import os
+import stat
 import re
 import sys
 
@@ -41,13 +42,17 @@ def project(raw, status, head, run):
     return {**receipt, "phase": stage, "installPassed": passed, "worker": worker}
 
 
+def read_worker_receipt(name):
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as handle:
+            if stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return handle.read(2049)
+    except OSError:
+        pass
+    return b""
+
+
 if __name__ == "__main__":
     name, status, head, run = sys.argv[1:]
-    path = Path(name)
-    if path.is_symlink():
-        raise ValueError("worker-receipt-link")
-    raw = b""
-    if path.is_file():
-        with path.open("rb") as stream:
-            raw = stream.read(2049)
-    print(json.dumps(project(raw, status, head, run), sort_keys=True))
+    print(json.dumps(project(read_worker_receipt(name), status, head, run), sort_keys=True))

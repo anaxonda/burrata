@@ -28,3 +28,15 @@ apt_worker_receipt() {
   printf '{"schema":"burrata.pulse-apt-stage-worker.v1","exitCode":%s,"stage":"%s","aptClass":"%s","finalInventoryVerified":%s,"roleStarted":false}\n' \
     "$status" "$stage" "$classification" "$final" > /out/apt-stage.json
 }
+
+apt_observe_worker_status() {
+  local cid="$1" attach="$2" capture_status="$3" capture="$4" state size
+  if [[ "$capture_status" == 0 ]] &&
+      state="$(timeout --kill-after=3s 10s docker inspect         --format '{{.State.Status}}|{{.State.ExitCode}}' "$cid")" &&
+      [[ "$state" == "exited|$attach" ]] &&
+      size="$(wc -c < "$capture")" && [[ "$size" -le 16384 ]]; then
+    printf '%s\n' "$attach"
+  else
+    printf '%s\n' unverified
+  fi
+}

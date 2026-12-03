@@ -77,12 +77,8 @@ if [[ "$mode" == apt-diagnostic ]]; then
   timeout --kill-after=10s 900s docker start -a "$cid" 2>&1 | head -c 16385 > "$scratch/capture"
   attach_statuses=("${PIPESTATUS[@]}")
   set -e
-  state="$(timeout --kill-after=3s 10s docker inspect --format '{{.State.Status}}|{{.State.ExitCode}}' "$cid" || true)"
-  worker_status=unverified
-  if [[ "${attach_statuses[1]}" == 0 && "$state" == "exited|${attach_statuses[0]}" &&
-        "$(wc -c < "$scratch/capture")" -le 16384 ]]; then
-    worker_status="${attach_statuses[0]}"
-  fi
+  source "$pins/apt-diagnostic.sh"
+  worker_status="$(apt_observe_worker_status "$cid" "${attach_statuses[0]}"     "${attach_statuses[1]}" "$scratch/capture")"
   collect
   [[ ! -e "$scratch/intake/pulse.tar.gz" && ! -e "$scratch/out/role-preflight.json" &&
      ! -e "$scratch/out/build-product.json" ]]
