@@ -8,7 +8,8 @@ import subprocess
 import sys
 
 PRODUCT = "7308f3e4fc7e2e48c74d9b9871b6be62a4d67317"
-CARRIER = "d347f8b09a4b0d088a623686b16f99e750090580"
+CARRIER = "abb62185e8f1325647a497a9db7a89bbb18bd409"
+UNIFIED_CARRIER = "d347f8b09a4b0d088a623686b16f99e750090580"
 WORKFLOW = "110974c213e2ae4d8ad2bfe0f4a578f866168792"
 REF = "refs/heads/codex4-step-c-wire-qualification"
 FOCUS_LOG_LIMIT = 4 * 1024 * 1024
@@ -49,7 +50,8 @@ def admit(env):
         raise ValueError("workflow identity")
     if (text("git", "rev-parse", "HEAD", "HEAD:.github/workflows/ci.yml").splitlines()
             != [sha, WORKFLOW] or text("git", "show", "-s", "--format=%P", "HEAD") != CARRIER
-            or text("git", "show", "-s", "--format=%P", CARRIER) != PRODUCT):
+            or text("git", "show", "-s", "--format=%P", CARRIER) != UNIFIED_CARRIER
+            or text("git", "show", "-s", "--format=%P", UNIFIED_CARRIER) != PRODUCT):
         raise ValueError("checkout identity")
     if (not text("rustc", "--version").startswith("rustc 1.100.1 (20ddd0171 ")
             or text("node", "--version") != "v24.21.0"):

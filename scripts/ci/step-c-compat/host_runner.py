@@ -66,7 +66,8 @@ def execution_identity(env, repo_name, ref, execution_sha, event):
 
 
 
-REVIEWED_PRIOR_QUALIFICATION = "d347f8b09a4b0d088a623686b16f99e750090580"
+REVIEWED_PRIOR_QUALIFICATION = "abb62185e8f1325647a497a9db7a89bbb18bd409"
+UNIFIED_QUALIFICATION = "d347f8b09a4b0d088a623686b16f99e750090580"
 FORMATTED_C_PRODUCT = "c818cab43feae81d836d1c20dc4219781b5bb675"
 ORIGINAL_C_PRODUCT = "390a75f4644aabb038709b01d83ce44936cc6bde"
 REVIEWED_WORKFLOW = "110974c213e2ae4d8ad2bfe0f4a578f866168792"
@@ -79,7 +80,8 @@ REVIEWED_DELTA = {
 def verify_execution_ancestry(repo, execution_sha):
     require(git(repo, "rev-parse", "HEAD").decode().strip() == execution_sha,
             "Qualification checkout differs from the reviewed execution")
-    for child, parent in ((execution_sha, REVIEWED_PRIOR_QUALIFICATION), (REVIEWED_PRIOR_QUALIFICATION, C),
+    for child, parent in ((execution_sha, REVIEWED_PRIOR_QUALIFICATION), (REVIEWED_PRIOR_QUALIFICATION, UNIFIED_QUALIFICATION),
+                          (UNIFIED_QUALIFICATION, C),
                           (C, FORMATTED_C_PRODUCT),
                           (FORMATTED_C_PRODUCT, ORIGINAL_C_PRODUCT), (ORIGINAL_C_PRODUCT, B)):
         require(git(repo, "show", "-s", "--format=%P", child).decode().strip() == parent,
