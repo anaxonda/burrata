@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 [[ "${BURRATA_PULSE_OFFLINE_BUILD_ADMITTED:-}" == 1 ]]
+mode="${1:-build}"
+[[ "$#" -le 1 && ( "$mode" == build || "$mode" == role-only ) ]]
 export LC_ALL=C
 umask 077
 stage=base
@@ -46,6 +48,9 @@ BURRATA_PULSE_JAMMY_ROLE_ADMITTED=1 bash /pins/role-preflight/run-held.sh 2>&1 |
 probe_status=${PIPESTATUS[0]}
 set -e
 python3 -B /pins/role_receipt.py /work/role-preflight.capture "$probe_status" > /out/role-preflight.json
+if [[ "$mode" == role-only ]]; then
+  exit 0
+fi
 if ! python3 -B /pins/role_receipt.py --require-pass /out/role-preflight.json; then
   exit 0
 fi

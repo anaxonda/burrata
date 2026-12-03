@@ -61,7 +61,9 @@ def download(url, path, size, digest):
             raise ValueError("archive-identity")
 
 
-def main(stage):
+def main(stage, mode="build"):
+    if mode not in ("build", "role-only"):
+        raise ValueError("worker-mode")
     manifest = json.loads(PIN.read_bytes())
     plan = archive_plan(manifest)
     cache = stage / "cache"
@@ -87,10 +89,12 @@ def main(stage):
         raise ValueError("bubblewrap-pin")
     relative, size, digest = expected
     download(snapshot + relative, stage / PurePosixPath(relative).name, size, digest)
+    if mode == "role-only":
+        return
     source = json.loads((ROOT / "mige-hosted-upstream-source-intake.json").read_bytes())
     download("https://codeload.github.com/pulseaudio/pulseaudio/tar.gz/" + source["commit"],
              stage / "pulse.tar.gz", source["archiveBytes"], source["archiveSha256"])
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    main(Path(sys.argv[1]), sys.argv[2] if len(sys.argv) == 3 else "build")
