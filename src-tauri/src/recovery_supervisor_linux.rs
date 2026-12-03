@@ -289,6 +289,8 @@ fn supervise(
     profile: &Path,
     reopen: bool,
 ) -> io::Result<ExitStatus> {
+    #[cfg(feature = "recovery-package-qualification")]
+    crate::recovery_package_trace::start(profile, false)?;
     let private = tempfile::tempdir()?;
     fs::set_permissions(private.path(), fs::Permissions::from_mode(0o700))?;
     let path = private.path().join("ipc");
@@ -328,7 +330,17 @@ fn supervise(
             }
         };
         let certified = drive_exit(&mut witness, stream, session).unwrap_or(false);
+        #[cfg(feature = "recovery-package-qualification")]
+        let pid = witness.predecessor_pid();
         let status = witness.wait_predecessor()?;
+        #[cfg(feature = "recovery-package-qualification")]
+        crate::recovery_package_trace::record(
+            "child_exit",
+            serde_json::json!({
+                "child": pid, "session": session, "certified": certified, "success": status.success(),
+            "code": status.code(), "signal": std::os::unix::process::ExitStatusExt::signal(&status),
+            }),
+        );
         if predecessor.is_some() || !status.success() || !certified {
             return Ok(status);
         }
@@ -376,6 +388,13 @@ fn await_bootstrap(
         {
             return Err(invalid("Recovery child bootstrap or lock differs"));
         }
+        #[cfg(feature = "recovery-package-qualification")]
+        crate::recovery_package_trace::record(
+            "child_lock",
+            serde_json::json!({
+                "child": pid, "previous": hello.previous,
+            }),
+        );
         let (clean_previous, restart) = match predecessor.as_mut() {
             Some((witness, restart)) => {
                 let clean = witness.claim_bootstrap(&stream, child, hello.previous)?;
@@ -383,6 +402,13 @@ fn await_bootstrap(
             }
             _ => (false, None),
         };
+        #[cfg(feature = "recovery-package-qualification")]
+        crate::recovery_package_trace::record(
+            "child_claim",
+            serde_json::json!({
+                "child": pid, "previous": hello.previous, "claimed": clean_previous, "intent": restart,
+            }),
+        );
         write_frame(
             &mut stream,
             &Accepted {
@@ -398,6 +424,13 @@ fn await_bootstrap(
         {
             return Err(invalid("Recovery child lost its profile lock"));
         }
+        #[cfg(feature = "recovery-package-qualification")]
+        crate::recovery_package_trace::record(
+            "child_arm",
+            serde_json::json!({
+                "child": pid, "session": armed.session,
+            }),
+        );
         write_frame(
             &mut stream,
             &Ready {

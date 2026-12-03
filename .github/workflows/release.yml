@@ -22,6 +22,11 @@ on:
         type: boolean
         required: false
         default: false
+      recovery_package:
+        description: Verify Recovery using one disposable Linux DEB
+        type: boolean
+        required: false
+        default: false
       defer_windows_audio_output:
         description: Explicitly defer unavailable Windows audio output for this manual release; remains unverified
         type: boolean
@@ -48,6 +53,7 @@ jobs:
       extensions_only: ${{ steps.meta.outputs.extensions_only }}
       linux_only: ${{ steps.meta.outputs.linux_only }}
       build_matrix: ${{ steps.meta.outputs.build_matrix }}
+      recovery_package: ${{ steps.meta.outputs.recovery_package }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -60,6 +66,7 @@ jobs:
           REQUESTED_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || (github.event_name == 'push' && github.ref_name || '') }}
           REQUESTED_SOURCE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.source_ref || '' }}
           WORKFLOW_EVENT: ${{ github.event_name }}
+          RECOVERY_PACKAGE: ${{ github.event_name == 'workflow_dispatch' && inputs.recovery_package || false }}
           EXTENSIONS_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.extensions_only || false }}
           LINUX_ONLY: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.linux_only) || false }}
         run: |
@@ -88,6 +95,16 @@ jobs:
           if [[ "$LINUX_ONLY" == true ]]; then
             build_matrix='{"include":[{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-22.04","bundles":"deb,rpm,appimage","label":"linux-x64"}]}'
           fi
+          if [[ "$RECOVERY_PACKAGE" == true ]]; then
+            [[ "$WORKFLOW_EVENT" == workflow_dispatch && "$LINUX_ONLY" == true ]]
+            [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$EXTENSIONS_ONLY" == false && -z "$REQUESTED_TAG" ]]
+            [[ "$REQUESTED_SOURCE_REF" == "$GITHUB_SHA" && "$head_commit" == "$GITHUB_SHA" ]]
+            [[ "$GITHUB_WORKFLOW_SHA" == "$head_commit" ]]
+            [[ "$GITHUB_REF" == refs/heads/codex3-recovery-package-proof ]]
+            git merge-base --is-ancestor d4883de39eca1ddabf0ca283e81955e9b1645eb9 "$head_commit"
+            build_matrix='{"include":[{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-22.04","bundles":"deb","label":"linux-x64"}]}'
+          fi
+          echo "recovery_package=$RECOVERY_PACKAGE" >> "$GITHUB_OUTPUT"
           package_version="$(node -p "require('./package.json').version")"
           tauri_version="$(node -e "console.log(require('./src-tauri/tauri.conf.json').version)")"
           cargo_version="$(sed -n 's/^version = \"\([^\"]*\)\"/\1/p' src-tauri/Cargo.toml | head -1)"
@@ -209,8 +226,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake curl dbus-x11 file gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav libasound2-dev libdbus-1-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev nasm patchelf perl pulseaudio pulseaudio-utils rpm libfuse2 xvfb
+      - name: Check inert packaged Recovery contracts
+        if: needs.prepare.outputs.recovery_package == 'true'
+        timeout-minutes: 2
+        run: python3 scripts/release/test_packaged_recovery.py
+      - name: Install Recovery desktop fixture prerequisites
+        if: needs.prepare.outputs.recovery_package == 'true'
+        run: sudo apt-get install -y weston
       - name: Prepare and validate the Linux AppImage runtime
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && needs.prepare.outputs.recovery_package != 'true'
         run: |
           python3 scripts/release/prepare-appimage-config.py --output .cache/appimage-config.json
           python3 scripts/release/finalize-appimage.py --prepare-only
@@ -384,7 +408,7 @@ jobs:
           BURRATA_TEST_FFMPEG: ${{ github.workspace }}/src-tauri/resources/tools/${{ matrix.target }}/ffmpeg
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib webview_audio_transport::progressive::tests::ffmpeg_decodes_complete_pcm_across_two_interruptions_and_a_denied_range -- --ignored --exact
       - name: Qualify linked public Bandcamp playback before packaging
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && needs.prepare.outputs.recovery_package != 'true'
         timeout-minutes: 20
         env:
           # This debug resolver test needs the same worker stack as the suite above.
@@ -404,24 +428,29 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           BUNDLES: ${{ matrix.bundles }}
+          RECOVERY_PACKAGE: ${{ needs.prepare.outputs.recovery_package }}
           # Built-in AcoustID application key (identifies Burrata, not a user);
           # empty when the secret is unset, which leaves only user-supplied keys.
-          BURRATA_ACOUSTID_CLIENT_KEY: ${{ secrets.BURRATA_ACOUSTID_CLIENT_KEY }}
+          BURRATA_ACOUSTID_CLIENT_KEY: ${{ needs.prepare.outputs.recovery_package != 'true' && secrets.BURRATA_ACOUSTID_CLIENT_KEY || '' }}
         run: |
           extra=()
-          if [[ "$TARGET" = x86_64-unknown-linux-gnu ]]; then
+          if [[ "$RECOVERY_PACKAGE" == true ]]; then
+            [[ "$TARGET" == x86_64-unknown-linux-gnu && "$BUNDLES" == deb ]]
+            extra=(--features recovery-package-qualification)
+          elif [[ "$TARGET" = x86_64-unknown-linux-gnu ]]; then
             test -s .cache/appimage-config.json
             extra=(--config "$PWD/.cache/appimage-config.json")
           fi
           npm run tauri -- build --target "$TARGET" --bundles "$BUNDLES" "${extra[@]}"
       - name: Finalize isolated AppImage runtime
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && needs.prepare.outputs.recovery_package != 'true'
         run: python3 scripts/release/finalize-appimage.py --bundle-dir src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage
       - name: Smoke-test the installed desktop artifact
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
           DEFER_WINDOWS_AUDIO_OUTPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.defer_windows_audio_output || false }}
+          RECOVERY_PACKAGE: ${{ needs.prepare.outputs.recovery_package }}
         run: |
           bundle_dir="src-tauri/target/$TARGET/release/bundle"
           case "$TARGET" in
@@ -434,9 +463,13 @@ jobs:
           test -n "$installer"
           smoke_extra=()
           if [ "$RUNNER_OS" = "Windows" ] && [ "$DEFER_WINDOWS_AUDIO_OUTPUT" = "true" ]; then smoke_extra+=(--defer-windows-audio-output); fi
+          if [[ "$RECOVERY_PACKAGE" == true ]]; then
+            unset BURRATA_RECOVERY_QUALIFY BURRATA_RECOVERY_QUALIFY_REOPEN BURRATA_RECOVERY_QUALIFY_FAULT BURRATA_RECOVERY_QUALIFY_COLLECTOR
+            smoke_extra+=(--headless-weston --synthetic-recovery-baseline --source-run-id "$GITHUB_RUN_ID" --source-commit "$GITHUB_SHA" --harness-commit "$GITHUB_SHA")
+          fi
           python3 scripts/release/smoke-installed.py --installer "$installer" --evidence .cache/release-smoke-evidence.json "${smoke_extra[@]}"
       - name: Smoke-test the AppImage launcher and bundled Native audio
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && needs.prepare.outputs.recovery_package != 'true'
         shell: bash
         run: |
           installer="$(find src-tauri/target/x86_64-unknown-linux-gnu/release/bundle -type f -name '*.AppImage' -print -quit)"
@@ -452,7 +485,26 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30
+      - name: Collect disposable packaged Recovery evidence
+        if: needs.prepare.outputs.recovery_package == 'true'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' -t installers < <(find src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb -type f -name '*.deb' -print0)
+          test "${#installers[@]}" = 1
+          python3 scripts/release/collect-packaged-recovery.py --installer "${installers[0]}" \
+            --smoke .cache/release-smoke-evidence.json --output .cache/recovery-package-receipt.json
+      - uses: actions/upload-artifact@v7
+        if: always() && needs.prepare.outputs.recovery_package == 'true' && hashFiles('.cache/recovery-package-receipt.json') != ''
+        with:
+          name: recovery-evidence-${{ github.sha }}
+          path: .cache/recovery-package-receipt.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
       - name: Collect installers, provenance, and checksums
+        if: needs.prepare.outputs.recovery_package != 'true'
         shell: bash
         env:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
@@ -461,13 +513,14 @@ jobs:
           LABEL: ${{ matrix.label }}
         run: bash scripts/release/collect-artifacts.sh
       - uses: actions/upload-artifact@v7
+        if: needs.prepare.outputs.recovery_package != 'true'
         with:
           name: burrata-${{ matrix.label }}-${{ needs.prepare.outputs.commit }}
           path: release-artifacts/
           if-no-files-found: error
           retention-days: 30
       - name: Upload DEB only for manual Linux qualification
-        if: success() && github.event_name == 'workflow_dispatch' && runner.os == 'Linux'
+        if: success() && github.event_name == 'workflow_dispatch' && runner.os == 'Linux' && needs.prepare.outputs.recovery_package != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: native-playback-deb-${{ needs.prepare.outputs.commit }}
@@ -475,8 +528,16 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      - uses: actions/upload-artifact@v7
+        if: success() && needs.prepare.outputs.recovery_package == 'true'
+        with:
+          name: recovery-deb-${{ github.sha }}
+          path: src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
       - name: Preserve installer for smoke diagnostics on failure
-        if: failure()
+        if: failure() && needs.prepare.outputs.recovery_package != 'true'
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
@@ -491,7 +552,7 @@ jobs:
             x86_64-unknown-linux-gnu) find "$bundle_dir" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -exec cp {} "$destination/" \; 2>/dev/null || true ;;
           esac
       - uses: actions/upload-artifact@v7
-        if: failure()
+        if: failure() && needs.prepare.outputs.recovery_package != 'true'
         with:
           name: debug-installer-${{ matrix.label }}-${{ needs.prepare.outputs.commit }}
           path: .cache/debug-installer/*
@@ -501,7 +562,7 @@ jobs:
 
   rpm-installed:
     needs: [prepare, build]
-    if: needs.prepare.outputs.extensions_only != 'true'
+    if: needs.prepare.outputs.extensions_only != 'true' && needs.prepare.outputs.recovery_package != 'true'
     uses: ./.github/workflows/qualify-rpm.yml
     permissions:
       contents: read

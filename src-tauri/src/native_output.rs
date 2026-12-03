@@ -2973,6 +2973,8 @@ impl QueuedSamples {
     }
 
     fn note_voice_sample(&mut self) {
+        #[cfg(all(target_os = "linux", feature = "recovery-package-qualification"))]
+        crate::recovery_package_trace::source_sample();
         self.silence_phase = (self.silence_phase + 1) % self.channels.max(1);
         self.voice_samples = self.voice_samples.saturating_add(1);
         if self.active_generation.load(Ordering::Relaxed) == self.generation {

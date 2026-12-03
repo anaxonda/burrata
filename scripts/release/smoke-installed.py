@@ -1710,7 +1710,10 @@ def main() -> int:
     parser.add_argument("--headless-weston", action="store_true", help="Use private headless Weston and time empty-profile startup")
     parser.add_argument("--windows-diagnostic", action="store_true", help="Muted Windows diagnosis only; never package qualification")
     parser.add_argument("--defer-windows-audio-output", action="store_true", help="Windows only: explicitly defer unavailable output devices; never report audio verified")
+    parser.add_argument("--synthetic-recovery-baseline", action="store_true")
     args = parser.parse_args()
+    if args.synthetic_recovery_baseline and not args.headless_weston:
+        parser.error("synthetic Recovery baseline requires headless Linux DEB smoke")
     if args.defer_windows_audio_output and (sys.platform != "win32" or args.windows_diagnostic):
         parser.error("Windows audio output deferral requires Windows and cannot be combined with diagnostic-only mode")
     if args.windows_diagnostic and sys.platform != "win32":
@@ -1738,9 +1741,11 @@ def main() -> int:
         evidence["sourceVersion"] = args.source_version
     if args.harness_commit:
         evidence["harnessCommit"] = args.harness_commit
-    if installer.suffix.lower() == ".rpm":
+    if installer.suffix.lower() == ".rpm" or args.synthetic_recovery_baseline:
         with installer.open("rb") as rpm_source:
             evidence["installerSha256"] = hashlib.file_digest(rpm_source, "sha256").hexdigest()
+    if args.synthetic_recovery_baseline:
+        evidence["syntheticRecoveryBaseline"] = True
     app_process = None
     audio_process = None
     compositor_process = None
@@ -1813,7 +1818,7 @@ def main() -> int:
             app_process = None
         audio_fixture = build_native_audio_fixture(resource_root, target, env, temp, app_data)
         queue_fixture = (build_native_audio_fixture(resource_root, target, env, temp, app_data, queue_copy=True)
-                         if args.headless_weston else None)
+                         if args.headless_weston and not args.synthetic_recovery_baseline else None)
         evidence["checks"]["nativeAudioFixture"] = {
             key: value for key, value in audio_fixture.items() if key != "trackId"
         }

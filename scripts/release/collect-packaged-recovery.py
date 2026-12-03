@@ -1,0 +1,595 @@
+#!/usr/bin/env python3
+"""Hosted, synthetic-only DEB Recovery collector. Raw records stay in case scratch."""
+import argparse
+from contextlib import closing, contextmanager
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from collections import defaultdict
+import uuid
+
+SOURCE_BRANCH = "refs/heads/codex3-recovery-package-proof"
+MARKER = ".burrata-session-marker.json"
+MAX_TRACE = 256 * 2048
+TARGET = "x86_64-unknown-linux-gnu"
+
+
+class EvidenceError(Exception):
+    pass
+
+
+class Inconclusive(EvidenceError):
+    pass
+
+
+def require(condition, stage):
+    if not condition:
+        raise EvidenceError(stage)
+
+
+def one(rows, event, pid, **facts):
+    found = [row for row in rows if row["event"] == event and row["pid"] == pid
+             and all(row["facts"].get(key) == value for key, value in facts.items())]
+    if not found:
+        raise Inconclusive("missing_" + event)
+    require(len(found) == 1, "ambiguous_" + event)
+    return found[0]
+
+
+def ordered(*rows):
+    return all(left["ns"] <= right["ns"] for left, right in zip(rows, rows[1:]))
+
+
+def validate_launch(process, *, parent, scope, binary):
+    require(process["parent"] == parent and process["scope"] == scope
+            and process["uid"] == os.geteuid() and process["start"] > 0
+            and process["binary"] == binary, "launch_identity")
+
+
+def validate_successor(rows, parent, previous, successor, old_session, new_session, intent):
+    require(previous != successor and old_session != new_session, "successor_reuse")
+    exit_row = one(rows, "child_exit", parent, child=previous, session=old_session,
+                   certified=True, success=True)
+    lock = one(rows, "child_lock", parent, child=successor, previous=old_session)
+    claim = one(rows, "child_claim", parent, child=successor)
+    require(claim["facts"] == {"child": successor, "previous": old_session,
+                               "claimed": True, "intent": intent}, "witness_claim")
+    stage = one(rows, "staged_intent", previous, intent=intent,
+                phase={"Reset": "staged", "Restore": "prepared"}[intent])
+    arm = one(rows, "child_arm", parent, child=successor, session=new_session)
+    authority = one(rows, "startup_authority", successor, session=new_session,
+                    clean_previous=True, intent=intent)
+    work = one(rows, "journal_begin", successor,
+               admit_reset=intent == "Reset", admit_restore=intent == "Restore")
+    effect = one(rows, "journals_opened", successor,
+                 restored=intent == "Restore", reset=intent == "Reset")
+    ready = one(rows, "interactive", successor, safe=False)
+    terminal = one(rows, "reset_finished", successor) if intent == "Reset" else effect
+    require(ordered(stage, exit_row, lock, claim, arm, authority, work, effect, terminal, ready),
+            "successor_order")
+
+
+def validate_preplay(rows, child, session, entry, observed_post_samples):
+    start = one(rows, "startup_authority", child, session=session, clean_previous=False)
+    ready = one(rows, "interactive", child, safe=True)
+    play = one(rows, "explicit_play", child)
+    require(play["facts"] == {"entry": entry} and ordered(start, ready, play), "play_boundary")
+    # The process-lifetime counter increments before the PCM sample leaves the
+    # callback and never resets on tracks or seeks. No interpolation is needed.
+    require(start["samples"] == ready["samples"] == play["samples"] == 0,
+            "nonzero_preplay_native_consumption")
+    after = one(rows, "post_play_counter", child)
+    require(ordered(play, after) and after["samples"] == observed_post_samples > 0,
+            "missing_postplay_native_consumption")
+
+
+def digest(path):
+    with Path(path).open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def proc_identity(pid, live_path):
+    root = Path("/proc") / str(pid)
+    _, tail = (root / "stat").read_text().rsplit(") ", 1)
+    fields = tail.split()
+    live = (root / "exe").stat()
+    pinned = live_path.stat()
+    require((live.st_dev, live.st_ino) == (pinned.st_dev, pinned.st_ino), "foreign_executable")
+    return {"parent": int(fields[1]), "scope": int(fields[2]), "start": int(fields[19]),
+            "uid": root.stat().st_uid, "binary": digest(root / "exe")}
+
+
+def trace(profile):
+    rows = []
+    for path in profile.glob(".recovery-proof-*.jsonl"):
+        with path.open("rb") as stream:
+            data = stream.read(MAX_TRACE + 1)
+        require(len(data) <= MAX_TRACE, "trace_bound")
+        # A snapshot may race with a new final line. Never read that line partially.
+        lines = data.split(b"\n")[:-1]
+        previous = None
+        for index, line in enumerate(lines):
+            row = json.loads(line)
+            require(row["sequence"] == index and path.name == f'.recovery-proof-{row["pid"]}.jsonl'
+                    and type(row["ns"]) is int and type(row["samples"]) is int,
+                    "trace_schema")
+            if previous:
+                require(ordered(previous, row) and previous["samples"] <= row["samples"],
+                        "trace_counter_regression")
+            previous = row
+            rows.append(row)
+    require(len(rows) <= 6 * 256, "event_total_bound")
+    return rows
+
+
+def wait_for(probe, stage, seconds=20):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        value = probe()
+        if value is not None:
+            return value
+        time.sleep(0.05)
+    raise Inconclusive(stage)
+
+
+def read_json(path, limit=65536):
+    with Path(path).open("rb") as file:
+        data = file.read(limit + 1)
+    require(len(data) <= limit, "response_bound")
+    return json.loads(data)
+
+
+def read_pair(profile):
+    db = profile / "burrata.sqlite"
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1.0)) as conn:
+        conn.execute("BEGIN")
+        found = dict(conn.execute("SELECT key,value FROM settings WHERE key IN (?,?)",
+                                  ("nativePlaybackQueue.v1", "nativePlaybackSession.v1")))
+    if not found:
+        return None
+    require(len(found) == 2, "incoherent_checkpoint")
+    queue, session = (json.loads(found[key])
+                      for key in ("nativePlaybackQueue.v1", "nativePlaybackSession.v1"))
+    ids = queue["entryIds"]
+    require(queue["queueRevision"] == session["queueRevision"] and len(ids) == 2
+            and len(set(ids)) == 2 and ids[1] == session["currentEntryId"],
+            "wrong_queue_occurrence")
+    tracks = queue["tracks"]
+    require(len(tracks) == 2 and tracks[0]["id"] == tracks[1]["id"], "wrong_duplicate")
+    return {"entries": ids, "track": tracks[0]["id"], "position": session["position"],
+            "revision": queue["queueRevision"],
+            "preferences": [session[key] for key in ("volume", "repeat", "shuffle")]}
+
+
+def matching_pair(actual, expected, stage, tolerance=0.5):
+    require(actual is not None and all(actual[key] == expected[key]
+            for key in ("entries", "track", "preferences"))
+            and abs(actual["position"] - expected["position"]) <= tolerance, stage)
+
+
+class Case:
+    def __init__(self, harness, app, resource, binary, root, *, qualified=True, reopen=False,
+                 fault=None):
+        self.harness, self.app, self.resource, self.binary, self.root = (
+            harness, app, resource, binary, root)
+        self.profile = root if qualified else root / "profile"
+        self.profile.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.env = harness.platform_environment(root / "home", self.profile)
+        (root / "home" / "tmp").mkdir(parents=True, mode=0o700)
+        # Let only the pinned private routing and basic locale reach the app.
+        allowed = {"PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL",
+                   "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+                   "BURRATA_APP_DATA", "BURRATA_MULTI_INSTANCE"}
+        self.env = {key: value for key, value in self.env.items() if key in allowed}
+        self.env.update(BURRATA_NATIVE_YOUTUBE_SEARCH="0", BURRATA_DIRECT_YOUTUBE="0",
+                        BURRATA_BANDCAMP_PLAYBACK="0", BURRATA_NATIVE_OUTPUT_QUALIFICATION="1")
+        self.env["XDG_DATA_HOME"] = str(root / "xdg-data")
+        for key in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+            Path(self.env[key]).mkdir(mode=0o700, parents=True, exist_ok=True)
+        if qualified:
+            nonce = str(uuid.uuid4())
+            sentinel = self.profile / ".burrata-recovery-qualification"
+            sentinel.touch(mode=0o600, exist_ok=False)
+            sentinel.write_text(nonce)
+            self.env.update(BURRATA_RECOVERY_QUALIFY=nonce, BURRATA_RECOVERY_QUALIFY_COLLECTOR="1")
+            if reopen:
+                self.env["BURRATA_RECOVERY_QUALIFY_REOPEN"] = "1"
+            if fault:
+                self.env["BURRATA_RECOVERY_QUALIFY_FAULT"] = fault
+        self.processes = []
+        self.sequences = defaultdict(int)
+        self.observed = {}
+
+    def start(self):
+        self.processes.append(self.harness.start_linux_audio(self.env, self.root))
+        self.processes.append(self.harness.start_headless_weston(self.env, self.root))
+
+    def launch(self):
+        process = self.harness.launch_app(self.app, self.env, self.root, headless_weston=True)
+        self.processes.append(process)
+        return process
+
+    def fixture(self):
+        return self.harness.build_native_audio_fixture(
+            self.resource, TARGET, self.env, self.root, self.profile)["trackId"]
+
+    def status(self, name="playback_state"):
+        return self.harness.private_automation(self.profile / "automation.json", name, {}, 5)
+
+    def child(self, process, excluded=()):
+        def probe():
+            for row in trace(self.profile):
+                pid = row["pid"]
+                if row["event"] != "interactive" or pid in excluded:
+                    continue
+                try:
+                    identity = proc_identity(pid, self.app)
+                    parent = identity["parent"]
+                    parent_identity = proc_identity(parent, self.app)
+                except FileNotFoundError:
+                    continue
+                validate_launch(identity, parent=parent, scope=process.pid, binary=self.binary)
+                validate_launch(parent_identity, parent=process.pid, scope=process.pid, binary=self.binary)
+                self.observed[pid] = (identity, parent_identity)
+                return pid, parent
+            return None
+        return wait_for(probe, "qualified_child_interactive")
+
+    def action(self, pid, action, *, may_exit=False, **arguments):
+        identity, _ = self.observed[pid]
+        require(proc_identity(pid, self.app) == identity, "command_child_changed")
+        sequence = self.sequences[pid]
+        self.sequences[pid] += 1
+        request = self.profile / f".recovery-command-{pid}-{sequence}.json"
+        response = self.profile / f".recovery-result-{pid}-{sequence}.json"
+        require(not request.exists() and not response.exists(), "duplicate_actor_request")
+        temporary = request.with_suffix(".tmp")
+        with temporary.open("x") as stream:
+            json.dump({"action": action, **arguments}, stream)
+        temporary.rename(request)
+        def probe():
+            if response.is_file():
+                return read_json(response)
+            if may_exit and not Path(f"/proc/{pid}").exists():
+                return {"status": "ok", "value": None}
+            return None
+        result = wait_for(probe, "fixture_action_" + action)
+        require(result["status"] == "ok", "fixture_action_" + action)
+        return result["value"]
+
+    def seed(self, pid, track):
+        queue = self.action(pid, "queue", track=track)
+        self.action(pid, "select_second")
+        wait_for(lambda: True if self.status()["status"] == "playing" else None, "seed_playing")
+        self.action(pid, "pause")
+        seek = self.action(pid, "seek")
+        require(all(result["durableCheckpoint"]["status"] == "committed"
+                    and result["durableCheckpoint"]["checkpointId"] for result in (queue, seek))
+                and seek["seekSerial"] > queue["seekSerial"], "durable_ipc")
+        saved = read_pair(self.profile)
+        require(saved["revision"] == seek["queueRevision"] and saved["position"] == seek["position"]
+                and abs(saved["position"] - 4) <= 0.5, "durable_position")
+        return saved
+
+    def kill_child(self, pid):
+        identity, parent = self.observed[pid]
+        with closing_fd(os.pidfd_open(pid)) as fd:
+            require(proc_identity(pid, self.app) == identity
+                    and proc_identity(identity["parent"], self.app) == parent, "kill_identity")
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
+
+    def close(self):
+        for process in reversed(self.processes):
+            self.harness.stop_process(process, self.root)
+        scopes = {process.pid for process in self.processes}
+        if scopes:
+            def groups_stopped():
+                for entry in Path("/proc").iterdir():
+                    try:
+                        if not entry.name.isdecimal() or entry.stat().st_uid != os.geteuid():
+                            continue
+                        fields = (entry / "stat").read_text().rsplit(") ", 1)[1].split()
+                        if int(fields[2]) in scopes and fields[0] != "Z":
+                            return None
+                    except (FileNotFoundError, ProcessLookupError):
+                        continue
+                return True
+            wait_for(groups_stopped, "uncollected_fixture_process", seconds=5)
+
+
+@contextmanager
+def closing_fd(fd):
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def disposable(harness, app, resource, binary, **options):
+    import shutil
+    root = Path(tempfile.mkdtemp(prefix="burrata-recovery-qualification-", dir="/tmp"))
+    case = Case(harness, app, resource, binary, root, **options)
+    try:
+        case.start()
+        yield case
+    finally:
+        # An uncollected scope keeps its scratch for runner disposal.
+        case.close()
+        shutil.rmtree(root)
+
+
+
+def archive_executable_digest(installer):
+    with subprocess.Popen(["dpkg-deb", "--fsys-tarfile", installer], stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as archive:
+        try:
+            binary = subprocess.run(["tar", "-xOf", "-", "./usr/bin/burrata"],
+                                    stdin=archive.stdout, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, check=True, timeout=45).stdout
+            require(0 < len(binary) <= (128 << 20) and binary.startswith(b"\x7fELF"),
+                    "deb_executable_payload")
+            return hashlib.sha256(binary).hexdigest()
+        finally:
+            archive.stdout.close()
+            if archive.poll() is None:
+                archive.terminate()
+            archive.wait(timeout=5)
+
+
+def package_identity(expected, installer, baseline, app, resource):
+    require(baseline["sourceCommit"] == expected["commit"]
+            and baseline["harnessCommit"] == expected["commit"]
+            and baseline["sourceRunId"] == expected["run"]
+            and baseline["installer"] == installer.name
+            and baseline["status"] == "passed"
+            and baseline["syntheticRecoveryBaseline"] is True
+            and baseline["checks"]["installer"] == "installed", "wrong_ordinary_smoke")
+    version = subprocess.check_output(["dpkg-deb", "-f", installer, "Version"], timeout=10,
+                                      text=True).strip()
+    name = subprocess.check_output(["dpkg-deb", "-f", installer, "Package"], timeout=10,
+                                   text=True).strip()
+    arch = subprocess.check_output(["dpkg-deb", "-f", installer, "Architecture"], timeout=10,
+                                   text=True).strip()
+    binary = digest(app)
+    require(installer.suffix == ".deb" and arch == "amd64" and app == Path("/usr/bin/burrata")
+            and resource.is_relative_to("/usr/lib")
+            and digest(installer) == baseline["installerSha256"]
+            and baseline["binarySha256"] == binary == archive_executable_digest(installer),
+            "package_identity")
+    return {"sha256": baseline["installerSha256"], "binarySha256": binary,
+            "installer": installer.name, "name": name, "version": version, "arch": arch}
+
+
+def marker(profile):
+    value = read_json(profile / MARKER, 1024)
+    require(value["version"] == 1 and value["phase"] == "armed"
+            and uuid.UUID(value["sessionId"]).int, "armed_marker")
+    return value["sessionId"]
+
+
+def ordinary(case):
+    process = case.launch()
+    case.harness.wait_for_interactive(process, case.profile / "automation.json", time.monotonic())
+    children = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            if (entry / "exe").stat().st_ino == case.app.stat().st_ino:
+                identity = proc_identity(int(entry.name), case.app)
+                if identity["scope"] == process.pid:
+                    children.append(identity)
+        except (OSError, EvidenceError, ValueError):
+            continue
+    require(len(children) == 1, "rollout_off_process_layout")
+    validate_launch(children[0], parent=process.pid, scope=process.pid, binary=case.binary)
+    require(not (case.profile / MARKER).exists() and not trace(case.profile), "rollout_off_state")
+
+
+def open_seeded(case):
+    track = case.fixture()
+    process = case.launch()
+    pid, parent = case.child(process)
+    session = marker(case.profile)
+    one(trace(case.profile), "child_arm", parent, child=pid, session=session)
+    return process, pid, parent, session, case.seed(pid, track)
+
+
+def restore(harness, app, resource, binary):
+    with disposable(harness, app, resource, binary) as source:
+        _, pid, _, _, saved = open_seeded(source)
+        job = source.action(pid, "create_backup")["job"]
+        def backup_done():
+            state = source.action(pid, "backup_status", job=job)
+            require(state not in ("failed", "canceled"), "backup_writer")
+            return True if state == "complete" else None
+        wait_for(backup_done, "backup_commit", seconds=30)
+        archive = source.profile / "fixture.burrata-backup"
+        require(archive.is_file() and 0 < archive.stat().st_size <= (16 << 20), "archive_bound")
+        archive_hash = digest(archive)
+        # Prove a replaced queue against an independent target with different occurrence IDs.
+        with disposable(harness, app, resource, binary) as target:
+            process, old, parent, old_session, previous = open_seeded(target)
+            require(previous["entries"] != saved["entries"], "restore_distinct_seed")
+            destination = target.profile / archive.name
+            destination.write_bytes(archive.read_bytes())
+            require(digest(destination) == archive_hash, "archive_identity")
+            target.action(old, "restore", may_exit=True)
+            new, actual_parent = target.child(process, excluded=(old,))
+            require(actual_parent == parent, "restore_supervisor")
+            validate_successor(trace(target.profile), parent, old, new, old_session,
+                               marker(target.profile), "Restore")
+            matching_pair(read_pair(target.profile), saved, "restored_archive_pair")
+            require(not (target.profile / ".burrata-pending-restore.json").exists(),
+                    "restore_journal_cleanup")
+        source.action(pid, "quit", may_exit=True)
+
+
+def reset(case):
+    process, old, parent, old_session, previous = open_seeded(case)
+    sentinel = case.profile / "protected-fixture.txt"
+    sentinel.write_bytes(b"synthetic protected fixture")
+    case.action(old, "reset", may_exit=True)
+    new, actual_parent = case.child(process, excluded=(old,))
+    require(actual_parent == parent, "reset_supervisor")
+    validate_successor(trace(case.profile), parent, old, new, old_session,
+                       marker(case.profile), "Reset")
+    journal = case.profile / ".burrata-factory-reset.json"
+    if journal.exists():
+        try:
+            require(read_json(journal, 8192)["phase"]["state"] == "finished", "reset_journal")
+        except FileNotFoundError:
+            pass  # The frontend can acknowledge the traced terminal journal.
+    require(sentinel.read_bytes() == b"synthetic protected fixture", "reset_sentinel")
+    with closing(sqlite3.connect((case.profile / "burrata.sqlite").as_uri() + "?mode=ro",
+                                 uri=True, timeout=1.0)) as conn:
+        old_recording = conn.execute("SELECT 1 FROM recordings WHERE id=?", (previous["track"],)).fetchone()
+    require(old_recording is None and case.status()["queueEntryIds"] == [], "reset_old_state")
+
+
+def crash(case):
+    process, old, parent, old_session, saved = open_seeded(case)
+    case.kill_child(old)
+    require(process.wait(timeout=10) != 0, "abrupt_exit_status")
+    rows = trace(case.profile)
+    one(rows, "child_exit", parent, child=old, certified=False, success=False, signal=signal.SIGKILL)
+    require(len([row for row in rows if row["event"] == "child_lock" and row["pid"] == parent]) == 1,
+            "unexpected_abrupt_successor")
+    require(marker(case.profile) == old_session, "abrupt_marker_changed")
+    matching_pair(read_pair(case.profile), saved, "abrupt_durable_pair")
+    (case.profile / "automation.json").unlink(missing_ok=True)
+    restarted = case.launch()
+    new, new_parent = case.child(restarted, excluded=(old,))
+    require(new_parent != parent and marker(case.profile) != old_session, "fresh_crash_incarnation")
+    one(trace(case.profile), "child_lock", new_parent, child=new, previous=old_session)
+    snapshot = case.status()
+    require(snapshot["status"] == "paused" and snapshot["entryId"] == saved["entries"][1]
+            and snapshot["queueEntryIds"] == saved["entries"]
+            and abs(snapshot["position"] - saved["position"]) <= 0.5, "safe_restored_occurrence")
+    case.action(new, "play", entry=saved["entries"][1])
+    def postplay():
+        try:
+            facts = case.status("inspect_native_output")
+        except case.harness.SmokeFailure:
+            return None
+        return facts if facts.get("capturedSeconds", 0) > 0 else None
+    pcm = wait_for(postplay, "postplay_pcm")
+    require(pcm["trackId"] == saved["track"] and pcm["position"] > saved["position"]
+            and pcm["measurements"][0]["tone440"] > pcm["measurements"][0]["tone660"]
+            and pcm["measurements"][1]["tone660"] > pcm["measurements"][1]["tone440"],
+            "wrong_postplay_pcm")
+    case.action(new, "sample")
+    rows = trace(case.profile)
+    samples = one(rows, "post_play_counter", new)["samples"]
+    validate_preplay(rows, new, marker(case.profile), saved["entries"][1], samples)
+    ready = one(rows, "interactive", new)
+    play = one(rows, "explicit_play", new)
+    return {"restoredErrorSeconds": abs(snapshot["position"] - saved["position"]),
+            "zeroNativeSamplesThroughPlay": True,
+            "prePlayCoverageMs": (play["ns"] - ready["ns"]) // 1_000_000,
+            "postPlayConsumedSourceSamples": samples,
+            "postPlayAdvanceSeconds": pcm["position"] - saved["position"]}
+
+
+def clean_and_failure(case, failure):
+    process, old, parent, old_session, saved = open_seeded(case)
+    case.action(old, "reset" if failure else "quit", may_exit=True)
+    if failure:
+        require(process.wait(timeout=10) != 0 and marker(case.profile) == old_session,
+                "failed_exit_status")
+        rows = trace(case.profile)
+        one(rows, "child_exit", parent, child=old, certified=False, success=False, code=1, signal=None)
+        one(rows, "staged_intent", old, intent="Reset", phase="staged")
+        require(read_json(case.profile / ".burrata-factory-reset.json")["phase"]["state"] == "staged",
+                "failed_exit_lost_staged_reset")
+        require(len([row for row in rows if row["event"] == "child_lock" and row["pid"] == parent]) == 1,
+                "failed_exit_relaunched")
+        matching_pair(read_pair(case.profile), saved, "failed_exit_pair")
+        return
+    new, actual_parent = case.child(process, excluded=(old,))
+    new_session = marker(case.profile)
+    require(actual_parent == parent and new_session != old_session, "clean_successor_identity")
+    rows = trace(case.profile)
+    require(ordered(one(rows, "child_exit", parent, child=old, certified=True, success=True),
+                    one(rows, "child_lock", parent, child=new, previous=old_session),
+                    one(rows, "child_claim", parent, child=new, claimed=True, intent=None),
+                    one(rows, "child_arm", parent, child=new, session=new_session),
+                    one(rows, "interactive", new, safe=False)), "clean_successor_order")
+    matching_pair(read_pair(case.profile), saved, "clean_exit_pair")
+
+
+def source_identity():
+    env = os.environ
+    sha, run = env.get("GITHUB_SHA", ""), env.get("GITHUB_RUN_ID", "")
+    require(env.get("GITHUB_ACTIONS") == "true" and env.get("RUNNER_OS") == "Linux"
+            and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and env.get("GITHUB_REF") == SOURCE_BRANCH and env.get("GITHUB_RUN_ATTEMPT") == "1"
+            and len(sha) == 40 and all(c in "0123456789abcdef" for c in sha)
+            and run.isdecimal() and env.get("GITHUB_WORKFLOW_SHA") == sha
+            and subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, timeout=5).strip() == sha,
+            "unapproved_hosted_source")
+    return {"commit": sha, "run": run, "attempt": 1, "ref": env["GITHUB_REF"],
+            "event": env["GITHUB_EVENT_NAME"], "workflowSha": env["GITHUB_WORKFLOW_SHA"]}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--installer", required=True, type=Path)
+    parser.add_argument("--smoke", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    expected = source_identity()
+    baseline = read_json(args.smoke, 1 << 20)
+    installer = args.installer.resolve(strict=True)
+    spec = importlib.util.spec_from_file_location("recovery_smoke", Path(__file__).with_name("smoke-installed.py"))
+    harness = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = harness
+    spec.loader.exec_module(harness)
+    receipt = {"schemaVersion": 1, "source": expected, "status": "failed", "cases": {}}
+    phase = "package_identity"
+    try:
+        with tempfile.TemporaryDirectory(prefix="recovery-deb-install-") as scratch:
+            app, resource, package = harness.install_linux(installer, Path(scratch))
+            try:
+                receipt["package"] = package_identity(expected, installer, baseline, app, resource)
+                binary = receipt["package"]["binarySha256"]
+                for name, routine, options in (
+                    ("rollout_off", ordinary, {"qualified": False}),
+                    ("reset", reset, {}),
+                    ("crash", crash, {}),
+                    ("clean_reopen", lambda case: clean_and_failure(case, False), {"reopen": True}),
+                    ("failed_write", lambda case: clean_and_failure(case, True),
+                     {"reopen": True, "fault": "final-write"}),
+                ):
+                    phase = name
+                    with disposable(harness, app, resource, binary, **options) as case:
+                        measurements = routine(case)
+                    receipt["cases"][name] = {"status": "passed", **(measurements or {})}
+                phase = "restore"
+                restore(harness, app, resource, binary)
+                receipt["cases"][phase] = {"status": "passed"}
+            finally:
+                phase = phase if len(receipt["cases"]) != 6 else "package_cleanup"
+                harness.run(["sudo", "-n", "apt-get", "remove", "-y", package], timeout=120)
+        receipt["status"] = "passed"
+    except Inconclusive as error:
+        receipt.update(status="inconclusive", failedPhase=phase, reason=str(error))
+    except EvidenceError as error:
+        receipt.update(failedPhase=phase, reason=str(error))
+    except Exception as error:
+        receipt.update(status="inconclusive", failedPhase=phase, reason=type(error).__name__)
+    args.output.write_text(json.dumps(receipt, indent=2) + "\n")
+    return 0 if receipt["status"] == "passed" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

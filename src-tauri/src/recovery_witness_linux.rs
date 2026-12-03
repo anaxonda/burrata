@@ -362,6 +362,11 @@ impl RecoveryWitness {
         Ok(self.predecessor.try_wait()?.is_some())
     }
 
+    #[cfg(feature = "recovery-package-qualification")]
+    pub(crate) fn predecessor_pid(&self) -> u32 {
+        self.predecessor.id()
+    }
+
     pub(crate) fn wait_predecessor(&mut self) -> io::Result<std::process::ExitStatus> {
         self.predecessor.wait()
     }

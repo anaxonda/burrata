@@ -139,6 +139,8 @@ mod recording_match_corpus;
 mod recording_timing_identity;
 mod recording_verification;
 mod recovery_mode;
+#[cfg(all(target_os = "linux", feature = "recovery-package-qualification"))]
+mod recovery_package_trace;
 #[cfg(target_os = "linux")]
 mod recovery_supervisor_linux;
 #[cfg(target_os = "linux")]
@@ -4533,6 +4535,8 @@ async fn play_recovered_occurrence(
     state: State<'_, AppState>,
     entry_id: String,
 ) -> Result<serde_json::Value> {
+    #[cfg(all(target_os = "linux", feature = "recovery-package-qualification"))]
+    recovery_package_trace::record("explicit_play", serde_json::json!({ "entry": &entry_id }));
     state.playback.play_recovered_occurrence(entry_id).await
 }
 
@@ -4681,6 +4685,14 @@ fn set_automation_frontend_ready(
 ) {
     state.automation.set_frontend_ready(ready);
     if ready {
+        #[cfg(all(target_os = "linux", feature = "recovery-package-qualification"))]
+        if startup_timings
+            .as_ref()
+            .and_then(|timings| timings["shell.interactive"].as_f64())
+            .is_some()
+        {
+            recovery_package_trace::frontend_ready(state.playback.recovery_mode());
+        }
         state
             .automation
             .record_startup_timings(startup_timings.as_ref(), time_origin_ms);
@@ -11033,6 +11045,15 @@ pub fn run() {
                 recovery_supervisor_linux::Bootstrap::report_armed(
                     &mut stream, armed_playback_session.as_ref().map(backup_manager::ArmedSession::id),
                 )?;
+                #[cfg(feature = "recovery-package-qualification")]
+                {
+                    recovery_package_trace::start(&dir, true)?;
+                    recovery_package_trace::record("startup_authority", serde_json::json!({
+                        "session": armed_playback_session.as_ref().map(backup_manager::ArmedSession::id),
+                        "clean_previous": accepted.clean_previous,
+                        "intent": accepted.restart,
+                    }));
+                }
                 *setup_witness.lock().map_err(|_| std::io::Error::other("Recovery transport unavailable"))? = Some(stream);
                 if accepted.clean_previous && armed_playback_session.as_ref().is_some_and(|marker| {
                     marker.previous == backup_manager::PreviousSession::Unclean
@@ -11049,6 +11070,10 @@ pub fn run() {
             let admit_reset = !qualified_recovery || matches!(restart, Some(StagedRecoveryRestart::Reset));
             let admit_restore = !qualified_recovery || matches!(restart, Some(StagedRecoveryRestart::Restore));
             let automatic_work = recovery.allows_automatic_work();
+            #[cfg(all(target_os = "linux", feature = "recovery-package-qualification"))]
+            recovery_package_trace::record("journal_begin", serde_json::json!({
+                "admit_reset": admit_reset, "admit_restore": admit_restore,
+            }));
             let reset_at_startup = factory_reset::prepare_startup_with_admission(
                 &dir, backup_manager::pending_restore_exists(&dir).map_err(std::io::Error::other)?, admit_reset,
             ).map_err(std::io::Error::other)?;
@@ -11074,6 +11099,11 @@ pub fn run() {
             backup_staging.cleanup_abandoned()?;
             let restored_profile = backup_manager::apply_pending_restore_with_admission(&dir, &backup_staging, admit_restore)
                 .map_err(std::io::Error::other)?;
+            #[cfg(all(target_os = "linux", feature = "recovery-package-qualification"))]
+            recovery_package_trace::record("journals_opened", serde_json::json!({
+                "restored": restored_profile,
+                "reset": matches!(&reset_at_startup, factory_reset::Startup::ApplyCredentials { .. }),
+            }));
             // Asset protocol grants are process-local. Restored playback can already
             // contain asset:// artwork URLs and skip the HTTPS cache command, so
             // regrant only our own flat artwork cache before the frontend mounts.
@@ -11102,6 +11132,8 @@ pub fn run() {
                 warnings.extend(subsonic::reset_profile_credentials(&dir, &quarantine));
                 subsonic::suppress_automatic_login(&store).map_err(std::io::Error::other)?;
                 factory_reset::finish(&dir, warnings).map_err(std::io::Error::other)?;
+                #[cfg(all(target_os = "linux", feature = "recovery-package-qualification"))]
+                recovery_package_trace::record("reset_finished", serde_json::json!({}));
             }
             startup_mark("store.open.end");
             // The staged database carries the authoritative restore marker.
@@ -11558,6 +11590,10 @@ pub fn run() {
                 playlist_enrichment::start(acquisition.clone());
             }
             app.manage(AppState { discovery, autotag, store, organize_download_jobs: Arc::default(), _profile_lock: profile_lock, _armed_playback_session: armed_playback_session, #[cfg(target_os = "linux")] qualified_recovery, #[cfg(target_os = "linux")] staged_recovery_restart: std::sync::Mutex::new(None), profile_dir: dir, factory_reset_freeze: Arc::default(), backup_manager, import_drops, directory_browser, automation, playback, _system_media: system_media, #[cfg(target_os = "linux")] _mpris: mpris, local_audio, subsonic, jellyfin, webview_audio_transport, webview_audio_transcoder, acquisition, diagnostics: startup_diagnostics, browser, managed_provider_session, playback_provider_session_status, remote_playlists, preview_warmup_cancel:std::sync::Mutex::new(None), playback_resolution, startup_readiness, webview_identification: webview_identification::WebViewIdentification::default(), connections, artists, analysis, analysis_selection_jobs: analysis_selection::AnalysisSelectionJobs::new(), stream_analysis_selection_jobs: analysis_stream_selection::SelectedStreamAnalysisJobs::new(), loudness_analysis_jobs: Arc::default(), waveform_analysis_jobs: Arc::default(), history, playlist_watcher, provider_reads: Arc::new(provider_read_requests::ProviderReadRequests::default()), sort_availability_backfill, backup_frontend_preference_session_id });
+            #[cfg(all(target_os = "linux", feature = "recovery-package-qualification"))]
+            if qualified_recovery {
+                recovery_package_trace::start_actor(app.handle().clone(), app.state::<AppState>().profile_dir.clone());
+            }
             startup_mark("setup.end");
             Ok(())
         })
@@ -11776,6 +11812,8 @@ pub(crate) fn request_staged_recovery_restart(
                 .unwrap_or_else(|error| error.into_inner());
             if staged.is_none() {
                 *staged = Some(intent);
+                #[cfg(feature = "recovery-package-qualification")]
+                recovery_package_trace::staged_intent(&state.profile_dir, intent);
             }
             drop(staged);
             app.exit(0);
