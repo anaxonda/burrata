@@ -41,7 +41,7 @@ meson setup "$scratch/build" /source --prefix "$scratch/prefix" --libdir lib --w
   -Dshell-desktop=false -Dshell-fullscreen=false -Dshell-ivi=false -Dshell-kiosk=true \
   -Dcolor-management-lcms=false -Dcolor-management-colord=false -Dlauncher-logind=false \
   -Dimage-jpeg=false -Dimage-webp=false -Ddemo-clients=false -Dsimple-clients= -Dtools= \
-  -Dresize-pool=false -Dwcap-decode=false -Dtest-gl-renderer=false
+  -Dresize-pool=false -Dwcap-decode=false -Dtest-gl-renderer=false -Dtest-junit-xml=false
 stage=weston-build
 ninja -C "$scratch/build" -j2
 grep -Fx '#define BUILD_ID "10.0.5"' "$scratch/build/git-version.h"
