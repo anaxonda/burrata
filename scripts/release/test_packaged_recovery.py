@@ -1,10 +1,14 @@
 """Inert controls for the hosted Recovery collector. No application or services."""
 import copy
+import gzip
+import hashlib
+import io
 import importlib.util
 import json
 import os
 from pathlib import Path
 import tempfile
+import tarfile
 import unittest
 from unittest.mock import patch
 
@@ -36,7 +40,161 @@ def chain(intent):
     return rows
 
 
+INERT_ELF = b"\x7fELF inert fixture - do not execute"
+
+
+def tar_specimen(*rows):
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as archive:
+        for name, kind, mode, data in rows:
+            entry = tarfile.TarInfo(name)
+            entry.type = kind
+            entry.mode = mode
+            if entry.isfile():
+                entry.size = len(data)
+                archive.addfile(entry, io.BytesIO(data))
+            else:
+                entry.linkname = "usr/bin/unused"
+                archive.addfile(entry)
+    return stream.getvalue()
+
+
+def executable_member(name="usr/bin/burrata", *, mode=0o755, data=INERT_ELF):
+    return name, tarfile.REGTYPE, mode, data
+
+
+def inert_deb(path, archive, *, damaged_extractor=False):
+    control = b"Package: synthetic-recovery-test\nVersion: 1\nArchitecture: amd64\nMaintainer: Synthetic Fixture <fixture@example.invalid>\nDescription: inert fixture\n"
+    control_archive = tar_specimen(("control", tarfile.REGTYPE, 0o644, control))
+    data = gzip.compress(archive)[:20] if damaged_extractor else gzip.compress(archive)
+    members = (
+        ("debian-binary", b"2.0\n"), ("control.tar.gz", gzip.compress(control_archive)),
+        ("data.tar.gz", data),
+    )
+    with path.open("wb") as stream:
+        stream.write(b"!<arch>\n")
+        for name, payload in members:
+            stream.write(f"{name + '/':16}{0:<12}{0:<6}{0:<6}{'100644':8}{len(payload):<10}`\n".encode("ascii"))
+            stream.write(payload)
+            if len(payload) % 2:
+                stream.write(b"\n")
+
+
 class PackagedRecovery(unittest.TestCase):
+    def test_actual_deb_reader_accepts_both_canonical_spellings(self):
+        expected = hashlib.sha256(INERT_ELF).hexdigest()
+        with tempfile.TemporaryDirectory() as scratch:
+            deb = Path(scratch) / "inert.deb"
+            for spelling in ("usr/bin/burrata", "./usr/bin/burrata"):
+                with self.subTest(spelling=spelling):
+                    inert_deb(deb, tar_specimen(executable_member(spelling)))
+                    self.assertEqual(collector.archive_executable_digest(deb), expected)
+
+    def test_actual_deb_reader_rejects_adversarial_members_and_truncation(self):
+        full = tar_specimen(executable_member())
+        cases = {
+            "member_duplicate": tar_specimen(executable_member(), executable_member("./usr/bin/burrata")),
+            "member_alias": tar_specimen(executable_member(), executable_member("usr/bin/../bin/burrata")),
+            "member_missing": tar_specimen(executable_member("usr/bin/other")),
+            "member_not_elf": tar_specimen(executable_member(data=b"not ELF")),
+            "member_size": tar_specimen(executable_member(data=b"tiny"[:3])),
+            "archive_invalid_or_truncated": full[:514],
+        }
+        with tempfile.TemporaryDirectory() as scratch:
+            deb = Path(scratch) / "inert.deb"
+            for expected, data in cases.items():
+                with self.subTest(expected=expected), self.assertRaisesRegex(collector.PackageError, expected):
+                    inert_deb(deb, data)
+                    collector.archive_executable_digest(deb)
+            for kind in (tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.DIRTYPE):
+                with self.subTest(kind=kind), self.assertRaisesRegex(collector.PackageError, "member_not_regular_executable"):
+                    inert_deb(deb, tar_specimen(("usr/bin/burrata", kind, 0o755, b"")))
+                    collector.archive_executable_digest(deb)
+            for name in ("/usr/bin/burrata", "usr//bin/burrata", "././usr/bin/burrata"):
+                with self.subTest(name=name), self.assertRaisesRegex(collector.PackageError, "member_alias"):
+                    inert_deb(deb, tar_specimen(executable_member(name)))
+                    collector.archive_executable_digest(deb)
+            for data in (full[:1024], full[:1536], full[:2047], full[:2048] + b"payload"):
+                with self.subTest(size=len(data)), self.assertRaisesRegex(collector.PackageError, "archive_(invalid_or_truncated|trailing_data)"):
+                    inert_deb(deb, data)
+                    collector.archive_executable_digest(deb)
+            with self.assertRaisesRegex(collector.PackageError, "member_not_regular_executable"):
+                inert_deb(deb, tar_specimen(executable_member(mode=0o644)))
+                collector.archive_executable_digest(deb)
+            with patch.object(collector, "MEMBER_LIMIT", 5), self.assertRaisesRegex(collector.PackageError, "member_size"):
+                inert_deb(deb, full)
+                collector.archive_executable_digest(deb)
+            inert_deb(deb, full, damaged_extractor=True)
+            with self.assertRaisesRegex(collector.PackageError, "archive_extraction_failed"):
+                collector.archive_executable_digest(deb)
+
+    def test_package_identity_checks_installed_elf_and_hash_as_separate_phase(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            deb, executable = root / "inert.deb", root / "burrata"
+            inert_deb(deb, tar_specimen(executable_member()))
+            executable.write_bytes(INERT_ELF)
+            executable.chmod(0o700)
+            expected = {"commit": "a" * 40, "run": "1"}
+            baseline = {"sourceCommit": expected["commit"], "harnessCommit": expected["commit"],
+                        "sourceRunId": "1", "installer": deb.name, "status": "passed",
+                        "syntheticRecoveryBaseline": True, "checks": {"installer": "installed"},
+                        "installerSha256": collector.digest(deb), "binarySha256": collector.digest(executable)}
+            with patch.object(collector, "INSTALLED_EXECUTABLE", executable):
+                checks = {}
+                actual = collector.package_identity(expected, deb, baseline, executable, Path("/usr/lib/burrata"), checks)
+                self.assertEqual(actual["binarySha256"], baseline["binarySha256"])
+                self.assertEqual(set(checks), {"package_metadata", "package_member_lookup", "package_hash_agreement"})
+                self.assertTrue(all(item["status"] == "passed" for item in checks.values()))
+                for body, reason in ((b"no ELF", "installed_not_elf"),
+                                     (INERT_ELF + b"changed", "package_digest_mismatch")):
+                    executable.write_bytes(body)
+                    with self.subTest(reason=reason), self.assertRaisesRegex(collector.PackageError, reason):
+                        collector.package_identity(expected, deb, baseline, executable, Path("/usr/lib/burrata"), checks)
+                    self.assertEqual(checks["package_hash_agreement"], {"status": "failed", "reason": reason})
+
+    def test_cleanup_error_preserves_the_identity_failure(self):
+        class Harness:
+            @staticmethod
+            def install_linux(installer, scratch):
+                return Path("/usr/bin/burrata"), Path("/usr/lib/burrata"), "synthetic"
+
+            @staticmethod
+            def run(args, timeout):
+                raise OSError("private host output must not escape")
+
+        checks = {}
+        with self.assertRaisesRegex(collector.PackageError, "member_duplicate") as failure:
+            with collector.installed_package(Harness(), None, None, checks):
+                with collector.package_check(checks, collector.PackagePhase.MEMBER):
+                    raise collector.PackageError(collector.PackagePhase.MEMBER, "member_duplicate")
+        self.assertEqual(failure.exception.phase, collector.PackagePhase.MEMBER)
+        self.assertEqual(checks, {
+            "package_install": {"status": "passed"},
+            "package_member_lookup": {"status": "failed", "reason": "member_duplicate"},
+            "package_cleanup": {"status": "inconclusive", "reason": "operation_failed"},
+        })
+        with self.assertRaises(collector.PackageError) as failure:
+            with collector.installed_package(Harness(), None, None, {}):
+                pass
+        self.assertEqual(failure.exception.phase, collector.PackagePhase.CLEANUP)
+
+    def test_package_metadata_failure_has_own_bounded_phase(self):
+        expected = {"commit": "a" * 40, "run": "1"}
+        with tempfile.TemporaryDirectory() as scratch:
+            deb = Path(scratch) / "inert.deb"
+            deb.write_bytes(b"not an archive")
+            baseline = {"sourceCommit": expected["commit"], "harnessCommit": expected["commit"],
+                        "sourceRunId": "1", "installer": deb.name, "status": "passed",
+                        "syntheticRecoveryBaseline": True, "checks": {"installer": "installed"}}
+            checks = {}
+            with self.assertRaises(collector.PackageError) as failure:
+                collector.package_identity(expected, deb, baseline, Path("/usr/bin/burrata"),
+                                           Path("/usr/lib/burrata"), checks)
+            self.assertEqual(failure.exception.phase, collector.PackagePhase.METADATA)
+            self.assertEqual(checks, {"package_metadata": {"status": "inconclusive",
+                                                          "reason": "operation_failed"}})
+
     def test_disposable_launch_environment_is_default_off_and_confined(self):
         class Harness:
             @staticmethod

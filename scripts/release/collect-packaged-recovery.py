@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """Hosted, synthetic-only DEB Recovery collector. Raw records stay in case scratch."""
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
+from enum import Enum
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import posixpath
+import select
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from collections import defaultdict
@@ -328,45 +333,209 @@ def disposable(harness, app, resource, binary, **options):
 
 
 
+class PackagePhase(str, Enum):
+    INSTALL = "package_install"
+    METADATA = "package_metadata"
+    MEMBER = "package_member_lookup"
+    HASH = "package_hash_agreement"
+    CLEANUP = "package_cleanup"
+
+
+class PackageError(EvidenceError):
+    def __init__(self, phase, reason, *, inconclusive=False):
+        super().__init__(reason)
+        self.phase = phase
+        self.inconclusive = inconclusive
+
+
+@contextmanager
+def package_check(checks, phase):
+    try:
+        yield
+    except PackageError as error:
+        checks[phase.value] = {"status": "inconclusive" if error.inconclusive else "failed",
+                               "reason": str(error)}
+        raise
+    except Exception as error:
+        reason = "operation_timeout" if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)) else "operation_failed"
+        checks[phase.value] = {"status": "inconclusive", "reason": reason}
+        raise PackageError(phase, reason, inconclusive=True) from error
+    else:
+        checks[phase.value] = {"status": "passed"}
+
+
+MEMBER_NAME = "usr/bin/burrata"
+INSTALLED_EXECUTABLE = Path("/usr/bin/burrata")
+MEMBER_SPELLINGS = {MEMBER_NAME, "./" + MEMBER_NAME}
+MEMBER_LIMIT = 128 << 20
+TAR_BUFFER = 64 << 10
+ZERO_BLOCK = bytes(tarfile.BLOCKSIZE)
+
+
+class ArchivePipe:
+    """Bound pipe reads and retain enough raw bytes to validate tar's first end block."""
+    def __init__(self, source, deadline):
+        self.source = source
+        self.deadline = deadline
+        self.offset = 0
+        self.tail = b""
+
+    def read(self, size):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0 or not select.select([self.source], [], [], remaining)[0]:
+            raise TimeoutError("package archive stream")
+        data = os.read(self.source.fileno(), size)
+        self.offset += len(data)
+        self.tail = self.tail[-tarfile.BLOCKSIZE:] + data if data else self.tail
+        return data
+
+    def block_at(self, offset):
+        start = offset - (self.offset - len(self.tail))
+        return self.tail[start:start + tarfile.BLOCKSIZE] if start >= 0 else b""
+
+
+def stream_executable_digest(source):
+    phase = PackagePhase.MEMBER
+    result = None
+    count = 0
+    # Keep rejection reason while scanning to EOF so a later duplicate cannot
+    # be missed and the decompressor's status can always be examined.
+    rejection = None
+    try:
+        with tarfile.open(fileobj=source, mode="r|", bufsize=TAR_BUFFER) as archive:
+            for member in archive:
+                canonical = posixpath.normpath("/" + member.name).lstrip("/")
+                if canonical != MEMBER_NAME:
+                    continue
+                if (member.name not in MEMBER_SPELLINGS or "path" in member.pax_headers
+                        or member.offset_data != member.offset + tarfile.BLOCKSIZE):
+                    rejection = "member_alias"
+                    continue
+                count += 1
+                if count > 1:
+                    rejection = "member_duplicate"
+                    continue
+                if (member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
+                        or member.sparse is not None or not member.mode & 0o111):
+                    rejection = "member_not_regular_executable"
+                    continue
+                if not 4 <= member.size <= MEMBER_LIMIT:
+                    rejection = "member_size"
+                    continue
+                with archive.extractfile(member) as binary:
+                    header = binary.read(4)
+                    if header != b"\x7fELF":
+                        rejection = "member_not_elf"
+                        continue
+                    hash_value = hashlib.sha256(header)
+                    read = len(header)
+                    while chunk := binary.read(TAR_BUFFER):
+                        hash_value.update(chunk)
+                        read += len(chunk)
+                    if read != member.size:
+                        rejection = "archive_truncated"
+                        continue
+                    result = hash_value.hexdigest()
+            # tarfile accepts EOF or a bad header as termination in some cases.
+            # Require both physical end blocks and consume padding to pipe EOF.
+            if (source.block_at(archive.offset) != ZERO_BLOCK
+                    or archive.fileobj.read(tarfile.BLOCKSIZE) != ZERO_BLOCK):
+                raise PackageError(phase, "archive_invalid_or_truncated")
+            while padding := archive.fileobj.read(TAR_BUFFER):
+                if any(padding):
+                    raise PackageError(phase, "archive_trailing_data")
+            if archive.fileobj.tell() % tarfile.BLOCKSIZE:
+                raise PackageError(phase, "archive_invalid_or_truncated")
+    except (tarfile.TarError, EOFError) as error:
+        raise PackageError(phase, "archive_invalid_or_truncated") from error
+    if rejection:
+        raise PackageError(phase, rejection)
+    if result is None:
+        raise PackageError(phase, "member_missing")
+    return result
+
+
 def archive_executable_digest(installer):
-    with subprocess.Popen(["dpkg-deb", "--fsys-tarfile", installer], stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL) as archive:
+    phase = PackagePhase.MEMBER
+    deadline = time.monotonic() + 45
+    archive = subprocess.Popen(["dpkg-deb", "--fsys-tarfile", installer], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, bufsize=0)
+    try:
+        result = None
+        shape_error = None
+        source = ArchivePipe(archive.stdout, deadline)
         try:
-            binary = subprocess.run(["tar", "-xOf", "-", "./usr/bin/burrata"],
-                                    stdin=archive.stdout, stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL, check=True, timeout=45).stdout
-            require(0 < len(binary) <= (128 << 20) and binary.startswith(b"\x7fELF"),
-                    "deb_executable_payload")
-            return hashlib.sha256(binary).hexdigest()
-        finally:
-            archive.stdout.close()
-            if archive.poll() is None:
-                archive.terminate()
+            result = stream_executable_digest(source)
+        except PackageError as error:
+            shape_error = error
+            # Parse failures can leave the extractor blocked on unread output.
+            # Drain with the same deadline so nonzero extractor exit is visible.
+            while source.read(TAR_BUFFER):
+                pass
+        if archive.wait(timeout=max(0, deadline - time.monotonic())) != 0:
+            raise PackageError(phase, "archive_extraction_failed", inconclusive=True)
+        if shape_error is not None:
+            raise shape_error
+        return result
+    finally:
+        archive.stdout.close()
+        if archive.poll() is None:
+            with suppress(ProcessLookupError):
+                archive.kill()
             archive.wait(timeout=5)
 
 
-def package_identity(expected, installer, baseline, app, resource):
-    require(baseline["sourceCommit"] == expected["commit"]
-            and baseline["harnessCommit"] == expected["commit"]
-            and baseline["sourceRunId"] == expected["run"]
-            and baseline["installer"] == installer.name
-            and baseline["status"] == "passed"
-            and baseline["syntheticRecoveryBaseline"] is True
-            and baseline["checks"]["installer"] == "installed", "wrong_ordinary_smoke")
-    version = subprocess.check_output(["dpkg-deb", "-f", installer, "Version"], timeout=10,
-                                      text=True).strip()
-    name = subprocess.check_output(["dpkg-deb", "-f", installer, "Package"], timeout=10,
-                                   text=True).strip()
-    arch = subprocess.check_output(["dpkg-deb", "-f", installer, "Architecture"], timeout=10,
-                                   text=True).strip()
-    binary = digest(app)
-    require(installer.suffix == ".deb" and arch == "amd64" and app == Path("/usr/bin/burrata")
-            and resource.is_relative_to("/usr/lib")
-            and digest(installer) == baseline["installerSha256"]
-            and baseline["binarySha256"] == binary == archive_executable_digest(installer),
-            "package_identity")
+def package_identity(expected, installer, baseline, app, resource, checks):
+    with package_check(checks, PackagePhase.METADATA):
+        if not (baseline["sourceCommit"] == expected["commit"]
+                and baseline["harnessCommit"] == expected["commit"]
+                and baseline["sourceRunId"] == expected["run"]
+                and baseline["installer"] == installer.name
+                and baseline["status"] == "passed"
+                and baseline["syntheticRecoveryBaseline"] is True
+                and baseline["checks"]["installer"] == "installed"):
+            raise PackageError(PackagePhase.METADATA, "wrong_ordinary_smoke")
+        version, name, arch = [
+            subprocess.check_output(["dpkg-deb", "-f", installer, field], timeout=10,
+                                    text=True, stderr=subprocess.DEVNULL).strip()
+            for field in ("Version", "Package", "Architecture")
+        ]
+        if not (installer.suffix == ".deb" and arch == "amd64" and name and version
+                and app == INSTALLED_EXECUTABLE and resource.is_relative_to("/usr/lib")):
+            raise PackageError(PackagePhase.METADATA, "unexpected_package_layout")
+    with package_check(checks, PackagePhase.MEMBER):
+        archived_binary = archive_executable_digest(installer)
+    with package_check(checks, PackagePhase.HASH):
+        fd = os.open(app, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as installed:
+            mode = os.fstat(installed.fileno()).st_mode
+            if not stat.S_ISREG(mode) or not mode & 0o111:
+                raise PackageError(PackagePhase.HASH, "installed_not_regular_executable")
+            if installed.read(4) != b"\x7fELF":
+                raise PackageError(PackagePhase.HASH, "installed_not_elf")
+            installed.seek(0)
+            binary = hashlib.file_digest(installed, "sha256").hexdigest()
+        if not (digest(installer) == baseline["installerSha256"]
+                and baseline["binarySha256"] == binary == archived_binary):
+            raise PackageError(PackagePhase.HASH, "package_digest_mismatch")
     return {"sha256": baseline["installerSha256"], "binarySha256": binary,
             "installer": installer.name, "name": name, "version": version, "arch": arch}
+
+
+@contextmanager
+def installed_package(harness, installer, scratch, checks):
+    with package_check(checks, PackagePhase.INSTALL):
+        app, resource, package = harness.install_linux(installer, scratch)
+    try:
+        yield app, resource
+    finally:
+        pending_failure = sys.exc_info()[0] is not None
+        try:
+            with package_check(checks, PackagePhase.CLEANUP):
+                harness.run(["sudo", "-n", "apt-get", "remove", "-y", package], timeout=120)
+        except PackageError:
+            if not pending_failure:
+                raise
 
 
 def marker(profile):
@@ -554,13 +723,14 @@ def main():
     harness = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = harness
     spec.loader.exec_module(harness)
-    receipt = {"schemaVersion": 1, "source": expected, "status": "failed", "cases": {}}
-    phase = "package_identity"
+    checks = {}
+    receipt = {"schemaVersion": 1, "source": expected, "status": "failed", "cases": {},
+               "packageChecks": checks}
+    phase = PackagePhase.INSTALL.value
     try:
         with tempfile.TemporaryDirectory(prefix="recovery-deb-install-") as scratch:
-            app, resource, package = harness.install_linux(installer, Path(scratch))
-            try:
-                receipt["package"] = package_identity(expected, installer, baseline, app, resource)
+            with installed_package(harness, installer, Path(scratch), checks) as (app, resource):
+                receipt["package"] = package_identity(expected, installer, baseline, app, resource, checks)
                 binary = receipt["package"]["binarySha256"]
                 for name, routine, options in (
                     ("rollout_off", ordinary, {"qualified": False}),
@@ -577,10 +747,10 @@ def main():
                 phase = "restore"
                 restore(harness, app, resource, binary)
                 receipt["cases"][phase] = {"status": "passed"}
-            finally:
-                phase = phase if len(receipt["cases"]) != 6 else "package_cleanup"
-                harness.run(["sudo", "-n", "apt-get", "remove", "-y", package], timeout=120)
         receipt["status"] = "passed"
+    except PackageError as error:
+        receipt.update(status="inconclusive" if error.inconclusive else "failed",
+                       failedPhase=error.phase.value, reason=str(error))
     except Inconclusive as error:
         receipt.update(status="inconclusive", failedPhase=phase, reason=str(error))
     except EvidenceError as error:
