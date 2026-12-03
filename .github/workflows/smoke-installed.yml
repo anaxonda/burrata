@@ -16,8 +16,8 @@ on:
           - windows-x64
           - linux-x64
 
-      schema16_namespace_only:
-        description: Probe only the signed Noble AT-SPI typelib overlay
+      schema16_inventory_delta_only:
+        description: Compare exact Noble package inventory with the recorded baseline
         type: boolean
         required: false
         default: false
@@ -53,7 +53,7 @@ permissions:
 
 jobs:
   smoke:
-    if: ${{ !inputs.schema16_namespace_only && !inputs.rpm_only && !inputs.diagnostic_only }}
+    if: ${{ !inputs.schema16_inventory_delta_only && !inputs.rpm_only && !inputs.diagnostic_only }}
     runs-on: ${{ inputs.platform == 'macos-arm64' && 'macos-15' || inputs.platform == 'windows-x64' && 'windows-2022' || 'ubuntu-22.04' }}
     steps:
       - uses: actions/checkout@v7
@@ -145,7 +145,7 @@ jobs:
           retention-days: 14
 
   rpm-inputs:
-    if: ${{ !inputs.schema16_namespace_only && inputs.rpm_only }}
+    if: ${{ !inputs.schema16_inventory_delta_only && inputs.rpm_only }}
     runs-on: ubuntu-22.04
     steps:
       - name: Require the Linux RPM platform
@@ -155,7 +155,7 @@ jobs:
 
   rpm-installed:
     needs: rpm-inputs
-    if: ${{ !inputs.schema16_namespace_only && inputs.rpm_only }}
+    if: ${{ !inputs.schema16_inventory_delta_only && inputs.rpm_only }}
     uses: ./.github/workflows/qualify-rpm.yml
     permissions:
       actions: read
@@ -167,7 +167,7 @@ jobs:
       tag: ${{ inputs.rpm_tag }}
 
   windows-diagnostic:
-    if: ${{ !inputs.schema16_namespace_only && inputs.diagnostic_only }}
+    if: ${{ !inputs.schema16_inventory_delta_only && inputs.diagnostic_only }}
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v7
@@ -283,13 +283,13 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  schema16-noble-namespace:
+  schema16-noble-inventory-delta:
     if: >-
       github.repository == 'anaxonda/burrata' &&
       github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/codex-schema16-noble-namespace-held' &&
+      github.ref == 'refs/heads/codex-schema16-noble-inventory-delta-held' &&
       github.run_attempt == '1' && github.workflow_sha == github.sha &&
-      inputs.schema16_namespace_only &&
+      inputs.schema16_inventory_delta_only &&
       !inputs.rpm_only && !inputs.diagnostic_only &&
       inputs.platform == 'linux-x64' && inputs.source_run_id == '0' &&
       inputs.expected_commit == '' && inputs.rpm_version == '' && inputs.rpm_tag == ''
@@ -302,17 +302,16 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Probe the reviewed Noble typelib overlay
+      - name: Record bounded Noble installed-state delta
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           umask 077
-          /usr/bin/python3.12 -I -B scripts/release/schema16-noble-namespace/capability.py "$RUNNER_TEMP/schema16-noble-namespace.json"
+          /usr/bin/python3.12 -I -B scripts/release/schema16-noble-inventory-delta/delta.py "$RUNNER_TEMP/schema16-noble-inventory-delta.json"
       - uses: actions/upload-artifact@v7
-        if: always()
         with:
-          name: schema16-noble-namespace-${{ github.sha }}-${{ github.run_id }}-1
-          path: ${{ runner.temp }}/schema16-noble-namespace.json
-          if-no-files-found: ignore
+          name: schema16-noble-inventory-delta-${{ github.sha }}-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/schema16-noble-inventory-delta.json
+          if-no-files-found: error
           retention-days: 7
