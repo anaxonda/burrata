@@ -67,6 +67,13 @@ pub(crate) fn mark_ipc_served() {
     }
 }
 
+/// Sample the same process-local monotonic origin used by all phase marks.
+pub(crate) fn elapsed_ms() -> Option<f64> {
+    PROCESS_START
+        .get()
+        .map(|start| start.elapsed().as_secs_f64() * 1_000.0)
+}
+
 pub(crate) fn snapshot() -> Option<Phases> {
     PROCESS_START.get()?;
     PHASES.lock().ok().map(|phases| *phases)

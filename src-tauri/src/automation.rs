@@ -4275,6 +4275,13 @@ impl AutomationService {
         if let Some(phases) = crate::startup_phases::snapshot() {
             summary["startupPhasesMs"] = json!(phases);
         }
+        if cfg!(target_os = "linux")
+            && std::env::var("BURRATA_HELD_STARTUP_CLOCK").as_deref() == Ok("1")
+        {
+            if let Some(elapsed) = crate::startup_phases::elapsed_ms() {
+                summary["nativeElapsedMs"] = json!(elapsed);
+            }
+        }
         Ok(summary)
     }
 

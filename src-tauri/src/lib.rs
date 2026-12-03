@@ -149,6 +149,8 @@ mod source_preparation;
 mod spotify_catalog_identity;
 mod spotify_mb_crosswalk;
 mod staged_recognition;
+#[cfg(all(target_os = "linux", feature = "held-startup-observer"))]
+mod held_startup_surface;
 mod startup_phases;
 pub mod storage;
 pub mod stream_analysis;
@@ -10926,10 +10928,14 @@ pub fn run() {
         // Windows keeps native drag/drop disabled so HTML file reordering remains available.
         main_window.drag_drop_enabled = !cfg!(target_os = "windows");
     }
+    #[cfg(all(target_os = "linux", feature = "held-startup-observer"))]
+    held_startup_surface::prepare(&mut context);
     app_builder()
         .append_invoke_initialization_script(webview_media_event_trace_script())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            #[cfg(all(target_os = "linux", feature = "held-startup-observer"))]
+            held_startup_surface::verify_installation();
             let backup_frontend_preference_session_id = uuid::Uuid::new_v4().to_string();
             let startup_trace = std::env::var("BURRATA_STARTUP_TRACE").is_ok_and(|value| value == "1");
             let startup_started = std::time::Instant::now();

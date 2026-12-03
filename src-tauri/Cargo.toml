@@ -8,6 +8,7 @@ license = "GPL-3.0-or-later"
 
 [features]
 default = []
+held-startup-observer = ["dep:wry", "wry/held-startup-hook"]
 custom-protocol = ["tauri/custom-protocol"]
 experimental-opus = ["dep:symphonia-experiment", "dep:symphonia-opus-adapter"]
 # Diagnostic-only early playback verification overlap experiment. Disabled in
@@ -73,6 +74,8 @@ symphonia-opus-adapter = { package = "symphonia-adapter-libopus", version = "=0.
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+gtk = "=0.18.2"
+wry = { version = "=0.57.0", optional = true, default-features = false }
 webkit2gtk = "2"
 cairo-rs = { version = "0.18", features = ["png"] }
 zbus = { version = "4.4", default-features = false, features = ["tokio"] }
