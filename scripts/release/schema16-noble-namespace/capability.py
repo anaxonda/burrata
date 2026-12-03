@@ -16,10 +16,26 @@ import tempfile
 import urllib.request
 
 HERE = Path(__file__).resolve().parent
-BRANCH = "refs/heads/codex-schema16-noble-namespace-held"
+BRANCH = "refs/heads/codex-schema16-noble-namespace-two-state-held"
 WORKFLOW = f"anaxonda/burrata/.github/workflows/smoke-installed.yml@{BRANCH}"
 CLOSURE = "0bce07ebdedaea9c230e02351b482f1a1eed0d161fb30ee1781f0ba04a13ae8d"
-BASELINE = "e7ce54540df0bcc4a4da19428c56e68ce9631009a1bb3e6c80cc261ae11a3279"
+CLOSURE_BASELINE = "e7ce54540df0bcc4a4da19428c56e68ce9631009a1bb3e6c80cc261ae11a3279"
+APPROVED_STATES = {CLOSURE_BASELINE, "e24bd833f297260bdd60d68c7be62e1a61d0c458fb244bf27b73744370aee45a"}
+REQUIRED_TUPLES = {
+    ('gir1.2-girepository-2.0', '1.80.1-1', 'amd64', 'ii '),
+    ('gir1.2-glib-2.0', '2.80.0-6ubuntu3.10', 'amd64', 'ii '),
+    ('libatspi2.0-0t64', '2.52.0-1build1', 'amd64', 'ii '),
+    ('libc6', '2.39-0ubuntu8.12', 'amd64', 'ii '),
+    ('libcairo-gobject2', '1.18.0-3build1', 'amd64', 'ii '),
+    ('libdbus-1-3', '1.14.10-4ubuntu4.1', 'amd64', 'ii '),
+    ('libgirepository-1.0-1', '1.80.1-1', 'amd64', 'ii '),
+    ('libglib2.0-0t64', '2.80.0-6ubuntu3.10', 'amd64', 'ii '),
+    ('libseccomp2', '2.5.5-1ubuntu3.1', 'amd64', 'ii '),
+    ('libx11-6', '2:1.8.7-1ubuntu0.1', 'amd64', 'ii '),
+    ('libxi6', '2:1.8.1-1ubuntu0.1', 'amd64', 'ii '),
+    ('python3-gi', '3.48.2-1', 'amd64', 'ii '),
+    ('python3.12-minimal', '3.12.3-1ubuntu0.17', 'amd64', 'ii '),
+}
 OS_RELEASE = "87458b3b1f1ca0e5c693ade771de7007c3783bdc692fa6b39eb6414bf2af2763"
 IMAGE_VERSION = "20261129.29.1"
 PACKAGES = {"gir1.2-atspi-2.0": "Atspi-2.0.typelib", "gir1.2-freedesktop": "DBus-1.0.typelib"}
@@ -58,7 +74,7 @@ def dispatch(env):
         "GITHUB_REPOSITORY_ID": "1418340341", "GITHUB_EVENT_NAME": "workflow_dispatch",
         "GITHUB_REF": BRANCH, "GITHUB_WORKFLOW_REF": WORKFLOW,
         "GITHUB_WORKFLOW_SHA": sha, "GITHUB_RUN_ATTEMPT": "1",
-        "GITHUB_JOB": "schema16-noble-namespace",
+        "GITHUB_JOB": "schema16-noble-namespace-two-state",
         "RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64",
     }
     require(all(env.get(k) == v for k, v in expected.items())
@@ -68,6 +84,13 @@ def dispatch(env):
             "runId": int(run), "attempt": 1}
 
 
+def admit_state(rows, canonical):
+    state = digest(canonical(rows))
+    require(state in APPROVED_STATES, "installed-state-drift")
+    require(REQUIRED_TUPLES.issubset(map(tuple, rows)), "required-package-tuple-drift")
+    return state
+
+
 def baseline(env):
     require(env.get("ImageOS") == "ubuntu24" and env.get("ImageVersion") == IMAGE_VERSION
             and os.uname().machine == "x86_64" and sys.version_info[:2] == (3, 12)
@@ -75,20 +98,22 @@ def baseline(env):
     spec = importlib.util.spec_from_file_location("reviewed_inventory", HERE.parent / "schema16-noble-inventory/inventory.py")
     inventory = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(inventory)
-    state = digest(inventory.canonical(inventory.installed_state(inventory.query)))
-    require(state == BASELINE, "installed-state-drift")
+    status = Path("/var/lib/dpkg/status")
+    raw_state = hash_file(status)
+    state = admit_state(inventory.installed_state(inventory.query), inventory.canonical)
     require(all(hash_file(path) == pin for path, pin in FILE_PINS.items()), "distro-abi-file-drift")
     require(Path("/usr/lib/x86_64-linux-gnu/libatspi.so.0").resolve(strict=True)
             == Path("/usr/lib/x86_64-linux-gnu/libatspi.so.0.0.1"), "distro-library-alias-drift")
     for member in PACKAGES.values():
         require(not os.path.lexists("/" + MEMBER_ROOT + "/" + member), "canonical-typelib-already-present")
-    return hash_file("/var/lib/dpkg/status")
+    require(hash_file(status) == raw_state, "dpkg-state-changed-during-sample")
+    return state, raw_state
 
 
 def load_closure(raw):
     require(digest(raw) == CLOSURE, "signed-closure-digest")
     closure = json.loads(raw)
-    require(closure["installedStateSha256"] == BASELINE
+    require(closure["installedStateSha256"] == CLOSURE_BASELINE
             and closure["inventoryImageVersion"] == IMAGE_VERSION
             and closure["inventoryRun"] == 47208873052
             and {item["Package"] for item in closure["selected"]} == set(PACKAGES)
@@ -213,6 +238,7 @@ def observe(env, receipt):
     stage = "baseline"
     try:
         initial = baseline(env)
+        receipt["admittedInstalledStateSha256"] = initial[0]
         closure = load_closure((HERE / "closure.json").read_bytes())
         with tempfile.TemporaryDirectory(prefix="noble-namespace-") as directory:
             root = Path(directory)
@@ -263,7 +289,7 @@ if __name__ == "__main__":
         info = dispatch(os.environ)
         receipt = {"schema": "burrata.noble-atspi-overlay-capability.v1", "identity": info,
                    "closureSha256": CLOSURE, "imageVersion": IMAGE_VERSION,
-                   "baselineSha256": BASELINE, "installedStateUnchanged": False, "scratchRemoved": False}
+                   "closureBaselineSha256": CLOSURE_BASELINE, "installedStateUnchanged": False, "scratchRemoved": False}
         status = observe(os.environ, receipt)
         with open(sys.argv[1], "x", encoding="utf-8") as output:
             json.dump(receipt, output, sort_keys=True)

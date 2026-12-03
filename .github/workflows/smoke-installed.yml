@@ -283,11 +283,11 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  schema16-noble-namespace:
+  schema16-noble-namespace-two-state:
     if: >-
       github.repository == 'anaxonda/burrata' &&
       github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/codex-schema16-noble-namespace-held' &&
+      github.ref == 'refs/heads/codex-schema16-noble-namespace-two-state-held' &&
       github.run_attempt == '1' && github.workflow_sha == github.sha &&
       inputs.schema16_namespace_only &&
       !inputs.rpm_only && !inputs.diagnostic_only &&
