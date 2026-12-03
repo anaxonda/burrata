@@ -18,7 +18,7 @@ def verify(payload, config, env):
         raise ValueError("History observer pins")
     if "navigationTiming" in actors and (actors["navigationTiming"] != {'module': 'navigation_timing.py', 'sha256': '0660bda93890c51b996a6768296ea2a36dbb09145cb5b6c0e718f51fb4db54c8', 'fixture': 'search.fixture.json', 'fixtureSha256': 'd24ea0d34a1ceed30636cd6f2d03c1e64943cbcfde29a3e68846dbec68cf63f1', 'seconds': 40} or actors.get("search") != {'module': 'search_lane.py', 'sha256': 'b5d45b02e463610949d3e85e57401fc02c6518669fc1b77ff7551154abd558c3', 'fixture': 'search.fixture.json', 'fixtureSha256': 'd24ea0d34a1ceed30636cd6f2d03c1e64943cbcfde29a3e68846dbec68cf63f1', 'seconds': 55}):
         raise ValueError("Navigation timing requires exact Search seed and observer pins")
-    if pins.get("productSha") != "bdc1de64e03d770214338cc7bcd04fb7a6e973c3" or config.get("actors", {}).get("youtubeDescription") != {'module': 'description_lane.py', 'fixture': 'description.fixture.json', 'sha256': 'efa717f71abebd1d73c45d165b6c871eec08e17945f10d167c826cb4be619afe', 'fixtureSha256': 'dedc262a2c5bc72706fe810a0c5f45db873c96bea6652b76099794f4b04bf91d', 'seconds': 55}:
+    if pins.get("productSha") != "ad043f60dbf4db211c30eed909511eb315ee4752" or config.get("actors", {}).get("youtubeDescription") != {'module': 'description_lane.py', 'fixture': 'description.fixture.json', 'sha256': 'efa717f71abebd1d73c45d165b6c871eec08e17945f10d167c826cb4be619afe', 'fixtureSha256': 'dedc262a2c5bc72706fe810a0c5f45db873c96bea6652b76099794f4b04bf91d', 'seconds': 55}:
         raise ValueError("Description admission pins")
     Draft7Validator(SCHEMA["properties"]["provenance"]).validate(pins)
     if (env["GITHUB_SHA"], env["GITHUB_WORKFLOW_SHA"], env["GITHUB_RUN_ID"]) != (

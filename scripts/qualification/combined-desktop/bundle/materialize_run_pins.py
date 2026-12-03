@@ -34,7 +34,7 @@ def materialize(raw, expected, env):
     if env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_EVENT_NAME") != "workflow_dispatch" \
             or env.get("GITHUB_RUN_ATTEMPT") != "1":
         raise ValueError("Observer invocation is not the first hosted attempt")
-    workflow = "anaxonda/burrata/.github/workflows/ci.yml@refs/heads/codex2-ad043f60-startup-only-held"
+    workflow = "anaxonda/burrata/.github/workflows/ci.yml@refs/heads/codex2-ad043f60-startup-admission-fix-held"
     if env.get("GITHUB_WORKFLOW_REF") != workflow or env.get("GITHUB_WORKFLOW_SHA") != pin["observerHead"]:
         raise ValueError("Observer workflow revision or ref mismatch")
     run = env["GITHUB_RUN_ID"]
