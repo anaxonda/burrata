@@ -175,9 +175,55 @@ jobs:
         if: steps.meta.outputs.extensions_only != 'true' && !inputs.matched_startup
         run: python3 scripts/check_playback_matching.py
 
-  build:
+  matched-media-seal:
+    if: inputs.matched_startup
     needs: prepare
-    if: needs.prepare.outputs.extensions_only != 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      media_manifest: ${{ steps.media.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Acquire the exact authorized Arm A source
+        if: inputs.matched_startup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_WORKFLOW_SHA"
+          test "$(df -PB1 "$RUNNER_TEMP" | awk 'NR==2{print $4}')" -ge 6000000000
+          python3 -B scripts/release/shared-startup/acquire.py "$RUNNER_TEMP/shared-media-source.zip"
+      - name: Seal verified Linux media and corresponding sources
+        if: inputs.matched_startup
+        id: media
+        run: |
+          arm=61476387a2f0d38ecc0bf2d7d21d1db6cb81eea1
+          recipe="$RUNNER_TEMP/shared-media-recipe"
+          mkdir -m 0700 "$recipe"
+          git archive "$arm" scripts/release | tar -x -C "$recipe"
+          timeout --kill-after=5s 180s python3 -B scripts/release/shared-startup/shared_runtime.py seal \
+            "$RUNNER_TEMP/shared-media-source.zip" "$RUNNER_TEMP/shared-media-seal" "$recipe/scripts/release/locked-tools.json"
+          digest=$(sha256sum "$RUNNER_TEMP/shared-media-seal/seal.json")
+          printf 'manifest=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
+          rm -- "$RUNNER_TEMP/shared-media-source.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.matched_startup
+        with:
+          name: sealed-startup-linux-media
+          path: ${{ runner.temp }}/shared-media-seal/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  build:
+    needs: [prepare, matched-media-seal]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.extensions_only != 'true' && (!inputs.matched_startup || needs.matched-media-seal.result == 'success') }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.build_matrix) }}
@@ -297,8 +343,22 @@ jobs:
           python_exe="$(cygpath -u "$PYTHON_PATH")"
           "$python_exe" scripts/release/preseed-windows-opus-source.py --self-test
           "$python_exe" scripts/release/preseed-windows-opus-source.py
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        if: matrix.startup_arm
+        with:
+          name: sealed-startup-linux-media
+          path: ${{ runner.temp }}/shared-media-seal
+      - name: Consume the exact sealed media without fallback
+        if: matrix.startup_arm
+        env:
+          MEDIA_MANIFEST: ${{ needs.matched-media-seal.outputs.media_manifest }}
+        run: |
+          [[ "$MEDIA_MANIFEST" =~ ^[0-9a-f]{64}$ ]]
+          timeout --kill-after=5s 120s python3 -B .matched-workflow/scripts/release/shared-startup/shared_runtime.py consume \
+            "$RUNNER_TEMP/shared-media-seal" src-tauri/resources/tools/x86_64-unknown-linux-gnu \
+            "$MEDIA_MANIFEST" scripts/release/locked-tools.json
       - name: Download and verify pinned runtime tools (macOS/Linux)
-        if: runner.os != 'Windows'
+        if: ${{ !matrix.startup_arm && runner.os != 'Windows' }}
         env:
           TARGET: ${{ matrix.target }}
         run: python3 scripts/release/prepare-tools.py
@@ -314,6 +374,7 @@ jobs:
           test -f "$(cygpath -u "$BURRATA_MSYS2_BASH")"
           "$python_exe" scripts/release/prepare-tools.py
       - name: Reverify prepared media runtime before caching
+        if: ${{ !matrix.startup_arm }}
         id: verify-media-tools
         env:
           TARGET: ${{ matrix.target }}
@@ -338,7 +399,7 @@ jobs:
         run: |
           python3 -c 'import os, pathlib; p = pathlib.Path("src-tauri/resources/tools") / os.environ["TARGET"]; open(os.environ["GITHUB_PATH"], "a", encoding="utf-8").write(str(p.resolve()) + os.linesep)'
       - name: Stage verified fpcalc for Linux or Windows
-        if: runner.os != 'macOS'
+        if: ${{ !matrix.startup_arm && runner.os != 'macOS' }}
         env:
           TARGET: ${{ matrix.target }}
         run: python3 scripts/release/prepare-fpcalc.py
@@ -570,12 +631,60 @@ jobs:
           SOURCE_COMMIT: ${{ matrix.commit }}
           SOURCE_TREE: ${{ matrix.tree }}
         run: python3 .matched-workflow/scripts/release/matched-startup-receipt.py
+      - name: Record complete staged and DEB member inventories
+        if: matrix.startup_arm
+        env:
+          MEDIA_MANIFEST: ${{ needs.matched-media-seal.outputs.media_manifest }}
+        run: |
+          timeout --kill-after=5s 160s python3 -B .matched-workflow/scripts/release/shared-startup/shared_runtime.py arm \
+            "$RUNNER_TEMP/shared-media-seal" "$MEDIA_MANIFEST" src-tauri/resources \
+            "$RUNNER_TEMP/matched-startup" "$RUNNER_TEMP/matched-inventory"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: matrix.startup_arm
+        with:
+          name: matched-startup-inventory-${{ matrix.startup_arm }}
+          path: ${{ runner.temp }}/matched-inventory/inventory.json
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: matrix.startup_arm
         with:
           name: matched-startup-deb-${{ matrix.startup_arm }}-${{ matrix.commit }}
           path: ${{ runner.temp }}/matched-startup/
           compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  matched-startup-parity:
+    if: inputs.matched_startup
+    needs: [prepare, matched-media-seal, build]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          pattern: matched-startup-inventory-*
+          path: ${{ runner.temp }}/matched-inventories
+      - name: Require complete resource and package parity
+        env:
+          MEDIA_MANIFEST: ${{ needs.matched-media-seal.outputs.media_manifest }}
+        run: |
+          [[ "$MEDIA_MANIFEST" =~ ^[0-9a-f]{64}$ ]]
+          root="$RUNNER_TEMP/matched-inventories"
+          test "$(find "$root" -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 2
+          python3 -B scripts/release/shared-startup/shared_runtime.py compare \
+            "$root/matched-startup-inventory-A/inventory.json" "$root/matched-startup-inventory-B/inventory.json" \
+            "$MEDIA_MANIFEST" scripts/release/matched-startup-receipt.py "$RUNNER_TEMP/matched-startup-verdict.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ always() }}
+        with:
+          name: matched-startup-parity-verdict
+          path: ${{ runner.temp }}/matched-startup-verdict.json
           if-no-files-found: error
           retention-days: 7
 
