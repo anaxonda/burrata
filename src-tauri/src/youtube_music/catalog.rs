@@ -1003,6 +1003,15 @@ fn track(
     let artwork_url = item
         .artwork_url
         .or_else(|| release.and_then(|release| release.artwork_urls.first().cloned()));
+    let mut provenance = json!({
+        "catalogProvider": PROVIDER, "releaseId": release_id, "albumBrowseId": release_id,
+        "artistCredits": credits, "albumArtistCredits": release.map(|release| &release.credits),
+    });
+    if let Some(views) = item.views {
+        provenance["remoteCatalog"]["views"] = json!(views);
+    } else if let Some(label) = item.view_count_text {
+        provenance["remoteCatalog"]["viewCountText"] = json!(label);
+    }
     Some(Track {
         id: format!("youtube:{}", item.id),
         provider: "youtube".into(),
@@ -1018,10 +1027,7 @@ fn track(
         artwork_url,
         isrc: item.isrc,
         local_availability: "none".into(),
-        provenance: json!({
-            "catalogProvider": PROVIDER, "releaseId": release_id, "albumBrowseId": release_id,
-            "artistCredits": credits, "albumArtistCredits": release.map(|release| &release.credits),
-        }),
+        provenance,
         ..Track::default()
     })
 }
@@ -1205,6 +1211,33 @@ mod tests {
                 {"musicResponsiveListItemFixedColumnRenderer": {"text": {"runs": [{"text": "3:17"}]}}}
             ]
         }})
+    }
+
+    #[test]
+    fn track_mapper_preserves_exact_zero_compact_and_missing_view_counts() {
+        for (exact, label, expected) in [
+            (
+                json!(1234),
+                json!("1.2K views"),
+                Some(json!({"views":1234})),
+            ),
+            (json!(0), json!("1.2K views"), Some(json!({"views":0}))),
+            (
+                Value::Null,
+                json!("1.2K views"),
+                Some(json!({"viewCountText":"1.2K views"})),
+            ),
+            (Value::Null, Value::Null, None),
+        ] {
+            let wrapper = track_row(VIDEO_ID, "Synthetic recording");
+            let mut row = wrapper["musicResponsiveListItemRenderer"].clone();
+            row["viewCount"] = exact;
+            row["shortViewCountText"] = json!({"simpleText":label});
+            let mapped = track(&row, None, None, None).unwrap();
+            assert_eq!(mapped.provider, "youtube");
+            assert_eq!(mapped.provenance["catalogProvider"], PROVIDER);
+            assert_eq!(mapped.provenance.get("remoteCatalog"), expected.as_ref());
+        }
     }
 
     #[test]
