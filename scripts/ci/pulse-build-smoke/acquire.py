@@ -78,6 +78,15 @@ def main(stage):
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(package, plan))
+    prerequisite = json.loads(
+        (ROOT / "role-preflight" / "mige-bwrap-held-intake.json").read_bytes()
+    )["package"]
+    expected = ("pool/main/b/bubblewrap/bubblewrap_0.6.1-1ubuntu0.3_amd64.deb", 46314,
+                "706763714e5d19fc7ab2572a6418506e3a4a5d5960e99309707b58117e6b40cb")
+    if (prerequisite["Filename"], int(prerequisite["Size"]), prerequisite["SHA256"]) != expected:
+        raise ValueError("bubblewrap-pin")
+    relative, size, digest = expected
+    download(snapshot + relative, stage / PurePosixPath(relative).name, size, digest)
     source = json.loads((ROOT / "mige-hosted-upstream-source-intake.json").read_bytes())
     download("https://codeload.github.com/pulseaudio/pulseaudio/tar.gz/" + source["commit"],
              stage / "pulse.tar.gz", source["archiveBytes"], source["archiveSha256"])

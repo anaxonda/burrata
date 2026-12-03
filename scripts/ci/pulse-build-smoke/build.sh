@@ -38,6 +38,17 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get --yes --no-download --no-remove --no-install-recommends install "${packages[@]}" > /work/install.log 2>&1
 inventory | cmp /pins/expected-build-inventory.tsv -
 [[ -z "$(dpkg --audit)" ]]
+stage=role-preflight
+# Bound inert output and preserve refusal separately from compilation.
+set +e
+BURRATA_PULSE_JAMMY_ROLE_ADMITTED=1 bash /pins/role-preflight/run-held.sh 2>&1 |
+  head -c 8193 > /work/role-preflight.capture
+probe_status=${PIPESTATUS[0]}
+set -e
+python3 -B /pins/role_receipt.py /work/role-preflight.capture "$probe_status" > /out/role-preflight.json
+if ! python3 -B /pins/role_receipt.py --require-pass /out/role-preflight.json; then
+  exit 0
+fi
 stage=source
 mkdir /work/source
 python3 -B /pins/verify-build.py source

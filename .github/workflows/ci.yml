@@ -838,5 +838,5 @@ jobs:
           retention-days: 5
       - name: Require independently admitted private smoke
         run: |
-          echo 'Private synthetic smoke runtime bindings are held.'
+          python3 -c 'import json,os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"pulse-build-smoke-receipt.json"; print(json.loads(p.read_bytes())["phase"])'
           exit 1

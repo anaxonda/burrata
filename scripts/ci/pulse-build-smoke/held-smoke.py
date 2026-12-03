@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import sys
+from role_receipt import require_pass, valid_refusal
 
 PINS = Path(__file__).resolve().parent
 ELFS = {"server", "writer", "nullSink", "nativeUnix", "simpleUnix"}
@@ -15,14 +16,25 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def project(raw, head, run):
+def project(raw, role_raw, head, run):
     if len(raw) > 8192 or not re.fullmatch(r"[0-9a-f]{40}", head) or not re.fullmatch(r"[0-9]+", run):
         raise ValueError("build-receipt-boundary")
+    if len(role_raw) > 8192:
+        raise ValueError("role-receipt-size")
+    role = json.loads(role_raw)
+    common = {"schema": "burrata.pulse-hosted-build-smoke.v2", "head": head, "run": run,
+              "attempt": 1, "buildScopeCollected": True, "smokeStarted": False,
+              "smokePassed": False, "rolePreflight": role}
+    if not require_pass(role):
+        if not valid_refusal(role) or raw:
+            raise ValueError("role-refusal-shape")
+        return {**common, "phase": "role-preflight-refused", "buildPassed": False}
     product = json.loads(raw)
     checks = {
         "schema": "burrata.pulse-build-product.v1",
         "buildInputSha256": digest((PINS / "held-build-input.json").read_bytes()),
         "smokePassed": False,
+        "rolePreflightSha256": digest(role_raw),
         "helperSha256": {name: digest((PINS / name).read_bytes()) for name in HELPERS},
     }
     if set(product) != {*checks, "prefixSha256", "elfSha256", "pythonSha256"}:
@@ -34,13 +46,16 @@ def project(raw, head, run):
         for value in (product["prefixSha256"], product["pythonSha256"], *product["elfSha256"].values())
     ):
         raise ValueError("product-digests")
-    return {"schema": "burrata.pulse-hosted-build-smoke.v1", "phase": "smoke-admission-held",
-            "head": head, "run": run, "attempt": 1, "buildScopeCollected": True,
-            "smokeStarted": False, "smokePassed": False,
+    return {**common, "phase": "smoke-admission-held", "buildPassed": True,
             "smokePlanSha256": digest((PINS / "smoke-plan.json").read_bytes()), "product": product}
 
 
-if __name__ == "__main__":
-    path, head, run = sys.argv[1:]
+def bounded_read(path):
     with Path(path).open("rb") as handle:
-        print(json.dumps(project(handle.read(8193), head, run), sort_keys=True))
+        return handle.read(8193)
+
+
+if __name__ == "__main__":
+    product_path, role_path, head, run = sys.argv[1:]
+    product = bounded_read(product_path) if Path(product_path).is_file() else b""
+    print(json.dumps(project(product, bounded_read(role_path), head, run), sort_keys=True))

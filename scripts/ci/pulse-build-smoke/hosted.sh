@@ -59,8 +59,13 @@ timeout --kill-after=3s 15s docker create --cidfile "$scratch/cid" \
 candidate="$(cat "$scratch/cid")"
 [[ "$candidate" =~ ^[0-9a-f]{64}$ && "$(docker inspect --format '{{.Id}} {{.Name}}' "$candidate")" == "$candidate /$name" ]]
 cid="$candidate"
+profile="$(timeout --kill-after=3s 10s docker inspect --format '{{.HostConfig.NetworkMode}}|{{.HostConfig.Privileged}}|{{json .HostConfig.CapAdd}}|{{json .HostConfig.SecurityOpt}}|{{.HostConfig.PidsLimit}}|{{.HostConfig.Memory}}|{{.HostConfig.MemorySwap}}|{{.HostConfig.NanoCpus}}|{{len .HostConfig.Devices}}' "$cid")"
+case "$profile" in
+  'none|false|null|["no-new-privileges"]|256|3221225472|3221225472|2000000000|0'|  'none|false|[]|["no-new-privileges"]|256|3221225472|3221225472|2000000000|0') ;;
+  *) exit 1 ;;
+esac
 timeout --kill-after=10s 900s docker start -a "$cid" 2>&1 | head -c 16385 > "$scratch/capture"
 [[ "$(wc -c < "$scratch/capture")" -le 16384 ]]
 collect
-python3 -B "$pins/held-smoke.py" "$scratch/out/build-product.json" "$GITHUB_SHA" "$GITHUB_RUN_ID" > "$scratch/receipt"
+python3 -B "$pins/held-smoke.py" "$scratch/out/build-product.json" "$scratch/out/role-preflight.json" "$GITHUB_SHA" "$GITHUB_RUN_ID" > "$scratch/receipt"
 mv -- "$scratch/receipt" "$RUNNER_TEMP/pulse-build-smoke-receipt.json"

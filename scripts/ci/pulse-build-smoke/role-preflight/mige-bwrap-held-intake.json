@@ -1,0 +1,24 @@
+{
+  "buildInventorySha256": "b56f460c7769b8dc57936c1faa56d0aa70f15076582d61c8a6e5e833e736cbb0",
+  "metadataSha256": "7e3de13b4512e4d31f447f98778ea81e508643038e68d9a94b5a7140208e7651",
+  "package": {
+    "Architecture": "amd64",
+    "Depends": "libc6 (>= 2.34), libcap2 (>= 1:2.10), libselinux1 (>= 3.1~)",
+    "Filename": "pool/main/b/bubblewrap/bubblewrap_0.6.1-1ubuntu0.3_amd64.deb",
+    "Package": "bubblewrap",
+    "Pre-Depends": "",
+    "SHA256": "706763714e5d19fc7ab2572a6418506e3a4a5d5960e99309707b58117e6b40cb",
+    "Size": "46314",
+    "Version": "0.6.1-1ubuntu0.3",
+    "index": "main/binary-amd64/Packages.xz"
+  },
+  "packageBodiesAcquired": false,
+  "phase": "metadata-verified-runtime-held",
+  "presentDependencyVersions": {
+    "libc6": "2.35-0ubuntu3.18",
+    "libcap2": "1:2.44-1ubuntu0.22.04.3",
+    "libselinux1": "3.3-1build2"
+  },
+  "runtimeAdmitted": false,
+  "schema": "burrata.pulse-bwrap-held-intake.v1"
+}

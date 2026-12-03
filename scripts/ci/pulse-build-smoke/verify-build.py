@@ -55,7 +55,7 @@ def product():
         "s8_streaming_monitor.py", "mige_sink_lifecycle_verify.py", "mi_gente_typed_wire_capture.py",
     )}
     return {"schema": "burrata.pulse-build-product.v1", "buildInputSha256": digest(PINS / "held-build-input.json"),
-            "prefixSha256": closure_sha, "elfSha256": elfs, "helperSha256": helpers,
+            "rolePreflightSha256": digest(Path("/out/role-preflight.json")), "prefixSha256": closure_sha, "elfSha256": elfs, "helperSha256": helpers,
             "pythonSha256": elf(Path(sys.executable).resolve()), "smokePassed": False}
 
 
