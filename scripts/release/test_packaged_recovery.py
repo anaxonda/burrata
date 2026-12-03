@@ -163,6 +163,14 @@ class PackagedRecovery(unittest.TestCase):
         with self.assertRaisesRegex(collector.EvidenceError,"fixture_action_reset"):
             collector.actor_result("reset",{"status":"failed","reason":"seek_superseded"})
 
+    def test_reset_projects_only_fixed_failure_categories(self):
+        for reason in ("reset_prepare", "reset_permit", "reset_job_reservation", "reset_journal_staging"):
+            with self.subTest(reason=reason), self.assertRaisesRegex(collector.EvidenceError, f"^{reason}$"):
+                collector.actor_result("reset", {"status": "failed", "reason": reason})
+        for reason in (None, "private profile path", "seek_precondition", ["reset_permit"]):
+            with self.subTest(reason=reason), self.assertRaisesRegex(collector.EvidenceError, "^fixture_action_reset$"):
+                collector.actor_result("reset", {"status": "failed", "reason": reason})
+
     def test_actual_deb_reader_accepts_both_canonical_spellings(self):
         expected = hashlib.sha256(INERT_ELF).hexdigest()
         with tempfile.TemporaryDirectory() as scratch:

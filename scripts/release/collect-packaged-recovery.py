@@ -40,11 +40,18 @@ SEEK_FAILURES = {
 }
 
 
+RESET_FAILURES = {
+    "reset_prepare", "reset_permit", "reset_job_reservation", "reset_journal_staging",
+}
+
+
 def actor_result(action, result):
     if result.get("status") == "ok":
         return result["value"]
     reason = result.get("reason")
     if action == "seek" and isinstance(reason, str) and reason in SEEK_FAILURES:
+        raise EvidenceError(reason)
+    if action == "reset" and isinstance(reason, str) and reason in RESET_FAILURES:
         raise EvidenceError(reason)
     raise EvidenceError("fixture_action_" + action)
 

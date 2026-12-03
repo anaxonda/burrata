@@ -1804,9 +1804,14 @@ impl BackupManager {
         Ok(())
     }
 
-    pub(crate) fn stage_factory_reset(&self, protected_paths: &[PathBuf]) -> Result<(), String> {
+    pub(crate) fn stage_factory_reset(
+        &self,
+        protected_paths: &[PathBuf],
+    ) -> Result<(), crate::FactoryResetFailure> {
+        use crate::FactoryResetFailure::{JobReservation, JournalStaging};
+
         const RESET: &str = "factory-reset";
-        self.reserve_job(RESET)?;
+        self.reserve_job(RESET).map_err(JobReservation)?;
         let result = pending_restore_exists(&self.data_dir).and_then(|pending| {
             if pending {
                 Err("A backup restore is already pending. Restart Burrata to complete the restore first.".into())
@@ -1817,7 +1822,7 @@ impl BackupManager {
         if result.is_err() {
             self.release_job(RESET);
         }
-        result
+        result.map_err(JournalStaging)
     }
 
     fn trim_finished_jobs(&self) {

@@ -1157,37 +1157,80 @@ fn restore_backup(
     Ok(serde_json::json!({"jobId":job_id}))
 }
 
+#[derive(Debug)]
+pub(crate) enum FactoryResetFailure {
+    Prepare(String),
+    Permit(String),
+    JobReservation(String),
+    JournalStaging(String),
+}
+
+impl FactoryResetFailure {
+    fn into_message(self) -> String {
+        match self {
+            Self::Prepare(message)
+            | Self::Permit(message)
+            | Self::JobReservation(message)
+            | Self::JournalStaging(message) => message,
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "recovery-package-qualification"))]
+    fn category(&self) -> &'static str {
+        match self {
+            Self::Prepare(_) => "reset_prepare",
+            Self::Permit(_) => "reset_permit",
+            Self::JobReservation(_) => "reset_job_reservation",
+            Self::JournalStaging(_) => "reset_journal_staging",
+        }
+    }
+}
+
 #[tauri::command]
 async fn factory_reset(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     confirmation: String,
 ) -> Result<()> {
-    factory_reset::validate_confirmation(&confirmation)?;
+    factory_reset_with_failure(app, state, confirmation)
+        .await
+        .map_err(FactoryResetFailure::into_message)
+}
+
+async fn factory_reset_with_failure(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    confirmation: String,
+) -> std::result::Result<(), FactoryResetFailure> {
+    use FactoryResetFailure::{Permit, Prepare};
+
+    factory_reset::validate_confirmation(&confirmation).map_err(Prepare)?;
     let store = state.store.clone();
     let backups = state.backup_manager.clone();
     let freeze = state.factory_reset_freeze.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut freeze = freeze.lock().map_err(|_| "Factory reset is unavailable")?;
+        let mut freeze = freeze
+            .lock()
+            .map_err(|_| Prepare("Factory reset is unavailable".into()))?;
         if freeze.is_some() {
-            return Err("A factory reset is already pending.".into());
+            return Err(Prepare("A factory reset is already pending.".into()));
         }
-        let permit = store
-            .try_restore_permit()
-            .map_err(|_| "Wait for library tasks to finish before resetting Burrata.")?;
-        let settings = store.settings()?;
+        let permit = store.try_restore_permit().map_err(|_| {
+            Permit("Wait for library tasks to finish before resetting Burrata.".into())
+        })?;
+        let settings = store.settings().map_err(Prepare)?;
         let protected_paths: Vec<PathBuf> = std::iter::once(settings.music_directory)
             .chain(settings.playlist_directories)
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
-            .chain(backups.get_schedule()?.destination)
+            .chain(backups.get_schedule().map_err(Prepare)?.destination)
             .collect();
         backups.stage_factory_reset(&protected_paths)?;
         *freeze = Some(permit);
-        Ok::<_, String>(())
+        Ok(())
     })
     .await
-    .map_err(|error| error.to_string())??;
+    .map_err(|error| Prepare(error.to_string()))??;
     if !request_staged_recovery_restart(&app, StagedRecoveryRestart::Reset) {
         app.request_restart();
     }

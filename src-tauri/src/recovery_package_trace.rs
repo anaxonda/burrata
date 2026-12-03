@@ -228,7 +228,9 @@ async fn run_action(
             )
         }
         Action::Reset => {
-            crate::factory_reset(app.clone(), app.state(), "RESET".into()).await?;
+            crate::factory_reset_with_failure(app.clone(), app.state(), "RESET".into())
+                .await
+                .map_err(|failure| failure.category().to_owned())?;
             Ok(Value::Null)
         }
         Action::Play { entry } => crate::play_recovered_occurrence(app.state(), entry).await,
@@ -289,9 +291,11 @@ pub(crate) fn start_actor(app: tauri::AppHandle, profile: std::path::PathBuf) {
                 return;
             };
             let is_seek = matches!(&action, Action::Seek { .. });
+            let is_reset = matches!(&action, Action::Reset);
             let payload = match run_action(&app, &profile, action).await {
                 Ok(value) => json!({"status":"ok","value":value}),
                 Err(error) if is_seek => json!({"status":"failed","reason":seek_failure(&error)}),
+                Err(category) if is_reset => json!({"status":"failed","reason":category}),
                 Err(_) => json!({"status":"failed"}),
             };
             let encoded = payload.to_string();
