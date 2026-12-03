@@ -1,0 +1,731 @@
+{
+  "sourceCommit": "8c7cd58bc455f2de708c8b319f86ddc49a36563b",
+  "allDecodedTrackDefaults": {
+    "localAvailability": "none",
+    "albumArtist": null
+  },
+  "cases": [
+    {
+      "name": "exactly-half-second-both-edges",
+      "track": {
+        "id": "chapter:fixture",
+        "provider": "chapter",
+        "providerId": "local:fixture-parent:chapter-2",
+        "sourceUrl": "https://fixture.invalid/parent",
+        "artist": "Synthetic Artist",
+        "title": "Synthetic Chapter",
+        "favorite": false,
+        "durationSeconds": 99,
+        "dateAdded": {
+          "legacy": 17
+        },
+        "assetId": "fixture-asset",
+        "playbackRange": {
+          "parentTrackId": "saved-parent",
+          "chapterId": "saved-chapter",
+          "sourceUrl": "https://fixture.invalid/saved",
+          "startTime": 10,
+          "endTime": 20,
+          "parentTitle": "Saved parent",
+          "parentDurationSeconds": 20
+        },
+        "provenance": {
+          "chapter": {
+            "startSeconds": 10.5,
+            "endSeconds": 19.5
+          },
+          "other": [
+            "retained",
+            42
+          ]
+        }
+      },
+      "expectDecode": true,
+      "expected": {
+        "error": null,
+        "durationSeconds": 10,
+        "playbackRange": {
+          "parentTrackId": "saved-parent",
+          "chapterId": "saved-chapter",
+          "sourceUrl": "https://fixture.invalid/saved",
+          "startTime": 10,
+          "endTime": 20,
+          "parentTitle": "Saved parent",
+          "parentDurationSeconds": 20
+        },
+        "callbackThresholds": [],
+        "enabledDiagnosticLines": [],
+        "disabledDiagnosticLines": []
+      }
+    },
+    {
+      "name": "start-mismatch-over-threshold",
+      "track": {
+        "id": "chapter:fixture",
+        "provider": "chapter",
+        "providerId": "local:fixture-parent:chapter-2",
+        "sourceUrl": "https://fixture.invalid/parent",
+        "artist": "Synthetic Artist",
+        "title": "Synthetic Chapter",
+        "favorite": false,
+        "durationSeconds": 99,
+        "dateAdded": {
+          "legacy": 17
+        },
+        "assetId": "fixture-asset",
+        "playbackRange": {
+          "parentTrackId": "saved-parent",
+          "chapterId": "saved-chapter",
+          "sourceUrl": "https://fixture.invalid/saved",
+          "startTime": 10,
+          "endTime": 20,
+          "parentTitle": "Saved parent",
+          "parentDurationSeconds": 20
+        },
+        "provenance": {
+          "chapter": {
+            "startSeconds": 10.75,
+            "endSeconds": 20
+          },
+          "other": [
+            "retained",
+            42
+          ]
+        }
+      },
+      "expectDecode": true,
+      "expected": {
+        "error": null,
+        "durationSeconds": 10,
+        "playbackRange": {
+          "parentTrackId": "saved-parent",
+          "chapterId": "saved-chapter",
+          "sourceUrl": "https://fixture.invalid/saved",
+          "startTime": 10,
+          "endTime": 20,
+          "parentTitle": "Saved parent",
+          "parentDurationSeconds": 20
+        },
+        "callbackThresholds": [
+          0.5
+        ],
+        "enabledDiagnosticLines": [
+          "Chapter provenance differs from saved playback bounds by more than 0.5 s; keeping saved bounds"
+        ],
+        "disabledDiagnosticLines": []
+      }
+    },
+    {
+      "name": "end-mismatch-over-threshold",
+      "track": {
+        "id": "chapter:fixture",
+        "provider": "chapter",
+        "providerId": "local:fixture-parent:chapter-2",
+        "sourceUrl": "https://fixture.invalid/parent",
+        "artist": "Synthetic Artist",
+        "title": "Synthetic Chapter",
+        "favorite": false,
+        "durationSeconds": 99,
+        "dateAdded": {
+          "legacy": 17
+        },
+        "assetId": "fixture-asset",
+        "playbackRange": {
+          "parentTrackId": "saved-parent",
+          "chapterId": "saved-chapter",
+          "sourceUrl": "https://fixture.invalid/saved",
+          "startTime": 10,
+          "endTime": 20,
+          "parentTitle": "Saved parent",
+          "parentDurationSeconds": 20
+        },
+        "provenance": {
+          "chapter": {
+            "startSeconds": 10,
+            "endSeconds": 19.25
+          },
+          "other": [
+            "retained",
+            42
+          ]
+        }
+      },
+      "expectDecode": true,
+      "expected": {
+        "error": null,
+        "durationSeconds": 10,
+        "playbackRange": {
+          "parentTrackId": "saved-parent",
+          "chapterId": "saved-chapter",
+          "sourceUrl": "https://fixture.invalid/saved",
+          "startTime": 10,
+          "endTime": 20,
+          "parentTitle": "Saved parent",
+          "parentDurationSeconds": 20
+        },
+        "callbackThresholds": [
+          0.5
+        ],
+        "enabledDiagnosticLines": [
+          "Chapter provenance differs from saved playback bounds by more than 0.5 s; keeping saved bounds"
+        ],
+        "disabledDiagnosticLines": []
+      }
+    },
+    {
+      "name": "both-mismatch-fire-once",
+      "track": {
+        "id": "chapter:fixture",
+        "provider": "chapter",
+        "providerId": "local:fixture-parent:chapter-2",
+        "sourceUrl": "https://fixture.invalid/parent",
+        "artist": "Synthetic Artist",
+        "title": "Synthetic Chapter",
+        "favorite": false,
+        "durationSeconds": 99,
+        "dateAdded": {
+          "legacy": 17
+        },
+        "assetId": "fixture-asset",
+        "playbackRange": {
+          "parentTrackId": "saved-parent",
+          "chapterId": "saved-chapter",
+          "sourceUrl": "https://fixture.invalid/saved",
+          "startTime": 10,
+          "endTime": 20,
+          "parentTitle": "Saved parent",
+          "parentDurationSeconds": 20
+        },
+        "provenance": {
+          "chapter": {
+            "startSeconds": 10.75,
+            "endSeconds": 19.25
+          },
+          "other": [
+            "retained",
+            42
+          ]
+        }
+      },
+      "expectDecode": true,
+      "expected": {
+        "error": null,
+        "durationSeconds": 10,
+        "playbackRange": {
+          "parentTrackId": "saved-parent",
+          "chapterId": "saved-chapter",
+          "sourceUrl": "https://fixture.invalid/saved",
+          "startTime": 10,
+          "endTime": 20,
+          "parentTitle": "Saved parent",
+          "parentDurationSeconds": 20
+        },
+        "callbackThresholds": [
+          0.5
+        ],
+        "enabledDiagnosticLines": [
+          "Chapter provenance differs from saved playback bounds by more than 0.5 s; keeping saved bounds"
+        ],
+        "disabledDiagnosticLines": []
+      }
+    },
+    {
+      "name": "saved-invalid-does-not-fall-back",
+      "track": {
+        "id": "chapter:fixture",
+        "provider": "chapter",
+        "providerId": "local:fixture-parent:chapter-2",
+        "sourceUrl": "https://fixture.invalid/parent",
+        "artist": "Synthetic Artist",
+        "title": "Synthetic Chapter",
+        "favorite": false,
+        "durationSeconds": 99,
+        "dateAdded": {
+          "legacy": 17
+        },
+        "assetId": "fixture-asset",
+        "playbackRange": {
+          "parentTrackId": "saved-parent",
+          "chapterId": "saved-chapter",
+          "sourceUrl": "https://fixture.invalid/saved",
+          "startTime": 10,
+          "endTime": 10,
+          "parentTitle": "Saved parent",
+          "parentDurationSeconds": 20
+        },
+        "provenance": {
+          "chapter": {
+            "startSeconds": 10.75,
+            "endSeconds": 19.25
+          },
+          "other": [
+            "retained",
+            42
+          ]
+        }
+      },
+      "expectDecode": true,
+      "expected": {
+        "error": "This chapter has no valid playback range",
+        "durationSeconds": 99,
+        "playbackRange": {
+          "parentTrackId": "saved-parent",
+          "chapterId": "saved-chapter",
+          "sourceUrl": "https://fixture.invalid/saved",
+          "startTime": 10,
+          "endTime": 10,
+          "parentTitle": "Saved parent",
+          "parentDurationSeconds": 20
+        },
+        "callbackThresholds": [],
+        "enabledDiagnosticLines": [],
+        "disabledDiagnosticLines": []
+      }
+    },
+    {
+      "name": "legacy-last-colon-fallback",
+      "track": {
+        "id": "chapter:fixture",
+        "provider": "chapter",
+        "providerId": "local:fixture-parent:chapter-2",
+        "sourceUrl": "https://fixture.invalid/parent",
+        "artist": "Synthetic Artist",
+        "title": "Synthetic Chapter",
+        "favorite": false,
+        "durationSeconds": 99,
+        "dateAdded": {
+          "legacy": 17
+        },
+        "assetId": "fixture-asset",
+        "provenance": {
+          "chapter": {
+            "startSeconds": 10,
+            "endSeconds": 20
+          },
+          "other": [
+            "retained",
+            42
+          ]
+        }
+      },
+      "expectDecode": true,
+      "expected": {
+        "error": null,
+        "durationSeconds": 10,
+        "playbackRange": {
+          "parentTrackId": "local:fixture-parent",
+          "chapterId": "chapter-2",
+          "sourceUrl": "https://fixture.invalid/parent",
+          "startTime": 10,
+          "endTime": 20,
+          "parentTitle": "",
+          "parentDurationSeconds": null
+        },
+        "callbackThresholds": [],
+        "enabledDiagnosticLines": [],
+        "disabledDiagnosticLines": []
+      }
+    },
+    {
+      "name": "legacy-explicit-ids-and-slack",
+      "track": {
+        "id": "chapter:fixture",
+        "provider": "chapter",
+        "providerId": "local:fixture-parent:chapter-2",
+        "sourceUrl": "https://fixture.invalid/parent",
+        "artist": "Synthetic Artist",
+        "title": "Synthetic Chapter",
+        "favorite": false,
+        "durationSeconds": 99,
+        "dateAdded": {
+          "legacy": 17
+        },
+        "assetId": "fixture-asset",
+        "provenance": {
+          "chapter": {
+            "startSeconds": 10,
+            "endSeconds": 21,
+            "parentTrackId": "explicit-parent",
+            "id": "explicit-chapter",
+            "parentTitle": "Explicit title",
+            "parentDurationSeconds": 20
+          },
+          "other": [
+            "retained",
+            42
+          ]
+        },
+        "playbackRange": null
+      },
+      "expectDecode": true,
+      "expected": {
+        "error": null,
+        "durationSeconds": 11,
+        "playbackRange": {
+          "parentTrackId": "explicit-parent",
+          "chapterId": "explicit-chapter",
+          "sourceUrl": "https://fixture.invalid/parent",
+          "startTime": 10,
+          "endTime": 21,
+          "parentTitle": "Explicit title",
+          "parentDurationSeconds": 20
+        },
+        "callbackThresholds": [],
+        "enabledDiagnosticLines": [],
+        "disabledDiagnosticLines": []
+      }
+    },
+    {
+      "name": "legacy-above-slack",
+      "track": {
+        "id": "chapter:fixture",
+        "provider": "chapter",
+        "providerId": "local:fixture-parent:chapter-2",
+        "sourceUrl": "https://fixture.invalid/parent",
+        "artist": "Synthetic Artist",
+        "title": "Synthetic Chapter",
+        "favorite": false,
+        "durationSeconds": 99,
+        "dateAdded": {
+          "legacy": 17
+        },
+        "assetId": "fixture-asset",
+        "provenance": {
+          "chapter": {
+            "startSeconds": 10,
+            "endSeconds": 21.25,
+            "parentDurationSeconds": 20
+          },
+          "other": [
+            "retained",
+            42
+          ]
+        }
+      },
+      "expectDecode": true,
+      "expected": {
+        "error": "This chapter has no valid playback range",
+        "durationSeconds": 99,
+        "playbackRange": null,
+        "callbackThresholds": [],
+        "enabledDiagnosticLines": [],
+        "disabledDiagnosticLines": []
+      }
+    },
+    {
+      "name": "legacy-negative-start",
+      "track": {
+        "id": "chapter:fixture",
+        "provider": "chapter",
+        "providerId": "local:fixture-parent:chapter-2",
+        "sourceUrl": "https://fixture.invalid/parent",
+        "artist": "Synthetic Artist",
+        "title": "Synthetic Chapter",
+        "favorite": false,
+        "durationSeconds": 99,
+        "dateAdded": {
+          "legacy": 17
+        },
+        "assetId": "fixture-asset",
+        "provenance": {
+          "chapter": {
+            "startSeconds": -1,
+            "endSeconds": 20
+          },
+          "other": [
+            "retained",
+            42
+          ]
+        }
+      },
+      "expectDecode": true,
+      "expected": {
+        "error": "This chapter has no valid playback range",
+        "durationSeconds": 99,
+        "playbackRange": null,
+        "callbackThresholds": [],
+        "enabledDiagnosticLines": [],
+        "disabledDiagnosticLines": []
+      }
+    },
+    {
+      "name": "legacy-blank-source",
+      "track": {
+        "id": "chapter:fixture",
+        "provider": "chapter",
+        "providerId": "local:fixture-parent:chapter-2",
+        "sourceUrl": " ",
+        "artist": "Synthetic Artist",
+        "title": "Synthetic Chapter",
+        "favorite": false,
+        "durationSeconds": 99,
+        "dateAdded": {
+          "legacy": 17
+        },
+        "assetId": "fixture-asset",
+        "provenance": {
+          "chapter": {
+            "startSeconds": 10,
+            "endSeconds": 20
+          },
+          "other": [
+            "retained",
+            42
+          ]
+        }
+      },
+      "expectDecode": true,
+      "expected": {
+        "error": "This chapter has no valid playback range",
+        "durationSeconds": 99,
+        "playbackRange": null,
+        "callbackThresholds": [],
+        "enabledDiagnosticLines": [],
+        "disabledDiagnosticLines": []
+      }
+    },
+    {
+      "name": "legacy-no-split",
+      "track": {
+        "id": "chapter:fixture",
+        "provider": "chapter",
+        "providerId": "missing-separator",
+        "sourceUrl": "https://fixture.invalid/parent",
+        "artist": "Synthetic Artist",
+        "title": "Synthetic Chapter",
+        "favorite": false,
+        "durationSeconds": 99,
+        "dateAdded": {
+          "legacy": 17
+        },
+        "assetId": "fixture-asset",
+        "provenance": {
+          "chapter": {
+            "startSeconds": 10,
+            "endSeconds": 20
+          },
+          "other": [
+            "retained",
+            42
+          ]
+        }
+      },
+      "expectDecode": true,
+      "expected": {
+        "error": "This chapter has no valid playback range",
+        "durationSeconds": 99,
+        "playbackRange": null,
+        "callbackThresholds": [],
+        "enabledDiagnosticLines": [],
+        "disabledDiagnosticLines": []
+      }
+    },
+    {
+      "name": "chapter-no-usable-shape",
+      "track": {
+        "id": "chapter:fixture",
+        "provider": "chapter",
+        "providerId": "local:fixture-parent:chapter-2",
+        "sourceUrl": "https://fixture.invalid/parent",
+        "artist": "Synthetic Artist",
+        "title": "Synthetic Chapter",
+        "favorite": false,
+        "durationSeconds": 99,
+        "dateAdded": {
+          "legacy": 17
+        },
+        "assetId": "fixture-asset",
+        "provenance": null
+      },
+      "expectDecode": true,
+      "expected": {
+        "error": "This chapter has no playable range",
+        "durationSeconds": 99,
+        "playbackRange": null,
+        "callbackThresholds": [],
+        "enabledDiagnosticLines": [],
+        "disabledDiagnosticLines": []
+      }
+    },
+    {
+      "name": "nonchapter-noop-with-invalid-range",
+      "track": {
+        "id": "chapter:fixture",
+        "provider": "local",
+        "providerId": "local:fixture-parent:chapter-2",
+        "sourceUrl": "https://fixture.invalid/parent",
+        "artist": "Synthetic Artist",
+        "title": "Synthetic Chapter",
+        "favorite": false,
+        "durationSeconds": 99,
+        "dateAdded": {
+          "legacy": 17
+        },
+        "assetId": "fixture-asset",
+        "playbackRange": {
+          "parentTrackId": "saved-parent",
+          "chapterId": "saved-chapter",
+          "sourceUrl": "https://fixture.invalid/saved",
+          "startTime": 10,
+          "endTime": 10,
+          "parentTitle": "Saved parent",
+          "parentDurationSeconds": 20
+        },
+        "provenance": {
+          "chapter": null,
+          "other": [
+            "retained",
+            42
+          ]
+        }
+      },
+      "expectDecode": true,
+      "expected": {
+        "error": null,
+        "durationSeconds": 99,
+        "playbackRange": {
+          "parentTrackId": "saved-parent",
+          "chapterId": "saved-chapter",
+          "sourceUrl": "https://fixture.invalid/saved",
+          "startTime": 10,
+          "endTime": 10,
+          "parentTitle": "Saved parent",
+          "parentDurationSeconds": 20
+        },
+        "callbackThresholds": [],
+        "enabledDiagnosticLines": [],
+        "disabledDiagnosticLines": []
+      }
+    },
+    {
+      "name": "range-does-not-alias-legacy-seconds",
+      "track": {
+        "id": "chapter:fixture",
+        "provider": "chapter",
+        "providerId": "local:fixture-parent:chapter-2",
+        "sourceUrl": "https://fixture.invalid/parent",
+        "artist": "Synthetic Artist",
+        "title": "Synthetic Chapter",
+        "favorite": false,
+        "durationSeconds": 99,
+        "dateAdded": {
+          "legacy": 17
+        },
+        "assetId": "fixture-asset",
+        "playbackRange": {
+          "parentTrackId": "saved-parent",
+          "chapterId": "saved-chapter",
+          "sourceUrl": "https://fixture.invalid/saved",
+          "parentTitle": "Saved parent",
+          "parentDurationSeconds": 20,
+          "startSeconds": 10,
+          "endSeconds": 20
+        }
+      },
+      "expectDecode": false
+    },
+    {
+      "name": "explicit-null-availability-rejected",
+      "track": {
+        "id": "chapter:fixture",
+        "provider": "chapter",
+        "providerId": "local:fixture-parent:chapter-2",
+        "sourceUrl": "https://fixture.invalid/parent",
+        "artist": "Synthetic Artist",
+        "title": "Synthetic Chapter",
+        "favorite": false,
+        "durationSeconds": 99,
+        "dateAdded": {
+          "legacy": 17
+        },
+        "assetId": "fixture-asset",
+        "localAvailability": null
+      },
+      "expectDecode": false
+    },
+    {
+      "name": "missing-required-title-rejected",
+      "track": {
+        "id": "chapter:fixture",
+        "provider": "chapter",
+        "providerId": "local:fixture-parent:chapter-2",
+        "sourceUrl": "https://fixture.invalid/parent",
+        "artist": "Synthetic Artist",
+        "favorite": false,
+        "durationSeconds": 99,
+        "dateAdded": {
+          "legacy": 17
+        },
+        "assetId": "fixture-asset"
+      },
+      "expectDecode": false
+    },
+    {
+      "name": "ordinary-absent-defaults",
+      "track": {
+        "id": "chapter:fixture",
+        "provider": "local",
+        "providerId": "local:fixture-parent:chapter-2",
+        "sourceUrl": "https://fixture.invalid/parent",
+        "artist": "Synthetic Artist",
+        "title": "Synthetic Chapter",
+        "favorite": false,
+        "durationSeconds": 99,
+        "assetId": "fixture-asset"
+      },
+      "expectDecode": true,
+      "expected": {
+        "error": null,
+        "durationSeconds": 99,
+        "playbackRange": null,
+        "callbackThresholds": [],
+        "enabledDiagnosticLines": [],
+        "disabledDiagnosticLines": [],
+        "wireAbsentKeys": [
+          "dateAdded",
+          "playbackRange"
+        ],
+        "wireValues": {
+          "albumArtist": null,
+          "provenance": null,
+          "localAvailability": "none"
+        }
+      }
+    },
+    {
+      "name": "ordinary-explicit-null-optionals",
+      "track": {
+        "id": "chapter:fixture",
+        "provider": "local",
+        "providerId": "local:fixture-parent:chapter-2",
+        "sourceUrl": "https://fixture.invalid/parent",
+        "artist": "Synthetic Artist",
+        "title": "Synthetic Chapter",
+        "favorite": false,
+        "durationSeconds": 99,
+        "assetId": "fixture-asset",
+        "playbackRange": null,
+        "dateAdded": null,
+        "provenance": null
+      },
+      "expectDecode": true,
+      "expected": {
+        "error": null,
+        "durationSeconds": 99,
+        "playbackRange": null,
+        "callbackThresholds": [],
+        "enabledDiagnosticLines": [],
+        "disabledDiagnosticLines": [],
+        "wireAbsentKeys": [
+          "dateAdded",
+          "playbackRange"
+        ],
+        "wireValues": {
+          "albumArtist": null,
+          "provenance": null,
+          "localAvailability": "none"
+        }
+      }
+    }
+  ]
+}

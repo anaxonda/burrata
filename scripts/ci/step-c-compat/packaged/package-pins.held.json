@@ -1,0 +1,46 @@
+{
+  "state": "accepted-B-matrix-pending-reviewed-C-dispatch",
+  "readerProductCommit": "e26703b194c6b28a04cdb8edf01fc36f49db3300",
+  "readerProductTree": "5b71ae298bc08717d7b29d53d8fe119cfc46f7d6",
+  "candidateQualification": {
+    "sourceCommit": "7c0865bb84ec856632c3641a02fe6f15b8e5a9da",
+    "branch": "codex4-step-b-reader-qualification",
+    "runId": 46923819472,
+    "workflowId": 383929453,
+    "attempt": 1,
+    "event": "workflow_dispatch",
+    "bundleArtifactName": "burrata-linux-7c0865bb84ec856632c3641a02fe6f15b8e5a9da",
+    "installedReceiptArtifactName": "burrata-linux-live-7c0865bb84ec856632c3641a02fe6f15b8e5a9da"
+  },
+  "acceptedPackage": {
+    "id": 15635610606,
+    "name": "burrata-linux-7c0865bb84ec856632c3641a02fe6f15b8e5a9da",
+    "bytes": 923994899,
+    "archiveSha256": "8fb8e4a5bc37709d93b9fe8fb9ebad145c4e8b51249d22a5957014d1f223d816",
+    "debSha256": null
+  },
+  "acceptedInstalledReceipt": {
+    "id": 15636401613,
+    "bytes": 662,
+    "archiveSha256": "7e9f355545e67c06fa6bd225c646875ecdd8ae116dfcbed78df525b6e8d33f32",
+    "jobId": 143648213723,
+    "name": "burrata-linux-live-7c0865bb84ec856632c3641a02fe6f15b8e5a9da"
+  },
+  "qualifiedElfSha256": "4987d541df1dcc925f4e37c89f6f130302f5b23426588d77538dfb94e1cbee19",
+  "writerProductCommit": "c818cab43feae81d836d1c20dc4219781b5bb675",
+  "writerProductTree": "d4b574bbdbd07e3320f40c7ecd9613026254c533",
+  "writerRuntimeManifestSha256": "277f1355858b3a227da6a22f062e9fb582d79d53b524593edb1a7cf48bd08a08",
+  "writerCheckpointSha256": null,
+  "reviewedHostedExecution": null,
+  "writerRuntimePayloadSha256": null,
+  "readerHelperSha256": {
+    "adapter.py": "2ce9f722ad8fc065cd84abc527fe96af9bc3124d472f9895af9cb41225f45b4d",
+    "github_ports.py": "f436af9a52538ff57f7df8aa01f6db7554eb0f6c74e35d40e60ca333914ce490",
+    "preflight.py": "a4c2284c30e4daf7ba35bb740145aedc9c7063721a2f8c4b235e5e65db48be44",
+    "reader.py": "03cbf7b0f187fada4d7e45e35bde3750aab74ab9059db7c8a5b7e0ab7d3a0e2f",
+    "reader_worker.py": "98b205b0949b5396ad44e7dcbe1a9fe191b069dd7909342c53107a47225cd9b7",
+    "seed_boundary.py": "43aa7ce223fdae9bb9b9cf4782439c31af8ba7a4049329b788f07c46b771b76d",
+    "staging.py": "8e873656ed9daea015ef7cb602cbdbbfa8737bbffa3a042a3b4687d30f4dc833"
+  },
+  "packageMemberAdmission": "same-run-canonical-archive"
+}
