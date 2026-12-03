@@ -21,6 +21,10 @@ on:
         description: Run all platforms and Linux bundles unless limited by other inputs
         type: boolean
         default: false
+      step_c_expected_sha:
+        description: Reviewed Step C qualification SHA for the dedicated compatibility branch
+        type: string
+        default: ''
       test_filter:
         description: Run only native tests matching this name substring on Linux
         type: string
@@ -106,6 +110,9 @@ jobs:
       - run: npm run test:extension
 
   test:
+    permissions:
+      contents: read
+      actions: read
     needs: changes
     if: needs.changes.outputs.native == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.live_only)
     name: Checks (${{ matrix.os }})
@@ -390,6 +397,44 @@ jobs:
           name: step-a-command-receipts-${{ github.sha }}
           path: ${{ runner.temp }}/step-a-receipts/
           if-no-files-found: warn
+      - name: Capture exact Step C to B compatibility
+        id: step-c-runtime
+        if: ${{ success() && github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex4-step-c-qualification' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && matrix.os == 'ubuntu-22.04' && env.STEP_A_RECEIPTS == 'true' && !inputs.tests_only && !inputs.test_all_targets && !inputs.playback_redteam && !inputs.live_only }}
+        timeout-minutes: 45
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status=0
+          python3 -B scripts/ci/step-c-compat/host_runner.py \
+            --repo "$GITHUB_WORKSPACE" --repository "anaxonda/burrata" \
+            --ref "refs/heads/codex4-step-c-qualification" --execution-sha "$GITHUB_SHA" \
+            --stock-bundle "$RUNNER_TEMP/step-a-receipts/bundle" \
+            --output "$RUNNER_TEMP/step-c-b-runtime-compat-$GITHUB_SHA.json" \
+            --packaged-output "$RUNNER_TEMP/step-c-packaged-b-$GITHUB_SHA.json" || status=$?
+          if [[ -f "$RUNNER_TEMP/step-c-b-runtime-compat-$GITHUB_SHA.json" ]]; then
+            echo "raw_receipt=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ -f "$RUNNER_TEMP/step-c-packaged-b-$GITHUB_SHA.json" ]]; then
+            echo "packaged_receipt=true" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$status"
+      - name: Retain separate Step C to B compatibility receipt
+        if: ${{ !cancelled() && steps.step-c-runtime.outputs.raw_receipt == 'true' && github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex4-step-c-qualification' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && matrix.os == 'ubuntu-22.04' && env.STEP_A_RECEIPTS == 'true' && !inputs.tests_only && !inputs.test_all_targets && !inputs.playback_redteam && !inputs.live_only }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: step-c-b-runtime-compat-${{ github.sha }}
+          path: ${{ runner.temp }}/step-c-b-runtime-compat-${{ github.sha }}.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Retain separate Step C packaged B receipt
+        if: ${{ !cancelled() && steps.step-c-runtime.outputs.packaged_receipt == 'true' && github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex4-step-c-qualification' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && matrix.os == 'ubuntu-22.04' && env.STEP_A_RECEIPTS == 'true' && !inputs.tests_only && !inputs.test_all_targets && !inputs.playback_redteam && !inputs.live_only }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: step-c-packaged-b-${{ github.sha }}
+          path: ${{ runner.temp }}/step-c-packaged-b-${{ github.sha }}.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Decode native playback fixture without audio hardware
         shell: bash
         if: ${{ !cancelled() && steps.native_suite.outcome != 'skipped' }}

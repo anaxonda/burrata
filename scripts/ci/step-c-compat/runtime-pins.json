@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 2,
+  "state": "held-unexecuted",
+  "sides": {
+    "c": {
+      "commit": "390a75f4644aabb038709b01d83ce44936cc6bde",
+      "tree": "c1d5045b2865795bd93d76a61de79a3c7b1b9f79",
+      "modelsPath": "crates/burrata-core/src/models.rs",
+      "modelsSha256": "8b7f264d764fca74edcdc923f7a31cb72699c804952a4002a4ad251ebf015b71",
+      "playbackPath": "src-tauri/src/playback.rs",
+      "originalSha256": "7bb15979fdb654cf539e3b7169e1b34448357e2a96b4cbb95ad5dff814ba7fb2",
+      "overlayFileSha256": "d3aed3331e320b64e4fb8e7bae09cbca323ed15b143a97aa2c3523de81030cc6",
+      "patchSha256": "156e3347f31d643d7cead087c2430d6407c5ddd7ea743f4518c2fb7a8605c67c",
+      "test": "playback::held_c_writer_runtime::writes_core_candidates_and_split_checkpoint",
+      "argv": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "burrata",
+        "--lib",
+        "playback::held_c_writer_runtime::writes_core_candidates_and_split_checkpoint",
+        "--",
+        "--exact"
+      ]
+    },
+    "b": {
+      "commit": "e26703b194c6b28a04cdb8edf01fc36f49db3300",
+      "tree": "5b71ae298bc08717d7b29d53d8fe119cfc46f7d6",
+      "modelsPath": "src-tauri/src/models.rs",
+      "modelsSha256": "4c4f58f3a81d6cc25f1dfd90b5ba953b23289ccfc5b8ab4eb5d9df6f661e35b8",
+      "playbackPath": "src-tauri/src/playback.rs",
+      "originalSha256": "7bb15979fdb654cf539e3b7169e1b34448357e2a96b4cbb95ad5dff814ba7fb2",
+      "overlayFileSha256": "6494fe14d25befa048df36a174194b300b8995c377f6ba188076762e42696bb6",
+      "patchSha256": "8c928391bc36751ec0b370f8e0b5d6be8129fb89a10f81945d13d4ad6ad51db8",
+      "test": "playback::held_b_reader_runtime::reads_c_candidates_and_split_checkpoint",
+      "argv": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "burrata",
+        "--lib",
+        "playback::held_b_reader_runtime::reads_c_candidates_and_split_checkpoint",
+        "--",
+        "--exact"
+      ]
+    }
+  },
+  "fixtures": {
+    "candidate-wire.json": "5968370f6322b93013a4a95f7e9ccf321d4f26b401a3030de20f3517349ec450",
+    "step-b-chapter-checkpoint.json": "06d35c868d52409f0a1f942f4c827c27caa96ebe197513729a7677118f669030",
+    "step-b-chapter-hydration.json": "ae2ff71ca8de5030b5169098595a040dc426f6def1fe933c029f066a9a04dad8"
+  }
+}

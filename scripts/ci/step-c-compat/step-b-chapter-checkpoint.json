@@ -1,0 +1,119 @@
+{
+  "settings": {
+    "nativePlaybackQueue.v1": {
+      "tracks": [
+        {
+          "id": "chapter:fixture",
+          "provider": "chapter",
+          "providerId": "local:fixture-parent:chapter-2",
+          "sourceUrl": "https://fixture.invalid/parent",
+          "artist": "Synthetic Artist",
+          "title": "Synthetic Chapter",
+          "favorite": false,
+          "durationSeconds": 99,
+          "dateAdded": {
+            "legacy": 17
+          },
+          "assetId": "fixture-asset",
+          "provenance": {
+            "chapter": {
+              "startSeconds": 10,
+              "endSeconds": 20
+            },
+            "other": [
+              "retained",
+              42
+            ]
+          }
+        },
+        {
+          "id": "chapter:fixture",
+          "provider": "chapter",
+          "providerId": "local:fixture-parent:chapter-2",
+          "sourceUrl": "https://fixture.invalid/parent",
+          "artist": "Synthetic Artist",
+          "title": "Synthetic Chapter",
+          "favorite": false,
+          "durationSeconds": 99,
+          "dateAdded": {
+            "legacy": 17
+          },
+          "assetId": "fixture-asset",
+          "provenance": {
+            "chapter": {
+              "startSeconds": 10,
+              "endSeconds": 20
+            },
+            "other": [
+              "retained",
+              42
+            ]
+          }
+        }
+      ],
+      "entryIds": [
+        "fixture-first",
+        "fixture-second"
+      ],
+      "queueRevision": 7
+    },
+    "nativePlaybackSession.v1": {
+      "index": 1,
+      "currentEntryId": "fixture-second",
+      "queueRevision": 7,
+      "position": 3.5
+    },
+    "playbackEngine.v1": "native"
+  },
+  "expectedRestore": {
+    "status": "paused",
+    "index": 1,
+    "entryIds": [
+      "fixture-first",
+      "fixture-second"
+    ],
+    "currentEntryId": "fixture-second",
+    "queueRevision": 7,
+    "position": 3.5,
+    "volume": 0.8,
+    "repeat": "off",
+    "shuffle": false,
+    "userQueuedEntryIds": [],
+    "selectedTrackRangeKey": "absent"
+  },
+  "expectedAfterSelectedHydration": {
+    "entryIds": [
+      "fixture-first",
+      "fixture-second"
+    ],
+    "currentEntryId": "fixture-second",
+    "selectedTrack": {
+      "playbackRange": {
+        "parentTrackId": "local:fixture-parent",
+        "chapterId": "chapter-2",
+        "sourceUrl": "https://fixture.invalid/parent",
+        "startTime": 10,
+        "endTime": 20,
+        "parentTitle": "",
+        "parentDurationSeconds": null
+      },
+      "durationSeconds": 10
+    },
+    "unselectedTrackRangeKey": "absent"
+  },
+  "negativeRestore": {
+    "replaceQueueEntryIds": [
+      "fixture-duplicate",
+      "fixture-duplicate"
+    ],
+    "expectedError": "Saved playback occurrence IDs must be unique and match the queue"
+  },
+  "negativeActivation": {
+    "replaceSelectedLegacyChapter": {
+      "startSeconds": 10,
+      "endSeconds": 25,
+      "parentDurationSeconds": 20
+    },
+    "expectedHydrationError": "This chapter has no valid playback range"
+  }
+}
