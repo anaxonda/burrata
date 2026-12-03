@@ -11,7 +11,7 @@ from jsonschema import Draft7Validator
 ACTOR_ORDER = (
     "toast", "search", "youtubeDescription", "album", "downloads", "trackInfo", "artistIdentity",
     "musicbrainzOverview", "musicbrainzDiscography", "spotifyOverview",
-    "spotifyDiscography", "playlistControl", "navigationTiming",
+    "spotifyDiscography", "playlistControl", "navigationTiming", "historyTiming",
 )
 SCHEMA_PATH = Path(__file__).with_name("receipt.schema.json")
 SCHEMA = json.loads(SCHEMA_PATH.read_text())

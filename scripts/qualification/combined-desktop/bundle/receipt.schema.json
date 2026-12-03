@@ -214,7 +214,8 @@
         "trackInfo",
         "toast",
         "youtubeDescription",
-        "navigationTiming"
+        "navigationTiming",
+        "historyTiming"
       ],
       "properties": {
         "album": {
@@ -2100,6 +2101,103 @@
                     "properties": {
                       "firstContentMs": {
                         "maximum": 150
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "historyTiming": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "reason"
+              ],
+              "properties": {
+                "verdict": {
+                  "enum": [
+                    "fail",
+                    "incomplete"
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "prerequisite",
+                    "not-observed",
+                    "timeout",
+                    "protocol",
+                    "assertion",
+                    "ownership",
+                    "cadence",
+                    "cleanup"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "cached",
+                "rowWitness"
+              ],
+              "properties": {
+                "verdict": {
+                  "enum": [
+                    "pass",
+                    "fail"
+                  ]
+                },
+                "cached": {
+                  "type": "array",
+                  "minItems": 3,
+                  "maxItems": 3,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "firstContentMs",
+                      "settledMs"
+                    ],
+                    "properties": {
+                      "firstContentMs": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 15000
+                      },
+                      "settledMs": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 15000
+                      }
+                    }
+                  }
+                },
+                "rowWitness": {
+                  "const": "owned-single-history-row"
+                }
+              },
+              "if": {
+                "properties": {
+                  "verdict": {
+                    "const": "pass"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "cached": {
+                    "items": {
+                      "properties": {
+                        "firstContentMs": {
+                          "maximum": 100
+                        }
                       }
                     }
                   }

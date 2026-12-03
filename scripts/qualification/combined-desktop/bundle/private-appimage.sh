@@ -95,6 +95,7 @@ confirm_stage_collection() {
 trap stage_on_exit EXIT
 # END STAGE LIFECYCLE
 python3 -B "$host" seed "$stage"
+python3 -B "$PWD/history_seed.py" "$stage" "$combined_pins"
 python3 -B "$PWD/search_seed.py" "$stage" "$combined_pins"
 python3 -B "$PWD/musicbrainz_artist_seed.py" "$stage" "$combined_pins"
 python3 -B "$PWD/playlist_seed.py" "$stage" "$combined_pins"

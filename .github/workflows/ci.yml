@@ -715,7 +715,7 @@ jobs:
     env:
       PRODUCT_SHA: bdc1de64e03d770214338cc7bcd04fb7a6e973c3
       PRODUCT_TREE: 90c4ed87ddccd1b16361ceb567dc9249a3759860
-      BUNDLE_MANIFEST: 7d55e4af4836a90f7c3399001864a6c90f94444a83976d0ed09133b1e9e4b358
+      BUNDLE_MANIFEST: f36d7e39f39caa8ee75ed0bbf7d366dfc5a541b6203ae8f1215fb938f59d9670
       ENTRY_MANIFEST: f5090509f90f77f21ef490aecccc02789dcd8fac760d92f29278a02810bf44be
       BUNDLE: scripts/qualification/combined-desktop/bundle
       ENTRY: scripts/qualification/combined-desktop/entry

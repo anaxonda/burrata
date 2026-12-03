@@ -37,7 +37,7 @@ def unique(fields):
 
 
 def bridge(port, token, target):
-    if target not in (TARGET, {"view": "settings"}):
+    if target not in (TARGET, {"view": "settings"}, {"view": "history"}):
         raise ValueError("Unexpected navigation target")
     with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=16)) as conn:
         conn.request("POST", "/automation/call",
@@ -64,6 +64,11 @@ def project(result, previous=None):
     if (not isinstance(revision, str) or not re.fullmatch(r"1:[0-9a-f]{8}", revision)
             or type(result.get("trackCount")) is not int or result["trackCount"] != 1):
         raise ValueError("Missing exact loaded release revision")
+    end, sample = app_marks(result, previous)
+    return revision, end, sample
+
+
+def app_marks(result, previous=None):
     timing = result.get("navigationTimings")
     if type(timing) is not dict or set(timing) != set(MARKS):
         raise ValueError("Missing app marks")
@@ -75,7 +80,7 @@ def project(result, previous=None):
         raise ValueError("App clock moved backward")
     if settled - start > 15_000:
         raise ValueError("Marks outside route deadline")
-    return revision, settled, {"firstContentMs": first - start, "settledMs": settled - start}
+    return settled, {"firstContentMs": first - start, "settledMs": settled - start}
 
 
 @contextmanager
