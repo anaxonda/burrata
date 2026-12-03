@@ -55,7 +55,7 @@ jobs:
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
-    if: github.event_name != 'schedule' || github.ref == 'refs/heads/main'
+    if: github.ref != 'refs/heads/codex2-combined-desktop-expansion-held' && (github.event_name != 'schedule' || github.ref == 'refs/heads/main')
     permissions:
       contents: read
       pull-requests: read
@@ -698,3 +698,68 @@ jobs:
           path: ${{ runner.temp }}/burrata-live-receipts/*.json
           if-no-files-found: error
           retention-days: 14
+
+  desktop-package-expansion:
+    name: Nonexecuting desktop package expansion inventory
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'anaxonda/burrata' &&
+      github.ref == 'refs/heads/codex2-combined-desktop-expansion-held' && github.run_attempt == 1 &&
+      inputs.live_only && inputs.linux_only && inputs.tests_only &&
+      inputs.test_filter && inputs.vitest_files &&
+      !inputs.full_matrix && !inputs.test_all_targets && !inputs.playback_redteam
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      HARNESS: scripts/qualification/combined-desktop-expansion
+      EXPANSION_MANIFEST: 879a20c21917a3a7cec705210c97e222c3ad4f584dd93741e4e03048c5648baa
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify exact held expansion inventory scripts
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$GITHUB_WORKFLOW_SHA"
+          test "$(sha256sum "$HARNESS/COMPONENTS.sha256" | cut -d' ' -f1)" = "$EXPANSION_MANIFEST"
+          (cd "$HARNESS" && sha256sum --check --strict --quiet COMPONENTS.sha256)
+      - name: Prepare Jammy inventory tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap e2fsprogs python3-jsonschema squashfs-tools
+          test -x /usr/bin/unsquashfs
+          /usr/bin/python3 -c 'from jsonschema import Draft7Validator'
+      - name: Measure exact nonexecuting expansion once
+        id: inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPANSION_PINS_BASE64: ${{ inputs.vitest_files }}
+          EXPANSION_PINS_SHA256: ${{ inputs.test_filter }}
+          BURRATA_DESKTOP_EXPANSION_APPROVED: '1'
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$EXPANSION_PINS_SHA256" =~ ^[0-9a-f]{64}$ && "${#EXPANSION_PINS_BASE64}" -le 12000 ]]
+          pins="$(mktemp "$RUNNER_TEMP/desktop-expansion-pins.XXXXXX")"
+          trap 'rm -f -- "$pins"' EXIT
+          printf '%s' "$EXPANSION_PINS_BASE64" | base64 --decode > "$pins"
+          receipt="$(mktemp "$RUNNER_TEMP/desktop-expansion-receipt.XXXXXX")"
+          trap 'rm -f -- "$pins" "$receipt"' EXIT
+          status=0
+          bash "$HARNESS/expansion-preflight.sh" "$pins" "$EXPANSION_PINS_SHA256" > "$receipt" || status=$?
+          if jq -e '.schema == "burrata.desktop-expansion-inventory.v1" and .collected == true and .scratchRemoved == true and (.verdict == "measured" or .verdict == "bounded-refusal")' "$receipt" >/dev/null; then
+            mv "$receipt" "$RUNNER_TEMP/desktop-expansion.json"
+            printf 'receipt=true\n' >> "$GITHUB_OUTPUT"
+          elif [[ "$status" == 0 ]]; then
+            exit 1
+          fi
+          exit "$status"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.inventory.outputs.receipt == 'true' }}
+        with:
+          name: burrata-desktop-expansion-receipt
+          path: ${{ runner.temp }}/desktop-expansion.json
+          if-no-files-found: error
+          retention-days: 7
