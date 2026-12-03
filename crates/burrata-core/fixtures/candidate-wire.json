@@ -158,16 +158,16 @@
       "/source/search_id": "fixture-search",
       "/source/bitrate_kbps": 900,
       "/source/transfer_id": "fixture-transfer",
-      "/chapters/0/startTime": 10,
-      "/chapters/0/endTime": 20,
+      "/chapters/0/startTime": 10.0,
+      "/chapters/0/endTime": 20.0,
       "/chapters/0/suggestedTrack/playbackRange": {
         "parentTrackId": "saved-parent",
         "chapterId": "saved-chapter",
         "sourceUrl": "https://fixture.invalid/saved",
-        "startTime": 10,
-        "endTime": 20,
+        "startTime": 10.0,
+        "endTime": 20.0,
         "parentTitle": "Saved parent",
-        "parentDurationSeconds": 20
+        "parentDurationSeconds": 20.0
       },
       "/chapters/0/suggestedTrack/dateAdded": {
         "legacy": 17
