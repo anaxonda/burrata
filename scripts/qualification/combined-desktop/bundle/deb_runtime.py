@@ -1,0 +1,176 @@
+"""Owned installed-DEB bootstrap with the stock Jammy Xvfb/DBus launch path."""
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+from ctypes import CDLL
+from observe import load_driver
+from owned_session import OwnedSession
+from startup_diagnostic import run_startup
+
+SMOKE_SHA = "e32f15667f73d970e929d11abc1ec38302c6566b85fd9637b9fbd0602c9e443c"
+COMMON_SHA = "d3631f5fb992937ee4086f8240a8c1d5480e7141e18f5d64b222371ee1416520"
+MCP_SHA = "53c6d96f44aa994e4e7d35121614d3567358a5957db24021e145188253cf9905"
+INPUT = Path("/input")
+STATE = Path("/state")
+MUSIC = Path("/fixture/downloads")
+APP_DATA = STATE / "data/org.burrata.discovery"
+DISCOVERY = APP_DATA / "automation-read.json"
+
+
+def scope_path(proc):
+    paths = [row[3:] for row in (proc / "cgroup").read_text().splitlines() if row.startswith("0::")]
+    if len(paths) != 1:
+        raise ValueError("Unified private scope required")
+    return paths[0]
+
+
+def process_identity(proc):
+    fields = (proc / "stat").read_text().rsplit(") ", 1)[1].split()
+    return int(fields[1]), int(fields[19])
+
+
+def owner_candidate(pid, app, cgroup, launcher, *, proc_root=Path("/proc")):
+    node = proc_root / str(pid)
+    if (node.joinpath("exe").resolve(strict=True) != app or scope_path(node) != cgroup
+            or not node.joinpath("ns/net").samefile(proc_root / "self/ns/net")):
+        return None
+    parent, ticks = process_identity(node)
+    seen = {pid}
+    for _ in range(12):
+        if parent == launcher:
+            return pid, ticks
+        if parent <= 1 or parent in seen:
+            return None
+        seen.add(parent)
+        parent, _ = process_identity(proc_root / str(parent))
+    return None
+
+
+def network_is_private():
+    rows = Path("/proc/net/dev").read_text().splitlines()[2:]
+    return {row.split(":", 1)[0].strip() for row in rows} == {"lo"}
+
+
+def admit_scope(unit, common):
+    if (not re.fullmatch(r"burrata-deb-(probe|startup)-[a-f0-9-]{36}\.service", unit)
+            or scope_path(Path("/proc/self")) != f"/system.slice/{unit}"
+            or os.geteuid() == 0 or not network_is_private()
+            or set(os.environ) & {"GH_TOKEN", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN",
+                                  "DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "PULSE_SERVER"}):
+        raise ValueError("Private installed scope admission")
+    common.verify_mount("/input")
+    common.verify_mount("/fixture")
+    common.verify_read_only(MUSIC / "zulu-present.wav")
+    with (STATE / (unit + ".entered")).open("x") as target:
+        target.write(unit + "\n")
+
+
+class InstalledSession(OwnedSession):
+    def __init__(self, config, installed, stock, common, mcp):
+        super().__init__({}, config["provenance"], {}, common, mcp, None)
+        self.stock = stock
+        self.app = Path(installed["app"])
+        self.console = Path(installed["console"])
+        self.installed = installed
+        self.epoch = None
+        self.scope = scope_path(Path("/proc/self"))
+        self.managed = []
+        self.discovery = None
+
+    def start(self):
+        home = STATE / "home"
+        env = self.stock.platform_environment(home, APP_DATA)
+        env.update(XDG_RUNTIME_DIR="/state/runtime", XDG_STATE_HOME="/state/state",
+                   BURRATA_ISOLATED_MUSIC_ROOT=str(MUSIC), BURRATA_READINESS_DIAGNOSTIC="1",
+                   GDK_BACKEND="x11")
+        for name, digest in self.installed["paths"].items():
+            path = Path(name)
+            self.common.verify_read_only(path)
+            self.common.verify_pins({path: digest})
+        if DISCOVERY.exists() or DISCOVERY.is_symlink():
+            raise ValueError("Stale read endpoint")
+        self.managed.append(self.stock.start_linux_audio(env, STATE))
+        self.child = self.stock.launch_app(self.app, env, STATE)
+        self.managed.append(self.child)
+        deadline = time.monotonic() + 25
+        while self.child.poll() is None and time.monotonic() < deadline:
+            if DISCOVERY.exists():
+                self.port, self.token = self.common.read_discovery(DISCOVERY)
+                choices = self.candidates()
+                if len(choices) == 1:
+                    self.epoch = choices[0]
+                    self.discovery = DISCOVERY.stat()
+                    if self.owns_session():
+                        break
+            time.sleep(.05)
+        else:
+            raise ValueError("Installed app discovery and ownership timeout")
+        self.client = self.stack.enter_context(self.mcp.session(
+            [str(self.console)], env, DISCOVERY, "read", self.common.stop,
+            read_tools={"get_track", "get_app_status", "inspect_playback_layout"},
+        ))
+        self.admitted = True
+
+    def candidates(self):
+        candidates = []
+        for proc in Path("/proc").iterdir():
+            if not proc.name.isdecimal():
+                continue
+            pid = int(proc.name)
+            try:
+                identity = owner_candidate(pid, self.app, self.scope, self.child.pid)
+                if identity and self.common.owned_listener(pid, self.port):
+                    candidates.append(identity)
+            except (OSError, ValueError):
+                continue
+        return candidates
+
+    def owns_session(self):
+        if self.epoch is None or self.child is None or self.child.poll() is not None:
+            return False
+        try:
+            return (self.candidates() == [self.epoch]
+                    and os.path.samestat(self.discovery, DISCOVERY.stat())
+                    and self.common.read_discovery(DISCOVERY) == (self.port, self.token))
+        except (OSError, ValueError, AssertionError):
+            return False
+
+    def owned_startup_candidates(self):
+        # The alternate installed smoke chain has no independently admitted AX collector.
+        return [], False
+
+    def close(self):
+        try:
+            self.stack.close()
+        finally:
+            for child in reversed(self.managed):
+                self.stock.stop_process(child, STATE)
+        app_pid_gone = self.epoch is None or not Path(f"/proc/{self.epoch[0]}").exists()
+        return {"collected": bool(self.child and app_pid_gone and all(child.poll() is not None for child in self.managed))}
+
+
+def main(action, unit):
+    common = load_driver(INPUT / "bootstrap-primitives.py", COMMON_SHA)
+    admit_scope(unit, common)
+    if action == "probe":
+        for name in ("dbus-run-session", "xvfb-run", "pulseaudio"):
+            if not os.access(f"/usr/bin/{name}", os.X_OK):
+                raise ValueError("Installed smoke runtime dependency")
+        CDLL("libwebkit2gtk-4.1.so.0")
+        return
+    if action != "observe":
+        raise ValueError("Unknown DEB runtime phase")
+    config = json.loads((INPUT / "deb-config.json").read_bytes())
+    paths = json.loads((INPUT / "deb-installed.json").read_bytes())
+    stock = load_driver(INPUT / "scripts/release/smoke-installed.py", SMOKE_SHA)
+    mcp = load_driver(INPUT / "mcp-client.py", MCP_SHA)
+    report = run_startup(InstalledSession(config, paths, stock, common, mcp), None, config["provenance"])
+    print(json.dumps(report, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

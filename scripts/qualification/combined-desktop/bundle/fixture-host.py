@@ -7,7 +7,7 @@ import sys
 import time
 
 SOURCE = Path(__file__).resolve().parent
-PINS = {"fixture-seed.py": "779e4a331213e371fd3f1244ca8054c07de61eb7fa0a5b0ad809b8f62167ce70"}
+PINS = {"fixture-seed.py": "40be6da92771ba58e9a7eaed6c8b0946a6cfb139b17b3762687e90fb9de6eaaa"}
 
 
 def checked(name):

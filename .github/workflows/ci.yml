@@ -55,7 +55,7 @@ jobs:
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
-    if: github.ref != 'refs/heads/codex2-ad043f60-startup-admission-fix-held' && (github.event_name != 'schedule' || github.ref == 'refs/heads/main')
+    if: github.ref != 'refs/heads/codex2-ad043f60-deb-startup-held' && (github.event_name != 'schedule' || github.ref == 'refs/heads/main')
     permissions:
       contents: read
       pull-requests: read
@@ -699,11 +699,11 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  desktop-startup-diagnostic:
-    name: Private desktop startup diagnostic
+  desktop-deb-startup-diagnostic:
+    name: Private installed DEB startup diagnostic
     if: >-
       github.event_name == 'workflow_dispatch' && github.repository == 'anaxonda/burrata' &&
-      github.ref == 'refs/heads/codex2-ad043f60-startup-admission-fix-held' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/codex2-ad043f60-deb-startup-held' && github.run_attempt == 1 &&
       inputs.live_only && inputs.linux_only && inputs.tests_only &&
       inputs.test_filter && inputs.vitest_files &&
       !inputs.full_matrix && !inputs.test_all_targets && !inputs.playback_redteam
@@ -715,8 +715,8 @@ jobs:
     env:
       PRODUCT_SHA: ad043f60dbf4db211c30eed909511eb315ee4752
       PRODUCT_TREE: e4b4d7531e842a2689d1c7307e743abea9296417
-      BUNDLE_MANIFEST: 421175861847d14d461c8f964c0d8006284e9f1a3c5706f842f89ca1ac156626
-      ENTRY_MANIFEST: 5ebba7e2c839b1d8f1b73d768eb9f2912fd59e2b49106722dc494e0492f34c7b
+      BUNDLE_MANIFEST: e2d0bf2a97b05b7f87eb5b91398f487aaea2237efdab53345565d3c28b3cbf77
+      ENTRY_MANIFEST: 817e08ac1428bee2e20bbb604a020348e47de7189d0a559f0cf1b05c2531cf47
       BUNDLE: scripts/qualification/combined-desktop/bundle
       ENTRY: scripts/qualification/combined-desktop/entry
     steps:
@@ -740,18 +740,16 @@ jobs:
       - name: Prepare owned Jammy runtime
         run: |
           sudo apt-get update
-          sudo apt-get install -y at-spi2-core bubblewrap dbus-x11 gir1.2-atspi-2.0 libgtk-3-0 libwebkit2gtk-4.1-0 e2fsprogs python3-cairo python3-gi python3-jsonschema pulseaudio pulseaudio-utils squashfs-tools weston
-          test -x /usr/bin/weston-info
-          test -x /usr/bin/unsquashfs
-          /usr/bin/python3 -c 'from jsonschema import Draft7Validator; import cairo'
-      - name: Observe owned startup once
+          sudo apt-get install -y dbus-x11 libgtk-3-0 libwebkit2gtk-4.1-0 python3-jsonschema pulseaudio pulseaudio-utils xvfb xauth
+          test -x /usr/bin/dbus-run-session
+          test -x /usr/bin/xvfb-run
+          /usr/bin/python3 -c 'from jsonschema import Draft7Validator'
+      - name: Probe and observe installed DEB startup once
         env:
           GH_TOKEN: ${{ github.token }}
           TEMPLATE_BASE64: ${{ inputs.vitest_files }}
           TEMPLATE_SHA256: ${{ inputs.test_filter }}
-          BURRATA_COMBINED_HOSTED_REVIEW_APPROVED: '1'
-          BURRATA_DESCRIPTION_HELD_REVIEW_APPROVED: '1'
-          BURRATA_STARTUP_DIAGNOSTIC_APPROVED: '1'
+          BURRATA_DEB_STARTUP_APPROVED: '1'
         run: |
           set -euo pipefail
           umask 077
@@ -761,13 +759,13 @@ jobs:
           printf '%s' "$TEMPLATE_BASE64" | base64 --decode > "$template"
           export DOWNLOADS_PRODUCT="$PWD/product"
           status=0
-          bash "$ENTRY/observe-producer.sh" "$BUNDLE" "$template" "$TEMPLATE_SHA256" "$BUNDLE_MANIFEST" > desktop-startup-diagnostic.tmp || status=$?
-          if test -s desktop-startup-diagnostic.tmp; then mv desktop-startup-diagnostic.tmp desktop-startup-diagnostic.json; fi
+          bash "$ENTRY/observe-deb.sh" "$BUNDLE" "$template" "$TEMPLATE_SHA256" "$BUNDLE_MANIFEST" > deb-startup-diagnostic.tmp || status=$?
+          if test -s deb-startup-diagnostic.tmp; then mv deb-startup-diagnostic.tmp deb-startup-diagnostic.json; fi
           exit "$status"
       - uses: actions/upload-artifact@v7
-        if: always() && hashFiles('desktop-startup-diagnostic.json') != ''
+        if: always() && hashFiles('deb-startup-diagnostic.json') != ''
         with:
-          name: burrata-desktop-startup-diagnostic
-          path: desktop-startup-diagnostic.json
+          name: burrata-deb-startup-diagnostic
+          path: deb-startup-diagnostic.json
           if-no-files-found: error
           retention-days: 7
