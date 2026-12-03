@@ -1,0 +1,2412 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "provenance",
+    "readiness",
+    "surfaces",
+    "cleanup"
+  ],
+  "properties": {
+    "schema": {
+      "const": "burrata.desktop-observer.v1"
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "productSha",
+        "productTree",
+        "producerHead",
+        "producerWorkflow",
+        "producerRun",
+        "artifactId",
+        "zipBytes",
+        "zipSha256",
+        "appImageSha256",
+        "executableSha256",
+        "observerHead",
+        "observerWorkflow",
+        "observerRun",
+        "attempt",
+        "fixtureSha256"
+      ],
+      "properties": {
+        "productSha": {
+          "const": "bdc1de64e03d770214338cc7bcd04fb7a6e973c3"
+        },
+        "productTree": {
+          "const": "90c4ed87ddccd1b16361ceb567dc9249a3759860"
+        },
+        "producerHead": {
+          "const": "e26703b194c6b28a04cdb8edf01fc36f49db3300"
+        },
+        "producerWorkflow": {
+          "const": 383929454
+        },
+        "producerRun": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "artifactId": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "zipBytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "zipSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "appImageSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "executableSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "observerHead": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "observerWorkflow": {
+          "const": 383929453
+        },
+        "observerRun": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "attempt": {
+          "const": 1
+        },
+        "fixtureSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "readiness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "verdict",
+        "firstMissing",
+        "stages"
+      ],
+      "properties": {
+        "verdict": {
+          "enum": [
+            "pass",
+            "fail",
+            "incomplete"
+          ]
+        },
+        "firstMissing": {
+          "enum": [
+            null,
+            "lifecycle",
+            "hydration",
+            "nativeMigration",
+            "nativeBridge",
+            "automationRegistrations",
+            "readinessIpc",
+            "rendererRoundTrip",
+            "listenerOwnership",
+            "transport",
+            "protocol",
+            "timeout"
+          ]
+        },
+        "stages": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "lifecycle",
+            "hydration",
+            "nativeMigration",
+            "nativeBridge",
+            "automationRegistrations",
+            "readinessIpc",
+            "rendererRoundTrip"
+          ],
+          "properties": {
+            "lifecycle": {
+              "enum": [
+                "pass",
+                "fail",
+                "incomplete"
+              ]
+            },
+            "hydration": {
+              "enum": [
+                "pass",
+                "fail",
+                "incomplete"
+              ]
+            },
+            "nativeMigration": {
+              "enum": [
+                "pass",
+                "fail",
+                "incomplete"
+              ]
+            },
+            "nativeBridge": {
+              "enum": [
+                "pass",
+                "fail",
+                "incomplete"
+              ]
+            },
+            "automationRegistrations": {
+              "enum": [
+                "pass",
+                "fail",
+                "incomplete"
+              ]
+            },
+            "readinessIpc": {
+              "enum": [
+                "pass",
+                "fail",
+                "incomplete"
+              ]
+            },
+            "rendererRoundTrip": {
+              "enum": [
+                "pass",
+                "fail",
+                "incomplete"
+              ]
+            }
+          }
+        },
+        "startupRefusal": {
+          "enum": [
+            "unavailable",
+            "hydration-pending",
+            "hydration-preferences-refused",
+            "hydration-playback-refused",
+            "native-restore-pending",
+            "native-restore-refused"
+          ]
+        }
+      }
+    },
+    "surfaces": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "album",
+        "artistIdentity",
+        "musicbrainzOverview",
+        "musicbrainzDiscography",
+        "spotifyOverview",
+        "spotifyDiscography",
+        "playlistControl",
+        "search",
+        "downloads",
+        "trackInfo",
+        "toast",
+        "youtubeDescription",
+        "navigationTiming"
+      ],
+      "properties": {
+        "album": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "checks"
+              ],
+              "properties": {
+                "verdict": {
+                  "const": "pass"
+                },
+                "checks": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "exactLocalFirst",
+                    "zeroProviderReads",
+                    "staleGuard",
+                    "explicitCatalog",
+                    "nineOfTen",
+                    "exactMarkers",
+                    "wrongEdition",
+                    "repeatedListing",
+                    "removalToEight"
+                  ],
+                  "properties": {
+                    "exactLocalFirst": {
+                      "const": true
+                    },
+                    "zeroProviderReads": {
+                      "const": true
+                    },
+                    "staleGuard": {
+                      "const": true
+                    },
+                    "explicitCatalog": {
+                      "const": true
+                    },
+                    "nineOfTen": {
+                      "const": true
+                    },
+                    "exactMarkers": {
+                      "const": true
+                    },
+                    "wrongEdition": {
+                      "const": true
+                    },
+                    "repeatedListing": {
+                      "const": true
+                    },
+                    "removalToEight": {
+                      "const": true
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "reason"
+              ],
+              "properties": {
+                "verdict": {
+                  "enum": [
+                    "fail",
+                    "incomplete"
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "prerequisite",
+                    "not-observed",
+                    "timeout",
+                    "protocol",
+                    "assertion",
+                    "ownership",
+                    "cadence",
+                    "cleanup"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "artistIdentity": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "checks"
+              ],
+              "properties": {
+                "verdict": {
+                  "const": "pass"
+                },
+                "checks": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "confirmedRefs",
+                    "verifiedArtwork",
+                    "independentShelf",
+                    "narrowCount"
+                  ],
+                  "properties": {
+                    "confirmedRefs": {
+                      "const": true
+                    },
+                    "verifiedArtwork": {
+                      "const": true
+                    },
+                    "independentShelf": {
+                      "const": true
+                    },
+                    "narrowCount": {
+                      "const": true
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "reason"
+              ],
+              "properties": {
+                "verdict": {
+                  "enum": [
+                    "fail",
+                    "incomplete"
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "prerequisite",
+                    "not-observed",
+                    "timeout",
+                    "protocol",
+                    "assertion",
+                    "ownership",
+                    "cadence",
+                    "cleanup"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "musicbrainzOverview": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "checks",
+                "measurement"
+              ],
+              "properties": {
+                "verdict": {
+                  "const": "pass"
+                },
+                "checks": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "viewportMatched",
+                    "lengthMatched",
+                    "playbackActive",
+                    "bottomAndReverse",
+                    "geometryCaptured",
+                    "presentationCovered",
+                    "noBlanking",
+                    "noRowJerk",
+                    "linkedArrival"
+                  ],
+                  "properties": {
+                    "viewportMatched": {
+                      "const": true
+                    },
+                    "lengthMatched": {
+                      "const": true
+                    },
+                    "playbackActive": {
+                      "const": true
+                    },
+                    "bottomAndReverse": {
+                      "const": true
+                    },
+                    "geometryCaptured": {
+                      "const": true
+                    },
+                    "presentationCovered": {
+                      "const": true
+                    },
+                    "noBlanking": {
+                      "const": true
+                    },
+                    "noRowJerk": {
+                      "const": true
+                    },
+                    "linkedArrival": {
+                      "const": true
+                    }
+                  }
+                },
+                "measurement": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "viewportWidth": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "viewportHeight": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "listLength": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "maxScrollPx": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "zeroDeltaWrites": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "nonzeroDeltaWrites": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "paintSamples": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "maxPaintGapMs": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 34
+                    },
+                    "blankingEvents": {
+                      "const": 0
+                    },
+                    "rowJerkEvents": {
+                      "const": 0
+                    }
+                  },
+                  "required": [
+                    "viewportWidth",
+                    "viewportHeight",
+                    "listLength",
+                    "maxScrollPx",
+                    "zeroDeltaWrites",
+                    "nonzeroDeltaWrites",
+                    "paintSamples",
+                    "maxPaintGapMs",
+                    "blankingEvents",
+                    "rowJerkEvents"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "reason"
+              ],
+              "properties": {
+                "verdict": {
+                  "enum": [
+                    "fail",
+                    "incomplete"
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "prerequisite",
+                    "not-observed",
+                    "timeout",
+                    "protocol",
+                    "assertion",
+                    "ownership",
+                    "cadence",
+                    "cleanup"
+                  ]
+                },
+                "measurement": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "viewportWidth": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "viewportHeight": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "listLength": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "maxScrollPx": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "zeroDeltaWrites": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "nonzeroDeltaWrites": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "paintSamples": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "maxPaintGapMs": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 34
+                    },
+                    "blankingEvents": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "rowJerkEvents": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "viewportWidth",
+                    "viewportHeight",
+                    "listLength",
+                    "maxScrollPx",
+                    "zeroDeltaWrites",
+                    "nonzeroDeltaWrites",
+                    "paintSamples",
+                    "maxPaintGapMs",
+                    "blankingEvents",
+                    "rowJerkEvents"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "musicbrainzDiscography": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "checks",
+                "measurement"
+              ],
+              "properties": {
+                "verdict": {
+                  "const": "pass"
+                },
+                "checks": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "viewportMatched",
+                    "lengthMatched",
+                    "playbackActive",
+                    "bottomAndReverse",
+                    "geometryCaptured",
+                    "presentationCovered",
+                    "noBlanking",
+                    "noRowJerk",
+                    "linkedArrival"
+                  ],
+                  "properties": {
+                    "viewportMatched": {
+                      "const": true
+                    },
+                    "lengthMatched": {
+                      "const": true
+                    },
+                    "playbackActive": {
+                      "const": true
+                    },
+                    "bottomAndReverse": {
+                      "const": true
+                    },
+                    "geometryCaptured": {
+                      "const": true
+                    },
+                    "presentationCovered": {
+                      "const": true
+                    },
+                    "noBlanking": {
+                      "const": true
+                    },
+                    "noRowJerk": {
+                      "const": true
+                    },
+                    "linkedArrival": {
+                      "const": true
+                    }
+                  }
+                },
+                "measurement": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "viewportWidth": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "viewportHeight": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "listLength": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "maxScrollPx": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "zeroDeltaWrites": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "nonzeroDeltaWrites": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "paintSamples": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "maxPaintGapMs": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 34
+                    },
+                    "blankingEvents": {
+                      "const": 0
+                    },
+                    "rowJerkEvents": {
+                      "const": 0
+                    }
+                  },
+                  "required": [
+                    "viewportWidth",
+                    "viewportHeight",
+                    "listLength",
+                    "maxScrollPx",
+                    "zeroDeltaWrites",
+                    "nonzeroDeltaWrites",
+                    "paintSamples",
+                    "maxPaintGapMs",
+                    "blankingEvents",
+                    "rowJerkEvents"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "reason"
+              ],
+              "properties": {
+                "verdict": {
+                  "enum": [
+                    "fail",
+                    "incomplete"
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "prerequisite",
+                    "not-observed",
+                    "timeout",
+                    "protocol",
+                    "assertion",
+                    "ownership",
+                    "cadence",
+                    "cleanup"
+                  ]
+                },
+                "measurement": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "viewportWidth": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "viewportHeight": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "listLength": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "maxScrollPx": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "zeroDeltaWrites": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "nonzeroDeltaWrites": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "paintSamples": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "maxPaintGapMs": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 34
+                    },
+                    "blankingEvents": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "rowJerkEvents": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "viewportWidth",
+                    "viewportHeight",
+                    "listLength",
+                    "maxScrollPx",
+                    "zeroDeltaWrites",
+                    "nonzeroDeltaWrites",
+                    "paintSamples",
+                    "maxPaintGapMs",
+                    "blankingEvents",
+                    "rowJerkEvents"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "reason",
+                "routeObservation"
+              ],
+              "properties": {
+                "verdict": {
+                  "const": "incomplete"
+                },
+                "reason": {
+                  "const": "not-observed"
+                },
+                "routeObservation": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "exactArtistAndAlbumCount",
+                    "firstAlbumStationaryGeometry",
+                    "count"
+                  ],
+                  "properties": {
+                    "exactArtistAndAlbumCount": {
+                      "const": true
+                    },
+                    "firstAlbumStationaryGeometry": {
+                      "const": true
+                    },
+                    "count": {
+                      "const": 19
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "spotifyOverview": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "checks",
+                "measurement"
+              ],
+              "properties": {
+                "verdict": {
+                  "const": "pass"
+                },
+                "checks": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "viewportMatched",
+                    "lengthMatched",
+                    "playbackActive",
+                    "bottomAndReverse",
+                    "geometryCaptured",
+                    "presentationCovered",
+                    "noBlanking",
+                    "noRowJerk",
+                    "linkedArrival"
+                  ],
+                  "properties": {
+                    "viewportMatched": {
+                      "const": true
+                    },
+                    "lengthMatched": {
+                      "const": true
+                    },
+                    "playbackActive": {
+                      "const": true
+                    },
+                    "bottomAndReverse": {
+                      "const": true
+                    },
+                    "geometryCaptured": {
+                      "const": true
+                    },
+                    "presentationCovered": {
+                      "const": true
+                    },
+                    "noBlanking": {
+                      "const": true
+                    },
+                    "noRowJerk": {
+                      "const": true
+                    },
+                    "linkedArrival": {
+                      "const": true
+                    }
+                  }
+                },
+                "measurement": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "viewportWidth": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "viewportHeight": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "listLength": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "maxScrollPx": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "zeroDeltaWrites": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "nonzeroDeltaWrites": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "paintSamples": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "maxPaintGapMs": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 34
+                    },
+                    "blankingEvents": {
+                      "const": 0
+                    },
+                    "rowJerkEvents": {
+                      "const": 0
+                    }
+                  },
+                  "required": [
+                    "viewportWidth",
+                    "viewportHeight",
+                    "listLength",
+                    "maxScrollPx",
+                    "zeroDeltaWrites",
+                    "nonzeroDeltaWrites",
+                    "paintSamples",
+                    "maxPaintGapMs",
+                    "blankingEvents",
+                    "rowJerkEvents"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "reason"
+              ],
+              "properties": {
+                "verdict": {
+                  "enum": [
+                    "fail",
+                    "incomplete"
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "prerequisite",
+                    "not-observed",
+                    "timeout",
+                    "protocol",
+                    "assertion",
+                    "ownership",
+                    "cadence",
+                    "cleanup"
+                  ]
+                },
+                "measurement": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "viewportWidth": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "viewportHeight": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "listLength": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "maxScrollPx": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "zeroDeltaWrites": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "nonzeroDeltaWrites": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "paintSamples": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "maxPaintGapMs": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 34
+                    },
+                    "blankingEvents": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "rowJerkEvents": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "viewportWidth",
+                    "viewportHeight",
+                    "listLength",
+                    "maxScrollPx",
+                    "zeroDeltaWrites",
+                    "nonzeroDeltaWrites",
+                    "paintSamples",
+                    "maxPaintGapMs",
+                    "blankingEvents",
+                    "rowJerkEvents"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "spotifyDiscography": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "checks",
+                "measurement"
+              ],
+              "properties": {
+                "verdict": {
+                  "const": "pass"
+                },
+                "checks": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "viewportMatched",
+                    "lengthMatched",
+                    "playbackActive",
+                    "bottomAndReverse",
+                    "geometryCaptured",
+                    "presentationCovered",
+                    "noBlanking",
+                    "noRowJerk",
+                    "linkedArrival"
+                  ],
+                  "properties": {
+                    "viewportMatched": {
+                      "const": true
+                    },
+                    "lengthMatched": {
+                      "const": true
+                    },
+                    "playbackActive": {
+                      "const": true
+                    },
+                    "bottomAndReverse": {
+                      "const": true
+                    },
+                    "geometryCaptured": {
+                      "const": true
+                    },
+                    "presentationCovered": {
+                      "const": true
+                    },
+                    "noBlanking": {
+                      "const": true
+                    },
+                    "noRowJerk": {
+                      "const": true
+                    },
+                    "linkedArrival": {
+                      "const": true
+                    }
+                  }
+                },
+                "measurement": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "viewportWidth": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "viewportHeight": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "listLength": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "maxScrollPx": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "zeroDeltaWrites": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "nonzeroDeltaWrites": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "paintSamples": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "maxPaintGapMs": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 34
+                    },
+                    "blankingEvents": {
+                      "const": 0
+                    },
+                    "rowJerkEvents": {
+                      "const": 0
+                    }
+                  },
+                  "required": [
+                    "viewportWidth",
+                    "viewportHeight",
+                    "listLength",
+                    "maxScrollPx",
+                    "zeroDeltaWrites",
+                    "nonzeroDeltaWrites",
+                    "paintSamples",
+                    "maxPaintGapMs",
+                    "blankingEvents",
+                    "rowJerkEvents"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "reason"
+              ],
+              "properties": {
+                "verdict": {
+                  "enum": [
+                    "fail",
+                    "incomplete"
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "prerequisite",
+                    "not-observed",
+                    "timeout",
+                    "protocol",
+                    "assertion",
+                    "ownership",
+                    "cadence",
+                    "cleanup"
+                  ]
+                },
+                "measurement": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "viewportWidth": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "viewportHeight": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "listLength": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "maxScrollPx": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "zeroDeltaWrites": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "nonzeroDeltaWrites": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "paintSamples": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "maxPaintGapMs": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 34
+                    },
+                    "blankingEvents": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "rowJerkEvents": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "viewportWidth",
+                    "viewportHeight",
+                    "listLength",
+                    "maxScrollPx",
+                    "zeroDeltaWrites",
+                    "nonzeroDeltaWrites",
+                    "paintSamples",
+                    "maxPaintGapMs",
+                    "blankingEvents",
+                    "rowJerkEvents"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "playlistControl": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "checks",
+                "measurement"
+              ],
+              "properties": {
+                "verdict": {
+                  "const": "pass"
+                },
+                "checks": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "viewportMatched",
+                    "lengthMatched",
+                    "playbackActive",
+                    "bottomAndReverse",
+                    "geometryCaptured",
+                    "presentationCovered",
+                    "noBlanking",
+                    "noRowJerk",
+                    "playbackCadenceMatched"
+                  ],
+                  "properties": {
+                    "viewportMatched": {
+                      "const": true
+                    },
+                    "lengthMatched": {
+                      "const": true
+                    },
+                    "playbackActive": {
+                      "const": true
+                    },
+                    "bottomAndReverse": {
+                      "const": true
+                    },
+                    "geometryCaptured": {
+                      "const": true
+                    },
+                    "presentationCovered": {
+                      "const": true
+                    },
+                    "noBlanking": {
+                      "const": true
+                    },
+                    "noRowJerk": {
+                      "const": true
+                    },
+                    "playbackCadenceMatched": {
+                      "const": true
+                    }
+                  }
+                },
+                "measurement": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "viewportWidth": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "viewportHeight": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "listLength": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "maxScrollPx": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "zeroDeltaWrites": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "nonzeroDeltaWrites": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "paintSamples": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "maxPaintGapMs": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 34
+                    },
+                    "blankingEvents": {
+                      "const": 0
+                    },
+                    "rowJerkEvents": {
+                      "const": 0
+                    }
+                  },
+                  "required": [
+                    "viewportWidth",
+                    "viewportHeight",
+                    "listLength",
+                    "maxScrollPx",
+                    "zeroDeltaWrites",
+                    "nonzeroDeltaWrites",
+                    "paintSamples",
+                    "maxPaintGapMs",
+                    "blankingEvents",
+                    "rowJerkEvents"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "reason"
+              ],
+              "properties": {
+                "verdict": {
+                  "enum": [
+                    "fail",
+                    "incomplete"
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "prerequisite",
+                    "not-observed",
+                    "timeout",
+                    "protocol",
+                    "assertion",
+                    "ownership",
+                    "cadence",
+                    "cleanup"
+                  ]
+                },
+                "measurement": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "viewportWidth": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "viewportHeight": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "listLength": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "maxScrollPx": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "zeroDeltaWrites": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "nonzeroDeltaWrites": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "paintSamples": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "maxPaintGapMs": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 34
+                    },
+                    "blankingEvents": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "rowJerkEvents": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "viewportWidth",
+                    "viewportHeight",
+                    "listLength",
+                    "maxScrollPx",
+                    "zeroDeltaWrites",
+                    "nonzeroDeltaWrites",
+                    "paintSamples",
+                    "maxPaintGapMs",
+                    "blankingEvents",
+                    "rowJerkEvents"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "reason",
+                "routeObservation"
+              ],
+              "properties": {
+                "verdict": {
+                  "const": "incomplete"
+                },
+                "reason": {
+                  "const": "not-observed"
+                },
+                "routeObservation": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "exactCollectionAndCount",
+                    "firstRowStationaryGeometry",
+                    "count"
+                  ],
+                  "properties": {
+                    "exactCollectionAndCount": {
+                      "const": true
+                    },
+                    "firstRowStationaryGeometry": {
+                      "const": true
+                    },
+                    "count": {
+                      "const": 19
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "search": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "checks"
+              ],
+              "properties": {
+                "verdict": {
+                  "const": "pass"
+                },
+                "checks": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "collapsed",
+                    "expanded",
+                    "repeatKeepsQuery",
+                    "backRestoresAlbum"
+                  ],
+                  "properties": {
+                    "collapsed": {
+                      "const": true
+                    },
+                    "expanded": {
+                      "const": true
+                    },
+                    "repeatKeepsQuery": {
+                      "const": true
+                    },
+                    "backRestoresAlbum": {
+                      "const": true
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "reason"
+              ],
+              "properties": {
+                "verdict": {
+                  "enum": [
+                    "fail",
+                    "incomplete"
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "prerequisite",
+                    "not-observed",
+                    "timeout",
+                    "protocol",
+                    "assertion",
+                    "ownership",
+                    "cadence",
+                    "cleanup"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "downloads": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "checks"
+              ],
+              "properties": {
+                "verdict": {
+                  "const": "pass"
+                },
+                "checks": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "twoExactJobs",
+                    "nativeValue37",
+                    "sameRowTitleStatus"
+                  ],
+                  "properties": {
+                    "twoExactJobs": {
+                      "const": true
+                    },
+                    "nativeValue37": {
+                      "const": true
+                    },
+                    "sameRowTitleStatus": {
+                      "const": true
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "reason"
+              ],
+              "properties": {
+                "verdict": {
+                  "enum": [
+                    "fail",
+                    "incomplete"
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "prerequisite",
+                    "not-observed",
+                    "timeout",
+                    "protocol",
+                    "assertion",
+                    "ownership",
+                    "cadence",
+                    "cleanup"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "trackInfo": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "checks"
+              ],
+              "properties": {
+                "verdict": {
+                  "const": "pass"
+                },
+                "checks": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "exactOwner",
+                    "exactBFileAndTitle",
+                    "present",
+                    "ordinaryDismissal",
+                    "stopped",
+                    "unchangedQueue"
+                  ],
+                  "properties": {
+                    "exactOwner": {
+                      "const": true
+                    },
+                    "exactBFileAndTitle": {
+                      "const": true
+                    },
+                    "present": {
+                      "const": true
+                    },
+                    "ordinaryDismissal": {
+                      "const": true
+                    },
+                    "stopped": {
+                      "const": true
+                    },
+                    "unchangedQueue": {
+                      "const": true
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "reason"
+              ],
+              "properties": {
+                "verdict": {
+                  "enum": [
+                    "fail",
+                    "incomplete"
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "prerequisite",
+                    "not-observed",
+                    "timeout",
+                    "protocol",
+                    "assertion",
+                    "ownership",
+                    "cadence",
+                    "cleanup"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "toast": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "checks"
+              ],
+              "properties": {
+                "verdict": {
+                  "const": "pass"
+                },
+                "checks": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "seedPreservesRows",
+                    "stockTrigger",
+                    "normalAndNarrow",
+                    "paintedFocus",
+                    "trustedTab",
+                    "cancelLocate",
+                    "missingFilter",
+                    "dismiss",
+                    "unchangedFiles",
+                    "unchangedQueue"
+                  ],
+                  "properties": {
+                    "seedPreservesRows": {
+                      "const": true
+                    },
+                    "stockTrigger": {
+                      "const": true
+                    },
+                    "normalAndNarrow": {
+                      "const": true
+                    },
+                    "paintedFocus": {
+                      "const": true
+                    },
+                    "trustedTab": {
+                      "const": true
+                    },
+                    "cancelLocate": {
+                      "const": true
+                    },
+                    "missingFilter": {
+                      "const": true
+                    },
+                    "dismiss": {
+                      "const": true
+                    },
+                    "unchangedFiles": {
+                      "const": true
+                    },
+                    "unchangedQueue": {
+                      "const": true
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "reason"
+              ],
+              "properties": {
+                "verdict": {
+                  "enum": [
+                    "fail",
+                    "incomplete"
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "prerequisite",
+                    "not-observed",
+                    "timeout",
+                    "protocol",
+                    "assertion",
+                    "ownership",
+                    "cadence",
+                    "cleanup"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "reason",
+                "checks"
+              ],
+              "properties": {
+                "verdict": {
+                  "const": "incomplete"
+                },
+                "reason": {
+                  "const": "not-observed"
+                },
+                "checks": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "exactBannerActions",
+                    "missingFilter",
+                    "dismiss",
+                    "unchangedFiles",
+                    "unchangedQueue",
+                    "normalAndNarrow",
+                    "paintedFocus",
+                    "trustedTab",
+                    "cancelLocate"
+                  ],
+                  "properties": {
+                    "exactBannerActions": {
+                      "const": "pass"
+                    },
+                    "missingFilter": {
+                      "const": "pass"
+                    },
+                    "dismiss": {
+                      "const": "pass"
+                    },
+                    "unchangedFiles": {
+                      "const": "pass"
+                    },
+                    "unchangedQueue": {
+                      "const": "pass"
+                    },
+                    "normalAndNarrow": {
+                      "const": "unbound"
+                    },
+                    "paintedFocus": {
+                      "const": "unbound"
+                    },
+                    "trustedTab": {
+                      "const": "unbound"
+                    },
+                    "cancelLocate": {
+                      "const": "unbound"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "youtubeDescription": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "reason"
+              ],
+              "properties": {
+                "verdict": {
+                  "enum": [
+                    "fail",
+                    "incomplete"
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "prerequisite",
+                    "not-observed",
+                    "timeout",
+                    "protocol",
+                    "assertion",
+                    "ownership",
+                    "cadence",
+                    "cleanup"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "reason",
+                "checks"
+              ],
+              "properties": {
+                "verdict": {
+                  "const": "incomplete"
+                },
+                "reason": {
+                  "const": "not-observed"
+                },
+                "checks": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "exactVideoRows",
+                    "noEagerExtractor",
+                    "literalDescription",
+                    "malformedStatus",
+                    "wrongIdStatus",
+                    "queueUnchanged",
+                    "keyboardDisclosure",
+                    "focusAfterKeyboard",
+                    "virtualLayout",
+                    "typedApplicationReplies",
+                    "noEagerCommand",
+                    "rowGeometry"
+                  ],
+                  "properties": {
+                    "exactVideoRows": {
+                      "const": "pass"
+                    },
+                    "noEagerExtractor": {
+                      "const": "pass"
+                    },
+                    "literalDescription": {
+                      "const": "pass"
+                    },
+                    "malformedStatus": {
+                      "const": "pass"
+                    },
+                    "wrongIdStatus": {
+                      "const": "pass"
+                    },
+                    "queueUnchanged": {
+                      "const": "pass"
+                    },
+                    "keyboardDisclosure": {
+                      "enum": [
+                        "pass",
+                        "unbound"
+                      ]
+                    },
+                    "focusAfterKeyboard": {
+                      "enum": [
+                        "pass",
+                        "unbound"
+                      ]
+                    },
+                    "virtualLayout": {
+                      "const": "unbound"
+                    },
+                    "typedApplicationReplies": {
+                      "const": "unbound"
+                    },
+                    "noEagerCommand": {
+                      "const": "unbound"
+                    },
+                    "rowGeometry": {
+                      "enum": [
+                        "pass",
+                        "unbound"
+                      ]
+                    }
+                  },
+                  "allOf": [
+                    {
+                      "if": {
+                        "properties": {
+                          "keyboardDisclosure": {
+                            "const": "pass"
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "focusAfterKeyboard": {
+                            "const": "pass"
+                          }
+                        }
+                      },
+                      "else": {
+                        "properties": {
+                          "focusAfterKeyboard": {
+                            "const": "unbound"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "navigationTiming": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "reason"
+              ],
+              "properties": {
+                "verdict": {
+                  "enum": [
+                    "fail",
+                    "incomplete"
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "prerequisite",
+                    "not-observed",
+                    "timeout",
+                    "protocol",
+                    "assertion",
+                    "ownership",
+                    "cadence",
+                    "cleanup"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verdict",
+                "cached",
+                "syntheticDelay",
+                "delayWitness"
+              ],
+              "properties": {
+                "verdict": {
+                  "enum": [
+                    "pass",
+                    "fail"
+                  ]
+                },
+                "cached": {
+                  "type": "array",
+                  "minItems": 3,
+                  "maxItems": 3,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "firstContentMs",
+                      "settledMs"
+                    ],
+                    "properties": {
+                      "firstContentMs": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 15000
+                      },
+                      "settledMs": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 15000
+                      }
+                    }
+                  }
+                },
+                "syntheticDelay": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "firstContentMs",
+                    "settledMs"
+                  ],
+                  "properties": {
+                    "firstContentMs": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 15000
+                    },
+                    "settledMs": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 15000
+                    }
+                  }
+                },
+                "delayWitness": {
+                  "const": "owned-loading-held"
+                }
+              },
+              "if": {
+                "properties": {
+                  "verdict": {
+                    "const": "pass"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "cached": {
+                    "items": {
+                      "properties": {
+                        "firstContentMs": {
+                          "maximum": 100
+                        }
+                      }
+                    }
+                  },
+                  "syntheticDelay": {
+                    "properties": {
+                      "firstContentMs": {
+                        "maximum": 150
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "cleanup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerVerified",
+        "collected",
+        "scratchRemoved"
+      ],
+      "properties": {
+        "ownerVerified": {
+          "type": "boolean"
+        },
+        "collected": {
+          "type": "boolean"
+        },
+        "scratchRemoved": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "readiness": {
+            "properties": {
+              "verdict": {
+                "const": "pass"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "readiness": {
+            "properties": {
+              "firstMissing": {
+                "const": null
+              },
+              "stages": {
+                "properties": {
+                  "lifecycle": {
+                    "const": "pass"
+                  },
+                  "hydration": {
+                    "const": "pass"
+                  },
+                  "nativeMigration": {
+                    "const": "pass"
+                  },
+                  "nativeBridge": {
+                    "const": "pass"
+                  },
+                  "automationRegistrations": {
+                    "const": "pass"
+                  },
+                  "readinessIpc": {
+                    "const": "pass"
+                  },
+                  "rendererRoundTrip": {
+                    "const": "pass"
+                  }
+                }
+              }
+            },
+            "not": {
+              "required": [
+                "startupRefusal"
+              ]
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "surfaces": {
+            "properties": {
+              "album": {
+                "properties": {
+                  "verdict": {
+                    "const": "incomplete"
+                  }
+                }
+              },
+              "artistIdentity": {
+                "properties": {
+                  "verdict": {
+                    "const": "incomplete"
+                  }
+                }
+              },
+              "musicbrainzOverview": {
+                "properties": {
+                  "verdict": {
+                    "const": "incomplete"
+                  }
+                }
+              },
+              "musicbrainzDiscography": {
+                "properties": {
+                  "verdict": {
+                    "const": "incomplete"
+                  }
+                }
+              },
+              "spotifyOverview": {
+                "properties": {
+                  "verdict": {
+                    "const": "incomplete"
+                  }
+                }
+              },
+              "spotifyDiscography": {
+                "properties": {
+                  "verdict": {
+                    "const": "incomplete"
+                  }
+                }
+              },
+              "playlistControl": {
+                "properties": {
+                  "verdict": {
+                    "const": "incomplete"
+                  }
+                }
+              },
+              "search": {
+                "properties": {
+                  "verdict": {
+                    "const": "incomplete"
+                  }
+                }
+              },
+              "downloads": {
+                "properties": {
+                  "verdict": {
+                    "const": "incomplete"
+                  }
+                }
+              },
+              "trackInfo": {
+                "properties": {
+                  "verdict": {
+                    "const": "incomplete"
+                  }
+                }
+              },
+              "toast": {
+                "properties": {
+                  "verdict": {
+                    "const": "incomplete"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "cleanup": {
+            "properties": {
+              "ownerVerified": {
+                "const": true
+              },
+              "collected": {
+                "const": true
+              },
+              "scratchRemoved": {
+                "const": true
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "surfaces": {
+            "properties": {
+              "album": {
+                "properties": {
+                  "verdict": {
+                    "enum": [
+                      "fail",
+                      "incomplete"
+                    ]
+                  }
+                }
+              },
+              "artistIdentity": {
+                "properties": {
+                  "verdict": {
+                    "enum": [
+                      "fail",
+                      "incomplete"
+                    ]
+                  }
+                }
+              },
+              "musicbrainzOverview": {
+                "properties": {
+                  "verdict": {
+                    "enum": [
+                      "fail",
+                      "incomplete"
+                    ]
+                  }
+                }
+              },
+              "musicbrainzDiscography": {
+                "properties": {
+                  "verdict": {
+                    "enum": [
+                      "fail",
+                      "incomplete"
+                    ]
+                  }
+                }
+              },
+              "spotifyOverview": {
+                "properties": {
+                  "verdict": {
+                    "enum": [
+                      "fail",
+                      "incomplete"
+                    ]
+                  }
+                }
+              },
+              "spotifyDiscography": {
+                "properties": {
+                  "verdict": {
+                    "enum": [
+                      "fail",
+                      "incomplete"
+                    ]
+                  }
+                }
+              },
+              "playlistControl": {
+                "properties": {
+                  "verdict": {
+                    "enum": [
+                      "fail",
+                      "incomplete"
+                    ]
+                  }
+                }
+              },
+              "search": {
+                "properties": {
+                  "verdict": {
+                    "enum": [
+                      "fail",
+                      "incomplete"
+                    ]
+                  }
+                }
+              },
+              "downloads": {
+                "properties": {
+                  "verdict": {
+                    "enum": [
+                      "fail",
+                      "incomplete"
+                    ]
+                  }
+                }
+              },
+              "trackInfo": {
+                "properties": {
+                  "verdict": {
+                    "enum": [
+                      "fail",
+                      "incomplete"
+                    ]
+                  }
+                }
+              },
+              "toast": {
+                "properties": {
+                  "verdict": {
+                    "enum": [
+                      "fail",
+                      "incomplete"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

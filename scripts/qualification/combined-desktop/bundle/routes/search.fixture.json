@@ -1,0 +1,12 @@
+{
+  "catalogArtist": {
+    "provider": "musicbrainz",
+    "id": "e2f0e915-4a42-49f0-94da-d324bfbd4b01"
+  },
+  "catalogRelease": {
+    "provider": "musicbrainz",
+    "id": "e2f0e915-4a42-49f0-94da-d324bfbd4b02"
+  },
+  "albumTitle": "Exact synthetic Search album",
+  "query": "repeat click preserved query"
+}

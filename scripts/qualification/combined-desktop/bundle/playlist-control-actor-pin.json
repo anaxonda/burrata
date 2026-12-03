@@ -1,0 +1,9 @@
+{
+  "playlistControl": {
+    "module": "playlist_control.py",
+    "sha256": "496d44e7817b5f844ae590b9f62a5577c4d3ded4d55fbcf3ad0db95f91884e31",
+    "fixture": "playlist-control.fixture.json",
+    "fixtureSha256": "50d230117a0edafcb68e7ce85445d07ffe34dd861c84591396ff65709f9fb3f0",
+    "seconds": 30
+  }
+}

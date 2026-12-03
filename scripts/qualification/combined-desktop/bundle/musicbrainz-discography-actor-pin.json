@@ -1,0 +1,9 @@
+{
+  "musicbrainzDiscography": {
+    "module": "musicbrainz_discography.py",
+    "sha256": "9169633c35010e1304d9b6560d006578fe30312287b9c403e295855eda80500b",
+    "fixture": "musicbrainz-discography.fixture.json",
+    "fixtureSha256": "24bdecefd1158134066902def44421d549b4df42c5f539b2ccb1050abb868642",
+    "seconds": 30
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "navigationTiming": {
+    "module": "navigation_timing.py",
+    "sha256": "48c2bcf6d6ae4b6622ef00e5b210f54cfb55a038c4babc8bd0f67fad41a074b0",
+    "fixture": "search.fixture.json",
+    "fixtureSha256": "d24ea0d34a1ceed30636cd6f2d03c1e64943cbcfde29a3e68846dbec68cf63f1",
+    "seconds": 40
+  }
+}

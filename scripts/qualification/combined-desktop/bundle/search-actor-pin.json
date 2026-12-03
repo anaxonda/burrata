@@ -1,0 +1,9 @@
+{
+  "search": {
+    "module": "search_lane.py",
+    "sha256": "b5d45b02e463610949d3e85e57401fc02c6518669fc1b77ff7551154abd558c3",
+    "fixture": "search.fixture.json",
+    "fixtureSha256": "d24ea0d34a1ceed30636cd6f2d03c1e64943cbcfde29a3e68846dbec68cf63f1",
+    "seconds": 55
+  }
+}

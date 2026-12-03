@@ -1,0 +1,18 @@
+[
+  {
+    "id": "local:97b68990afdeaf84a9519d92701978c2916f028cc1e91147f3b94e10b47083e3",
+    "title": "Zulu synthetic saved",
+    "asset": "synthetic-download-asset-1",
+    "path": "/fixture/downloads/zulu-present.wav",
+    "hash": "97b68990afdeaf84a9519d92701978c2916f028cc1e91147f3b94e10b47083e3",
+    "present": true
+  },
+  {
+    "id": "local:5f9a22af8a3612e12d1d8f0215c2492f19cfbf7c6fb981b15957f687e40dd18a",
+    "title": "Alpha synthetic retry",
+    "asset": "synthetic-download-asset-2",
+    "path": "/fixture/downloads/alpha-absent.wav",
+    "hash": "5f9a22af8a3612e12d1d8f0215c2492f19cfbf7c6fb981b15957f687e40dd18a",
+    "present": false
+  }
+]

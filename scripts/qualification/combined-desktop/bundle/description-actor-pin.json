@@ -1,0 +1,9 @@
+{
+  "youtubeDescription": {
+    "module": "description_lane.py",
+    "fixture": "description.fixture.json",
+    "sha256": "efa717f71abebd1d73c45d165b6c871eec08e17945f10d167c826cb4be619afe",
+    "fixtureSha256": "dedc262a2c5bc72706fe810a0c5f45db873c96bea6652b76099794f4b04bf91d",
+    "seconds": 55
+  }
+}

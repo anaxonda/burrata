@@ -55,7 +55,7 @@ jobs:
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
-    if: github.event_name != 'schedule' || github.ref == 'refs/heads/main'
+    if: github.ref != 'refs/heads/codex2-combined-desktop-observer-held' && (github.event_name != 'schedule' || github.ref == 'refs/heads/main')
     permissions:
       contents: read
       pull-requests: read
@@ -698,3 +698,74 @@ jobs:
           path: ${{ runner.temp }}/burrata-live-receipts/*.json
           if-no-files-found: error
           retention-days: 14
+
+  desktop-combined-observer:
+    name: Combined private desktop observer
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'anaxonda/burrata' &&
+      github.ref == 'refs/heads/codex2-combined-desktop-observer-held' && github.run_attempt == 1 &&
+      inputs.live_only && inputs.linux_only && inputs.tests_only &&
+      inputs.test_filter && inputs.vitest_files &&
+      !inputs.full_matrix && !inputs.test_all_targets && !inputs.playback_redteam
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PRODUCT_SHA: bdc1de64e03d770214338cc7bcd04fb7a6e973c3
+      PRODUCT_TREE: 90c4ed87ddccd1b16361ceb567dc9249a3759860
+      BUNDLE_MANIFEST: 7d55e4af4836a90f7c3399001864a6c90f94444a83976d0ed09133b1e9e4b358
+      ENTRY_MANIFEST: f5090509f90f77f21ef490aecccc02789dcd8fac760d92f29278a02810bf44be
+      BUNDLE: scripts/qualification/combined-desktop/bundle
+      ENTRY: scripts/qualification/combined-desktop/entry
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          path: product
+          persist-credentials: false
+      - name: Verify exact source and script manifests
+        run: |
+          set -euo pipefail
+          test "$(git -C product rev-parse HEAD)" = "$PRODUCT_SHA"
+          test "$(git -C product rev-parse 'HEAD^{tree}')" = "$PRODUCT_TREE"
+          test "$(sha256sum "$ENTRY/COMPONENTS.sha256" | cut -d' ' -f1)" = "$ENTRY_MANIFEST"
+          test "$(sha256sum "$BUNDLE/COMPONENTS.sha256" | cut -d' ' -f1)" = "$BUNDLE_MANIFEST"
+          (cd "$ENTRY" && sha256sum --check --strict --quiet COMPONENTS.sha256)
+          (cd "$BUNDLE" && sha256sum --check --strict --quiet COMPONENTS.sha256)
+      - name: Prepare owned Jammy runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y at-spi2-core bubblewrap dbus-x11 gir1.2-atspi-2.0 libgtk-3-0 libwebkit2gtk-4.1-0 python3-cairo python3-gi python3-jsonschema pulseaudio pulseaudio-utils weston
+          test -x /usr/bin/weston-info
+          /usr/bin/python3 -c 'from jsonschema import Draft7Validator; import cairo'
+      - name: Admit and observe the exact producer once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TEMPLATE_BASE64: ${{ inputs.vitest_files }}
+          TEMPLATE_SHA256: ${{ inputs.test_filter }}
+          BURRATA_COMBINED_HOSTED_REVIEW_APPROVED: '1'
+          BURRATA_DESCRIPTION_HELD_REVIEW_APPROVED: '1'
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$TEMPLATE_SHA256" =~ ^[0-9a-f]{64}$ && "${#TEMPLATE_BASE64}" -le 60000 ]]
+          template="$(mktemp "$RUNNER_TEMP/combined-template.XXXXXX")"
+          trap 'rm -f -- "$template"' EXIT
+          printf '%s' "$TEMPLATE_BASE64" | base64 --decode > "$template"
+          export DOWNLOADS_PRODUCT="$PWD/product"
+          status=0
+          bash "$ENTRY/observe-producer.sh" "$BUNDLE" "$template" "$TEMPLATE_SHA256" "$BUNDLE_MANIFEST" > combined-desktop.tmp || status=$?
+          if test -s combined-desktop.tmp; then mv combined-desktop.tmp combined-desktop.json; fi
+          exit "$status"
+      - uses: actions/upload-artifact@v7
+        if: always() && hashFiles('combined-desktop.json') != ''
+        with:
+          name: burrata-combined-desktop-receipt
+          path: combined-desktop.json
+          if-no-files-found: error
+          retention-days: 7

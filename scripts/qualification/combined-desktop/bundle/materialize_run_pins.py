@@ -1,0 +1,36 @@
+"""Fill only the current run number into a separately pinned observer template."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+from jsonschema import Draft7Validator
+from observe import SCHEMA
+
+
+def materialize(raw, expected, env):
+    if len(raw) > 65_536 or hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError("Observer template size or digest")
+    data = json.loads(raw)
+    pin = data["provenance"]
+    if env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_EVENT_NAME") != "workflow_dispatch" \
+            or env.get("GITHUB_RUN_ATTEMPT") != "1":
+        raise ValueError("Observer invocation is not the first hosted attempt")
+    run = env["GITHUB_RUN_ID"]
+    if pin["observerRun"] is not None or pin["observerHead"] != env["GITHUB_SHA"] \
+            or not re.fullmatch(r"[1-9][0-9]{0,18}", run):
+        raise ValueError("Observer run or SHA mismatch")
+    pin["observerRun"] = int(run)
+    Draft7Validator(SCHEMA["properties"]["provenance"]).validate(pin)
+    return data
+
+
+if __name__ == "__main__":
+    template, sha, output = sys.argv[1:]
+    with Path(template).open("rb") as stream:
+        data = materialize(stream.read(65_537), sha, os.environ)
+    with Path(output).open("x") as target:
+        json.dump(data, target, sort_keys=True)
+        target.write("\n")

@@ -1,0 +1,85 @@
+{
+  "artist": {
+    "provider": "musicbrainz",
+    "id": "e2f0e915-4a42-49f0-94da-d324bfbd4b11"
+  },
+  "name": "Synthetic Classical Artist",
+  "albums": [
+    {
+      "id": "e2f0e915-4a42-49f0-94da-d324bfbd0101",
+      "title": "Synthetic concerto 01 album"
+    },
+    {
+      "id": "e2f0e915-4a42-49f0-94da-d324bfbd0102",
+      "title": "Synthetic concerto 02 album"
+    },
+    {
+      "id": "e2f0e915-4a42-49f0-94da-d324bfbd0103",
+      "title": "Synthetic concerto 03 album"
+    },
+    {
+      "id": "e2f0e915-4a42-49f0-94da-d324bfbd0104",
+      "title": "Synthetic concerto 04 album"
+    },
+    {
+      "id": "e2f0e915-4a42-49f0-94da-d324bfbd0105",
+      "title": "Synthetic concerto 05 album"
+    },
+    {
+      "id": "e2f0e915-4a42-49f0-94da-d324bfbd0106",
+      "title": "Synthetic concerto 06 album"
+    },
+    {
+      "id": "e2f0e915-4a42-49f0-94da-d324bfbd0107",
+      "title": "Synthetic concerto 07 album"
+    },
+    {
+      "id": "e2f0e915-4a42-49f0-94da-d324bfbd0108",
+      "title": "Synthetic concerto 08 album"
+    },
+    {
+      "id": "e2f0e915-4a42-49f0-94da-d324bfbd0109",
+      "title": "Synthetic concerto 09 album"
+    },
+    {
+      "id": "e2f0e915-4a42-49f0-94da-d324bfbd0110",
+      "title": "Synthetic concerto 10 album"
+    },
+    {
+      "id": "e2f0e915-4a42-49f0-94da-d324bfbd0111",
+      "title": "Synthetic concerto 11 album"
+    },
+    {
+      "id": "e2f0e915-4a42-49f0-94da-d324bfbd0112",
+      "title": "Synthetic concerto 12 album"
+    },
+    {
+      "id": "e2f0e915-4a42-49f0-94da-d324bfbd0113",
+      "title": "Synthetic concerto 13 album"
+    },
+    {
+      "id": "e2f0e915-4a42-49f0-94da-d324bfbd0114",
+      "title": "Synthetic concerto 14 album"
+    },
+    {
+      "id": "e2f0e915-4a42-49f0-94da-d324bfbd0115",
+      "title": "Synthetic concerto 15 album"
+    },
+    {
+      "id": "e2f0e915-4a42-49f0-94da-d324bfbd0116",
+      "title": "Synthetic concerto 16 album"
+    },
+    {
+      "id": "e2f0e915-4a42-49f0-94da-d324bfbd0117",
+      "title": "Synthetic concerto 17 album"
+    },
+    {
+      "id": "e2f0e915-4a42-49f0-94da-d324bfbd0118",
+      "title": "Synthetic concerto 18 album"
+    },
+    {
+      "id": "e2f0e915-4a42-49f0-94da-d324bfbd0119",
+      "title": "Synthetic concerto 19 album"
+    }
+  ]
+}
