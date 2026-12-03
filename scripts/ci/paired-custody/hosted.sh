@@ -16,7 +16,7 @@ scratch=$(mktemp -d "$RUNNER_TEMP/burrata-custody.XXXXXXXX")
 result="$RUNNER_TEMP/paired-custody-verdict.json"
 name=
 finish() {
-  local code=$? cleanup=true job=0
+  local code=$? cleanup=true job=0 identity_failure=
   trap - EXIT
   set +e
   if [[ -n "$name" ]]; then
@@ -28,6 +28,9 @@ finish() {
     fi
   fi
   if [[ -r "$scratch/job-id" ]]; then read -r job < "$scratch/job-id"; fi
+  if [[ -r "$scratch/job-inventory-failure" ]]; then
+    read -r identity_failure < "$scratch/job-inventory-failure"
+  fi
   if [[ "$cleanup" == true ]]; then
     if [[ $code == 0 && -s "$scratch/out/runtime.json" && "$job" =~ ^[1-9][0-9]+$ ]]; then
       jq -c --arg sha "$GITHUB_SHA" --argjson run "$GITHUB_RUN_ID" --argjson job "$job" \
@@ -43,8 +46,9 @@ finish() {
   if [[ $code != 0 || "$cleanup" != true || ! -s "$result.tmp" ]]; then
     code=1
     jq -cn --arg sha "$GITHUB_SHA" --argjson run "$GITHUB_RUN_ID" --argjson job "$job" \
-      --arg stage "$stage" --argjson cleanup "$cleanup" \
-      '{schemaVersion:1,head:$sha,run:$run,job:$job,status:"incomplete",failedStage:$stage,cleanup:$cleanup}' > "$result.tmp"
+      --arg stage "$stage" --argjson cleanup "$cleanup" --arg identity "$identity_failure" \
+      '{schemaVersion:1,head:$sha,run:$run,job:$job,status:"incomplete",failedStage:$stage,cleanup:$cleanup} +
+       (if $identity == "" then {} else {identityFailure:$identity} end)' > "$result.tmp"
   fi
   if [[ -s "$result.tmp" && $(stat -c %s "$result.tmp") -le 16384 ]]; then
     mv -- "$result.tmp" "$result" || code=1

@@ -13,6 +13,69 @@ ROOT = "https://api.github.com/repos/anaxonda/burrata/actions"
 HERE = Path(__file__).resolve().parent
 
 
+CUSTODY_JOB = "paired-custody-abi"
+SKIPPED_JOBS = frozenset({
+    "Checks (${{ matrix.os }})", "isolated-jammy-closure", "Select CI coverage",
+    "startup-compositor-smoke", "paired-populated-startup", "Frontend tests (ubuntu-22.04)",
+    "Browser extension checks", "paired-weston-prefix", "Direct resolver compatibility (ubuntu-22.04)",
+    "Linux configured bundle targets", "Linux installed live qualification", "isolated-jammy-cache-preflight",
+})
+
+
+class JobInventoryError(ValueError):
+    """Only fixed codes are allowed in the external verdict."""
+
+
+def inspect_jobs(page, run_id, sha):
+    jobs = page.get("jobs")
+    if (not isinstance(jobs, list) or type(page.get("total_count")) is not int
+            or page["total_count"] != len(jobs)):
+        raise JobInventoryError("invalid-job-inventory")
+    ids = set()
+    names = set()
+    selected = None
+    for job in jobs:
+        name, job_id = job.get("name"), job.get("id")
+        if not isinstance(name, str) or (name != CUSTODY_JOB and name not in SKIPPED_JOBS):
+            raise JobInventoryError("unexpected-job")
+        if (name in names or type(job_id) is not int or job_id <= 0 or job_id in ids
+                or type(job.get("run_id")) is not int or job["run_id"] != run_id
+                or job.get("head_sha") != sha
+                or type(job.get("run_attempt")) is not int or job["run_attempt"] != 1):
+            raise JobInventoryError("invalid-job-identity")
+        names.add(name)
+        ids.add(job_id)
+        if name == CUSTODY_JOB:
+            if job.get("status") != "in_progress" or job.get("conclusion") is not None:
+                raise JobInventoryError("inactive-custody-job")
+            selected = job_id
+        elif job.get("status") != "completed" or job.get("conclusion") != "skipped":
+            raise JobInventoryError("non-skipped-sibling")
+    if selected is None:
+        raise JobInventoryError("missing-custody-job")
+    return selected, names == SKIPPED_JOBS | {CUSTODY_JOB}
+
+
+def bind_jobs(read_page, run_id, sha, deadline, clock=time.monotonic, sleep=time.sleep):
+    bound_job = None
+    while clock() < deadline:
+        try:
+            page = read_page()
+        except TimeoutError as error:
+            raise JobInventoryError("job-inventory-timeout") from error
+        identity, complete = inspect_jobs(page, run_id, sha)
+        if bound_job is not None and identity != bound_job:
+            raise JobInventoryError("invalid-job-identity")
+        bound_job = identity
+        remaining = deadline - clock()
+        if remaining < 0:
+            break
+        if complete:
+            return identity
+        sleep(min(1, remaining))
+    raise JobInventoryError("job-inventory-timeout")
+
+
 def get_run(client, pin, expected):
     url = f"{ROOT}/runs/{pin['run']}"
     run = client.json(f"{url}/attempts/1", limit=128 * 1024)
@@ -38,7 +101,8 @@ def copy_archive(client, pin, dest):
 
 def main(dest):
     end = time.monotonic() + 240
-    client = Actions(os.environ.pop("GH_TOKEN"), lambda: end - time.monotonic())
+    token = os.environ.pop("GH_TOKEN")
+    client = Actions(token, lambda: end - time.monotonic())
     pins = json.loads((HERE / "pins.json").read_bytes())
     prefix, apps = pins["prefix"], pins["apps"]
     run_id = int(os.environ["GITHUB_RUN_ID"])
@@ -49,15 +113,13 @@ def main(dest):
         "path": ".github/workflows/ci.yml", "head_branch": "codex-paired-custody-abi-held",
         "event": "workflow_dispatch", "status": "in_progress",
     }.items()), "wrong custody run")
-    page = client.json(f"{ROOT}/runs/{run_id}/attempts/1/jobs?per_page=100", limit=256 * 1024)
-    jobs = page["jobs"]
-    active = [job for job in jobs if job["name"] == "paired-custody-abi"]
-    need(page["total_count"] == len(jobs) == 13 and len(active) == 1
-         and all(job["run_id"] == run_id and job["head_sha"] == sha and job["run_attempt"] == 1 for job in jobs)
-         and active[0]["status"] == "in_progress"
-         and all(job["conclusion"] == "skipped" for job in jobs if job not in active),
-         "custody route is not exclusive")
-    (dest / "job-id").write_text(str(active[0]["id"]))
+    deadline = time.monotonic() + 20
+    inventory_client = Actions(token, lambda: deadline - time.monotonic())
+    job_id = bind_jobs(
+        lambda: inventory_client.json(f"{ROOT}/runs/{run_id}/attempts/1/jobs?per_page=100", limit=256 * 1024),
+        run_id, sha, deadline,
+    )
+    (dest / "job-id").write_text(str(job_id))
     get_run(client, prefix, {prefix["job"]})
     get_run(client, apps, {apps["prepareJob"], apps["A"]["job"], apps["B"]["job"]})
     for label, pin, producer in (
@@ -69,4 +131,9 @@ def main(dest):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    destination = Path(sys.argv[1])
+    try:
+        main(destination)
+    except JobInventoryError as error:
+        (destination / "job-inventory-failure").write_text(str(error) + "\n")
+        raise
