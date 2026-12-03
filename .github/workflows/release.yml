@@ -12,6 +12,10 @@ on:
         type: string
         required: false
         default: ''
+      matched_startup:
+        description: Build the two exact non-publishing startup witness DEBs
+        type: boolean
+        default: false
       source_ref:
         description: Optional branch or commit for non-publishing qualification; blank requires current main
         type: string
@@ -53,6 +57,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && (inputs.tag || inputs.source_ref || 'main') || github.ref }}
           fetch-depth: 0
+          persist-credentials: ${{ !inputs.matched_startup }}
       - id: meta
         name: Validate source commit and package versions
         shell: bash
@@ -60,6 +65,8 @@ jobs:
           REQUESTED_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || (github.event_name == 'push' && github.ref_name || '') }}
           REQUESTED_SOURCE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.source_ref || '' }}
           WORKFLOW_EVENT: ${{ github.event_name }}
+          MATCHED_STARTUP: ${{ github.event_name == 'workflow_dispatch' && inputs.matched_startup || false }}
+          DEFER_AUDIO: ${{ inputs.defer_windows_audio_output || false }}
           EXTENSIONS_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.extensions_only || false }}
           LINUX_ONLY: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.linux_only) || false }}
         run: |
@@ -87,6 +94,17 @@ jobs:
           build_matrix='{"include":[{"target":"aarch64-apple-darwin","os":"macos-15","bundles":"dmg","label":"macos-arm64"},{"target":"x86_64-pc-windows-msvc","os":"windows-2022","bundles":"nsis","label":"windows-x64"},{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-22.04","bundles":"deb,rpm,appimage","label":"linux-x64"}]}'
           if [[ "$LINUX_ONLY" == true ]]; then
             build_matrix='{"include":[{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-22.04","bundles":"deb,rpm,appimage","label":"linux-x64"}]}'
+          fi
+          if [[ "$MATCHED_STARTUP" == true ]]; then
+            [[ "$GITHUB_REPOSITORY" == anaxonda/burrata && "$GITHUB_REF" == refs/heads/codex-matched-startup-release-held ]]
+            [[ "$WORKFLOW_EVENT:$GITHUB_RUN_ATTEMPT" == workflow_dispatch:1 ]]
+            [[ "$head_commit" == "$GITHUB_SHA" && "$head_commit" == "$GITHUB_WORKFLOW_SHA" && "$head_commit" == "$REQUESTED_SOURCE_REF" ]]
+            [[ "$LINUX_ONLY:$EXTENSIONS_ONLY:$DEFER_AUDIO" == true:false:false && -z "$REQUESTED_TAG" ]]
+            git merge-base --is-ancestor 9f40aa8e110f4ea00e308d12cbbc881ff5843dd8 "$head_commit"
+            test "$(git rev-parse a55b883a17757bf940560bfa0075d5b6d7e00b54^{tree})" = 5f4c1f166940d40cf1278faafe89ce452e1a98c5
+            test "$(git rev-parse 9f40aa8e110f4ea00e308d12cbbc881ff5843dd8^{tree})" = ba005c7a050e57bb83590c087b7d7770f02f7412
+            test "$(git diff --binary --full-index a55b883a17757bf940560bfa0075d5b6d7e00b54 9f40aa8e110f4ea00e308d12cbbc881ff5843dd8 | sha256sum | cut -d' ' -f1)" = 84e2fe6b1d429ead36042aa6f25a7fb1127cd6e002b4500ca69cadd47495967a
+            build_matrix='{"include":[{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-22.04","bundles":"deb","label":"startup-A","startup_arm":"A","commit":"a55b883a17757bf940560bfa0075d5b6d7e00b54","tree":"5f4c1f166940d40cf1278faafe89ce452e1a98c5"},{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-22.04","bundles":"deb","label":"startup-B","startup_arm":"B","commit":"9f40aa8e110f4ea00e308d12cbbc881ff5843dd8","tree":"ba005c7a050e57bb83590c087b7d7770f02f7412"}]}'
           fi
           package_version="$(node -p "require('./package.json').version")"
           tauri_version="$(node -e "console.log(require('./src-tauri/tauri.conf.json').version)")"
@@ -141,11 +159,11 @@ jobs:
           python3 scripts/release/extension_version_guard.py "${args[@]}"
 
       - uses: dtolnay/rust-toolchain@stable
-        if: steps.meta.outputs.extensions_only != 'true'
+        if: steps.meta.outputs.extensions_only != 'true' && !inputs.matched_startup
         with:
           components: rustfmt
       - uses: Swatinem/rust-cache@v2
-        if: steps.meta.outputs.extensions_only != 'true'
+        if: steps.meta.outputs.extensions_only != 'true' && !inputs.matched_startup
         with:
           workspaces: |
             scripts/matching-audit -> target
@@ -154,7 +172,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/codex/integration-') || startsWith(github.ref, 'refs/tags/') }}
           cache-on-failure: true
       - name: Check playback matching before desktop builds
-        if: steps.meta.outputs.extensions_only != 'true'
+        if: steps.meta.outputs.extensions_only != 'true' && !inputs.matched_startup
         run: python3 scripts/check_playback_matching.py
 
   build:
@@ -167,15 +185,32 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.prepare.outputs.commit }}
+          ref: ${{ matrix.commit || needs.prepare.outputs.commit }}
+          persist-credentials: ${{ !matrix.startup_arm }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: matrix.startup_arm
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .matched-workflow
+          persist-credentials: false
+      - name: Bind exact matched startup source
+        if: matrix.startup_arm
+        env:
+          SOURCE_COMMIT: ${{ matrix.commit }}
+          SOURCE_TREE: ${{ matrix.tree }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          sha256sum --strict -c .matched-workflow/scripts/release/matched-startup-source.sha256
       - uses: actions/setup-node@v6
         with:
           node-version: '24.21.0'
-          cache: npm
+          cache: ${{ !matrix.startup_arm && 'npm' || '' }}
+          package-manager-cache: ${{ !matrix.startup_arm }}
       - uses: actions/setup-python@v6
         id: python
         with:
-          python-version: '3.13'
+          python-version: ${{ matrix.startup_arm && '3.13.11' || '3.13' }}
       - name: Require the intended native runner architecture
         if: runner.os != 'Windows'
         env:
@@ -192,13 +227,21 @@ jobs:
         shell: pwsh
         run: if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw "Expected AMD64 runner, got $env:PROCESSOR_ARCHITECTURE" }
       - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !matrix.startup_arm }}
         with:
           targets: ${{ matrix.target }}
           components: rustfmt
       - uses: mozilla-actions/sccache-action@v0.0.9
+        if: ${{ !matrix.startup_arm }}
+      - name: Select pinned Rust for matched startup
+        if: matrix.startup_arm
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --target x86_64-unknown-linux-gnu
+          printf 'RUSTUP_TOOLCHAIN=1.100.1\n' >> "$GITHUB_ENV"
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
       - uses: Swatinem/rust-cache@v2
+        if: ${{ !matrix.startup_arm }}
         with:
           workspaces: . -> src-tauri/target
           shared-key: "ci-release-${{ runner.os }}-${{ runner.arch }}"
@@ -210,7 +253,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential cmake curl dbus-x11 file gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav libasound2-dev libdbus-1-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev nasm patchelf perl pulseaudio pulseaudio-utils rpm libfuse2 xvfb
       - name: Prepare and validate the Linux AppImage runtime
-        if: runner.os == 'Linux'
+        if: ${{ !matrix.startup_arm && (runner.os == 'Linux') }}
         run: |
           python3 scripts/release/prepare-appimage-config.py --output .cache/appimage-config.json
           python3 scripts/release/finalize-appimage.py --prepare-only
@@ -232,12 +275,14 @@ jobs:
       - name: Check pinned media source-build contract
         run: python3 scripts/release/test-media-build-contract.py
       - name: Restore verified prepared tool runtimes
+        if: ${{ !matrix.startup_arm }}
         id: prepared-tools-cache
         uses: actions/cache/restore@v4
         with:
           path: .cache/prepared-tool-resources/${{ matrix.target }}
           key: prepared-tools-v1-${{ matrix.target }}-${{ hashFiles('scripts/release/locked-tools.json', 'scripts/release/prepare-tools.py', 'scripts/release/verify-media-tool-build.py', 'scripts/release/build-*-media-tools.py', 'scripts/release/build-media-tools-common.py', 'scripts/release/test-media-tools.py') }}
       - name: Restore hash-locked media source archives
+        if: ${{ !matrix.startup_arm }}
         id: media-sources-cache
         uses: actions/cache/restore@v4
         with:
@@ -274,18 +319,19 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: python3 scripts/release/verify-media-tool-build.py ${{ matrix.target }}
       - name: Save verified prepared tool runtimes
-        if: success() && steps.verify-media-tools.outcome == 'success' && steps.prepared-tools-cache.outputs.cache-hit != 'true'
+        if: ${{ !matrix.startup_arm && (success() && steps.verify-media-tools.outcome == 'success' && steps.prepared-tools-cache.outputs.cache-hit != 'true') }}
         uses: actions/cache/save@v4
         with:
           path: .cache/prepared-tool-resources/${{ matrix.target }}
           key: prepared-tools-v1-${{ matrix.target }}-${{ hashFiles('scripts/release/locked-tools.json', 'scripts/release/prepare-tools.py', 'scripts/release/verify-media-tool-build.py', 'scripts/release/build-*-media-tools.py', 'scripts/release/build-media-tools-common.py', 'scripts/release/test-media-tools.py') }}
       - name: Save hash-locked media source archives
-        if: success() && steps.verify-media-tools.outcome == 'success' && steps.media-sources-cache.outputs.cache-hit != 'true'
+        if: ${{ !matrix.startup_arm && (success() && steps.verify-media-tools.outcome == 'success' && steps.media-sources-cache.outputs.cache-hit != 'true') }}
         uses: actions/cache/save@v4
         with:
           path: .cache/media-tool-sources
           key: media-source-v1-${{ matrix.target }}-${{ hashFiles('scripts/release/locked-tools.json') }}
       - name: Add prepared media tools to PATH for native tests
+        if: ${{ !matrix.startup_arm }}
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
@@ -319,27 +365,34 @@ jobs:
           node scripts/build_mcp.mjs
           bash scripts/release/prepare-native-resources.sh
       - name: Audit source and contracts
+        if: ${{ !matrix.startup_arm }}
         shell: bash
         run: |
           python3 scripts/test_audit_secrets.py
           python3 scripts/audit_secrets.py
           python3 scripts/check_contracts.py
       - run: npm run check
+        if: ${{ !matrix.startup_arm }}
       - run: npm test
+        if: ${{ !matrix.startup_arm }}
       - run: npm run test:extension
+        if: ${{ !matrix.startup_arm }}
       - name: Provider worker and private auth protocol fixtures
+        if: ${{ !matrix.startup_arm }}
         run: node --test scripts/provider-session-worker.test.mjs scripts/youtube-session-worker.test.mjs scripts/provider-session-auth-cache.test.mjs
       - run: npm run test:mcp
+        if: ${{ !matrix.startup_arm }}
       - run: npm run test:player
+        if: ${{ !matrix.startup_arm }}
       - name: Check isolated launcher boundaries
-        if: runner.os == 'Linux'
+        if: ${{ !matrix.startup_arm && (runner.os == 'Linux') }}
         shell: bash
         run: |
           bash scripts/dev/tests/process-profile-guard.test.sh
           bash scripts/dev/tests/automation-ready.test.sh
           bash scripts/dev/tests/isolated-music-root.test.sh
       - name: Check playback recovery and full-track measurement regressions
-        if: runner.os == 'Linux'
+        if: ${{ !matrix.startup_arm && (runner.os == 'Linux') }}
         timeout-minutes: 5
         env:
           RUSTC_WRAPPER: sccache
@@ -350,6 +403,7 @@ jobs:
           cargo run --locked --target-dir scripts/playback-core-audit/target --manifest-path scripts/playback-core-audit/Cargo.toml
           python3 scripts/performance/playback_stream_faults.py --ffmpeg "src-tauri/resources/tools/${{ matrix.target }}/ffmpeg" --output .cache/playback-stream-faults.json
       - run: cargo test --workspace --locked
+        if: ${{ !matrix.startup_arm }}
         timeout-minutes: 45
         # Public-provider qualification is an explicit live run. Unit fixtures
         # must not fall through to YouTube when they exercise fake helpers.
@@ -364,6 +418,7 @@ jobs:
           BURRATA_DIRECT_YOUTUBE: '0'
           BURRATA_BANDCAMP_PLAYBACK: '0'
       - name: Decode deterministic native playback fixture without audio hardware
+        if: ${{ !matrix.startup_arm }}
         # Run after cargo test with matching env/features to reuse the compiled lib test binary.
         env:
           RUSTC_WRAPPER: sccache
@@ -375,7 +430,7 @@ jobs:
           BURRATA_BANDCAMP_PLAYBACK: '0'
         run: python3 scripts/release/test-native-playback-contract.py
       - name: Verify continuous audio across repeated interrupted reads
-        if: runner.os != 'Windows'
+        if: ${{ !matrix.startup_arm && (runner.os != 'Windows') }}
         timeout-minutes: 20
         env:
           RUSTC_WRAPPER: sccache
@@ -384,7 +439,7 @@ jobs:
           BURRATA_TEST_FFMPEG: ${{ github.workspace }}/src-tauri/resources/tools/${{ matrix.target }}/ffmpeg
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib webview_audio_transport::progressive::tests::ffmpeg_decodes_complete_pcm_across_two_interruptions_and_a_denied_range -- --ignored --exact
       - name: Qualify linked public Bandcamp playback before packaging
-        if: runner.os == 'Linux'
+        if: ${{ !matrix.startup_arm && (runner.os == 'Linux') }}
         timeout-minutes: 20
         env:
           # This debug resolver test needs the same worker stack as the suite above.
@@ -397,27 +452,35 @@ jobs:
           BURRATA_DIRECT_YOUTUBE: '0'
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib playback_sources::tests::live_bandcamp_sketches_import_resolves_without_changing_identity -- --ignored --exact --nocapture
       - name: Show sccache stats
-        if: always()
+        if: ${{ !matrix.startup_arm && (always()) }}
         run: sccache --show-stats
       - name: Build native installer
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          MATCHED_ARM: ${{ matrix.startup_arm }}
           BUNDLES: ${{ matrix.bundles }}
           # Built-in AcoustID application key (identifies Burrata, not a user);
           # empty when the secret is unset, which leaves only user-supplied keys.
-          BURRATA_ACOUSTID_CLIENT_KEY: ${{ secrets.BURRATA_ACOUSTID_CLIENT_KEY }}
+          BURRATA_ACOUSTID_CLIENT_KEY: ${{ !matrix.startup_arm && secrets.BURRATA_ACOUSTID_CLIENT_KEY || '' }}
         run: |
           extra=()
+          if [[ -n "$MATCHED_ARM" ]]; then
+            [[ "$TARGET:$BUNDLES" == x86_64-unknown-linux-gnu:deb ]]
+            test -z "${BURRATA_HELD_STARTUP_SURFACE+x}${BURRATA_HELD_FRAME_WITNESS_SOCKET+x}"
+            npm run tauri -- build --target "$TARGET" --bundles deb --features held-startup-observer -- --locked
+            exit
+          fi
           if [[ "$TARGET" = x86_64-unknown-linux-gnu ]]; then
             test -s .cache/appimage-config.json
             extra=(--config "$PWD/.cache/appimage-config.json")
           fi
           npm run tauri -- build --target "$TARGET" --bundles "$BUNDLES" "${extra[@]}"
       - name: Finalize isolated AppImage runtime
-        if: runner.os == 'Linux'
+        if: ${{ !matrix.startup_arm && (runner.os == 'Linux') }}
         run: python3 scripts/release/finalize-appimage.py --bundle-dir src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage
       - name: Smoke-test the installed desktop artifact
+        if: ${{ !matrix.startup_arm }}
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
@@ -436,14 +499,14 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ] && [ "$DEFER_WINDOWS_AUDIO_OUTPUT" = "true" ]; then smoke_extra+=(--defer-windows-audio-output); fi
           python3 scripts/release/smoke-installed.py --installer "$installer" --evidence .cache/release-smoke-evidence.json "${smoke_extra[@]}"
       - name: Smoke-test the AppImage launcher and bundled Native audio
-        if: runner.os == 'Linux'
+        if: ${{ !matrix.startup_arm && (runner.os == 'Linux') }}
         shell: bash
         run: |
           installer="$(find src-tauri/target/x86_64-unknown-linux-gnu/release/bundle -type f -name '*.AppImage' -print -quit)"
           test -n "$installer"
           python3 scripts/release/smoke-installed.py --installer "$installer" --evidence .cache/appimage-smoke-evidence.json
       - uses: actions/upload-artifact@v7
-        if: always() && hashFiles('.cache/release-smoke-evidence.json') != ''
+        if: ${{ !matrix.startup_arm && (always() && hashFiles('.cache/release-smoke-evidence.json') != '') }}
         with:
           name: smoke-evidence-${{ matrix.label }}-${{ needs.prepare.outputs.commit }}
           path: |
@@ -453,6 +516,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
       - name: Collect installers, provenance, and checksums
+        if: ${{ !matrix.startup_arm }}
         shell: bash
         env:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
@@ -461,13 +525,14 @@ jobs:
           LABEL: ${{ matrix.label }}
         run: bash scripts/release/collect-artifacts.sh
       - uses: actions/upload-artifact@v7
+        if: ${{ !matrix.startup_arm }}
         with:
           name: burrata-${{ matrix.label }}-${{ needs.prepare.outputs.commit }}
           path: release-artifacts/
           if-no-files-found: error
           retention-days: 30
       - name: Upload DEB only for manual Linux qualification
-        if: success() && github.event_name == 'workflow_dispatch' && runner.os == 'Linux'
+        if: ${{ !matrix.startup_arm && (success() && github.event_name == 'workflow_dispatch' && runner.os == 'Linux') }}
         uses: actions/upload-artifact@v7
         with:
           name: native-playback-deb-${{ needs.prepare.outputs.commit }}
@@ -476,7 +541,7 @@ jobs:
           retention-days: 7
           compression-level: 0
       - name: Preserve installer for smoke diagnostics on failure
-        if: failure()
+        if: ${{ !matrix.startup_arm && (failure()) }}
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
@@ -491,17 +556,32 @@ jobs:
             x86_64-unknown-linux-gnu) find "$bundle_dir" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -exec cp {} "$destination/" \; 2>/dev/null || true ;;
           esac
       - uses: actions/upload-artifact@v7
-        if: failure()
+        if: ${{ !matrix.startup_arm && (failure()) }}
         with:
           name: debug-installer-${{ matrix.label }}-${{ needs.prepare.outputs.commit }}
           path: .cache/debug-installer/*
           if-no-files-found: ignore
           retention-days: 7
           compression-level: 0
+      - name: Record matched startup build provenance
+        if: matrix.startup_arm
+        env:
+          ARM: ${{ matrix.startup_arm }}
+          SOURCE_COMMIT: ${{ matrix.commit }}
+          SOURCE_TREE: ${{ matrix.tree }}
+        run: python3 .matched-workflow/scripts/release/matched-startup-receipt.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: matrix.startup_arm
+        with:
+          name: matched-startup-deb-${{ matrix.startup_arm }}-${{ matrix.commit }}
+          path: ${{ runner.temp }}/matched-startup/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
 
   rpm-installed:
     needs: [prepare, build]
-    if: needs.prepare.outputs.extensions_only != 'true'
+    if: needs.prepare.outputs.extensions_only != 'true' && !inputs.matched_startup
     uses: ./.github/workflows/qualify-rpm.yml
     permissions:
       contents: read
