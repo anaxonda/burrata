@@ -143,3 +143,57 @@ pub(crate) fn readiness_snapshot() -> Option<std::collections::BTreeMap<&'static
             .collect(),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    // The opt-in is process-local, so exercise both values in fresh test processes.
+    #[test]
+    fn readiness_source_gate() {
+        match std::env::var("BURRATA_READINESS_TEST_CHILD").as_deref() {
+            Ok("disabled") => {
+                assert!(readiness_init_script().is_empty());
+                record_readiness("shell.mounted", "passed");
+                assert!(readiness_snapshot().is_none());
+            }
+            Ok("enabled") => {
+                assert!(readiness_init_script().contains("window===window.top"));
+                assert!(readiness_snapshot().unwrap().is_empty());
+                record_readiness("unexpected-phase", "passed");
+                record_readiness("shell.mounted", "unexpected-status");
+                assert!(readiness_snapshot().unwrap().is_empty());
+                record_readiness("shell.mounted", "passed");
+                record_readiness("hydration", "started");
+                assert_eq!(readiness_snapshot().unwrap()["hydration"], "started");
+                record_readiness("hydration", "refused");
+                record_readiness("hydration", "started");
+                record_readiness("hydration", "passed");
+                assert_eq!(
+                    readiness_snapshot().unwrap(),
+                    std::collections::BTreeMap::from([
+                        ("hydration", "refused"),
+                        ("shell.mounted", "passed"),
+                    ])
+                );
+            }
+            _ => {
+                for (case, setting) in [("disabled", "0"), ("enabled", "1")] {
+                    let result = Command::new(std::env::current_exe().unwrap())
+                        .args(["--exact", "startup_phases::tests::readiness_source_gate"])
+                        .env("BURRATA_READINESS_TEST_CHILD", case)
+                        .env("BURRATA_READINESS_DIAGNOSTIC", setting)
+                        .output()
+                        .unwrap();
+                    assert!(
+                        result.status.success()
+                            && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                        "readiness subprocess {case} did not pass: {}",
+                        String::from_utf8_lossy(&result.stdout)
+                    );
+                }
+            }
+        }
+    }
+}
