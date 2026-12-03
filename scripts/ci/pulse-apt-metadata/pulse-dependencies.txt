@@ -1,0 +1,10 @@
+build-essential=12.9ubuntu3
+meson=0.61.2-1
+ninja-build=1.10.1-1
+pkg-config=0.29.2-1ubuntu3
+python3=3.10.6-1~22.04.1
+patch=2.7.6-7build2
+libltdl-dev=2.4.6-15build2
+libsndfile1-dev=1.0.31-2ubuntu0.3
+m4=1.4.18-5ubuntu2
+libc6-dev=2.35-0ubuntu3.18

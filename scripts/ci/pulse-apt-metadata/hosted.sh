@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "${GITHUB_ACTIONS:-}" == true && "${BURRATA_PULSE_CARRIER_REVIEWED:-}" == 1 &&
+   "${GITHUB_REPOSITORY:-}" == anaxonda/burrata && "${GITHUB_EVENT_NAME:-}" == workflow_dispatch &&
+   "${GITHUB_REF:-}" == refs/heads/codex-pulse-apt-metadata-held && "${GITHUB_JOB:-}" == pulse-apt-metadata &&
+   "${GITHUB_RUN_ATTEMPT:-}" == 1 && "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ &&
+   "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ && "${GITHUB_WORKFLOW_SHA:-}" == "$GITHUB_SHA" &&
+   "${PULSE_EXPECTED_SHA:-}" == "$GITHUB_SHA" && "$(git rev-parse HEAD)" == "$GITHUB_SHA" &&
+   "${RUNNER_OS:-}" == Linux && "${RUNNER_ARCH:-}" == X64 ]]
+umask 077
+pins="$(cd "$(dirname "$0")" && pwd)"
+(cd "$pins" && sha256sum --strict --quiet -c PAYLOAD.SHA256)
+[[ "$(df -PB1 "$RUNNER_TEMP" | awk 'NR==2{print $4}')" -ge 4000000000 ]]
+image=docker.io/library/ubuntu@sha256:b682e31336cc8e0a73ed91ab32b7a95e32591c5ff09994490a20accf9b3600f9
+timeout --kill-after=10s 90s docker pull --platform linux/amd64 "$image" >/dev/null
+[[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == linux/amd64 ]]
+name="burrata-pulse-${GITHUB_RUN_ID}-1"
+scratch="$(mktemp -d "$RUNNER_TEMP/burrata-pulse.XXXXXXXX")"
+cid=
+create_attempted=false
+collect() {
+  if [[ -z "$cid" ]]; then
+    if [[ "$create_attempted" == false ]]; then return 0; fi
+    local discovered
+    discovered="$(timeout --kill-after=3s 10s docker ps -aq --no-trunc \
+      --filter "name=^/$name$" --filter "label=burrata.pulse.custody=$GITHUB_RUN_ID-1")" || return
+    [[ "$discovered" =~ ^[0-9a-f]{64}$ ]] || return 1
+    cid="$discovered"
+  fi
+  timeout --kill-after=3s 15s docker rm -f "$cid" >/dev/null || return
+  local remaining
+  remaining="$(timeout --kill-after=3s 10s docker ps -aq --no-trunc --filter "id=$cid")" || return
+  [[ -z "$remaining" ]] || return 1
+  cid=
+  create_attempted=false
+}
+finish() {
+  if collect; then
+    rm -rf -- "$scratch"
+  else
+    echo 'Pulse exact container collection unverified; retained private scratch' >&2
+    exit 1
+  fi
+}
+trap finish EXIT
+trap 'exit 1' INT TERM
+[[ -z "$(docker ps -aq --filter "name=^/$name$")" ]]
+create_attempted=true
+timeout --kill-after=3s 15s docker create --cidfile "$scratch/cid" \
+  --pull never --name "$name" --label "burrata.pulse.custody=$GITHUB_RUN_ID-1" --platform linux/amd64 \
+  --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 1g --cpus 2 \
+  --tmpfs /tmp:rw,nosuid,nodev,size=32m --tmpfs /scratch:rw,nosuid,nodev,size=384m \
+  --mount "type=bind,src=$pins,dst=/pins,readonly" \
+  --mount type=bind,src=/etc/ssl/certs/ca-certificates.crt,dst=/ubuntu-ca.crt,readonly \
+  --env BURRATA_PULSE_PREFLIGHT_ADMITTED=1 "$image" /bin/bash /pins/simulate.sh >/dev/null
+candidate="$(cat "$scratch/cid")"
+[[ "$candidate" =~ ^[0-9a-f]{64}$ && "$(docker inspect --format '{{.Id}} {{.Name}}' "$candidate")" == "$candidate /$name" ]]
+cid="$candidate"
+timeout --kill-after=10s 240s docker start -a "$cid" 2>&1 | head -c 131073 > "$scratch/capture"
+[[ "$(wc -c < "$scratch/capture")" -le 131072 ]]
+collect
+python3 -B "$pins/project.py" "$scratch/capture" "$GITHUB_SHA" "$GITHUB_RUN_ID" > "$scratch/receipt"
+mv -- "$scratch/receipt" "$RUNNER_TEMP/pulse-apt-metadata-receipt.json"
