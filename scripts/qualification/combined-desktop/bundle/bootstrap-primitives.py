@@ -129,7 +129,8 @@ def probe_tools(port, token):
 
 def stop(child, whole_group=False):
     if whole_group and child.poll() is None:
-        child.stdin.close()
+        if child.stdin is not None:
+            child.stdin.close()
         try:
             child.wait(timeout=1)
         except subprocess.TimeoutExpired:

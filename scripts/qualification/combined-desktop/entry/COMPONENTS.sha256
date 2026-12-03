@@ -1,2 +1,2 @@
-5edf4b4e48d7215d2ed57d2e522a803eca55f6e7be5492dfbdc29c585e57c30e  observe-producer.sh
-b4686f41ace44d12b0092bc0bdd98f8322c55b78957d1f2acd023b543ae27ffa  transfer_admission.py
+d122b4955762c1e85a3dcc73e8b344b99caa45ceaaf6918f00fc90813b0e30d0  ./observe-producer.sh
+b4686f41ace44d12b0092bc0bdd98f8322c55b78957d1f2acd023b543ae27ffa  ./transfer_admission.py

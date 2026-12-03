@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+[[ "${BURRATA_STARTUP_DIAGNOSTIC_APPROVED:-}" == 1 ]]
 [[ "${BURRATA_COMBINED_HOSTED_REVIEW_APPROVED:-}" == 1 &&
    "${BURRATA_DESCRIPTION_HELD_REVIEW_APPROVED:-}" == 1 &&
    "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == workflow_dispatch &&
@@ -45,6 +46,7 @@ env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$HOME" \
   GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
   GITHUB_WORKFLOW_SHA="$GITHUB_WORKFLOW_SHA" GITHUB_WORKFLOW_REF="$GITHUB_WORKFLOW_REF" \
   BURRATA_COMBINED_HOSTED_REVIEW_APPROVED=1 BURRATA_DESCRIPTION_HELD_REVIEW_APPROVED=1 \
+  BURRATA_STARTUP_DIAGNOSTIC_APPROVED=1 \
   DOWNLOADS_PRODUCT="$product_dir" \
   bash "$bundle/prepare-package.sh" "$stage/package.zip" "$stage/run.json" "$stage/artifact.json" \
   "$template" "$template_digest" > "$stage/projected.json" || status=$?

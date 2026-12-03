@@ -64,7 +64,7 @@ class OwnedSession:
         if not self.owns_session():
             raise ValueError("Listener owner")
         common.probe_tools(self.port, token)
-        tools = {"playback_state", "download_jobs", "inspect_playback_layout"}
+        tools = {"playback_state", "download_jobs", "inspect_playback_layout", "get_app_status"}
         if "youtubeDescription" in self.route_actors:
             tools.add("inspect_search_ui")
         if self.route_actors.keys() & {"toast", "trackInfo"}:

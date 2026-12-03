@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+[[ "${BURRATA_STARTUP_DIAGNOSTIC_APPROVED:-}" == 1 ]]
 [[ "${BURRATA_COMBINED_HOSTED_REVIEW_APPROVED:-}" == 1 && "${GITHUB_ACTIONS:-}" == true &&
    "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && "${GITHUB_RUN_ATTEMPT:-}" == 1 ]]
 [[ "$#" == 5 && "$5" =~ ^[0-9a-f]{64}$ ]]
@@ -93,5 +94,7 @@ projected="$(cat "$stage/projected.json")"
 remove_package_stage
 test ! -e "$stage"
 trap - EXIT INT TERM
-if [[ -n "$projected" ]]; then printf '%s\n' "$projected"; fi
+if [[ -n "$projected" ]]; then
+  jq -ce '.host.packageScratchRemoved = true' <<<"$projected"
+fi
 exit "$status"

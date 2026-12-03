@@ -4,6 +4,7 @@ umask 077
 cd -- "$(dirname -- "$0")"
 sha256sum --check --strict COMPONENTS.sha256 >&2
 runtime_max=155
+[[ "${BURRATA_STARTUP_DIAGNOSTIC_APPROVED:-}" == 1 ]]
 # Disabled until the exact hosted workflow receives execution approval.
 [[ "${BURRATA_COMBINED_HOSTED_REVIEW_APPROVED:-}" == 1 && "${GITHUB_ACTIONS:-}" == true &&
    "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && "${GITHUB_RUN_ATTEMPT:-}" == 1 ]]
@@ -109,7 +110,7 @@ mkdir -p "$stage/input/scripts/release"
 test "$(findmnt -T "$payload" -n -o FSTYPE)" = ext4
 cp -- "$combined_pins" "$stage/input/combined-pins.json"
 cp -- observe.py receipt.schema.json downloads_lane.py owned_session.py packaged_driver.py \
-  private_actor.py startup-projector.py bootstrap-primitives.py runtime-hash.py downloads-route.py \
+  startup_diagnostic.py private_actor.py startup-projector.py bootstrap-primitives.py runtime-hash.py downloads-route.py \
   downloads.py panel-owner.py downloads-render-actor.py downloads-status-description.py mcp-client.py "$stage/input/"
 cp -- actor_admission.py track-info-contract.py owned_paint.py main-ui-capture.py scroll-capture.py scroll-paint.py "$stage/input/"
 cp -r -- routes "$stage/input/routes"
@@ -284,8 +285,8 @@ set -e
 systemctl --user stop "$unit" >/dev/null 2>&1 || true
 if ! confirm_stage_collection; then exit 1; fi
 projected=
-if [[ "$result" == 0 || "$result" == 124 ]]; then
-  projected="$(/usr/bin/python3 -B "$PWD/select_provisional.py" "$stage/combined-provisional.json" "$combined_pins" "$result")" || result=1
+if [[ "$result" == 0 ]]; then
+  projected="$(/usr/bin/python3 -B "$PWD/startup_diagnostic.py" "$stage/combined-provisional.json" "$combined_pins")" || result=1
 fi
 cleanup_stage
 test ! -e "$stage"
@@ -294,7 +295,4 @@ trap - EXIT INT TERM
 ( set -o noclobber; printf 'collected\n' > "$collection_marker" )
 if [[ -z "$projected" ]]; then exit "$((result == 0 ? 1 : result))"; fi
 printf 'Owned transient unit collected and disk stage removed.\n' >&2
-finalize_status=0
-printf '%s' "$projected" | /usr/bin/python3 -B "$PWD/finalize.py" /dev/stdin "$combined_pins" collected || finalize_status=$?
-if [[ "$result" == 124 ]]; then exit 124; fi
-exit "$finalize_status"
+printf '%s\n' "$projected"
