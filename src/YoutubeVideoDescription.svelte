@@ -9,7 +9,7 @@
     lookup: YoutubeDescriptionLookup;
   } = $props();
 
-  let state = $state<"closed" | "loading" | "available" | "missing" | "timeout" | "unavailable">("closed");
+  let descriptionStatus = $state<"closed" | "loading" | "available" | "missing" | "timeout" | "unavailable">("closed");
   let text = $state("");
   let release: (() => void) | undefined;
 
@@ -18,19 +18,19 @@
     release = undefined;
     text = "";
     if (!event.currentTarget.open) {
-      state = "closed";
+      descriptionStatus = "closed";
       return;
     }
     const supplied = boundedDescription(existing);
     if (supplied !== null) {
       text = supplied;
-      state = "available";
+      descriptionStatus = "available";
       return;
     }
-    state = "loading";
+    descriptionStatus = "loading";
     release = lookup(videoId, reply => {
       text = reply.kind === "available" ? reply.text : "";
-      state = reply.kind;
+      descriptionStatus = reply.kind;
     });
   }
 
@@ -39,12 +39,12 @@
 
 <details ontoggle={toggle}>
   <summary aria-label={`Video description for ${title}`}>Video description</summary>
-  {#if state === "available"}
+  {#if descriptionStatus === "available"}
     <p>{text}</p>
-  {:else if state !== "closed"}
-    <p role="status">{state === "loading" ? "Loading description…" :
-      state === "missing" ? "No description available." :
-      state === "timeout" ? "Description timed out. Close and reopen to retry." : "Could not load the description."}</p>
+  {:else if descriptionStatus !== "closed"}
+    <p role="status">{descriptionStatus === "loading" ? "Loading description…" :
+      descriptionStatus === "missing" ? "No description available." :
+      descriptionStatus === "timeout" ? "Description timed out. Close and reopen to retry." : "Could not load the description."}</p>
   {/if}
 </details>
 
