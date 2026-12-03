@@ -1,10 +1,12 @@
 """One supervisor-owned launch of the verified stock executable."""
-from hashlib import sha256
 import json
+import os
 from pathlib import Path
+import stat
 import sys
 from types import SimpleNamespace
 import time
+from urllib.parse import urlsplit
 
 import adapter
 import fixture
@@ -26,6 +28,49 @@ def app_identity(executable):
     if len(matches) != 1:
         raise ValueError("missing or ambiguous private app")
     return matches[0]
+
+
+def owned_listener(discovery, executable, proc=Path("/proc"), identify=app_identity):
+    """Bind the exact private app's socket inode before accepting any response."""
+    with os.fdopen(os.open(discovery, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+            raise ValueError("unowned discovery")
+        raw = stream.read(4097)
+    if len(raw) > 4096:
+        raise ValueError("oversized discovery")
+    endpoint = urlsplit(json.loads(raw)["url"])
+    if (endpoint.scheme != "http" or endpoint.hostname != "127.0.0.1" or endpoint.port is None
+            or endpoint.username is not None or endpoint.password is not None):
+        raise ValueError("unexpected discovery endpoint")
+    app = identify(executable)
+    local = f"0100007F:{endpoint.port:04X}"
+    rows = [line.split() for line in (proc / "net/tcp").read_text().splitlines()[1:]]
+    sockets = {row[9] for row in rows if len(row) > 9 and row[1] == local and row[3] == "0A"}
+    if len(sockets) != 1 or "0" in sockets:
+        raise ValueError("ambiguous discovery listener")
+    inode = next(iter(sockets))
+    owned = False
+    for fd in (proc / app[0] / "fd").iterdir():
+        try:
+            if os.readlink(fd) == f"socket:[{inode}]":
+                owned = True
+        except FileNotFoundError:
+            continue
+    if not owned or identify(executable) != app:
+        raise ValueError("listener does not belong to the private app")
+    return app, inode, (info.st_dev, info.st_ino), raw
+
+
+def guarded_automation(call, executable):
+    def guarded(discovery, name, arguments, timeout):
+        identity = owned_listener(discovery, executable)
+        snapshot = SimpleNamespace(read_text=lambda **_: identity[3].decode("utf-8"))
+        result = call(snapshot, name, arguments, timeout)
+        if owned_listener(discovery, executable) != identity:
+            raise ValueError("private endpoint changed during the request")
+        return result
+    return guarded
 
 
 def timing(harness, process, discovery, started, spawn_return):
@@ -77,6 +122,7 @@ def main(root, digest, executable, harness_path):
     started = time.monotonic()
     process = harness.launch_app(executable, env, root, headless_weston=True)
     spawn_return = (time.monotonic() - started) * 1000
+    harness.private_automation = guarded_automation(harness.private_automation, executable)
     result = timing(harness, process, discovery, started, spawn_return)
     result.update(profileSeedSha256=seed, fixtureRows=fixture.COUNT, functionalAction=False)
     if result["outcome"] == "ready-observed":

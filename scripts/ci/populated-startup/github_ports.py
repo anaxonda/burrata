@@ -272,9 +272,10 @@ class SystemdScope:
     def close_and_verify_empty(self):
         if not self.attempted:
             return True
-        self.ports.command("systemctl", "--user", "stop", self.unit, timeout=9, teardown=True)
+        checked(self.ports.command("systemctl", "--user", "stop", self.unit, timeout=9, teardown=True))
         state = self.unit_state()
-        if self.cgroup is None or state.get("ActiveState") not in ("inactive", "failed"):
+        if (self.cgroup is None or state.get("ActiveState") not in ("inactive", "failed")
+                or state.get("MainPID") != "0"):
             return False
         if state.get("ControlGroup") not in ("", "/" + str(self.cgroup.relative_to(CGROUP_ROOT))):
             return False
