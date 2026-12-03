@@ -55,7 +55,7 @@ jobs:
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
-    if: github.event_name != 'schedule' || github.ref == 'refs/heads/main'
+    if: github.ref != 'refs/heads/codex2-ad043f60-deb-custody-held' && (github.event_name != 'schedule' || github.ref == 'refs/heads/main')
     permissions:
       contents: read
       pull-requests: read
@@ -698,3 +698,53 @@ jobs:
           path: ${{ runner.temp }}/burrata-live-receipts/*.json
           if-no-files-found: error
           retention-days: 14
+
+
+  desktop-deb-custody:
+    name: Independent installed-DEB package custody
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'anaxonda/burrata' &&
+      github.ref == 'refs/heads/codex2-ad043f60-deb-custody-held' && github.run_attempt == 1 &&
+      inputs.live_only && inputs.linux_only && inputs.tests_only &&
+      inputs.test_filter && inputs.vitest_files &&
+      !inputs.full_matrix && !inputs.test_all_targets && !inputs.playback_redteam
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    env:
+      HARNESS: scripts/qualification/deb-custody
+      CUSTODY_MANIFEST: 31d06ce9e1c5072d2fcd218de6618c775d6554041b68dcc1022bf0d629c6a8b6
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact held DEB custody scripts
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$GITHUB_WORKFLOW_SHA"
+          test "$(sha256sum "$HARNESS/COMPONENTS.sha256" | cut -d' ' -f1)" = "$CUSTODY_MANIFEST"
+          (cd "$HARNESS" && sha256sum --check --strict --quiet COMPONENTS.sha256)
+      - name: Collect exact nonexecuting DEB custody once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CUSTODY_PINS_BASE64: ${{ inputs.vitest_files }}
+          CUSTODY_PINS_SHA256: ${{ inputs.test_filter }}
+          BURRATA_DEB_CUSTODY_APPROVED: '1'
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$CUSTODY_PINS_SHA256" =~ ^[0-9a-f]{64}$ && "${#CUSTODY_PINS_BASE64}" -le 6000 ]]
+          pins="$(mktemp "$RUNNER_TEMP/deb-custody-pins.XXXXXX")"
+          trap 'rm -f -- "$pins"' EXIT
+          printf '%s' "$CUSTODY_PINS_BASE64" | base64 --decode > "$pins"
+          bash "$HARNESS/custody-deb.sh" "$pins" "$CUSTODY_PINS_SHA256" > deb-custody.tmp
+          mv deb-custody.tmp deb-custody.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: burrata-deb-custody-receipt
+          path: deb-custody.json
+          if-no-files-found: error
+          retention-days: 7
