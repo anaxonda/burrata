@@ -55,7 +55,7 @@ jobs:
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
-    if: github.event_name != 'schedule' || github.ref == 'refs/heads/main'
+    if: github.ref != 'refs/heads/codex2-combined-desktop-custody-held' && (github.event_name != 'schedule' || github.ref == 'refs/heads/main')
     permissions:
       contents: read
       pull-requests: read
@@ -698,3 +698,57 @@ jobs:
           path: ${{ runner.temp }}/burrata-live-receipts/*.json
           if-no-files-found: error
           retention-days: 14
+
+  desktop-package-custody:
+    name: Independent desktop package custody
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'anaxonda/burrata' &&
+      github.ref == 'refs/heads/codex2-combined-desktop-custody-held' && github.run_attempt == 1 &&
+      inputs.live_only && inputs.linux_only && inputs.tests_only &&
+      inputs.test_filter && inputs.vitest_files &&
+      !inputs.full_matrix && !inputs.test_all_targets && !inputs.playback_redteam
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      HARNESS: scripts/qualification/combined-desktop-custody
+      CUSTODY_MANIFEST: 81c03e1dd6fbac91ffbecd8675d0dfed5669d7d732b8b3c15c71ef41802ceb30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify exact held custody carrier scripts
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$GITHUB_WORKFLOW_SHA"
+          test "$(sha256sum "$HARNESS/COMPONENTS.sha256" | cut -d' ' -f1)" = "$CUSTODY_MANIFEST"
+          (cd "$HARNESS" && sha256sum --check --strict --quiet COMPONENTS.sha256)
+      - name: Prepare Jammy custody tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap e2fsprogs python3-jsonschema squashfs-tools
+          test -x /usr/bin/unsquashfs
+          /usr/bin/python3 -c 'from jsonschema import Draft7Validator'
+      - name: Collect exact nonexecuting custody once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CUSTODY_PINS_BASE64: ${{ inputs.vitest_files }}
+          CUSTODY_PINS_SHA256: ${{ inputs.test_filter }}
+          BURRATA_DESKTOP_CUSTODY_APPROVED: '1'
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$CUSTODY_PINS_SHA256" =~ ^[0-9a-f]{64}$ && "${#CUSTODY_PINS_BASE64}" -le 12000 ]]
+          pins="$(mktemp "$RUNNER_TEMP/desktop-custody-pins.XXXXXX")"
+          trap 'rm -f -- "$pins"' EXIT
+          printf '%s' "$CUSTODY_PINS_BASE64" | base64 --decode > "$pins"
+          bash "$HARNESS/custody-preflight.sh" "$pins" "$CUSTODY_PINS_SHA256" > desktop-custody.tmp
+          mv desktop-custody.tmp desktop-custody.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: burrata-desktop-custody-receipt
+          path: desktop-custody.json
+          if-no-files-found: error
+          retention-days: 7
