@@ -49,6 +49,11 @@ for patch in weston-held-frame.patch smoke-observers.patch; do
   git -C "$scratch/src" apply --whitespace=error "$ci/startup-compositor-smoke/$patch"
 done
 
+stage=verified-archive-acquisition
+timeout --kill-after=10s 735s python3 -B "$here/acquire.py" \
+  "$here/verified-origins.json" "$scratch/verified-cache"
+chmod 0755 "$scratch/verified-cache"
+
 stage=immutable-image
 image=docker.io/library/ubuntu@sha256:b682e31336cc8e0a73ed91ab32b7a95e32591c5ff09994490a20accf9b3600f9
 timeout --kill-after=10s 90s docker pull --platform linux/amd64 "$image"
@@ -64,6 +69,7 @@ timeout --kill-after=15s 1920s docker run --rm --pull never --name "$name" --pla
   --mount "type=bind,src=$ci/isolated-jammy-closure,dst=/pins,readonly" \
   --mount "type=bind,src=$ci/startup-compositor-smoke,dst=/original-smoke,readonly" \
   --mount "type=bind,src=$here,dst=/smoke,readonly" \
+  --mount "type=bind,src=$scratch/verified-cache,dst=/verified-cache,readonly" \
   --mount "type=bind,src=$scratch/src,dst=/source,readonly" \
   --mount type=bind,src=/etc/ssl/certs/ca-certificates.crt,dst=/ubuntu-ca.crt,readonly \
   "$image" /bin/bash /smoke/install-and-smoke.sh

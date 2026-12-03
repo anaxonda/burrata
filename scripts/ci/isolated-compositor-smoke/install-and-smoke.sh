@@ -9,9 +9,16 @@ stage=approved-plan-match
 printf '%s  %s\n' 9f61dc697a8f8e75fae90ba76e769f4d675fb942b71910ed801ce755521a99cd /scratch/apt-plan | sha256sum -c -
 awk '/^Inst /' /scratch/apt-plan > /scratch/replayed-inst.txt
 cmp /smoke/approved-inst.txt /scratch/replayed-inst.txt
-stage=approved-dependency-acquisition
-timeout --kill-after=15s 1320s apt-get "${apt_opts[@]}" -y --download-only \
-  --no-remove --no-install-recommends install "${packages[@]}"
+stage=approved-cache-binding
+apt-get "${apt_opts[@]}" --print-uris --download-only -y --no-remove \
+  --no-install-recommends install "${packages[@]}" > /scratch/apt-uris
+awk -f /smoke/bind-cache.awk /smoke/signed-cache-map.tsv /scratch/apt-uris > /scratch/verified-copy.tsv
+while IFS=$'\t' read -r file size digest; do
+  from="/verified-cache/$digest.deb"
+  [[ -f "$from" && ! -L "$from" && "$(stat -c %s "$from")" == "$size" ]]
+  printf '%s  %s\n' "$digest" "$from" | sha256sum -c -
+  cp -- "$from" "/scratch/cache/archives/$file"
+done < /scratch/verified-copy.tsv
 stage=approved-dependency-install
 apt-get "${apt_opts[@]}" -y --no-download --no-remove --no-install-recommends install "${packages[@]}"
 stage=exact-final-dpkg
