@@ -13,6 +13,31 @@ import time
 from broker import clock_domain, numbers, stamp
 
 
+TERMINAL_REASONS = {
+    b"reason repaint-state": "repaint-state",
+    b"reason output-admission": "output-admission",
+    b"reason owner-view": "owner-view",
+    b"reason opaque-crop": "opaque-crop",
+    b"reason owner-lost": "owner-lost",
+    b"reason map-clock": "map-clock",
+    b"reason map-delivery": "map-delivery",
+    b"reason initial-damage": "initial-damage",
+    b"reason finish-admission": "finish-admission",
+}
+
+
+def packet_kind(data):
+    if data in TERMINAL_REASONS:
+        return TERMINAL_REASONS[data]
+    if data in (b"bootstrap", b"unmap", b"foreign-overlap", b"revoked"):
+        return data.decode()
+    if data.startswith(b"map "):
+        return "map"
+    if data.startswith(b"frame "):
+        return "frame"
+    return "unknown" if data else "eof"
+
+
 class Stream:
     def __init__(self):
         self.boot = False
@@ -85,6 +110,8 @@ def session(weston, client, outcome):
     children = []
     deadline = time.monotonic() + 12
     stream = Stream()
+    mode = "unmap" if outcome == b"unmap" else "foreign-overlap"
+    stage, first, received = "setup", "none", "none"
     with tempfile.TemporaryDirectory(prefix="weston-smoke-", dir=os.environ["RUNNER_TEMP"]) as directory:
         env = {"PATH": "/usr/bin:/bin", "HOME": directory, "XDG_RUNTIME_DIR": directory,
                "WAYLAND_DISPLAY": "private-smoke", "LANG": "C.UTF-8"}
@@ -101,12 +128,18 @@ def session(weston, client, outcome):
                 proc.stdin.flush()
 
             def packet():
+                nonlocal first, received
+                received = "none"
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not select.select([parent], [], [], remaining)[0]:
                     raise TimeoutError("missing-compositor-packet")
                 data, _, flags, _ = parent.recvmsg(180)
                 if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+                    received = "truncated"
                     raise ValueError("truncated-compositor-packet")
+                received = packet_kind(data)
+                if first == "none":
+                    first = received
                 return data, tick()
 
             def until(expected):
@@ -139,10 +172,13 @@ def session(weston, client, outcome):
                     if time.monotonic() >= deadline or compositor.poll() is not None:
                         raise RuntimeError("no-private-wayland-socket")
                     time.sleep(0.01)
+                stage = "blank"
                 command(owner, b"G")
                 until("blank")
+                stage = "useful"
                 command(owner, b"P")
                 until("useful")
+                stage = "requested-revocation"
                 if outcome == b"unmap":
                     command(owner, b"U")
                 else:
@@ -153,11 +189,17 @@ def session(weston, client, outcome):
                     if data == outcome:
                         break
                     stream.observe(data, observed)
+                stage = "terminal-revocation"
                 if packet()[0] != b"revoked" or packet()[0] != b"":
                     raise ValueError("unrevoked-frame-lease")
                 if owner.poll() is not None or compositor.poll() is not None:
                     raise RuntimeError("lease-process-ended-early")
                 return stream.ordinal
+            except Exception:
+                print(json.dumps({"compositorPacketFailure": {
+                    "session": mode, "stage": stage, "first": first, "received": received,
+                }}), file=sys.stderr, flush=True)
+                raise
             finally:
                 reap(children)
 

@@ -1,0 +1,126 @@
+--- a/libweston/backend-headless/held-frame-implementation.h
++++ b/libweston/backend-headless/held-frame-implementation.h
+@@ -163,19 +163,25 @@
+ 	char packet[180];
+ 	struct timespec observed;
+ 	int stride;
++	const char *diagnostic = NULL;
+ 
+ 	held_configure(f);
+ 	if (!f->active || f->failed)
+ 		return;
+-	if (f->pending || f->serial == HELD_FRAME_MAX || !held_process_current(f) ||
+-	    !output->image || pixman_image_get_format(output->image) != PIXMAN_x8r8g8b8 ||
++	if (f->pending || f->serial == HELD_FRAME_MAX || !held_process_current(f)) {
++		diagnostic = "reason repaint-state";
++		goto invalid;
++	}
++	if (!output->image || pixman_image_get_format(output->image) != PIXMAN_x8r8g8b8 ||
+ 	    base->compositor->presentation_clock != CLOCK_MONOTONIC ||
+ 	    wl_list_length(&base->compositor->output_list) != 1 ||
+ 	    base->x != 0 || base->y != 0 || base->current_scale != 1 ||
+ 	    base->transform != WL_OUTPUT_TRANSFORM_NORMAL ||
+ 	    pixman_image_get_width(output->image) < box.x2 ||
+-	    pixman_image_get_height(output->image) < box.y2)
+-		goto invalid;
++	    pixman_image_get_height(output->image) < box.y2) {
++		diagnostic = "reason output-admission";
++		goto invalid;
++	}
+ 
+ 	/* The paint list is front to back. Reject every intersecting view above Main,
+ 	 * even if its pixels might be transparent. */
+@@ -191,13 +197,21 @@
+ 			wl_client_get_credentials(wl_resource_get_client(surface->resource),
+ 						  &pid, &uid, &gid);
+ 			if (pid == f->pid && uid == f->uid) {
+-				if (covered && foreign && getenv("BURRATA_HELD_COMPOSITOR_SMOKE"))
+-					held_send(f, "foreign-overlap");
++				if (covered && foreign) {
++					if (getenv("BURRATA_HELD_COMPOSITOR_SMOKE"))
++						held_send(f, "foreign-overlap");
++					goto invalid;
++				}
+ 				if (owner || covered || !weston_view_is_mapped(view) ||
+-				    view->output != base || view->plane != &base->compositor->primary_plane ||
+-				    view->alpha != 1.0f || !node->surf_xform_valid ||
+-				    !pixman_renderer_held_opaque_crop(view, &box))
++				    view->output != base || view->plane != &base->compositor->primary_plane) {
++					diagnostic = "reason owner-view";
+ 					goto invalid;
++				}
++				if (view->alpha != 1.0f || !node->surf_xform_valid ||
++				    !pixman_renderer_held_opaque_crop(view, &box)) {
++					diagnostic = "reason opaque-crop";
++					goto invalid;
++				}
+ 				owner = view;
+ 			}
+ 		}
+@@ -212,13 +226,12 @@
+ 		}
+ 	}
+ 
+-	if (!owner) {
+-		if (f->owner)
+-			goto invalid;
+-		return;
+-	}
+-	if (f->owner && f->owner != owner)
+-		goto invalid;
++	if (!owner && !f->owner)
++		return;
++	if (f->owner && f->owner != owner) {
++		diagnostic = "reason owner-lost";
++		goto invalid;
++	}
+ 	if (!f->owner) {
+ 		f->owner = owner;
+ 		f->resource_id = wl_resource_get_id(owner->surface->resource);
+@@ -226,18 +239,24 @@
+ 		f->destroy.notify = held_destroy;
+ 		wl_signal_add(&owner->unmap_signal, &f->unmap);
+ 		wl_signal_add(&owner->destroy_signal, &f->destroy);
+-		if (clock_gettime(CLOCK_MONOTONIC, &observed) < 0)
++		if (clock_gettime(CLOCK_MONOTONIC, &observed) < 0) {
++			diagnostic = "reason map-clock";
+ 			goto invalid;
++		}
+ 		snprintf(packet, sizeof packet, "map %u %u %jd %ld", base->id,
+ 			 f->resource_id, (intmax_t)observed.tv_sec, observed.tv_nsec);
+-		if (!held_send(f, packet))
++		if (!held_send(f, packet)) {
++			diagnostic = "reason map-delivery";
+ 			goto invalid;
++		}
+ 	}
+ 	/* Establish every pixel on the first captured repaint. Later partial
+ 	 * damage preserves pixels from the preceding verified owned repaint. */
+ 	if (!f->initialized_pixels &&
+-	    pixman_region32_contains_rectangle(damage, &box) != PIXMAN_REGION_IN)
+-		goto invalid;
++	    pixman_region32_contains_rectangle(damage, &box) != PIXMAN_REGION_IN) {
++		diagnostic = "reason initial-damage";
++		goto invalid;
++	}
+ 	f->initialized_pixels = true;
+ 	stride = pixman_image_get_stride(output->image) / (int)sizeof(uint32_t);
+ 	f->useful = held_classify(pixman_image_get_data(output->image) +
+@@ -247,6 +266,8 @@
+ 	return;
+ 
+ invalid:
++	if (diagnostic && getenv("BURRATA_HELD_COMPOSITOR_SMOKE"))
++		held_send(f, diagnostic);
+ 	held_revoke(f);
+ }
+ 
+@@ -261,6 +282,8 @@
+ 	if (!f->pending || !held_process_current(f) ||
+ 	    output->base.compositor->presentation_clock != CLOCK_MONOTONIC ||
+ 	    ts->tv_sec < 0 || ts->tv_nsec < 0 || ts->tv_nsec >= 1000000000L) {
++		if (getenv("BURRATA_HELD_COMPOSITOR_SMOKE"))
++			held_send(f, "reason finish-admission");
+ 		held_revoke(f);
+ 		return;
+ 	}
