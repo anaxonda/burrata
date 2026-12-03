@@ -1,0 +1,200 @@
+--- a/src/pulsecore/protocol-native.c
++++ b/src/pulsecore/protocol-native.c
+@@ -61,6 +61,11 @@
+ 
+ #include "protocol-native.h"
+ 
++#if defined(__linux__) && defined(HAVE_CREDS)
++#include "burrata-tone-wire.h"
++#define BURRATA_TONE_WIRE_HOOK 1
++#endif
++
+ /* #define PROTOCOL_NATIVE_DEBUG */
+ 
+ /* Kick a client if it doesn't authenticate within this time */
+@@ -174,6 +179,9 @@
+     pa_native_options *options;
+     bool authorized:1;
+     bool is_local:1;
++#ifdef BURRATA_TONE_WIRE_HOOK
++    burrata_tone_wire tone_wire;
++#endif
+     uint32_t version;
+     pa_client *client;
+     /* R/W mempool, one per client connection, for srbchannel transport.
+@@ -2077,6 +2085,14 @@
+     reply = reply_new(tag);
+     pa_tagstruct_putu32(reply, s->index);
+     pa_assert(s->sink_input);
++#ifdef BURRATA_TONE_WIRE_HOOK
++    if (c->tone_wire.phase) {
++        if (pa_streq(s->sink_input->sink->name, "burrata_smoke"))
++            burrata_wire_created(&c->tone_wire, tag, s->index, s->sink_input->index);
++        else
++            c->tone_wire.phase = 0;
++    }
++#endif
+     pa_tagstruct_putu32(reply, s->sink_input->index);
+     pa_tagstruct_putu32(reply, missing);
+ 
+@@ -2705,6 +2721,11 @@
+         pa_log_debug("Negotiated SHM type: %s", pa_mem_type_to_string(shm_type));
+     }
+ 
++#ifdef BURRATA_TONE_WIRE_HOOK
++    if (c->tone_wire.phase)
++        burrata_wire_auth(&c->tone_wire, PA_MIN(c->version, PA_PROTOCOL_VERSION),
++                          do_shm, shm_type == PA_MEM_TYPE_SHARED_MEMFD);
++#endif
+     reply = reply_new(tag);
+     pa_tagstruct_putu32(reply, PA_PROTOCOL_VERSION | (do_shm ? 0x80000000 : 0) |
+                         (do_memfd ? 0x40000000 : 0));
+@@ -5084,6 +5105,10 @@
+             return;
+         }
+ 
++#ifdef BURRATA_TONE_WIRE_HOOK
++        if (c->tone_wire.phase && chunk->memblock && chunk->length > 0)
++            burrata_wire_pcm(&c->tone_wire, channel, ps->sink_input->index);
++#endif
+         pa_atomic_inc(&ps->seek_or_post_in_queue);
+         if (chunk->memblock) {
+             if (seek != PA_SEEK_RELATIVE || offset != 0)
+@@ -5272,6 +5297,9 @@
+         c->auth_timeout_event = NULL;
+ 
+     c->is_local = pa_iochannel_socket_is_local(io);
++#ifdef BURRATA_TONE_WIRE_HOOK
++    c->tone_wire = burrata_wire_connect(pa_iochannel_get_recv_fd(io));
++#endif
+     c->version = 8;
+ 
+     c->client = client;
+--- /dev/null
++++ b/src/pulsecore/burrata-tone-wire.h
+@@ -0,0 +1,125 @@
++/* Held, private synthetic observer. Include only for the Linux Arch server. */
++#include <errno.h>
++#include <limits.h>
++#include <stdint.h>
++#include <sys/socket.h>
++
++typedef struct burrata_tone_wire {
++    unsigned phase; /* 0 inactive, 1 selected, 2 authorized, 3 created */
++    int output;
++    pid_t pid;
++    unsigned long long start_ticks;
++    uint32_t version, tag, channel, sink_input;
++    bool shm, memfd;
++} burrata_tone_wire;
++
++static bool burrata_wire_number(const char *s, unsigned long long *value) {
++    char *end;
++    if (!s || *s < '0' || *s > '9')
++        return false;
++    errno = 0;
++    *value = strtoull(s, &end, 10);
++    return errno == 0 && *end == '\0';
++}
++
++static bool burrata_wire_epoch(const burrata_tone_wire *w) {
++    char path[64], stat_line[4096], *tail, *field, *save;
++    unsigned long long ticks;
++    FILE *file;
++    bool read_ok;
++
++    if (snprintf(path, sizeof(path), "/proc/%ld/stat", (long) w->pid) >= (int) sizeof(path))
++        return false;
++    file = fopen(path, "re");
++    if (!file)
++        return false;
++    read_ok = fgets(stat_line, sizeof(stat_line), file) != NULL;
++    fclose(file);
++    if (!read_ok || !strchr(stat_line, '\n') || !(tail = strrchr(stat_line, ')')))
++        return false;
++    /* Token after comm is field 3. starttime is field 22. */
++    field = strtok_r(tail + 1, " \n", &save);
++    for (unsigned i = 3; field && i < 22; ++i)
++        field = strtok_r(NULL, " \n", &save);
++    return burrata_wire_number(field, &ticks) && ticks == w->start_ticks;
++}
++
++static burrata_tone_wire burrata_wire_connect(int receive_fd) {
++    static bool spent;
++    burrata_tone_wire w = {0};
++    const char *enabled = getenv("BURRATA_PRIVATE_TONE_WIRE");
++    unsigned long long pid, uid, ticks, output;
++    struct sockaddr_storage address;
++    struct ucred peer;
++    socklen_t address_len = sizeof(address), peer_len = sizeof(peer);
++    int output_type;
++    socklen_t type_len = sizeof(output_type);
++
++    if (!enabled || strcmp(enabled, "1") != 0 || spent)
++        return w;
++    if (!burrata_wire_number(getenv("BURRATA_TONE_WIRE_PID"), &pid) || pid == 0 || pid > INT_MAX
++            || !burrata_wire_number(getenv("BURRATA_TONE_WIRE_UID"), &uid) || uid >= UINT32_MAX
++            || !burrata_wire_number(getenv("BURRATA_TONE_WIRE_START"), &ticks) || ticks == 0
++            || !burrata_wire_number(getenv("BURRATA_TONE_WIRE_FD"), &output) || output < 3 || output > INT_MAX)
++        return w;
++    if (getpeername(receive_fd, (struct sockaddr *) &address, &address_len) < 0
++            || address.ss_family != AF_UNIX
++            || getsockopt(receive_fd, SOL_SOCKET, SO_PEERCRED, &peer, &peer_len) < 0
++            || peer_len != sizeof(peer) || peer.pid != (pid_t) pid || peer.uid != (uid_t) uid)
++        return w;
++    address_len = sizeof(address);
++    if (getpeername((int) output, (struct sockaddr *) &address, &address_len) < 0
++            || address.ss_family != AF_UNIX
++            || getsockopt((int) output, SOL_SOCKET, SO_TYPE, &output_type, &type_len) < 0
++            || type_len != sizeof(output_type) || output_type != SOCK_DGRAM || (int) output == receive_fd)
++        return w;
++    w.pid = peer.pid;
++    w.start_ticks = ticks;
++    w.output = (int) output;
++    if (!burrata_wire_epoch(&w))
++        return (burrata_tone_wire) {0};
++    spent = true;
++    w.phase = 1;
++    return w;
++}
++
++static void burrata_wire_auth(burrata_tone_wire *w, uint32_t version, bool shm, bool memfd) {
++    if (w->phase != 1 || !burrata_wire_epoch(w)) {
++        w->phase = 0;
++        return;
++    }
++    w->version = version;
++    w->shm = shm;
++    w->memfd = memfd;
++    w->phase = 2;
++}
++
++static void burrata_wire_created(burrata_tone_wire *w, uint32_t tag, uint32_t channel, uint32_t sink_input) {
++    if (w->phase != 2 || !burrata_wire_epoch(w)) {
++        w->phase = 0;
++        return;
++    }
++    w->tag = tag;
++    w->channel = channel;
++    w->sink_input = sink_input;
++    w->phase = 3;
++}
++
++static void burrata_wire_pcm(burrata_tone_wire *w, uint32_t channel, uint32_t sink_input) {
++    char line[256];
++    int size;
++    bool ready = w->phase == 3;
++    w->phase = 0; /* Spend before formatting or writing. No retry. */
++    if (!ready || channel != w->channel || sink_input != w->sink_input || !burrata_wire_epoch(w))
++        return;
++    size = snprintf(line, sizeof(line),
++                    "{\"protocolVersion\":%u,\"shm\":%s,\"memfd\":%s,"
++                    "\"createTag\":%u,\"pcmChannel\":%u,\"sinkInputIndex\":%u,"
++                    "\"firstPcmDescriptorChannel\":%u}\n",
++                    (unsigned) w->version, w->shm ? "true" : "false", w->memfd ? "true" : "false",
++                    (unsigned) w->tag, (unsigned) w->channel, (unsigned) w->sink_input, (unsigned) channel);
++    if (size > 0 && size < (int) sizeof(line)) {
++        ssize_t written = send(w->output, line, (size_t) size, MSG_DONTWAIT | MSG_NOSIGNAL);
++        (void) written; /* Missing/partial output is an outer refusal. */
++    }
++}

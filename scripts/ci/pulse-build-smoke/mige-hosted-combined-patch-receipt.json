@@ -1,0 +1,24 @@
+{
+  "compiled": false,
+  "gitTree": "7751c076550ac908b39ab8391b88b41122061f6c",
+  "patchOrder": [
+    "mige-pulse-source/arch-alsa-ucm.patch",
+    "mige-sink-lifecycle.held.patch",
+    "mige-pulse-server-hook.held.patch"
+  ],
+  "patches": {
+    "mige-pulse-server-hook.held.patch": "7526f4dc2068fa59c37d99d93afc4e3e2680e04c0ea19803b4711881aaba75b9",
+    "mige-pulse-source/arch-alsa-ucm.patch": "560e8dbccbb9aa97e46ceb6ea698f6f8c54f67addfdecc5811a19fa1f37f84ba",
+    "mige-sink-lifecycle.held.patch": "9e7a814928f1e7f541a076825bc3dec44c31e88eb335dc7c76c132dcee9f2569"
+  },
+  "projectedOutputs": {
+    "src/modules/alsa/alsa-ucm.c": "a872a407f0f94660b820ab7c707a66eed9f11bb99fee49591f95645e4889ec7d",
+    "src/pulsecore/burrata-tone-sink-witness.h": "51f844e891b73b2e6d2593545f1c0d9bdab6cd5a40bb30f7bf8b738b3ccb3e0b",
+    "src/pulsecore/burrata-tone-wire.h": "3e6b885b9e7d5fa0000ac5396b3b78450e01b608f7f9b81e80d46498d279f75e",
+    "src/pulsecore/protocol-native.c": "d4dbde0a086ebaf798baafdb98e6cfd49cf93bb5a23ed5534f62a23085f8f922",
+    "src/pulsecore/sink-input.c": "70d45de758f5ea883557d51ec0f9cc562a553798822ce7770d2e121d90ff4c8f",
+    "src/pulsecore/sink.c": "37d04e548e00389acf4c0e10f519e11e34f24aa66d72fac5901fd685949e699e"
+  },
+  "schema": "burrata.pulse.combined-patch-replay.v1",
+  "zeroFuzzAndOffset": true
+}

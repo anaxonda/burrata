@@ -1,0 +1,45 @@
+{
+  "acceptanceJoin": "combined-source-replayed-runtime-unverified",
+  "combinedPatchReplaySha256": "c0d3928e1089c9ba7ec35bb503ac0e89675538449bb528f0599c596c9317315e",
+  "observerEntrypoint": "offline-join-verified-parent-capabilities-unverified",
+  "schema": "burrata.hosted-pulse-helper-source-intake.v1",
+  "sources": {
+    "combinedObserver": {
+      "path": "mige_hosted_combined_observer.py",
+      "sha256": "b10f578a3363ef1a8ea31dbe2537528d7f0f2e8370f09c23464c921391fba099"
+    },
+    "lifecycleHook": {
+      "path": "mige-sink-lifecycle.held.patch",
+      "sha256": "9e7a814928f1e7f541a076825bc3dec44c31e88eb335dc7c76c132dcee9f2569"
+    },
+    "lifecycleObserver": {
+      "path": "mige_sink_lifecycle_verify.py",
+      "sha256": "585ae5c0dec5a7b9034773775d8c0dd1efee31939c1d041e1d66afcee5f8f699"
+    },
+    "reader": {
+      "path": "mi_gente_private_monitor_reader.py",
+      "sha256": "d3a82aa1d60701b239257b70298e35535b0634b5e74935b6f22e264169901ab3"
+    },
+    "readerFormatAndSignal": {
+      "path": "mi-gente-local-binding/s8_streaming_monitor.py",
+      "sha256": "89bd14a5bf9331d22095e563258317de4be539e9ace7727925f43072b96c717c"
+    },
+    "roleLauncher": {
+      "path": "mi_gente_role_audio_launcher.py",
+      "sha256": "c9de63296feeed22b470a2414af39d31696a9ac72af5808110d4af2cf0a02bdf"
+    },
+    "writerAcceptanceHookCandidate": {
+      "path": "mige-pulse-server-hook.held.patch",
+      "sha256": "7526f4dc2068fa59c37d99d93afc4e3e2680e04c0ea19803b4711881aaba75b9"
+    },
+    "writerAcceptanceProjector": {
+      "path": "mi_gente_typed_wire_capture.py",
+      "sha256": "eb55e752e5de56f97a0e2dcd3cc8d30b568c7241d668da597d71ed9cafeea814"
+    }
+  },
+  "writerBase": {
+    "commit": "77d25a1e613095bdf87a1d13b65e7c330565077a",
+    "path": "src/utils/pacat.c",
+    "sha256": "5e27727340dcf92d9341119fd363c5258c465da6bd036014825c3076e673df9f"
+  }
+}

@@ -1,0 +1,194 @@
+--- a/src/pulsecore/sink.c
++++ b/src/pulsecore/sink.c
+@@ -49,6 +49,7 @@
+ #include <pulsecore/flist.h>
+ 
+ #include "sink.h"
++#include "burrata-tone-sink-witness.h"
+ 
+ #define MAX_MIX_CHANNELS 32
+ #define MIX_BUFFER_LENGTH (pa_page_size())
+@@ -732,6 +733,9 @@
+         pa_assert_se(sink_set_state(s, PA_SINK_IDLE, 0) == 0);
+ 
+     pa_source_put(s->monitor_source);
++#ifdef __linux__
++    burrata_tone_sink_open(s);
++#endif
+ 
+     pa_subscription_post(s->core, PA_SUBSCRIPTION_EVENT_SINK | PA_SUBSCRIPTION_EVENT_NEW, s->index);
+     pa_hook_fire(&s->core->hooks[PA_CORE_HOOK_SINK_PUT], s);
+@@ -762,6 +766,9 @@
+         return;
+ 
+     s->unlink_requested = true;
++#ifdef __linux__
++    burrata_tone_sink_close(s);
++#endif
+ 
+     linked = PA_SINK_IS_LINKED(s->state);
+ 
+--- a/src/pulsecore/sink-input.c
++++ b/src/pulsecore/sink-input.c
+@@ -41,6 +41,108 @@
+ #include <pulsecore/core-util.h>
+ 
+ #include "sink-input.h"
++#ifdef __linux__
++#include <errno.h>
++#include <limits.h>
++#include <sys/socket.h>
++#include <time.h>
++#include "burrata-tone-sink-witness.h"
++#endif
++
++#ifdef __linux__
++/* Main-context-only observer, one named sink for this private server lifetime. */
++static struct {
++    pa_sink *sink;
++    bool spent;
++    int fd;
++    unsigned sequence, lost;
++    uint64_t last_ns;
++} burrata_sink_witness;
++
++static void burrata_sink_lost(void) {
++    if (burrata_sink_witness.lost < UINT_MAX)
++        ++burrata_sink_witness.lost;
++}
++
++static void burrata_sink_emit(const char *kind, int64_t input, bool closing) {
++    struct timespec ts;
++    uint64_t ns;
++    char line[256];
++    int size;
++
++    if (burrata_sink_witness.sequence == UINT_MAX) {
++        burrata_sink_lost();
++        return;
++    }
++    ++burrata_sink_witness.sequence;
++    /* Sequence includes suppressed records. Reserve delivery opportunity for close. */
++    if ((!closing && burrata_sink_witness.sequence >= 64)
++            || clock_gettime(CLOCK_MONOTONIC, &ts) < 0 || ts.tv_sec < 0
++            || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000L
++            || (uint64_t) ts.tv_sec > (UINT64_MAX - (uint64_t) ts.tv_nsec) / UINT64_C(1000000000)) {
++        burrata_sink_lost();
++        return;
++    }
++    ns = (uint64_t) ts.tv_sec * UINT64_C(1000000000) + (uint64_t) ts.tv_nsec;
++    if (ns < burrata_sink_witness.last_ns) {
++        burrata_sink_lost();
++        return;
++    }
++    burrata_sink_witness.last_ns = ns;
++    size = snprintf(line, sizeof(line),
++                    "{\"kind\":\"%s\",\"sequence\":%u,\"monotonicNs\":%llu,"
++                    "\"sinkIndex\":%u,\"inputIndex\":%lld,\"lost\":%u}\n",
++                    kind, burrata_sink_witness.sequence, (unsigned long long) ns,
++                    (unsigned) burrata_sink_witness.sink->index, (long long) input,
++                    burrata_sink_witness.lost);
++    if (size <= 0 || size >= (int) sizeof(line)
++            || send(burrata_sink_witness.fd, line, (size_t) size, MSG_DONTWAIT | MSG_NOSIGNAL) != size)
++        burrata_sink_lost();
++}
++
++void burrata_tone_sink_open(pa_sink *sink) {
++    const char *enabled = getenv("BURRATA_PRIVATE_TONE_SINK_WITNESS");
++    const char *fd_value;
++    char *end;
++    long fd;
++    int type;
++    struct sockaddr_storage peer;
++    socklen_t peer_size = sizeof(peer), type_size = sizeof(type);
++
++    if (!enabled || !pa_streq(enabled, "1") || burrata_sink_witness.spent
++            || !pa_streq(sink->name, "burrata_smoke"))
++        return;
++    burrata_sink_witness.spent = true;
++    fd_value = getenv("BURRATA_TONE_SINK_WITNESS_FD");
++    if (!fd_value || *fd_value < '0' || *fd_value > '9')
++        return;
++    errno = 0;
++    fd = strtol(fd_value, &end, 10);
++    if (errno || *end || fd < 3 || fd > INT_MAX
++            || getpeername((int) fd, (struct sockaddr *) &peer, &peer_size) < 0
++            || peer.ss_family != AF_UNIX
++            || getsockopt((int) fd, SOL_SOCKET, SO_TYPE, &type, &type_size) < 0
++            || type_size != sizeof(type) || type != SOCK_DGRAM)
++        return;
++    burrata_sink_witness.fd = (int) fd;
++    burrata_sink_witness.sink = sink;
++    if (!pa_idxset_isempty(sink->inputs))
++        burrata_sink_lost();
++    burrata_sink_emit("open", -1, false);
++}
++
++void burrata_tone_sink_close(pa_sink *sink) {
++    if (burrata_sink_witness.sink != sink)
++        return;
++    burrata_sink_emit("close", -1, true);
++    burrata_sink_witness.sink = NULL;
++}
++
++static void burrata_tone_sink_input(pa_sink_input *input, bool entering) {
++    if (burrata_sink_witness.sink && burrata_sink_witness.sink == input->sink)
++        burrata_sink_emit(entering ? "create" : "remove", input->index, false);
++}
++#endif
+ 
+ /* #define SINK_INPUT_DEBUG */
+ 
+@@ -807,6 +909,9 @@
+ 
+         if (i->sink->asyncmsgq)
+             pa_assert_se(pa_asyncmsgq_send(i->sink->asyncmsgq, PA_MSGOBJECT(i->sink), PA_SINK_MESSAGE_REMOVE_INPUT, i, 0, NULL) == 0);
++#ifdef __linux__
++        burrata_tone_sink_input(i, false);
++#endif
+     }
+ 
+     reset_callbacks(i);
+@@ -916,6 +1021,9 @@
+     i->thread_info.soft_volume = i->soft_volume;
+     i->thread_info.muted = i->muted;
+ 
++#ifdef __linux__
++    burrata_tone_sink_input(i, true);
++#endif
+     pa_assert_se(pa_asyncmsgq_send(i->sink->asyncmsgq, PA_MSGOBJECT(i->sink), PA_SINK_MESSAGE_ADD_INPUT, i, 0, NULL) == 0);
+ 
+     pa_subscription_post(i->core, PA_SUBSCRIPTION_EVENT_SINK_INPUT|PA_SUBSCRIPTION_EVENT_NEW, i->index);
+@@ -1898,6 +2006,9 @@
+         pa_sink_set_volume(i->sink, NULL, false, false);
+ 
+     pa_assert_se(pa_asyncmsgq_send(i->sink->asyncmsgq, PA_MSGOBJECT(i->sink), PA_SINK_MESSAGE_START_MOVE, i, 0, NULL) == 0);
++#ifdef __linux__
++    burrata_tone_sink_input(i, false);
++#endif
+ 
+     pa_sink_update_status(i->sink);
+ 
+@@ -2213,6 +2324,9 @@
+     if (pa_sink_input_is_passthrough(i))
+         pa_sink_enter_passthrough(i->sink);
+ 
++#ifdef __linux__
++    burrata_tone_sink_input(i, true);
++#endif
+     pa_assert_se(pa_asyncmsgq_send(i->sink->asyncmsgq, PA_MSGOBJECT(i->sink), PA_SINK_MESSAGE_FINISH_MOVE, i, 0, NULL) == 0);
+ 
+     /* Reset move variable */
+--- /dev/null
++++ b/src/pulsecore/burrata-tone-sink-witness.h
+@@ -0,0 +1,10 @@
++/* Held private lifecycle witness. Never an input admission policy. */
++#ifndef fooburratasonesinkwitnesshfoo
++#define fooburratasonesinkwitnesshfoo
++
++#ifdef __linux__
++void burrata_tone_sink_open(pa_sink *sink);
++void burrata_tone_sink_close(pa_sink *sink);
++#endif
++
++#endif

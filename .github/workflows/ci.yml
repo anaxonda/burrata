@@ -7,6 +7,11 @@ on:
     - cron: '17 9 * * *'
   workflow_dispatch:
     inputs:
+      pulse_build_smoke:
+        description: Run only the held private Pulse build and synthetic smoke qualification
+        type: boolean
+        required: false
+        default: false
       pulse_apt_metadata:
         description: Run only the held Pulse APT metadata preflight
         type: boolean
@@ -78,7 +83,7 @@ jobs:
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
-    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.pulse_apt_metadata)) && (github.event_name != 'schedule' || github.ref == 'refs/heads/main') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.pulse_apt_metadata || inputs.pulse_build_smoke)) && (github.event_name != 'schedule' || github.ref == 'refs/heads/main') }}
     permissions:
       contents: read
       pull-requests: read
@@ -110,7 +115,7 @@ jobs:
   extension:
     name: Browser extension checks
     needs: changes
-    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.pulse_apt_metadata)) && (needs.changes.outputs.native == 'false' && needs.changes.outputs.extension == 'true') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.pulse_apt_metadata || inputs.pulse_build_smoke)) && (needs.changes.outputs.native == 'false' && needs.changes.outputs.extension == 'true') }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -130,7 +135,7 @@ jobs:
 
   test:
     needs: changes
-    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.pulse_apt_metadata)) && (needs.changes.outputs.native == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.live_only)) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.pulse_apt_metadata || inputs.pulse_build_smoke)) && (needs.changes.outputs.native == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.live_only)) }}
     name: Checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     env:
@@ -461,7 +466,7 @@ jobs:
   linux-frontend-tests:
     name: Frontend tests (ubuntu-22.04)
     needs: changes
-    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.pulse_apt_metadata)) && (needs.changes.outputs.native == 'true' && !inputs.test_filter && !inputs.vitest_files && !inputs.live_only) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.pulse_apt_metadata || inputs.pulse_build_smoke)) && (needs.changes.outputs.native == 'true' && !inputs.test_filter && !inputs.vitest_files && !inputs.live_only) }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -483,7 +488,7 @@ jobs:
   linux-direct-compat:
     name: Direct resolver compatibility (ubuntu-22.04)
     needs: changes
-    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.pulse_apt_metadata)) && (needs.changes.outputs.native == 'true' && needs.changes.outputs.full == 'true' && !inputs.live_only) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.pulse_apt_metadata || inputs.pulse_build_smoke)) && (needs.changes.outputs.native == 'true' && needs.changes.outputs.full == 'true' && !inputs.live_only) }}
     runs-on: ubuntu-22.04
     env:
       RUSTC_WRAPPER: sccache
@@ -516,7 +521,7 @@ jobs:
 
   linux-bundles:
     name: Linux configured bundle targets
-    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.pulse_apt_metadata)) && (!cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.live_only && !inputs.tests_only && needs.changes.result == 'success') || (needs.changes.outputs.full == 'true' && !inputs.tests_only && needs.changes.result == 'success' && needs.test.result == 'success' && needs.linux-frontend-tests.result == 'success' && needs.linux-direct-compat.result == 'success'))) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.pulse_apt_metadata || inputs.pulse_build_smoke)) && (!cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.live_only && !inputs.tests_only && needs.changes.result == 'success') || (needs.changes.outputs.full == 'true' && !inputs.tests_only && needs.changes.result == 'success' && needs.test.result == 'success' && needs.linux-frontend-tests.result == 'success' && needs.linux-direct-compat.result == 'success'))) }}
     runs-on: ubuntu-22.04
     needs: [changes, test, linux-frontend-tests, linux-direct-compat]
     steps:
@@ -656,7 +661,7 @@ jobs:
   linux-live:
     name: Linux installed live qualification
     needs: linux-bundles
-    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.pulse_apt_metadata)) && (!cancelled() && needs.linux-bundles.result == 'success') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.pulse_apt_metadata || inputs.pulse_build_smoke)) && (!cancelled() && needs.linux-bundles.result == 'success') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     permissions:
@@ -725,7 +730,7 @@ jobs:
 
   paired-populated-startup:
     # Held draft. Exact package and runtime adapters must be reviewed before enablement.
-    if: ${{ false && github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && !inputs.startup_cache_preflight && !inputs.pulse_apt_metadata }}
+    if: ${{ false && github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && !inputs.startup_cache_preflight && !inputs.pulse_apt_metadata && !inputs.pulse_build_smoke }}
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -735,7 +740,7 @@ jobs:
 
   startup-compositor-smoke:
     # Held pending exact review. One isolated compositor-only attempt.
-    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && !inputs.startup_cache_preflight && !inputs.pulse_apt_metadata }}
+    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && !inputs.startup_cache_preflight && !inputs.pulse_apt_metadata && !inputs.pulse_build_smoke }}
     runs-on: ubuntu-22.04
     timeout-minutes: 36
     permissions:
@@ -751,7 +756,7 @@ jobs:
         run: bash scripts/ci/isolated-compositor-smoke/hosted.sh
 
   isolated-jammy-closure:
-    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && inputs.startup_compositor_closure && !inputs.startup_cache_preflight && !inputs.pulse_apt_metadata }}
+    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && inputs.startup_compositor_closure && !inputs.startup_cache_preflight && !inputs.pulse_apt_metadata && !inputs.pulse_build_smoke }}
     runs-on: ubuntu-22.04
     timeout-minutes: 8
     permissions:
@@ -768,7 +773,7 @@ jobs:
         run: bash scripts/ci/isolated-jammy-closure/run-held.sh
 
   isolated-jammy-cache-preflight:
-    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && inputs.startup_cache_preflight && !inputs.pulse_apt_metadata }}
+    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && inputs.startup_cache_preflight && !inputs.pulse_apt_metadata && !inputs.pulse_build_smoke }}
     runs-on: ubuntu-22.04
     timeout-minutes: 8
     permissions:
@@ -786,7 +791,7 @@ jobs:
 
   pulse-apt-metadata:
     name: Pulse APT metadata preflight
-    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-pulse-apt-metadata-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && github.workflow_sha == github.sha && inputs.startup_diagnostic_sha == github.sha && inputs.pulse_apt_metadata && !inputs.startup_diagnostic && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && !inputs.startup_cache_preflight && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files }}
+    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-pulse-apt-metadata-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && github.workflow_sha == github.sha && inputs.startup_diagnostic_sha == github.sha && inputs.pulse_apt_metadata && !inputs.startup_diagnostic && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && !inputs.startup_cache_preflight && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.pulse_build_smoke }}
     runs-on: ubuntu-22.04
     timeout-minutes: 8
     permissions:
@@ -807,3 +812,31 @@ jobs:
           path: ${{ runner.temp }}/pulse-apt-metadata-receipt.json
           if-no-files-found: error
           retention-days: 5
+
+  pulse-build-smoke:
+    name: Private Pulse build and synthetic smoke
+    if: ${{ false && github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-pulse-build-smoke-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && github.workflow_sha == github.sha && inputs.startup_diagnostic_sha == github.sha && inputs.pulse_build_smoke && !inputs.pulse_apt_metadata && !inputs.startup_diagnostic && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && !inputs.startup_cache_preflight && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 23
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build private Pulse from exact offline inputs
+        env:
+          BURRATA_PULSE_BUILD_REVIEWED: '0'
+          PULSE_EXPECTED_SHA: ${{ inputs.startup_diagnostic_sha }}
+        run: bash scripts/ci/pulse-build-smoke/hosted.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pulse-build-smoke-${{ github.sha }}-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/pulse-build-smoke-receipt.json
+          if-no-files-found: error
+          retention-days: 5
+      - name: Require independently admitted private smoke
+        run: |
+          echo 'Private synthetic smoke runtime bindings are held.'
+          exit 1

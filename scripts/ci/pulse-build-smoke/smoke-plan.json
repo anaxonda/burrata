@@ -1,0 +1,26 @@
+{
+  "schema": "burrata.pulse-private-smoke-plan.v1",
+  "runtimeAdmitted": false,
+  "scope": {"network": "none", "runtimeSeconds": 120, "stopSeconds": 15, "hostDevices": false},
+  "server": {
+    "elfRole": "server",
+    "startup": "explicit-config-only",
+    "sink": {"module": "module-null-sink", "name": "burrata_smoke"},
+    "native": {"module": "module-native-protocol-unix", "socket": "/run/private-audio/native"},
+    "monitor": {"module": "module-simple-protocol-unix", "socket": "/state/pulse-runtime/monitor-read",
+                "source": "burrata_smoke.monitor", "record": true, "playback": false,
+                "format": "float32le", "channels": 2, "rate": 48000},
+    "witnessCapabilities": ["owned-wire-datagram", "owned-lifecycle-datagram"]
+  },
+  "roles": {
+    "writer": {"elfRole": "writer", "endpoint": "native", "input": "fixed synthetic tone"},
+    "recorder": {"entry": "mi_gente_private_monitor_reader.py", "endpoint": "monitor-read"},
+    "observer": {"entry": "mige_hosted_combined_observer.py", "endpoint": null}
+  },
+  "signal": {"quietPreRoll": true, "readUpperBoundMsExclusive": 20000, "captureLimitMs": 26000,
+             "minimumActiveMs": 4500, "blockMs": 100},
+  "requiredParentAttestations": ["mapped-executable-and-runtime-closure", "owned-role-mount-views",
+    "writer-peer-pid-uid-start-epoch", "distinct-witness-descriptors-and-same-server-epoch",
+    "fixed-writer-and-reader-entrypoints", "shared-monotonic-clock",
+    "independent-role-and-container-collection"]
+}
