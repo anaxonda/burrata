@@ -8725,7 +8725,13 @@ mod tests {
         };
         for stage in [MatchStage::Search, MatchStage::Resolved] {
             assert_eq!(
-                assess_with_options(&request, &candidate, MatchLevel::Flexible, stage, &unsupported),
+                assess_with_options(
+                    &request,
+                    &candidate,
+                    MatchLevel::Flexible,
+                    stage,
+                    &unsupported
+                ),
                 assess(&request, &candidate, MatchLevel::Flexible, stage),
             );
         }

@@ -730,7 +730,8 @@ mod matching_level_settings_tests {
     fn matcher_policy_facade_has_core_type_identity() {
         let settings = Settings::default();
         let level: burrata_core::match_policy::MatchLevel = settings.matching_level;
-        let options: burrata_core::match_policy::FlexibleMatchingOptions = settings.flexible_matching;
+        let options: burrata_core::match_policy::FlexibleMatchingOptions =
+            settings.flexible_matching;
         let policy: crate::recording_match::MatchPolicy = level.policy();
 
         assert_eq!(level, MatchLevel::Flexible);
