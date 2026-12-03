@@ -55,7 +55,7 @@ jobs:
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
-    if: github.ref != 'refs/heads/codex2-combined-desktop-startup-diagnostic-held' && (github.event_name != 'schedule' || github.ref == 'refs/heads/main')
+    if: github.ref != 'refs/heads/codex2-ad043f60-startup-only-held' && (github.event_name != 'schedule' || github.ref == 'refs/heads/main')
     permissions:
       contents: read
       pull-requests: read
@@ -703,7 +703,7 @@ jobs:
     name: Private desktop startup diagnostic
     if: >-
       github.event_name == 'workflow_dispatch' && github.repository == 'anaxonda/burrata' &&
-      github.ref == 'refs/heads/codex2-combined-desktop-startup-diagnostic-held' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/codex2-ad043f60-startup-only-held' && github.run_attempt == 1 &&
       inputs.live_only && inputs.linux_only && inputs.tests_only &&
       inputs.test_filter && inputs.vitest_files &&
       !inputs.full_matrix && !inputs.test_all_targets && !inputs.playback_redteam
@@ -713,10 +713,10 @@ jobs:
       contents: read
       actions: read
     env:
-      PRODUCT_SHA: bdc1de64e03d770214338cc7bcd04fb7a6e973c3
-      PRODUCT_TREE: 90c4ed87ddccd1b16361ceb567dc9249a3759860
-      BUNDLE_MANIFEST: 6344a014fcc282677a88f746fdf62cad69db84eb39de407f56f9deabb0bb1170
-      ENTRY_MANIFEST: 2132143867bce61edb359985c691cef1de68fa6ad1a9a99dd9f2939e3e0bee94
+      PRODUCT_SHA: ad043f60dbf4db211c30eed909511eb315ee4752
+      PRODUCT_TREE: e4b4d7531e842a2689d1c7307e743abea9296417
+      BUNDLE_MANIFEST: bf94ac4c6d0d95a71008a75798d84733ab2aa4a73b6f585d8f9c04cc8438dd8a
+      ENTRY_MANIFEST: 5ebba7e2c839b1d8f1b73d768eb9f2912fd59e2b49106722dc494e0492f34c7b
       BUNDLE: scripts/qualification/combined-desktop/bundle
       ENTRY: scripts/qualification/combined-desktop/entry
     steps:

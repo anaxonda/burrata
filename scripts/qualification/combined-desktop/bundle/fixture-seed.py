@@ -26,7 +26,7 @@ TITLES = ("Zulu synthetic saved", "Alpha synthetic retry")
 def source(revision, path):
     assert revision == "8c7cd58"
     repo = Path(os.environ["DOWNLOADS_PRODUCT"])
-    product = "bdc1de64e03d770214338cc7bcd04fb7a6e973c3"
+    product = "ad043f60dbf4db211c30eed909511eb315ee4752"
     assert subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip() == product
     return subprocess.check_output(["git", "-C", str(repo), "show", f"{product}:{path}"], text=True)
 

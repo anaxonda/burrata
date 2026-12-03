@@ -28,5 +28,5 @@ def bootstrap(env, _weston, _registry):
         "aadcc3b76b26a9ed09d0dff8282a33bc8bc7d0a564efab69905a058982bc6773")
     projector = load_driver(INPUT / "startup-projector.py", STARTUP_PROJECTOR)
     actor = PrivateActor(vars(panel), vars(renderer), projector, members)
-    session = OwnedSession(env, pin, members, common, mcp, actor)
+    session = OwnedSession({**env, "BURRATA_READINESS_DIAGNOSTIC": "1"}, pin, members, common, mcp, actor)
     return run_startup(session, projector, pin)

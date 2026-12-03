@@ -43,7 +43,7 @@ assert callable(Atspi.Value.get_maximum_value)
 assert callable(Atspi.Accessible.get_relation_set)
 GI
 product_dir="${DOWNLOADS_PRODUCT:?exact product checkout required}"
-test "$(git -C "$product_dir" rev-parse HEAD)" = bdc1de64e03d770214338cc7bcd04fb7a6e973c3
+test "$(git -C "$product_dir" rev-parse HEAD)" = ad043f60dbf4db211c30eed909511eb315ee4752
 test "$(git -C "$product_dir" rev-parse HEAD:scripts/release/smoke-installed.py)" = 6f6ac4b7b6bcfbee5a9f1d3271f5e2758bbc791e
 registry="$(dpkg-query -L at-spi2-core | awk '/\/at-spi2-registryd$/ {print}')"
 [[ "$registry" == /usr/lib*/* && "$registry" != *$'\n'* && -x "$registry" ]]

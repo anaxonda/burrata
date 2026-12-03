@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 import stat
 import sys
 
-CUSTODY_SHA = "415af23c8bfedb557d237729de4de5eae8da817c8fe07a41e922439d4a2b9fca"
+CUSTODY_SHA = "7f19e0c32dcdc486f29104f0e096b9e3e36baf718dcf8da7767cac999acd571b"
 MAX_PATHS = 32_768
 
 

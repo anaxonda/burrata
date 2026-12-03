@@ -18,8 +18,8 @@ stage="$(mktemp -d /var/tmp/burrata-observer-transfer.XXXXXX)"
 trap 'rm -rf -- "$stage"' EXIT
 python3 -B "$bundle/materialize_run_pins.py" "$template" "$template_digest" "$stage/pins.json"
 product_dir="${DOWNLOADS_PRODUCT:?exact independent checkout required}"
-test "$(git -C "$product_dir" rev-parse HEAD)" = bdc1de64e03d770214338cc7bcd04fb7a6e973c3
-test "$(git -C "$product_dir" rev-parse 'HEAD^{tree}')" = 90c4ed87ddccd1b16361ceb567dc9249a3759860
+test "$(git -C "$product_dir" rev-parse HEAD)" = ad043f60dbf4db211c30eed909511eb315ee4752
+test "$(git -C "$product_dir" rev-parse 'HEAD^{tree}')" = e4b4d7531e842a2689d1c7307e743abea9296417
 pin="$stage/pins.json"
 artifact="$(jq -er '.provenance.artifactId | tostring | select(test("^[1-9][0-9]{0,18}$"))' "$pin")"
 archive_size="$(jq -er '.provenance.zipBytes | tostring | select(test("^[1-9][0-9]{0,11}$"))' "$pin")"
@@ -30,7 +30,7 @@ test -x /usr/sbin/mkfs.ext4
 sudo -n true
 test -x /lib64/ld-linux-x86-64.so.2
 bwrap --unshare-all --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 /usr/bin/true
-gh api "repos/$GITHUB_REPOSITORY/actions/runs/47191042340" > "$stage/run.json"
+gh api "repos/$GITHUB_REPOSITORY/actions/runs/47217375084" > "$stage/run.json"
 gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact" > "$stage/artifact.json"
 python3 -B "$(dirname -- "$0")/transfer_admission.py" "$pin" "$stage/run.json" "$stage/artifact.json"
 # Transfer uses the one numeric artifact endpoint from the reviewed template.
