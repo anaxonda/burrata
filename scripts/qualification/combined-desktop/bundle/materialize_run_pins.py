@@ -15,10 +15,18 @@ def materialize(raw, expected, env):
         raise ValueError("Observer template size or digest")
     data = json.loads(raw)
     pin = data["provenance"]
+    if (set(data) != {"provenance", "members", "actors"}
+            or not isinstance(data["actors"], dict) or len(data["actors"]) != 8):
+        raise ValueError("Startup seed template does not match reviewed profile")
+    manifest = Path(__file__).with_name("COMPONENTS.sha256").read_bytes()
+    fixture = {"bundleManifest": hashlib.sha256(manifest).hexdigest(), "actors": data["actors"]}
+    encoded = (json.dumps(fixture, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    if hashlib.sha256(encoded).hexdigest() != pin["fixtureSha256"]:
+        raise ValueError("Startup seed and bundle digest mismatch")
     if env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_EVENT_NAME") != "workflow_dispatch" \
             or env.get("GITHUB_RUN_ATTEMPT") != "1":
         raise ValueError("Observer invocation is not the first hosted attempt")
-    workflow = "anaxonda/burrata/.github/workflows/ci.yml@refs/heads/codex2-combined-desktop-observer-expansion-held"
+    workflow = "anaxonda/burrata/.github/workflows/ci.yml@refs/heads/codex2-combined-desktop-startup-diagnostic-held"
     if env.get("GITHUB_WORKFLOW_REF") != workflow or env.get("GITHUB_WORKFLOW_SHA") != pin["observerHead"]:
         raise ValueError("Observer workflow revision or ref mismatch")
     run = env["GITHUB_RUN_ID"]

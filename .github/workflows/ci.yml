@@ -55,7 +55,7 @@ jobs:
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
-    if: github.ref != 'refs/heads/codex2-combined-desktop-observer-expansion-held' && (github.event_name != 'schedule' || github.ref == 'refs/heads/main')
+    if: github.ref != 'refs/heads/codex2-combined-desktop-startup-diagnostic-held' && (github.event_name != 'schedule' || github.ref == 'refs/heads/main')
     permissions:
       contents: read
       pull-requests: read
@@ -699,11 +699,11 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  desktop-combined-observer:
-    name: Combined private desktop observer
+  desktop-startup-diagnostic:
+    name: Private desktop startup diagnostic
     if: >-
       github.event_name == 'workflow_dispatch' && github.repository == 'anaxonda/burrata' &&
-      github.ref == 'refs/heads/codex2-combined-desktop-observer-expansion-held' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/codex2-combined-desktop-startup-diagnostic-held' && github.run_attempt == 1 &&
       inputs.live_only && inputs.linux_only && inputs.tests_only &&
       inputs.test_filter && inputs.vitest_files &&
       !inputs.full_matrix && !inputs.test_all_targets && !inputs.playback_redteam
@@ -715,8 +715,8 @@ jobs:
     env:
       PRODUCT_SHA: bdc1de64e03d770214338cc7bcd04fb7a6e973c3
       PRODUCT_TREE: 90c4ed87ddccd1b16361ceb567dc9249a3759860
-      BUNDLE_MANIFEST: 93f95b5db286ffb3f69f3b78306b77e4e96eff5f6c353a172b7da06d7f87d8b4
-      ENTRY_MANIFEST: 73b13e04f775c42a90942bc0a44ed44e0bd287deaec9b9d3394121fc296e0a8f
+      BUNDLE_MANIFEST: 6344a014fcc282677a88f746fdf62cad69db84eb39de407f56f9deabb0bb1170
+      ENTRY_MANIFEST: 2132143867bce61edb359985c691cef1de68fa6ad1a9a99dd9f2939e3e0bee94
       BUNDLE: scripts/qualification/combined-desktop/bundle
       ENTRY: scripts/qualification/combined-desktop/entry
     steps:
@@ -744,13 +744,14 @@ jobs:
           test -x /usr/bin/weston-info
           test -x /usr/bin/unsquashfs
           /usr/bin/python3 -c 'from jsonschema import Draft7Validator; import cairo'
-      - name: Admit and observe the exact producer once
+      - name: Observe owned startup once
         env:
           GH_TOKEN: ${{ github.token }}
           TEMPLATE_BASE64: ${{ inputs.vitest_files }}
           TEMPLATE_SHA256: ${{ inputs.test_filter }}
           BURRATA_COMBINED_HOSTED_REVIEW_APPROVED: '1'
           BURRATA_DESCRIPTION_HELD_REVIEW_APPROVED: '1'
+          BURRATA_STARTUP_DIAGNOSTIC_APPROVED: '1'
         run: |
           set -euo pipefail
           umask 077
@@ -760,13 +761,13 @@ jobs:
           printf '%s' "$TEMPLATE_BASE64" | base64 --decode > "$template"
           export DOWNLOADS_PRODUCT="$PWD/product"
           status=0
-          bash "$ENTRY/observe-producer.sh" "$BUNDLE" "$template" "$TEMPLATE_SHA256" "$BUNDLE_MANIFEST" > combined-desktop.tmp || status=$?
-          if test -s combined-desktop.tmp; then mv combined-desktop.tmp combined-desktop.json; fi
+          bash "$ENTRY/observe-producer.sh" "$BUNDLE" "$template" "$TEMPLATE_SHA256" "$BUNDLE_MANIFEST" > desktop-startup-diagnostic.tmp || status=$?
+          if test -s desktop-startup-diagnostic.tmp; then mv desktop-startup-diagnostic.tmp desktop-startup-diagnostic.json; fi
           exit "$status"
       - uses: actions/upload-artifact@v7
-        if: always() && hashFiles('combined-desktop.json') != ''
+        if: always() && hashFiles('desktop-startup-diagnostic.json') != ''
         with:
-          name: burrata-combined-desktop-receipt
-          path: combined-desktop.json
+          name: burrata-desktop-startup-diagnostic
+          path: desktop-startup-diagnostic.json
           if-no-files-found: error
           retention-days: 7
