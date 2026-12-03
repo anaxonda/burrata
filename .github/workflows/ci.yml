@@ -880,7 +880,7 @@ jobs:
 
   pulse-apt-stage-diagnostic:
     name: Pulse offline APT stage diagnostic
-    if: ${{ false && github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-pulse-apt-stage-diagnostic-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && github.workflow_sha == github.sha && inputs.startup_diagnostic_sha == github.sha && inputs.pulse_apt_stage_diagnostic && !inputs.pulse_role_only && !inputs.pulse_build_smoke && !inputs.pulse_apt_metadata && !inputs.startup_diagnostic && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && !inputs.startup_cache_preflight && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files }}
+    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-pulse-apt-stage-diagnostic-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && github.workflow_sha == github.sha && inputs.startup_diagnostic_sha == github.sha && inputs.pulse_apt_stage_diagnostic && !inputs.pulse_role_only && !inputs.pulse_build_smoke && !inputs.pulse_apt_metadata && !inputs.startup_diagnostic && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && !inputs.startup_cache_preflight && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files }}
     runs-on: ubuntu-22.04
     timeout-minutes: 23
     permissions:
@@ -892,7 +892,7 @@ jobs:
           persist-credentials: false
       - name: Diagnose exact offline Pulse APT install
         env:
-          BURRATA_PULSE_BUILD_REVIEWED: '0'
+          BURRATA_PULSE_BUILD_REVIEWED: '1'
           PULSE_EXPECTED_SHA: ${{ inputs.startup_diagnostic_sha }}
         run: bash scripts/ci/pulse-build-smoke/hosted.sh apt-diagnostic
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
