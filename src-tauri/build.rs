@@ -232,6 +232,7 @@ const COMMANDS: &[&str] = &[
     "prepare_upcoming_playback_source",
     "read_analysis_cache_record",
     "write_analysis_cache_record",
+    "load_youtube_video_description",
     "inspect_candidate",
     "assess_download_candidate",
     "enqueue_download",

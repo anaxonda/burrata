@@ -19,7 +19,7 @@ use std::{
 };
 use tauri::Emitter;
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::{Child, Command},
     sync::{mpsc, watch, Semaphore, SemaphorePermit},
 };
@@ -1799,13 +1799,34 @@ async fn run_tool_until<F: FnMut(&str)>(
 async fn run_tool_until_with_temp_root<F: FnMut(&str)>(
     settings: &Settings,
     args: Vec<String>,
+    cancel: watch::Receiver<bool>,
+    deadline: tokio::time::Instant,
+    on_line: F,
+    managed_root: Option<&Path>,
+) -> Result<String, String> {
+    run_owned_tool(
+        settings,
+        args,
+        cancel,
+        deadline,
+        on_line,
+        managed_root,
+        None,
+    )
+    .await
+}
+
+async fn run_owned_tool<F: FnMut(&str)>(
+    settings: &Settings,
+    args: Vec<String>,
     mut cancel: watch::Receiver<bool>,
     deadline: tokio::time::Instant,
     mut on_line: F,
     managed_root: Option<&Path>,
+    stdout_limit: Option<u64>,
 ) -> Result<String, String> {
     if *cancel.borrow() {
-        return Err("Cancelled".into());
+        return Err(TOOL_CANCELLED.into());
     }
     let yt_dlp = yt_dlp_executable(settings);
     let temp_dir = owned_helper_temp_dir(managed_root)?;
@@ -1817,7 +1838,11 @@ async fn run_tool_until_with_temp_root<F: FnMut(&str)>(
         .env("TEMP", temp_dir.path())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stderr(if stdout_limit.is_some() {
+            std::process::Stdio::null()
+        } else {
+            std::process::Stdio::piped()
+        })
         .kill_on_drop(true);
     #[cfg(unix)]
     {
@@ -1829,7 +1854,7 @@ async fn run_tool_until_with_temp_root<F: FnMut(&str)>(
         command.creation_flags(0x08000000);
     }
     if tokio::time::Instant::now() >= deadline {
-        return Err("yt-dlp operation timed out".into());
+        return Err(TOOL_DEADLINE.into());
     }
     let spawn_result = command.spawn();
     #[cfg(unix)]
@@ -1842,10 +1867,10 @@ async fn run_tool_until_with_temp_root<F: FnMut(&str)>(
             let retry_at = (tokio::time::Instant::now() + Duration::from_millis(10)).min(deadline);
             wait_for_tool_spawn_retry(&mut cancel, retry_at).await?;
             if tokio::time::Instant::now() >= deadline {
-                return Err("yt-dlp operation timed out".into());
+                return Err(TOOL_DEADLINE.into());
             }
             if *cancel.borrow() {
-                return Err("Cancelled".into());
+                return Err(TOOL_CANCELLED.into());
             }
             let child = command
                 .spawn()
@@ -1866,6 +1891,13 @@ async fn run_tool_until_with_temp_root<F: FnMut(&str)>(
         child: Some(child),
         temp_dir: Some(temp_dir),
     };
+    if let Some(limit) = stdout_limit {
+        let result = read_bounded_metadata(&mut child, cancel, deadline, limit).await;
+        if child.id().is_none() {
+            drop(child.temp_dir.take());
+        }
+        return result;
+    }
     let (tx, mut rx) = mpsc::channel(32);
     let out = tokio::spawn(pump(
         child.stdout.take().ok_or("Missing stdout")?,
@@ -1886,10 +1918,10 @@ async fn run_tool_until_with_temp_root<F: FnMut(&str)>(
     let mut cancel_open = true;
     let result = loop {
         tokio::select! {
-            _ = &mut timeout => { terminate(&mut child).await; break Err("yt-dlp operation timed out".into()); }
+            _ = &mut timeout => { terminate(&mut child).await; break Err(TOOL_DEADLINE.into()); }
             changed = cancel.changed(), if cancel_open => {
                 match changed {
-                    Ok(()) if *cancel.borrow() => { terminate(&mut child).await; break Err("Cancelled".into()); }
+                    Ok(()) if *cancel.borrow() => { terminate(&mut child).await; break Err(TOOL_CANCELLED.into()); }
                     Ok(()) => {},
                     Err(_) => {
                         // A watch sender can send `true` and then be dropped in
@@ -1897,7 +1929,7 @@ async fn run_tool_until_with_temp_root<F: FnMut(&str)>(
                         // channel before this task polls `changed()`, so check
                         // the retained value before disabling this branch.
                         cancel_open = false;
-                        if *cancel.borrow() { terminate(&mut child).await; break Err("Cancelled".into()); }
+                        if *cancel.borrow() { terminate(&mut child).await; break Err(TOOL_CANCELLED.into()); }
                     }
                 }
             }
@@ -1933,6 +1965,164 @@ async fn run_tool_until_with_temp_root<F: FnMut(&str)>(
         drop(child.temp_dir.take());
     }
     result
+}
+
+const DESCRIPTION_TIMEOUT: Duration = Duration::from_millis(2500);
+const DESCRIPTION_METADATA_LIMIT: u64 = 32 * 1024;
+const DESCRIPTION_TEXT_LIMIT: usize = 16 * 1024;
+const TOOL_DEADLINE: &str = "yt-dlp operation timed out";
+const TOOL_CANCELLED: &str = "Cancelled";
+const TOOL_OVERSIZED: &str = "yt-dlp response exceeded size limit";
+
+async fn read_bounded_metadata(
+    child: &mut ToolProcess,
+    mut cancel: watch::Receiver<bool>,
+    deadline: tokio::time::Instant,
+    limit: u64,
+) -> Result<String, String> {
+    let mut stdout = child.stdout.take().ok_or("Missing stdout")?.take(limit + 1);
+    let read = async {
+        let mut bytes = Vec::new();
+        stdout
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|_| "Metadata read failed")?;
+        if bytes.len() as u64 > limit {
+            return Err(TOOL_OVERSIZED);
+        }
+        let text = String::from_utf8(bytes).map_err(|_| "Metadata was not UTF-8")?;
+        let status = child.wait().await.map_err(|_| "Metadata wait failed")?;
+        if !status.success() {
+            return Err("Metadata command failed");
+        }
+        Ok(text)
+    };
+    let result = tokio::select! {
+        biased;
+        _ = tokio::time::sleep_until(deadline) => Err(TOOL_DEADLINE),
+        _ = cancel.wait_for(|value| *value) => Err(TOOL_CANCELLED),
+        result = read => result,
+    };
+    if result.is_err() {
+        terminate(child).await;
+    }
+    result.map_err(str::to_owned)
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub(crate) enum YoutubeVideoDescription {
+    Available { text: String },
+    Missing,
+    Timeout,
+    Cancelled,
+    InvalidId,
+    IdMismatch,
+    NotVideo,
+    Oversized,
+    Unavailable,
+}
+
+fn project_youtube_description(video_id: &str, raw: &str) -> YoutubeVideoDescription {
+    use YoutubeVideoDescription::*;
+    if raw.len() as u64 > DESCRIPTION_METADATA_LIMIT {
+        return Oversized;
+    }
+    let Ok(Value::Object(info)) = serde_json::from_str::<Value>(raw) else {
+        return Unavailable;
+    };
+    if info.contains_key("entries")
+        || matches!(
+            info.get("_type").and_then(Value::as_str),
+            Some("playlist" | "multi_video")
+        )
+    {
+        return NotVideo;
+    }
+    if info.get("id").and_then(Value::as_str) != Some(video_id) {
+        return IdMismatch;
+    }
+    match info.get("description") {
+        None | Some(Value::Null) => Missing,
+        Some(Value::String(text)) if text.len() > DESCRIPTION_TEXT_LIMIT => Oversized,
+        Some(Value::String(text)) if text.trim().is_empty() => Missing,
+        Some(Value::String(text)) => Available { text: text.clone() },
+        Some(_) => Unavailable,
+    }
+}
+
+pub(crate) async fn read_youtube_video_description(
+    video_id: &str,
+    settings: &Settings,
+    mut cancel: watch::Receiver<bool>,
+) -> YoutubeVideoDescription {
+    use YoutubeVideoDescription::*;
+    let deadline = tokio::time::Instant::now() + DESCRIPTION_TIMEOUT;
+    if video_id.len() != 11 {
+        return InvalidId;
+    }
+    let locator = format!("https://www.youtube.com/watch?v={video_id}");
+    if exact_youtube_url_id(&locator).as_deref() != Some(video_id) {
+        return InvalidId;
+    }
+    let Ok(url) = validate_source_url(&locator, "youtube") else {
+        return InvalidId;
+    };
+    let mut args = base_args(settings);
+    let preparation = async {
+        public_addresses(&url).await?;
+        add_youtube_support_args(
+            &mut args,
+            "youtube",
+            settings,
+            Some((deadline, cancel.clone(), None)),
+        )
+        .await
+    };
+    let mut preparation_cancel = cancel.clone();
+    let prepared = tokio::select! {
+        biased;
+        _ = tokio::time::sleep_until(deadline) => return Timeout,
+        _ = preparation_cancel.wait_for(|value| *value) => return Cancelled,
+        result = preparation => result,
+    };
+    let Ok((_, mut invocation)) = prepared else {
+        return if *cancel.borrow() {
+            Cancelled
+        } else if tokio::time::Instant::now() >= deadline {
+            Timeout
+        } else {
+            Unavailable
+        };
+    };
+    args.extend([
+        "--dump-single-json".into(),
+        "--no-playlist".into(),
+        "--skip-download".into(),
+        "--".into(),
+        locator,
+    ]);
+    let root = crate::youtube_support::global().map(|manager| manager.helper_temp_root());
+    let raw = run_owned_tool(
+        settings,
+        args,
+        cancel.clone(),
+        deadline,
+        |_| {},
+        root.as_deref(),
+        Some(DESCRIPTION_METADATA_LIMIT),
+    )
+    .await;
+    if let Some(invocation) = invocation.as_mut() {
+        invocation.complete();
+    }
+    match raw {
+        Ok(raw) => project_youtube_description(video_id, &raw),
+        Err(reason) if *cancel.borrow_and_update() || reason == TOOL_CANCELLED => Cancelled,
+        Err(reason) if reason == TOOL_DEADLINE => Timeout,
+        Err(reason) if reason == TOOL_OVERSIZED => Oversized,
+        Err(_) => Unavailable,
+    }
 }
 
 fn idle_cancel() -> (watch::Sender<bool>, watch::Receiver<bool>) {
@@ -21487,6 +21677,107 @@ Remixer: Bugz in the Attic"
         .unwrap();
         assert_eq!(direct.len(), 1);
         assert_eq!(direct[0].url, found[0].source_url);
+    }
+
+    #[test]
+    fn youtube_description_projection_is_exact_bounded_and_plain_text() {
+        use YoutubeVideoDescription::*;
+        let video_id = "FixtureA_01";
+        let project = |value: Value| project_youtube_description(video_id, &value.to_string());
+        let text = "<img src=x>\nhttps://example.invalid/plain";
+        assert_eq!(
+            project(
+                serde_json::json!({"id":video_id,"description":text,"formats":[{"url":"hidden"}]})
+            ),
+            Available { text: text.into() }
+        );
+        assert_eq!(
+            project(serde_json::json!({"id":video_id,"description":" "})),
+            Missing
+        );
+        assert_eq!(project(serde_json::json!({"id":video_id})), Missing);
+        assert_eq!(
+            project(serde_json::json!({"id":"FixtureB_02","description":text})),
+            IdMismatch
+        );
+        assert_eq!(
+            project(serde_json::json!({"id":video_id,"entries":[]})),
+            NotVideo
+        );
+        assert_eq!(
+            project(serde_json::json!({"id":video_id,"_type":"multi_video"})),
+            NotVideo
+        );
+        assert_eq!(
+            project(serde_json::json!({"id":video_id,"description":"é".repeat(8193)})),
+            Oversized
+        );
+        assert_eq!(
+            project(serde_json::json!({"id":video_id,"extra":"x".repeat(32768)})),
+            Oversized
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn youtube_description_runner_reaps_on_cap_cancel_and_deadline() {
+        use std::os::unix::process::CommandExt;
+        for (script, cancelled, deadline, reason) in [
+            (
+                "printf 12345; exec sleep 10",
+                false,
+                Duration::from_secs(2),
+                TOOL_OVERSIZED,
+            ),
+            (
+                "exec sleep 10",
+                true,
+                Duration::from_secs(2),
+                TOOL_CANCELLED,
+            ),
+            (
+                "exec sleep 10",
+                false,
+                Duration::from_millis(100),
+                TOOL_DEADLINE,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().to_path_buf();
+            let mut command = Command::new("sh");
+            command
+                .args(["-c", script])
+                .stdout(std::process::Stdio::piped())
+                .kill_on_drop(true);
+            command.as_std_mut().process_group(0);
+            let mut child = ToolProcess {
+                child: Some(command.spawn().unwrap()),
+                temp_dir: Some(dir),
+            };
+            let (_sender, cancel) = watch::channel(cancelled);
+            assert_eq!(
+                read_bounded_metadata(
+                    &mut child,
+                    cancel,
+                    tokio::time::Instant::now() + deadline,
+                    4
+                )
+                .await,
+                Err(reason.into())
+            );
+            assert!(child.id().is_none(), "the runner returned before reaping");
+            drop(child);
+            assert!(
+                tokio::time::timeout(Duration::from_secs(1), async {
+                    while path.exists() {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .is_ok(),
+                "owned temporary directory was retained"
+            );
+        }
     }
 
     #[test]
