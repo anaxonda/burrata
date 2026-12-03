@@ -1,0 +1,28 @@
+--- a/libweston/backend-headless/headless.c
++++ b/libweston/backend-headless/headless.c
+@@ -451,6 +451,9 @@
+ {
+ 	struct headless_backend *b;
+ 	int ret;
++	const char *paired = getenv("BURRATA_HELD_PAIRED_FRAME_CLOCK");
++	const char *smoke = getenv("BURRATA_HELD_COMPOSITOR_SMOKE");
++	const char *witness_fd = getenv("BURRATA_HELD_FRAME_FD");
+ 
+ 	b = zalloc(sizeof *b);
+ 	if (b == NULL)
+@@ -460,8 +463,13 @@
+ 	compositor->backend = &b->base;
+ 
+ 	/* The private witness compares exact CLOCK_MONOTONIC timestamps. */
+-	if (getenv("BURRATA_HELD_COMPOSITOR_SMOKE") &&
+-	    getenv("BURRATA_HELD_FRAME_FD")) {
++	if (paired && (strcmp(paired, "1") != 0 || smoke ||
++		       !witness_fd || !config->use_pixman || config->use_gl)) {
++		weston_log("Error: invalid paired frame clock admission.\n");
++		goto err_free;
++	}
++
++	if ((smoke || paired) && witness_fd) {
+ 		if (weston_compositor_set_presentation_clock(compositor,
+ 							    CLOCK_MONOTONIC) < 0) {
+ 			weston_log("Error: private frame witness requires CLOCK_MONOTONIC.\n");
