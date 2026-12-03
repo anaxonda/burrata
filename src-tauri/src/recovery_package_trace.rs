@@ -106,8 +106,9 @@ pub(crate) fn frontend_ready(mode: crate::recovery_mode::RecoveryMode) {
 enum Action {
     Queue { track: String },
     SelectSecond,
+    Stop,
     Pause,
-    Seek,
+    Seek { entry: String, revision: u64 },
     CreateBackup,
     BackupStatus { job: String },
     Restore,
@@ -120,17 +121,48 @@ enum Action {
 async fn durable(app: &tauri::AppHandle, mut command: Value) -> Result<Value, String> {
     use tauri::Manager;
     command["awaitDurableCheckpoint"] = json!(true);
-    command["durableToken"] = json!(crate::offer_durable_checkpoint_token(app.state()).await?);
+    command["durableToken"] = json!(crate::offer_durable_checkpoint_token(app.state())
+        .await
+        .map_err(|_| "checkpoint_token_offer_failed")?);
     command["durableRequestNonce"] = json!(uuid::Uuid::new_v4().simple().to_string());
-    let mut result = crate::submit_durable_checkpoint(app.state(), command.clone()).await?;
-    // Retry the same envelope and token, without applying the action twice.
-    for _ in 0..3 {
-        if result["durableCheckpoint"]["status"] == "committed" {
-            return Ok(result);
+    // Initial submission plus at most three same-envelope readbacks.
+    for submission in 0..4 {
+        let result = crate::submit_durable_checkpoint(app.state(), command.clone()).await?;
+        match result["durableCheckpoint"]["status"].as_str() {
+            Some("committed") => return Ok(result),
+            Some("superseded") => return Err("checkpoint_superseded".into()),
+            Some("pending" | "retrying") if submission < 3 => continue,
+            Some("pending") => return Err("checkpoint_pending".into()),
+            Some("retrying") => return Err("checkpoint_retrying".into()),
+            _ => return Err("checkpoint_status_missing".into()),
         }
-        result = crate::submit_durable_checkpoint(app.state(), command.clone()).await?;
     }
-    Err("synthetic checkpoint did not commit".into())
+    unreachable!("bounded durable checkpoint loop returns on its final receipt")
+}
+
+fn seek_command(entry: String, revision: u64) -> Value {
+    json!({
+        "action": "seek",
+        "position": 4.0,
+        "expectedEntryId": entry,
+        "expectedQueueRevision": revision,
+    })
+}
+
+fn seek_failure(error: &str) -> &'static str {
+    match error {
+        "Durable seek requires an expected queue entry ID"
+        | "Durable seek requires an expected queue revision" => "seek_owner_missing",
+        "Durable seek requires a restored paused queue without active output" => {
+            "seek_precondition"
+        }
+        "checkpoint_token_offer_failed" => "seek_token_offer_failed",
+        "checkpoint_superseded" => "seek_superseded",
+        "checkpoint_pending" => "seek_pending",
+        "checkpoint_retrying" => "seek_retrying",
+        "checkpoint_status_missing" => "seek_status_missing",
+        _ => "seek_rejected",
+    }
 }
 
 async fn run_action(
@@ -159,8 +191,9 @@ async fn run_action(
                 .execute(json!({"action":"select","index":1}))
                 .await
         }
+        Action::Stop => state.playback.execute(json!({"action":"stop"})).await,
         Action::Pause => state.playback.execute(json!({"action":"pause"})).await,
-        Action::Seek => durable(app, json!({"action":"seek","position":4.0})).await,
+        Action::Seek { entry, revision } => durable(app, seek_command(entry, revision)).await,
         Action::CreateBackup => {
             let name = profile.join("fixture.burrata-backup");
             let id = state
@@ -255,8 +288,10 @@ pub(crate) fn start_actor(app: tauri::AppHandle, profile: std::path::PathBuf) {
             let Ok(action) = serde_json::from_slice(&bytes) else {
                 return;
             };
+            let is_seek = matches!(&action, Action::Seek { .. });
             let payload = match run_action(&app, &profile, action).await {
                 Ok(value) => json!({"status":"ok","value":value}),
+                Err(error) if is_seek => json!({"status":"failed","reason":seek_failure(&error)}),
                 Err(_) => json!({"status":"failed"}),
             };
             let encoded = payload.to_string();
@@ -278,4 +313,28 @@ pub(crate) fn start_actor(app: tauri::AppHandle, profile: std::path::PathBuf) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixture_seek_forwards_the_observed_owner_and_keeps_failure_categories_bounded() {
+        assert!(serde_json::from_value::<Action>(json!({"action":"seek"})).is_err());
+        let action: Action =
+            serde_json::from_value(json!({"action":"seek","entry":"second","revision":8})).unwrap();
+        let Action::Seek { entry, revision } = action else {
+            panic!("expected bound fixture seek");
+        };
+        assert_eq!(
+            seek_command(entry, revision),
+            json!({
+                "action":"seek","position":4.0,"expectedEntryId":"second","expectedQueueRevision":8,
+            })
+        );
+        assert_eq!(seek_failure("checkpoint_superseded"), "seek_superseded");
+        assert_eq!(seek_failure("checkpoint_retrying"), "seek_retrying");
+        assert_eq!(seek_failure("private runtime diagnostic"), "seek_rejected");
+    }
 }

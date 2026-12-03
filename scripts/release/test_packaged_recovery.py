@@ -80,7 +80,89 @@ def inert_deb(path, archive, *, damaged_extractor=False):
                 stream.write(b"\n")
 
 
+class SeedFixture:
+    def __init__(self, *, paused_patch=None, playing_patch=None, seek_error=None):
+        self.profile = object()
+        self.actions = []
+        self.output_ready = True
+        self.paused_patch = paused_patch or {}
+        self.playing_patch = playing_patch or {}
+        self.seek_error = seek_error
+        self.owner = {"entryId": "second", "currentIndex": 1, "trackId": "fixture",
+                      "engine": "native", "queueRevision": 9}
+        self.pair = {"entries": ["first","second"], "track": "fixture",
+                     "revision": 9, "position": 4.0}
+
+    def status(self):
+        return {**self.owner, "status": "playing", "queueEntryIds": ["first","second"],
+                **self.playing_patch}
+
+    def action(self, pid, action, **arguments):
+        self.actions.append((pid,action,arguments))
+        if action == "queue":
+            return {"queueRevision": 9, "seekSerial": 2,
+                    "durableCheckpoint": {"status": "committed", "checkpointId": "queue"}}
+        if action == "select_second":
+            return None
+        if action == "stop":
+            self.output_ready = False
+            return {**self.owner, "status": "idle"}
+        if action == "pause":
+            return {**self.owner, "status": "paused", **self.paused_patch}
+        if action == "seek":
+            assert not self.output_ready and arguments == {"entry":"second","revision":9}
+            if self.seek_error:
+                raise collector.EvidenceError(self.seek_error)
+            return {"queueRevision": 9, "seekSerial": 3, "position": 4.0,
+                    "durableCheckpoint": {"status": "committed", "checkpointId": "seek"}}
+        raise AssertionError(action)
+
+
 class PackagedRecovery(unittest.TestCase):
+    def test_seed_requires_stop_pause_then_owner_bound_seek(self):
+        fixture = SeedFixture()
+        with patch.object(collector,"read_pair",return_value=fixture.pair):
+            self.assertEqual(collector.Case.seed(fixture,7,"fixture"),fixture.pair)
+        self.assertEqual(fixture.actions,[
+            (7,"queue",{"track":"fixture"}),(7,"select_second",{}),(7,"stop",{}),
+            (7,"pause",{}),(7,"seek",{"entry":"second","revision":9}),
+        ])
+
+    def test_seed_rejects_stale_occurrence_revision_or_foreign_playback(self):
+        for mutation in ({"entryId":"first"},{"queueRevision":10},{"trackId":"another-track"}):
+            with self.subTest(mutation=mutation), self.assertRaisesRegex(collector.EvidenceError,"seed_paused_owner"):
+                fixture = SeedFixture(paused_patch=mutation)
+                with patch.object(collector,"read_pair") as read_pair:
+                    try:
+                        collector.Case.seed(fixture,7,"fixture")
+                    finally:
+                        self.assertNotIn("seek",[name for _,name,_ in fixture.actions])
+                        read_pair.assert_not_called()
+        fixture = SeedFixture(playing_patch={"engine":"webview"})
+        with self.assertRaisesRegex(collector.EvidenceError,"seed_playing_owner"):
+            collector.Case.seed(fixture,7,"fixture")
+        self.assertNotIn("stop",[name for _,name,_ in fixture.actions])
+
+    def test_seed_keeps_checkpoint_failure_and_persisted_pair_distinct(self):
+        fixture = SeedFixture(seek_error="seek_superseded")
+        with patch.object(collector,"read_pair") as read_pair:
+            with self.assertRaisesRegex(collector.EvidenceError,"seek_superseded"):
+                collector.Case.seed(fixture,7,"fixture")
+            read_pair.assert_not_called()
+        fixture = SeedFixture()
+        with patch.object(collector,"read_pair",return_value={**fixture.pair,"entries":["second","first"]}):
+            with self.assertRaisesRegex(collector.EvidenceError,"durable_position"):
+                collector.Case.seed(fixture,7,"fixture")
+
+    def test_failed_seek_projection_does_not_publish_raw_error_text(self):
+        for reason in ("seek_precondition","seek_superseded","seek_pending","seek_retrying"):
+            with self.subTest(reason=reason), self.assertRaisesRegex(collector.EvidenceError,reason):
+                collector.actor_result("seek",{"status":"failed","reason":reason})
+        with self.assertRaisesRegex(collector.EvidenceError,"fixture_action_seek"):
+            collector.actor_result("seek",{"status":"failed","reason":"private profile path"})
+        with self.assertRaisesRegex(collector.EvidenceError,"fixture_action_reset"):
+            collector.actor_result("reset",{"status":"failed","reason":"seek_superseded"})
+
     def test_actual_deb_reader_accepts_both_canonical_spellings(self):
         expected = hashlib.sha256(INERT_ELF).hexdigest()
         with tempfile.TemporaryDirectory() as scratch:

@@ -34,6 +34,20 @@ class EvidenceError(Exception):
 class Inconclusive(EvidenceError):
     pass
 
+SEEK_FAILURES = {
+    "seek_owner_missing", "seek_precondition", "seek_token_offer_failed",
+    "seek_superseded", "seek_pending", "seek_retrying", "seek_status_missing", "seek_rejected",
+}
+
+
+def actor_result(action, result):
+    if result.get("status") == "ok":
+        return result["value"]
+    reason = result.get("reason")
+    if action == "seek" and isinstance(reason, str) and reason in SEEK_FAILURES:
+        raise EvidenceError(reason)
+    raise EvidenceError("fixture_action_" + action)
+
 
 def require(condition, stage):
     if not condition:
@@ -266,21 +280,42 @@ class Case:
             if may_exit and not Path(f"/proc/{pid}").exists():
                 return {"status": "ok", "value": None}
             return None
-        result = wait_for(probe, "fixture_action_" + action)
-        require(result["status"] == "ok", "fixture_action_" + action)
-        return result["value"]
+        return actor_result(action, wait_for(probe, "fixture_action_" + action))
 
     def seed(self, pid, track):
         queue = self.action(pid, "queue", track=track)
         self.action(pid, "select_second")
-        wait_for(lambda: True if self.status()["status"] == "playing" else None, "seed_playing")
-        self.action(pid, "pause")
-        seek = self.action(pid, "seek")
+        def playing():
+            snapshot = self.status()
+            return snapshot if snapshot.get("status") == "playing" else None
+
+        started = wait_for(playing, "seed_playing")
+        entries = started.get("queueEntryIds")
+        require(isinstance(entries, list) and len(entries) == 2
+                and all(isinstance(entry, str) and entry for entry in entries)
+                and entries[0] != entries[1], "seed_duplicate_identity")
+        revision = queue["queueRevision"]
+        require(type(revision) is int and revision >= 0, "seed_queue_revision")
+        expected = {"entryId": entries[1], "queueRevision": revision, "currentIndex": 1,
+                    "trackId": track, "engine": "native"}
+        require(all(started.get(key) == value for key, value in expected.items()),
+                "seed_playing_owner")
+        stopped = self.action(pid, "stop")
+        require(stopped.get("status") == "idle"
+                and all(stopped.get(key) == value for key, value in expected.items()),
+                "seed_stopped_owner")
+        paused = self.action(pid, "pause")
+        require(paused.get("status") == "paused"
+                and all(paused.get(key) == value for key, value in expected.items()),
+                "seed_paused_owner")
+        seek = self.action(pid, "seek", entry=entries[1], revision=revision)
         require(all(result["durableCheckpoint"]["status"] == "committed"
                     and result["durableCheckpoint"]["checkpointId"] for result in (queue, seek))
                 and seek["seekSerial"] > queue["seekSerial"], "durable_ipc")
         saved = read_pair(self.profile)
-        require(saved["revision"] == seek["queueRevision"] and saved["position"] == seek["position"]
+        require(saved["entries"] == entries and saved["track"] == track
+                and saved["revision"] == revision == seek["queueRevision"]
+                and saved["position"] == seek["position"]
                 and abs(saved["position"] - 4) <= 0.5, "durable_position")
         return saved
 

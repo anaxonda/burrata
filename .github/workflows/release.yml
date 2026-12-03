@@ -374,7 +374,30 @@ jobs:
           cargo run --locked --target-dir scripts/playback-core-audit/target --manifest-path scripts/playback-core-audit/Cargo.toml
           python3 scripts/performance/playback_stream_faults.py --ffmpeg "src-tauri/resources/tools/${{ matrix.target }}/ffmpeg" --output .cache/playback-stream-faults.json
       - run: cargo test --workspace --locked
+        if: needs.prepare.outputs.recovery_package != 'true'
         timeout-minutes: 45
+        # Public-provider qualification is an explicit live run. Unit fixtures
+        # must not fall through to YouTube when they exercise fake helpers.
+        env:
+          # Debug resolver fixtures exceed the default Tokio worker stack.
+          # Release builds and live qualification keep their default stack.
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+          CARGO_INCREMENTAL: "0"
+          RUST_MIN_STACK: '16777216'
+          BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
+          BURRATA_DIRECT_YOUTUBE: '0'
+          BURRATA_BANDCAMP_PLAYBACK: '0'
+      - name: Run workspace tests and require the Recovery fixture when admitted
+        if: needs.prepare.outputs.recovery_package == 'true'
+        timeout-minutes: 45
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=recovery_package_trace::tests::fixture_seek_forwards_the_observed_owner_and_keeps_failure_categories_bounded
+          log="$RUNNER_TEMP/recovery-workspace-tests.log"
+          cargo test --workspace --locked --features burrata/recovery-package-qualification --color never | tee "$log"
+          [[ "$(grep -Fxc "test $fixture ... ok" "$log")" == 1 ]]
         # Public-provider qualification is an explicit live run. Unit fixtures
         # must not fall through to YouTube when they exercise fake helpers.
         env:
