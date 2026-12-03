@@ -544,7 +544,8 @@ describe("SearchPanel", () => {
     }
     const snapshot = instance.inspectAutomationSearchUi();
     expect(snapshot).toMatchObject({ status: "ready", kind: "tracks", sourceId: merged ? "merged" : "deezer" });
-    const order = snapshot.rows!.map(row => row.durationSeconds);
+    const rows: { durationSeconds?: number | null }[] = snapshot.rows!;
+    const order = rows.map(row => row.durationSeconds);
     expect([...order].sort((a, b) => a! - b!)).toEqual(merged ? [201, 208, 223, 259, 262] : [201, 223, 259, 262]);
     expect(order.slice(0, expected.length)).toEqual(expected);
   });
