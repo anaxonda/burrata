@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 [[ "${BURRATA_PULSE_OFFLINE_BUILD_ADMITTED:-}" == 1 ]]
 mode="${1:-build}"
-[[ "$#" -le 1 && ( "$mode" == build || "$mode" == role-only ) ]]
+[[ "$#" -le 1 && ( "$mode" == build || "$mode" == role-only || "$mode" == apt-diagnostic ) ]]
 export LC_ALL=C
 umask 077
 stage=base
@@ -10,6 +10,10 @@ trap 'printf "PULSE_BUILD_FAILURE stage=%s\n" "$stage" >&2' ERR
 . /etc/os-release
 [[ "$ID/$VERSION_ID/$(dpkg --print-architecture)" == ubuntu/22.04/amd64 ]]
 (cd /pins && sha256sum --strict --quiet -c PAYLOAD.SHA256)
+if [[ "$mode" == apt-diagnostic ]]; then
+  source /pins/apt-diagnostic.sh
+  trap 'status=$?; apt_worker_receipt "$status" "$stage"; exit "$status"' EXIT
+fi
 inventory() {
   dpkg-query -W -f '${Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\n' |
     awk -F '\t' 'NF!=4 || $4!="ii " { bad=1 } { print $1 "\t" $2 "\t" $3 } END { exit bad }' |
@@ -38,8 +42,13 @@ printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
 chmod 755 /usr/sbin/policy-rc.d
 export DEBIAN_FRONTEND=noninteractive
 apt-get --yes --no-download --no-remove --no-install-recommends install "${packages[@]}" > /work/install.log 2>&1
+if [[ "$mode" == apt-diagnostic ]]; then stage=final-inventory; fi
 inventory | cmp /pins/expected-build-inventory.tsv -
 [[ -z "$(dpkg --audit)" ]]
+if [[ "$mode" == apt-diagnostic ]]; then
+  stage=inventory-verified
+  exit 0
+fi
 stage=role-preflight
 # Bound inert output and preserve refusal separately from compilation.
 set +e

@@ -5,6 +5,7 @@ mode="${1:-build}"
 case "$mode" in
   build) branch=codex-pulse-build-smoke-held; job=pulse-build-smoke; receipt=pulse-build-smoke-receipt.json ;;
   role-only) branch=codex-pulse-role-only-held; job=pulse-role-only; receipt=pulse-role-only-receipt.json ;;
+  apt-diagnostic) branch=codex-pulse-apt-stage-diagnostic-held; job=pulse-apt-stage-diagnostic; receipt=pulse-apt-stage-diagnostic-receipt.json ;;
   *) exit 1 ;;
 esac
 [[ "${GITHUB_ACTIONS:-}" == true && "${BURRATA_PULSE_BUILD_REVIEWED:-}" == 1 &&
@@ -71,6 +72,25 @@ case "$profile" in
   'none|false|null|["no-new-privileges"]|256|3221225472|3221225472|2000000000|0'|  'none|false|[]|["no-new-privileges"]|256|3221225472|3221225472|2000000000|0') ;;
   *) exit 1 ;;
 esac
+if [[ "$mode" == apt-diagnostic ]]; then
+  set +e
+  timeout --kill-after=10s 900s docker start -a "$cid" 2>&1 | head -c 16385 > "$scratch/capture"
+  attach_statuses=("${PIPESTATUS[@]}")
+  set -e
+  state="$(timeout --kill-after=3s 10s docker inspect --format '{{.State.Status}}|{{.State.ExitCode}}' "$cid" || true)"
+  worker_status=unverified
+  if [[ "${attach_statuses[1]}" == 0 && "$state" == "exited|${attach_statuses[0]}" &&
+        "$(wc -c < "$scratch/capture")" -le 16384 ]]; then
+    worker_status="${attach_statuses[0]}"
+  fi
+  collect
+  [[ ! -e "$scratch/intake/pulse.tar.gz" && ! -e "$scratch/out/role-preflight.json" &&
+     ! -e "$scratch/out/build-product.json" ]]
+  python3 -B "$pins/apt-stage-result.py" "$scratch/out/apt-stage.json" "$worker_status" \
+    "$GITHUB_SHA" "$GITHUB_RUN_ID" > "$scratch/receipt"
+  mv -- "$scratch/receipt" "$RUNNER_TEMP/$receipt"
+  exit 0
+fi
 timeout --kill-after=10s 900s docker start -a "$cid" 2>&1 | head -c 16385 > "$scratch/capture"
 [[ "$(wc -c < "$scratch/capture")" -le 16384 ]]
 collect

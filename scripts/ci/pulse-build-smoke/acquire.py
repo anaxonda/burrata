@@ -3,6 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
+
+from verify_mige_jammy_preflight import verify
 import re
 import sys
 import urllib.request
@@ -62,10 +64,18 @@ def download(url, path, size, digest):
 
 
 def main(stage, mode="build"):
-    if mode not in ("build", "role-only"):
+    if mode not in ("build", "role-only", "apt-diagnostic"):
         raise ValueError("worker-mode")
     manifest = json.loads(PIN.read_bytes())
     plan = archive_plan(manifest)
+    if mode == "apt-diagnostic":
+        raw = (ROOT / "signed-pulse-metadata.json").read_bytes()
+        if hashlib.sha256(raw).hexdigest() != manifest["receiptSha256"]:
+            raise ValueError("signed-receipt-digest")
+        sections = json.loads(raw)["sections"]
+        bound = verify(*(sections[name] for name in ("apt-plan", "apt-uris", "apt-records")))
+        if bound != manifest["cacheSha256"] or bound != {name: digest for _, name, _, digest in plan}:
+            raise ValueError("signed-cache-binding")
     cache = stage / "cache"
     cache.mkdir()
     snapshot = "https://snapshot.ubuntu.com/ubuntu/" + manifest["snapshot"] + "/"
@@ -80,6 +90,8 @@ def main(stage, mode="build"):
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(package, plan))
+    if mode == "apt-diagnostic":
+        return
     prerequisite = json.loads(
         (ROOT / "role-preflight" / "mige-bwrap-held-intake.json").read_bytes()
     )["package"]
