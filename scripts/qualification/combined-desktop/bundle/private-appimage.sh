@@ -8,9 +8,13 @@ runtime_max=155
 [[ "${BURRATA_COMBINED_HOSTED_REVIEW_APPROVED:-}" == 1 && "${GITHUB_ACTIONS:-}" == true &&
    "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && "${GITHUB_RUN_ATTEMPT:-}" == 1 ]]
 [[ "${BURRATA_DESCRIPTION_HELD_REVIEW_APPROVED:-}" == 1 ]]
-[[ "$#" == 3 ]]
+[[ "$#" == 4 ]]
 payload="$(realpath -- "$1")"
 combined_pins="$(realpath -- "$2")"
+collection_marker="$4"
+[[ "$payload" == /var/tmp/burrata-combined-package.*/extraction/squashfs-root &&
+   "$collection_marker" == "${payload%/extraction/squashfs-root}/collection-confirmed" &&
+   ! -e "$collection_marker" && ! -L "$collection_marker" ]]
 [[ -d "$payload" && -f "$combined_pins" ]]
 [[ "$3" =~ ^[0-9a-f]{64}$ ]]
 test "$(sha256sum "$combined_pins" | cut -d' ' -f1)" = "$3"
@@ -248,7 +252,7 @@ finally:
     assert not failures and all(child.poll() is not None for child in owned), "Owned teardown failed"
 for socket in (pulse, display, bus, Path("/run/private/track-atspi")):
     assert not socket.exists(), "Owned socket remains"
-print(json.dumps(evidence), flush=True)
+print(json.dumps({"phase": "complete", "receipt": evidence}), flush=True)
 PY
 check_resources
 unit="burrata-private-downloads-render-$(cat /proc/sys/kernel/random/uuid).service"
@@ -273,20 +277,24 @@ systemd-run --user --wait --pipe --quiet --collect --unit="$unit" \
   --setenv HOME /state/home --setenv XDG_DATA_HOME /state/data --setenv XDG_CONFIG_HOME /state/config \
   --setenv XDG_CACHE_HOME /state/cache --setenv XDG_STATE_HOME /state/state \
   --setenv XDG_RUNTIME_DIR /run/private --setenv TMPDIR /state/tmp \
-  -- /usr/bin/python3 -I -B /input/run.py > "$stage/combined-provisional.json"
+  -- /usr/bin/timeout --signal=TERM --kill-after=4s 140s /usr/bin/python3 -I -B /input/run.py > "$stage/combined-provisional.json"
 result=$?
 stop_worker
 set -e
 systemctl --user stop "$unit" >/dev/null 2>&1 || true
-if confirm_stage_collection; then
-  if [[ "$result" != 0 ]]; then exit "$result"; fi
-  test "$(wc -c < "$stage/combined-provisional.json")" -le 65536
-  projected="$(cat "$stage/combined-provisional.json")"
-  cleanup_stage
-  test ! -e "$stage"
-  trap - EXIT
-  printf 'Owned transient unit collected and disk stage removed.\n' >&2
-  printf '%s' "$projected" | /usr/bin/python3 -B "$PWD/finalize.py" /dev/stdin "$combined_pins" collected
-  exit 0
+if ! confirm_stage_collection; then exit 1; fi
+projected=
+if [[ "$result" == 0 || "$result" == 124 ]]; then
+  projected="$(/usr/bin/python3 -B "$PWD/select_provisional.py" "$stage/combined-provisional.json" "$combined_pins" "$result")" || result=1
 fi
-exit 1
+cleanup_stage
+test ! -e "$stage"
+trap - EXIT INT TERM
+# Only this host shell can certify collection. The private mounts do not expose this path.
+( set -o noclobber; printf 'collected\n' > "$collection_marker" )
+if [[ -z "$projected" ]]; then exit "$((result == 0 ? 1 : result))"; fi
+printf 'Owned transient unit collected and disk stage removed.\n' >&2
+finalize_status=0
+printf '%s' "$projected" | /usr/bin/python3 -B "$PWD/finalize.py" /dev/stdin "$combined_pins" collected || finalize_status=$?
+if [[ "$result" == 124 ]]; then exit 124; fi
+exit "$finalize_status"

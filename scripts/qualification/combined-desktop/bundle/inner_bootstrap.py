@@ -39,6 +39,12 @@ def bootstrap(env, weston, registry):
         session.paint_frame, session.paint_classifier = bind_paint(session, INPUT)
     driver = create_driver(pin, session=session, projector_path=INPUT / "startup-projector.py",
                            downloads_directory=INPUT)
-    ready, surfaces, cleanup = run(driver, pin, pending_outer_cleanup=True)
+    def checkpoint(name, readiness, surfaces):
+        frame = {"schema": "burrata.desktop-observer.v1", "provenance": pin,
+                 "readiness": readiness, "surfaces": surfaces,
+                 "cleanup": {"ownerVerified": True, "collected": False, "scratchRemoved": False}}
+        print(json.dumps({"phase": "checkpoint", "lane": name, "receipt": frame}), flush=True)
+
+    ready, surfaces, cleanup = run(driver, pin, pending_outer_cleanup=True, checkpoint=checkpoint)
     return {"schema": "burrata.desktop-observer.v1", "provenance": pin,
             "readiness": ready, "surfaces": surfaces, "cleanup": cleanup}

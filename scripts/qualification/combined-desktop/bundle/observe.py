@@ -23,7 +23,7 @@ def incomplete(reason):
     return {"verdict": "incomplete", "reason": reason}
 
 
-def run(driver, pin, *, pending_outer_cleanup=False):
+def run(driver, pin, *, pending_outer_cleanup=False, checkpoint=None):
     # Compare observed admission to the independently reviewed producer/consumer pins.
     lifecycle = {"verdict": "incomplete", "firstMissing": "lifecycle",
                  "stages": dict.fromkeys(STAGES, "incomplete")}
@@ -59,6 +59,8 @@ def run(driver, pin, *, pending_outer_cleanup=False):
                     result = incomplete("ownership")
                 rule = SCHEMA["properties"]["surfaces"]["properties"][name]
                 results[name] = result if Draft7Validator(rule).is_valid(result) else incomplete("protocol")
+                if checkpoint is not None and driver.owns_session() is True:
+                    checkpoint(name, lifecycle, checked_comparisons(results))
     except Exception:
         # Allow cleanup after partial startup. No actor is eligible before admission.
         pass
@@ -73,6 +75,11 @@ def run(driver, pin, *, pending_outer_cleanup=False):
             for name, result in results.items():
                 if result["verdict"] == "pass":
                     results[name] = incomplete("cleanup")
+    return lifecycle, checked_comparisons(results), cleanup
+
+
+def checked_comparisons(results):
+    results = results.copy()
     control = results["playlistControl"]
     for name in ACTOR_ORDER:
         if not name.startswith(("musicbrainz", "spotify")) or results[name]["verdict"] != "pass":
@@ -82,7 +89,7 @@ def run(driver, pin, *, pending_outer_cleanup=False):
         if not other or any(reading[k] != other[k] for k in ("viewportWidth", "viewportHeight")) \
             or abs(reading["listLength"] - other["listLength"]) * 5 > other["listLength"]:
             results[name] = incomplete("prerequisite")
-    return lifecycle, results, cleanup
+    return results
 
 
 def receipt(driver, pin):

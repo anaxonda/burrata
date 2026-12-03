@@ -715,8 +715,8 @@ jobs:
     env:
       PRODUCT_SHA: bdc1de64e03d770214338cc7bcd04fb7a6e973c3
       PRODUCT_TREE: 90c4ed87ddccd1b16361ceb567dc9249a3759860
-      BUNDLE_MANIFEST: f36d7e39f39caa8ee75ed0bbf7d366dfc5a541b6203ae8f1215fb938f59d9670
-      ENTRY_MANIFEST: f5090509f90f77f21ef490aecccc02789dcd8fac760d92f29278a02810bf44be
+      BUNDLE_MANIFEST: d511f07a2805377303b8a41708833ff08e3b1142fa74d559a46d5189ba7dc062
+      ENTRY_MANIFEST: 8813890b1100e7970285997724965aed8a682ca390a88ccb52ddb7a8aeb8c887
       BUNDLE: scripts/qualification/combined-desktop/bundle
       ENTRY: scripts/qualification/combined-desktop/entry
     steps:
@@ -740,7 +740,7 @@ jobs:
       - name: Prepare owned Jammy runtime
         run: |
           sudo apt-get update
-          sudo apt-get install -y at-spi2-core bubblewrap dbus-x11 gir1.2-atspi-2.0 libgtk-3-0 libwebkit2gtk-4.1-0 python3-cairo python3-gi python3-jsonschema pulseaudio pulseaudio-utils weston
+          sudo apt-get install -y at-spi2-core bubblewrap dbus-x11 gir1.2-atspi-2.0 libgtk-3-0 libwebkit2gtk-4.1-0 e2fsprogs python3-cairo python3-gi python3-jsonschema pulseaudio pulseaudio-utils weston
           test -x /usr/bin/weston-info
           /usr/bin/python3 -c 'from jsonschema import Draft7Validator; import cairo'
       - name: Admit and observe the exact producer once

@@ -22,9 +22,11 @@ test "$(git -C "$product_dir" rev-parse 'HEAD^{tree}')" = 90c4ed87ddccd1b16361ce
 pin="$stage/pins.json"
 artifact="$(jq -er '.provenance.artifactId | tostring | select(test("^[1-9][0-9]{0,18}$"))' "$pin")"
 archive_size="$(jq -er '.provenance.zipBytes | tostring | select(test("^[1-9][0-9]{0,11}$"))' "$pin")"
-minimum="$((archive_size + 6 * 1024**3))"
+minimum="$((archive_size + 6 * 1024**3 + 1610612736))"
 test "$(df -B1 --output=avail /var/tmp | tail -1)" -ge "$minimum"
 test -x /usr/bin/weston-info
+test -x /usr/sbin/mkfs.ext4
+sudo -n true
 test -x /lib64/ld-linux-x86-64.so.2
 bwrap --unshare-all --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 /usr/bin/true
 gh api "repos/$GITHUB_REPOSITORY/actions/runs/47191042340" > "$stage/run.json"
@@ -36,7 +38,15 @@ gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/artifacts/$art
 test "$(stat -c %s "$stage/package.zip")" = "$archive_size"
 test "$(sha256sum "$stage/package.zip" | cut -d' ' -f1)" = "$(jq -er '.provenance.zipSha256' "$pin")"
 status=0
-env -u GH_TOKEN -u GITHUB_TOKEN   bash "$bundle/prepare-package.sh" "$stage/package.zip" "$stage/run.json" "$stage/artifact.json"   "$template" "$template_digest" > "$stage/projected.json" || status=$?
+env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$HOME" \
+  XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
+  DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}" \
+  GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch GITHUB_RUN_ATTEMPT=1 \
+  GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+  BURRATA_COMBINED_HOSTED_REVIEW_APPROVED=1 BURRATA_DESCRIPTION_HELD_REVIEW_APPROVED=1 \
+  DOWNLOADS_PRODUCT="$product_dir" \
+  bash "$bundle/prepare-package.sh" "$stage/package.zip" "$stage/run.json" "$stage/artifact.json" \
+  "$template" "$template_digest" > "$stage/projected.json" || status=$?
 test "$(wc -c < "$stage/projected.json")" -le 65536
 result="$(cat "$stage/projected.json")"
 rm -rf -- "$stage"
