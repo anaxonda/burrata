@@ -7,6 +7,9 @@ on:
     - cron: '17 9 * * *'
   workflow_dispatch:
     inputs:
+      startup_paired_custody:
+        type: boolean
+        default: false
       startup_paired_weston_prefix:
         type: boolean
         default: false
@@ -76,7 +79,7 @@ jobs:
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
-    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.startup_paired_weston_prefix)) && (github.event_name != 'schedule' || github.ref == 'refs/heads/main') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.startup_paired_weston_prefix || inputs.startup_paired_custody)) && (github.event_name != 'schedule' || github.ref == 'refs/heads/main') }}
     permissions:
       contents: read
       pull-requests: read
@@ -108,7 +111,7 @@ jobs:
   extension:
     name: Browser extension checks
     needs: changes
-    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.startup_paired_weston_prefix)) && (needs.changes.outputs.native == 'false' && needs.changes.outputs.extension == 'true') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.startup_paired_weston_prefix || inputs.startup_paired_custody)) && (needs.changes.outputs.native == 'false' && needs.changes.outputs.extension == 'true') }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -128,7 +131,7 @@ jobs:
 
   test:
     needs: changes
-    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.startup_paired_weston_prefix)) && (needs.changes.outputs.native == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.live_only)) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.startup_paired_weston_prefix || inputs.startup_paired_custody)) && (needs.changes.outputs.native == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.live_only)) }}
     name: Checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     env:
@@ -459,7 +462,7 @@ jobs:
   linux-frontend-tests:
     name: Frontend tests (ubuntu-22.04)
     needs: changes
-    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.startup_paired_weston_prefix)) && (needs.changes.outputs.native == 'true' && !inputs.test_filter && !inputs.vitest_files && !inputs.live_only) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.startup_paired_weston_prefix || inputs.startup_paired_custody)) && (needs.changes.outputs.native == 'true' && !inputs.test_filter && !inputs.vitest_files && !inputs.live_only) }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -481,7 +484,7 @@ jobs:
   linux-direct-compat:
     name: Direct resolver compatibility (ubuntu-22.04)
     needs: changes
-    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.startup_paired_weston_prefix)) && (needs.changes.outputs.native == 'true' && needs.changes.outputs.full == 'true' && !inputs.live_only) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.startup_paired_weston_prefix || inputs.startup_paired_custody)) && (needs.changes.outputs.native == 'true' && needs.changes.outputs.full == 'true' && !inputs.live_only) }}
     runs-on: ubuntu-22.04
     env:
       RUSTC_WRAPPER: sccache
@@ -514,7 +517,7 @@ jobs:
 
   linux-bundles:
     name: Linux configured bundle targets
-    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.startup_paired_weston_prefix)) && (!cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.live_only && !inputs.tests_only && needs.changes.result == 'success') || (needs.changes.outputs.full == 'true' && !inputs.tests_only && needs.changes.result == 'success' && needs.test.result == 'success' && needs.linux-frontend-tests.result == 'success' && needs.linux-direct-compat.result == 'success'))) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.startup_paired_weston_prefix || inputs.startup_paired_custody)) && (!cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.live_only && !inputs.tests_only && needs.changes.result == 'success') || (needs.changes.outputs.full == 'true' && !inputs.tests_only && needs.changes.result == 'success' && needs.test.result == 'success' && needs.linux-frontend-tests.result == 'success' && needs.linux-direct-compat.result == 'success'))) }}
     runs-on: ubuntu-22.04
     needs: [changes, test, linux-frontend-tests, linux-direct-compat]
     steps:
@@ -654,7 +657,7 @@ jobs:
   linux-live:
     name: Linux installed live qualification
     needs: linux-bundles
-    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.startup_paired_weston_prefix)) && (!cancelled() && needs.linux-bundles.result == 'success') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.startup_diagnostic || inputs.startup_paired_weston_prefix || inputs.startup_paired_custody)) && (!cancelled() && needs.linux-bundles.result == 'success') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     permissions:
@@ -723,7 +726,7 @@ jobs:
 
   paired-populated-startup:
     # Held draft. Exact package and runtime adapters must be reviewed before enablement.
-    if: ${{ false && github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && !inputs.startup_paired_weston_prefix && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && !inputs.startup_cache_preflight }}
+    if: ${{ false && github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && !inputs.startup_paired_weston_prefix && !inputs.startup_paired_custody && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && !inputs.startup_cache_preflight }}
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -733,7 +736,7 @@ jobs:
 
   startup-compositor-smoke:
     # Held pending exact review. One isolated compositor-only attempt.
-    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && !inputs.startup_paired_weston_prefix && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && !inputs.startup_cache_preflight }}
+    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && !inputs.startup_paired_weston_prefix && !inputs.startup_paired_custody && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && !inputs.startup_cache_preflight }}
     runs-on: ubuntu-22.04
     timeout-minutes: 36
     permissions:
@@ -749,7 +752,7 @@ jobs:
         run: bash scripts/ci/isolated-compositor-smoke/hosted.sh
 
   isolated-jammy-closure:
-    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && !inputs.startup_paired_weston_prefix && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && inputs.startup_compositor_closure && !inputs.startup_cache_preflight }}
+    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && !inputs.startup_paired_weston_prefix && !inputs.startup_paired_custody && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && inputs.startup_compositor_closure && !inputs.startup_cache_preflight }}
     runs-on: ubuntu-22.04
     timeout-minutes: 8
     permissions:
@@ -766,7 +769,7 @@ jobs:
         run: bash scripts/ci/isolated-jammy-closure/run-held.sh
 
   isolated-jammy-cache-preflight:
-    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && !inputs.startup_paired_weston_prefix && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && inputs.startup_cache_preflight }}
+    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && !inputs.startup_paired_weston_prefix && !inputs.startup_paired_custody && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && inputs.startup_cache_preflight }}
     runs-on: ubuntu-22.04
     timeout-minutes: 8
     permissions:
@@ -783,7 +786,7 @@ jobs:
         run: bash scripts/ci/isolated-jammy-cache-preflight/hosted.sh
 
   paired-weston-prefix:
-    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-weston-prefix-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_paired_weston_prefix && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && !inputs.startup_cache_preflight }}
+    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-weston-prefix-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_paired_weston_prefix && !inputs.startup_paired_custody && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && !inputs.startup_cache_preflight }}
     runs-on: ubuntu-22.04
     timeout-minutes: 36
     permissions:
@@ -803,4 +806,29 @@ jobs:
           path: ${{ runner.temp }}/paired-weston-prefix/
           if-no-files-found: error
           compression-level: 0
+          retention-days: 7
+
+  paired-custody-abi:
+    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-custody-abi-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && !inputs.startup_paired_weston_prefix && inputs.startup_paired_custody && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && !inputs.startup_cache_preflight }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact packaged custody and extract-only consumer ABI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HELD_CUSTODY_SHA: ${{ inputs.startup_diagnostic_sha }}
+        run: bash scripts/ci/paired-custody/hosted.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ always() }}
+        with:
+          name: paired-custody-verdict-${{ github.sha }}
+          path: ${{ runner.temp }}/paired-custody-verdict.json
+          if-no-files-found: ignore
           retention-days: 7
