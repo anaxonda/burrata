@@ -363,16 +363,19 @@ mod wire_compatibility_tests {
                 assert!(decoded.is_err(), "{name}: unexpected successful decode");
                 continue;
             }
-            let encoded = serde_json::to_value(decoded.unwrap_or_else(|error| {
-                panic!("{name}: {error}")
-            }))
-            .unwrap();
+            let encoded =
+                serde_json::to_value(decoded.unwrap_or_else(|error| panic!("{name}: {error}")))
+                    .unwrap();
             for pointer in case["absent"].as_array().unwrap() {
                 let pointer = pointer.as_str().unwrap();
                 assert!(encoded.pointer(pointer).is_none(), "{name}: {pointer}");
             }
             for (pointer, expected) in case["equals"].as_object().unwrap() {
-                assert_eq!(encoded.pointer(pointer), Some(expected), "{name}: {pointer}");
+                assert_eq!(
+                    encoded.pointer(pointer),
+                    Some(expected),
+                    "{name}: {pointer}"
+                );
             }
 
             let reread: Candidate = serde_json::from_value(encoded.clone()).unwrap();
