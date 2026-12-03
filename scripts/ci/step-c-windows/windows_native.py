@@ -8,8 +8,10 @@ import subprocess
 import sys
 
 PRODUCT = "7308f3e4fc7e2e48c74d9b9871b6be62a4d67317"
+CARRIER = "d347f8b09a4b0d088a623686b16f99e750090580"
 WORKFLOW = "110974c213e2ae4d8ad2bfe0f4a578f866168792"
 REF = "refs/heads/codex4-step-c-wire-qualification"
+FOCUS_LOG_LIMIT = 4 * 1024 * 1024
 PATCH_SHA = "866485e3a139795c9c0e1e2b13b0def0a2616a7237d6eab9f4be7ab42ec72a4e"
 FILES = {
     "src-tauri/src/native_http.rs": "b8a18ae2abb40c99870a3cb667aa7a91ceb0b93e",
@@ -46,7 +48,8 @@ def admit(env):
             or sha != env.get("GITHUB_WORKFLOW_SHA")):
         raise ValueError("workflow identity")
     if (text("git", "rev-parse", "HEAD", "HEAD:.github/workflows/ci.yml").splitlines()
-            != [sha, WORKFLOW] or text("git", "show", "-s", "--format=%P", "HEAD") != PRODUCT):
+            != [sha, WORKFLOW] or text("git", "show", "-s", "--format=%P", "HEAD") != CARRIER
+            or text("git", "show", "-s", "--format=%P", CARRIER) != PRODUCT):
         raise ValueError("checkout identity")
     if (not text("rustc", "--version").startswith("rustc 1.100.1 (20ddd0171 ")
             or text("node", "--version") != "v24.21.0"):
@@ -56,10 +59,14 @@ def admit(env):
 def capture(command, logfile, env, selector=None):
     line_prefix = f"test {selector} ... " if selector else None
     matches = []
+    remaining = FOCUS_LOG_LIMIT
     with logfile.open("wb") as stream, subprocess.Popen(
             command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
         for line in process.stdout:
-            stream.write(line)
+            if selector:
+                remaining -= stream.write(line[:remaining])
+            else:
+                stream.write(line)
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
             if line_prefix and line.startswith(line_prefix.encode()):
@@ -72,7 +79,7 @@ def capture(command, logfile, env, selector=None):
 def run(fixture_dir, evidence, env):
     evidence.mkdir(mode=0o700)
     receipt = {"schema": "burrata.step-c-windows-native-diagnostic.v1",
-               "source": PRODUCT, "carrierParent": PRODUCT, "execution": env.get("GITHUB_SHA"),
+               "source": PRODUCT, "carrierParent": CARRIER, "execution": env.get("GITHUB_SHA"),
                "setup": "incomplete", "reverse": "not-needed", "restore": "not-needed",
                "focused": {name: None for name in SELECTORS}, "workspace": None}
     overlay = Path(__file__).with_name("windows-native-diagnostic.held.patch")
@@ -110,7 +117,7 @@ def run(fixture_dir, evidence, env):
         for phase, selector in SELECTORS.items():
             receipt["focused"][phase] = capture(
                 CARGO + [selector, "--", "--exact", "--show-output"],
-                fixture_dir / (phase + ".log"), run_env, selector)
+                evidence / (phase + ".log"), run_env, selector)
         receipt["workspace"] = capture(CARGO, fixture_dir / "suite.log", run_env)
     finally:
         try:
