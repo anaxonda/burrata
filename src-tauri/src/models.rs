@@ -64,10 +64,19 @@ mod download_layout_compatibility_tests {
             "progress":0.0, "error":null, "outputPath":null, "createdAt":"",
             "outputProfile":"source"
         });
-        value["track"] = serde_json::to_value(super::Track::default()).unwrap();
+        let track = super::Track {
+            provenance: serde_json::json!({"downloadMatchingLevel":"exact","opaque":[42,null]}),
+            ..super::Track::default()
+        };
+        value["track"] = serde_json::to_value(&track).unwrap();
         value["candidate"] = serde_json::to_value(super::Candidate::default()).unwrap();
         let job: DownloadJob = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(job.download_layout, DownloadLayout::Flat);
+        assert_eq!(job.track.provenance, track.provenance);
+        assert_eq!(
+            serde_json::to_value(&job).unwrap()["track"]["provenance"],
+            track.provenance
+        );
         assert!(job.playlist_context.is_none());
         value["downloadLayout"] = serde_json::json!("futureOrganizedLayout");
         let future_job: DownloadJob = serde_json::from_value(value).unwrap();
@@ -715,6 +724,67 @@ mod matching_level_settings_tests {
         let mut invalid = serde_json::to_value(Settings::default()).unwrap();
         invalid["matchingLevel"] = json!("loose");
         assert!(Settings::from_persisted_value(invalid).is_err());
+    }
+
+    #[test]
+    fn matcher_policy_facade_has_core_type_identity() {
+        let settings = Settings::default();
+        let level: burrata_core::match_policy::MatchLevel = settings.matching_level;
+        let options: burrata_core::match_policy::FlexibleMatchingOptions = settings.flexible_matching;
+        let policy: crate::recording_match::MatchPolicy = level.policy();
+
+        assert_eq!(level, MatchLevel::Flexible);
+        assert_eq!(
+            options,
+            crate::recording_match::FlexibleMatchingOptions::default()
+        );
+        assert_eq!(
+            policy,
+            burrata_core::match_policy::MatchLevel::Flexible.policy()
+        );
+    }
+
+    #[test]
+    fn matching_policy_settings_wire_keeps_legacy_notice_and_rejects_null() {
+        use crate::recording_match::FlexibleMatchingOptions;
+        use serde_json::{json, Value};
+
+        let mut raw = serde_json::to_value(Settings::default()).unwrap();
+        for (stored, expected) in [
+            ("exact", "balanced"),
+            ("strict", "balanced"),
+            ("balanced", "balanced"),
+            ("flexible", "flexible"),
+        ] {
+            raw["matchingLevel"] = json!(stored);
+            let restored = Settings::from_persisted_value(raw.clone()).unwrap();
+            assert_eq!(
+                serde_json::to_value(restored).unwrap()["matchingLevel"],
+                json!(expected)
+            );
+        }
+        raw.as_object_mut().unwrap().remove("matchingLevel");
+        let legacy = Settings::from_persisted_value(raw.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(legacy).unwrap()["matchingLevel"],
+            json!("balanced")
+        );
+
+        raw["matchingLevel"] = Value::Null;
+        assert!(Settings::from_persisted_value(raw.clone()).is_err());
+        raw["matchingLevel"] = json!("flexible");
+        raw.as_object_mut().unwrap().remove("flexibleMatching");
+        let missing = Settings::from_persisted_value(raw.clone()).unwrap();
+        assert!(missing.flexible_matching_notice_pending);
+        raw["flexibleMatching"] = json!({});
+        let present = Settings::from_persisted_value(raw.clone()).unwrap();
+        assert!(!present.flexible_matching_notice_pending);
+        assert_eq!(
+            present.flexible_matching,
+            FlexibleMatchingOptions::default()
+        );
+        raw["flexibleMatching"] = Value::Null;
+        assert!(Settings::from_persisted_value(raw).is_err());
     }
 
     #[test]

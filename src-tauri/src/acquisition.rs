@@ -14117,16 +14117,38 @@ mod tests {
 
     #[test]
     fn download_policy_snapshot_survives_settings_change() {
-        let mut track = Track::default();
-        assert_eq!(
-            download_matching_level(&track),
-            crate::recording_match::MatchLevel::Balanced
-        );
-        track.provenance = serde_json::json!({"downloadMatchingLevel":"exact"});
-        assert_eq!(
-            download_matching_level(&track),
-            crate::recording_match::MatchLevel::Exact
-        );
+        use crate::recording_match::MatchLevel;
+        use serde_json::json;
+
+        let mut settings = Settings {
+            matching_level: MatchLevel::Balanced,
+            ..Settings::default()
+        };
+        let snapshotted = serde_json::to_value(settings.matching_level).unwrap();
+        settings.matching_level = MatchLevel::Flexible;
+
+        for (value, expected) in [
+            (None, MatchLevel::Balanced),
+            (Some(Value::Null), MatchLevel::Balanced),
+            (Some(json!("loose")), MatchLevel::Balanced),
+            (Some(json!("strict")), MatchLevel::Balanced),
+            (Some(snapshotted), MatchLevel::Balanced),
+            (Some(json!("exact")), MatchLevel::Exact),
+            (Some(json!("flexible")), MatchLevel::Flexible),
+        ] {
+            let mut track = Track {
+                provenance: json!({"opaque": ["retained", 42]}),
+                ..Track::default()
+            };
+            if let Some(value) = value {
+                track.provenance["downloadMatchingLevel"] = value;
+            }
+            let wire = serde_json::to_value(&track).unwrap();
+            let restored: Track = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(download_matching_level(&restored), expected);
+            assert_eq!(serde_json::to_value(restored).unwrap(), wire);
+        }
+        assert_eq!(settings.matching_level, MatchLevel::Flexible);
     }
 
     #[test]
