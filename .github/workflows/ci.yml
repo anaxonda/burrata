@@ -55,7 +55,7 @@ jobs:
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
-    if: github.ref != 'refs/heads/codex2-combined-desktop-custody-held' && (github.event_name != 'schedule' || github.ref == 'refs/heads/main')
+    if: github.ref != 'refs/heads/codex2-desktop-ad043f60-custody-held' && (github.event_name != 'schedule' || github.ref == 'refs/heads/main')
     permissions:
       contents: read
       pull-requests: read
@@ -703,7 +703,7 @@ jobs:
     name: Independent desktop package custody
     if: >-
       github.event_name == 'workflow_dispatch' && github.repository == 'anaxonda/burrata' &&
-      github.ref == 'refs/heads/codex2-combined-desktop-custody-held' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/codex2-desktop-ad043f60-custody-held' && github.run_attempt == 1 &&
       inputs.live_only && inputs.linux_only && inputs.tests_only &&
       inputs.test_filter && inputs.vitest_files &&
       !inputs.full_matrix && !inputs.test_all_targets && !inputs.playback_redteam
@@ -714,7 +714,7 @@ jobs:
       actions: read
     env:
       HARNESS: scripts/qualification/combined-desktop-custody
-      CUSTODY_MANIFEST: 81c03e1dd6fbac91ffbecd8675d0dfed5669d7d732b8b3c15c71ef41802ceb30
+      CUSTODY_MANIFEST: 8e02319c8ab9cb5b1640a3c03e448ff6c01c108f38ebaba6c698ada8ce5dca14
     steps:
       - uses: actions/checkout@v7
         with:

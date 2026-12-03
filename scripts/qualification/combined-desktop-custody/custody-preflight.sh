@@ -8,14 +8,15 @@ umask 077
 pins="$(realpath -- "$1")"
 test "$(wc -c < "$pins")" -le 8192
 test "$(sha256sum "$pins" | cut -d' ' -f1)" = "$2"
-ref=refs/heads/codex2-combined-desktop-custody-held
+ref=refs/heads/codex2-desktop-ad043f60-custody-held
 [[ "${GITHUB_REF:-}" == "$ref" &&
    "${GITHUB_WORKFLOW_REF:-}" == "anaxonda/burrata/.github/workflows/ci.yml@$ref" &&
    "${GITHUB_WORKFLOW_SHA:-}" == "${GITHUB_SHA:-}" &&
    "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]]
 package_id="$(jq -er '.archive.id | tostring | select(test("^[1-9][0-9]{0,18}$"))' "$pins")"
 smoke_id="$(jq -er '.smoke.id | tostring | select(test("^[1-9][0-9]{0,18}$"))' "$pins")"
-test "$package_id" != "$smoke_id"
+test "$package_id" = 15780564973
+test "$smoke_id" = 15783525145
 test "$(jq -er .custodyHead "$pins")" = "$GITHUB_SHA"
 here="$(cd -- "$(dirname -- "$0")" && pwd)"
 (cd "$here" && sha256sum --check --strict --quiet COMPONENTS.sha256)
@@ -38,7 +39,7 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
-gh api "repos/$GITHUB_REPOSITORY/actions/runs/47191042340" > "$stage/run.json"
+gh api "repos/$GITHUB_REPOSITORY/actions/runs/47217375084" > "$stage/run.json"
 gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$package_id" > "$stage/image-meta.json"
 gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$smoke_id" > "$stage/smoke-meta.json"
 PYTHONPATH="$here" /usr/bin/python3 -B - "$stage" "$pins" "$package_id" "$smoke_id" <<'PY'
@@ -49,6 +50,10 @@ from custody_archive import check_metadata, check_run, MAX_IMAGE, MAX_SMOKE_ZIP
 stage=Path(sys.argv[1])
 expected=json.loads(Path(sys.argv[2]).read_bytes())
 check_run(json.loads((stage/"run.json").read_bytes()))
+frozen = {
+    "image": {"id":15780564973, "size":1044590660, "sha256":"ac793a057c19346f5792ad6d5d87f1c50465a0efcbf4789f6bb59bb72ff470e8"},
+    "smoke": {"id":15783525145, "size":3582, "sha256":"7a27e062986ee3a52cbcfc5debd6d2860385f098a60f6a4f4bb8b697579abf66"},
+}
 for file,prefix,expected_id,limit in (
     ("image","burrata-linux-x64",sys.argv[3],4*1024**3),
     ("smoke","smoke-evidence-linux-x64",sys.argv[4],MAX_SMOKE_ZIP),
@@ -58,7 +63,7 @@ for file,prefix,expected_id,limit in (
         raise ValueError("Requested artifact ID differs")
     size,digest=check_metadata(value,prefix,limit)
     reviewed=expected["archive" if file=="image" else "smoke"]
-    if reviewed != {"id":value["id"], "size":size, "sha256":digest}:
+    if reviewed != frozen[file] or reviewed != {"id":value["id"], "size":size, "sha256":digest}:
         raise ValueError("Reviewed transport size or digest differs")
     (stage/f"{file}.size").write_text(str(size))
 PY
