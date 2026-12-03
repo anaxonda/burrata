@@ -9,8 +9,11 @@ stage=approved-plan-match
 printf '%s  %s\n' 9f61dc697a8f8e75fae90ba76e769f4d675fb942b71910ed801ce755521a99cd /scratch/apt-plan | sha256sum -c -
 awk '/^Inst /' /scratch/apt-plan > /scratch/replayed-inst.txt
 cmp /smoke/approved-inst.txt /scratch/replayed-inst.txt
+stage=approved-dependency-acquisition
+timeout --kill-after=15s 1320s apt-get "${apt_opts[@]}" -y --download-only \
+  --no-remove --no-install-recommends install "${packages[@]}"
 stage=approved-dependency-install
-apt-get "${apt_opts[@]}" -y --no-remove --no-install-recommends install "${packages[@]}"
+apt-get "${apt_opts[@]}" -y --no-download --no-remove --no-install-recommends install "${packages[@]}"
 stage=exact-final-dpkg
 [[ -z "$(dpkg --audit)" ]]
 inventory > /scratch/installed.tsv

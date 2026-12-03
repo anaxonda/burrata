@@ -58,7 +58,7 @@ candidate="burrata-isolated-smoke-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 if docker container inspect "$candidate" >/dev/null 2>&1; then false; fi
 name="$candidate"
 stage=isolated-smoke-container
-timeout --kill-after=15s 900s docker run --rm --pull never --name "$name" --platform linux/amd64 \
+timeout --kill-after=15s 1920s docker run --rm --pull never --name "$name" --platform linux/amd64 \
   --security-opt no-new-privileges --pids-limit 256 --memory 3g --cpus 2 \
   --tmpfs /runtime:rw,nosuid,nodev,size=64m \
   --mount "type=bind,src=$ci/isolated-jammy-closure,dst=/pins,readonly" \

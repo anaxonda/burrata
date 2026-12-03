@@ -729,7 +729,7 @@ jobs:
     # Held pending exact review. One isolated compositor-only attempt.
     if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-populated-startup-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && inputs.startup_compositor_smoke && !inputs.startup_compositor_closure }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 20
+    timeout-minutes: 36
     permissions:
       contents: read
     steps:
