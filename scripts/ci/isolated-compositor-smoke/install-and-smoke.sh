@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 # Re-run the already reviewed admission and simulation in this same container.
-source /pins/simulate-in-jammy.sh
+BURRATA_SIGNED_METADATA_RECOVERY=1 source /pins/simulate-in-jammy.sh
 trap 'status=$?; printf "ISOLATED_COMPOSITOR_FAILURE stage=%s exit=%s\n" "$stage" "$status" >&2; exit "$status"' ERR
 stage=approved-plan-match
 (cd /smoke && sha256sum --strict -c PAYLOAD.SHA256)

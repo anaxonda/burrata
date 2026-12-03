@@ -32,7 +32,12 @@ apt_opts=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-
           -o Dir::State::lists=/scratch/lists -o Dir::Cache=/scratch/cache
           -o APT::Sandbox::User=root -o Dir::Log=/scratch/logs
           -o Acquire::https::CAInfo=/ubuntu-ca.crt -o Acquire::Retries=0)
-apt-get "${apt_opts[@]}" -o APT::Update::Error-Mode=any update
+if [[ "${BURRATA_SIGNED_METADATA_RECOVERY:-}" == 1 ]]; then
+  timeout --kill-after=10s 240s apt-get "${apt_opts[@]}" -o Acquire::Retries=2 \
+    -o APT::Update::Error-Mode=any update
+else
+  apt-get "${apt_opts[@]}" -o APT::Update::Error-Mode=any update
+fi
 for pocket in jammy jammy-updates jammy-security; do
   expected=$(awk -v p="$pocket/InRelease" '$2 == p { print $1 }' frozen-InRelease.sha256)
   [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
