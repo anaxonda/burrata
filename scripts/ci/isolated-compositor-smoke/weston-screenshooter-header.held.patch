@@ -1,0 +1,18 @@
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -29,6 +29,7 @@
+ 		'weston-test-client-helper.c',
+ 		'weston-test-fixture-compositor.c',
+ 		weston_test_client_protocol_h,
++		weston_screenshooter_client_protocol_h,
+ 		weston_screenshooter_protocol_c,
+ 		weston_test_protocol_c,
+ 		viewporter_client_protocol_h,
+@@ -49,6 +50,7 @@
+ dep_test_client = declare_dependency(
+ 	link_with: lib_test_client,
+ 	sources: [
++		weston_screenshooter_client_protocol_h,
+ 		viewporter_client_protocol_h,
+ 	],
+ 	dependencies: [
