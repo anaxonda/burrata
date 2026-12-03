@@ -17,12 +17,16 @@ def app_identity(executable):
     if not cgroup.startswith("0::/"):
         raise ValueError("missing cgroup v2 identity")
     membership = Path("/sys/fs/cgroup") / cgroup.removeprefix("0::/")
+    group_info = membership.stat()
+    group = (cgroup, group_info.st_dev, group_info.st_ino)
     matches = []
     for pid in (membership / "cgroup.procs").read_text().splitlines():
         proc = Path("/proc") / pid
         try:
-            if (proc / "exe").resolve(strict=True) == executable:
-                matches.append((pid, (proc / "stat").read_text().rsplit(") ", 1)[1].split()[19]))
+            if ((proc / "exe").resolve(strict=True) == executable
+                    and (proc / "cgroup").read_text().strip() == cgroup):
+                ticks = (proc / "stat").read_text().rsplit(") ", 1)[1].split()[19]
+                matches.append((pid, ticks, group))
         except FileNotFoundError:
             continue
     if len(matches) != 1:
@@ -62,15 +66,39 @@ def owned_listener(discovery, executable, proc=Path("/proc"), identify=app_ident
     return app, inode, (info.st_dev, info.st_ino), raw
 
 
-def guarded_automation(call, executable):
-    def guarded(discovery, name, arguments, timeout):
-        identity = owned_listener(discovery, executable)
+class OwnedAutomation:
+    """One app, listener and discovery binding for the entire observation."""
+
+    def __init__(self, call, executable):
+        self.call = call
+        self.executable = executable
+        self.identity = None
+        self.invalid = False
+
+    def revalidate(self, discovery):
+        if self.invalid:
+            raise RuntimeError("private endpoint binding was lost")
+        try:
+            observed = owned_listener(discovery, self.executable)
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+            if self.identity is None:
+                raise
+            self.invalid = True
+            raise RuntimeError("private endpoint binding was lost") from error
+        if self.identity is None:
+            self.identity = observed
+        elif observed != self.identity:
+            self.invalid = True
+            raise RuntimeError("private endpoint binding changed")
+        return self.identity
+
+    def __call__(self, discovery, name, arguments, timeout):
+        identity = self.revalidate(discovery)
         snapshot = SimpleNamespace(read_text=lambda **_: identity[3].decode("utf-8"))
-        result = call(snapshot, name, arguments, timeout)
-        if owned_listener(discovery, executable) != identity:
-            raise ValueError("private endpoint changed during the request")
-        return result
-    return guarded
+        try:
+            return self.call(snapshot, name, arguments, timeout)
+        finally:
+            self.revalidate(discovery)
 
 
 def timing(harness, process, discovery, started, spawn_return):
@@ -122,7 +150,7 @@ def main(root, digest, executable, harness_path):
     started = time.monotonic()
     process = harness.launch_app(executable, env, root, headless_weston=True)
     spawn_return = (time.monotonic() - started) * 1000
-    harness.private_automation = guarded_automation(harness.private_automation, executable)
+    harness.private_automation = OwnedAutomation(harness.private_automation, executable)
     result = timing(harness, process, discovery, started, spawn_return)
     result.update(profileSeedSha256=seed, fixtureRows=fixture.COUNT, functionalAction=False)
     if result["outcome"] == "ready-observed":
