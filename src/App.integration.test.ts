@@ -9259,10 +9259,20 @@ describe("native playback frontend", () => {
     };
     cache.set(cacheKey!, saved);
     let cacheReads = 0;
+    let diagnosticPhase = "initial";
     mocks.call.mockImplementation(async (command, args) => {
       if (command === "get_settings") return { ...await originalCall(command, args), liveBpmEnabled: true };
       if (command === "get_live_playback_estimates") return { bpm: null, key: null };
-      if (command === "read_analysis_cache_record") { cacheReads++; expect(args?.namespace).toBe(LIVE_MEASUREMENT_CACHE_NAMESPACE); return cache.get(String(args?.key)) ?? null; }
+      if (command === "read_analysis_cache_record") {
+        cacheReads++;
+        expect(args?.namespace).toBe(LIVE_MEASUREMENT_CACHE_NAMESPACE);
+        if (process.env.BURRATA_WINDOWS_DIAGNOSTIC) {
+          console.info("windows-frontend-diagnostic", {
+            phase: diagnosticPhase, ordinal: cacheReads, keyClass: args?.key === cacheKey ? "original" : "other",
+          });
+        }
+        return cache.get(String(args?.key)) ?? null;
+      }
       if (command === "write_analysis_cache_record") { cache.set(String(args?.key), structuredClone(args?.payload)); return undefined; }
       return originalCall(command, args);
     });
@@ -9275,12 +9285,14 @@ describe("native playback frontend", () => {
     expect(document.querySelector(".playing-info")?.textContent).toContain("Last keyDm");
     expect(cacheReads).toBe(1);
 
+    diagnosticPhase = "position-pulses";
     emitNative({ ...snapshot, revision: 2, position: 49 }); await settle();
     emitNative({ ...snapshot, revision: 3, position: 51 }); await settle();
     expect(document.querySelector(".playing-info")?.textContent).toContain("Last BPM101.2 BPM");
     expect(document.querySelector(".playing-info")?.textContent).toContain("Last keyDm");
     expect(cacheReads).toBe(1);
 
+    diagnosticPhase = "source-change";
     emitNative({ ...snapshot, revision: 4, candidate: { ...candidate, id: "youtube:AnotherSourceID" }, position: 52 }); await settle();
     for (let attempt = 0; attempt < 10 && cacheReads < 2; attempt += 1) await settle();
     expect(cacheReads).toBe(2);

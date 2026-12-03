@@ -7,6 +7,12 @@ on:
     - cron: '17 9 * * *'
   workflow_dispatch:
     inputs:
+      windows_diagnostic:
+        type: boolean
+        default: false
+      windows_diagnostic_sha:
+        type: string
+        default: ''
       tests_only:
         description: Run checks without rebuilding Linux installers
         type: boolean
@@ -55,7 +61,7 @@ jobs:
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
-    if: github.event_name != 'schedule' || github.ref == 'refs/heads/main'
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_diagnostic) && (github.event_name != 'schedule' || github.ref == 'refs/heads/main') }}
     permissions:
       contents: read
       pull-requests: read
@@ -87,7 +93,7 @@ jobs:
   extension:
     name: Browser extension checks
     needs: changes
-    if: needs.changes.outputs.native == 'false' && needs.changes.outputs.extension == 'true'
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_diagnostic) && (needs.changes.outputs.native == 'false' && needs.changes.outputs.extension == 'true') }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -107,7 +113,7 @@ jobs:
 
   test:
     needs: changes
-    if: needs.changes.outputs.native == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.live_only)
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_diagnostic) && (needs.changes.outputs.native == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.live_only)) }}
     name: Checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     env:
@@ -379,7 +385,7 @@ jobs:
             fi
             exit "$status"
           fi
-          cargo test --workspace --locked --color never | tee "$fixture_dir/suite.log"
+          cargo test --workspace --locked --color never 2>&1 | tee "$fixture_dir/suite.log"
       - name: Verify exact Step A command receipts
         if: ${{ env.STEP_A_RECEIPTS == 'true' }}
         run: python3 scripts/produce_crate_qualification.py verify "$RUNNER_TEMP/step-a-receipts" --expected-sha "$GITHUB_SHA"
@@ -390,6 +396,18 @@ jobs:
           name: step-a-command-receipts-${{ github.sha }}
           path: ${{ runner.temp }}/step-a-receipts/
           if-no-files-found: warn
+      - name: Diagnose Windows native loader failure
+        timeout-minutes: 10
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.native_suite.outcome == 'failure' }}
+        shell: pwsh
+        run: python scripts/ci/windows-diagnostics/loader.py "$env:RUNNER_TEMP/burrata-native-playback/suite.log" windows-loader-imports.json
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.native_suite.outcome == 'failure' }}
+        with:
+          name: windows-loader-diagnostics-${{ github.sha }}
+          path: windows-loader-imports.json
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Decode native playback fixture without audio hardware
         shell: bash
         if: ${{ !cancelled() && steps.native_suite.outcome != 'skipped' }}
@@ -415,30 +433,11 @@ jobs:
       - name: Show sccache stats
         if: always() && (inputs.test_filter || !inputs.vitest_files)
         run: sccache --show-stats
-      - name: Diagnose Windows native loader failure
-        timeout-minutes: 10
-        if: failure() && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          python -m pip install pefile
-          $testExe = Get-ChildItem src-tauri/target/debug/deps/burrata_lib-*.exe | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          if ($testExe) {
-            python scripts/release/diagnose-windows-loader.py $testExe.FullName > windows-loader-imports.json
-            $report = Get-Content windows-loader-imports.json -Raw | ConvertFrom-Json
-            $report.missing | ConvertTo-Json -Depth 8
-          }
-      - uses: actions/upload-artifact@v7
-        if: failure() && runner.os == 'Windows'
-        with:
-          name: windows-loader-diagnostics-${{ github.sha }}
-          path: windows-loader-imports.json
-          if-no-files-found: ignore
-          retention-days: 14
 
   linux-frontend-tests:
     name: Frontend tests (ubuntu-22.04)
     needs: changes
-    if: needs.changes.outputs.native == 'true' && !inputs.test_filter && !inputs.vitest_files && !inputs.live_only
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_diagnostic) && (needs.changes.outputs.native == 'true' && !inputs.test_filter && !inputs.vitest_files && !inputs.live_only) }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -460,7 +459,7 @@ jobs:
   linux-direct-compat:
     name: Direct resolver compatibility (ubuntu-22.04)
     needs: changes
-    if: needs.changes.outputs.native == 'true' && needs.changes.outputs.full == 'true' && !inputs.live_only
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_diagnostic) && (needs.changes.outputs.native == 'true' && needs.changes.outputs.full == 'true' && !inputs.live_only) }}
     runs-on: ubuntu-22.04
     env:
       RUSTC_WRAPPER: sccache
@@ -493,7 +492,7 @@ jobs:
 
   linux-bundles:
     name: Linux configured bundle targets
-    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.live_only && !inputs.tests_only && needs.changes.result == 'success') || (needs.changes.outputs.full == 'true' && !inputs.tests_only && needs.changes.result == 'success' && needs.test.result == 'success' && needs.linux-frontend-tests.result == 'success' && needs.linux-direct-compat.result == 'success')) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_diagnostic) && (!cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.live_only && !inputs.tests_only && needs.changes.result == 'success') || (needs.changes.outputs.full == 'true' && !inputs.tests_only && needs.changes.result == 'success' && needs.test.result == 'success' && needs.linux-frontend-tests.result == 'success' && needs.linux-direct-compat.result == 'success'))) }}
     runs-on: ubuntu-22.04
     needs: [changes, test, linux-frontend-tests, linux-direct-compat]
     steps:
@@ -633,7 +632,7 @@ jobs:
   linux-live:
     name: Linux installed live qualification
     needs: linux-bundles
-    if: ${{ !cancelled() && needs.linux-bundles.result == 'success' }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_diagnostic) && (!cancelled() && needs.linux-bundles.result == 'success') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     permissions:
@@ -698,3 +697,135 @@ jobs:
           path: ${{ runner.temp }}/burrata-live-receipts/*.json
           if-no-files-found: error
           retention-days: 14
+
+  windows-native-diagnostic:
+    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-main-windows-diagnostics-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && github.workflow_sha == github.sha && inputs.windows_diagnostic && inputs.windows_diagnostic_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files }}
+    runs-on: windows-2022
+    timeout-minutes: 80
+    env:
+      BURRATA_WINDOWS_DIAGNOSTIC: '1'
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: 'true'
+      CARGO_INCREMENTAL: '0'
+      RUST_MIN_STACK: '16777216'
+      BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
+      BURRATA_DIRECT_YOUTUBE: '0'
+      BURRATA_BANDCAMP_PLAYBACK: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24.21.0"
+          cache: npm
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> src-tauri/target
+          shared-key: ci-test-Windows-X64
+          save-if: false
+      - name: Install FFmpeg on Windows
+        shell: pwsh
+        run: |
+          $ffmpegPackageRoot = Join-Path $env:ChocolateyInstall 'lib/ffmpeg/tools'
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            choco install ffmpeg --no-progress --yes
+            $installExitCode = $LASTEXITCODE
+            if ($installExitCode -in @(0, 3010) -and (Test-Path $ffmpegPackageRoot -PathType Container)) { break }
+            if ($attempt -eq 3) { throw "FFmpeg installation failed or did not stage the package (exit $installExitCode)" }
+            Start-Sleep -Seconds (10 * $attempt)
+          }
+          # Child cancellation must target the decoder, not Chocolatey's shim
+          # process, which can keep a separate FFmpeg child and its pipes alive.
+          $ffmpegExecutables = @(Get-ChildItem $ffmpegPackageRoot -Recurse -File -Filter ffmpeg.exe)
+          if ($ffmpegExecutables.Count -ne 1) { throw "Expected one real FFmpeg package executable" }
+          $ffmpegDirectory = $ffmpegExecutables[0].DirectoryName
+          $ffmpegDirectory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:Path = "$ffmpegDirectory;$env:Path"
+          $resolvedFfmpegCommands = @(Get-Command ffmpeg.exe -CommandType Application)
+          $resolvedFfmpeg = if ($resolvedFfmpegCommands.Count -gt 0) { $resolvedFfmpegCommands[0].Source } else { '<not found>' }
+          $expectedFfmpeg = [System.IO.Path]::GetFullPath($ffmpegExecutables[0].FullName)
+          $actualFfmpeg = if ($resolvedFfmpeg -ne '<not found>') { [System.IO.Path]::GetFullPath($resolvedFfmpeg) } else { $resolvedFfmpeg }
+          if (-not [string]::Equals($actualFfmpeg, $expectedFfmpeg, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "FFmpeg first resolves to '$actualFfmpeg'; expected package executable '$expectedFfmpeg'"
+          }
+      - run: npm ci
+      - run: npm run build
+      - run: npm run build:mcp
+      - name: Run isolated native fixtures and original workspace concurrency
+        id: native_suite
+        shell: bash
+        timeout-minutes: 60
+        run: |
+          runner_temp="$(cygpath -m "$RUNNER_TEMP")"
+          fixture_dir="$runner_temp/burrata-native-playback"
+          mkdir -p "$fixture_dir"
+          python scripts/release/test-native-playback-contract.py --write-fixture "$fixture_dir/sine-440hz.wav"
+          export BURRATA_NATIVE_PLAYBACK_FIXTURE="$fixture_dir/sine-440hz.wav"
+          status=0
+          tests=(
+            managed_provider_session::tests::typed_worker_preserves_spotify_diagnostics_and_transport_classes
+            managed_provider_session::verification_creation_receipt_tests::typed_worker_receipt_preserves_dispatch_without_string_framing_and_rejects_wrong_attempt
+          )
+          for test in "${tests[@]}"; do
+            echo "::group::$test"
+            cargo test --locked -p burrata --lib "$test" -- --exact --show-output || status=1
+            echo '::endgroup::'
+          done
+          echo '::group::provider session filter'
+          cargo test --locked -p burrata --lib managed_provider_session -- --show-output || status=1
+          echo '::endgroup::'
+          echo '::group::original workspace suite'
+          cargo test --workspace --locked --color never 2>&1 | tee "$fixture_dir/suite.log" || status=1
+          echo '::endgroup::'
+          exit "$status"
+      - name: Diagnose Windows native loader failure
+        timeout-minutes: 10
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.native_suite.outcome == 'failure' }}
+        shell: pwsh
+        run: python scripts/ci/windows-diagnostics/loader.py "$env:RUNNER_TEMP/burrata-native-playback/suite.log" windows-loader-imports.json
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.native_suite.outcome == 'failure' }}
+        with:
+          name: windows-loader-diagnostics-${{ github.sha }}
+          path: windows-loader-imports.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  windows-frontend-diagnostic:
+    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-main-windows-diagnostics-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && github.workflow_sha == github.sha && inputs.windows_diagnostic && inputs.windows_diagnostic_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files }}
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      BURRATA_WINDOWS_DIAGNOSTIC: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24.21.0"
+          cache: npm
+      - run: npm ci
+      - name: Run exact case, integration file, and original frontend suite
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          status=0
+          echo '::group::exact last-measured test'
+          npm test -- src/App.integration.test.ts -t 'keeps loaded last-measured values stable across native position pulses and clears them on source change' || status=1
+          echo '::endgroup::'
+          echo '::group::frontend integration file'
+          npm test -- src/App.integration.test.ts || status=1
+          echo '::endgroup::'
+          echo '::group::original frontend suite'
+          npm test || status=1
+          echo '::endgroup::'
+          exit "$status"

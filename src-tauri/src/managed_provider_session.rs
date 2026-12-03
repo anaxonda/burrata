@@ -5682,6 +5682,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let worker = temp.path().join("spotify-error.mjs");
         fs::write(&worker, "process.stdout.write(JSON.stringify({ok:false,error:{code:'SIGN_IN_REQUIRED',message:'private details must not escape',phase:'account_profile',httpStatus:401}}));").unwrap();
+        let started = std::time::Instant::now();
         let error = run_worker_process_typed(
             "node".into(),
             worker.clone(),
@@ -5692,6 +5693,13 @@ mod tests {
         )
         .await
         .unwrap_err();
+        if std::env::var_os("BURRATA_WINDOWS_DIAGNOSTIC").is_some() {
+            eprintln!(
+                "windows-native-diagnostic fixture=spotify kind={:?} elapsed_ms={}",
+                error.kind,
+                started.elapsed().as_millis()
+            );
+        }
         assert_eq!(error.kind, NativeWorkerFailureKind::SignInRequired);
         assert!(error.invalidates_token());
         let safe = error.to_string();
@@ -5903,6 +5911,7 @@ mod verification_creation_receipt_tests {
             )
             .unwrap();
             let request = serde_json::json!({"operation":"createVerificationPlaylist","creationRequestId":if matched {"0123456789abcdef0123456789abcdef"} else {"abcdef0123456789abcdef0123456789"}});
+            let started = std::time::Instant::now();
             let failure = run_worker_process_typed(
                 "node".into(),
                 worker.clone(),
@@ -5913,6 +5922,14 @@ mod verification_creation_receipt_tests {
             )
             .await
             .unwrap_err();
+            if std::env::var_os("BURRATA_WINDOWS_DIAGNOSTIC").is_some() {
+                eprintln!(
+                    "windows-native-diagnostic fixture=creation-receipt kind={:?} elapsed_ms={} matched={matched} dispatched={dispatched} has_receipt={}",
+                    failure.kind,
+                    started.elapsed().as_millis(),
+                    failure.creation_receipt.is_some(),
+                );
+            }
             assert_eq!(failure.creation_receipt.is_some(), matched);
             if matched {
                 assert_eq!(
