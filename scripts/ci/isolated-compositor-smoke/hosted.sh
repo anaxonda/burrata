@@ -47,7 +47,8 @@ if git -C "$scratch/src" rev-parse --is-inside-work-tree >/dev/null 2>&1; then f
 for patch in "$ci/startup-compositor-smoke/weston-held-frame.patch" \
              "$ci/startup-compositor-smoke/smoke-observers.patch" \
              "$here/weston-screenshooter-header.held.patch" \
-             "$here/weston-early-packet-diagnostic.held.patch"; do
+             "$here/weston-early-packet-diagnostic.held.patch" \
+             "$here/weston-output-clock.held.patch"; do
   git -C "$scratch/src" apply --check --whitespace=error "$patch"
   git -C "$scratch/src" apply --whitespace=error "$patch"
 done

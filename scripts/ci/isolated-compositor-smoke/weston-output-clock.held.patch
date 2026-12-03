@@ -1,0 +1,44 @@
+--- a/libweston/backend-headless/headless.c
++++ b/libweston/backend-headless/headless.c
+@@ -38,6 +38,7 @@
+ #include "shared/helpers.h"
+ #include "linux-explicit-synchronization.h"
+ #include "pixman-renderer.h"
++#include "libweston-internal.h"
+ #include "renderer-gl/gl-renderer.h"
+ #include "shared/weston-drm-fourcc.h"
+ #include "shared/weston-egl-ext.h"
+@@ -458,8 +459,17 @@
+ 	b->compositor = compositor;
+ 	compositor->backend = &b->base;
+ 
+-	if (weston_compositor_set_presentation_clock_software(compositor) < 0)
++	/* The private witness compares exact CLOCK_MONOTONIC timestamps. */
++	if (getenv("BURRATA_HELD_COMPOSITOR_SMOKE") &&
++	    getenv("BURRATA_HELD_FRAME_FD")) {
++		if (weston_compositor_set_presentation_clock(compositor,
++							    CLOCK_MONOTONIC) < 0) {
++			weston_log("Error: private frame witness requires CLOCK_MONOTONIC.\n");
++			goto err_free;
++		}
++	} else if (weston_compositor_set_presentation_clock_software(compositor) < 0) {
+ 		goto err_free;
++	}
+ 
+ 	b->base.destroy = headless_destroy;
+ 	b->base.create_output = headless_output_create;
+--- a/libweston/backend-headless/held-frame-implementation.h
++++ b/libweston/backend-headless/held-frame-implementation.h
+@@ -172,8 +172,11 @@
+ 		diagnostic = "reason repaint-state";
+ 		goto invalid;
+ 	}
++	if (base->compositor->presentation_clock != CLOCK_MONOTONIC) {
++		diagnostic = "reason output-clock";
++		goto invalid;
++	}
+ 	if (!output->image || pixman_image_get_format(output->image) != PIXMAN_x8r8g8b8 ||
+-	    base->compositor->presentation_clock != CLOCK_MONOTONIC ||
+ 	    wl_list_length(&base->compositor->output_list) != 1 ||
+ 	    base->x != 0 || base->y != 0 || base->current_scale != 1 ||
+ 	    base->transform != WL_OUTPUT_TRANSFORM_NORMAL ||

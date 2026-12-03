@@ -16,6 +16,7 @@ from broker import clock_domain, numbers, stamp
 TERMINAL_REASONS = {
     b"reason repaint-state": "repaint-state",
     b"reason output-admission": "output-admission",
+    b"reason output-clock": "output-clock",
     b"reason owner-view": "owner-view",
     b"reason opaque-crop": "opaque-crop",
     b"reason owner-lost": "owner-lost",
