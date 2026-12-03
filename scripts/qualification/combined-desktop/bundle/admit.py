@@ -21,7 +21,9 @@ def verify(payload, config, env):
     if pins.get("productSha") != "bdc1de64e03d770214338cc7bcd04fb7a6e973c3" or config.get("actors", {}).get("youtubeDescription") != {'module': 'description_lane.py', 'fixture': 'description.fixture.json', 'sha256': 'efa717f71abebd1d73c45d165b6c871eec08e17945f10d167c826cb4be619afe', 'fixtureSha256': 'dedc262a2c5bc72706fe810a0c5f45db873c96bea6652b76099794f4b04bf91d', 'seconds': 55}:
         raise ValueError("Description admission pins")
     Draft7Validator(SCHEMA["properties"]["provenance"]).validate(pins)
-    if (env["GITHUB_SHA"], env["GITHUB_RUN_ID"]) != (pins["observerHead"], str(pins["observerRun"])):
+    if (env["GITHUB_SHA"], env["GITHUB_WORKFLOW_SHA"], env["GITHUB_RUN_ID"]) != (
+        pins["observerHead"], pins["observerHead"], str(pins["observerRun"])
+    ):
         raise ValueError("Observer invocation mismatch")
     members = config["members"]
     exact_binary = "usr/bin/burrata"
