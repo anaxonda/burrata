@@ -67,7 +67,7 @@ class OwnedSession:
         tools = {"playback_state", "download_jobs", "inspect_playback_layout"}
         if "youtubeDescription" in self.route_actors:
             tools.add("inspect_search_ui")
-        if "trackInfo" in self.route_actors:
+        if self.route_actors.keys() & {"toast", "trackInfo"}:
             tools.update({"get_track", "list_track_files"})
         self.client = self.stack.enter_context(self.mcp.session(
             [str(self.mcp.MCP)], env, common.DISCOVERY, "read", common.stop,
