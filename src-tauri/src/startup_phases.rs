@@ -130,7 +130,8 @@ pub(crate) fn record_readiness(phase: &str, status: &str) {
     }
 }
 
-pub(crate) fn readiness_snapshot() -> Option<std::collections::BTreeMap<&'static str, &'static str>> {
+pub(crate) fn readiness_snapshot() -> Option<std::collections::BTreeMap<&'static str, &'static str>>
+{
     if !readiness_enabled() {
         return None;
     }
