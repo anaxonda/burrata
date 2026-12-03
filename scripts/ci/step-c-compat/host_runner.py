@@ -65,6 +65,27 @@ def execution_identity(env, repo_name, ref, execution_sha, event):
             "runId": int(env["GITHUB_RUN_ID"]), "attempt": 1}
 
 
+
+REVIEWED_QUALIFICATION_PARENT = "88fb5e0646e5660314671d5182b3be491020af66"
+REVIEWED_WORKFLOW = "3a9c761b12cec28c2d2018629bfa54819c41045e"
+REVIEWED_DELTA = {".github/workflows/ci.yml", "scripts/ci/step-c-compat/host_runner.py"}
+
+
+def verify_execution_ancestry(repo, execution_sha):
+    require(git(repo, "rev-parse", "HEAD").decode().strip() == execution_sha,
+            "Qualification checkout differs from the reviewed execution")
+    for child, parent in ((execution_sha, REVIEWED_QUALIFICATION_PARENT),
+                          (REVIEWED_QUALIFICATION_PARENT, C), (C, B)):
+        require(git(repo, "show", "-s", "--format=%P", child).decode().strip() == parent,
+                "Qualification ancestry differs from the reviewed C chain")
+    require(git(repo, "rev-parse", f"{execution_sha}:.github/workflows/ci.yml").decode().strip()
+            == REVIEWED_WORKFLOW, "Qualification workflow differs from the reviewed bytes")
+    changed = git(repo, "diff", "--no-renames", "--name-only", "-z",
+                  REVIEWED_QUALIFICATION_PARENT, execution_sha).decode().split("\0")
+    require(changed[-1] == "" and len(changed) == len(REVIEWED_DELTA) + 1
+            and set(changed[:-1]) == REVIEWED_DELTA, "Qualification paths differ from the reviewed delta")
+
+
 def checked_pins(repo):
     raw = bounded(HERE / "runtime-pins.json", 16_384)
     require(digest(raw) == MANIFEST, "Runtime manifest digest")
@@ -251,9 +272,7 @@ def main():
                 "Receipt already exists")
         identity = execution_identity(os.environ, args.repository, args.ref, args.execution_sha,
                                       json.loads(bounded(Path(os.environ["GITHUB_EVENT_PATH"]), 262_144)))
-        require(git(repo, "rev-parse", "HEAD").decode().strip() == args.execution_sha
-                and git(repo, "show", "-s", "--format=%P", args.execution_sha).decode().strip() == C,
-                "Expected reviewed direct child of the held C product")
+        verify_execution_ancestry(repo, args.execution_sha)
         # The stock native build generates untracked Tauri ACL files in this checkout.
         require(not git(repo, "diff", "--name-only", "HEAD"), "Qualification tracked source is dirty")
         stock = args.stock_bundle.resolve(strict=True)
