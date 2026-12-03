@@ -1968,8 +1968,13 @@ async fn run_owned_tool<F: FnMut(&str)>(
 }
 
 const DESCRIPTION_TIMEOUT: Duration = Duration::from_millis(2500);
-const DESCRIPTION_METADATA_LIMIT: u64 = 32 * 1024;
 const DESCRIPTION_TEXT_LIMIT: usize = 16 * 1024;
+// JSON can encode each allowed text byte as six bytes, plus the fixed envelope.
+const DESCRIPTION_METADATA_LIMIT: u64 = 6 * DESCRIPTION_TEXT_LIMIT as u64 + 1024;
+const DESCRIPTION_VIDEO_PRINT: &str =
+    r#"video:["video",%(.{id,_type,extractor,playlist_index,description})j]"#;
+const DESCRIPTION_PLAYLIST_FRAME: &str = r#"["playlist"]"#;
+const DESCRIPTION_PLAYLIST_PRINT: &str = r#"playlist:["playlist"]"#;
 const TOOL_DEADLINE: &str = "yt-dlp operation timed out";
 const TOOL_CANCELLED: &str = "Cancelled";
 const TOOL_OVERSIZED: &str = "yt-dlp response exceeded size limit";
@@ -2023,31 +2028,58 @@ pub(crate) enum YoutubeVideoDescription {
     Unavailable,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct YoutubeDescriptionMetadata {
+    id: String,
+    extractor: String,
+    #[serde(rename = "_type")]
+    item_type: Option<String>,
+    playlist_index: Option<serde_json::Value>,
+    description: Option<String>,
+}
+
+fn append_youtube_description_args(args: &mut Vec<String>, locator: String) {
+    args.extend([
+        "--no-warnings".into(),
+        "--simulate".into(),
+        "--no-playlist".into(),
+        "--skip-download".into(),
+        "--print".into(),
+        DESCRIPTION_VIDEO_PRINT.into(),
+        "--print".into(),
+        DESCRIPTION_PLAYLIST_PRINT.into(),
+        "--".into(),
+        locator,
+    ]);
+}
+
 fn project_youtube_description(video_id: &str, raw: &str) -> YoutubeVideoDescription {
     use YoutubeVideoDescription::*;
     if raw.len() as u64 > DESCRIPTION_METADATA_LIMIT {
         return Oversized;
     }
-    let Ok(Value::Object(info)) = serde_json::from_str::<Value>(raw) else {
+    if raw.lines().any(|line| line == DESCRIPTION_PLAYLIST_FRAME) {
+        return NotVideo;
+    }
+    let Ok((stage, info)) = serde_json::from_str::<(&str, YoutubeDescriptionMetadata)>(raw) else {
         return Unavailable;
     };
-    if info.contains_key("entries")
-        || matches!(
-            info.get("_type").and_then(Value::as_str),
-            Some("playlist" | "multi_video")
-        )
+    if stage != "video"
+        || info.extractor != "youtube"
+        || info.playlist_index.is_some()
+        || !matches!(info.item_type.as_deref(), None | Some("video"))
     {
         return NotVideo;
     }
-    if info.get("id").and_then(Value::as_str) != Some(video_id) {
+    if info.id != video_id {
         return IdMismatch;
     }
-    match info.get("description") {
-        None | Some(Value::Null) => Missing,
-        Some(Value::String(text)) if text.len() > DESCRIPTION_TEXT_LIMIT => Oversized,
-        Some(Value::String(text)) if text.trim().is_empty() => Missing,
-        Some(Value::String(text)) => Available { text: text.clone() },
-        Some(_) => Unavailable,
+    match info.description {
+        None => Missing,
+        Some(text) if text.len() > DESCRIPTION_TEXT_LIMIT => Oversized,
+        Some(text) if text.trim().is_empty() => Missing,
+        Some(text) => Available { text },
     }
 }
 
@@ -2095,13 +2127,7 @@ pub(crate) async fn read_youtube_video_description(
             Unavailable
         };
     };
-    args.extend([
-        "--dump-single-json".into(),
-        "--no-playlist".into(),
-        "--skip-download".into(),
-        "--".into(),
-        locator,
-    ]);
+    append_youtube_description_args(&mut args, locator);
     let root = crate::youtube_support::global().map(|manager| manager.helper_temp_root());
     let raw = run_owned_tool(
         settings,
@@ -21685,36 +21711,86 @@ Remixer: Bugz in the Attic"
         let video_id = "FixtureA_01";
         let project = |value: Value| project_youtube_description(video_id, &value.to_string());
         let text = "<img src=x>\nhttps://example.invalid/plain";
+        let row = serde_json::json!({"id":video_id,"extractor":"youtube","description":text});
+        let frame = |row: Value| serde_json::json!(["video", row]);
+        assert_eq!(project(frame(row.clone())), Available { text: text.into() });
+        for missing in [Value::Null, serde_json::json!(" ")] {
+            let mut sample = row.clone();
+            sample["description"] = missing;
+            assert_eq!(project(frame(sample)), Missing);
+        }
+        let mut sample = row.clone();
+        sample.as_object_mut().unwrap().remove("description");
+        assert_eq!(project(frame(sample)), Missing);
+        let mut sample = row.clone();
+        sample["id"] = serde_json::json!("FixtureB_02");
+        assert_eq!(project(frame(sample)), IdMismatch);
+        for (key, value) in [
+            ("playlist_index", serde_json::json!(1)),
+            ("_type", serde_json::json!("multi_video")),
+            ("extractor", serde_json::json!("generic")),
+        ] {
+            let mut sample = row.clone();
+            sample[key] = value;
+            assert_eq!(project(frame(sample)), NotVideo);
+        }
+        let wire = frame(row.clone()).to_string();
         assert_eq!(
-            project(
-                serde_json::json!({"id":video_id,"description":text,"formats":[{"url":"hidden"}]})
+            project_youtube_description(video_id, &format!("{wire}\n{DESCRIPTION_PLAYLIST_FRAME}")),
+            NotVideo
+        );
+        assert_eq!(
+            project_youtube_description(video_id, &format!("{wire}\n{wire}")),
+            Unavailable
+        );
+        assert_eq!(
+            project_youtube_description(video_id, &format!("WARNING: decoy\n{wire}")),
+            Unavailable
+        );
+        let mut sample = row.clone();
+        sample["formats"] = serde_json::json!([{"url":"decoy"}]);
+        assert_eq!(project(frame(sample)), Unavailable);
+        let mut sample = row.clone();
+        sample["description"] = serde_json::json!("é".repeat(8193));
+        assert_eq!(project(frame(sample)), Oversized);
+        assert_eq!(
+            project_youtube_description(
+                video_id,
+                &"x".repeat(DESCRIPTION_METADATA_LIMIT as usize + 1)
             ),
-            Available { text: text.into() }
-        );
-        assert_eq!(
-            project(serde_json::json!({"id":video_id,"description":" "})),
-            Missing
-        );
-        assert_eq!(project(serde_json::json!({"id":video_id})), Missing);
-        assert_eq!(
-            project(serde_json::json!({"id":"FixtureB_02","description":text})),
-            IdMismatch
-        );
-        assert_eq!(
-            project(serde_json::json!({"id":video_id,"entries":[]})),
-            NotVideo
-        );
-        assert_eq!(
-            project(serde_json::json!({"id":video_id,"_type":"multi_video"})),
-            NotVideo
-        );
-        assert_eq!(
-            project(serde_json::json!({"id":video_id,"description":"é".repeat(8193)})),
             Oversized
         );
+        let escaped_text = "\u{0001}".repeat(DESCRIPTION_TEXT_LIMIT);
+        let json_escaped = "\\u0001".repeat(DESCRIPTION_TEXT_LIMIT);
+        let wire = format!(
+            r#"["video",{{"id":"FixtureA_01","extractor":"youtube","description":"{json_escaped}"}}]"#
+        );
         assert_eq!(
-            project(serde_json::json!({"id":video_id,"extra":"x".repeat(32768)})),
-            Oversized
+            project_youtube_description(video_id, &wire),
+            Available { text: escaped_text }
+        );
+    }
+
+    #[test]
+    fn youtube_description_args_print_only_fixed_metadata_frames() {
+        let locator = "https://www.youtube.com/watch?v=FixtureA_01";
+        let mut args = vec!["--ignore-config".into()];
+        append_youtube_description_args(&mut args, locator.into());
+        assert_eq!(
+            args,
+            [
+                "--ignore-config",
+                "--no-warnings",
+                "--simulate",
+                "--no-playlist",
+                "--skip-download",
+                "--print",
+                r#"video:["video",%(.{id,_type,extractor,playlist_index,description})j]"#,
+                "--print",
+                r#"playlist:["playlist"]"#,
+                "--",
+                locator,
+            ]
         );
     }
 
