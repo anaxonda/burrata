@@ -56,6 +56,8 @@ pub mod discovery;
 mod download_verification;
 pub mod external_player;
 mod factory_reset;
+#[cfg(all(target_os = "linux", feature = "held-startup-observer"))]
+mod held_startup_surface;
 mod import_drop;
 mod import_metadata;
 pub mod imports;
@@ -149,8 +151,6 @@ mod source_preparation;
 mod spotify_catalog_identity;
 mod spotify_mb_crosswalk;
 mod staged_recognition;
-#[cfg(all(target_os = "linux", feature = "held-startup-observer"))]
-mod held_startup_surface;
 mod startup_phases;
 pub mod storage;
 pub mod stream_analysis;
