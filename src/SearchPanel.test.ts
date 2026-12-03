@@ -499,6 +499,56 @@ describe("SearchPanel", () => {
     expect(onPlaylistTracks).toHaveBeenCalledWith([mbTrack]);
   });
 
+  it.each([
+    ["merged unqualified", "queen i want to break free", true, false, [201, 208]],
+    ["merged separate version", "queen i want to break free single remix", true, false, [259, 208]],
+    ["merged version in title", "queen i want to break free extended mix", true, false, [262, 208]],
+    ["merged compound credit", "queen & guest i want to break free", true, false, [223, 208]],
+    ["explicit duration sort", "queen i want to break free", true, true, [201, 208, 223, 259, 262]],
+    ["single provider", "queen i want to break free", false, false, [259, 201, 262, 223]],
+  ])("orders split-field Tracks for %s", async (_name, query, merged, sort, expected) => {
+    const title = "I Want to Break Free";
+    const makeRow = (sourceId: string, artist: string, trackTitle: string, durationSeconds: number, version?: string) => {
+      const id = `${sourceId}:fixture-${durationSeconds}`;
+      const track = { id, provider: sourceId, providerId: id, artist, title: trackTitle, version, durationSeconds, favorite: false, provenance: {} };
+      return { id, kind: "track", sourceId, title: trackTitle, track };
+    };
+    const delivered = [
+      makeRow("deezer", "Queen", title, 259, "Single Remix"),
+      makeRow("deezer", "Queen", title, 201),
+      makeRow("deezer", "Queen", title + " (Extended Mix)", 262),
+      makeRow("deezer", "Queen & Guest", title, 223),
+    ];
+    const decoy = makeRow("itunes", "Fixture Performer", `${query} Cover`, 208);
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify(merged
+      ? { mode: "online", sourceId: "custom", sourceIds: ["deezer", "itunes"], merged: true }
+      : { mode: "online", sourceId: "deezer" }));
+    const target = document.createElement("div");
+    document.body.append(target);
+    const instance = mount(SearchPanel, { target, props: {
+      query,
+      availableSources: [{ id: "deezer", name: "Deezer", kinds: ["track"] }, { id: "itunes", name: "iTunes", kinds: ["track"] }],
+      searchSource: async ({ sourceIds }: { sourceIds: string[] }) => ({
+        complete: true, results: sourceIds[0] === "deezer" ? delivered : [decoy],
+      }),
+    } as never });
+    destroy = () => unmount(instance);
+    await settle();
+    [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === "Tracks")!.click();
+    await settle();
+    if (sort) {
+      const control = target.querySelector<HTMLSelectElement>("[aria-label='Sort loaded tracks']")!;
+      control.value = "duration";
+      control.dispatchEvent(new Event("change", { bubbles: true }));
+      await settle();
+    }
+    const snapshot = instance.inspectAutomationSearchUi();
+    expect(snapshot).toMatchObject({ status: "ready", kind: "tracks", sourceId: merged ? "merged" : "deezer" });
+    const order = snapshot.rows!.map(row => row.durationSeconds);
+    expect([...order].sort((a, b) => a! - b!)).toEqual(merged ? [201, 208, 223, 259, 262] : [201, 223, 259, 262]);
+    expect(order.slice(0, expected.length)).toEqual(expected);
+  });
+
   it("queues merged results in displayed order and continues from the selected video occurrence", async () => {
     const tracks = ["Truck Drivin' Man", "Act Naturally", "Together Again"].map((title, index) => ({ id: `youtube:video${index}`, provider: "youtube", providerId: `video${index}`, artist: "Buck Owens", title, favorite: false, provenance: {} }));
     storage.set("burrata.discovery.search-scope.v2", JSON.stringify({ mode: "online", sourceId: "custom", sourceIds: ["youtube-music"], merged: true }));

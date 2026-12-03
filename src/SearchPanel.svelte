@@ -17,6 +17,7 @@
   import { musicBrainzCover } from "./lib/catalog-artwork";
   import { groupCatalogItems, searchCatalogIdentity, verifiedSearchPlaybackLinks } from "./lib/catalog-identity";
   import { canonicalMatchingText, searchFoldMatchingText as nominationName } from "./lib/matching-text";
+  import { trackDisplayVersion } from "./lib/track-display";
   import { isLinkedAudioSearchCandidate } from "./lib/preview-source";
   import ArtworkImage from "./ArtworkImage.svelte";
   import TrackList from "./TrackList.svelte";
@@ -1333,6 +1334,7 @@
     const sourcePositions = new Map(Object.values(rowsBySource).flatMap(rows =>
       rows.map((row, index) => [identity(row), index] as const)));
     const unranked = Number.MAX_SAFE_INTEGER;
+    const rankExactTracks = kind === "tracks" && collectedSort === "sourceOrder" && collectedDirection === "asc";
     const ranked = mergedGroups.map(group => {
       const row = representatives.get(group.key)!;
       const key = identity(row);
@@ -1369,6 +1371,12 @@
           const name = nominationName(value);
           return name === term ? 3 : name.startsWith(term) ? 2 : name.includes(term) ? 1 : 0;
         }));
+        if (rankExactTracks && row.kind === "track" && row.track?.artist.trim() && row.track.title.trim()) {
+          const { artist, title } = row.track;
+          const version = trackDisplayVersion(row.track);
+          // Match the whole credit and version-bearing title as one query.
+          if (artistNameTokens(`${artist} ${title} ${version}`) === artistTerm) relevance = 4;
+        }
       }
       return { row, relevance, artistEvidence, exactArtistSpelling, source, position, anchor: mergedAnchors.get(key)! };
     });
