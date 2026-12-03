@@ -86,17 +86,25 @@ def packaged_dependency_digest():
     return digest_bytes(json.dumps(entries, separators=(",", ":")).encode())
 
 
+def select_deb(installer_dir):
+    need(installer_dir.is_dir() and not installer_dir.is_symlink(), "unexpected DEB output directory")
+    items = list(installer_dir.iterdir())
+    need(not any(item.is_symlink() for item in items), "symlink in DEB output directory")
+    candidates = [item for item in items if item.suffix.lower() == ".deb"]
+    need(len(candidates) == 1, "expected exactly one DEB")
+    deb = candidates[0]
+    need(deb.name == "Burrata_0.1.66_amd64.deb" and deb.is_file()
+         and 0 < deb.stat().st_size <= MAX_DEB, "unexpected DEB member")
+    return deb
+
+
 def write_receipt():
     arm, commit, tree = (os.environ[name] for name in ("ARM", "SOURCE_COMMIT", "SOURCE_TREE"))
     checked_identity(arm, commit, tree)
     need(command("git", "rev-parse", "HEAD") == commit and command("git", "rev-parse", "HEAD^{tree}") == tree,
          "wrong checkout")
     installer_dir = Path(f"src-tauri/target/{TARGET}/release/bundle/deb")
-    items = list(installer_dir.iterdir())
-    need(len(items) == 1, "expected exactly one DEB")
-    deb = items[0]
-    need(deb.name == "Burrata_0.1.66_amd64.deb" and deb.is_file() and not deb.is_symlink()
-         and 0 < deb.stat().st_size <= MAX_DEB, "unexpected DEB member")
+    deb = select_deb(installer_dir)
     package = {field: command("dpkg-deb", "-f", str(deb), field) for field in
                ("Package", "Version", "Architecture", "Depends", "Pre-Depends", "Recommends", "Conflicts", "Provides")}
     need((package["Package"], package["Version"], package["Architecture"]) == ("burrata", "0.1.66", "amd64")
