@@ -1,0 +1,55 @@
+<script lang="ts">
+  import { onDestroy } from "svelte";
+  import { boundedDescription, type YoutubeDescriptionLookup } from "./lib/youtube-description";
+
+  let { videoId, title, existing, lookup }: {
+    videoId: string;
+    title: string;
+    existing?: string | null;
+    lookup: YoutubeDescriptionLookup;
+  } = $props();
+
+  let state = $state<"closed" | "loading" | "available" | "missing" | "timeout" | "unavailable">("closed");
+  let text = $state("");
+  let release: (() => void) | undefined;
+
+  function toggle(event: Event & { currentTarget: HTMLDetailsElement }) {
+    release?.();
+    release = undefined;
+    text = "";
+    if (!event.currentTarget.open) {
+      state = "closed";
+      return;
+    }
+    const supplied = boundedDescription(existing);
+    if (supplied !== null) {
+      text = supplied;
+      state = "available";
+      return;
+    }
+    state = "loading";
+    release = lookup(videoId, reply => {
+      text = reply.kind === "available" ? reply.text : "";
+      state = reply.kind;
+    });
+  }
+
+  onDestroy(() => release?.());
+</script>
+
+<details ontoggle={toggle}>
+  <summary aria-label={`Video description for ${title}`}>Video description</summary>
+  {#if state === "available"}
+    <p>{text}</p>
+  {:else if state !== "closed"}
+    <p role="status">{state === "loading" ? "Loading description…" :
+      state === "missing" ? "No description available." :
+      state === "timeout" ? "Description timed out. Close and reopen to retry." : "Could not load the description."}</p>
+  {/if}
+</details>
+
+<style>
+  details { margin-block-start: 0.25rem; }
+  summary { width: fit-content; cursor: pointer; }
+  p { margin-block: 0.35rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>

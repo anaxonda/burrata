@@ -76,6 +76,7 @@
     "allow-prepare-upcoming-playback-source",
     "allow-read-analysis-cache-record",
     "allow-write-analysis-cache-record",
+    "allow-load-youtube-video-description",
     "allow-inspect-candidate",
     "allow-assess-download-candidate",
     "allow-enqueue-download",

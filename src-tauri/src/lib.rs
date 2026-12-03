@@ -8867,6 +8867,20 @@ async fn warm_track_previews(state: State<'_, AppState>, tracks: Vec<Track>) -> 
 }
 
 #[tauri::command]
+async fn load_youtube_video_description(
+    state: State<'_, AppState>,
+    video_id: String,
+    request_id: String,
+) -> Result<acquisition::YoutubeVideoDescription> {
+    let guard = state.provider_reads.begin(request_id)?;
+    let settings = state.store.settings()?;
+    Ok(
+        acquisition::read_youtube_video_description(&video_id, &settings, guard.cancellation())
+            .await,
+    )
+}
+
+#[tauri::command]
 async fn inspect_candidate(
     state: State<'_, AppState>,
     track: Track,
@@ -11550,6 +11564,7 @@ pub fn run() {
             clear_user_chosen_playback_source,
             prepare_search_result_sources,
             prepare_upcoming_playback_source,
+            load_youtube_video_description,
             inspect_candidate,
             assess_download_candidate,
             enqueue_download,

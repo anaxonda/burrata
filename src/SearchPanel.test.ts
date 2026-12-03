@@ -1295,6 +1295,56 @@ describe("SearchPanel", () => {
     expect(target.querySelector(".compact-track .source-count")?.textContent ?? null).toBe(showProviderCounts ? "42 views" : null);
   });
 
+  it("lazily discloses plain text on an exact YouTube video without replacing its focused summary", async () => {
+    const videoId = "FixtureA_01";
+    const track = { id: "youtube:" + videoId, provider: "youtube", providerId: videoId,
+      title: "Synthetic video", artist: "Fixture", favorite: false, provenance: {} };
+    const response = deferred();
+    apiCall.mockImplementation(async command => command === "load_youtube_video_description"
+      ? response.promise : {});
+    const target = render({
+      initialSources: ["youtube"],
+      availableSources: [{ id: "youtube", name: "YouTube", enabled: true, kinds: ["video"] }],
+      searchSource: async () => ({ sourceId: "youtube", complete: true, results: [
+        { id: "exact", kind: "video", sourceId: "youtube", title: track.title, track },
+        { id: "other-kind", kind: "track", sourceId: "youtube", title: "Audio only",
+          track: { ...track, id: "other", providerId: "FixtureB_02", title: "Audio only" } },
+      ] }),
+    });
+    const query = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    query.value = track.title;
+    query.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector<HTMLFormElement>(".search-form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    const summaries = target.querySelectorAll<HTMLElement>('summary[aria-label^="Video description for"]');
+    expect(summaries).toHaveLength(1);
+    const summary = summaries[0]!;
+    const disclosure = summary.closest("details")!;
+    expect(disclosure.closest(".virtual-result-item")).not.toBeNull();
+    const calls = () => apiCall.mock.calls.filter(([command]) => command === "load_youtube_video_description");
+    expect(calls()).toHaveLength(0);
+    summary.focus();
+    const toggle = (open: boolean) => {
+      disclosure.open = open;
+      disclosure.dispatchEvent(new Event("toggle"));
+    };
+    toggle(true);
+    expect(calls()).toEqual([["load_youtube_video_description", { videoId, requestId: expect.any(String) }]]);
+    const literal = "<img src=x onerror=decoy()>\nSecond line";
+    response.resolve({ kind: "available", text: literal });
+    await settle();
+    expect(disclosure.querySelector("p")?.textContent).toBe(literal);
+    expect(disclosure.querySelector("img")).toBeNull();
+    expect(document.activeElement).toBe(summary);
+    toggle(false);
+    await settle();
+    toggle(true);
+    await settle();
+    expect(calls()).toHaveLength(1);
+    expect(document.activeElement).toBe(summary);
+  });
+
   it("plays only the exact inspected search occurrence and rejects stale row handles", async () => {
     const first = { id: "same-track", provider: "youtube", providerId: "video-one", sourceUrl: "https://youtube.test/watch?v=one", title: "Same Song", artist: "Artist", favorite: false, provenance: {} };
     const second = { ...first, providerId: "video-two", sourceUrl: "https://youtube.test/watch?v=two", provenance: { remoteEntryId: "duplicate-occurrence" } };
