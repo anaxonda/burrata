@@ -8,6 +8,7 @@ focused_fixtures=(
     witness_transport recovery_witness_linux::tests::transport_rejects_wrong_peer_truncated_oversized_and_expired_frames
     witness_lock recovery_witness_linux::tests::lock_evidence_requires_exclusive_original_inode_and_peer_owner
     lidarr artists::tests::lidarr_release_group_reuses_validated_response_and_searches_in_parallel
+    delayed_work recovery_witness_linux::tests::work_frame_can_arrive_after_socket_limit_but_before_exit_cutoff
 )
 scratch="$(mktemp -d "${RUNNER_TEMP:?}/recovery-source.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
