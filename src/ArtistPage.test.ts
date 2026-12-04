@@ -59,6 +59,47 @@ describe("ArtistPage", () => {
     };
   }
 
+  it("renders linked editions as one row with a Latin alias and stored edition labels and independent album actions", async () => {
+    const ref = { ...artist("trifonov", "Даниил Трифонов"),
+      nameAliases: [{ name: "Daniil Trifonov", locale: "en", primary: true }] };
+    const youtube = { provider: "youtube-music", id: "UCaaaaaaaaaaaaaaaaaaaaaa" } as const;
+    const spotify = { provider: "spotify", id: "0123456789012345678901" } as const;
+    const primary = { ...release("sur", "Mi Historia Americana: Sur", "https://musicbrainz.org/release-group/sur", "Album"),
+      year: 2026, trackCount: 39 };
+    const remote = (source: ArtistRef, id: string, title: string, trackCount: number, year = 2026) => ({
+      ...primary, release: { provider: source.provider, id }, sourceUrl: `https://source.test/${id}`, title, trackCount, year,
+    });
+    const spotifyEdition = remote(spotify, "sur-spotify", "Mi historia americana Sur", 39);
+    const deluxe = remote(youtube, "sur-yt", "Mi Historia Americana: Sur (Deluxe)", 42);
+    const getReleaseTracks = vi.fn(async (_release: ArtistReleaseRef, _artist: ArtistRef, _signal: AbortSignal) => []);
+    const target = render({
+      initialArtistRef: ref.artist, linkedArtistRefs: [youtube, spotify], initialSection: "releases",
+      albumPlaybackSourceOrder: ["spotify"], getReleaseTracks, onPlayTrack: vi.fn(),
+      getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [primary])),
+      getArtistReleases: async (source: ArtistRef) => ({ ...emptyReleasePage(source.id,
+        source.provider === "spotify" ? [spotifyEdition, remote(spotify, "sur-old", primary.title, 39, 2021)]
+          : source.provider === "youtube-music" ? [deluxe, remote(youtube, "sur-live", `${primary.title} (Live)`, 39)]
+            : [primary]), artist: source }),
+    });
+    await settle();
+    expect(target.querySelector(".artist-heading h2")?.textContent).toBe("Daniil Trifonov");
+    expect(target.querySelector(".artist-heading")?.textContent).toContain("Даниил Трифонов");
+    const cards = [...target.querySelectorAll(".release-card")];
+    expect(cards).toHaveLength(3);
+    const shared = cards.find(card => card.querySelector('[aria-label="Album sources"]'))!;
+    expect(shared.querySelectorAll('[aria-label="Album sources"] [role="img"]')).toHaveLength(3);
+    expect(shared.querySelector('[data-release-editions]')?.getAttribute("data-release-editions")).toContain(deluxe.sourceUrl);
+    expect(shared.querySelector("select")?.textContent).toContain("Deluxe");
+    expect(target.textContent).not.toContain("0 of 39 owned");
+    expect(getReleaseTracks).not.toHaveBeenCalled();
+    shared.querySelector<HTMLButtonElement>('button[aria-label^="Play album"]')!.click();
+    await settle();
+    expect(getReleaseTracks).toHaveBeenCalledWith(spotifyEdition, spotify, expect.any(AbortSignal));
+    shared.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click();
+    await settle();
+    expect(getReleaseTracks).toHaveBeenCalledWith(primary, ref.artist, expect.any(AbortSignal));
+  });
+
   it("merges slow providers independently, retries one outage and keeps the current control focused", async () => {
     vi.useFakeTimers();
     const ref = artist("javier-ruibal", "Javier Ruibal");
@@ -214,7 +255,7 @@ describe("ArtistPage", () => {
 
   it.each([
     ["not configured", "Connect Last.fm in Settings to load top tracks."],
-    ["unavailable", "Last.fm profile details could not be loaded for this artist."],
+    ["unavailable", "Unavailable right now"],
     ["available", "No Last.fm top tracks to display for this artist."],
   ])("shows the specific Last.fm empty state for %s", async (status, message) => {
     const ref = artist("lastfm-coverage-artist", "Fixture Artist");
@@ -228,7 +269,7 @@ describe("ArtistPage", () => {
     await settle();
     expect(target.querySelector(".top-tracks")?.textContent).toContain(message);
     const retry = [...target.querySelectorAll<HTMLButtonElement>(".top-tracks button")]
-      .find(button => button.textContent === "Retry Last.fm");
+      .find(button => button.textContent === "Retry");
     if (status === "unavailable") {
       retry!.click();
       await settle();
@@ -313,7 +354,7 @@ describe("ArtistPage", () => {
     menu.querySelector<HTMLButtonElement>('[aria-label="Download album The Parisian Series"]')!.click();
     await settle();
     expect(onDownloadAlbum).toHaveBeenCalledWith(songs, album);
-    await vi.waitFor(() => expect(target.querySelector('[role="status"]')?.textContent).toContain("Album download failed: music folder is unavailable"));
+    await vi.waitFor(() => expect(target.querySelector('[role="status"]')?.textContent).toContain("Could not download this album."));
   });
   it("deduplicates the same Monochrome edition returned in both albums and releases before keyed rendering", async () => {
     const ref = { provider: "monochrome" as const, id: "154167137894666240" };
@@ -459,7 +500,7 @@ describe("ArtistPage", () => {
       getArtistProfile: async () => profile(ref), getArtistTopTracks, onPlayTrack });
     const titles = () => [...target.querySelectorAll<HTMLButtonElement>('.top-tracks .track-title')];
     const continuation = () => [...target.querySelectorAll<HTMLButtonElement>('.top-tracks button')]
-      .find(button => /^(Retry|Load more) top tracks$/.test(button.textContent ?? ""));
+      .find(button => /^(Retry|Load more top tracks)$/.test(button.textContent ?? ""));
     await settle();
 
     expect(getArtistTopTracks.mock.calls).toEqual([[ref.artist, null], [ref.artist, "page-two"]]);
@@ -470,8 +511,8 @@ describe("ArtistPage", () => {
 
     failPage(new Error("Continuation failed"));
     await settle();
-    expect(target.querySelector('.top-tracks [role="alert"]')?.textContent).toContain("Top tracks unavailable");
-    expect(continuation()?.textContent).toBe("Retry top tracks");
+    expect(target.querySelector(".top-tracks")?.textContent).toContain("Unavailable right now");
+    expect(continuation()?.textContent).toBe("Retry");
     continuation()!.click();
     await settle();
 
@@ -847,7 +888,7 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".expanded-tracks")).toBeNull();
     reject(new Error("Source unavailable"));
     await settle();
-    expect(target.querySelector('[role="alert"]')?.textContent).toContain("Source unavailable");
+    expect(target.querySelector('[role="alert"]')?.textContent).toContain("Could not load tracks for Pending Record.");
     expect(target.querySelector(".album-load-status")).toBeNull();
   });
 

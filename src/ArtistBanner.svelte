@@ -4,9 +4,10 @@
   import { observeArtwork, type ArtworkLookup } from "./lib/visible-artwork";
 
   let {
-    name, label, artworkUrl, artworkFallback, artworkLookup, heading = "h2", class: className = "", details, actions, onArtworkError, ariaLabel, oncontextmenu,
+    name, originalName, label, artworkUrl, artworkFallback, artworkLookup, heading = "h2", class: className = "", details, actions, onArtworkError, ariaLabel, oncontextmenu,
   }: {
     name: string;
+    originalName?: string;
     label?: string;
     artworkUrl?: string | null;
     artworkFallback?: string | null;
@@ -44,12 +45,14 @@
   <div class="identity">
     {#if label}<p class="eyebrow">{label}</p>{/if}
     <svelte:element this={heading} class="artist-name">{name}</svelte:element>
+    {#if originalName}<small class="original-name">{originalName}</small>{/if}
     {@render details?.()}
     {#if actions}<div class="artist-actions">{@render actions()}</div>{/if}
   </div>
 </header>
 
 <style>
+  .original-name { color: var(--muted); }
   .artist-banner {
     position:relative; isolation:isolate; display:flex; align-items:flex-end;
     gap:clamp(12px,2vw,20px); flex:none; min-width:0; min-height:clamp(132px,16vw,198px);

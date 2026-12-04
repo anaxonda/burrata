@@ -9767,6 +9767,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     localTracks: [], onLoadLocalAssetsPage: getArtistLocalAssetsPage,
     searchArtists, getArtistProfile: getArtistPageProfile, getArtistReleases, getReleaseEditions, getReleaseTracks, getArtistTracks, getArtistTopTracks,
     onCancelBandcampReads: () => bandcampArtistReads.cancelAll(),
+    albumPlaybackSourceOrder: [
+      settings.preferredStreamingSource,
+      ...(settings.streamingFallbackEnabled ? settings.streamingFallbackSources ?? [] : []),
+    ].filter((source): source is string => Boolean(source)),
     bandcampPlaybackEnabled: availableSources.find(source => source.id === "bandcamp")?.playbackEnabled !== false,
     enrichReleaseIdentity: (releases: readonly ArtistReleaseRef[], signal?: AbortSignal) => {
       const args = { releases: releases.map(({ release, sourceUrl }) => ({ ...release, sourceUrl })) };

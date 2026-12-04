@@ -42,6 +42,14 @@ pub struct ArtistRef {
     pub id: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistNameAlias {
+    pub name: String,
+    pub locale: Option<String>,
+    pub primary: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtistSearchResult {
@@ -49,6 +57,8 @@ pub struct ArtistSearchResult {
     pub name: String,
     pub image_url: Option<String>,
     pub sort_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub name_aliases: Vec<ArtistNameAlias>,
     pub disambiguation: Option<String>,
     pub artist_type: Option<String>,
     pub country: Option<String>,
@@ -110,6 +120,8 @@ pub struct ArtistReleaseRef {
     pub catalog_number: Option<String>,
     pub format: Option<String>,
     pub primary_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secondary_types: Vec<String>,
     pub track_count: Option<u32>,
     #[serde(default)]
     pub tracks: Vec<ArtistReleaseTrack>,
@@ -4967,6 +4979,18 @@ fn parse_musicbrainz_artist(value: &Value) -> Option<ArtistSearchResult> {
         name,
         image_url: None,
         sort_name: value["sort-name"].as_str().map(str::to_owned),
+        name_aliases: value["aliases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|alias| {
+                Some(ArtistNameAlias {
+                    name: alias["name"].as_str()?.to_owned(),
+                    locale: alias["locale"].as_str().map(str::to_owned),
+                    primary: alias["primary"].as_bool().unwrap_or(false),
+                })
+            })
+            .collect(),
         disambiguation: nonempty(value["disambiguation"].as_str()),
         artist_type: value["type"].as_str().map(str::to_owned),
         country: value["country"]
@@ -5028,6 +5052,7 @@ fn parse_monochrome_artist(value: &Value) -> Option<ArtistSearchResult> {
             .or_else(|| value.get("picture"))
             .and_then(Value::as_str)
             .and_then(secure_url),
+        name_aliases: Vec::new(),
         sort_name: value
             .get("sortName")
             .and_then(Value::as_str)
@@ -5128,6 +5153,7 @@ fn parse_monochrome_release(value: &Value) -> Option<ArtistReleaseRef> {
             .map(str::to_owned),
         catalog_number: None,
         format: None,
+        secondary_types: Vec::new(),
         primary_type: value
             .get("releaseType")
             .or_else(|| value.get("type"))
@@ -5306,6 +5332,7 @@ fn parse_discogs_artist(value: &Value) -> Option<ArtistSearchResult> {
             .then(|| url.to_string())
         }),
         sort_name: None,
+        name_aliases: Vec::new(),
         disambiguation: nonempty(value["profile"].as_str()).map(|s| s.chars().take(140).collect()),
         artist_type: None,
         country: None,
@@ -6036,6 +6063,7 @@ fn parse_musicbrainz_release_group(value: &Value) -> Option<ArtistReleaseRef> {
         catalog_number: None,
         format: None,
         primary_type: value["primary-type"].as_str().map(str::to_owned),
+        secondary_types: string_array(&value["secondary-types"]),
         track_count: None,
         tracks: Vec::new(),
         source_url,
@@ -6146,6 +6174,7 @@ pub(crate) fn parse_musicbrainz_release(
         label,
         catalog_number,
         format,
+        secondary_types: string_array(&value["release-group"]["secondary-types"]),
         primary_type: value["release-group"]["primary-type"]
             .as_str()
             .map(str::to_owned),
