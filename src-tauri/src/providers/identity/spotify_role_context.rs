@@ -1167,7 +1167,7 @@ mod captured_action_tests {
 
     fn fixture() -> Value {
         serde_json::from_str(include_str!(
-            "../tests/fixtures/spotify-halka-role-context.json"
+            "../../../tests/fixtures/spotify-halka-role-context.json"
         ))
         .unwrap()
     }

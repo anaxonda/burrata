@@ -750,7 +750,7 @@ mod tests {
     use super::*;
     fn fixture() -> Value {
         serde_json::from_str(include_str!(
-            "../tests/fixtures/macha-official-source-selection.json"
+            "../../../tests/fixtures/macha-official-source-selection.json"
         ))
         .unwrap()
     }
@@ -932,7 +932,7 @@ mod tests {
     fn compilation_requests_keep_distinct_releases_and_verify_the_same_recording() {
         use crate::recording_match::{assess, MatchAction, MatchLevel, MatchStage};
         let fixture: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/macha-compilation-recordings.json"
+            "../../../tests/fixtures/macha-compilation-recordings.json"
         ))
         .unwrap();
         for row in fixture["cases"].as_array().unwrap() {

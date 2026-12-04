@@ -21,7 +21,7 @@ use crate::playback_failure::SOULSEEK_DOWNLOAD_REQUIRED;
 mod musicbrainz_video_link;
 #[path = "playback_match.rs"]
 mod policy_matching;
-#[path = "spotify_role_context.rs"]
+#[path = "providers/identity/spotify_role_context.rs"]
 pub(crate) mod spotify_role_context;
 #[path = "spotify_role_diagnostics.rs"]
 pub(crate) mod spotify_role_diagnostics;

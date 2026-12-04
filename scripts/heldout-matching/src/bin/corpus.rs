@@ -23,11 +23,11 @@ mod recording_identity;
 mod recording_match;
 #[path = "../../../../src-tauri/src/search_plan.rs"]
 mod search_plan;
-#[path = "../../../../src-tauri/src/spotify_catalog_identity.rs"]
+#[path = "../../../../src-tauri/src/providers/identity/spotify_catalog_identity.rs"]
 mod spotify_catalog_identity;
-#[path = "../../../../src-tauri/src/spotify_role_context.rs"]
+#[path = "../../../../src-tauri/src/providers/identity/spotify_role_context.rs"]
 mod spotify_role_context;
-#[path = "../../../../src-tauri/src/youtube_recording_metadata.rs"]
+#[path = "../../../../src-tauri/src/providers/identity/youtube_recording_metadata.rs"]
 mod youtube_recording_metadata;
 
 use models::{Candidate, Track};

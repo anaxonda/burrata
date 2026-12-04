@@ -151,6 +151,7 @@ pub mod sidebar_layout;
 pub mod slskd;
 pub mod source_fallback;
 mod source_preparation;
+#[path = "providers/identity/spotify_catalog_identity.rs"]
 mod spotify_catalog_identity;
 mod spotify_mb_crosswalk;
 mod staged_recognition;
@@ -177,6 +178,7 @@ pub mod youtube_channel;
 mod youtube_direct_experiment;
 mod youtube_download_recovery;
 pub mod youtube_music;
+#[path = "providers/identity/youtube_recording_metadata.rs"]
 pub(crate) mod youtube_recording_metadata;
 pub mod youtube_support;
 mod youtube_transcript;
