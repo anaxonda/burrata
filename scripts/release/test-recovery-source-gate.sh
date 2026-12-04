@@ -9,6 +9,16 @@ focused_fixtures=(
     witness_lock recovery_witness_linux::tests::lock_evidence_requires_exclusive_original_inode_and_peer_owner
     lidarr artists::tests::lidarr_release_group_reuses_validated_response_and_searches_in_parallel
     delayed_work recovery_witness_linux::tests::work_frame_can_arrive_after_socket_limit_but_before_exit_cutoff
+    restore_samples native_output::restore_sample_seal_does_not_advance_an_active_source
+    restore_ingress graceful_exit::tests::restore_quiescence_reopens_only_before_adoption
+    restore_cancel backup_manager::tests::qualified_restore_cancel_and_adoption_have_one_winner
+    restore_checkpoint storage::tests::qualified_restore_checkpoint_commits_both_rows_before_freeze
+    restore_grant recovery_witness_linux::tests::qualified_restore_proof_is_bound_to_exact_grant
+    restore_claim backup_manager::qualified_restore_swap::tests::qualified_draft_applies_only_with_exact_successor_authority
+    restore_prefixes backup_manager::qualified_restore_swap::tests::qualified_swap_fault_prefixes_recover_before_open
+    restore_legacy_exclusion backup_manager::qualified_restore_swap::tests::qualified_publication_refuses_pending_legacy_restore_and_reset
+    restore_foreign_live backup_manager::qualified_restore_swap::tests::qualified_swap_refuses_foreign_live_role_before_replacing_the_other
+    restore_bad_rollback backup_manager::qualified_restore_swap::tests::qualified_swap_refuses_corrupt_rollback_copy_before_touching_live_pair
 )
 scratch="$(mktemp -d "${RUNNER_TEMP:?}/recovery-source.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
