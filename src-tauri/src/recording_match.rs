@@ -3717,7 +3717,8 @@ fn prepare_with_primary_credit_override_and_mode(
         burrata_core::match_observation::MatchPhase::Prepare,
         || {
             let captured_edition = captured_traxsource_collaboration_edition(track);
-            let (request, candidate_evidence) = prepare_observations(track, candidate, captured_edition);
+            let (request, candidate_evidence) =
+                prepare_observations(track, candidate, captured_edition);
             let facts = build_comparison(
                 track,
                 candidate,

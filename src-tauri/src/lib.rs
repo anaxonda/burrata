@@ -50,9 +50,8 @@ pub mod collection_sources;
 mod compilation_excerpt;
 pub mod connections;
 pub mod diagnostic_metrics;
-const MATCH_OBSERVER: diagnostic_metrics::MatchObserverAdapter = diagnostic_metrics::MatchObserverAdapter;
-#[cfg(test)]
-mod match_observer_parity_tests;
+const MATCH_OBSERVER: diagnostic_metrics::MatchObserverAdapter =
+    diagnostic_metrics::MatchObserverAdapter;
 mod directory_browser;
 pub mod discogs_duration_orchestration;
 mod discogs_release_lexical_aliases;
@@ -88,6 +87,8 @@ pub mod lyrics_translation;
 mod main_ui_capture;
 pub mod managed_provider_session;
 mod managed_slskd_settings;
+#[cfg(test)]
+mod match_observer_parity_tests;
 pub mod matching;
 pub mod media;
 mod media_context_lookup;
