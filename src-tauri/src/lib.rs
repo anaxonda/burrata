@@ -12009,6 +12009,11 @@ fn held_recovery_exit_handler(
             let gate = gate.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 let worker_app = app.clone();
+                #[cfg(all(target_os = "linux", feature = "recovery-package-qualification"))]
+                let restore_progress =
+                    Arc::new(crate::recovery_package_trace::RestoreWorkProgress::new());
+                #[cfg(all(target_os = "linux", feature = "recovery-package-qualification"))]
+                let worker_progress = restore_progress.clone();
                 let outcome = attempt.and_then(|mut attempt| {
                     #[cfg(target_os = "linux")]
                     if let Some((request, stream)) =
@@ -12019,6 +12024,8 @@ fn held_recovery_exit_handler(
                             .map_err(|_| ExitFailure::Marker)?;
                     }
 
+                    #[cfg(all(target_os = "linux", feature = "recovery-package-qualification"))]
+                    restore_progress.enter(crate::recovery_package_trace::RestoreWorkStage::Drain);
                     #[cfg(target_os = "linux")]
                     let prepare_request = witness
                         .as_ref()
@@ -12048,6 +12055,8 @@ fn held_recovery_exit_handler(
                                                         .backup_manager
                                                         .finish_qualified_restore(
                                                             restore, drained, request,
+                                                            #[cfg(feature = "recovery-package-qualification")]
+                                                            &worker_progress,
                                                         )
                                                         .map_or((false, None), |proof| {
                                                             (true, Some(proof))
@@ -12074,11 +12083,17 @@ fn held_recovery_exit_handler(
                                 #[cfg(not(target_os = "linux"))]
                                 let checkpoint_committed =
                                     state.playback.final_checkpoint_after_drain(drained).is_ok();
+                                #[cfg(all(target_os = "linux", feature = "recovery-package-qualification"))]
+                                if checkpoint_committed {
+                                    worker_progress.enter(crate::recovery_package_trace::RestoreWorkStage::HelperShutdown);
+                                }
                                 let shutdown_complete = shutdown_playback_helpers(&state);
                                 #[cfg(target_os = "linux")]
                                 let prepared_digest = prepare_request
                                     .filter(|_| checkpoint_committed && shutdown_complete)
                                     .and_then(|request| {
+                                        #[cfg(feature = "recovery-package-qualification")]
+                                        worker_progress.enter(crate::recovery_package_trace::RestoreWorkStage::PreparedMarker);
                                         request
                                             .prepare_with_restore(
                                                 &state.profile_dir,
@@ -12112,6 +12127,8 @@ fn held_recovery_exit_handler(
                                     .lock()
                                     .map_err(|_| ExitFailure::Marker)?
                                     .take();
+                                #[cfg(feature = "recovery-package-qualification")]
+                                restore_progress.enter(crate::recovery_package_trace::RestoreWorkStage::WorkReport);
                                 return request
                                     .report_completed_work_with_restore(
                                         stream, digest, deadline, proof,
@@ -12124,6 +12141,10 @@ fn held_recovery_exit_handler(
                     )
                 });
                 if let Err(error) = &outcome {
+                    #[cfg(all(target_os = "linux", feature = "recovery-package-qualification"))]
+                    if let Ok(Some((request, _))) = &witness {
+                        request.record_restore_work_failure(restore_progress.label());
+                    }
                     log::warn!("Recovery exit barrier did not certify clean shutdown: {error:?}");
                 }
                 let code = code.unwrap_or(0);

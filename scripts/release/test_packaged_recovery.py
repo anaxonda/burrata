@@ -738,6 +738,47 @@ class PackagedRecovery(unittest.TestCase):
                     case.child(process, excluded=(2,), restore_wait="target_successor")
             self.assertEqual(error.exception.certification, expected)
 
+    def test_restore_work_failure_keeps_producer_and_eof_and_omits_conflicts(self):
+        case = object.__new__(collector.Case)
+        case.profile = Path("/inert")
+        case.app = Path("/inert-app")
+        case.observed = {2: ({"parent": 1}, {})}
+        process = type("Scope", (), {"pid": 10})()
+        token = "12345678-1234-4234-9234-123456789012"
+        producer = event("restore_producer_work_failure", 2, 1, session="old",
+                         attempt=token, stage="draft_publication")
+        witness = event("restore_witness_work_failure", 1, 2, child=2, session="old",
+                        attempt=token, stage="frame_eof")
+        terminal = event("exit_certification", 1, 4, child=2,
+                         phase="work_processing_failed", osExit="nonzero")
+        conflict = event("restore_producer_work_failure", 2, 3, session="old",
+                         attempt=token, stage="prepared_marker")
+        mismatched = event("restore_producer_work_failure", 2, 1, session="old",
+                           attempt="f" + token[1:], stage="draft_publication")
+        wrong_owner = event("restore_witness_work_failure", 7, 2, child=2, session="old",
+                            attempt=token, stage="frame_eof")
+        malformed = event("restore_witness_work_failure", 1, 3, child=2, session="old",
+                          attempt=token, stage=["unbounded"])
+        for rows, expected in (
+            ([producer, witness, terminal], {"producer": "draft_publication", "witness": "frame_eof"}),
+            ([producer, witness, conflict, terminal], {"witness": "frame_eof"}),
+            ([mismatched, witness, terminal], {"witness": "frame_eof"}),
+            ([witness, terminal], {"witness": "frame_eof"}),
+            ([producer, terminal], None),
+            ([producer, witness], None),
+            ([producer, wrong_owner, terminal], None),
+            ([producer, witness, malformed, terminal], None),
+            ([producer, witness, witness, terminal], None),
+        ):
+            with self.subTest(rows=rows), patch.object(collector, "trace", return_value=rows), patch.object(
+                collector.time, "monotonic", side_effect=[0, 1, 20]
+            ), patch.object(collector.time, "sleep"):
+                with self.assertRaises(collector.RestoreSuccessorTimeout) as error:
+                    case.child(process, excluded=(2,), restore_wait="target_successor", restore_session="old")
+            self.assertEqual(error.exception.work_failure, expected)
+            self.assertEqual(error.exception.boundary, "staged_intent")
+            self.assertNotIn(token, json.dumps(error.exception.work_failure))
+
     def test_qualified_restore_prepared_trace_is_required_for_successor(self):
         staged = json.loads(
             '{"event":"staged_intent","pid":2,"sequence":0,"ns":1,"samples":0,'

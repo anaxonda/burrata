@@ -72,6 +72,46 @@ pub(crate) fn record(event: &'static str, facts: Value) {
     }
 }
 
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(crate) enum RestoreWorkStage {
+    Grant,
+    Drain,
+    HistoryFreeze,
+    FinalPairCommit,
+    DraftPublication,
+    HelperShutdown,
+    PreparedMarker,
+    WorkReport,
+}
+
+pub(crate) struct RestoreWorkProgress(std::sync::atomic::AtomicU8);
+
+impl RestoreWorkProgress {
+    pub(crate) fn new() -> Self {
+        Self(std::sync::atomic::AtomicU8::new(
+            RestoreWorkStage::Grant as u8,
+        ))
+    }
+
+    pub(crate) fn enter(&self, stage: RestoreWorkStage) {
+        self.0.store(stage as u8, Ordering::Relaxed);
+    }
+
+    pub(crate) fn label(&self) -> &'static str {
+        match self.0.load(Ordering::Relaxed) {
+            stage if stage == RestoreWorkStage::Grant as u8 => "grant",
+            stage if stage == RestoreWorkStage::Drain as u8 => "drain",
+            stage if stage == RestoreWorkStage::HistoryFreeze as u8 => "history_freeze",
+            stage if stage == RestoreWorkStage::FinalPairCommit as u8 => "final_pair_commit",
+            stage if stage == RestoreWorkStage::DraftPublication as u8 => "draft_publication",
+            stage if stage == RestoreWorkStage::HelperShutdown as u8 => "helper_shutdown",
+            stage if stage == RestoreWorkStage::PreparedMarker as u8 => "prepared_marker",
+            _ => "work_report",
+        }
+    }
+}
+
 pub(crate) fn staged_intent(profile: &Path, intent: crate::StagedRecoveryRestart) {
     use crate::StagedRecoveryRestart::{Reset, Restore};
     use std::io::Read;

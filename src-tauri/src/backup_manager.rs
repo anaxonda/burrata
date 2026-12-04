@@ -3456,10 +3456,14 @@ impl BackupManager {
         attempt: StagedQualifiedRestore,
         drained: crate::graceful_exit::DrainedIngress,
         request: crate::recovery_witness_linux::ExitRequestFrame,
+        #[cfg(feature = "recovery-package-qualification")]
+        progress: &crate::recovery_package_trace::RestoreWorkProgress,
     ) -> Result<crate::recovery_witness_linux::RestoreProof, crate::graceful_exit::ExitFailure>
     {
         use crate::graceful_exit::ExitFailure;
         let deadline = drained.deadline();
+        #[cfg(feature = "recovery-package-qualification")]
+        progress.enter(crate::recovery_package_trace::RestoreWorkStage::HistoryFreeze);
         let proof_anchor = request
             .restore_proof([0; 32])
             .ok_or(ExitFailure::WrongSession)?;
@@ -3482,6 +3486,8 @@ impl BackupManager {
             .map_err(|_| ExitFailure::Checkpoint)?;
         let playback = self.playback.as_ref().ok_or(ExitFailure::Checkpoint)?;
         let mut library = None;
+        #[cfg(feature = "recovery-package-qualification")]
+        progress.enter(crate::recovery_package_trace::RestoreWorkStage::FinalPairCommit);
         playback.final_restore_checkpoint(drained, |queue, session| {
             if queue != attempt.sealed.queue.as_ref() || session != attempt.sealed.session.as_ref()
             {
@@ -3539,6 +3545,8 @@ impl BackupManager {
                 Ok(())
             });
         }
+        #[cfg(feature = "recovery-package-qualification")]
+        progress.enter(crate::recovery_package_trace::RestoreWorkStage::DraftPublication);
         let proof = attempt
             .draft
             .publish(&self.data_dir, request, deadline)

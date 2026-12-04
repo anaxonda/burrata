@@ -41,10 +41,11 @@ class Inconclusive(EvidenceError):
     pass
 
 class RestoreSuccessorTimeout(Inconclusive):
-    def __init__(self, stage, certification, boundary):
+    def __init__(self, stage, certification, boundary, work_failure=None):
         super().__init__(stage)
         self.certification = certification
         self.boundary = boundary
+        self.work_failure = work_failure
 
 
 class ResetReadinessTimeout(Inconclusive):
@@ -101,6 +102,58 @@ def exit_certification(row, excluded, observed):
             or not isinstance(disposition, str) or disposition not in OS_EXIT_CLASSES):
         return None
     return {"phase": phase, "osExit": disposition}
+
+
+RESTORE_PRODUCER_WORK_STAGES = {
+    "grant", "drain", "history_freeze", "final_pair_commit", "draft_publication",
+    "helper_shutdown", "prepared_marker", "work_report",
+}
+RESTORE_WITNESS_WORK_STAGES = {
+    "frame_eof", "frame_cutoff", "frame_size", "frame_read", "frame_decode",
+    "peer", "profile_lock", "prepared_marker", "qualified_draft",
+}
+
+
+def restore_work_failure(rows, excluded, observed, session, certification):
+    if len(excluded) != 1 or certification is None or certification["phase"] != "work_processing_failed":
+        return None
+    child, = excluded
+    owner = observed.get(child)
+    if owner is None:
+        return None
+    parent = owner[0]["parent"]
+
+    def owned_rows(event, pid):
+        return [row for row in rows if row["event"] == event and row["pid"] == pid]
+
+    witness = owned_rows("restore_witness_work_failure", parent)
+    terminal = [row for row in owned_rows("exit_certification", parent)
+                if exit_certification(row, excluded, observed) is not None]
+    if (len(witness) != 1 or len(terminal) != 1
+            or not ordered(witness[0], terminal[0])):
+        return None
+    facts = witness[0].get("facts")
+    if not isinstance(facts, dict) or facts.keys() != {"child", "session", "attempt", "stage"}:
+        return None
+    attempt = facts["attempt"]
+    try:
+        token = uuid.UUID(attempt) if isinstance(attempt, str) else None
+    except ValueError:
+        return None
+    if (type(facts["child"]) is not int or facts["child"] != child
+            or not isinstance(session, str) or not session or facts["session"] != session
+            or token is None or token.int == 0 or str(token) != attempt
+            or not isinstance(facts["stage"], str) or facts["stage"] not in RESTORE_WITNESS_WORK_STAGES):
+        return None
+    result = {"witness": facts["stage"]}
+    producer = owned_rows("restore_producer_work_failure", child)
+    if len(producer) == 1 and ordered(producer[0], terminal[0]):
+        source = producer[0].get("facts")
+        if (isinstance(source, dict) and source.keys() == {"session", "attempt", "stage"}
+                and source["session"] == session and source["attempt"] == attempt
+                and isinstance(source["stage"], str) and source["stage"] in RESTORE_PRODUCER_WORK_STAGES):
+            result["producer"] = source["stage"]
+    return result
 
 
 def restore_successor_boundary(rows, excluded, observed, old_session):
@@ -534,7 +587,9 @@ class Case:
             if restore_successor:
                 boundary = restore_successor_boundary(
                     restore_rows, excluded, self.observed, restore_session)
-                raise RestoreSuccessorTimeout(stage, evidence, boundary) from None
+                work_failure = restore_work_failure(
+                    restore_rows, excluded, self.observed, restore_session, evidence)
+                raise RestoreSuccessorTimeout(stage, evidence, boundary, work_failure) from None
             if observations is None:
                 raise
             raise ResetReadinessTimeout(stage, observations, evidence) from None
@@ -1122,6 +1177,8 @@ def run_restore_cases(harness, app, resource, binary, receipt):
                 result["exitCertification"] = error.certification
             if error.boundary is not None:
                 result["successorBoundary"] = error.boundary
+            if error.work_failure is not None:
+                result["workFailure"] = error.work_failure
         except Inconclusive as error:
             result = {"status": "inconclusive", "reason": str(error)}
         except EvidenceError as error:

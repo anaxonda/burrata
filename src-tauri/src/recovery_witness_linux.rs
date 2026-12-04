@@ -77,6 +77,18 @@ struct ExitGrant {
 }
 
 impl ExitRequestFrame {
+    #[cfg(feature = "recovery-package-qualification")]
+    pub(crate) fn record_restore_work_failure(&self, stage: &'static str) {
+        if self.restore.is_some() {
+            crate::recovery_package_trace::record(
+                "restore_producer_work_failure",
+                serde_json::json!({
+                    "session": self.identity.session, "attempt": self.identity.attempt, "stage": stage,
+                }),
+            );
+        }
+    }
+
     pub(crate) fn first_at(session: Uuid, requested_ns: u64) -> Self {
         Self {
             identity: AttemptId {
@@ -502,16 +514,55 @@ impl RecoveryWitness {
         }
         // Work follows checkpoint, helper shutdown, and marker sync. The peer
         // can use the shared exit budget before sending any frame bytes.
+        #[cfg(feature = "recovery-package-qualification")]
+        let work_failure = {
+            let child = self.predecessor.id();
+            let identity = decision.identity;
+            let restore = decision.restore.is_some();
+            move |stage: &'static str, _: &io::Error| {
+                if restore {
+                    crate::recovery_package_trace::record(
+                        "restore_witness_work_failure",
+                        serde_json::json!({
+                            "child": child, "session": identity.session, "attempt": identity.attempt, "stage": stage,
+                        }),
+                    );
+                }
+            }
+        };
         let frame =
-            read_frame_with_limit(stream, decision.deadline, super::graceful_exit::EXIT_BUDGET)?;
-        let work: Work = serde_json::from_slice(&frame).map_err(io::Error::other)?;
-        if !authenticated_child(stream, &mut self.predecessor)?
-            || !owns_profile_lock(&self.profile_dir, self.profile, self.predecessor.id())?
-        {
+            read_frame_with_limit(stream, decision.deadline, super::graceful_exit::EXIT_BUDGET);
+        #[cfg(feature = "recovery-package-qualification")]
+        let frame = frame.inspect_err(|error| {
+            let stage = match error.kind() {
+                io::ErrorKind::UnexpectedEof => "frame_eof",
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => "frame_cutoff",
+                io::ErrorKind::InvalidData => "frame_size",
+                _ => "frame_read",
+            };
+            work_failure(stage, error);
+        });
+        let work = serde_json::from_slice::<Work>(&frame?).map_err(io::Error::other);
+        #[cfg(feature = "recovery-package-qualification")]
+        let work = work.inspect_err(|error| work_failure("frame_decode", error));
+        let work = work?;
+
+        let peer = authenticated_child(stream, &mut self.predecessor);
+        #[cfg(feature = "recovery-package-qualification")]
+        let peer = peer.inspect_err(|error| work_failure("peer", error));
+        if !peer? {
             return Ok(false);
         }
-        let Some((fingerprint, restore)) = prepared_evidence(&self.profile_dir, decision.identity)?
-        else {
+        let lock = owns_profile_lock(&self.profile_dir, self.profile, self.predecessor.id());
+        #[cfg(feature = "recovery-package-qualification")]
+        let lock = lock.inspect_err(|error| work_failure("profile_lock", error));
+        if !lock? {
+            return Ok(false);
+        }
+        let prepared = prepared_evidence(&self.profile_dir, decision.identity);
+        #[cfg(feature = "recovery-package-qualification")]
+        let prepared = prepared.inspect_err(|error| work_failure("prepared_marker", error));
+        let Some((fingerprint, restore)) = prepared? else {
             return Ok(false);
         };
         if work.restore != restore
@@ -525,7 +576,11 @@ impl RecoveryWitness {
             return Ok(false);
         }
         if let Some(proof) = restore.as_ref() {
-            if !super::backup_manager::verify_qualified_restore_work(&self.profile_dir, proof)? {
+            let journal =
+                super::backup_manager::verify_qualified_restore_work(&self.profile_dir, proof);
+            #[cfg(feature = "recovery-package-qualification")]
+            let journal = journal.inspect_err(|error| work_failure("qualified_draft", error));
+            if !journal? {
                 return Ok(false);
             }
         }
