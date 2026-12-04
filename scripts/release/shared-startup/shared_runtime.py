@@ -9,10 +9,13 @@ import stat
 import subprocess
 import sys
 import tarfile
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
+from browser_host import DEB_PATHS, PINS, RESOURCE, admit, file_row
 from acquire import ARTIFACT, DIGEST, HEAD, JOB, RUN, SIZE, SOURCE, TREE, require
 
+MEDIA_INVENTORY = "f3af07e6993300d1f83f9efd30a22ee6b22690179be6b033cd76ded7b71cad5b"
 TARGET = "x86_64-unknown-linux-gnu"
 MEDIA = f"tools/{TARGET}"
 RESOURCES = "usr/lib/Burrata/resources"
@@ -192,43 +195,72 @@ def seal(archive, out, lock):
         with bundle.open(DEB) as source, local_deb.open("xb") as target:
             require(hash_stream(source,target) == receipt["debSha256"], "Arm A DEB digest mismatch")
     prefix = f"{RESOURCES}/{MEDIA}"
+    def select(path):
+        for role, original in DEB_PATHS.items():
+            if path == original:
+                return out / role
+        if path.startswith(prefix + "/") and path[len(prefix)+1:] in FILES:
+            return media_root / path[len(prefix)+1:]
+        return None
+
     with deb_members(local_deb) as tar:
-        rows = scan_archive(tar, lambda path: media_root / path[len(prefix)+1:]
-                            if path.startswith(prefix + "/") and path[len(prefix)+1:] in FILES else None)
+        rows = scan_archive(tar, select)
     require(rows[APP]["sha256"] == receipt["elfSha256"], "Arm A ELF mismatch")
+    for role in PINS:
+        require(rows[DEB_PATHS[role]] == browser_row(role) and file_row(out / role) == PINS[role],
+                f"Arm A browser host mismatch: {role}")
     media = media_entries(rows, prefix)
     require(set(media) - KNOWN_HELPERS == FILES
             and all(media[name]["kind"] == "file" and media[name]["bytes"] > 0 for name in FILES),
             "missing or unexpected shared media inputs")
+    pinned_media = {name: media[name] for name in sorted(FILES)}
+    require(sha256(json.dumps(pinned_media, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            == MEDIA_INVENTORY, "media differs from verified matched-run inventory")
     verify_media(media_root, lock)
     layer = out / "media.tar.gz"
     with tarfile.open(layer, "w:gz") as tar:
         for name in sorted(FILES):
             tar.add(media_root / name, arcname=name, recursive=False)
+        for role in PINS:
+            tar.add(out / role, arcname=role, recursive=False)
+            (out / role).unlink()
     require(0 < layer.stat().st_size <= SEAL_CAP, "sealed archive exceeds bound")
     write_json(out / "seal.json", {
-        "version":1, "producer": PRODUCER, "debSha256":receipt["debSha256"],
+        "version":2, "producer": PRODUCER, "debSha256":receipt["debSha256"],
         "elfSha256":receipt["elfSha256"], "archiveSha256":digest(layer),
-        "members":{name:media[name] for name in sorted(FILES)},
+        "members":pinned_media,
+        "browserHosts":{role:browser_row(role) for role in PINS},
     })
     shutil.rmtree(media_root)
     local_deb.unlink()
 
 
-def consume(sealed, destination, expected, lock):
+def browser_row(role):
+    mode, size, digest_value = PINS[role]
+    return {"kind": "file", "mode": mode, "bytes": size, "sha256": digest_value}
+
+
+def sealed_manifest(sealed, expected):
     manifest = sealed / "seal.json"
+    require(not manifest.is_symlink() and digest(manifest) == expected, "wrong runtime seal")
+    evidence = read_json(manifest)
+    require(evidence["version"] == 2 and evidence["producer"] == PRODUCER
+            and evidence["browserHosts"] == {role: browser_row(role) for role in PINS},
+            "wrong sealed runtime origin")
+    return evidence
+
+
+def consume(sealed, destination, expected, lock):
     layer = sealed / "media.tar.gz"
     require({p.name for p in sealed.iterdir()} == {"seal.json", "media.tar.gz"}
-            and layer.is_file() and not layer.is_symlink() and 0 < layer.stat().st_size <= SEAL_CAP
-            and digest(manifest) == expected, "sealed media receipt mismatch")
-    evidence = read_json(manifest)
-    require(evidence["version"] == 1 and evidence["producer"] == PRODUCER
-            and set(evidence["members"]) == FILES and digest(layer) == evidence["archiveSha256"],
+            and layer.is_file() and not layer.is_symlink() and 0 < layer.stat().st_size <= SEAL_CAP, "sealed media receipt mismatch")
+    evidence = sealed_manifest(sealed, expected)
+    require(set(evidence["members"]) == FILES and digest(layer) == evidence["archiveSha256"],
             "sealed media producer or archive mismatch")
     destination.mkdir(parents=True, exist_ok=False)
     with tarfile.open(layer, "r|gz") as tar:
         rows = scan_archive(tar, lambda name: destination / name if name in FILES else None)
-    require(rows == evidence["members"], "sealed media member mismatch")
+    require(rows == evidence["members"] | evidence["browserHosts"], "sealed runtime member mismatch")
     verify_media(destination, lock)
 
 
@@ -254,9 +286,7 @@ def stage_inventory(root):
 
 
 def arm_inventory(sealed, expected, resources, bundle, out):
-    seal_path = sealed / "seal.json"
-    require(digest(seal_path) == expected, "wrong admitted media receipt")
-    seal_doc = read_json(seal_path)
+    seal_doc = sealed_manifest(sealed, expected)
     receipt = read_json(bundle / "receipt.json")
     deb = bundle / DEB
     require(deb.stat().st_size == receipt["debBytes"] and digest(deb) == receipt["debSha256"],
@@ -268,6 +298,9 @@ def arm_inventory(sealed, expected, resources, bundle, out):
     require({k: v for k, v in media_entries(staged, MEDIA).items() if k in FILES} == seal_doc["members"]
             and {k: v for k, v in media_entries(members, f"{RESOURCES}/{MEDIA}").items() if k in FILES}
             == seal_doc["members"], "sealed media changed in staging or the DEB")
+    require(staged.get(RESOURCE) == browser_row("resource-browser-host")
+            and all(members.get(path) == browser_row(role) for role, path in DEB_PATHS.items()),
+            "browser host role changed in staging or the DEB")
     require(bool(media_entries(members, RESOURCES)), "missing packaged resource tree")
     out.mkdir(mode=0o700)
     write_json(out / "inventory.json", {
@@ -300,6 +333,18 @@ if __name__ == "__main__":
     elif op == "consume":
         sealed, destination, expected, lock = paths
         consume(Path(sealed), Path(destination), expected, Path(lock))
+    elif op == "admit-browser-host":
+        sealed, expected, resources, release = paths
+        seal_doc = sealed_manifest(Path(sealed), expected)
+        layer = Path(sealed) / "media.tar.gz"
+        require(layer.is_file() and not layer.is_symlink() and 0 < layer.stat().st_size <= SEAL_CAP
+                and digest(layer) == seal_doc["archiveSha256"], "wrong runtime archive at admission")
+        with TemporaryDirectory(prefix="browser-host-") as name:
+            copies = Path(name)
+            with tarfile.open(layer, "r|gz") as tar:
+                rows = scan_archive(tar, lambda member: copies / member if member in PINS else None)
+            require(rows == seal_doc["members"] | seal_doc["browserHosts"], "wrong runtime members at admission")
+            admit(copies, Path(resources), Path(release))
     elif op == "arm":
         sealed, expected, resources, bundle, out = paths
         arm_inventory(Path(sealed), expected, Path(resources), Path(bundle), Path(out))

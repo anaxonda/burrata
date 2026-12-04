@@ -199,7 +199,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_WORKFLOW_SHA"
           test "$(df -PB1 "$RUNNER_TEMP" | awk 'NR==2{print $4}')" -ge 6000000000
           python3 -B scripts/release/shared-startup/acquire.py "$RUNNER_TEMP/shared-media-source.zip"
-      - name: Seal verified Linux media and corresponding sources
+      - name: Seal verified Linux media, sources and both browser hosts
         if: inputs.matched_startup
         id: media
         run: |
@@ -520,6 +520,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           MATCHED_ARM: ${{ matrix.startup_arm }}
+          MEDIA_MANIFEST: ${{ needs.matched-media-seal.outputs.media_manifest }}
           BUNDLES: ${{ matrix.bundles }}
           # Built-in AcoustID application key (identifies Burrata, not a user);
           # empty when the secret is unset, which leaves only user-supplied keys.
@@ -529,7 +530,19 @@ jobs:
           if [[ -n "$MATCHED_ARM" ]]; then
             [[ "$TARGET:$BUNDLES" == x86_64-unknown-linux-gnu:deb ]]
             test -z "${BURRATA_HELD_STARTUP_SURFACE+x}${BURRATA_HELD_FRAME_WITNESS_SOCKET+x}"
-            npm run tauri -- build --target "$TARGET" --bundles deb --features held-startup-observer -- --locked
+            test -z "${TAURI_CONFIG+x}"
+            node -e '
+              const config = require("./src-tauri/tauri.conf.json");
+              if (require("@tauri-apps/cli/package.json").version !== "2.12.2" ||
+                  config.build.beforeBundleCommand != null || config.build.features != null)
+                process.exit(1);
+            '
+            target_dir=$(cargo metadata --locked --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | jq -er .target_directory)
+            [[ "$target_dir" == "$PWD/src-tauri/target" ]]
+            npm run tauri -- build --no-bundle --target "$TARGET" --features held-startup-observer -- --locked
+            timeout --kill-after=3s 90s python3 -B .matched-workflow/scripts/release/shared-startup/shared_runtime.py admit-browser-host \
+              "$RUNNER_TEMP/shared-media-seal" "$MEDIA_MANIFEST" src-tauri/resources "$target_dir/$TARGET/release"
+            npm run tauri -- bundle --target "$TARGET" --bundles deb --features held-startup-observer,tauri/custom-protocol
             exit
           fi
           if [[ "$TARGET" = x86_64-unknown-linux-gnu ]]; then
