@@ -50,6 +50,9 @@ pub mod collection_sources;
 mod compilation_excerpt;
 pub mod connections;
 pub mod diagnostic_metrics;
+const MATCH_OBSERVER: diagnostic_metrics::MatchObserverAdapter = diagnostic_metrics::MatchObserverAdapter;
+#[cfg(test)]
+mod match_observer_parity_tests;
 mod directory_browser;
 pub mod discogs_duration_orchestration;
 mod discogs_release_lexical_aliases;

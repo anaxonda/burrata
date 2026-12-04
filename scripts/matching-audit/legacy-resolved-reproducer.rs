@@ -1,6 +1,6 @@
 #![allow(dead_code)]
-#[path = "../../src-tauri/src/diagnostic_metrics.rs"]
-mod diagnostic_metrics;
+const MATCH_OBSERVER: burrata_core::match_observation::NoopMatchObserver =
+    burrata_core::match_observation::NoopMatchObserver;
 #[path = "../../src-tauri/src/legacy_discogs_credit.rs"]
 mod legacy_discogs_credit;
 #[path = "../../src-tauri/src/matching.rs"]

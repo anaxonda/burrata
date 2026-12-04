@@ -3712,42 +3712,31 @@ fn prepare_with_primary_credit_override_and_mode(
     lexical_credit_override: bool,
 ) -> PreparedMatchInput {
     let track = &crate::matching::chart_playback_identity(track);
-    let enabled = crate::diagnostic_metrics::is_enabled();
-    let started = enabled.then(std::time::Instant::now);
-    let cpu_started = enabled
-        .then(crate::diagnostic_metrics::thread_cpu_time_ns)
-        .flatten();
-    let captured_edition = captured_traxsource_collaboration_edition(track);
-    let (request, candidate_evidence) = prepare_observations(track, candidate, captured_edition);
-    let facts = build_comparison(
-        track,
-        candidate,
-        &request,
-        &candidate_evidence,
-        captured_edition,
-        primary_credit_override,
-        recording_scoped_title_alias,
-        verified_name_alias,
-        verified_credit_set_alias,
-        lexical_credit_override,
-    );
-    let prepared = PreparedMatchInput {
-        request,
-        candidate: candidate_evidence,
-        facts,
-    };
-    if let Some(started) = started {
-        crate::diagnostic_metrics::record_match_prepare_elapsed(started.elapsed());
-    }
-    if let (Some(start), Some(end)) = (
-        cpu_started,
-        enabled
-            .then(crate::diagnostic_metrics::thread_cpu_time_ns)
-            .flatten(),
-    ) {
-        crate::diagnostic_metrics::record_match_prepare_cpu_elapsed(end.saturating_sub(start));
-    }
-    prepared
+    burrata_core::match_observation::MatchObserver::observe(
+        &crate::MATCH_OBSERVER,
+        burrata_core::match_observation::MatchPhase::Prepare,
+        || {
+            let captured_edition = captured_traxsource_collaboration_edition(track);
+            let (request, candidate_evidence) = prepare_observations(track, candidate, captured_edition);
+            let facts = build_comparison(
+                track,
+                candidate,
+                &request,
+                &candidate_evidence,
+                captured_edition,
+                primary_credit_override,
+                recording_scoped_title_alias,
+                verified_name_alias,
+                verified_credit_set_alias,
+                lexical_credit_override,
+            );
+            PreparedMatchInput {
+                request,
+                candidate: candidate_evidence,
+                facts,
+            }
+        },
+    )
 }
 /// Facts and proof are independent of user-selected permissiveness and stage.
 pub fn compare_prepared(input: &PreparedMatchInput) -> ComparedEvidence {
@@ -5374,24 +5363,11 @@ pub fn assess_prepared_with_options(
     stage: MatchStage,
     options: &FlexibleMatchingOptions,
 ) -> MatchAssessment {
-    let enabled = crate::diagnostic_metrics::is_enabled();
-    let started = enabled.then(std::time::Instant::now);
-    let cpu_started = enabled
-        .then(crate::diagnostic_metrics::thread_cpu_time_ns)
-        .flatten();
-    let assessment = assess_prepared_inner(input, level, stage, options);
-    if let Some(started) = started {
-        crate::diagnostic_metrics::record_match_assess_elapsed(started.elapsed());
-    }
-    if let (Some(start), Some(end)) = (
-        cpu_started,
-        enabled
-            .then(crate::diagnostic_metrics::thread_cpu_time_ns)
-            .flatten(),
-    ) {
-        crate::diagnostic_metrics::record_match_assess_cpu_elapsed(end.saturating_sub(start));
-    }
-    assessment
+    burrata_core::match_observation::MatchObserver::observe(
+        &crate::MATCH_OBSERVER,
+        burrata_core::match_observation::MatchPhase::Assess,
+        || assess_prepared_inner(input, level, stage, options),
+    )
 }
 
 fn assess_prepared_inner(
@@ -12828,10 +12804,10 @@ mod catalog_annotation_gloss_tests {
 }
 
 #[cfg(test)]
-mod prepared_evidence_tests {
+pub(crate) mod prepared_evidence_tests {
     use super::*;
     use serde_json::json;
-    fn input() -> (Track, Candidate) {
+    pub(crate) fn input() -> (Track, Candidate) {
         (
             Track {
                 title: "Song".into(),

@@ -5,6 +5,7 @@
 //! reqwest automatic redirect hops and yt-dlp's internal network traffic are
 //! opaque. Snapshots are cumulative; consumers compute per-window deltas.
 
+use burrata_core::match_observation::MatchPhase;
 use serde_json::{json, Value};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -228,6 +229,159 @@ pub fn record_match_assess_cpu_elapsed(elapsed_ns: u64) {
             &meter.match_assess_cpu_observations,
             elapsed_ns,
         );
+    }
+}
+
+pub(crate) struct MatchObserverAdapter;
+
+impl burrata_core::match_observation::MatchObserver for MatchObserverAdapter {
+    fn observe<T>(&self, phase: MatchPhase, operation: impl FnOnce() -> T) -> T {
+        #[cfg(test)]
+        if let Some(mode) = match_observer_fixture::active_mode() {
+            return match_observer_fixture::observe(mode, phase, operation);
+        }
+        observe_match_timing(
+            is_enabled(),
+            operation,
+            || {
+                let start = std::time::Instant::now();
+                move || start.elapsed()
+            },
+            thread_cpu_time_ns,
+            |elapsed| match phase {
+                MatchPhase::Prepare => record_match_prepare_elapsed(elapsed),
+                MatchPhase::Assess => record_match_assess_elapsed(elapsed),
+            },
+            |elapsed| match phase {
+                MatchPhase::Prepare => record_match_prepare_cpu_elapsed(elapsed),
+                MatchPhase::Assess => record_match_assess_cpu_elapsed(elapsed),
+            },
+        )
+    }
+}
+
+fn observe_match_timing<T, Elapsed: FnOnce() -> Duration>(
+    enabled: bool,
+    operation: impl FnOnce() -> T,
+    start_wall: impl FnOnce() -> Elapsed,
+    mut cpu_now: impl FnMut() -> Option<u64>,
+    publish_wall: impl FnOnce(Duration),
+    publish_cpu: impl FnOnce(u64),
+) -> T {
+    if !enabled {
+        return operation();
+    }
+    let wall_elapsed = start_wall();
+    let cpu_start = cpu_now();
+    let result = operation();
+    publish_wall(wall_elapsed());
+    if let (Some(start), Some(end)) = (cpu_start, cpu_now()) {
+        publish_cpu(end.saturating_sub(start));
+    }
+    result
+}
+
+#[cfg(test)]
+pub(crate) mod match_observer_fixture {
+    use super::*;
+    use burrata_core::match_observation::{MatchObserver, NoopMatchObserver};
+    use std::cell::RefCell;
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(crate) enum Mode {
+        Offline,
+        Disabled,
+        Enabled,
+    }
+
+    #[derive(Default)]
+    pub(crate) struct Trace {
+        pub phases: Vec<MatchPhase>,
+        pub wall: Vec<(MatchPhase, Duration)>,
+        pub cpu: Vec<(MatchPhase, u64)>,
+    }
+
+    std::thread_local! {
+        static ACTIVE: RefCell<Option<(Mode, Trace)>> = const { RefCell::new(None) };
+    }
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            ACTIVE.with(|active| {
+                let _ = active.borrow_mut().take();
+            });
+        }
+    }
+
+    pub(crate) fn capture<T>(mode: Mode, operation: impl FnOnce() -> T) -> (T, Trace) {
+        ACTIVE.with(|active| {
+            assert!(active.borrow().is_none(), "nested fixture observer");
+            let _ = active.replace(Some((mode, Trace::default())));
+        });
+        let _reset = Reset;
+        let result = operation();
+        let (_, trace) = ACTIVE.with(|active| active.borrow_mut().take().unwrap());
+        (result, trace)
+    }
+
+    pub(super) fn active_mode() -> Option<Mode> {
+        ACTIVE.with(|active| active.borrow().as_ref().map(|(mode, _)| *mode))
+    }
+
+    fn record(apply: impl FnOnce(&mut Trace)) {
+        ACTIVE.with(|active| apply(&mut active.borrow_mut().as_mut().unwrap().1));
+    }
+
+    pub(super) fn observe<T>(mode: Mode, phase: MatchPhase, operation: impl FnOnce() -> T) -> T {
+        record(|trace| trace.phases.push(phase));
+        if mode == Mode::Offline {
+            return NoopMatchObserver.observe(phase, operation);
+        }
+        let mut cpu = [Some(10), Some(17)].into_iter();
+        observe_match_timing(
+            mode == Mode::Enabled,
+            operation,
+            || || Duration::from_millis(3),
+            || cpu.next().unwrap(),
+            |elapsed| record(|trace| trace.wall.push((phase, elapsed))),
+            |elapsed| record(|trace| trace.cpu.push((phase, elapsed))),
+        )
+    }
+
+    #[test]
+    fn match_timing_skips_disabled_clocks_and_requires_both_cpu_samples() {
+        let result = observe_match_timing(
+            false,
+            || 23,
+            || -> fn() -> Duration { panic!("disabled observer read wall clock") },
+            || panic!("disabled observer read CPU clock"),
+            |_| panic!("disabled observer published wall time"),
+            |_| panic!("disabled observer published CPU time"),
+        );
+        assert_eq!(result, 23);
+        for (samples, expected_cpu) in [
+            ([Some(10), Some(17)], Some(7)),
+            ([None, Some(17)], None),
+            ([Some(10), None], None),
+            ([Some(17), Some(10)], Some(0)),
+        ] {
+            let mut cpu_clock = samples.into_iter();
+            let mut wall = None;
+            let mut cpu = None;
+            let result = observe_match_timing(
+                true,
+                || 23,
+                || || Duration::from_millis(3),
+                || cpu_clock.next().unwrap(),
+                |elapsed| wall = Some(elapsed),
+                |elapsed| cpu = Some(elapsed),
+            );
+            assert_eq!(result, 23);
+            assert_eq!(wall, Some(Duration::from_millis(3)));
+            assert_eq!(cpu, expected_cpu);
+            assert_eq!(cpu_clock.next(), None);
+        }
     }
 }
 
