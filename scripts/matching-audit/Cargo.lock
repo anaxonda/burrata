@@ -39,8 +39,13 @@ dependencies = [
  "chrono",
  "icu_collator",
  "icu_locale_core",
+ "icu_normalizer",
+ "icu_properties",
+ "regex",
  "serde",
  "serde_json",
+ "url",
+ "uuid",
 ]
 
 [[package]]

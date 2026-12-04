@@ -23,7 +23,7 @@ fn public_https(url: &url::Url) -> bool {
 }
 
 /// Retain only an unambiguous, first-party release ID, never the description.
-pub(crate) fn soundcloud_purchase_release_id(info: &Value) -> Option<String> {
+pub fn soundcloud_purchase_release_id(info: &Value) -> Option<String> {
     let description = info["description"].as_str()?;
     if description.len() > 8192 {
         return None;

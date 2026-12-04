@@ -180,11 +180,11 @@ fn captured_halka_history_positive_and_paired_negatives_keep_unknown_completenes
 fn captured_public_halka_candidates_remain_unverified_and_remix_is_rejected() {
     let requested = captured_halka_history_request();
     let youtube: serde_json::Value = serde_json::from_str(include_str!(
-        "../../docs/performance-results/2026-11-02-remediation/halka-live-youtube.json"
+        "../../../docs/performance-results/2026-11-02-remediation/halka-live-youtube.json"
     ))
     .unwrap();
     let soundcloud: serde_json::Value = serde_json::from_str(include_str!(
-        "../../docs/performance-results/2026-11-02-remediation/halka-live-soundcloud.json"
+        "../../../docs/performance-results/2026-11-02-remediation/halka-live-soundcloud.json"
     ))
     .unwrap();
     assert_eq!(
@@ -550,7 +550,7 @@ fn restored_edition_remains_recording_version_evidence() {
 
 fn captured_django_parisian_tracks() -> Vec<Track> {
     let capture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../docs/performance-results/2026-11-02-remediation/django-parisian-source-capture.json"
+        "../../../docs/performance-results/2026-11-02-remediation/django-parisian-source-capture.json"
     ))
     .unwrap();
     capture["tracks"]
@@ -595,7 +595,7 @@ fn same_musicbrainz_recording_candidate(track: &Track) -> Candidate {
 
 fn captured_django_youtube_candidate(id: &str) -> Candidate {
     let capture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../docs/performance-results/2026-11-02-remediation/django-live-youtube.json"
+        "../../../docs/performance-results/2026-11-02-remediation/django-live-youtube.json"
     ))
     .unwrap();
     let row = capture["captures"]
@@ -1430,7 +1430,7 @@ fn broad_version_options_can_accept_fresh_complete_unannotated_source() {
 #[test]
 fn captured_i_will_remaster_labels_preserve_recording_and_policy_dimensions() {
     let fixture: Value = serde_json::from_str(include_str!(
-        "../fixtures/i-will-remastered-2009-candidate.json"
+        "../../../src-tauri/fixtures/i-will-remastered-2009-candidate.json"
     ))
     .unwrap();
     let request: Track = serde_json::from_value(fixture["request"].clone()).unwrap();

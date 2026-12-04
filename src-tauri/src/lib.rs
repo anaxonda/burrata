@@ -138,8 +138,6 @@ pub mod recording_identity;
 pub mod recording_match;
 mod recording_match_aliases;
 mod recording_match_context;
-#[cfg(test)]
-mod recording_match_corpus;
 mod recording_timing_identity;
 mod recording_verification;
 pub mod remote_playlists;

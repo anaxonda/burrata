@@ -7,28 +7,8 @@
 //! line per difference and a summary by polarity, mode, genre and entry point.
 //! See docs/fixtures/matching-corpus/README.md for the format.
 #![allow(dead_code)]
-#[path = "../../../../src-tauri/src/classical_movement_title.rs"]
-mod classical_movement_title;
-const MATCH_OBSERVER: burrata_core::match_observation::NoopMatchObserver =
-    burrata_core::match_observation::NoopMatchObserver;
-#[path = "../../../../src-tauri/src/legacy_discogs_credit.rs"]
-mod legacy_discogs_credit;
-#[path = "../../../../src-tauri/src/matching.rs"]
-mod matching;
 use burrata_core::models;
-use burrata_core::recording_filename;
-#[path = "../../../../src-tauri/src/recording_identity.rs"]
-mod recording_identity;
-#[path = "../../../../src-tauri/src/recording_match.rs"]
-mod recording_match;
-#[path = "../../../../src-tauri/src/search_plan.rs"]
-mod search_plan;
-#[path = "../../../../src-tauri/src/providers/identity/spotify_catalog_identity.rs"]
-mod spotify_catalog_identity;
-#[path = "../../../../src-tauri/src/providers/identity/spotify_role_context.rs"]
-mod spotify_role_context;
-#[path = "../../../../src-tauri/src/providers/identity/youtube_recording_metadata.rs"]
-mod youtube_recording_metadata;
+use burrata_core::recording_match;
 
 use models::{Candidate, Track};
 use recording_match::{FlexibleMatchingOptions, MatchAction, MatchLevel, MatchStage};
@@ -220,4 +200,11 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+#[test]
+fn corpus_expectations_are_specific_to_the_match_stage() {
+    assert!(satisfied("pass", MatchStage::Search, MatchAction::Inspect).unwrap());
+    assert!(!satisfied("accept", MatchStage::Resolved, MatchAction::Inspect).unwrap());
+    assert!(satisfied("pass", MatchStage::Resolved, MatchAction::Accept).is_err());
 }

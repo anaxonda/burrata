@@ -1,8 +1,12 @@
+#[path = "../../crates/burrata-core/src/match_observer_test_input.rs"]
+mod test_input;
+use test_input::input;
+
 use crate::models::{Candidate, Track};
 use crate::recording_match::{
     assess, assess_prepared, assess_with_lexical_credit_override_and_options, assess_with_options,
     assess_with_scoped_occurrence_title_and_credit_and_options, compare_prepared, prepare,
-    prepared_evidence_tests::input, FlexibleMatchingOptions, MatchLevel, MatchStage,
+    FlexibleMatchingOptions, MatchLevel, MatchStage,
 };
 use serde::Serialize;
 use serde_json::Value;

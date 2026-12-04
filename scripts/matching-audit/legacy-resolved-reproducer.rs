@@ -1,29 +1,7 @@
 #![allow(dead_code)]
-const MATCH_OBSERVER: burrata_core::match_observation::NoopMatchObserver =
-    burrata_core::match_observation::NoopMatchObserver;
-#[path = "../../src-tauri/src/legacy_discogs_credit.rs"]
-mod legacy_discogs_credit;
-#[path = "../../src-tauri/src/matching.rs"]
-mod matching;
+use burrata_core::matching;
 use burrata_core::models;
-use burrata_core::recording_filename;
-#[path = "../../src-tauri/src/recording_identity.rs"]
-mod recording_identity;
-#[path = "../../src-tauri/src/classical_movement_title.rs"]
-mod classical_movement_title;
-#[path = "../../src-tauri/src/recording_match.rs"]
-mod recording_match;
-#[path = "../../src-tauri/src/providers/identity/youtube_recording_metadata.rs"]
-mod youtube_recording_metadata;
-#[cfg(test)]
-#[path = "../../src-tauri/src/recording_match_corpus.rs"]
-mod recording_match_corpus;
-#[path = "../../src-tauri/src/search_plan.rs"]
-mod search_plan;
-#[path = "../../src-tauri/src/providers/identity/spotify_catalog_identity.rs"]
-mod spotify_catalog_identity;
-#[path = "../../src-tauri/src/providers/identity/spotify_role_context.rs"]
-mod spotify_role_context;
+use burrata_core::recording_match;
 use models::{Candidate, Track};
 use recording_match::{assess, MatchLevel, MatchStage};
 use serde_json::json;
@@ -42,7 +20,7 @@ fn show(name: &str, t: &Track, c: &Candidate) {
         }
     }
 }
-fn main() {
+fn baseline() -> (Track, Candidate) {
     let t = Track {
         title: "Song".into(),
         artist: "Artist".into(),
@@ -56,6 +34,11 @@ fn main() {
         source_metadata: Some(json!({"artists":["Artist"],"artistCount":1})),
         ..Default::default()
     };
+    (t, c)
+}
+
+fn main() {
+    let (t, c) = baseline();
     show("baseline", &t, &c);
     for title in [
         "Artist - Song (Live)",
@@ -210,4 +193,13 @@ fn main() {
         remix.score, remix.confidence
     );
     show("original versus remix policy", &original, &remix);
+}
+
+#[test]
+fn legacy_reproducer_baseline_resolves_without_a_title_conflict() {
+    let (track, candidate) = baseline();
+    for level in [MatchLevel::Exact, MatchLevel::Balanced, MatchLevel::Flexible] {
+        let assessment = assess(&track, &candidate, level, MatchStage::Resolved);
+        assert_eq!(assessment.dimensions.title, recording_match::Comparison::Agree);
+    }
 }

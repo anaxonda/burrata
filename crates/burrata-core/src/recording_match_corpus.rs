@@ -8,7 +8,7 @@ use crate::{
 };
 use serde_json::Value;
 
-const CORPUS: &str = include_str!("../tests/fixtures/recording-match-corpus.json");
+const CORPUS: &str = include_str!("../../../src-tauri/tests/fixtures/recording-match-corpus.json");
 
 fn overlay<T: serde::de::DeserializeOwned + serde::Serialize + Default>(value: &Value) -> T {
     let mut merged = serde_json::to_value(T::default()).expect("default model serializes");

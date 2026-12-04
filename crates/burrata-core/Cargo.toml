@@ -11,3 +11,8 @@ serde_json.workspace = true
 chrono.workspace = true
 icu_collator.workspace = true
 icu_locale_core.workspace = true
+icu_normalizer = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
+regex = "=1.13.1"
+url = "2"
+uuid = "1"

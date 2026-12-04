@@ -1,11 +1,27 @@
 //! Tauri-free matching and policy primitives.
 
 pub mod background_work_policy;
+pub mod classical_movement_title;
+pub mod credit_roles;
+pub mod legacy_discogs_credit;
 pub mod match_observation;
 pub mod match_policy;
+pub mod matching;
 pub mod models;
 pub mod playback_failure;
 pub mod playback_policy;
 pub mod profile_name_evidence;
 pub mod recording_filename;
+pub mod recording_identity;
+pub mod recording_match;
+pub mod search_plan;
+pub mod spotify_catalog_identity;
+pub mod spotify_role_context;
 pub mod track_sort_text;
+pub mod youtube_recording_metadata;
+
+#[cfg(test)]
+mod recording_match_corpus;
+
+#[cfg(test)]
+mod match_observer_test_input;
