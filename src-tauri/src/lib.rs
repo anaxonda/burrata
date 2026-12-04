@@ -11177,7 +11177,7 @@ pub fn run() {
             let node=tools::bundled_executable("node").or_else(||Some(tools::executable("system:node","node")));
             let helper=resources.join("youtube-support/bgutil/server/build/main.js");
             let plugin=resources.join("youtube-support/bgutil/plugin");
-            let manager=youtube_support::YouTubeSupportManager::new(dir.join("youtube-support"),yt,node,helper.is_file().then_some(helper),plugin.is_dir().then_some(plugin));
+            let manager=youtube_support::YouTubeSupportManager::new(dir.join("youtube-support"),yt,node,helper.is_file().then_some(helper),plugin.is_dir().then_some(plugin)).with_profile_helper_scratch(&dir);
             youtube_support::initialize_global(manager.clone()).map_err(std::io::Error::other)?;
             tauri::async_runtime::spawn(async move{loop{tokio::time::sleep(std::time::Duration::from_secs(30)).await;let _=manager.stop_helper_if_idle().await;}});
 

@@ -143,6 +143,7 @@ struct ReleaseAsset {
 #[derive(Clone)]
 pub struct YouTubeSupportManager {
     data_dir: PathBuf,
+    helper_temp_root: PathBuf,
     bundled_executable: PathBuf,
     node_executable: Option<PathBuf>,
     helper_script: Option<PathBuf>,
@@ -167,8 +168,10 @@ impl YouTubeSupportManager {
         helper_script: Option<PathBuf>,
         plugin_dir: Option<PathBuf>,
     ) -> Self {
+        let data_dir = data_dir.into();
         Self {
-            data_dir: data_dir.into(),
+            helper_temp_root: data_dir.join("helper-tmp"),
+            data_dir,
             bundled_executable: bundled_executable.into(),
             node_executable,
             helper_script,
@@ -184,8 +187,15 @@ impl YouTubeSupportManager {
         }
     }
 
+    pub(crate) fn with_profile_helper_scratch(mut self, profile: &Path) -> Self {
+        // PyInstaller extracts a runtime ZIP here while a helper is active.
+        // Keep invocation scratch outside the reset-owned support tree.
+        self.helper_temp_root = profile.join(".burrata-youtube-helper-tmp");
+        self
+    }
+
     pub(crate) fn helper_temp_root(&self) -> PathBuf {
-        self.data_dir.join("helper-tmp")
+        self.helper_temp_root.clone()
     }
 
     fn managed_executable(&self, pointer: &VersionPointer) -> Option<PathBuf> {
@@ -1917,6 +1927,60 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn profile_scratch_keeps_helper_archives_outside_reset_inventory() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let support = profile.join("youtube-support");
+        let executable = profile.join("inert-helper");
+        let manager = YouTubeSupportManager::new(&support, &executable, None, None, None)
+            .with_profile_helper_scratch(profile);
+        let root = manager.helper_temp_root();
+        assert_eq!(root, profile.join(".burrata-youtube-helper-tmp"));
+
+        let (probe, probe_dir) = manager.executable_command(&executable).unwrap();
+        let env = probe.as_std().get_envs().collect::<Vec<_>>();
+        for key in ["TMPDIR", "TMP", "TEMP"] {
+            assert!(env.contains(&(
+                std::ffi::OsStr::new(key),
+                Some(probe_dir.path().as_os_str())
+            )));
+        }
+        let acquisition_dir = crate::acquisition::owned_helper_temp_dir(Some(&root)).unwrap();
+        for temp in [&probe_dir, &acquisition_dir] {
+            assert_eq!(temp.path().parent(), Some(root.as_path()));
+            fs::write(
+                temp.path().join("base_library.zip"),
+                b"inert helper archive",
+            )
+            .unwrap();
+        }
+
+        let legacy = support.join("helper-tmp/abandoned");
+        fs::create_dir_all(&legacy).unwrap();
+        let archive = legacy.join("base_library.zip");
+        fs::write(&archive, b"legacy contents").unwrap();
+        assert!(matches!(
+            crate::factory_reset::stage(profile, &[]),
+            Err(crate::FactoryResetFailure::ResetInventory(_))
+        ));
+        assert_eq!(fs::read(&archive).unwrap(), b"legacy contents");
+        fs::remove_file(&archive).unwrap(); // Remove only the test's injected control.
+        for name in ["user.zip", "user.burrata-backup"] {
+            let backup = support.join(name);
+            fs::write(&backup, b"inert backup").unwrap();
+            assert!(matches!(
+                crate::factory_reset::stage(profile, &[]),
+                Err(crate::FactoryResetFailure::ResetInventory(_))
+            ));
+            assert_eq!(fs::read(&backup).unwrap(), b"inert backup");
+            fs::remove_file(backup).unwrap();
+        }
+        crate::factory_reset::stage(profile, &[]).unwrap();
+        assert!(probe_dir.path().join("base_library.zip").is_file());
+        assert!(acquisition_dir.path().join("base_library.zip").is_file());
+    }
+
     #[test]
     fn graceful_sigterm_runs_cleanup_and_reaps_helper_in_disposable_process() {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())

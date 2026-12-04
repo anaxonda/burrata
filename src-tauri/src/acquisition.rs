@@ -1742,7 +1742,8 @@ fn prepare_managed_helper_root(root: &Path) -> std::io::Result<()> {
     let parent = root
         .parent()
         .ok_or_else(|| std::io::Error::other("Invalid yt-dlp storage temporary directory root"))?;
-    // The manager supplies exactly <profile>/youtube-support/helper-tmp.
+    // The manager supplies a private helper scratch root. Existing callers may
+    // still use a nested root; validate the parent and root independently.
     // Create one component at a time and refuse symlinks and non-directories.
     for path in [parent, root] {
         let mut builder = std::fs::DirBuilder::new();
