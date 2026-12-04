@@ -967,6 +967,29 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".expanded-tracks")).toBeNull();
   });
 
+  it.each([
+    [{ provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000" }, true],
+    [{ provider: "discogs", id: "12345" }, false],
+  ] as const)("starts Tracks before the profile only with an exact MusicBrainz identity %j", async (identity, overlaps) => {
+    const ref = { ...artist(identity.id, "Track Artist"), artist: identity };
+    let releaseProfile!: (value: ArtistProfile) => void;
+    const profileRead = new Promise<ArtistProfile>(resolve => { releaseProfile = resolve; });
+    const getArtistTracks = vi.fn(async () => ({
+      artist: ref.artist, items: [], source: "Fixture recordings", warnings: [],
+    }));
+    const target = render({ initialArtistRef: ref.artist, initialSection: "tracks",
+      getArtistProfile: () => profileRead, getArtistTracks });
+    await settle();
+    try {
+      expect(getArtistTracks).toHaveBeenCalledTimes(overlaps ? 1 : 0);
+    } finally {
+      releaseProfile(profile(ref));
+    }
+    await settle();
+    expect(getArtistTracks).toHaveBeenCalledExactlyOnceWith(ref.artist, undefined, undefined);
+    expect(target.textContent).toContain("Fixture recordings · 0 of 0 loaded recordings");
+  });
+
   it("searches the catalog from an empty Tracks tab and keeps the title on later pages", async () => {
     const ref = artist("artist-catalog", "Track Artist");
     const recording = (id: string, title: string): Track => ({

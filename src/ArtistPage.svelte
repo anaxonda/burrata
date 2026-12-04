@@ -235,6 +235,11 @@
   let review = $state<MetadataReview | null>(null);
   let selectedFields = $state<MetadataFieldKey[]>([]);
   let requestGeneration = 0;
+  let initialTrackRead: {
+    artistKey: string;
+    query: string;
+    promise: Promise<ArtistTrackPage>;
+  } | undefined;
   let discographyLayout = $state<DiscographyLayout>(readDiscographyLayout());
   function setDiscographyLayout(layout: DiscographyLayout) {
     discographyLayout = layout;
@@ -1180,6 +1185,7 @@
 
   function advanceRequestGeneration() {
     requestGeneration++;
+    initialTrackRead = undefined;
     releaseIdentityRequest?.abort();
     releaseIdentityRequest = undefined;
     onCancelBandcampReads?.();
@@ -1454,7 +1460,15 @@
     scrollRestorePending = true;
     releases = null; tracks = null; collaborations = null;
     try {
-      const result = await getArtistProfile(artist.artist);
+      const profileRead = getArtistProfile(artist.artist);
+      if (section === "tracks" && artist.artist.provider === "musicbrainz") {
+        // MusicBrainz already has the exact recording lookup key. Other
+        // providers may need the verified crosswalk from the profile first.
+        const promise = getArtistTracks(artist.artist, undefined, trackSearch || undefined);
+        void promise.catch(() => {}); // The profile may settle after this read.
+        initialTrackRead = { artistKey: artistCatalogKey(artist.artist), query: trackSearch, promise };
+      }
+      const result = await profileRead;
       if (generation !== requestGeneration) return;
       selectedArtist = result.artist;
       profile = result;
@@ -1466,7 +1480,12 @@
       if (section === "releases" || section === "tracks") await loadSection(section);
       if (section === "local" && onLoadLocalAssetsPage) resetLocalArtistQuery();
     } catch (cause) { if (generation === requestGeneration) error = friendlyProfileError(cause, artist); }
-    finally { if (generation === requestGeneration) busy = false; }
+    finally {
+      if (generation === requestGeneration) {
+        initialTrackRead = undefined;
+        busy = false;
+      }
+    }
   }
 
   async function moreSearchResults() {
@@ -1527,7 +1546,12 @@
         await fetchReleasePage(selectedArtist.artist, null, generation);
       }
       if ((next === "tracks" || next === "overview") && (!tracks || (!tracks.items.length && tracks.warnings.length))) {
-        const result = await getArtistTracks(selectedArtist.artist, undefined, catalogTrackQuery || undefined);
+        const artist = selectedArtist.artist;
+        const query = catalogTrackQuery;
+        const initial = initialTrackRead;
+        const result = await (initial?.artistKey === artistCatalogKey(artist) && initial.query === query
+          ? initial.promise
+          : getArtistTracks(artist, undefined, query || undefined));
         if (generation === requestGeneration) tracks = result;
       }
       if (next === "collaborations" && (!collaborations || (!collaborations.items.length && collaborations.warnings.length))) {
