@@ -1,5 +1,6 @@
 """Inert controls for the hosted Recovery collector. No application or services."""
 import copy
+from contextlib import nullcontext
 import gzip
 import hashlib
 import io
@@ -10,7 +11,7 @@ from pathlib import Path
 import tempfile
 import tarfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location(
     "collector", Path(__file__).with_name("collect-packaged-recovery.py"))
@@ -464,6 +465,51 @@ class PackagedRecovery(unittest.TestCase):
             with self.assertRaisesRegex(collector.Inconclusive, "^qualified_child_interactive$") as error:
                 case.child(process)
             self.assertNotIsInstance(error.exception, collector.ResetReadinessTimeout)
+
+    def test_restore_labels_each_readiness_timeout_at_its_call_site(self):
+        stages = (
+            "restore_source_initial_interactive",
+            "restore_target_initial_interactive",
+            "restore_target_successor_interactive",
+        )
+        for blocked, stage in enumerate(stages):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                source, target = (object.__new__(collector.Case) for _ in range(2))
+                for name, case in (("source", source), ("target", target)):
+                    case.profile = root / name
+                    case.profile.mkdir()
+                    case.fixture = Mock(return_value="track")
+                    case.launch = Mock(return_value=name)
+                    case.seed = Mock(return_value={"entries": [name]})
+                (source.profile / "fixture.burrata-backup").write_bytes(b"synthetic")
+                source.action = Mock(side_effect=[{"job": 1}, "complete"])
+                target.action = Mock()
+                waits = []
+
+                def wait(probe, reason, **kwargs):
+                    if reason == "backup_commit":
+                        self.assertEqual(kwargs, {"seconds": 30})
+                        return probe()
+                    self.assertEqual(kwargs, {})
+                    waits.append(reason)
+                    if len(waits) - 1 == blocked:
+                        raise collector.Inconclusive(reason)
+                    return 2, 1
+
+                with patch.object(collector, "disposable", side_effect=[
+                    nullcontext(source), nullcontext(target)
+                ]), patch.object(collector, "wait_for", side_effect=wait), patch.object(
+                    collector, "marker", return_value="session"
+                ), patch.object(collector, "one"), patch.object(collector, "trace", return_value=[]):
+                    with self.assertRaisesRegex(collector.Inconclusive, f"^{stage}$") as error:
+                        collector.restore(None, None, None, None)
+                self.assertNotIsInstance(error.exception, collector.ResetReadinessTimeout)
+                self.assertEqual(waits, list(stages[:blocked + 1]))
+                if blocked == 2:
+                    target.action.assert_called_once_with(2, "restore", may_exit=True)
+                else:
+                    target.action.assert_not_called()
 
     def test_exit_certification_is_fixed_and_bound_to_observed_parent(self):
         observed = {2: ({"parent": 1}, {})}

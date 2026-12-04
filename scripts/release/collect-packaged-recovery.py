@@ -45,6 +45,11 @@ RESET_WAIT_STAGES = {
     "initial": "reset_initial_interactive",
     "successor": "reset_successor_interactive",
 }
+RESTORE_WAIT_STAGES = {
+    "source_initial": "restore_source_initial_interactive",
+    "target_initial": "restore_target_initial_interactive",
+    "target_successor": "restore_target_successor_interactive",
+}
 RESET_CHILD_EVENTS = {
     "child_lock": "childLockSeen",
     "child_claim": "childClaimSeen",
@@ -383,8 +388,12 @@ class Case:
     def status(self, name="playback_state"):
         return self.harness.private_automation(self.profile / "automation.json", name, {}, 5)
 
-    def child(self, process, excluded=(), *, reset_wait=None):
-        stage = "qualified_child_interactive" if reset_wait is None else RESET_WAIT_STAGES[reset_wait]
+    def child(self, process, excluded=(), *, reset_wait=None, restore_wait=None):
+        stage = "qualified_child_interactive"
+        if reset_wait is not None:
+            stage = RESET_WAIT_STAGES[reset_wait]
+        elif restore_wait is not None:
+            stage = RESTORE_WAIT_STAGES[restore_wait]
         observations = None if reset_wait is None else dict.fromkeys((
             "traceRowsSeen", "excludedInteractiveSeen", "candidateInteractiveSeen",
             "candidateProcessMissing", "candidateParentMissing",
@@ -773,10 +782,12 @@ def ordinary(case):
     require(not (case.profile / MARKER).exists() and not trace(case.profile), "rollout_off_state")
 
 
-def open_seeded(case, *, reset_wait=None):
+def open_seeded(case, *, reset_wait=None, restore_wait=None):
     track = case.fixture()
     process = case.launch()
-    if reset_wait is None:
+    if restore_wait is not None:
+        pid, parent = case.child(process, restore_wait=restore_wait)
+    elif reset_wait is None:
         pid, parent = case.child(process)
     else:
         pid, parent = case.child(process, reset_wait=reset_wait)
@@ -787,7 +798,7 @@ def open_seeded(case, *, reset_wait=None):
 
 def restore(harness, app, resource, binary):
     with disposable(harness, app, resource, binary) as source:
-        _, pid, _, _, saved = open_seeded(source)
+        _, pid, _, _, saved = open_seeded(source, restore_wait="source_initial")
         job = source.action(pid, "create_backup")["job"]
         def backup_done():
             state = source.action(pid, "backup_status", job=job)
@@ -799,13 +810,13 @@ def restore(harness, app, resource, binary):
         archive_hash = digest(archive)
         # Prove a replaced queue against an independent target with different occurrence IDs.
         with disposable(harness, app, resource, binary) as target:
-            process, old, parent, old_session, previous = open_seeded(target)
+            process, old, parent, old_session, previous = open_seeded(target, restore_wait="target_initial")
             require(previous["entries"] != saved["entries"], "restore_distinct_seed")
             destination = target.profile / archive.name
             destination.write_bytes(archive.read_bytes())
             require(digest(destination) == archive_hash, "archive_identity")
             target.action(old, "restore", may_exit=True)
-            new, actual_parent = target.child(process, excluded=(old,))
+            new, actual_parent = target.child(process, excluded=(old,), restore_wait="target_successor")
             require(actual_parent == parent, "restore_supervisor")
             validate_successor(trace(target.profile), parent, old, new, old_session,
                                marker(target.profile), "Restore")
