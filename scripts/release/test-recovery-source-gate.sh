@@ -19,6 +19,7 @@ focused_fixtures=(
     restore_legacy_exclusion backup_manager::qualified_restore_swap::tests::qualified_publication_refuses_pending_legacy_restore_and_reset
     restore_foreign_live backup_manager::qualified_restore_swap::tests::qualified_swap_refuses_foreign_live_role_before_replacing_the_other
     restore_bad_rollback backup_manager::qualified_restore_swap::tests::qualified_swap_refuses_corrupt_rollback_copy_before_touching_live_pair
+    restore_durability backup_manager::qualified_restore_swap::tests::qualified_restore_durability_reopens_exact_wal_or_committed_pair
 )
 scratch="$(mktemp -d "${RUNNER_TEMP:?}/recovery-source.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT

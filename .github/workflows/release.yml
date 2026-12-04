@@ -729,8 +729,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 690a2edf80f8e36e65db620d91476e9bf07cd0e9
-          test "$(git diff --name-only HEAD^ HEAD)" = "$(printf '%s\n' .github/workflows/release.yml src/lib/backup-checkpoint.test.ts)"
+          test "$(git rev-parse HEAD^)" = 01c80b439b3829019e2b250f5303b69a8cb4f09e
+          test "$(git diff --name-only HEAD^ HEAD)" = "$(printf '%s\n' .github/workflows/release.yml scripts/release/test-recovery-source-gate.sh)"
       - uses: actions/setup-node@v6
         with:
           node-version: '24.21.0'
