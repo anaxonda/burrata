@@ -204,12 +204,48 @@ fn assessment_with_options(
     stage: MatchStage,
     options: crate::recording_match::FlexibleMatchingOptions,
 ) -> MatchAssessment {
+    assess_scoped_comparison(
+        store,
+        track,
+        aliases,
+        isrc_aliases,
+        known_isrc,
+        ScopedComparison {
+            candidate,
+            primary_credit_override: None,
+        },
+        level,
+        stage,
+        options,
+    )
+}
+
+struct ScopedComparison<'a> {
+    candidate: &'a Candidate,
+    primary_credit_override: Option<Vec<String>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assess_scoped_comparison(
+    store: &Store,
+    track: &Track,
+    aliases: &[Track],
+    isrc_aliases: &[Track],
+    known_isrc: Option<&str>,
+    comparison: ScopedComparison<'_>,
+    level: MatchLevel,
+    stage: MatchStage,
+    options: crate::recording_match::FlexibleMatchingOptions,
+) -> MatchAssessment {
     let mut context =
         crate::recording_match_context::AssessmentContext::with_flexible_options(options);
+    if let Some(performers) = comparison.primary_credit_override {
+        context = context.with_primary_credit_override(performers);
+    }
     crate::recording_match_context::assess_with_aliases_and_context(
         store,
         track,
-        candidate,
+        comparison.candidate,
         level,
         stage,
         aliases,
@@ -608,20 +644,19 @@ fn assessment_with_trace_and_options_inner(
         discogs_barcode_candidate_context(track, candidate, stage, trace)
             .or_else(|| role_context_candidate(track, candidate, trace))
     {
-        let mut context =
-            crate::recording_match_context::AssessmentContext::with_flexible_options(options)
-                .with_primary_credit_override(performers);
-        crate::recording_match_context::assess_with_aliases_and_context(
+        assess_scoped_comparison(
             store,
             track,
-            &projected_candidate,
-            level,
-            stage,
             aliases,
             isrc_aliases,
             known_isrc,
-            &[],
-            &mut context,
+            ScopedComparison {
+                candidate: &projected_candidate,
+                primary_credit_override: Some(performers),
+            },
+            level,
+            stage,
+            options,
         )
     } else {
         assessment_with_options(
@@ -1438,20 +1473,19 @@ pub(super) fn verify_with_discogs_credit_variant_and_options_traced(
             &options,
         )
     } else if let Some((comparison_candidate, performers)) = role_credit_assessment.as_ref() {
-        let mut context =
-            crate::recording_match_context::AssessmentContext::with_flexible_options(options)
-                .with_primary_credit_override(performers.clone());
-        crate::recording_match_context::assess_with_aliases_and_context(
+        assess_scoped_comparison(
             store,
             track,
-            comparison_candidate,
-            level,
-            MatchStage::Resolved,
             aliases,
             isrc_aliases,
             known_isrc,
-            &[],
-            &mut context,
+            ScopedComparison {
+                candidate: comparison_candidate,
+                primary_credit_override: Some(performers.clone()),
+            },
+            level,
+            MatchStage::Resolved,
+            options,
         )
     } else {
         assessment_with_options(
