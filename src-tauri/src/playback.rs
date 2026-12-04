@@ -8236,6 +8236,18 @@ impl PlaybackService {
             });
             self.inner.audible.send_replace(false);
         }
+        #[cfg(feature = "recovery-package-qualification")]
+        if crate::recovery_package_trace::active_restore_evidence_enabled() {
+            if let Ok(state) = self.inner.state.lock() {
+                let (queue, session) = state.backup_checkpoint_values();
+                crate::recovery_package_trace::restore_pair_evidence(
+                    "restore_sealed",
+                    &queue,
+                    &session,
+                    Some((resume, generation)),
+                );
+            }
+        }
         Ok(hold)
     }
 

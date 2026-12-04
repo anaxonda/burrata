@@ -6,6 +6,7 @@ from enum import Enum
 import hashlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import posixpath
@@ -20,6 +21,7 @@ import tempfile
 import time
 from collections import defaultdict
 import uuid
+import zipfile
 
 SOURCE_BRANCH = "refs/heads/codex3-recovery-package-proof"
 MARKER = ".burrata-session-marker.json"
@@ -637,9 +639,11 @@ def closing_fd(fd):
 
 
 @contextmanager
-def disposable(harness, app, resource, binary, **options):
+def disposable(harness, app, resource, binary, *, teardown=None, **options):
     import shutil
     root = Path(tempfile.mkdtemp(prefix="burrata-recovery-qualification-", dir="/tmp"))
+    if teardown is not None:
+        teardown["started"] += 1
     case = Case(harness, app, resource, binary, root, **options)
     try:
         case.start()
@@ -648,6 +652,8 @@ def disposable(harness, app, resource, binary, **options):
         # An uncollected scope keeps its scratch for runner disposal.
         case.close()
         shutil.rmtree(root)
+        if teardown is not None:
+            teardown["collected"] += 1
 
 
 
@@ -945,8 +951,95 @@ def observe_restore_job(case, predecessor, acknowledgment, evidence):
     return observe
 
 
-def restore(harness, app, resource, binary, job_evidence=None):
-    with disposable(harness, app, resource, binary) as source:
+def read_archive_pair(path):
+    require(path.is_file() and 0 < path.stat().st_size <= (16 << 20), "restore_archive_bound")
+    try:
+        with zipfile.ZipFile(path) as archive:
+            def bounded(name):
+                members = [member for member in archive.infolist() if member.filename == name]
+                require(len(members) == 1 and 0 < members[0].file_size <= (1 << 20),
+                        "restore_archive_member_bound")
+                return archive.read(members[0])
+            manifest = json.loads(bounded("manifest.json"))
+            raw = bounded("data/playback.json")
+            selected = [item for item in manifest["components"] if item["id"] == "playback"]
+            require(len(selected) == 1 and selected[0]["path"] == "data/playback.json"
+                    and selected[0]["bytes"] == len(raw)
+                    and selected[0]["sha256"] == hashlib.sha256(raw).hexdigest(),
+                    "restore_archive_playback_hash")
+            payload = json.loads(raw)
+            entries = payload["entryIds"]
+            tracks = payload["queue"]
+            require(len(entries) == len(tracks) == 2 and entries[0] != entries[1]
+                    and payload["currentEntryId"] == entries[1] and payload["currentIndex"] == 1
+                    and tracks[0]["id"] == tracks[1]["id"], "restore_archive_occurrence")
+            return {"entries": entries, "track": tracks[1]["id"],
+                    "revision": payload["queueRevision"], "position": payload["positionSeconds"],
+                    "preferences": [payload["volume"], payload["repeat"], payload["shuffle"]]}
+    except (OSError, zipfile.BadZipFile, KeyError, TypeError, ValueError):
+        raise EvidenceError("restore_archive_playback_read") from None
+
+
+def active_restore_evidence(rows, old, previous, recovery_pair):
+    initial = one(rows, "restore_progress", old, sample="initial")
+    before = one(rows, "restore_progress", old, sample="before_restore")
+    invoked = one(rows, "restore_invoked", old)
+    sealed = one(rows, "restore_sealed", old)
+    final = one(rows, "restore_final_pair", old)
+    prepared = one(rows, "staged_intent", old, intent="Restore", phase="prepared")
+    require(ordered(initial, before, invoked, sealed, final, prepared), "active_restore_order")
+    a, b, call, seal, durable = (row["facts"] for row in (initial, before, invoked, sealed, final))
+    generation = a.get("generation")
+    require(type(generation) is int and generation >= 0 and all(
+        facts.get("generation") == generation and facts.get("engine") == "native"
+        and facts.get("status") == "playing" and facts.get("entry") == previous["entries"][1]
+        and facts.get("revision") == previous["revision"] for facts in (a, b, call)
+    ), "active_restore_owner")
+    positions = [facts.get("position") for facts in (a, b, call, seal, durable)]
+    require(all(type(pos) in (float, int) and math.isfinite(pos) and pos >= 0 for pos in positions)
+            and positions[0] < positions[1] <= positions[2] <= positions[3]
+            and before["samples"] > initial["samples"] and invoked["samples"] >= before["samples"]
+            and invoked["ns"] - before["ns"] <= 2_000_000_000, "active_restore_progress")
+    require(seal.get("wasPlaying") is True and seal.get("generation") == generation
+            and sealed["samples"] >= invoked["samples"] and final["samples"] == sealed["samples"],
+            "active_restore_seal")
+    fingerprint = seal.get("pair")
+    fields = ("entry", "revision", "position", "entries", "volume", "repeat", "shuffle")
+    require(isinstance(fingerprint, str) and len(fingerprint) == 64
+            and all(c in "0123456789abcdef" for c in fingerprint)
+            and durable.get("pair") == fingerprint
+            and all(key in seal and key in durable and seal[key] == durable[key] for key in fields)
+            and seal["entry"] == previous["entries"][1] and seal["entries"] == previous["entries"]
+            and seal["revision"] == previous["revision"], "active_restore_exact_final_pair")
+    require(recovery_pair["entries"] == seal["entries"] and recovery_pair["track"] == previous["track"]
+            and recovery_pair["revision"] == seal["revision"] and recovery_pair["position"] == seal["position"]
+            and recovery_pair["preferences"] == [seal["volume"], seal["repeat"], seal["shuffle"]],
+            "active_restore_recovery_archive_pair")
+    return {"preRestoreAdvanced": True, "sealAndFrozenPairAgree": True, "recoveryArchivePairAgree": True}
+
+
+def start_active_restore(case, old, previous):
+    case.action(old, "resume")
+    def playing():
+        snapshot = case.status()
+        if (snapshot.get("engine") == "native" and snapshot.get("status") == "playing"
+                and snapshot.get("entryId") == previous["entries"][1]
+                and snapshot.get("queueRevision") == previous["revision"]
+                and snapshot.get("position", 0) > previous["position"]):
+            return snapshot
+        return None
+    wait_for(playing, "active_restore_start")
+    case.action(old, "restore_progress", sample="initial")
+    initial = one(trace(case.profile), "restore_progress", old, sample="initial")
+    def advances():
+        snapshot = playing()
+        return snapshot if snapshot is not None and snapshot["position"] > initial["facts"]["position"] else None
+    wait_for(advances, "active_restore_advance")
+    case.action(old, "restore_progress", sample="before_restore")
+
+
+def restore(harness, app, resource, binary, job_evidence=None, *, active=False, teardown=None):
+    with disposable(harness, app, resource, binary, teardown=teardown) as source:
         _, pid, _, _, saved = open_seeded(source, restore_wait="source_initial")
         job = source.action(pid, "create_backup")["job"]
         def backup_done():
@@ -958,12 +1051,14 @@ def restore(harness, app, resource, binary, job_evidence=None):
         require(archive.is_file() and 0 < archive.stat().st_size <= (16 << 20), "archive_bound")
         archive_hash = digest(archive)
         # Prove a replaced queue against an independent target with different occurrence IDs.
-        with disposable(harness, app, resource, binary) as target:
+        with disposable(harness, app, resource, binary, teardown=teardown) as target:
             process, old, parent, old_session, previous = open_seeded(target, restore_wait="target_initial")
             require(previous["entries"] != saved["entries"], "restore_distinct_seed")
             destination = target.profile / archive.name
             destination.write_bytes(archive.read_bytes())
             require(digest(destination) == archive_hash, "archive_identity")
+            if active:
+                start_active_restore(target, old, previous)
             acknowledgment = target.action(old, "restore", may_exit=True, distinguish_exit=True)
             job_evidence = {} if job_evidence is None else job_evidence
             observe = observe_restore_job(target, old, acknowledgment, job_evidence)
@@ -976,7 +1071,58 @@ def restore(harness, app, resource, binary, job_evidence=None):
             matching_pair(read_pair(target.profile), saved, "restored_archive_pair")
             require(not (target.profile / ".burrata-pending-restore.json").exists(),
                     "restore_journal_cleanup")
+            measurements = {}
+            if active:
+                recovery_archives = list((target.profile / "backup-recovery").glob("pre-restore-*.burrata-backup"))
+                require(len(recovery_archives) == 1, "active_restore_recovery_archive")
+                measurements = active_restore_evidence(
+                    trace(target.profile), old, previous, read_archive_pair(recovery_archives[0]))
+                expect = read_archive_pair(archive)
+                require(read_pair(target.profile) == expect, "active_restore_exact_successor_pair")
+                measurements["exactSuccessorPair"] = True
         source.action(pid, "quit", may_exit=True)
+    return measurements
+
+
+def run_restore_cases(harness, app, resource, binary, receipt):
+    first_failure = None
+    for name, active in (("restore", False), ("restore_active", True)):
+        if first_failure is not None and not first_failure["teardownPassed"]:
+            receipt["cases"][name] = {"status": "skipped", "reason": "restore_teardown_unproven"}
+            break
+        teardown = {"started": 0, "collected": 0}
+        job = {}
+        try:
+            measurements = restore(harness, app, resource, binary, job, active=active, teardown=teardown)
+            result = {"status": "passed", **measurements}
+        except RestoreSuccessorTimeout as error:
+            result = {"status": "inconclusive", "reason": str(error)}
+            if error.certification is not None:
+                result["exitCertification"] = error.certification
+            if error.boundary is not None:
+                result["successorBoundary"] = error.boundary
+        except Inconclusive as error:
+            result = {"status": "inconclusive", "reason": str(error)}
+        except EvidenceError as error:
+            result = {"status": "failed", "reason": str(error)}
+        except Exception as error:
+            result = {"status": "inconclusive", "reason": type(error).__name__}
+        result["teardownPassed"] = teardown["started"] == teardown["collected"]
+        if job:
+            result["job"] = job
+        if not result["teardownPassed"] and result["status"] == "passed":
+            result.update(status="failed", reason="restore_teardown_unproven")
+        receipt["cases"][name] = result
+        if result["status"] != "passed":
+            if first_failure is None:
+                first_failure = result
+                receipt.update(status=result["status"], failedPhase=name, reason=result["reason"])
+            elif result["status"] == "failed":
+                receipt["status"] = "failed"
+            if not result["teardownPassed"]:
+                # A lost scope always prevents further Restore launches.
+                first_failure = result
+    return first_failure is None
 
 
 def reset(case):
@@ -1121,14 +1267,9 @@ def main():
                         measurements = routine(case)
                     receipt["cases"][name] = {"status": "passed", **(measurements or {})}
                 phase = "restore"
-                job_evidence = {}
-                try:
-                    restore(harness, app, resource, binary, job_evidence)
-                finally:
-                    if job_evidence:
-                        receipt["restoreJob"] = job_evidence
-                receipt["cases"][phase] = {"status": "passed"}
-        receipt["status"] = "passed"
+                restore_passed = run_restore_cases(harness, app, resource, binary, receipt)
+        if restore_passed:
+            receipt["status"] = "passed"
     except PackageError as error:
         receipt.update(status="inconclusive" if error.inconclusive else "failed",
                        failedPhase=error.phase.value, reason=str(error))

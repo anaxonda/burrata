@@ -2965,6 +2965,8 @@ fn atomic_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     temp.flush().map_err(|e| e.to_string())?;
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
     temp.persist(path).map_err(|e| e.error.to_string())?;
+    #[cfg(all(test, target_os = "linux"))]
+    qualified_restore_swap::test_after_journal_rename(path).map_err(|e| e.to_string())?;
     crate::backup_archive::sync_directory(parent).map_err(|e| e.to_string())
 }
 
@@ -3492,6 +3494,38 @@ impl BackupManager {
             Ok(())
         })?;
         let mut library = library.ok_or(ExitFailure::Checkpoint)?;
+        #[cfg(feature = "recovery-package-qualification")]
+        if crate::recovery_package_trace::active_restore_evidence_enabled() {
+            // Read through SQLite after the final transaction and freeze. The
+            // collector compares this independently read pair with the seal.
+            let _ = self.store.with_backup_connection(|connection| {
+                let queue = connection
+                    .query_row(
+                        "SELECT value FROM settings WHERE key = 'nativePlaybackQueue.v1'",
+                        [],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .map_err(|error| error.to_string())?;
+                let session = connection
+                    .query_row(
+                        "SELECT value FROM settings WHERE key = 'nativePlaybackSession.v1'",
+                        [],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .map_err(|error| error.to_string())?;
+                let queue: Value =
+                    serde_json::from_str(&queue).map_err(|error| error.to_string())?;
+                let session: Value =
+                    serde_json::from_str(&session).map_err(|error| error.to_string())?;
+                crate::recovery_package_trace::restore_pair_evidence(
+                    "restore_final_pair",
+                    &queue,
+                    &session,
+                    None,
+                );
+                Ok(())
+            });
+        }
         let proof = attempt
             .draft
             .publish(&self.data_dir, request, deadline)

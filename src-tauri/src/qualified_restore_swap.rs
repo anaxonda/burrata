@@ -204,6 +204,8 @@ impl PreparedDraft {
         temporary
             .persist_noclobber(custody.join(DRAFT))
             .map_err(|error| error.error)?;
+        #[cfg(test)]
+        test_fault(TestFault::DraftSync)?;
         sync_directory(&custody)?;
         if Instant::now() >= deadline {
             return Err(io::Error::from(io::ErrorKind::TimedOut));
@@ -369,6 +371,10 @@ pub(super) fn first_apply(
     draft.ledger.store(profile)?;
     for (name, replacement) in DATABASES.into_iter().zip(draft.ledger.replacement.images()) {
         restore_role(profile, &replacements, name, replacement)?;
+        #[cfg(test)]
+        if name == DATABASES[0] {
+            test_fault(TestFault::InstallFirst)?;
+        }
     }
     sync_directory(profile)?;
     verify_pair(profile, &draft.ledger.replacement)?;
@@ -619,6 +625,10 @@ pub(super) fn recover(lock: &ProfileLock) -> io::Result<bool> {
         ledger.store(profile)?;
         for (name, original) in DATABASES.into_iter().zip(ledger.old.images()) {
             restore_role(profile, &originals, name, original)?;
+            #[cfg(test)]
+            if name == DATABASES[0] {
+                test_fault(TestFault::RollbackFirst)?;
+            }
         }
         sync_directory(profile)?;
         verify_pair(profile, &ledger.old)?;
@@ -638,6 +648,49 @@ pub(super) fn recover(lock: &ProfileLock) -> io::Result<bool> {
     remove_file(&path)?;
     sync_directory(profile)?;
     Ok(committed)
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TestFault {
+    DraftSync,
+    CommitSync,
+    InstallFirst,
+    RollbackFirst,
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_FAULT: std::cell::Cell<Option<TestFault>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn test_fault(point: TestFault) -> io::Result<()> {
+    if !TEST_FAULT.with(|slot| slot.get() == Some(point)) {
+        return Ok(());
+    }
+    TEST_FAULT.with(|slot| slot.set(None));
+    if point == TestFault::RollbackFirst {
+        // Only the explicitly selected fixture child arms this fault.
+        std::process::exit(77);
+    }
+    Err(io::Error::other(
+        "injected qualified Restore durability fault",
+    ))
+}
+
+#[cfg(test)]
+pub(super) fn test_after_journal_rename(path: &Path) -> io::Result<()> {
+    if TEST_FAULT.with(|slot| slot.get() == Some(TestFault::CommitSync))
+        && path.file_name().and_then(|name| name.to_str()) == Some(PENDING_RESTORE_FILE)
+        && serde_json::from_slice::<Ledger>(&bounded_bytes(path)?)
+            .map_err(io::Error::other)?
+            .state
+            == Phase::Committed
+    {
+        test_fault(TestFault::CommitSync)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -786,6 +839,260 @@ mod tests {
                 assert_eq!(label, if outcome == "exact" { "new" } else { "old" });
             }
             assert!(!profile.join(PENDING_RESTORE_FILE).exists());
+        }
+    }
+
+    const DURABILITY_CHILD: &str = "BURRATA_TEST_RESTORE_DURABILITY_CHILD";
+    const DURABILITY_PROFILE: &str = "BURRATA_TEST_RESTORE_DURABILITY_PROFILE";
+
+    #[test]
+    fn qualified_restore_durability_child() {
+        let Ok(mode) = std::env::var(DURABILITY_CHILD) else {
+            return;
+        };
+        let profile = PathBuf::from(std::env::var_os(DURABILITY_PROFILE).unwrap());
+        let lock = acquire_profile_lock(&profile).unwrap();
+        match mode.as_str() {
+            "wal" => {
+                let mut writers = Vec::new();
+                for (index, name) in DATABASES.into_iter().enumerate() {
+                    let db = rusqlite::Connection::open(profile.join(name)).unwrap();
+                    db.execute_batch(
+                        "CREATE TABLE fixture(value TEXT NOT NULL);
+                         PRAGMA journal_mode=WAL;
+                         PRAGMA synchronous=FULL;
+                         PRAGMA wal_autocheckpoint=0;",
+                    )
+                    .unwrap();
+                    db.execute(
+                        "INSERT INTO fixture VALUES (?1)",
+                        [format!("wal-old-{index}")],
+                    )
+                    .unwrap();
+                    writers.push(db);
+                }
+                assert_eq!(writers.len(), DATABASES.len());
+                // Leave the committed WAL unread by a close-time checkpoint.
+                std::process::exit(76);
+            }
+            "rollback" => {
+                TEST_FAULT.with(|slot| slot.set(Some(TestFault::RollbackFirst)));
+                recover(&lock).unwrap();
+                panic!("first rollback placement did not terminate the child");
+            }
+            _ => panic!("unexpected durability child mode"),
+        }
+    }
+
+    fn durability_child(profile: &Path, mode: &str, code: i32) {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "backup_manager::qualified_restore_swap::tests::qualified_restore_durability_child",
+            ])
+            .env(DURABILITY_CHILD, mode)
+            .env(DURABILITY_PROFILE, profile)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(code), "durability child {mode}");
+    }
+
+    fn durability_draft(lock: &ProfileLock) -> PreparedDraft {
+        let profile = &lock.profile_dir;
+        let transaction = Uuid::new_v4().to_string();
+        let stage = profile.join(".backup-restore-stage").join(&transaction);
+        fs::create_dir_all(&stage).unwrap();
+        for (index, name) in DATABASES.into_iter().enumerate() {
+            let db = rusqlite::Connection::open(stage.join(name)).unwrap();
+            db.execute("CREATE TABLE fixture(value TEXT NOT NULL)", [])
+                .unwrap();
+            db.execute(
+                "INSERT INTO fixture VALUES (?1)",
+                [format!("replacement-{index}")],
+            )
+            .unwrap();
+        }
+        let archive = profile
+            .join("backup-recovery")
+            .join(format!("pre-restore-{transaction}.burrata-backup"));
+        fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        fs::write(&archive, b"qualified durability archive identity fixture").unwrap();
+        PreparedDraft::new(
+            lock,
+            &super::super::PendingRestoreWire {
+                transaction_id: transaction.clone(),
+                snapshot_id: Uuid::new_v4().to_string(),
+                stage_directory: stage.to_str().unwrap().into(),
+                recovery_directory: profile
+                    .join(".backup-restore-recovery")
+                    .join(transaction)
+                    .to_str()
+                    .unwrap()
+                    .into(),
+                recovery_archive: archive.to_str().unwrap().into(),
+                mode: super::super::RestoreMode::Replace,
+                phase: "prepared".into(),
+                had_library: true,
+                had_history: true,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn qualified_restore_durability_reopens_exact_wal_or_committed_pair() {
+        for case in [
+            "clean",
+            "draft_sync",
+            "commit_visible",
+            "commit_lost",
+            "rollback_exit",
+        ] {
+            let profile_dir = tempfile::tempdir().unwrap();
+            let profile = profile_dir.path();
+            durability_child(profile, "wal", 76);
+            let main_only = tempfile::tempdir().unwrap();
+            for name in DATABASES {
+                assert!(
+                    profile
+                        .join(format!("{name}-wal"))
+                        .metadata()
+                        .unwrap()
+                        .len()
+                        > 32
+                );
+                let path = main_only.path().join(name);
+                fs::copy(profile.join(name), &path).unwrap();
+                let db = rusqlite::Connection::open(path).unwrap();
+                assert_eq!(
+                    db.query_row("SELECT count(*) FROM fixture", [], |r| r.get::<_, i64>(0))
+                        .unwrap(),
+                    0
+                );
+            }
+
+            let lock = acquire_profile_lock(profile).unwrap();
+            let draft = durability_draft(&lock);
+            let draft_path = draft.ledger.custody(profile).join(DRAFT);
+            let original_main = identify_pair(profile).unwrap();
+            let replacement = draft.ledger.replacement.clone();
+            let mut rolled_back = None;
+            let request =
+                ExitRequestFrame::first_at(Uuid::new_v4(), 1).with_restore(draft.anchor());
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            let ledger_path = profile.join(PENDING_RESTORE_FILE);
+            if case == "draft_sync" {
+                TEST_FAULT.with(|slot| slot.set(Some(TestFault::DraftSync)));
+                assert_eq!(
+                    draft
+                        .publish(profile, request, deadline)
+                        .unwrap_err()
+                        .to_string(),
+                    "injected qualified Restore durability fault"
+                );
+                assert!(draft_path.is_file());
+                // No proof is returned to the Work/claim producer.
+                assert!(!ledger_path.exists());
+            } else {
+                let proof = draft.publish(profile, request, deadline).unwrap();
+                let session = Uuid::new_v4();
+                let fault = match case {
+                    "commit_visible" | "commit_lost" => Some(TestFault::CommitSync),
+                    "rollback_exit" => Some(TestFault::InstallFirst),
+                    _ => None,
+                };
+                TEST_FAULT.with(|slot| slot.set(fault));
+                let outcome = first_apply(
+                    &lock,
+                    session,
+                    RestoreAuthorization::fixture(proof, session),
+                );
+                if fault.is_none() {
+                    assert!(outcome.unwrap());
+                } else {
+                    assert!(outcome
+                        .unwrap_err()
+                        .to_string()
+                        .contains("injected qualified Restore durability fault"));
+                    let mut ledger: Ledger =
+                        serde_json::from_slice(&bounded_bytes(&ledger_path).unwrap()).unwrap();
+                    assert_eq!(
+                        ledger.state,
+                        if case == "rollback_exit" {
+                            Phase::Swapping
+                        } else {
+                            Phase::Committed
+                        }
+                    );
+                    rolled_back = Some(ledger.old.clone());
+                    if case == "rollback_exit" {
+                        let mixed = identify_pair(profile).unwrap();
+                        assert_eq!(mixed.library, replacement.library);
+                        assert_eq!(mixed.history, original_main.history);
+                    }
+                    if case == "commit_lost" {
+                        // Model the previously durable name surviving the unsynced rename.
+                        ledger.state = Phase::Swapping;
+                        ledger.store(profile).unwrap();
+                    }
+                }
+            }
+            drop(lock);
+            if case == "rollback_exit" {
+                durability_child(profile, "rollback", 77);
+                let ledger: Ledger =
+                    serde_json::from_slice(&bounded_bytes(&ledger_path).unwrap()).unwrap();
+                assert_eq!(ledger.state, Phase::RollingBack);
+                for (index, name) in DATABASES.into_iter().enumerate() {
+                    let expected = if index == 0 {
+                        &ledger.old
+                    } else {
+                        &ledger.initial_live
+                    };
+                    assert_eq!(
+                        &path_identity(&profile.join(name)).unwrap(),
+                        expected.images()[index]
+                    );
+                }
+            }
+
+            for reopen in 0..2 {
+                let lock = acquire_profile_lock(profile).unwrap();
+                assert_eq!(
+                    recover(&lock).unwrap(),
+                    reopen == 0 && case == "commit_visible",
+                    "{case}/{reopen}",
+                );
+                assert!(!ledger_path.exists(), "{case}/{reopen}");
+                let expected = if matches!(case, "clean" | "commit_visible") {
+                    verify_pair(profile, &replacement).unwrap();
+                    "replacement"
+                } else {
+                    if case == "draft_sync" {
+                        assert_eq!(
+                            identify_pair(profile).unwrap().images(),
+                            original_main.images()
+                        );
+                        assert!(draft_path.is_file());
+                    } else {
+                        verify_pair(profile, rolled_back.as_ref().unwrap()).unwrap();
+                    }
+                    "wal-old"
+                };
+                for (index, name) in DATABASES.into_iter().enumerate() {
+                    let db = rusqlite::Connection::open_with_flags(
+                        profile.join(name),
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                    )
+                    .unwrap();
+                    let rows: (i64, String) = db
+                        .query_row("SELECT count(*), min(value) FROM fixture", [], |row| {
+                            Ok((row.get(0)?, row.get(1)?))
+                        })
+                        .unwrap();
+                    assert_eq!(rows, (1, format!("{expected}-{index}")), "{case}/{reopen}");
+                }
+            }
         }
     }
 

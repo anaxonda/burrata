@@ -11,6 +11,7 @@ from pathlib import Path
 import tempfile
 import tarfile
 import unittest
+import zipfile
 from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location(
@@ -511,6 +512,87 @@ class PackagedRecovery(unittest.TestCase):
                     target.action.assert_called_once_with(2, "restore", may_exit=True, distinguish_exit=True)
                 else:
                     target.action.assert_not_called()
+
+    def test_active_restore_requires_exact_owner_advancement_seal_and_archived_pair(self):
+        previous = {"entries": ["first", "second"], "track": "same", "revision": 4}
+        archived = {**previous, "position": 5.5, "preferences": [0.8, "off", False]}
+        owner = {"entry": "second", "revision": 4, "generation": 7,
+                 "engine": "native", "status": "playing"}
+        pair = {"entry": "second", "revision": 4, "entries": previous["entries"],
+                "position": 5.5, "volume": 0.8, "repeat": "off", "shuffle": False,
+                "pair": "a" * 64}
+        rows = [
+            event("restore_progress", 2, 1, 20, sample="initial", position=4.5, **owner),
+            event("restore_progress", 2, 2, 25, sample="before_restore", position=5.0, **owner),
+            event("restore_invoked", 2, 3, 26, position=5.1, **owner),
+            event("restore_sealed", 2, 4, 30, generation=7, wasPlaying=True, **pair),
+            event("restore_final_pair", 2, 5, 30, **pair),
+            event("staged_intent", 2, 6, 30, intent="Restore", phase="prepared"),
+        ]
+        self.assertEqual(
+            collector.active_restore_evidence(rows, 2, previous, archived),
+            {"preRestoreAdvanced": True, "sealAndFrozenPairAgree": True, "recoveryArchivePairAgree": True},
+        )
+        for index, key, value in (
+            (1, "samples", 20), (1, "pid", 3), (2, "ns", 3_000_000_000),
+            (3, "ns", 2), (4, "samples", 31),
+        ):
+            bad = copy.deepcopy(rows)
+            bad[index][key] = value
+            with self.subTest(index=index, key=key), self.assertRaises(collector.EvidenceError):
+                collector.active_restore_evidence(bad, 2, previous, archived)
+        for index, key, value in (
+            (1, "generation", 8), (1, "entry", "first"), (2, "status", "paused"),
+            (3, "wasPlaying", False), (4, "position", 5.4), (4, "pair", "b" * 64),
+        ):
+            bad = copy.deepcopy(rows)
+            bad[index]["facts"][key] = value
+            with self.subTest(index=index, key=key), self.assertRaises(collector.EvidenceError):
+                collector.active_restore_evidence(bad, 2, previous, archived)
+        with self.assertRaisesRegex(collector.EvidenceError, "^active_restore_recovery_archive_pair$"):
+            collector.active_restore_evidence(rows, 2, previous, {**archived, "position": 5.4})
+
+    def test_active_restore_archive_component_must_match_its_manifest(self):
+        data = json.dumps({
+            "entryIds": ["first", "second"], "queue": [{"id": "same"}, {"id": "same"}],
+            "currentEntryId": "second", "currentIndex": 1, "queueRevision": 4,
+            "positionSeconds": 5.5, "volume": 0.8, "repeat": "off", "shuffle": False,
+        }).encode()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "synthetic.burrata-backup"
+            for content in (data, data.replace(b"5.5", b"5.0")):
+                with zipfile.ZipFile(path, "w") as archive:
+                    archive.writestr("manifest.json", json.dumps({"components": [{
+                        "id": "playback", "path": "data/playback.json", "bytes": len(data),
+                        "sha256": hashlib.sha256(data).hexdigest(),
+                    }]}))
+                    archive.writestr("data/playback.json", content)
+                if content == data:
+                    self.assertEqual(collector.read_archive_pair(path)["position"], 5.5)
+                else:
+                    with self.assertRaisesRegex(collector.EvidenceError, "^restore_archive_playback_hash$"):
+                        collector.read_archive_pair(path)
+
+    def test_restore_cases_keep_separate_verdicts_and_require_teardown_before_continuing(self):
+        for cleanup, order, active_status in ((True, [False, True], "passed"), (False, [False], "skipped")):
+            calls = []
+            receipt = {"cases": {}}
+            def fixture(_harness, _app, _resource, _binary, job, *, active, teardown):
+                calls.append(active)
+                teardown.update(started=2, collected=2 if active or cleanup else 1)
+                job.update(acknowledgment="actor_response", status="running")
+                if not active:
+                    raise collector.RestoreSuccessorTimeout(
+                        "restore_target_successor_interactive", {"phase": "certified", "osExit": "success"},
+                        "successor_lock",
+                    )
+                return {"exactSuccessorPair": True}
+            with self.subTest(cleanup=cleanup), patch.object(collector, "restore", side_effect=fixture):
+                self.assertFalse(collector.run_restore_cases(None, None, None, None, receipt))
+            self.assertEqual(calls, order)
+            self.assertEqual(receipt["failedPhase"], "restore")
+            self.assertEqual(receipt["cases"]["restore"]["successorBoundary"], "successor_lock")
+            self.assertEqual(receipt["cases"]["restore_active"]["status"], active_status)
 
     def test_restore_job_distinguishes_response_missing_on_exit_and_invalid_value(self):
         case = object.__new__(collector.Case)

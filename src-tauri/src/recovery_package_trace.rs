@@ -15,6 +15,7 @@ const MAX_EVENTS: u32 = 256;
 const MAX_LINE: usize = 2048;
 static TRACE: OnceLock<Mutex<(File, u32)>> = OnceLock::new();
 static COUNTING: AtomicBool = AtomicBool::new(false);
+static ACTIVE_RESTORE: AtomicBool = AtomicBool::new(false);
 static SAMPLES: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn start(profile: &Path, count_samples: bool) -> io::Result<()> {
@@ -120,6 +121,8 @@ enum Action {
     SelectSecond,
     Stop,
     Pause,
+    Resume,
+    RestoreProgress { sample: RestoreProgressSample },
     Seek { entry: String, revision: u64 },
     CreateBackup,
     BackupStatus { job: String },
@@ -128,6 +131,47 @@ enum Action {
     Play { entry: String },
     Sample,
     Quit,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RestoreProgressSample {
+    Initial,
+    BeforeRestore,
+}
+
+pub(crate) fn active_restore_evidence_enabled() -> bool {
+    TRACE.get().is_some() && ACTIVE_RESTORE.load(Ordering::Acquire)
+}
+
+pub(crate) fn restore_pair_evidence(
+    event: &'static str,
+    queue: &Value,
+    session: &Value,
+    seal: Option<(bool, u64)>,
+) {
+    use sha2::{Digest, Sha256};
+    if !active_restore_evidence_enabled() {
+        return;
+    }
+    let Ok(bytes) = serde_json::to_vec(&(queue, session)) else {
+        return;
+    };
+    let mut facts = json!({
+        "entry": session["currentEntryId"],
+        "revision": session["queueRevision"],
+        "position": session["position"],
+        "entries": queue["entryIds"],
+        "volume": session["volume"],
+        "repeat": session["repeat"],
+        "shuffle": session["shuffle"],
+        "pair": format!("{:x}", Sha256::digest(bytes)),
+    });
+    if let Some((was_playing, generation)) = seal {
+        facts["wasPlaying"] = json!(was_playing);
+        facts["generation"] = json!(generation);
+    }
+    record(event, facts);
 }
 
 async fn durable(app: &tauri::AppHandle, mut command: Value) -> Result<Value, String> {
@@ -206,6 +250,24 @@ async fn run_action(
         }
         Action::Stop => state.playback.execute(json!({"action":"stop"})).await,
         Action::Pause => state.playback.execute(json!({"action":"pause"})).await,
+        Action::Resume => state.playback.execute(json!({"action":"resume"})).await,
+        Action::RestoreProgress { sample } => {
+            ACTIVE_RESTORE.store(true, Ordering::Release);
+            let snapshot = state.playback.snapshot();
+            record(
+                "restore_progress",
+                json!({
+                    "sample": sample,
+                    "status": snapshot["status"],
+                    "engine": snapshot["engine"],
+                    "entry": snapshot["entryId"],
+                    "revision": snapshot["queueRevision"],
+                    "position": snapshot["position"],
+                    "generation": snapshot["generation"],
+                }),
+            );
+            Ok(Value::Null)
+        }
         Action::Seek { entry, revision } => durable(app, seek_command(entry, revision)).await,
         Action::CreateBackup => {
             let name = profile.join("fixture.burrata-backup");
@@ -216,6 +278,20 @@ async fn run_action(
         }
         Action::BackupStatus { job } => Ok(json!(state.backup_manager.status(&job)?.state)),
         Action::Restore => {
+            if active_restore_evidence_enabled() {
+                let snapshot = state.playback.snapshot();
+                record(
+                    "restore_invoked",
+                    json!({
+                        "entry": snapshot["entryId"],
+                        "revision": snapshot["queueRevision"],
+                        "generation": snapshot["generation"],
+                        "status": snapshot["status"],
+                        "engine": snapshot["engine"],
+                        "position": snapshot["position"],
+                    }),
+                );
+            }
             let name = profile.join("fixture.burrata-backup");
             let metadata = std::fs::symlink_metadata(&name).map_err(|err| err.to_string())?;
             if !metadata.is_file() || metadata.len() > (16 << 20) {
