@@ -830,5 +830,5 @@ jobs:
         with:
           name: paired-custody-verdict-${{ github.sha }}
           path: ${{ runner.temp }}/paired-custody-verdict.json
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 7

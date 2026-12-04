@@ -11,6 +11,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 stage=stock-image
 scratch=$(mktemp -d "$RUNNER_TEMP/burrata-stock-abi.XXXXXXXX")
 result="$RUNNER_TEMP/paired-custody-verdict.json"
+[[ ! -e "$result" && ! -L "$result" && ! -e "$result.tmp" && ! -L "$result.tmp" ]]
 prefix_root=/workspace-build
 prefix="$prefix_root/prefix"
 owner=
@@ -40,8 +41,18 @@ finish() {
     code=1
     jq -cn --arg sha "$GITHUB_SHA" --argjson run "$GITHUB_RUN_ID" --argjson job "$job"       --arg stage "$stage" --argjson cleanup "$cleanup"       '{schemaVersion:1,head:$sha,run:$run,job:$job,status:"incomplete",failedStage:$stage,cleanup:$cleanup}' > "$result.tmp"
   fi
-  if [[ -s "$result.tmp" && $(stat -c %s "$result.tmp") -le 16384 ]]; then mv -- "$result.tmp" "$result"
-  else code=1
+  if ! [[ -f "$result.tmp" && ! -L "$result.tmp" && -s "$result.tmp" &&
+          $(stat -c %s "$result.tmp") -le 16384 ]] ||
+     ! jq -e --arg sha "$GITHUB_SHA" --argjson run "$GITHUB_RUN_ID" --argjson job "$job" \
+          '.head==$sha and .run==$run and .job==$job' "$result.tmp" >/dev/null ||
+     ! mv -T -- "$result.tmp" "$result" ||
+     ! [[ -f "$result" && ! -L "$result" && -s "$result" &&
+          $(stat -c %s "$result") -le 16384 ]] ||
+     ! jq -e --arg sha "$GITHUB_SHA" --argjson run "$GITHUB_RUN_ID" --argjson job "$job" --argjson code "$code" \
+          '.head==$sha and .run==$run and .job==$job and
+           (if $code==0 then .status=="pass" and .cleanup==true else .status=="incomplete" end)' \
+          "$result" >/dev/null; then
+    code=1
   fi
   exit "$code"
 }
@@ -56,6 +67,7 @@ stage=stock-prerequisites
 sudo apt-get update
 sudo apt-get install -y build-essential cmake curl dbus-x11 file gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav libasound2-dev libdbus-1-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev nasm patchelf perl pulseaudio pulseaudio-utils rpm libfuse2 xvfb
 stage=passive-environment
+[[ ! -e /etc/ld.so.preload && ! -L /etc/ld.so.preload ]]
 python3 -B "$here/stock-runtime.py" environment > "$scratch/environment.json"
 sudo -n mkdir -m 0700 -- "$prefix_root"
 owner=$(stat -c '%d:%i' -- "$prefix_root")
