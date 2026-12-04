@@ -2111,7 +2111,14 @@ impl Store {
                 )
         };
         let artist_match = "instr(unicode_lower(json_extract(e.payload,'$.name')),?2)>0 OR instr(COALESCE(unicode_lower(json_extract(e.payload,'$.provider')),''),?2)>0";
-        let album_match = "instr(unicode_lower(json_extract(e.payload,'$.name') || ' ' || json_extract(e.payload,'$.artist') || ' ' || COALESCE(json_extract(e.payload,'$.releaseDate'),'') || ' ' || COALESCE(json_extract(e.payload,'$.provider'),'')),?2)>0";
+        // An empty search matched every non-null album text. Keep that null
+        // behavior without building and lowercasing every album's search text.
+        let query = normalized(query);
+        let album_match = if query.is_empty() {
+            "json_extract(e.payload,'$.name') IS NOT NULL AND json_extract(e.payload,'$.artist') IS NOT NULL"
+        } else {
+            "instr(unicode_lower(json_extract(e.payload,'$.name') || ' ' || json_extract(e.payload,'$.artist') || ' ' || COALESCE(json_extract(e.payload,'$.releaseDate'),'') || ' ' || COALESCE(json_extract(e.payload,'$.provider'),'')),?2)>0"
+        };
         let text_match = if kind == "artist" {
             artist_match
         } else {
@@ -2151,7 +2158,6 @@ impl Store {
             format!("(?4='__saved__' AND (json_extract(e.payload,'$.explicitlySaved')=1 OR EXISTS(SELECT 1 {saved_members})))")
         };
         let filter = format!("e.kind=?1 {grouping_filter} AND ({text_match} {search_sources}) AND (?3 IS NULL OR EXISTS(SELECT 1 FROM library_artist_albums membership WHERE membership.artist_id=?3 AND membership.album_id=e.id)) AND (?4 IS NULL OR {source_condition}) AND (?5 IS NULL OR substr(COALESCE(json_extract(e.payload,'$.releaseDate'),''),1,4)=?5) AND (?6 IS NULL OR {source_filter})");
-        let query = normalized(query);
         let year = year
             .filter(|value| value.len() == 4 && value.bytes().all(|byte| byte.is_ascii_digit()));
         let track_count = if source == Some("__saved__") {
@@ -2842,6 +2848,55 @@ mod tests {
         assert_eq!(ids.len(), 2);
         assert!(ids.contains(&first.id));
         assert!(ids.contains(&second.id));
+    }
+
+    #[test]
+    fn empty_library_album_search_preserves_legacy_null_filter_and_paging() {
+        let (_dir, store) = db();
+        {
+            let conn = store.lock_connection().unwrap();
+            for (id, payload) in [
+                (
+                    "album:a",
+                    json!({"id":"album:a","kind":"album","name":"Àlbum","artist":"Artist"}),
+                ),
+                (
+                    "album:b",
+                    json!({"id":"album:b","kind":"album","name":"Bonus","artist":""}),
+                ),
+                (
+                    "album:missing",
+                    json!({"id":"album:missing","kind":"album","name":"Missing artist"}),
+                ),
+                (
+                    "album:null",
+                    json!({"id":"album:null","kind":"album","name":"Null artist","artist":null}),
+                ),
+            ] {
+                conn.execute(
+                    "INSERT INTO library_entities (id,kind,payload) VALUES (?1,'album',?2)",
+                    params![id, payload.to_string()],
+                )
+                .unwrap();
+            }
+            conn.execute("UPDATE library_entity_state SET dirty=0", [])
+                .unwrap();
+        }
+
+        let first = store
+            .list_library_entities("album", None, "", 1, 0)
+            .unwrap();
+        let second = store
+            .list_library_entities("album", None, "", 1, 1)
+            .unwrap();
+        assert_eq!((first.total, second.total), (2, 2));
+        assert_eq!(first.items[0].id, "album:b");
+        assert_eq!(second.items[0].id, "album:a");
+        let filtered = store
+            .list_library_entities("album", None, "ÀLB", 5, 0)
+            .unwrap();
+        assert_eq!(filtered.total, 1);
+        assert_eq!(filtered.items[0].id, "album:a");
     }
 
     #[test]
