@@ -8148,6 +8148,12 @@ mod tests {
         service.endpoints.lidarr = format!("http://{address}/lidarr/");
         service.endpoints.discogs = format!("http://{address}");
         service.endpoints.musicbrainz = format!("http://{address}/ws/2");
+        service.client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap();
         service.fixture_admission = Some(Arc::new(FixtureProviderAdmission {
             lidarr_slots: tokio::sync::Semaphore::new(4),
             discogs_last: tokio::sync::Mutex::new(
