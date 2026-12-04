@@ -1,5 +1,7 @@
 import type { Track } from "./types";
 
+export class IncompleteAlbumTracklistError extends Error {}
+
 /** Provider completeness proof shared by edition comparison and library copy. */
 export function completeCatalogTracklistCount(tracks: readonly Track[], reportedCount?: number | null): number | null {
   if (!tracks.length) return null;

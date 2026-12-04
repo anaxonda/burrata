@@ -17,6 +17,7 @@
   const loadLibraryBrowser = () => import("./LibraryBrowser.svelte").then(module => module.default);
   const loadSubsonicLibrary = () => import("./SubsonicLibrary.svelte").then(module => module.default);
   import { initialLibraryBrowserState, LIBRARY_ORIGIN_OPTIONS, normalizeLibraryTrackProviderFilter, releaseLibraryEntity, saveCompleteLibraryAlbum, completeLibraryAlbumTrackCount, matchesLibraryCopySource, type LibraryAlbumTarget, type LibraryBrowserState, type LibraryEntity } from "./lib/library";
+  import { IncompleteAlbumTracklistError } from "./lib/catalog-tracklist";
   import { filePresence } from "./lib/library-availability";
   import { serverLibraryEntityId } from "./lib/subsonic";
   let libraryBrowser = $state<LibraryBrowserState>(initialLibraryBrowserState());
@@ -7519,12 +7520,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
   function queueReleaseDownload(items: Track[], release: ArtistReleaseRef, onReceipt?: (receipt: AlbumBatchReceipt) => void | Promise<void>, preferredProvider?: DownloadProvider) {
     if (release.release.provider === "bandcamp" && (!preferredProvider || preferredProvider === "bandcamp")) {
-      if (completeLibraryAlbumTrackCount(items, release.trackCount) === null) throw new Error("The complete Bandcamp tracklist is required.");
+      if (completeLibraryAlbumTrackCount(items, release.trackCount) === null) throw new IncompleteAlbumTracklistError("The complete Bandcamp tracklist is required.");
       const queue = (tracks: Track[]) => queueSelected(tracks, onReceipt, { bandcampRelease: typedBandcampRelease(release) });
       return onReceipt ? queue(items) : queueAlbumWithOwnership(items, queue);
     }
     if (release.release.provider !== "bandcamp" && completeLibraryAlbumTrackCount(items, release.trackCount) === null) {
-      throw new Error("The complete album tracklist is required.");
+      throw new IncompleteAlbumTracklistError("The complete album tracklist is required.");
     }
     const queue = (tracks: Track[]) => queueSelected(tracks, onReceipt, preferredProvider);
     return onReceipt ? queue(items) : queueAlbumWithOwnership(items, queue);

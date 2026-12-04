@@ -8,6 +8,7 @@
   import { biographySegments } from "./lib/artist-biography";
   import SaveArtistButton from "./SaveArtistButton.svelte";
   import { completeLibraryAlbumTrackCount } from "./lib/library";
+  import { IncompleteAlbumTracklistError } from "./lib/catalog-tracklist";
   import { territoryLabel } from "./lib/territory-label";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   let topDownloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
@@ -1351,13 +1352,6 @@
       const list = releaseTrackCache[release.sourceUrl] ?? await loadReleaseTracks(release);
       if (generation !== requestGeneration) return;
       if (!list.length) throw new Error(releaseLoadErrors[release.sourceUrl] || "No album tracks were returned for this release.");
-      if (completeLibraryAlbumTrackCount(list, release.trackCount) === null) {
-        const message = release.release.provider === "bandcamp"
-          ? "The complete Bandcamp tracklist is required."
-          : "The complete album tracklist is required.";
-        albumActionState = { ...albumActionState, [release.sourceUrl]: { busy: false, message } };
-        return;
-      }
       albumActionState = { ...albumActionState, [release.sourceUrl]: { busy: true, message: "Starting album download…" } };
       const receipt = await onDownloadAlbum(list, release);
       if (generation !== requestGeneration) return;
@@ -1366,8 +1360,13 @@
         throw new Error(result.failed?.[0]?.reason || (result.status === "busy" ? "Another album batch is already running." : "No album tracks could be prepared."));
       }
       albumActionState = { ...albumActionState, [release.sourceUrl]: { busy: false, message: result ? `Album request finished: ${result.queuedJobs?.length ?? 0} queued${result.skipped?.length ? `, ${result.skipped.length} need review` : ""}.` : "Album download request sent." } };
-    } catch {
-      if (generation === requestGeneration) albumActionState = { ...albumActionState, [release.sourceUrl]: { busy: false, message: "Could not download this album." } };
+    } catch (failure) {
+      if (generation === requestGeneration) {
+        const message = failure instanceof IncompleteAlbumTracklistError
+          ? failure.message
+          : "Could not download this album.";
+        albumActionState = { ...albumActionState, [release.sourceUrl]: { busy: false, message } };
+      }
     }
   }
 
