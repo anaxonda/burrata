@@ -6196,7 +6196,11 @@ describe("saved recording navigation", () => {
     expect(document.querySelector("#remote-playlist-detail-title")?.textContent).toBe("Remote playlist");
     finish({provider:"spotify",playlistId:id,title:"Verified navigation fixture",tracks:[savedTrack],nextCursor:null,total:1,complete:true});await settle();
     expect(document.querySelector("#remote-playlist-detail-title")?.textContent).toBe("Verified navigation fixture");
+    mocks.call.mockClear();
     await go("history-back",{kind:"history",historyDirection:"back"});
+    const firstPageReads = mocks.call.mock.calls.filter(([command, args]) =>
+      command === "list_tracks_page" && args?.view === "library" && args.offset === 0);
+    expect(firstPageReads).toEqual([["list_tracks_page", expect.objectContaining({ query: "preserved-navigation-filter" })]]);
     expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",expect.objectContaining({requestId:"history-back",destination:"back",status:"complete"}));
     expect(document.querySelector("main h1")?.textContent).toBe("Library");
     expect(document.querySelector<HTMLInputElement>('[aria-label="Filter tracks"]')?.value).toBe("preserved-navigation-filter");
@@ -7614,7 +7618,7 @@ describe("saved recording navigation", () => {
     await settle();
   });
 
-  it("opens the Library Artists tab from MCP without reading a hidden Tracks page", async () => {
+  it("opens the Library Artists tab from MCP and restores it through Back without reading a hidden Tracks page", async () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
@@ -7633,6 +7637,21 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.some(([command]) => command === "list_tracks_page")).toBe(false);
     expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({
       requestId: "library-artists", destination: "library", status: "complete",
+    }));
+    navigate({ event: "automation-ui-navigation", id: 3, payload: {
+      requestId: "leave-library-artists", target: { kind: "view", view: "settings" },
+    } });
+    await settle();
+    mocks.call.mockClear();
+    navigate({ event: "automation-ui-navigation", id: 4, payload: {
+      requestId: "restore-library-artists", target: { kind: "history", historyDirection: "back" },
+    } });
+    await settle();
+    expect(document.querySelector('.library-view-tabs button[aria-pressed="true"]')?.textContent).toBe("Artists");
+    expect(mocks.call).toHaveBeenCalledWith("list_library_entities", expect.objectContaining({ kind: "artist" }));
+    expect(mocks.call.mock.calls.some(([command]) => command === "list_tracks_page")).toBe(false);
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({
+      requestId: "restore-library-artists", destination: "back", status: "complete",
     }));
   });
 

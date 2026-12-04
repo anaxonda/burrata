@@ -1180,7 +1180,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const isSearchView = () => view === "search";
     if (!isSearchView()) {
       const ownerNavigation = navigationRequest;
-      await navigate("search", false, true, "album");
+      await navigate("search", false, true, { searchDestination: "album" });
       if (!isSearchView() || (trackAlbumRequest !== undefined && (trackAlbumRequest !== trackAlbumLookupRequest || navigationRequest !== ownerNavigation + 1))) return;
     }
     clearSearchPanelInstance();
@@ -3676,9 +3676,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       collectionId = route.collectionId; provider = route.provider; genreUrl = route.genreUrl; query = route.query;
       spotifyArtistId=route.spotifyArtistId??""; spotifyAlbumId=route.spotifyAlbumId??""; spotifyArtistSearchFallback=route.spotifyArtistSearchFallback??null; remoteOwner=route.remoteOwner??""; remotePlaylistUrl=route.remotePlaylistUrl??""; historyQuery=route.historyQuery??""; historyProvider=route.historyProvider??""; historyStationId=route.historyStationId??""; historyFrom=route.historyFrom??""; historyTo=route.historyTo??""; historyOrder=route.historyOrder??"newest"; historySortField=route.historySortField??"sourceOrder"; historySortDirection=route.historySortDirection??"desc"; historyMinDuration=route.historyMinDuration??""; historyMaxDuration=route.historyMaxDuration??""; historyDownloadAvailability=route.historyDownloadAvailability??"all"; historyScroll=route.historyScroll??0; historyFocusedSessionId=route.historyFocusedSessionId??null; focusedPlaylistRowKey=route.focusedPlaylistRowKey??null; const historyRestoreSignature = route.view === "history" ? JSON.stringify(historySearchOptions()) : null; activeArtistName = route.artistName; activeArtistRef = route.artistRef; linkedArtistRefs = route.linkedArtistRefs ?? []; artistProviderOnly = route.artistProviderOnly ?? false; activeArtistTrack = route.artistTrack; artistSection = route.artistSection; restoreArtistScroll(route.artistScroll); librarySource = route.librarySource; searchCategory = route.searchCategory; searchMode = route.searchMode; albumQuery = route.query;
       restoringNativeArtistSnapshot = route.view === "artist" && !route.spotifyArtistId && !route.spotifyAlbumId && Boolean(route.nativeArtistSnapshotKey);
-      await navigate(route.view, false, !fromWorkspaceTab);
-      let restoredControlsMatch = () => true;
-      const restoreIsCurrent = () => restoredControlsMatch() && restorationEpoch === routeRestorationEpoch && navigationRequest === expectedNavigationRequest && view === route.view && collectionId === route.collectionId && provider === route.provider;
+      const localRoute = showsLocalTrackTable(route.view) ? route : undefined;
+      const navigation = navigate(route.view, false, !fromWorkspaceTab, { localRoute });
+      const restoredOptions = localRoute && JSON.stringify(localPageOptions());
+      const restoreIsCurrent = () => restorationEpoch === routeRestorationEpoch && navigationRequest === expectedNavigationRequest
+        && view === route.view && collectionId === route.collectionId && provider === route.provider
+        && (!restoredOptions || JSON.stringify(localPageOptions()) === restoredOptions);
+      await navigation;
       if (!restoreIsCurrent()) return false;
       if (route.view === "artist" && !route.spotifyArtistId && !route.spotifyAlbumId && route.nativeArtistSnapshotKey) {
         const readyArtistPage=await waitForNativeArtistInstance();
@@ -3724,14 +3728,16 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         await tick();
       }
       if (!restoreIsCurrent()) return false;
-      durationMinimum=route.durationMinimum??"";durationMaximum=route.durationMaximum??"";filter = appliedFilter = route.filter; localFilter = route.localFilter; sort = route.sort; descending = route.descending; selected = route.selected;
-      if(["library","favorites","collections"].includes(route.view)) {
-        const restoredOptions = JSON.stringify(localPageOptions());
-        restoredControlsMatch = () => JSON.stringify(localPageOptions()) === restoredOptions;
-        await tick();
-        if (!restoreIsCurrent()) return false;
-        await loadLocalPage();
-        if (!restoreIsCurrent()) return false;
+      if (!localRoute) {
+        durationMinimum = route.durationMinimum ?? "";
+        durationMaximum = route.durationMaximum ?? "";
+        filter = appliedFilter = route.filter;
+        localFilter = route.localFilter;
+        sort = route.sort;
+        descending = route.descending;
+        selected = route.selected;
+      }
+      if (localRoute) {
         const target=route.loadedTrackCount??200;
         while(restoreIsCurrent()&&tracks.length<target&&tracks.length<localPageTotal){const before=tracks.length;await loadLocalPage(true);if(!restoreIsCurrent()||tracks.length<=before)break;}
       }
@@ -4836,7 +4842,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   function saveViewContext() {
     contexts.set(activeContext, { tracks, selected, filter, sort, descending, scroll: table?.scrollTop ?? 0 });
   }
-  async function navigate(next: View, recordRoute = true, cacheCurrent = true, searchDestination: "root" | "album" = "root") {
+  async function navigate(next: View, recordRoute = true, cacheCurrent = true,
+    { searchDestination, localRoute }: { searchDestination?: "album"; localRoute?: Route } = {},
+  ) {
     downloadsRedownloadConfirmation = null;
     cancelAlbumLookup();
     if (recordRoute && (next !== view || !["library", "favorites", "history", "downloads", "settings"].includes(next))) rememberRoute();
@@ -4861,20 +4869,24 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     checked = [];
     mergeConfirmed = false;
     tracks = cached?.tracks ?? [];
-    selected = cached?.selected ?? null;
+    selected = localRoute ? localRoute.selected : cached?.selected ?? null;
     memberships = [];
     membershipTrackId = "";
     membershipLoading = false;
     membershipError = "";
     if (selected) void loadMemberships(selected, selectionRequest);
-    filter = appliedFilter = cached?.filter ?? "";
-    localFilter = "all";
-    sort = cached?.sort ?? "rank";
-    descending = cached?.descending ?? false;
+    filter = appliedFilter = localRoute?.filter ?? cached?.filter ?? "";
+    localFilter = localRoute?.localFilter ?? "all";
+    sort = localRoute?.sort ?? cached?.sort ?? "rank";
+    descending = localRoute?.descending ?? cached?.descending ?? false;
+    if (localRoute) {
+      durationMinimum = localRoute.durationMinimum ?? "";
+      durationMaximum = localRoute.durationMaximum ?? "";
+    }
     const request = ++navigationRequest;
     if (next === "search" && desktop()) {
       const sources = refreshSearchSources(() => request === navigationRequest && view === "search");
-      if (searchDestination === "root") await sources;
+      if (searchDestination !== "album") await sources;
     }
     if (next !== "history") historyRequest++;
     if (showsLocalTrackTable(next))
