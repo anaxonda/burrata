@@ -3557,8 +3557,11 @@ impl BackupManager {
             .join(transaction_id.to_string());
         fs::create_dir_all(&stage_dir).map_err(|e| e.to_string())?;
         let recovery_snapshot_id = Uuid::new_v4();
+        // Qualified Restore already owns a settled native playback seal.
+        // A second frontend pause would try to enter its closed ingress and
+        // prevent the frontend from submitting the preferences response.
         let (state_options, native_checkpoint) =
-            self.capture_backup_checkpoint(app, Some(&job.cancel), true, true)?;
+            self.capture_backup_checkpoint(app, Some(&job.cancel), true, !defer_freeze)?;
         let current = self.prepare_coordinated_backup(
             recovery_snapshot_id,
             state_options,
