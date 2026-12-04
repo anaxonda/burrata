@@ -809,7 +809,7 @@ jobs:
           retention-days: 7
 
   paired-custody-abi:
-    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-custody-abi-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && !inputs.startup_paired_weston_prefix && inputs.startup_paired_custody && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && !inputs.startup_cache_preflight }}
+    if: ${{ github.repository == 'anaxonda/burrata' && github.ref == 'refs/heads/codex-paired-stock-abi-held' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.startup_diagnostic && !inputs.startup_paired_weston_prefix && inputs.startup_paired_custody && inputs.startup_diagnostic_sha == github.sha && github.workflow_sha == github.sha && !inputs.full_matrix && !inputs.linux_only && !inputs.tests_only && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam && !inputs.test_filter && !inputs.vitest_files && !inputs.startup_compositor_smoke && !inputs.startup_compositor_closure && !inputs.startup_cache_preflight }}
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     permissions:

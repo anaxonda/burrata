@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tarfile
 
-from custody import app_bundle, need, parity_bundle, prefix_bundle, prefix_abi
+from custody import app_bundle, need, parity_bundle, prefix_abi
 import matched_startup_receipt as package
 
 
@@ -42,8 +42,6 @@ def inspect(inputs, staged, pins):
     (inputs / "parity.zip").unlink()
     need(prefix_abi.hash_file(Path(package.__file__)) == apps["receiptSourceSha256"],
          "wrong app receipt verifier")
-    prefix_bundle(inputs / "prefix.zip", pins["prefix"], staged)
-    (inputs / "prefix.zip").unlink()
     receipts = {}
     control = {}
     for arm in ("A", "B"):
@@ -53,6 +51,9 @@ def inspect(inputs, staged, pins):
              "DEB receipt differs from green producer verdict")
         archive.unlink()
         control[arm] = inspect_control(deb)
+        for field, expected in receipts[arm]["parity"]["package"].items():
+            actual = prefix_abi.command("/usr/bin/dpkg-deb", "-f", deb, field).strip()
+            need(actual == expected, "DEB control value differs from exact receipt")
     package.compare(receipts["A"], receipts["B"])
     need(control["A"] == control["B"], "package control members differ")
     return {

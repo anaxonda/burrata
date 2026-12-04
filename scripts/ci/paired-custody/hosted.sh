@@ -1,103 +1,80 @@
 #!/usr/bin/env bash
-set -Eeu -o pipefail
+set -Eeuo pipefail
 umask 077
-stage=workflow-identity
 [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REPOSITORY:-}" == anaxonda/burrata &&
-   "${GITHUB_REF:-}" == refs/heads/codex-paired-custody-abi-held &&
+   "${GITHUB_REF:-}" == refs/heads/codex-paired-stock-abi-held &&
    "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && "${GITHUB_RUN_ATTEMPT:-}" == 1 &&
-   "${GITHUB_JOB:-}" == paired-custody-abi && "${RUNNER_OS:-}" == Linux &&
-   "${RUNNER_ARCH:-}" == X64 && "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ &&
-   "${GITHUB_WORKFLOW_SHA:-}" == "$GITHUB_SHA" && "${HELD_CUSTODY_SHA:-}" == "$GITHUB_SHA" &&
-   "$(git rev-parse HEAD)" == "$GITHUB_SHA" && -z "$(git status --porcelain --untracked-files=no)" ]]
+   "${GITHUB_JOB:-}" == paired-custody-abi && "${GITHUB_WORKFLOW_SHA:-}" == "$GITHUB_SHA" &&
+   "${HELD_CUSTODY_SHA:-}" == "$GITHUB_SHA" && "$(git rev-parse HEAD)" == "$GITHUB_SHA" &&
+   -z "$(git status --porcelain --untracked-files=no)" ]]
 here="$(cd "$(dirname "$0")" && pwd)"
-ci="$(dirname "$here")"
-smoke="$ci/isolated-compositor-smoke"
-scratch=$(mktemp -d "$RUNNER_TEMP/burrata-custody.XXXXXXXX")
+stage=stock-image
+scratch=$(mktemp -d "$RUNNER_TEMP/burrata-stock-abi.XXXXXXXX")
 result="$RUNNER_TEMP/paired-custody-verdict.json"
-name=
+prefix_root=/workspace-build
+prefix="$prefix_root/prefix"
+owner=
+mounted=false
+token=$GH_TOKEN
+unset GH_TOKEN
 finish() {
-  local code=$? cleanup=true job=0 identity_failure=
+  local code=$? cleanup=true job=0
   trap - EXIT
   set +e
-  if [[ -n "$name" ]]; then
-    if ! docker info --format '{{.ServerVersion}}' >/dev/null 2>&1; then
+  unset token
+  if [[ -n "$owner" ]]; then
+    if [[ "$(stat -c '%d:%i' -- "$prefix_root")" != "$owner" || -L "$prefix_root" ]]; then
       cleanup=false
-    elif docker container inspect "$name" >/dev/null 2>&1; then
-      docker rm -f "$name" >/dev/null 2>&1 || cleanup=false
-      if docker container inspect "$name" >/dev/null 2>&1; then cleanup=false; fi
+    elif [[ "$mounted" == true ]] && ! sudo -n umount -- "$prefix"; then
+      cleanup=false
+    elif findmnt --mountpoint "$prefix" >/dev/null || ! rm -rf -- "$prefix_root"; then
+      cleanup=false
     fi
   fi
   if [[ -r "$scratch/job-id" ]]; then read -r job < "$scratch/job-id"; fi
-  if [[ -r "$scratch/job-inventory-failure" ]]; then
-    read -r identity_failure < "$scratch/job-inventory-failure"
+  if [[ "$code" == 0 && "$cleanup" == true && -s "$scratch/pass.json" ]]; then
+    jq -c --arg sha "$GITHUB_SHA" --argjson run "$GITHUB_RUN_ID" --argjson job "$job"       '. + {schemaVersion:1,head:$sha,run:$run,job:$job,cleanup:true}' "$scratch/pass.json" > "$result.tmp" || code=1
   fi
-  if [[ "$cleanup" == true ]]; then
-    if [[ $code == 0 && -s "$scratch/out/runtime.json" && "$job" =~ ^[1-9][0-9]+$ ]]; then
-      jq -c --arg sha "$GITHUB_SHA" --argjson run "$GITHUB_RUN_ID" --argjson job "$job" \
-        --slurpfile pins "$here/pins.json" \
-        '{schemaVersion:1,head:$sha,run:$run,job:$job,cleanup:true,
-          producers:{prefix:($pins[0].prefix|{run,job,artifact,head}),
-          apps:($pins[0].apps|{run,head,A:{job:.A.job,artifact:.A.artifact.artifact},
-          B:{job:.B.job,artifact:.B.artifact.artifact}})}} + .' \
-        "$scratch/out/runtime.json" > "$result.tmp" || code=1
-    fi
-    rm -rf -- "$scratch" || cleanup=false
-  fi
-  if [[ $code != 0 || "$cleanup" != true || ! -s "$result.tmp" ]]; then
+  rm -rf -- "$scratch" || cleanup=false
+  if [[ "$code" != 0 || "$cleanup" != true || ! -s "$result.tmp" ]]; then
     code=1
-    jq -cn --arg sha "$GITHUB_SHA" --argjson run "$GITHUB_RUN_ID" --argjson job "$job" \
-      --arg stage "$stage" --argjson cleanup "$cleanup" --arg identity "$identity_failure" \
-      '{schemaVersion:1,head:$sha,run:$run,job:$job,status:"incomplete",failedStage:$stage,cleanup:$cleanup} +
-       (if $identity == "" then {} else {identityFailure:$identity} end)' > "$result.tmp"
+    jq -cn --arg sha "$GITHUB_SHA" --argjson run "$GITHUB_RUN_ID" --argjson job "$job"       --arg stage "$stage" --argjson cleanup "$cleanup"       '{schemaVersion:1,head:$sha,run:$run,job:$job,status:"incomplete",failedStage:$stage,cleanup:$cleanup}' > "$result.tmp"
   fi
-  if [[ -s "$result.tmp" && $(stat -c %s "$result.tmp") -le 16384 ]]; then
-    mv -- "$result.tmp" "$result" || code=1
-  else
-    code=1
+  if [[ -s "$result.tmp" && $(stat -c %s "$result.tmp") -le 16384 ]]; then mv -- "$result.tmp" "$result"
+  else code=1
   fi
   exit "$code"
 }
 trap finish EXIT
-stage=payload-integrity
-for dir in "$here" "$smoke" "$ci/isolated-jammy-closure"; do
-  (cd "$dir" && sha256sum --strict -c PAYLOAD.SHA256)
-done
-stage=host-resource-admission
+(cd "$here" && sha256sum --strict -c PAYLOAD.SHA256)
+python3 -B "$here/stock-runtime.py" runner
+stage=stock-host-admission
+[[ ! -e "$prefix_root" && ! -L "$prefix_root" ]]
 [[ "$(df -PB1 "$RUNNER_TEMP" | awk 'NR==2{print $4}')" -ge 6000000000 ]]
-docker_root=$(docker info --format '{{.DockerRootDir}}')
-[[ -n "$docker_root" ]]
-[[ "$(sudo -n df -PB1 "$docker_root" | awk 'NR==2{print $4}')" -ge 6000000000 ]]
-stage=exact-hosted-artifacts
-python3 -B "$here/acquire_inputs.py" "$scratch"
-unset GH_TOKEN
-stage=inner-parity-and-maintainer-controls
-mkdir -m 0700 "$scratch/staged" "$scratch/out"
-timeout --kill-after=5s 160s python3 -B "$here/inspect_inputs.py" "$scratch" "$scratch/staged" > "$scratch/staged/cheap.json"
-stage=signed-prefix-archive-intake
-timeout --kill-after=10s 735s python3 -B "$smoke/acquire.py" "$smoke/verified-origins.json" "$scratch/verified-cache"
-stage=immutable-image
-image=docker.io/library/ubuntu@sha256:b682e31336cc8e0a73ed91ab32b7a95e32591c5ff09994490a20accf9b3600f9
-timeout --kill-after=10s 90s docker pull --platform linux/amd64 "$image"
-[[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == linux/amd64 ]]
-candidate="burrata-paired-custody-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-[[ "$candidate" =~ ^burrata-paired-custody-[0-9]+-1$ ]]
-if docker container inspect "$candidate" >/dev/null 2>&1; then exit 1; fi
-name="$candidate"
-stage=extract-only-consumer
-timeout --kill-after=15s 1920s docker run --rm --pull never --name "$name" --platform linux/amd64 \
-  --security-opt no-new-privileges --pids-limit 128 --memory 3g --cpus 2 \
-  --mount "type=bind,src=$ci/isolated-jammy-closure,dst=/pins,readonly" \
-  --mount "type=bind,src=$smoke,dst=/smoke,readonly" \
-  --mount "type=bind,src=$here,dst=/custody,readonly" \
-  --mount "type=bind,src=$scratch/staged,dst=/staged,readonly" \
-  --mount "type=bind,src=$scratch/out,dst=/result" \
-  --mount "type=bind,src=$scratch/verified-cache,dst=/verified-cache,readonly" \
-  --mount type=bind,src=/etc/ssl/certs/ca-certificates.crt,dst=/ubuntu-ca.crt,readonly \
-  -e PYTHONPATH=/custody "$image" /bin/bash /custody/inside.sh
-stage=container-cleanup
-docker info --format '{{.ServerVersion}}' >/dev/null
-if docker container inspect "$name" >/dev/null 2>&1; then exit 1; fi
-name=
-stage=typed-verdict
-jq -e '.status=="pass" and .scope=="extract-only-consumer-abi" and .servicesStarted==0
-       and .appProcessesStarted==0 and .dpkgStatusUnchanged==true' "$scratch/out/runtime.json" >/dev/null
+GH_TOKEN=$token python3 -B "$here/acquire_inputs.py" "$scratch" identity
+stage=stock-prerequisites
+sudo apt-get update
+sudo apt-get install -y build-essential cmake curl dbus-x11 file gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav libasound2-dev libdbus-1-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev nasm patchelf perl pulseaudio pulseaudio-utils rpm libfuse2 xvfb
+stage=passive-environment
+python3 -B "$here/stock-runtime.py" environment > "$scratch/environment.json"
+sudo -n mkdir -m 0700 -- "$prefix_root"
+owner=$(stat -c '%d:%i' -- "$prefix_root")
+sudo -n chown "$(id -u):$(id -g)" "$prefix_root"
+mkdir -m 0700 -- "$prefix" "$scratch/staged"
+stage=weston-custody-and-abi
+GH_TOKEN=$token python3 -B "$here/acquire_inputs.py" "$scratch" prefix
+timeout --kill-after=5s 120s python3 -B "$here/stock-runtime.py" prefix "$scratch" "$scratch/staged"
+sudo -n mount --bind "$prefix" "$prefix"
+mounted=true
+sudo -n mount -o remount,bind,ro "$prefix"
+findmnt -n -o OPTIONS --mountpoint "$prefix" | grep -Eq '(^|,)ro(,|$)'
+stage=arm-custody-and-abi
+GH_TOKEN=$token python3 -B "$here/acquire_inputs.py" "$scratch" apps
+unset token
+timeout --kill-after=5s 240s python3 -B "$here/stock-runtime.py" apps "$scratch" "$scratch/staged" > "$scratch/arms.json"
+stage=environment-postflight
+python3 -B "$here/stock-runtime.py" environment | cmp - "$scratch/environment.json"
+jq -c --slurpfile environment "$scratch/environment.json" --slurpfile pins "$here/pins.json"   '. + {status:"pass",scope:"stock-passive-consumer-abi",runtime:$environment[0],
+    prefixArtifact:$pins[0].prefix.artifact,prefixReceiptSha256:$pins[0].prefix.receiptSha256,
+    armArtifacts:{A:$pins[0].apps.A.artifact.artifact,B:$pins[0].apps.B.artifact.artifact},
+    prefixLoaderMatch:true,dpkgStatusUnchanged:true,appProcessesStarted:0,compositorProcessesStarted:0}'   "$scratch/arms.json" > "$scratch/pass.json"

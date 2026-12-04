@@ -99,7 +99,7 @@ def copy_archive(client, pin, dest):
         need(not source.read(1) and digest.hexdigest() == pin["archiveSha256"], "invalid hosted archive")
 
 
-def main(dest):
+def main(dest, phase):
     end = time.monotonic() + 240
     token = os.environ.pop("GH_TOKEN")
     client = Actions(token, lambda: end - time.monotonic())
@@ -110,7 +110,7 @@ def main(dest):
     now = client.json(f"{ROOT}/runs/{run_id}/attempts/1", limit=128 * 1024)
     need(all(now.get(key) == value for key, value in {
         "id": run_id, "head_sha": sha, "run_attempt": 1, "workflow_id": 383929453,
-        "path": ".github/workflows/ci.yml", "head_branch": "codex-paired-custody-abi-held",
+        "path": ".github/workflows/ci.yml", "head_branch": "codex-paired-stock-abi-held",
         "event": "workflow_dispatch", "status": "in_progress",
     }.items()), "wrong custody run")
     deadline = time.monotonic() + 20
@@ -119,27 +119,40 @@ def main(dest):
         lambda: inventory_client.json(f"{ROOT}/runs/{run_id}/attempts/1/jobs?per_page=100", limit=256 * 1024),
         run_id, sha, deadline,
     )
-    (dest / "job-id").write_text(str(job_id))
+    identity = dest / "job-id"
+    if identity.exists():
+        need(identity.read_text().strip() == str(job_id), "custody job identity changed")
+    else:
+        identity.write_text(str(job_id) + "\n")
+    if phase == "identity":
+        return
     get_run(client, prefix, {prefix["job"]})
     get_run(client, apps, {apps["prepareJob"], apps["sealJob"], apps["parityJob"],
                            apps["A"]["job"], apps["B"]["job"]})
+    if phase == "apps":
+        receipt = dest / "prefix-abi.sha256"
+        need(not receipt.is_symlink() and receipt.is_file()
+             and receipt.read_text().strip() == prefix["receiptSha256"], "prefix ABI admission missing")
+        parity_bundle(dest / "parity.zip", apps)
+        payloads = (("A", apps["A"]["artifact"]), ("B", apps["B"]["artifact"]))
+        for _, pin in payloads:
+            artifact(client.metadata(pin["artifact"]), pin, apps)
+        for label, pin in payloads:
+            copy_archive(client, pin, dest / f"{label}.zip")
+        return
+    need(phase == "prefix", "unexpected acquisition phase")
     parity = apps["parity"]
     artifact(client.metadata(parity["artifact"]), parity, apps)
     copy_archive(client, parity, dest / "parity.zip")
     parity_bundle(dest / "parity.zip", apps)
-    payloads = (
-        ("prefix", prefix, prefix), ("A", apps["A"]["artifact"], apps), ("B", apps["B"]["artifact"], apps),
-    )
-    for _, pin, producer in payloads:
-        artifact(client.metadata(pin["artifact"]), pin, producer)
-    for label, pin, _ in payloads:
-        copy_archive(client, pin, dest / f"{label}.zip")
+    artifact(client.metadata(prefix["artifact"]), prefix, prefix)
+    copy_archive(client, prefix, dest / "prefix.zip")
 
 
 if __name__ == "__main__":
     destination = Path(sys.argv[1])
     try:
-        main(destination)
+        main(destination, sys.argv[2])
     except JobInventoryError as error:
         (destination / "job-inventory-failure").write_text(str(error) + "\n")
         raise
