@@ -5,6 +5,7 @@ use crate::{
     models::{Candidate, Track},
     Store,
 };
+use burrata_core::profile_name_evidence::{unique_artist_id, ValidatedArtistProfileNames};
 use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashMap},
@@ -124,35 +125,31 @@ where
 
     let requested_profiles = profiles_for_name(&track.artist);
     let candidate_profiles = profiles_for_name(&candidate_raw);
-    // Keep only profiles whose one MB entity explicitly carries both names.
-    // Deduplicate the same cached entity returned by each name lookup.
-    let mut matching = std::collections::BTreeMap::<String, Value>::new();
-    for profile in requested_profiles.iter().chain(candidate_profiles.iter()) {
-        let artist = if profile.get("artist").is_some() {
-            &profile["artist"]
-        } else {
-            &profile
-        };
-        let id = artist["id"].as_str().or(profile["id"].as_str());
-        let Some(id) = id.filter(|id| valid_mbid(id)) else {
-            continue;
-        };
-        let names = profile_names(artist)
-            .into_iter()
-            .chain(profile_names(&profile))
-            .collect::<BTreeSet<_>>();
-        if names.contains(&requested) && names.contains(&candidate_name) {
-            matching
-                .entry(id.to_owned())
-                .or_insert_with(|| profile.clone());
-        }
-    }
-    if matching.len() != 1 {
-        return None;
-    }
+    let profiles = requested_profiles
+        .iter()
+        .chain(candidate_profiles.iter())
+        .filter_map(|profile| {
+            let artist = if profile.get("artist").is_some() {
+                &profile["artist"]
+            } else {
+                profile
+            };
+            let id = artist["id"].as_str().or(profile["id"].as_str())?;
+            if !valid_mbid(id) {
+                return None;
+            }
+            Some(ValidatedArtistProfileNames {
+                artist_id: id,
+                normalized_names: profile_names(artist)
+                    .into_iter()
+                    .chain(profile_names(profile))
+                    .collect(),
+            })
+        });
+    let musicbrainz_artist_id = unique_artist_id(&requested, &candidate_name, profiles)?;
     let mut alias = track.clone();
     alias.artist = candidate_primary(candidate)?;
-    Some((alias, matching.into_keys().next()?))
+    Some((alias, musicbrainz_artist_id.to_owned()))
 }
 
 #[cfg(test)]
