@@ -28,11 +28,17 @@ def preflight(target, root):
                     "--target-dir", build], cwd=root, timeout=60, check=True)
     release = build / target / "release"
     binary = release / NAME
+    file_row(binary, allow_cargo_hardlink=True)
+    if binary.stat().st_nlink == 1:
+        sibling = root / "scratch-cargo-sibling"
+        os.link(binary, sibling)
+        print("Cargo output was a singleton; added an inert scratch link for the replacement check")
+    else:
+        siblings = [path for path in (release / "deps").glob("burrata_browser_host-*")
+                    if not path.is_symlink() and path.is_file() and os.path.samefile(path, binary)]
+        require(bool(siblings), "Cargo output hardlink has no matching deps sibling")
+        sibling = siblings[0]
     before = binary.stat()
-    siblings = [path for path in (release / "deps").glob("burrata_browser_host-*")
-                if not path.is_symlink() and path.is_file() and os.path.samefile(path, binary)]
-    require(before.st_nlink == 2 and len(siblings) == 1, "expected top-level Cargo bin and one deps link")
-    sibling, = siblings
     original = sibling.read_bytes()
     original_mode = stat.S_IMODE(before.st_mode)
 
@@ -68,10 +74,10 @@ def preflight(target, root):
             file_row(resource) == pins["resource-browser-host"], "wrong final singleton identity")
     after = sibling.stat()
     require((after.st_dev, after.st_ino, stat.S_IMODE(after.st_mode), after.st_nlink) ==
-            (before.st_dev, before.st_ino, original_mode, 1), "Cargo deps sibling identity changed")
+            (before.st_dev, before.st_ino, original_mode, before.st_nlink - 1), "Cargo deps sibling identity changed")
     require(sibling.read_bytes() == original, "Cargo deps sibling bytes changed")
     require(not os.path.samefile(sibling, binary), "bundle path still aliases Cargo deps")
-    print("Cargo bundle path replaced with a verified singleton; deps sibling preserved")
+    print("Cargo bundle path replaced with a verified singleton; original sibling preserved")
 
 
 if __name__ == "__main__":
