@@ -13,33 +13,19 @@ product="${DOWNLOADS_PRODUCT:?exact checkout required}"
    "$(git -C "$product" rev-parse 'HEAD^{tree}')" == e4b4d7531e842a2689d1c7307e743abea9296417 ]]
 test "$(sha256sum "$bundle/COMPONENTS.sha256" | cut -d' ' -f1)" = "$4"
 (cd "$bundle" && sha256sum --check --strict --quiet COMPONENTS.sha256)
-test "$(df -B1 --output=avail /var/tmp | tail -1)" -ge "$((265502406 + 6 * 1024**3))"
+test "$(df -B1 --output=avail /var/tmp | tail -1)" -ge "$((265502406 + 265502244 + 2 * 1024**3 + 6 * 1024**3))"
 test "$(df --output=iavail /var/tmp 2>/dev/null | tail -1)" -ge 20000
 awk '/^MemAvailable:/ { if ($2 < 5705728) exit 1; found=1 } END { if (!found) exit 1 }' /proc/meminfo
 sudo -n true
 test "$(findmnt -T /var/tmp -n -o FSTYPE)" = ext4
 
-stage="$(mktemp -d /var/tmp/burrata-deb-startup.XXXXXX)"
+stage="$(mktemp -d /var/tmp/burrata-deb-extracted.XXXXXX)"
 pending=0
-installed_removed=0
 fixture_cleanup_pin=
-remove_package() {
-  local status
-  if [[ -e "$stage/install-begun" ]]; then
-    test "$(cat "$stage/install-begun")" = burrata || return 1
-    sudo -n dpkg --purge burrata >&2 || return 1
-  fi
-  status="$(dpkg-query -W -f='${db:Status-Status}' burrata 2>/dev/null || true)"
-  [[ "$status" == "" || "$status" == not-installed ]] || return 1
-  installed_removed=1
-}
 cleanup() {
   if [[ "$pending" == 1 ]]; then
     printf '%s\n' 'private-scope-unconfirmed; retaining DEB startup backing' >&2
     return 1
-  fi
-  if [[ "$installed_removed" != 1 ]]; then
-    remove_package || return 1
   fi
   if [[ -n "$fixture_cleanup_pin" ]]; then
     python3 -B "$root/restore-fixture-access.py" restore "$seed" "$fixture_cleanup_pin" || return 1
@@ -81,9 +67,8 @@ cp -r -- routes "$seed/input/routes"
 python3 -I -B stage_description.py seed "$seed"
 
 confirm_collection() {
-  local unit="$1" sample tick
-  [[ -f "$seed/state/$unit.entered" && ! -L "$seed/state/$unit.entered" &&
-     "$(cat "$seed/state/$unit.entered")" == "$unit" ]] || return 1
+  local unit="$1" marker="$2" sample tick
+  [[ -f "$marker" && ! -L "$marker" && "$(cat "$marker")" == "$unit" ]] || return 1
   for tick in {1..40}; do
     if sample="$(sudo -n systemctl show "$unit" --property=LoadState,ActiveState,MainPID --no-pager)" &&
        grep -qxF 'LoadState=not-found' <<<"$sample" && grep -qxF 'ActiveState=inactive' <<<"$sample" &&
@@ -96,11 +81,13 @@ confirm_collection() {
 }
 run_scope() {
   local phase="$1" kind="$2" timeout="$3" output="$4" unit status=0
+  local readonly="$seed/input:/input $seed/fixture:/fixture"
+  if [[ "$phase" == observe ]]; then readonly+=" $stage/out/payload:/pkg"; fi
   unit="burrata-deb-$kind-$(cat /proc/sys/kernel/random/uuid).service"
   pending=1
-  sudo -n systemd-run --quiet --wait --pipe --collect --unit="$unit"     --property="User=$(id -u)" --property="Group=$(id -g)"     --property=KillMode=control-group --property=PrivateNetwork=yes --property=PrivateTmp=yes     --property=PrivateDevices=yes --property=ProtectSystem=strict --property=ProtectHome=yes     --property=NoNewPrivileges=yes --property=MemoryMax=2500M --property=RuntimeMaxSec="$timeout"     --property="BindReadOnlyPaths=$seed/input:/input $seed/fixture:/fixture"     --property="BindPaths=$seed/state:/state"     --working-directory=/state     /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME=/state/home     XDG_RUNTIME_DIR=/state/runtime TMPDIR=/state/home/tmp     /usr/bin/python3 -B /input/deb_runtime.py "$phase" "$unit" > "$output" || status=$?
+  sudo -n systemd-run --quiet --wait --pipe --collect --unit="$unit"     --property="User=$(id -u)" --property="Group=$(id -g)"     --property=KillMode=control-group --property=PrivateNetwork=yes --property=PrivateTmp=yes     --property=PrivateDevices=yes --property=ProtectSystem=strict --property=ProtectHome=yes     --property=NoNewPrivileges=yes --property=MemoryMax=2500M --property=RuntimeMaxSec="$timeout"     --property="BindReadOnlyPaths=$readonly"     --property="BindPaths=$seed/state:/state"     --working-directory=/state     /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME=/state/home     XDG_RUNTIME_DIR=/state/runtime TMPDIR=/state/home/tmp     /usr/bin/python3 -B /input/deb_runtime.py "$phase" "$unit" > "$output" || status=$?
   sudo -n systemctl stop "$unit" >/dev/null 2>&1 || true
-  confirm_collection "$unit" || return 1
+  confirm_collection "$unit" "$seed/state/$unit.entered" || return 1
   pending=0
   return "$status"
 }
@@ -110,16 +97,32 @@ test ! -s "$stage/probe.json"
 
 gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15783595000/zip" | head -c 265502407 > "$stage/producer.zip"
 python3 -B "$root/deb_intake.py" extract "$stage/producer.json" "$stage/artifact.json"   "$stage/producer.zip" "$stage/Burrata_0.1.66_amd64.deb" > "$stage/deb-blob.json"
-env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$seed/state/home" /usr/bin/python3 -B "$bundle/deb_admission.py" install   "$stage/Burrata_0.1.66_amd64.deb" "$seed/input/scripts/release/smoke-installed.py" "$stage" > "$seed/input/deb-installed.json"
-printf '%s\n' 'Verified installed package, starting startup-only scope.' >&2
+mkdir -m 700 "$stage/out"
+extract_unit="burrata-deb-extract-$(cat /proc/sys/kernel/random/uuid).service"
+pending=1
+extract_status=0
+sudo -n systemd-run --quiet --wait --pipe --collect --unit="$extract_unit" \
+  --property="User=$(id -u)" --property="Group=$(id -g)" \
+  --property=KillMode=control-group --property=RuntimeMaxSec=90 --property=MemoryMax=1024M \
+  --property=PrivateNetwork=yes --property=PrivateTmp=yes --property=PrivateDevices=yes \
+  --property=ProtectSystem=strict --property=ProtectHome=yes --property=NoNewPrivileges=yes \
+  --property="BindReadOnlyPaths=$stage/Burrata_0.1.66_amd64.deb:/package.deb $stage/deb-blob.json:/package.json $root:/input" \
+  --property="BindPaths=$stage/out:/out" /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 \
+  /usr/bin/python3 -B /input/deb_members.py /package.deb /package.json "$extract_unit" > "$stage/extracted.json" || extract_status=$?
+sudo -n systemctl stop "$extract_unit" >/dev/null 2>&1 || true
+confirm_collection "$extract_unit" "$stage/out/scope-entered"
+pending=0
+test "$extract_status" = 0 || exit "$extract_status"
+python3 -B "$bundle/deb_admission.py" stage "$stage/Burrata_0.1.66_amd64.deb" "$stage/extracted.json" "$stage" > "$seed/input/deb-payload.json"
+printf '%s\n' 'Verified extracted payload, starting startup-only scope.' >&2
 run_scope observe startup 105 "$stage/startup.json"
-python3 -B "$bundle/deb_finalize.py" "$stage/startup.json" "$stage/config.json"   "$stage/deb-blob.json" "$seed/input/deb-installed.json" > "$stage/provisional.json"
+python3 -B "$bundle/deb_finalize.py" "$stage/startup.json" "$stage/config.json"   "$stage/deb-blob.json" "$seed/input/deb-payload.json" > "$stage/provisional.json"
 projected="$(cat "$stage/provisional.json")"
 cleanup
 test ! -e "$stage"
 trap - EXIT INT TERM
-jq -ce '.host = {probeCollected:true, unitCollected:true, packageRemoved:true, privateScratchRemoved:true}' <<<"$projected"
+jq -ce '.host = {probeCollected:true, readerCollected:true, unitCollected:true, packageInstallPerformed:false, payloadScratchRemoved:true, privateScratchRemoved:true}' <<<"$projected"
 # Diagnostic publication does not turn unconfirmed inner collection into job success.
-if jq -e '.schema == "burrata.deb-startup-failure.v1"' >/dev/null <<<"$projected"; then
+if jq -e '.schema == "burrata.extracted-deb-startup-failure.v1"' >/dev/null <<<"$projected"; then
   exit 1
 fi

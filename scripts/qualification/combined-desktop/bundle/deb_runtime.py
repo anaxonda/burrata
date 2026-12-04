@@ -217,7 +217,21 @@ print(pid, flush=True)
         os.close(fd)
 
 
-class InstalledSession(OwnedSession):
+def probe_dependencies():
+    names = ("libwebkit2gtk-4.1-0", "libgtk-3-0", "libasound2",
+             "gstreamer1.0-plugins-good", "gstreamer1.0-plugins-bad", "gstreamer1.0-libav")
+    query = subprocess.run(
+        ["/usr/bin/dpkg-query", "-W", "-f=${db:Status-Status}\n", *names],
+        capture_output=True, text=True, timeout=4,
+    )
+    if query.returncode != 0 or query.stdout.splitlines() != ["installed"] * len(names):
+        raise ValueError("Required pre-existing DEB runtime dependencies unavailable")
+    for name in ("pactl", "xauth", "dpkg-deb"):
+        if not os.access(f"/usr/bin/{name}", os.X_OK):
+            raise ValueError("Required pre-existing DEB host helper unavailable")
+
+
+class ExtractedSession(OwnedSession):
     def __init__(self, config, installed, stock, common, mcp):
         super().__init__({}, config["provenance"], {}, common, mcp, None)
         self.stock = stock
@@ -313,6 +327,7 @@ def main(action, unit):
     admit_scope(unit, common)
     if action == "probe":
         probe_member_mounts()
+        probe_dependencies()
         probe_pidfd()
         enable_private_subreaper()
         probe_adopted_reap()
@@ -324,11 +339,12 @@ def main(action, unit):
     if action != "observe":
         raise ValueError("Unknown DEB runtime phase")
     config = json.loads((INPUT / "deb-config.json").read_bytes())
-    paths = json.loads((INPUT / "deb-installed.json").read_bytes())
+    paths = json.loads((INPUT / "deb-payload.json").read_bytes())
+    common.verify_mount("/pkg")
     stock = load_driver(INPUT / "scripts/release/smoke-installed.py", SMOKE_SHA)
     mcp = load_driver(INPUT / "mcp-client.py", MCP_SHA)
     enable_private_subreaper()
-    report = run_startup(InstalledSession(config, paths, stock, common, mcp), None, config["provenance"])
+    report = run_startup(ExtractedSession(config, paths, stock, common, mcp), None, config["provenance"])
     print(json.dumps(report, sort_keys=True))
 
 

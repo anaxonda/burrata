@@ -4,16 +4,13 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import stat
 import sys
 
-from observe import load_driver
-from deb_runtime import SMOKE_SHA
 
 PRODUCT = "ad043f60dbf4db211c30eed909511eb315ee4752"
 TREE = "e4b4d7531e842a2689d1c7307e743abea9296417"
-REF = "codex2-ad043f60-deb-live-pidfd-startup-held"
+REF = "codex2-ad043f60-deb-extracted-startup-held"
 HERE = Path(__file__).resolve().parent
 EXPECTED = {
     "productSha": PRODUCT, "productTree": TREE, "producerRun": 47217375084,
@@ -122,39 +119,26 @@ def materialize(raw, expected_digest, env):
     return data
 
 
-def install(deb, smoke_path, stage):
+def stage_payload(deb, projection, stage):
     evidence = custody()
     deb_pin = {"size": evidence["deb"]["bytes"], "sha256": evidence["deb"]["sha256"]}
     if file_identity(deb, deb_pin["size"]) != deb_pin:
         raise ValueError("Raw DEB bytes differ from verified custody")
-    stock = load_driver(smoke_path, SMOKE_SHA)
-    package, version, arch = [subprocess.check_output(
-        ["dpkg-deb", "-f", str(deb), key], text=True, timeout=10
-    ).strip() for key in ("Package", "Version", "Architecture")]
-    if (package, version, arch) != tuple(evidence["control"][key] for key in ("Package", "Version", "Architecture")):
-        raise ValueError("DEB control tuple")
-    current = subprocess.run(["dpkg-query", "-W", "-f=${db:Status-Status}", package],
-                             capture_output=True, text=True, timeout=10)
-    if current.returncode == 0 and current.stdout not in {"not-installed", "config-files"}:
-        raise ValueError("Runner already has Burrata")
-    (stage / "install-begun").write_text(package + "\n")
-    app, resources, installed = stock.install_linux(deb, stage)
-    actual = subprocess.check_output(["dpkg-query", "-W", "-f=${Version}\t${Architecture}\t${db:Status-Status}", package],
-                                     text=True, timeout=10)
-    if installed != package or actual != f"{version}\t{arch}\tinstalled":
-        raise ValueError("Installed DEB tuple mismatch")
-    inventory = set(subprocess.check_output(["dpkg-query", "-L", package], text=True, timeout=10).splitlines())
-    if (app, resources) != (APP, RESOURCE_ROOT) or file_identity(deb, deb_pin["size"]) != deb_pin:
-        raise ValueError("Installed canonical paths or raw DEB changed")
+    custody_result = json.loads(projection.read_bytes())
+    if custody_result != {key: evidence[key] for key in ("control", "members")}:
+        raise ValueError("Extracted DEB projection differs from custody")
+    payload = stage / "out/payload"
+    if payload.resolve(strict=True) != payload or not payload.is_dir():
+        raise ValueError("Noncanonical DEB staging root")
     paths = {}
     for member, expected in evidence["members"].items():
-        path = Path("/") / member
-        if str(path) not in inventory or file_identity(path, expected["size"]) != expected:
-            raise ValueError("Installed DEB member differs from verified custody")
-        paths[path] = expected["sha256"]
-    console = resources / TOOL_ROOT / "burrata-mcp"
-    return dict(package=package, version=version, architecture=arch, app=str(app), console=str(console),
-                paths={str(path): digest for path, digest in paths.items()})
+        source = payload / member
+        if source.resolve(strict=True) != source or file_identity(source, expected["size"]) != expected:
+            raise ValueError("Extracted DEB member differs from custody")
+        paths[str(Path("/pkg") / member)] = expected["sha256"]
+    return dict(app=str(Path("/pkg") / APP.relative_to("/")),
+                console=str(Path("/pkg") / RESOURCE_ROOT.relative_to("/") / TOOL_ROOT / "burrata-mcp"),
+                paths=paths)
 
 
 if __name__ == "__main__":
@@ -166,8 +150,8 @@ if __name__ == "__main__":
     elif action == "custody-metadata":
         check_custody_archive(*(json.loads(Path(path).read_bytes()) for path in args))
         raise SystemExit(0)
-    elif action == "install":
-        data = install(*map(Path, args))
+    elif action == "stage":
+        data = stage_payload(*map(Path, args))
     else:
         raise SystemExit(2)
     sys.stdout.buffer.write(canonical(data))
