@@ -7671,8 +7671,16 @@ describe("saved recording navigation", () => {
     configuredPreferredDownloadSource="youtube";
     let finishReleaseTracks: ((tracks: Track[]) => void) | undefined;
     let deferSettings=false,finishBatchSettings:((settings:Settings)=>void)|undefined;
+    let holdSearchSources = false;
+    let searchSourcesRequested = false;
+    let unblockSearchSources: () => void = () => {};
+    const searchSourcesGate = new Promise<void>(resolve => { unblockSearchSources = resolve; });
     const originalCall=mocks.call.getMockImplementation()!;
     mocks.call.mockImplementation(async(command:string,args?:Record<string,unknown>)=>{
+      if (command === "list_search_sources" && holdSearchSources) {
+        searchSourcesRequested = true;
+        await searchSourcesGate;
+      }
       if(command==="get_artist_discography")return {artist,items:[{...release,release:{provider:"musicbrainz",id:releaseGroupId},sourceUrl:`https://musicbrainz.org/release-group/${releaseGroupId}`}],nextCursor:null,warnings:[]};
       if(command==="get_artist_releases")return {artist,items:[release],nextCursor:null,warnings:[]};
       if(command==="get_release_tracks"&&!finishReleaseTracks)return await new Promise<Track[]>(resolve=>{finishReleaseTracks=resolve;});
@@ -7680,9 +7688,16 @@ describe("saved recording navigation", () => {
       return originalCall(command,args);
     });
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
+    holdSearchSources = true;
     eventHandlers.get("automation-ui-navigation")!({event:"automation-ui-navigation",id:101,payload:{requestId:"exact-release-nav",target:{kind:"catalog_release",catalogArtist:artist,catalogRelease:release.release}}});
     await settle();await settle();
-    expect(document.querySelector(".release-view h1")?.textContent).toBe("Exact Release");
+    try {
+      expect(searchSourcesRequested).toBe(true);
+      expect(document.querySelector(".release-view h1")?.textContent).toBe("Exact Release");
+    } finally {
+      holdSearchSources = false;
+      unblockSearchSources();
+    }
     expect(mocks.call).not.toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({requestId:"exact-release-nav"}));
     expect(finishReleaseTracks).toBeTypeOf("function");
     const releaseRowsAvailableAt = performance.now();

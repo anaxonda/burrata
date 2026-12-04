@@ -1180,7 +1180,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const isSearchView = () => view === "search";
     if (!isSearchView()) {
       const ownerNavigation = navigationRequest;
-      await navigate("search", false);
+      await navigate("search", false, true, "album");
       if (!isSearchView() || (trackAlbumRequest !== undefined && (trackAlbumRequest !== trackAlbumLookupRequest || navigationRequest !== ownerNavigation + 1))) return;
     }
     clearSearchPanelInstance();
@@ -4836,7 +4836,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   function saveViewContext() {
     contexts.set(activeContext, { tracks, selected, filter, sort, descending, scroll: table?.scrollTop ?? 0 });
   }
-  async function navigate(next: View, recordRoute = true, cacheCurrent = true) {
+  async function navigate(next: View, recordRoute = true, cacheCurrent = true, searchDestination: "root" | "album" = "root") {
     downloadsRedownloadConfirmation = null;
     cancelAlbumLookup();
     if (recordRoute && (next !== view || !["library", "favorites", "history", "downloads", "settings"].includes(next))) rememberRoute();
@@ -4872,8 +4872,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     sort = cached?.sort ?? "rank";
     descending = cached?.descending ?? false;
     const request = ++navigationRequest;
-    if (next === "search" && desktop())
-      await refreshSearchSources(() => request === navigationRequest && view === "search");
+    if (next === "search" && desktop()) {
+      const sources = refreshSearchSources(() => request === navigationRequest && view === "search");
+      if (searchDestination === "root") await sources;
+    }
     if (next !== "history") historyRequest++;
     if (showsLocalTrackTable(next))
       await run(async () => {
