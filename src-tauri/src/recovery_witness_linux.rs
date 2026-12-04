@@ -409,7 +409,10 @@ impl RecoveryWitness {
         if Instant::now() >= decision.deadline || decision.accepted.is_some() {
             return Ok(false);
         }
-        let frame = read_frame(stream, decision.deadline)?;
+        // Work follows checkpoint, helper shutdown, and marker sync. The peer
+        // can use the shared exit budget before sending any frame bytes.
+        let frame =
+            read_frame_with_limit(stream, decision.deadline, super::graceful_exit::EXIT_BUDGET)?;
         let work: Work = serde_json::from_slice(&frame).map_err(io::Error::other)?;
         if !authenticated_child(stream, &mut self.predecessor)?
             || !owns_profile_lock(&self.profile_dir, self.profile, self.predecessor.id())?
@@ -532,8 +535,16 @@ impl RecoveryWitness {
 }
 
 pub(crate) fn read_frame(stream: &mut UnixStream, deadline: Instant) -> io::Result<Vec<u8>> {
+    read_frame_with_limit(stream, deadline, IO_LIMIT)
+}
+
+fn read_frame_with_limit(
+    stream: &mut UnixStream,
+    deadline: Instant,
+    read_limit: Duration,
+) -> io::Result<Vec<u8>> {
     let mut size = [0_u8; 4];
-    read_before(stream, &mut size, deadline)?;
+    read_before(stream, &mut size, deadline, read_limit)?;
     let len = u32::from_be_bytes(size) as usize;
     if len == 0 || len > MAX_FRAME {
         return Err(io::Error::new(
@@ -542,17 +553,22 @@ pub(crate) fn read_frame(stream: &mut UnixStream, deadline: Instant) -> io::Resu
         ));
     }
     let mut data = vec![0; len];
-    read_before(stream, &mut data, deadline)?;
+    read_before(stream, &mut data, deadline, read_limit)?;
     Ok(data)
 }
 
-fn read_before(stream: &mut UnixStream, mut data: &mut [u8], deadline: Instant) -> io::Result<()> {
+fn read_before(
+    stream: &mut UnixStream,
+    mut data: &mut [u8],
+    deadline: Instant,
+    read_limit: Duration,
+) -> io::Result<()> {
     while !data.is_empty() {
         let budget = deadline
             .checked_duration_since(Instant::now())
             .filter(|remaining| !remaining.is_zero())
             .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "witness frame expired"))?;
-        stream.set_read_timeout(Some(budget.min(IO_LIMIT)))?;
+        stream.set_read_timeout(Some(budget.min(read_limit)))?;
         match stream.read(data) {
             Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
             Ok(read) => data = &mut data[read..],
@@ -792,6 +808,25 @@ mod tests {
         assert_eq!(request.grant(cutoff - 1).unwrap().cutoff_ns, cutoff);
         assert!(request.grant(cutoff).is_none());
         assert!(request.grant(cutoff + 1).is_none());
+    }
+
+    #[test]
+    fn work_frame_can_arrive_after_socket_limit_but_before_exit_cutoff() {
+        let (mut reader, mut writer) = UnixStream::pair().unwrap();
+        let (identity, _, digest) = fixture();
+        let deadline = Instant::now() + crate::graceful_exit::EXIT_BUDGET;
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(IO_LIMIT + Duration::from_millis(250));
+                write_frame(&mut writer, &work(identity, digest), deadline).unwrap();
+            });
+            let frame =
+                read_frame_with_limit(&mut reader, deadline, crate::graceful_exit::EXIT_BUDGET)
+                    .unwrap();
+            let received: Work = serde_json::from_slice(&frame).unwrap();
+            assert!(received.identity == identity);
+            assert_eq!(received.digest, digest);
+        });
     }
 
     #[test]
