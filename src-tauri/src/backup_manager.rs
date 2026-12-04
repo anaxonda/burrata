@@ -3327,6 +3327,10 @@ impl BackupManager {
             return Err("Backup jobs lock was poisoned".into());
         }
         self.trim_finished_jobs();
+        #[cfg(all(target_os = "linux", feature = "recovery-package-qualification"))]
+        if let Some(playback) = self.playback.as_ref() {
+            crate::recovery_package_trace::restore_job_accepted(playback, &job_id);
+        }
         let manager = self.clone();
         let task_id = job_id.clone();
         tauri::async_runtime::spawn_blocking(move || {
@@ -3352,7 +3356,7 @@ impl BackupManager {
             Some(5),
             None,
         );
-        let result = self.prepare_restore(app, &job, preview_id, &request);
+        let result = self.prepare_restore(app, job_id, &job, preview_id, &request);
         #[cfg(target_os = "linux")]
         let result = match result {
             Ok(RestorePreparation::Qualified(draft)) => match self.qualified_restore.lock() {
@@ -3496,6 +3500,12 @@ impl BackupManager {
         let mut library = library.ok_or(ExitFailure::Checkpoint)?;
         #[cfg(feature = "recovery-package-qualification")]
         if crate::recovery_package_trace::active_restore_evidence_enabled() {
+            let job_id = attempt
+                .job
+                .status
+                .lock()
+                .ok()
+                .map(|status| status.job_id.clone());
             // Read through SQLite after the final transaction and freeze. The
             // collector compares this independently read pair with the seal.
             let _ = self.store.with_backup_connection(|connection| {
@@ -3517,12 +3527,15 @@ impl BackupManager {
                     serde_json::from_str(&queue).map_err(|error| error.to_string())?;
                 let session: Value =
                     serde_json::from_str(&session).map_err(|error| error.to_string())?;
-                crate::recovery_package_trace::restore_pair_evidence(
-                    "restore_final_pair",
-                    &queue,
-                    &session,
-                    None,
-                );
+                if let Some(job_id) = job_id.as_deref() {
+                    crate::recovery_package_trace::restore_pair_evidence(
+                        "restore_final_pair",
+                        job_id,
+                        &queue,
+                        &session,
+                        None,
+                    );
+                }
                 Ok(())
             });
         }
@@ -3547,6 +3560,7 @@ impl BackupManager {
     fn prepare_restore(
         &self,
         app: &AppHandle,
+        _job_id: &str,
         job: &Arc<JobRecord>,
         preview_id: &str,
         request: &RestoreRequest,
@@ -3571,7 +3585,7 @@ impl BackupManager {
                 self.playback
                     .as_ref()
                     .ok_or("Qualified Restore needs playback")?
-                    .quiesce_for_qualified_restore(transaction_id)?,
+                    .quiesce_for_qualified_restore(transaction_id, _job_id)?,
             )
         } else {
             None

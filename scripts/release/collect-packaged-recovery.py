@@ -650,10 +650,19 @@ def disposable(harness, app, resource, binary, *, teardown=None, **options):
         yield case
     finally:
         # An uncollected scope keeps its scratch for runner disposal.
-        case.close()
-        shutil.rmtree(root)
-        if teardown is not None:
-            teardown["collected"] += 1
+        stage = "restore_scope_uncollected"
+        try:
+            case.close()
+            stage = "restore_scratch_cleanup_failed"
+            shutil.rmtree(root)
+        except Exception:
+            if teardown is None:
+                raise
+            # Preserve the body result or exception, even when cleanup fails.
+            teardown.setdefault("reason", stage)
+        else:
+            if teardown is not None:
+                teardown["collected"] += 1
 
 
 
@@ -980,28 +989,39 @@ def read_archive_pair(path):
         raise EvidenceError("restore_archive_playback_read") from None
 
 
-def active_restore_evidence(rows, old, previous, recovery_pair):
+def active_restore_evidence(rows, old, previous, recovery_pair, acknowledgment):
     initial = one(rows, "restore_progress", old, sample="initial")
     before = one(rows, "restore_progress", old, sample="before_restore")
-    invoked = one(rows, "restore_invoked", old)
+    accepted = one(rows, "restore_job_accepted", old)
     sealed = one(rows, "restore_sealed", old)
     final = one(rows, "restore_final_pair", old)
     prepared = one(rows, "staged_intent", old, intent="Restore", phase="prepared")
-    require(ordered(initial, before, invoked, sealed, final, prepared), "active_restore_order")
-    a, b, call, seal, durable = (row["facts"] for row in (initial, before, invoked, sealed, final))
+    require(ordered(initial, before, accepted, sealed, final, prepared), "active_restore_order")
+    a, b, submitted, seal, durable = (
+        row["facts"] for row in (initial, before, accepted, sealed, final))
+    job = submitted.get("job")
+    try:
+        job_uuid = uuid.UUID(job) if isinstance(job, str) else None
+    except ValueError:
+        job_uuid = None
+    require(job_uuid is not None and job_uuid.int != 0 and str(job_uuid) == job
+            and seal.get("job") == durable.get("job") == job
+            and (acknowledgment is ACTOR_EXITED
+                 or (isinstance(acknowledgment, dict) and acknowledgment.get("jobId") == job)),
+            "active_restore_job_identity")
     generation = a.get("generation")
     require(type(generation) is int and generation >= 0 and all(
         facts.get("generation") == generation and facts.get("engine") == "native"
         and facts.get("status") == "playing" and facts.get("entry") == previous["entries"][1]
-        and facts.get("revision") == previous["revision"] for facts in (a, b, call)
+        and facts.get("revision") == previous["revision"] for facts in (a, b, submitted)
     ), "active_restore_owner")
-    positions = [facts.get("position") for facts in (a, b, call, seal, durable)]
+    positions = [facts.get("position") for facts in (a, b, submitted, seal, durable)]
     require(all(type(pos) in (float, int) and math.isfinite(pos) and pos >= 0 for pos in positions)
             and positions[0] < positions[1] <= positions[2] <= positions[3]
-            and before["samples"] > initial["samples"] and invoked["samples"] >= before["samples"]
-            and invoked["ns"] - before["ns"] <= 2_000_000_000, "active_restore_progress")
+            and before["samples"] > initial["samples"] and accepted["samples"] >= before["samples"]
+            and accepted["ns"] - before["ns"] <= 2_000_000_000, "active_restore_progress")
     require(seal.get("wasPlaying") is True and seal.get("generation") == generation
-            and sealed["samples"] >= invoked["samples"] and final["samples"] == sealed["samples"],
+            and sealed["samples"] >= accepted["samples"] and final["samples"] == sealed["samples"],
             "active_restore_seal")
     fingerprint = seal.get("pair")
     fields = ("entry", "revision", "position", "entries", "volume", "repeat", "shuffle")
@@ -1076,7 +1096,8 @@ def restore(harness, app, resource, binary, job_evidence=None, *, active=False, 
                 recovery_archives = list((target.profile / "backup-recovery").glob("pre-restore-*.burrata-backup"))
                 require(len(recovery_archives) == 1, "active_restore_recovery_archive")
                 measurements = active_restore_evidence(
-                    trace(target.profile), old, previous, read_archive_pair(recovery_archives[0]))
+                    trace(target.profile), old, previous, read_archive_pair(recovery_archives[0]),
+                    acknowledgment)
                 expect = read_archive_pair(archive)
                 require(read_pair(target.profile) == expect, "active_restore_exact_successor_pair")
                 measurements["exactSuccessorPair"] = True
@@ -1110,14 +1131,17 @@ def run_restore_cases(harness, app, resource, binary, receipt):
         result["teardownPassed"] = teardown["started"] == teardown["collected"]
         if job:
             result["job"] = job
-        if not result["teardownPassed"] and result["status"] == "passed":
-            result.update(status="failed", reason="restore_teardown_unproven")
+        if not result["teardownPassed"]:
+            result["teardownReason"] = teardown.get("reason", "restore_teardown_unproven")
         receipt["cases"][name] = result
-        if result["status"] != "passed":
+        if result["status"] != "passed" or not result["teardownPassed"]:
             if first_failure is None:
                 first_failure = result
-                receipt.update(status=result["status"], failedPhase=name, reason=result["reason"])
-            elif result["status"] == "failed":
+                receipt.update(
+                    status=result["status"], failedPhase=name,
+                    reason=result.get("reason", result.get("teardownReason")),
+                )
+            if result["status"] == "failed" or not result["teardownPassed"]:
                 receipt["status"] = "failed"
             if not result["teardownPassed"]:
                 # A lost scope always prevents further Restore launches.

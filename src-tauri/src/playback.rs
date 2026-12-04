@@ -8176,6 +8176,7 @@ impl PlaybackService {
     pub(crate) fn quiesce_for_qualified_restore(
         &self,
         owner: uuid::Uuid,
+        _job_id: &str,
     ) -> Result<RestorePlaybackHold, String> {
         if !self.native_enabled() {
             return Err("Qualified Restore requires native playback".into());
@@ -8242,6 +8243,7 @@ impl PlaybackService {
                 let (queue, session) = state.backup_checkpoint_values();
                 crate::recovery_package_trace::restore_pair_evidence(
                     "restore_sealed",
+                    _job_id,
                     &queue,
                     &session,
                     Some((resume, generation)),

@@ -144,8 +144,27 @@ pub(crate) fn active_restore_evidence_enabled() -> bool {
     TRACE.get().is_some() && ACTIVE_RESTORE.load(Ordering::Acquire)
 }
 
+pub(crate) fn restore_job_accepted(playback: &crate::playback::PlaybackService, job: &str) {
+    if active_restore_evidence_enabled() {
+        let snapshot = playback.snapshot();
+        record(
+            "restore_job_accepted",
+            json!({
+                "job": job,
+                "entry": snapshot["entryId"],
+                "revision": snapshot["queueRevision"],
+                "generation": snapshot["generation"],
+                "status": snapshot["status"],
+                "engine": snapshot["engine"],
+                "position": snapshot["position"],
+            }),
+        );
+    }
+}
+
 pub(crate) fn restore_pair_evidence(
     event: &'static str,
+    job: &str,
     queue: &Value,
     session: &Value,
     seal: Option<(bool, u64)>,
@@ -158,6 +177,7 @@ pub(crate) fn restore_pair_evidence(
         return;
     };
     let mut facts = json!({
+        "job": job,
         "entry": session["currentEntryId"],
         "revision": session["queueRevision"],
         "position": session["position"],
@@ -278,20 +298,6 @@ async fn run_action(
         }
         Action::BackupStatus { job } => Ok(json!(state.backup_manager.status(&job)?.state)),
         Action::Restore => {
-            if active_restore_evidence_enabled() {
-                let snapshot = state.playback.snapshot();
-                record(
-                    "restore_invoked",
-                    json!({
-                        "entry": snapshot["entryId"],
-                        "revision": snapshot["queueRevision"],
-                        "generation": snapshot["generation"],
-                        "status": snapshot["status"],
-                        "engine": snapshot["engine"],
-                        "position": snapshot["position"],
-                    }),
-                );
-            }
             let name = profile.join("fixture.burrata-backup");
             let metadata = std::fs::symlink_metadata(&name).map_err(|err| err.to_string())?;
             if !metadata.is_file() || metadata.len() > (16 << 20) {
