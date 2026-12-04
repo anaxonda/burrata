@@ -478,6 +478,7 @@ class PackagedRecovery(unittest.TestCase):
                 source, target = (object.__new__(collector.Case) for _ in range(2))
                 for name, case in (("source", source), ("target", target)):
                     case.profile = root / name
+                    case.observed = {2: ({"parent": 1}, {})}
                     case.profile.mkdir()
                     case.fixture = Mock(return_value="track")
                     case.launch = Mock(return_value=name)
@@ -501,7 +502,7 @@ class PackagedRecovery(unittest.TestCase):
                     nullcontext(source), nullcontext(target)
                 ]), patch.object(collector, "wait_for", side_effect=wait), patch.object(
                     collector, "marker", return_value="session"
-                ), patch.object(collector, "one"), patch.object(collector, "trace", return_value=[]):
+                ), patch.object(collector, "trace", return_value=[event("child_arm", 1, 1, child=2, session="session")]):
                     with self.assertRaisesRegex(collector.Inconclusive, f"^{stage}$") as error:
                         collector.restore(None, None, None, None)
                 self.assertNotIsInstance(error.exception, collector.ResetReadinessTimeout)
@@ -510,6 +511,89 @@ class PackagedRecovery(unittest.TestCase):
                     target.action.assert_called_once_with(2, "restore", may_exit=True)
                 else:
                     target.action.assert_not_called()
+
+    def test_restore_successor_timeout_projects_only_bound_exit_certification(self):
+        case = object.__new__(collector.Case)
+        case.profile = Path("/inert")
+        case.app = Path("/inert-app")
+        case.observed = {2: ({"parent": 1}, {})}
+        process = type("Scope", (), {"pid": 10})()
+        work_error = event("exit_certification", 1, 1, child=2,
+                           phase="work_processing_failed", osExit="nonzero")
+        certified = event("exit_certification", 1, 2, child=2,
+                          phase="certified", osExit="success")
+        foreign = event("exit_certification", 8, 1, child=2,
+                        phase="certified", osExit="success")
+        wrong_child = event("exit_certification", 1, 1, child=8,
+                            phase="certified", osExit="success")
+        malformed = event("exit_certification", 1, 1, child=2,
+                          phase="certified", osExit="raw exit")
+        for rows, expected in (
+            ([work_error, work_error, foreign, wrong_child, malformed],
+             {"phase": "work_processing_failed", "osExit": "nonzero"}),
+            ([certified], {"phase": "certified", "osExit": "success"}),
+            ([work_error, certified], None),
+            ([foreign, wrong_child, malformed], None),
+            ([], None),
+        ):
+            with self.subTest(rows=rows), patch.object(collector, "trace", return_value=rows), patch.object(
+                collector.time, "monotonic", side_effect=[0, 1, 20]
+            ), patch.object(collector.time, "sleep"):
+                with self.assertRaisesRegex(
+                    collector.RestoreSuccessorTimeout, "^restore_target_successor_interactive$"
+                ) as error:
+                    case.child(process, excluded=(2,), restore_wait="target_successor")
+            self.assertEqual(error.exception.certification, expected)
+
+    def test_restore_successor_boundary_is_the_first_unproven_owned_milestone(self):
+        owned = {2: ({"parent": 1}, {})}
+        rows = chain("Restore")
+        stages = ("staged_intent", "certified_predecessor_exit", "successor_lock",
+                  "restore_claim", "successor_arm", "startup_authority",
+                  "restore_admission", "archive_application", "interactive_trace")
+        for index, expected in enumerate(stages):
+            with self.subTest(stage=expected):
+                # Later rows cannot fill a missing earlier step.
+                self.assertEqual(collector.restore_successor_boundary(
+                    rows[:index] + rows[index + 1:], (2,), owned, "old"), expected)
+        self.assertEqual(collector.restore_successor_boundary(
+            list(reversed(rows)), (2,), owned, "old"), "interactive_qualification")
+        for change, expected in (
+            (event("child_lock", 7, 3, child=3, previous="old"), "successor_lock"),
+            (event("child_claim", 1, 4, child=3, previous="old", claimed=True, intent="Reset"),
+             "restore_claim"),
+            (event("journal_begin", 4, 7, admit_reset=False, admit_restore=True), "restore_admission"),
+            (event("journal_begin", 3, 4, admit_reset=False, admit_restore=True), "restore_admission"),
+            (event("journals_opened", 3, 8, restored=False, reset=False), "archive_application"),
+        ):
+            altered = [change if row["event"] == change["event"] else row for row in rows]
+            self.assertEqual(collector.restore_successor_boundary(
+                altered, (2,), owned, "old"), expected)
+        self.assertEqual(collector.restore_successor_boundary(
+            rows + [rows[2]], (2,), owned, "old"), "successor_lock")
+        self.assertIsNone(collector.restore_successor_boundary(rows, (2,), {}, "old"))
+        self.assertIsNone(collector.restore_successor_boundary(rows, (2,), owned, None))
+
+    def test_restore_boundary_refuses_contradictory_owned_rows(self):
+        rows = chain("Restore")
+        owned = {2: ({"parent": 1}, {})}
+        contradictions = (
+            (event("journals_opened", 3, 9, restored=False, reset=False), "archive_application"),
+            (event("journal_begin", 3, 8, admit_restore=False, admit_reset=False), "restore_admission"),
+            (event("child_exit", 1, 3, child=2, session="old", success=False, certified=False),
+             "certified_predecessor_exit"),
+            (event("child_lock", 1, 4, child=3, previous="different"), "successor_lock"),
+            (event("interactive", 3, 11, safe=True), "interactive_trace"),
+        )
+        for contrary, expected in contradictions:
+            for snapshot in (rows + [contrary], [contrary] + rows):
+                with self.subTest(stage=expected, first=snapshot[0] == contrary):
+                    self.assertEqual(collector.restore_successor_boundary(
+                        snapshot, (2,), owned, "old"), expected)
+        foreign = event("journals_opened", 4, 9, restored=False, reset=False)
+        initial_lock = event("child_lock", 1, 0, child=2, previous=None)
+        self.assertEqual(collector.restore_successor_boundary(
+            [initial_lock, *rows, foreign], (2,), owned, "old"), "interactive_qualification")
 
     def test_exit_certification_is_fixed_and_bound_to_observed_parent(self):
         observed = {2: ({"parent": 1}, {})}

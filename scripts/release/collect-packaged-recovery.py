@@ -34,6 +34,13 @@ class EvidenceError(Exception):
 class Inconclusive(EvidenceError):
     pass
 
+class RestoreSuccessorTimeout(Inconclusive):
+    def __init__(self, stage, certification, boundary):
+        super().__init__(stage)
+        self.certification = certification
+        self.boundary = boundary
+
+
 class ResetReadinessTimeout(Inconclusive):
     def __init__(self, stage, observations, certification=None):
         super().__init__(stage)
@@ -88,6 +95,74 @@ def exit_certification(row, excluded, observed):
             or not isinstance(disposition, str) or disposition not in OS_EXIT_CLASSES):
         return None
     return {"phase": phase, "osExit": disposition}
+
+
+def restore_successor_boundary(rows, excluded, observed, old_session):
+    if len(excluded) != 1 or not isinstance(old_session, str) or not old_session:
+        return None
+    old, = excluded
+    owner = observed.get(old)
+    if owner is None:
+        return None
+    parent = owner[0]["parent"]
+
+    def owned_row(event, pid, *, subject=None, exclude_subject=None, **facts):
+        candidates = []
+        for row in rows:
+            if row["event"] != event or row["pid"] != pid:
+                continue
+            actual = row.get("facts")
+            require(isinstance(actual, dict), "restore_trace_facts")
+            if subject is not None and actual.get("child") != subject:
+                continue
+            if exclude_subject is not None and actual.get("child") == exclude_subject:
+                continue
+            candidates.append(row)
+        require(len(candidates) == 1, "restore_trace_uniqueness")
+        row = candidates[0]
+        actual = row["facts"]
+        require(all(type(actual.get(key)) is type(value) and actual[key] == value
+                    for key, value in facts.items()), "restore_trace_facts")
+        return row
+
+    def next_row(prior_row, event, pid, **facts):
+        row = owned_row(event, pid, **facts)
+        require(ordered(prior_row, row), "restore_trace_order")
+        return row
+
+    boundary = "staged_intent"
+    try:
+        staged = owned_row("staged_intent", old, intent="Restore", phase="prepared")
+        boundary = "certified_predecessor_exit"
+        exited = next_row(staged, "child_exit", parent, subject=old, child=old, session=old_session,
+                          certified=True, success=True)
+        boundary = "successor_lock"
+        lock = next_row(exited, "child_lock", parent, exclude_subject=old, previous=old_session)
+        child = lock["facts"].get("child")
+        require(type(child) is int and child > 0 and child not in (old, parent),
+                "restore_trace_child")
+        boundary = "restore_claim"
+        claim = next_row(lock, "child_claim", parent, subject=child)
+        require(claim["facts"] == {"child": child, "previous": old_session,
+                                   "claimed": True, "intent": "Restore"}, "restore_trace_claim")
+        require(claim["facts"]["claimed"] is True, "restore_trace_claim")
+        boundary = "successor_arm"
+        arm = next_row(claim, "child_arm", parent, subject=child, child=child)
+        session = arm["facts"].get("session")
+        require(isinstance(session, str) and session and session != old_session,
+                "restore_trace_session")
+        boundary = "startup_authority"
+        authority = next_row(arm, "startup_authority", child, session=session,
+                             clean_previous=True, intent="Restore")
+        boundary = "restore_admission"
+        admitted = next_row(authority, "journal_begin", child, admit_reset=False, admit_restore=True)
+        boundary = "archive_application"
+        applied = next_row(admitted, "journals_opened", child, restored=True, reset=False)
+        boundary = "interactive_trace"
+        next_row(applied, "interactive", child, safe=False)
+    except EvidenceError:
+        return boundary
+    return "interactive_qualification"
 
 
 def observe_reset_trace(observations, row, excluded):
@@ -388,7 +463,7 @@ class Case:
     def status(self, name="playback_state"):
         return self.harness.private_automation(self.profile / "automation.json", name, {}, 5)
 
-    def child(self, process, excluded=(), *, reset_wait=None, restore_wait=None):
+    def child(self, process, excluded=(), *, reset_wait=None, restore_wait=None, restore_session=None):
         stage = "qualified_child_interactive"
         if reset_wait is not None:
             stage = RESET_WAIT_STAGES[reset_wait]
@@ -402,15 +477,20 @@ class Case:
             *RESET_CHILD_EVENTS.values(), *RESET_PROCESS_EVENTS.values(),
         ), False)
 
+        restore_successor = restore_wait == "target_successor"
         certification = None
         conflicting_certification = False
+        restore_rows = ()
 
         def probe():
-            nonlocal certification, conflicting_certification
-            for row in trace(self.profile):
+            nonlocal certification, conflicting_certification, restore_rows
+            rows = trace(self.profile)
+            if restore_successor:
+                restore_rows = rows
+            for row in rows:
                 if observations is not None:
                     observe_reset_trace(observations, row, excluded)
-                if reset_wait == "successor" and row["event"] == "exit_certification":
+                if (reset_wait == "successor" or restore_successor) and row["event"] == "exit_certification":
                     evidence = exit_certification(row, excluded, self.observed)
                     if evidence is not None:
                         if certification is None:
@@ -439,11 +519,16 @@ class Case:
         try:
             return wait_for(probe, stage)
         except Inconclusive as error:
-            if observations is None or str(error) != stage:
+            if str(error) != stage:
                 raise
-            raise ResetReadinessTimeout(
-                stage, observations, None if conflicting_certification else certification,
-            ) from None
+            evidence = None if conflicting_certification else certification
+            if restore_successor:
+                boundary = restore_successor_boundary(
+                    restore_rows, excluded, self.observed, restore_session)
+                raise RestoreSuccessorTimeout(stage, evidence, boundary) from None
+            if observations is None:
+                raise
+            raise ResetReadinessTimeout(stage, observations, evidence) from None
 
     def action(self, pid, action, *, may_exit=False, **arguments):
         identity, _ = self.observed[pid]
@@ -816,7 +901,8 @@ def restore(harness, app, resource, binary):
             destination.write_bytes(archive.read_bytes())
             require(digest(destination) == archive_hash, "archive_identity")
             target.action(old, "restore", may_exit=True)
-            new, actual_parent = target.child(process, excluded=(old,), restore_wait="target_successor")
+            new, actual_parent = target.child(
+                process, excluded=(old,), restore_wait="target_successor", restore_session=old_session)
             require(actual_parent == parent, "restore_supervisor")
             validate_successor(trace(target.profile), parent, old, new, old_session,
                                marker(target.profile), "Restore")
@@ -979,6 +1065,12 @@ def main():
                        resetReadiness=error.observations)
         if error.certification is not None:
             receipt["resetExitCertification"] = error.certification
+    except RestoreSuccessorTimeout as error:
+        receipt.update(status="inconclusive", failedPhase=phase, reason=str(error))
+        if error.certification is not None:
+            receipt["restoreExitCertification"] = error.certification
+        if error.boundary is not None:
+            receipt["restoreSuccessorBoundary"] = error.boundary
     except Inconclusive as error:
         receipt.update(status="inconclusive", failedPhase=phase, reason=str(error))
     except InventoryRefusal as error:
