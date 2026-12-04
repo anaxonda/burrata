@@ -17,12 +17,16 @@
   import { musicBrainzCover } from "./lib/catalog-artwork";
   import { groupCatalogItems, searchCatalogIdentity, verifiedSearchPlaybackLinks } from "./lib/catalog-identity";
   import { canonicalMatchingText, searchFoldMatchingText as nominationName } from "./lib/matching-text";
+  import { trackDisplayVersion } from "./lib/track-display";
   import { isLinkedAudioSearchCandidate } from "./lib/preview-source";
   import ArtworkImage from "./ArtworkImage.svelte";
   import TrackList from "./TrackList.svelte";
   import ActionMenu from "./ActionMenu.svelte";
   import MenuIcon from "./MenuIcon.svelte";
   import VirtualResults from "./VirtualResults.svelte";
+  import YoutubeVideoDescription from "./YoutubeVideoDescription.svelte";
+  import { boundedDescription, validYoutubeDescriptionId, youtubeDescriptionLookup } from "./lib/youtube-description";
+
   import { ProviderReadCancellation } from "./lib/provider-read-cancellation";
   import { providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
   import { searchNavigationScopes, publicSearchNavigationScope } from "./lib/search-navigation-scope";
@@ -1333,6 +1337,7 @@
     const sourcePositions = new Map(Object.values(rowsBySource).flatMap(rows =>
       rows.map((row, index) => [identity(row), index] as const)));
     const unranked = Number.MAX_SAFE_INTEGER;
+    const rankExactTracks = kind === "tracks" && collectedSort === "sourceOrder" && collectedDirection === "asc";
     const ranked = mergedGroups.map(group => {
       const row = representatives.get(group.key)!;
       const key = identity(row);
@@ -1369,6 +1374,12 @@
           const name = nominationName(value);
           return name === term ? 3 : name.startsWith(term) ? 2 : name.includes(term) ? 1 : 0;
         }));
+        if (rankExactTracks && row.kind === "track" && row.track?.artist.trim() && row.track.title.trim()) {
+          const { artist, title } = row.track;
+          const version = trackDisplayVersion(row.track);
+          // Match the whole credit and version-bearing title as one query.
+          if (artistNameTokens(`${artist} ${title} ${version}`) === artistTerm) relevance = 4;
+        }
       }
       return { row, relevance, artistEvidence, exactArtistSpelling, source, position, anchor: mergedAnchors.get(key)! };
     });
@@ -1867,6 +1878,18 @@
       if (album) onAlbum(album);
     }
   }
+  const lookupVideoDescription = youtubeDescriptionLookup(call);
+
+  function existingVideoDescription(row: SearchRow, track: Track): string | null {
+    const data = row.data as { description?: unknown } | null | undefined;
+    const provenance = track.provenance as {
+      sourceMetadata?: { description?: unknown };
+      remoteCatalog?: { description?: unknown };
+    } | null | undefined;
+    return boundedDescription(data?.description) ?? boundedDescription(provenance?.sourceMetadata?.description) ??
+      boundedDescription(provenance?.remoteCatalog?.description);
+  }
+
   function detailLines(track: Track) {
     const provenance = track.provenance && typeof track.provenance === "object" ? track.provenance as Record<string, unknown> : {};
     const metadata = provenance.sourceMetadata && typeof provenance.sourceMetadata === "object" ? provenance.sourceMetadata as Record<string, unknown> : {};
@@ -2207,6 +2230,13 @@
                   <div class="compact-track"><TrackList {showProviderCounts} showLibraryStatus libraryMembership={searchLibraryMembership} showUpcomingAvailability={searchMode === "online" && row.sourceId === "youtube"} tracks={[track]} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${providerName} track result`} onPlay={() => playSearchResult(track, row.sourceId, row)} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext ? (item) => onNext(queueSearchTrack(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(queueSearchTrack(item, row)) : undefined} onArtist={onArtistTrack} onAlbum={onTrackAlbum ? (item) => onTrackAlbum(item, searchMode === "library" && row.sourceId === "library") : undefined} onContext={onContext ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={() => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => [providerName, playbackRow.sourceId !== row.sourceId ? `Play from ${sourceName(playbackRow.sourceId)}` : track.provider === "slskd" ? "Download to play" : null, track.releaseDate, track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null].filter(Boolean).join(" · ")} playingTrack={playbackDisplayTrack(playingTrack, playingTrackId, track, alternatives)} bufferingTrack={playbackDisplayTrack(bufferingTrack, bufferingTrackId, track, alternatives)} {playingTrackId} {bufferingTrackId} {paused} /></div>
                   {@const cachedChapterState = chapterState(row)}
                   {@const pendingRecordingCredits = row.sourceId === "musicbrainz" ? recordingCredits[track.providerId] : undefined}
+                  {#if searchMode === "online" && row.sourceId === "youtube" && row.kind === "video" &&
+                    track.provider === "youtube" && validYoutubeDescriptionId(track.providerId)}
+                    {#key identity(row) + ":" + track.providerId}
+                      <YoutubeVideoDescription videoId={track.providerId} title={row.title}
+                        existing={existingVideoDescription(row, track)} lookup={lookupVideoDescription} />
+                    {/key}
+                  {/if}
                   {#if canLookUpChapters(row) && cachedChapterState && typeof cachedChapterState === "object"}
                     <details class="chapter-details" open={Boolean(chapterExpanded[identity(row)])} ontoggle={(event) => { chapterExpanded = { ...chapterExpanded, [identity(row)]: event.currentTarget.open }; }}><summary class="chapter-badge available">Chapters · {cachedChapterState.chapters?.length ?? 0}</summary>
                     {#if chapterExpanded[identity(row)]}<div class="chapter-list">

@@ -12,7 +12,7 @@
   import { hasExplicitSourceLock } from "./lib/source-lock";
   const loadLibraryBrowser = () => import("./LibraryBrowser.svelte").then(module => module.default);
   const loadSubsonicLibrary = () => import("./SubsonicLibrary.svelte").then(module => module.default);
-  import { initialLibraryBrowserState, LIBRARY_ORIGIN_OPTIONS, normalizeLibraryTrackProviderFilter, releaseLibraryEntity, saveCompleteLibraryAlbum, completeLibraryAlbumTrackCount, matchesLibraryCopySource, type LibraryBrowserState, type LibraryEntity } from "./lib/library";
+  import { initialLibraryBrowserState, LIBRARY_ORIGIN_OPTIONS, normalizeLibraryTrackProviderFilter, releaseLibraryEntity, saveCompleteLibraryAlbum, completeLibraryAlbumTrackCount, matchesLibraryCopySource, type LibraryAlbumTarget, type LibraryBrowserState, type LibraryEntity } from "./lib/library";
   import { filePresence } from "./lib/library-availability";
   import { serverLibraryEntityId } from "./lib/subsonic";
   let libraryBrowser = $state<LibraryBrowserState>(initialLibraryBrowserState());
@@ -113,6 +113,14 @@
         const sourceUrl = entry.sourceUrl || (entry.provider === "musicbrainz" ? `https://musicbrainz.org/release/${entry.providerId}` : entry.provider === "discogs" ? `https://www.discogs.com/release/${entry.providerId}` : `https://tracks.monochrome.st/releases/${entry.providerId}`);
         await call("open_external_url", { url: sourceUrl });
       }
+    } else if (entry.kind === "album" && entry.provider === "local") {
+      const ownerRoute = routeRestorationEpoch;
+      const page = await call<{ tracks: Track[] }>("list_library_entity_tracks", {
+        id: entry.id, familyListingId: libraryBrowser.familyListingId, limit: 1, offset: 0,
+      });
+      if (ownerRoute !== routeRestorationEpoch || sourceRoute !== navigationRequest
+          || view !== "library" || libraryBrowser.entity?.id !== libraryEntityId) return;
+      if (page.tracks[0]) await openTrackAlbum(page.tracks[0], { preferLocal: false, allowExternal: false });
     } else await browseArtistProvider(entry.kind === "artist" ? entry.name : entry.artist, "musicbrainz");
   }
   import LibraryCleanup from "./LibraryCleanup.svelte";
@@ -189,7 +197,13 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import AlternativeSourceNotice from "./AlternativeSourceNotice.svelte";
   import WaveformSeek from "./WaveformSeek.svelte";
   import StreamMediaAnalysisSettings from "./StreamMediaAnalysisSettings.svelte";
-  import NowPlayingView from "./NowPlayingView.svelte";
+  let nowPlayingViewLoad: Promise<typeof import("./NowPlayingView.svelte").default> | undefined;
+  function loadNowPlayingView() {
+    return nowPlayingViewLoad ??= import("./NowPlayingView.svelte").then(module => module.default).catch(error => {
+      nowPlayingViewLoad = undefined;
+      throw error;
+    });
+  }
   import { artistFromRecordingInformation, artistRecordingSearchQuery, createTrackArtistInformationLoader } from "./lib/track-information";
   import { createRecordingInformationLoader, type RecordingReleaseInfo } from "./lib/recording-information";
   import DownloadSourceChooser from "./DownloadSourceChooser.svelte";
@@ -249,7 +263,11 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   let showPortableHistory = $state(false);
   let downloadSubmitting = $state(false);
   let downloadFiles = $state<LocalAsset[]>([]);
-  let downloadAssetsByJob = $state<Record<string, LocalAsset>>({});
+  let downloadPresenceByPath = $state.raw(new Map<string, TrackInfoFile>());
+  let visibleDownloadPaths: string[] = [];
+  let pendingDownloadPresence: string[] | null = null;
+  let downloadPresenceReading = false;
+  let downloadJobRefresh: Map<string, DownloadJob> | null = null;
   let autotagReviewAsset = $state<LocalAsset | null>(null);
   let detailAssets = $state<LocalAsset[]>([]);
   let pageFilesByTrack = $state<Record<string, LocalAsset[]>>({});
@@ -266,13 +284,13 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
       ?? filesForTrack(track)[0] ?? null;
   }
   function filesForTrack(track: Track) { return pageFilesByTrack[track.id] ?? detailFilesByTrack[track.id] ?? scopedAssetsByRecording.get(track.id) ?? []; }
-  async function fetchTrackInfoFiles(trackId: string): Promise<import("./lib/types").TrackInfoFile[]> {
+  async function fetchTrackInfoFiles(trackId: string): Promise<TrackInfoFile[]> {
     try {
-      const infoFiles = await call<import("./lib/types").TrackInfoFile[]>("list_track_info_files", { trackId });
+      const infoFiles = await call<TrackInfoFile[]>("list_track_info_files", { trackId });
       if (Array.isArray(infoFiles)) return infoFiles;
     } catch { /* Fall through to legacy list_track_files when the command is unavailable. */ }
     const legacy = await call<LocalAsset[]>("list_track_files", { trackId });
-    return Array.isArray(legacy) ? legacy as import("./lib/types").TrackInfoFile[] : [];
+    return Array.isArray(legacy) ? legacy as TrackInfoFile[] : [];
   }
   async function syncTrackFilesAfterChange(track: Track) {
     invalidateLegacyArtistAssets();
@@ -414,6 +432,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     Candidate,
     Collection,
     DownloadJob,
+    TrackInfoFile,
     Settings, PlaylistContext,
     Dependency,
     LocalAsset,
@@ -443,6 +462,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let nativeArtistComponent = $state<{captureNavigationSnapshot:(key:string)=>string;restoreNavigationSnapshot:(key:string)=>Promise<void>}|undefined>();
   type NativeArtistPageInstance = NonNullable<typeof nativeArtistComponent>;
   const pendingNativeArtistResolvers = new Set<(instance: NativeArtistPageInstance | null) => void>();
+  let pendingArtistOverview: { id: string; navigation: number; profile: Promise<ArtistProfile> } | undefined;
   function captureNativeArtistInstance(instance: unknown) {
     nativeArtistComponent = instance as NativeArtistPageInstance;
     for (const resolve of pendingNativeArtistResolvers) resolve(nativeArtistComponent);
@@ -450,6 +470,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
   function clearNativeArtistInstance() {
     nativeArtistComponent = undefined;
+    pendingArtistOverview = undefined;
     for (const resolve of pendingNativeArtistResolvers) resolve(null);
     pendingNativeArtistResolvers.clear();
   }
@@ -975,7 +996,22 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let persistedMusicDirectory = $state("");
   let automationPermissions = $state({ control: true, manage: false });
   let playerHeight = $state(96);
-  let sidebarWidth = $state(200), infoPanelWidth = $state(340), screenWidth = $state(1440);
+  function readLayoutWidth(kind: "sidebar" | "info", fallback: number) {
+    try {
+      const width = Number(backupStartupReadStorage.getItem(`burrata.layout.${kind}.v1`));
+      const [minimum, maximum] = kind === "sidebar" ? [160, 320] : [280, 420];
+      return width >= minimum && width <= maximum ? width : fallback;
+    } catch { return fallback; }
+  }
+
+  function readSidebarCollapsed(fallback: boolean) {
+    try { return backupStartupReadStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "true"; }
+    catch { return fallback; }
+  }
+
+  let sidebarWidth = $state(readLayoutWidth("sidebar", 200));
+  let infoPanelWidth = $state(readLayoutWidth("info", 340));
+  let screenWidth = $state(1440);
   let sourceCapabilities = $state<Record<string, boolean>>({ soulseek: false, discogs: false });
   type SoulseekConnectionStatus = {
     settings?: { slskd?: { enabled?: boolean; baseUrl?: string } };
@@ -1022,7 +1058,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let autotagJobs = $state<AutotagJob[]>([]), autotagReviewId = $state<string | null>(null);
   let autotagSettings = $state({enabled:true,shazamFallback:true,fpcalcAvailable:false,songrecAvailable:false,acoustidConfigured:false});
 
-  let sidebarCollapsed = $state(false);
+  let sidebarCollapsed = $state(readSidebarCollapsed(false));
   const sidebarNarrow = $derived(screenWidth <= 900);
   const sidebarCompact = $derived(sidebarNarrow || sidebarCollapsed);
 
@@ -1114,9 +1150,18 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const list=chapters.map(ch=>virtualChapterTrack(parent,candidate,ch)).filter((t):t is Track=>Boolean(t));
     try {const registered=desktop()?await Promise.all(list.map(track=>call<Track>("register_chapter_track",{track}))):list;queueArtistTracks(registered,mode);}catch(failure){error=String(failure);}
   }
+  let autotagStateRequest = 0;
   async function loadAutotagState() {
     if(!desktop())return;
-    [autotagSettings,autotagJobs]=await Promise.all([call<typeof autotagSettings>("get_autotag_settings"),call<AutotagJob[]>("get_autotag_jobs")]);
+    const request = ++autotagStateRequest;
+    if (showDownloads) untrack(requestDownloadPresence);
+    const [settings, taggingJobs] = await Promise.all([
+      call<typeof autotagSettings>("get_autotag_settings"),
+      call<AutotagJob[]>("get_autotag_jobs"),
+    ]);
+    if (request !== autotagStateRequest) return;
+    autotagSettings = settings;
+    autotagJobs = taggingJobs;
   }
   $effect(() => {
     if (!backupHydrationReady || !desktop()) return;
@@ -1137,7 +1182,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const isSearchView = () => view === "search";
     if (!isSearchView()) {
       const ownerNavigation = navigationRequest;
-      await navigate("search", false);
+      await navigate("search", false, true, { waitForSearchSources: false });
       if (!isSearchView() || (trackAlbumRequest !== undefined && (trackAlbumRequest !== trackAlbumLookupRequest || navigationRequest !== ownerNavigation + 1))) return;
     }
     clearSearchPanelInstance();
@@ -1285,11 +1330,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     searchReleaseTracks = [];
     searchReleaseRequest++;
   }
-  async function openTrackAlbum(track: Track, { allowExternal = true } = {}) {
+  async function openTrackAlbum(track: Track, { allowExternal = true, preferLocal = true } = {}) {
     if (track.provider === "subsonic" || track.provider === "jellyfin") return openSubsonicTrackScope(track, "album");
     cancelAlbumLookup();
-    const request = ++trackAlbumLookupRequest, ownerNavigation = navigationRequest;
-    const stillOnSourceRoute = () => request === trackAlbumLookupRequest && ownerNavigation === navigationRequest;
+    const request = ++trackAlbumLookupRequest, ownerNavigation = navigationRequest, ownerRoute = routeRestorationEpoch;
+    const stillOnSourceRoute = () => request === trackAlbumLookupRequest && ownerNavigation === navigationRequest && ownerRoute === routeRestorationEpoch;
     let target = trackAlbumTarget(track);
     if (!target) return;
     if (target.kind === "server") return openSubsonicTrackScope(track, "album");
@@ -1318,6 +1363,18 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       if (target.kind === "catalog") {
         await openSearchAlbum(target.release, target.artist, request);
         return;
+      }
+      if (preferLocal && target.kind === "search" && track.provider !== "catalog"
+          && track.assetId && filePresence(track) === "present" && !track.playbackRange) {
+        const albums = await call<LibraryAlbumTarget[]>("list_library_albums_for_track", { listingId: track.id }).catch(() => []);
+        if (!stillOnSourceRoute()) return;
+        if (albums.length === 1) {
+          const [{ entity, familyListingId }] = albums;
+          rememberRoute();
+          libraryBrowser = { ...initialLibraryBrowserState(), tab: "albums", entity, familyListingId };
+          if (view !== "library") await navigate("library", false);
+          return;
+        }
       }
       const sessionRead = () => call<{ running: boolean; spotifyAccountId?: string | null }>("get_managed_provider_session_status").catch(() => null);
       let session: Awaited<ReturnType<typeof sessionRead>> | undefined;
@@ -1409,7 +1466,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     rememberRoute();
     spotifyNavigationSnapshotKey = null;
     spotifyArtistId = ""; spotifyAlbumId = albumId; spotifyArtistSearchFallback = null;
-    activeArtistName = title; activeArtistRef = null; linkedArtistRefs = []; artistProviderOnly = false; activeArtistTrack = null; artistSection = "overview"; artistScroll = 0;
+    activeArtistName = title; activeArtistRef = null; linkedArtistRefs = []; artistProviderOnly = false; activeArtistTrack = null; artistSection = "overview"; restoreArtistScroll(0);
     await navigate("artist", false);
   }
   let importDateFilter = $state("");
@@ -2036,6 +2093,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   type SpotifyArtistSearchFallback = { id: string; title: string; url: string | null; artworkUrl: string | null };
   let spotifyArtistSearchFallback = $state<SpotifyArtistSearchFallback | null>(null);
   let artistScroll = $state(0);
+  // Shared Artist receives a new restore request only when navigating.
+  let artistScrollRestore = $state.raw({ top: 0 });
+
+  function restoreArtistScroll(top: number) {
+    artistScroll = top;
+    artistScrollRestore = { top };
+  }
   let artistSection = $state<"overview" | "releases" | "tracks" | "collaborations" | "local">("overview");
   type Route = { radioStationId?: string; settingsCategory?: SettingsCategory; libraryBrowser?: LibraryBrowserState; searchReleaseSnapshotKey?:string|null; searchNavigationSnapshotKey?:string|null; nativeArtistSnapshotKey?:string|null; spotifyNavigationSnapshotKey?:string|null; directorySnapshot?: DirectoryBrowserSnapshot; directoryLocation?: {rootId:string;relativePath:string}|null; view: View; collectionId: string; provider: string; genreUrl: string; query: string; filter: string; localFilter: "all" | "local" | "not-local" | "missing"; sort: string; descending: boolean; librarySource: string; searchCategory: string; searchMode: typeof searchMode; importId?: string; artistName: string; artistRef: ArtistRef | null; linkedArtistRefs?: readonly ArtistRef[]; artistProviderOnly?: boolean; artistTrack: Track | null; artistSection: typeof artistSection; artistScroll: number; loadedTrackCount?:number; durationMinimum?:string; durationMaximum?:string; spotifyArtistId?:string; spotifyAlbumId?:string; spotifyArtistSearchFallback?: SpotifyArtistSearchFallback | null; remoteOwner?:string; remotePlaylistUrl?:string; chartId?: string; historyQuery?: string; historyProvider?: string; historyStationId?: string; historyFrom?: string; historyTo?: string; historyOrder?: string; historySortField?: TrackSortField; historySortDirection?: SortDirection; historyMinDuration?: string; historyMaxDuration?: string; historyDownloadAvailability?: "all" | "downloaded" | "not-downloaded"; historyLoadedCount?: number; historyScroll?: number; historyFocusedSessionId?: string | null; focusedPlaylistRowKey?: string | null; selected: Track | null; scroll: number };
   type WorkspaceTabState = {
@@ -2390,7 +2454,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     showFullNowPlaying = false;
     const request = navigationRequest;
     rememberRoute();
-    await navigate("search", false);
+    const youtubeReady = availableSources.some(source => source.id === "youtube"
+      && source.enabled === true && source.kinds?.includes("track"));
+    await navigate("search", false, true, { waitForSearchSources: !youtubeReady });
     if (view !== "search" || navigationRequest !== request + 1) return;
     searchNavigationSnapshotKey = null;
     query = searchText;
@@ -3612,11 +3678,15 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       directoryLocation = route.directoryLocation ? {...route.directoryLocation} : null;
       if (route.view === "directory-browser") directoryBrowserVisited = true;
       collectionId = route.collectionId; provider = route.provider; genreUrl = route.genreUrl; query = route.query;
-      spotifyArtistId=route.spotifyArtistId??""; spotifyAlbumId=route.spotifyAlbumId??""; spotifyArtistSearchFallback=route.spotifyArtistSearchFallback??null; remoteOwner=route.remoteOwner??""; remotePlaylistUrl=route.remotePlaylistUrl??""; historyQuery=route.historyQuery??""; historyProvider=route.historyProvider??""; historyStationId=route.historyStationId??""; historyFrom=route.historyFrom??""; historyTo=route.historyTo??""; historyOrder=route.historyOrder??"newest"; historySortField=route.historySortField??"sourceOrder"; historySortDirection=route.historySortDirection??"desc"; historyMinDuration=route.historyMinDuration??""; historyMaxDuration=route.historyMaxDuration??""; historyDownloadAvailability=route.historyDownloadAvailability??"all"; historyScroll=route.historyScroll??0; historyFocusedSessionId=route.historyFocusedSessionId??null; focusedPlaylistRowKey=route.focusedPlaylistRowKey??null; const historyRestoreSignature = route.view === "history" ? JSON.stringify(historySearchOptions()) : null; activeArtistName = route.artistName; activeArtistRef = route.artistRef; linkedArtistRefs = route.linkedArtistRefs ?? []; artistProviderOnly = route.artistProviderOnly ?? false; activeArtistTrack = route.artistTrack; artistSection = route.artistSection; artistScroll = route.artistScroll; librarySource = route.librarySource; searchCategory = route.searchCategory; searchMode = route.searchMode; albumQuery = route.query;
+      spotifyArtistId=route.spotifyArtistId??""; spotifyAlbumId=route.spotifyAlbumId??""; spotifyArtistSearchFallback=route.spotifyArtistSearchFallback??null; remoteOwner=route.remoteOwner??""; remotePlaylistUrl=route.remotePlaylistUrl??""; historyQuery=route.historyQuery??""; historyProvider=route.historyProvider??""; historyStationId=route.historyStationId??""; historyFrom=route.historyFrom??""; historyTo=route.historyTo??""; historyOrder=route.historyOrder??"newest"; historySortField=route.historySortField??"sourceOrder"; historySortDirection=route.historySortDirection??"desc"; historyMinDuration=route.historyMinDuration??""; historyMaxDuration=route.historyMaxDuration??""; historyDownloadAvailability=route.historyDownloadAvailability??"all"; historyScroll=route.historyScroll??0; historyFocusedSessionId=route.historyFocusedSessionId??null; focusedPlaylistRowKey=route.focusedPlaylistRowKey??null; const historyRestoreSignature = route.view === "history" ? JSON.stringify(historySearchOptions()) : null; activeArtistName = route.artistName; activeArtistRef = route.artistRef; linkedArtistRefs = route.linkedArtistRefs ?? []; artistProviderOnly = route.artistProviderOnly ?? false; activeArtistTrack = route.artistTrack; artistSection = route.artistSection; restoreArtistScroll(route.artistScroll); librarySource = route.librarySource; searchCategory = route.searchCategory; searchMode = route.searchMode; albumQuery = route.query;
       restoringNativeArtistSnapshot = route.view === "artist" && !route.spotifyArtistId && !route.spotifyAlbumId && Boolean(route.nativeArtistSnapshotKey);
-      await navigate(route.view, false, !fromWorkspaceTab);
-      let restoredControlsMatch = () => true;
-      const restoreIsCurrent = () => restoredControlsMatch() && restorationEpoch === routeRestorationEpoch && navigationRequest === expectedNavigationRequest && view === route.view && collectionId === route.collectionId && provider === route.provider;
+      const localRoute = showsLocalTrackTable(route.view) ? route : undefined;
+      const navigation = navigate(route.view, false, !fromWorkspaceTab, { localRoute });
+      const restoredOptions = localRoute && JSON.stringify(localPageOptions());
+      const restoreIsCurrent = () => restorationEpoch === routeRestorationEpoch && navigationRequest === expectedNavigationRequest
+        && view === route.view && collectionId === route.collectionId && provider === route.provider
+        && (!restoredOptions || JSON.stringify(localPageOptions()) === restoredOptions);
+      await navigation;
       if (!restoreIsCurrent()) return false;
       if (route.view === "artist" && !route.spotifyArtistId && !route.spotifyAlbumId && route.nativeArtistSnapshotKey) {
         const readyArtistPage=await waitForNativeArtistInstance();
@@ -3662,14 +3732,16 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         await tick();
       }
       if (!restoreIsCurrent()) return false;
-      durationMinimum=route.durationMinimum??"";durationMaximum=route.durationMaximum??"";filter = appliedFilter = route.filter; localFilter = route.localFilter; sort = route.sort; descending = route.descending; selected = route.selected;
-      if(["library","favorites","collections"].includes(route.view)) {
-        const restoredOptions = JSON.stringify(localPageOptions());
-        restoredControlsMatch = () => JSON.stringify(localPageOptions()) === restoredOptions;
-        await tick();
-        if (!restoreIsCurrent()) return false;
-        await loadLocalPage();
-        if (!restoreIsCurrent()) return false;
+      if (!localRoute) {
+        durationMinimum = route.durationMinimum ?? "";
+        durationMaximum = route.durationMaximum ?? "";
+        filter = appliedFilter = route.filter;
+        localFilter = route.localFilter;
+        sort = route.sort;
+        descending = route.descending;
+        selected = route.selected;
+      }
+      if (localRoute) {
         const target=route.loadedTrackCount??200;
         while(restoreIsCurrent()&&tracks.length<target&&tracks.length<localPageTotal){const before=tracks.length;await loadLocalPage(true);if(!restoreIsCurrent()||tracks.length<=before)break;}
       }
@@ -3849,7 +3921,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if (!profileUrl) { error = "This Spotify creator link is not a valid public user profile URL."; return; }
     rememberRoute();
     spotifyArtistId = ""; spotifyAlbumId = ""; spotifyArtistSearchFallback = null;
-    activeArtistName = ""; activeArtistRef = null; linkedArtistRefs = []; activeArtistTrack = null; artistSection = "overview"; artistScroll = 0;
+    activeArtistName = ""; activeArtistRef = null; linkedArtistRefs = []; activeArtistTrack = null; artistSection = "overview"; restoreArtistScroll(0);
     collectionId = ""; activeBrowserImport = null; chart = null; tracks = [];
     provider = "spotify"; remoteOwner = profileUrl; remotePlaylistUrl = "";
     await navigate("source-browser", false);
@@ -4563,8 +4635,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   const currentTagJob = $derived(autotagJobs.find(job=>job.assetId===autotagReviewId));
   const currentTagAsset = $derived(autotagReviewAsset?.id===autotagReviewId ? autotagReviewAsset : assets.find(asset=>asset.id===autotagReviewId));
   const downloadTagStatuses = $derived.by(()=>Object.fromEntries(jobs.flatMap(job=>{
-    const asset=downloadAssetsByJob[job.id] ?? assets.find(item=>item.path===job.outputPath);if(!asset)return[];
-    const tagging=autotagJobs.find(item=>item.assetId===asset.id);if(!tagging)return[];
+    const asset = job.outputPath ? downloadPresenceByPath.get(job.outputPath) : undefined;
+    if (asset?.presence !== "present" || !asset.hash) return [];
+    const tagging=autotagJobs.find(item=>item.assetId===asset.id && item.inputHash===asset.hash);if(!tagging)return[];
     const status=tagging.status;
     const review=["review","approved","no_match","failed","retry","recognition_applied"].includes(status);
     const label=status==="recognition_applied"?"Recognized tags applied": ["applied","completed"].includes(status)?"Tagged":status==="review"||status==="approved"?"Needs review":status==="no_match"?"No catalog match":status==="failed"?"Tagging failed":status==="retry"?"Retrying tag lookup":status==="disabled"?"Automatic tagging off":"Tagging…";
@@ -4773,7 +4846,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   function saveViewContext() {
     contexts.set(activeContext, { tracks, selected, filter, sort, descending, scroll: table?.scrollTop ?? 0 });
   }
-  async function navigate(next: View, recordRoute = true, cacheCurrent = true) {
+  async function navigate(next: View, recordRoute = true, cacheCurrent = true,
+    { waitForSearchSources = true, localRoute }: { waitForSearchSources?: boolean; localRoute?: Route } = {},
+  ) {
     downloadsRedownloadConfirmation = null;
     cancelAlbumLookup();
     if (recordRoute && (next !== view || !["library", "favorites", "history", "downloads", "settings"].includes(next))) rememberRoute();
@@ -4798,19 +4873,25 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     checked = [];
     mergeConfirmed = false;
     tracks = cached?.tracks ?? [];
-    selected = cached?.selected ?? null;
+    selected = localRoute ? localRoute.selected : cached?.selected ?? null;
     memberships = [];
     membershipTrackId = "";
     membershipLoading = false;
     membershipError = "";
     if (selected) void loadMemberships(selected, selectionRequest);
-    filter = appliedFilter = cached?.filter ?? "";
-    localFilter = "all";
-    sort = cached?.sort ?? "rank";
-    descending = cached?.descending ?? false;
+    filter = appliedFilter = localRoute?.filter ?? cached?.filter ?? "";
+    localFilter = localRoute?.localFilter ?? "all";
+    sort = localRoute?.sort ?? cached?.sort ?? "rank";
+    descending = localRoute?.descending ?? cached?.descending ?? false;
+    if (localRoute) {
+      durationMinimum = localRoute.durationMinimum ?? "";
+      durationMaximum = localRoute.durationMaximum ?? "";
+    }
     const request = ++navigationRequest;
-    if (next === "search" && desktop())
-      await refreshSearchSources(() => request === navigationRequest && view === "search");
+    if (next === "search" && desktop()) {
+      const sources = refreshSearchSources(() => request === navigationRequest && view === "search");
+      if (waitForSearchSources) await sources;
+    }
     if (next !== "history") historyRequest++;
     if (showsLocalTrackTable(next))
       await run(async () => {
@@ -5677,8 +5758,54 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     }
   }
   const visibleSummaryTrackId = $derived(showPlayingInfo ? (infoTrack ?? playingTrack)?.id ?? null : null);
-  let trackInfoFiles = $state<{ trackId: string; files: import("./lib/types").TrackInfoFile[] } | null>(null);
+  let trackInfoFiles = $state<{ trackId: string; files: TrackInfoFile[] } | null>(null);
   let trackInfoFileRevision = $state(0);
+  let trackInfoFileOwner: { trackId: string; pendingAutotag: Set<string> } | null = null;
+
+  async function refreshTrackInfoAfterAutotag(job: AutotagJob) {
+    const visibleTrack = showPlayingInfo ? (infoTrack ?? playingTrack) : null;
+    const owner = trackInfoFileOwner;
+    if (!visibleTrack || owner?.trackId !== visibleTrack.id || !job?.assetId ||
+        (job.status !== "applied" && job.status !== "recognition_applied")) return;
+    const loaded = trackInfoFiles?.trackId === owner.trackId ? trackInfoFiles.files : null;
+    const files = loaded && (loaded.length || !visibleTrack.playbackRange) ? loaded : filesForTrack(visibleTrack);
+    const known = files.some(file => file.id === job.assetId) || (!loaded && visibleTrack.assetId === job.assetId);
+    if (!known) {
+      if (!job.inputHash) return;
+      const key = JSON.stringify([job.assetId, job.inputHash]);
+      if (owner.pendingAutotag.has(key)) return;
+      owner.pendingAutotag.add(key);
+      try {
+        const asset = await call<LocalAsset | null>("get_asset_by_id", { assetId: job.assetId });
+        if (asset?.id !== job.assetId || asset.recordingId !== owner.trackId || asset.hash !== job.inputHash) return;
+      } catch {
+        return;
+      } finally {
+        owner.pendingAutotag.delete(key);
+      }
+    }
+    invalidateTrackInfoFiles(owner);
+  }
+
+  async function refreshTrackInfoAfterPublication(outputPath: string) {
+    const owner = trackInfoFileOwner;
+    if (!owner || owner.trackId !== visibleSummaryTrackId || !scopedAssetCommandsSupported) return;
+    try {
+      const assets = await call<LocalAsset[]>("list_assets_for_paths", { paths: [outputPath] });
+      if (assets.some(asset => asset.path === outputPath &&
+          (asset.recordingId === owner.trackId || asset.track.id === owner.trackId))) {
+        invalidateTrackInfoFiles(owner);
+      }
+    } catch {
+      // Publication is a refresh cue only when the scoped Store lookup confirms ownership.
+    }
+  }
+
+  function invalidateTrackInfoFiles(owner: NonNullable<typeof trackInfoFileOwner>) {
+    if (trackInfoFileOwner !== owner || visibleSummaryTrackId !== owner.trackId) return;
+    trackInfoFileOwner = null;
+    trackInfoFileRevision++;
+  }
   async function locateTrackInfoFile(track: Track, assetId: string) {
     await run(async () => {
       const paths = await call<string[]>("pick_import_audio_sources", { sourceKind: "files" });
@@ -5827,11 +5954,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     void trackInfoFileRevision;
     trackInfoFiles = null;
     if (!trackId || !desktop()) return;
-    let current = true;
+    const owner = { trackId, pendingAutotag: new Set<string>() };
+    trackInfoFileOwner = owner;
     void fetchTrackInfoFiles(trackId)
-      .then(files => { if (current) trackInfoFiles = { trackId, files }; })
+      .then(files => {
+        if (trackInfoFileOwner === owner && visibleSummaryTrackId === trackId) trackInfoFiles = { trackId, files };
+      })
       .catch(() => {});
-    return () => { current = false; };
+    return () => { if (trackInfoFileOwner === owner) trackInfoFileOwner = null; };
   });
 
   $effect(() => {
@@ -5941,7 +6071,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     rememberRoute();
     spotifyArtistId = ""; spotifyAlbumId = "";
     spotifyArtistSearchFallback = null;
-    artistSection = "overview"; artistScroll = 0;
+    artistSection = "overview"; restoreArtistScroll(0);
     activeArtistTrack = track;
     activeArtistName = name;
     activeArtistRef = null; linkedArtistRefs = []; artistProviderOnly = false;
@@ -6152,9 +6282,15 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     activeArtistTrack = null;
     activeArtistName = name;
     artistProviderOnly = providerOnly;
-    artistSection = initialSection; artistScroll = 0;
+    artistSection = initialSection; restoreArtistScroll(0);
     activeArtistRef = artist;
     linkedArtistRefs = linked;
+    pendingArtistOverview = undefined;
+    if (initialSection === "overview" && artist.provider === "musicbrainz" && !nativeArtistComponent && desktop()) {
+      const profile = getArtistProfile(artist);
+      void profile.catch(() => {}); // The lazy page handles this rejection when it mounts.
+      pendingArtistOverview = { id: artist.id, navigation: navigationRequest + 1, profile };
+    }
     await navigate("artist", false);
   }
   $effect(() => {
@@ -6498,6 +6634,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         await runArtistSuggestions(query, [source("spotify", session.spotifyAccountId)], signal, (_, rows) => publish(rows));
       })(),
     ]);
+  }
+  function getArtistPageProfile(artist: ArtistRef) {
+    const pending = pendingArtistOverview;
+    if (pending?.navigation === navigationRequest && artist.provider === "musicbrainz" && pending.id === artist.id) {
+      pendingArtistOverview = undefined;
+      return pending.profile;
+    }
+    return getArtistProfile(artist);
   }
   async function getArtistProfile(artist: ArtistRef): Promise<ArtistProfile> {
     if (artist.provider === "spotify") {
@@ -7332,7 +7476,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           outputProfile,
         },
       });
-      jobs = [job, ...jobs.filter((item) => item.id !== job.id)];
+      rememberDownloadJob(job);
       setNotice("Added to download queue.");
       downloadRequest++;
       downloadTrack = null;
@@ -7362,6 +7506,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       if (completeLibraryAlbumTrackCount(items, release.trackCount) === null) throw new Error("The complete Bandcamp tracklist is required.");
       const queue = (tracks: Track[]) => queueSelected(tracks, onReceipt, { bandcampRelease: typedBandcampRelease(release) });
       return onReceipt ? queue(items) : queueAlbumWithOwnership(items, queue);
+    }
+    if (release.release.provider !== "bandcamp" && completeLibraryAlbumTrackCount(items, release.trackCount) === null) {
+      throw new Error("The complete album tracklist is required.");
     }
     const queue = (tracks: Track[]) => queueSelected(tracks, onReceipt, preferredProvider);
     return onReceipt ? queue(items) : queueAlbumWithOwnership(items, queue);
@@ -7541,7 +7688,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
               outputProfile: profile,
             },
           });
-          jobs = [job, ...jobs.filter((j) => j.id !== job.id)];
+          rememberDownloadJob(job);
           queued++;
           receipt.queuedJobs.push({index:i,trackId:track.id,jobId:job.id});receipt.completedCount=i+1;await onReceipt?.(receipt);
         } catch (e) {
@@ -7628,22 +7775,80 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   const mainSortAvailability = $derived(["library", "favorites", "collections"].includes(view)
     ? localSortAvailabilityPending ? allTrackSortFieldsAvailable() : localSortAvailability ?? (localPageLoading || localPageTotal > tracks.length ? allTrackSortFieldsAvailable() : trackSortAvailability(tracks))
     : trackSortAvailability(tracks));
-  async function refreshJobs() {
-    await run(async () => {
-      jobs = await call<DownloadJob[]>("list_jobs");
-      const paths = [...new Set(jobs.map(job => job.outputPath).filter((path): path is string => Boolean(path)))];
-      const files: LocalAsset[] = [];
-      if (scopedAssetCommandsSupported) {
-        try { for (let index = 0; index < paths.length; index += 200) files.push(...await call<LocalAsset[]>("list_assets_for_paths", { paths: paths.slice(index, index + 200) })); }
-        catch (failure) {
-          if (!isUnknownAssetCommand(failure)) throw failure;
-          scopedAssetCommandsSupported = false;
-          files.push(...(await call<LocalAsset[]>("list_assets")).filter(asset => paths.includes(asset.path)));
+  type DownloadsPresence = { trackId: string; localAvailability: "available" | "missing"; assetId: string; localPath: string | null };
+
+  function setVisibleDownloadPaths(paths: string[]) {
+    if (paths.length === visibleDownloadPaths.length &&
+        paths.every((path, index) => path === visibleDownloadPaths[index])) return;
+    visibleDownloadPaths = paths;
+    const visible = new Set(paths);
+    downloadPresenceByPath = new Map([...downloadPresenceByPath].filter(([path]) => visible.has(path)));
+    requestDownloadPresence();
+  }
+
+  $effect(() => {
+    if (!showDownloads) untrack(() => {
+      pendingDownloadPresence = null;
+      setVisibleDownloadPaths([]);
+    });
+  });
+
+  function requestDownloadPresence() {
+    if (!desktop() || !showDownloads) return;
+    pendingDownloadPresence = visibleDownloadPaths;
+    if (!downloadPresenceReading) void readDownloadPresence();
+  }
+
+  async function readDownloadPresence() {
+    downloadPresenceReading = true;
+    try {
+      while (pendingDownloadPresence) {
+        const paths = pendingDownloadPresence;
+        pendingDownloadPresence = null;
+        const checked = new Map<string, TrackInfoFile>();
+        try {
+          for (let index = 0; index < paths.length; index += 200) {
+            const rows = await call<TrackInfoFile[]>("list_asset_presence_for_paths", {
+              paths: paths.slice(index, index + 200),
+            });
+            if (paths !== visibleDownloadPaths || pendingDownloadPresence) break;
+            for (const row of rows) checked.set(row.path, row);
+          }
+        } catch {
+          // Unverified or unavailable evidence cannot qualify a badge.
         }
-      } else files.push(...(await call<LocalAsset[]>("list_assets")).filter(asset => paths.includes(asset.path)));
-      const byPath = new Map<string, LocalAsset>();
-      for (const asset of files) if (!byPath.has(asset.path)) byPath.set(asset.path, asset);
-      downloadAssetsByJob = Object.fromEntries(jobs.flatMap(job => { const asset = job.outputPath ? byPath.get(job.outputPath) : undefined; return asset ? [[job.id, asset]] : []; }));
+        if (showDownloads && paths === visibleDownloadPaths && !pendingDownloadPresence) {
+          downloadPresenceByPath = checked;
+        }
+      }
+    } finally {
+      downloadPresenceReading = false;
+    }
+  }
+
+  function rememberDownloadJob(job: DownloadJob) {
+    downloadJobRefresh?.set(job.id, job);
+    jobs = jobs.some(item => item.id === job.id)
+      ? jobs.map(item => item.id === job.id ? job : item)
+      : [job, ...jobs];
+  }
+
+  async function refreshJobs() {
+    const updates = new Map<string, DownloadJob>();
+    downloadJobRefresh = updates;
+    await run(async () => {
+      try {
+        const snapshot = await call<DownloadJob[]>("list_jobs");
+        if (downloadJobRefresh !== updates) return;
+        const snapshotIds = new Set(snapshot.map(job => job.id));
+        jobs = [
+          ...jobs.filter(job => updates.has(job.id) && !snapshotIds.has(job.id)),
+          ...snapshot.map(job => updates.get(job.id) ?? job),
+        ];
+        requestDownloadPresence();
+      } finally {
+        if (downloadJobRefresh === updates) downloadJobRefresh = null;
+      }
     });
   }
   async function openAutotagReview(assetId: string) {
@@ -8194,7 +8399,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     downloadsPageCheckRunning = true;
     const request = localPageRequest;
     try {
-      const values = await call<{ trackId: string; localAvailability: "available" | "missing"; assetId: string; localPath: string | null }[]>("check_downloads_page", { trackIds: ids });
+      const values = await call<DownloadsPresence[]>("check_downloads_page", { trackIds: ids });
       if (!Array.isArray(values) || request !== localPageRequest || view !== "collections"
           || collectionId !== DOWNLOADS_PLAYLIST_ID || !downloadsWindowVisible()) return;
       const byId = new Map(values.map(value => [value.trackId, value]));
@@ -8678,8 +8883,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       const controls = consumeStartupPlaybackControls(backupStartupReadStorage);
       if (controls) { volume = controls.volume; shuffleEnabled = controls.shuffle; }
     } catch { /* Keep the last in-memory/default controls if storage is unavailable. */ }
-    try { sidebarCollapsed = backupStartupReadStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "true"; } catch {}
-    try {const left=Number(backupStartupReadStorage.getItem("burrata.layout.sidebar.v1"));if(left>=160&&left<=320)sidebarWidth=left;const right=Number(backupStartupReadStorage.getItem("burrata.layout.info.v1"));if(right>=280&&right<=420)infoPanelWidth=right;}catch{}
+    sidebarCollapsed = readSidebarCollapsed(sidebarCollapsed);
+    sidebarWidth = readLayoutWidth("sidebar", sidebarWidth);
+    infoPanelWidth = readLayoutWidth("info", infoPanelWidth);
     let frontendListenersReady = false;
     const publishFrontendReady = () => {
       if (disposed || !frontendListenersReady || !playbackControlsOwned) return;
@@ -8941,8 +9147,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       });
 
       let activeUiNavigationRequest: string | null = null;
+      let navigationContentObserver: MutationObserver | undefined;
+      extraListeners.push(() => navigationContentObserver?.disconnect());
       const navigationListenerReady = register<{requestId:string;target:{kind:"view";view:"library"|"favorites"|"history"|"downloads"|"settings"|"radio";settingsCategory?:SettingsCategory;settingsControl?:string;settingsTarget?:string;libraryTab?:LibraryBrowserState["tab"];composerKey?:string;composerName?:string;workKey?:string}|{kind:"catalog_artist";catalogArtist:ArtistRef;catalogArtistSection?:"overview"|"releases"|"tracks"}|{kind:"catalog_release";catalogArtist:ArtistRef;catalogRelease:ArtistRef}|{kind:"spotify_artist";spotifyArtistId:string}|{kind:"spotify_profile";spotifyProfileId:string}|{kind:"spotify_playlist";spotifyPlaylistId:string}|{kind:"local_playlist";collectionId:string}|{kind:"history";historyDirection:"back"|"forward"}}>("automation-ui-navigation", request => {
+        navigationContentObserver?.disconnect();
         activeUiNavigationRequest = request.requestId;
+        const routeStartMs = performance.now();
+        let firstContentMs: number | undefined;
         const target = request.target;
         const destination = target.kind === "catalog_artist" ? (target.catalogArtist?.id ?? "") : target.kind === "catalog_release" ? (target.catalogRelease?.id ?? "") : target.kind === "view" ? target.view : target.kind === "spotify_artist" ? target.spotifyArtistId : target.kind === "spotify_profile" ? target.spotifyProfileId : target.kind === "spotify_playlist" ? target.spotifyPlaylistId : target.kind === "local_playlist" ? target.collectionId : target.historyDirection;
         const historyStack = target.kind === "history" ? (target.historyDirection === "back" ? backRoutes : forwardRoutes) : [];
@@ -8953,6 +9164,97 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         let expectedNavigation = before + 1;
         let loadedLocalPlaylistSnapshot:ReturnType<typeof localPlaylistSnapshot>|undefined;
         let classicalTarget:ResolvedClassicalTarget|null=null;
+        const beforeRestoration = routeRestorationEpoch;
+        const beforeRelease = searchReleaseRequest;
+        let restoredHistoryContent = false;
+        const main = document.querySelector<HTMLElement>("#main-content");
+        const destinationShell = () => {
+          switch (view) {
+            case "artist": return spotifyArtistId || spotifyAlbumId ? ".spotify-artist" : ".artist-page";
+            case "charts":
+            case "collections":
+            case "favorites": return ".workspace .track-area";
+            case "directory-browser": return ".directory-browser";
+            case "downloads": return "section.queue";
+            case "history": return ".history-page";
+            case "library": return mediaServerScope ? ".subsonic-library"
+              : libraryBrowser.tab !== "tracks" || libraryBrowser.entity ? ".library-browser"
+              : ".workspace .track-area";
+            case "radio": return ".radio-page";
+            case "search": return searchRelease ? ".release-view" : ".search-panel";
+            case "settings": return "section.settings";
+            case "source-browser": return remotePlaylistUrl ? ".remote-playlist-detail"
+              : provider === "spotify" || provider === "youtube"
+                ? remoteOwner ? ".remote-playlists" : ".provider-search-fallback"
+                : ".presets";
+            default: return null;
+          }
+        };
+        const markFirstContent = () => {
+          if (firstContentMs !== undefined || disposed || activeUiNavigationRequest !== request.requestId ||
+              !main?.isConnected || main.dataset.view !== targetView || view !== targetView ||
+              showFullNowPlaying || showFullscreenLyrics) return;
+          const selector = destinationShell();
+          const shell = selector && main.querySelector(selector);
+          if (!shell || shell.closest("[hidden], [inert]")) return;
+          switch (target.kind) {
+            case "view":
+              if (target.settingsCategory !== undefined && settingsCategory !== target.settingsCategory) return;
+              if (target.libraryTab === undefined && navigationRequest === before) return;
+              if (target.libraryTab !== undefined && (libraryBrowser.tab !== target.libraryTab || libraryBrowser.entity)) return;
+              if ((target.composerKey !== undefined || target.composerName !== undefined || target.workKey !== undefined) &&
+                  (!classicalTarget || libraryBrowser.composerKey !== classicalTarget.composer.key ||
+                   (libraryBrowser.workKey ?? null) !== (classicalTarget.work?.key ?? null))) return;
+              break;
+            case "catalog_artist":
+              if (activeArtistRef?.provider !== target.catalogArtist?.provider || activeArtistRef?.id !== target.catalogArtist?.id ||
+                  artistSection !== (target.catalogArtistSection ?? "overview") || spotifyArtistId || spotifyAlbumId) return;
+              break;
+            case "catalog_release":
+              if (searchReleaseRequest === beforeRelease ||
+                  searchRelease?.release.provider !== target.catalogRelease?.provider ||
+                  searchRelease?.release.id !== target.catalogRelease?.id) return;
+              break;
+            case "spotify_artist":
+              if (spotifyArtistId !== target.spotifyArtistId || spotifyAlbumId) return;
+              break;
+            case "spotify_profile":
+              if (remoteOwner !== normalizeSpotifyUserProfileUrl(`https://open.spotify.com/user/${encodeURIComponent(target.spotifyProfileId)}`) ||
+                  remotePlaylistUrl || provider !== "spotify" || navigationRequest === before) return;
+              break;
+            case "spotify_playlist":
+              if (provider !== "spotify" || remotePlaylistUrl !== `https://open.spotify.com/playlist/${target.spotifyPlaylistId}`) return;
+              break;
+            case "local_playlist":
+              if (collectionId !== target.collectionId || activeBrowserImport) return;
+              break;
+            case "history":
+              if (!historyRoute || routeRestorationEpoch !== beforeRestoration + 1 ||
+                  collectionId !== historyRoute.collectionId || provider !== historyRoute.provider) return;
+              if (historyRoute.importId && (!restoredHistoryContent || activeBrowserImport?.id !== historyRoute.importId)) return;
+              if (historyRoute.chartId && (!restoredHistoryContent || chart?.id !== historyRoute.chartId)) return;
+              if (historyRoute.view === "source-browser" &&
+                  (remoteOwner !== (historyRoute.remoteOwner ?? "") || remotePlaylistUrl !== (historyRoute.remotePlaylistUrl ?? ""))) return;
+              if (historyRoute.view === "artist" &&
+                  (!restoredHistoryContent || spotifyArtistId !== (historyRoute.spotifyArtistId ?? "") ||
+                   spotifyAlbumId !== (historyRoute.spotifyAlbumId ?? "") ||
+                   activeArtistRef?.provider !== historyRoute.artistRef?.provider ||
+                   activeArtistRef?.id !== historyRoute.artistRef?.id || artistSection !== historyRoute.artistSection)) return;
+              if (historyRoute.view === "search" &&
+                  (historyRoute.searchReleaseSnapshotKey || historyRoute.searchNavigationSnapshotKey) &&
+                  (!restoredHistoryContent || searchNavigationSnapshotKey?.startsWith("expired:"))) return;
+              if (historyRoute.view === "directory-browser" && historyRoute.directorySnapshot && !restoredHistoryContent) return;
+              break;
+          }
+          firstContentMs = performance.now();
+          observer?.disconnect();
+        };
+        const observer = main && typeof MutationObserver !== "undefined"
+          ? new MutationObserver(markFirstContent)
+          : undefined;
+        navigationContentObserver = observer;
+        if (main) observer?.observe(main, { childList: true, subtree: true, characterData: true, attributes: true });
+
         void (async () => {
           try {
             if (hasSettingsControl && (target.kind !== "view" || target.view !== "settings" || target.settingsCategory !== "playback" || target.settingsControl !== "playbackStartupTimeout")) throw new Error("invalid settings control");
@@ -9045,7 +9347,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
               if(searchRelease?.release.provider!==releaseRef.provider||searchRelease.release.id!==releaseRef.id||searchReleaseBusy||!searchReleaseTracks.length)throw new Error("Catalog release did not finish loading");
             } else if (target.kind === "spotify_artist") {
               if (!/^[A-Za-z0-9]{22}$/.test(target.spotifyArtistId)) throw new Error("invalid target");
-              spotifyNavigationSnapshotKey=null;spotifyArtistId = target.spotifyArtistId; spotifyAlbumId = ""; spotifyArtistSearchFallback = null; activeArtistName = ""; artistScroll = 0;
+              spotifyNavigationSnapshotKey=null;spotifyArtistId = target.spotifyArtistId; spotifyAlbumId = ""; spotifyArtistSearchFallback = null; activeArtistName = ""; restoreArtistScroll(0);
               await navigate("artist");
             } else if (target.kind === "spotify_profile") {
               const profileUrl = normalizeSpotifyUserProfileUrl(`https://open.spotify.com/user/${encodeURIComponent(target.spotifyProfileId)}`);
@@ -9064,8 +9366,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
               loadedLocalPlaylistSnapshot=localPlaylistSnapshot(items);
             } else {
               if (!historyRoute || !["back","forward"].includes(target.historyDirection)) throw new Error("History destination unavailable");
-              const beforeRestoration = routeRestorationEpoch;
               if (!await travelRoute(target.historyDirection)) throw new Error("History restoration did not finish");
+              restoredHistoryContent = true;
               expectedNavigation = navigationRequest;
               if (routeRestorationEpoch !== beforeRestoration + 1 || collectionId !== historyRoute.collectionId || provider !== historyRoute.provider || (view === "source-browser" && remotePlaylistUrl !== (historyRoute.remotePlaylistUrl ?? ""))) throw new Error("History restoration was superseded");
             }
@@ -9116,12 +9418,19 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             // Route completion is not proof that remote content has loaded.
             const albumSnapshot=target.kind==="catalog_release"?searchReleaseComponent?.captureLoadedAlbumSnapshot():undefined;
             if(target.kind==="catalog_release"&&(!albumSnapshot?.loaded||albumSnapshot.trackCount!==searchReleaseTracks.length))throw new Error("Loaded catalog release changed before completion");
+            if (observer) markFirstContent();
+            const navigationTimings = firstContentMs === undefined
+              ? undefined
+              : { routeStartMs, firstContentMs, settledMs: performance.now() };
             activeUiNavigationRequest = null;
-            void call("automation_ui_navigation_complete", {requestId:request.requestId,destination,status:"complete",...(albumSnapshot?{releaseRevision:albumSnapshot.revision,trackCount:albumSnapshot.trackCount}:{}),...(loadedLocalPlaylistSnapshot?{collectionRevision:loadedLocalPlaylistSnapshot.revision,trackCount:loadedLocalPlaylistSnapshot.trackCount}:{}),...(classicalTarget?{classicalPage:classicalPageReceipt(classicalTarget)}:{})}).catch(()=>{});
+            void call("automation_ui_navigation_complete", {requestId:request.requestId,destination,status:"complete",...(navigationTimings?{navigationTimings}:{}),...(albumSnapshot?{releaseRevision:albumSnapshot.revision,trackCount:albumSnapshot.trackCount}:{}),...(loadedLocalPlaylistSnapshot?{collectionRevision:loadedLocalPlaylistSnapshot.revision,trackCount:loadedLocalPlaylistSnapshot.trackCount}:{}),...(classicalTarget?{classicalPage:classicalPageReceipt(classicalTarget)}:{})}).catch(()=>{});
           } catch {
             if (disposed || activeUiNavigationRequest !== request.requestId) return;
             activeUiNavigationRequest = null;
             void call("automation_ui_navigation_complete", {requestId:request.requestId,destination,status:"failed"}).catch(()=>{});
+          } finally {
+            observer?.disconnect();
+            if (navigationContentObserver === observer) navigationContentObserver = undefined;
           }
         })();
       });
@@ -9158,7 +9467,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           await call("automation_layout_complete",{requestId:`local-playlist-download:${request.operationId}`,layout:receipt}).catch(()=>{});
         })();
       });
-      register<{requestId:string}>("automation-ui-navigation-cancelled", request => { if(activeUiNavigationRequest===request.requestId)activeUiNavigationRequest=null; });
+      register<{requestId:string}>("automation-ui-navigation-cancelled", request => {
+        if (activeUiNavigationRequest !== request.requestId) return;
+        navigationContentObserver?.disconnect();
+        navigationContentObserver = undefined;
+        activeUiNavigationRequest = null;
+      });
       const queueUiListenerReady=register<{requestId:string;action:QueueUiAction;context:{generation:number;queueRevision:number;entryId:string;trackId:string;rowCount:number}}>("automation-queue-ui",request=>{
         if(disposed||!/^queue-ui:[0-9a-f-]{36}$/.test(request?.requestId??""))return;
         if(queueUiController){void call("automation_layout_complete",{requestId:request.requestId,layout:{protocolVersion:1,action:request.action.action,dispatched:false,syntheticEvents:true,trustedGesture:false,movePending:true,selectedIndices:[],focusedIndex:null,rowCount:Math.min(200,queueTracks.length),errorCode:"busy",acknowledgedMoves:[],mutationState:"unchanged"}}).catch(()=>{});return;}
@@ -9191,6 +9505,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         void tick().then(async () => {
           if (request.panel === "lyrics") await tick();
           const expanded = request.panel === "now-playing" || request.panel === "now-playing-details";
+          if (expanded && showFullNowPlaying && playingTrack) {
+            await loadNowPlayingView().catch(() => undefined);
+            await tick();
+          }
+          if (disposed) return;
           const view = document.querySelector<HTMLElement>(".now-playing-view");
           const cards = view?.querySelector(".cards");
           if (request.panel === "now-playing" && view) view.scrollTop = 0;
@@ -9224,7 +9543,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         void call<Collection[]>("list_collections").then((result) => { collections = result; }).catch(() => {});
         if (view === "collections" || view === "library" || view === "favorites") requestLocalPrefixRefresh(undefined, true);
       });
-      register("autotag-status", ()=>void (async()=>{
+      register<AutotagJob>("autotag-status", job => void (async()=>{
+        void refreshTrackInfoAfterAutotag(job);
         await loadAutotagState();await refreshCurrentAssetFiles();
         if (autotagReviewId) autotagReviewAsset = await call<LocalAsset | null>("get_asset_by_id", { assetId: autotagReviewId });
         const ids=[...queueTracks.map(track=>track.id),...(playingTrack?[playingTrack.id]:[])];
@@ -9310,9 +9630,17 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         "download-progress",
         (e) => {
           const index = jobs.findIndex((job) => job.id === e.payload.id);
-          jobs = index < 0
-            ? [e.payload, ...jobs]
-            : jobs.map((job, i) => i === index ? e.payload : job);
+          const previous = jobs[index];
+          const { outputPath, state } = e.payload;
+          const completed = state === "completed" &&
+            (previous?.state !== "completed" || previous.outputPath !== outputPath);
+          rememberDownloadJob(e.payload);
+          if (outputPath && completed) {
+            void refreshTrackInfoAfterPublication(outputPath);
+            if (outputPath === previous?.outputPath && visibleDownloadPaths.includes(outputPath)) {
+              requestDownloadPresence();
+            }
+          }
         },
       )
         .then((fn) => {
@@ -9400,12 +9728,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       if (activeArtistTrack) void discoverArtist(activeArtistTrack);
     } : undefined,
     groupUnspecifiedReleaseTypes: settings.groupUnspecifiedReleaseTypes !== false,
-    initialSection: artistSection, initialScroll: artistScroll, restoringNavigationSnapshot: restoringNativeArtistSnapshot,
+    initialSection: artistSection, scrollRestore: artistScrollRestore, restoringNavigationSnapshot: restoringNativeArtistSnapshot,
     onScroll: (position: number) => artistScroll = position,
-    onSectionChange: (section: string) => { if (artistSection !== section) { rememberRoute(); if (!restoringRoute) artistScroll = 0; } artistSection = section as typeof artistSection; },
-    onArtistSelected: (artist: ArtistRef | null, name?: string, recordRoute = true) => { if (activeArtistRef?.id === artist?.id && activeArtistRef?.provider === artist?.provider) { if (name && !activeArtistName) activeArtistName = name; return; } if (recordRoute) rememberRoute(); if (!restoringRoute) artistScroll = 0; activeArtistRef = artist; linkedArtistRefs = []; if (name) activeArtistName = name; },
+    onSectionChange: (section: string) => { if (artistSection !== section) { rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); } artistSection = section as typeof artistSection; },
+    onArtistSelected: (artist: ArtistRef | null, name?: string, recordRoute = true) => { if (activeArtistRef?.id === artist?.id && activeArtistRef?.provider === artist?.provider) { if (name && !activeArtistName) activeArtistName = name; return; } if (recordRoute) rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); activeArtistRef = artist; linkedArtistRefs = []; if (name) activeArtistName = name; },
     localTracks: [], onLoadLocalAssetsPage: getArtistLocalAssetsPage,
-    searchArtists, getArtistProfile, getArtistReleases, getReleaseEditions, getReleaseTracks, getArtistTracks, getArtistTopTracks,
+    searchArtists, getArtistProfile: getArtistPageProfile, getArtistReleases, getReleaseEditions, getReleaseTracks, getArtistTracks, getArtistTopTracks,
     onCancelBandcampReads: () => bandcampArtistReads.cancelAll(),
     bandcampPlaybackEnabled: availableSources.find(source => source.id === "bandcamp")?.playbackEnabled !== false,
     enrichReleaseIdentity: (releases: readonly ArtistReleaseRef[], signal?: AbortSignal) => {
@@ -9623,12 +9951,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   <LibrarySidebar inert={showFullNowPlaying} call={startupPending && !startupError ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarLayout.showAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
     selectedFolder={view === "directory-browser" ? directoryLocation : null} rootsRevision={directoryRootsRevision} onSelectFolder={browseFolder} onRootsChanged={() => directoryRootsRevision++}
-    onNavigate={(next) => { if (next === "library") { if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState()); if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all"); } else if (view !== next) void navigate(next as View); }}
+    onNavigate={(next) => { if (next === "library") { if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState()); if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all"); } else if (view !== next || (next === "search" && searchRelease)) void navigate(next as View); }}
     onPlaylist={(id) => void openPlaylist(id)} onPlaylistContext={(id, event) => { const collection = namedCollections.find(item => item.id === id)??(["favorites","history"].includes(id)?{id,name:sidebarLayout.names?.[id]??(id==="favorites"?"Liked Songs":"History"),trackCount:0}:null); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }} onSource={(source) => source === "spotify" || source === "youtube" ? void searchProviderPlaylists(source) : void browseProviderCharts(source)}
     sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={(sectionId)=>void createNewPlaylist(sectionId)}
     onImport={() => void createNewPlaylist()} onSettings={() => void navigate("settings")} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}
     activeJobs={jobs.filter((job) => !["completed", "failed", "cancelled", "waiting_for_source", "interrupted"].includes(job.state)).length} />
-  <main id="main-content" tabindex="-1" inert={showFullNowPlaying}>
+  <main id="main-content" data-view={view} tabindex="-1" inert={showFullNowPlaying}>
     {#if workspaceTabs.length > 1}
       <WorkspaceTabs tabs={displayedWorkspaceTabs} activeId={activeWorkspaceTab} busy={restoringRoute}
         onSelect={id => void switchWorkspaceTab(id)} onClose={id => void closeWorkspaceTab(id)} onNew={() => void createWorkspaceTab()} />
@@ -10073,15 +10401,17 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       <DownloadWatches onCount={(count)=>activeDownloadWatchCount=count} onReview={(track)=>openDownloadChooser(track,undefined,undefined,undefined,"slskd")} />
       <section class="queue">
         <VirtualResults items={sortedDownloadJobs} itemKey={(job) => job.id} estimateHeight={() => 112} scrollKey={`downloads:${downloadSortField}:${downloadSortDirection}:${downloadMinDuration}:${downloadMaxDuration}`} regionKey="download-jobs" scrollRootSelector=".queue" ariaLabel="Download job rows">
-          {#snippet children(job)}<article class="job">
+          {#snippet children(job)}
+            {@const statusId = `download-job-status-${encodeURIComponent(job.id)}`}
+            <article class="job">
             <div>
               <strong>{downloadTitle(job)}</strong>
               {#if (job.track.provenance as Record<string,unknown>)?.soulseekDownloadWatchKind === "upgrade"}<small>Lossless upgrade · your saved copy stays available until ready</small>{/if}
               <p>{job.track.artist || "Artist not identified"}{#if job.track.version} · {job.track.version}{/if}</p>
               <p>{downloadSourceLabel(job)}{#if downloadPeer(job)} · {downloadPeer(job)}{/if}</p>
               {#if downloadTransferDetail(job)}<p>{downloadTransferDetail(job)}</p>{/if}
-              <small>{downloadStateLabel(job.state)}{#if job.state === "downloading"} · {Math.round(job.progress)}%{/if}</small>
-              {#if job.state === "downloading"}<progress max="100" value={job.progress} aria-label={`${downloadTitle(job)} download progress`}></progress>{/if}
+              <small id={statusId}>{downloadStateLabel(job.state)}{#if job.state === "downloading"} · {Math.round(job.progress)}%{/if}</small>
+              {#if job.state === "downloading"}<progress max="100" value={job.progress} aria-label={`${downloadTitle(job)} download progress`} aria-describedby={statusId}></progress>{/if}
               {#if job.error}<p class="error-text">{job.error}</p>{/if}
             </div>
             <div>
@@ -10820,7 +11150,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       </dialog>
     </div>{/if}
   {#if showFullNowPlaying}{@render notifications(true)}{/if}
-  {#if showDownloads}<DownloadActivity onViewAll={() => { openPlayerPanel(null); void navigate("downloads"); }} onFindSource={(job) => void openDownloadChooser(job.track)} tagStatuses={downloadTagStatuses} onReviewTags={(id)=>void openAutotagReview(id)} jobs={jobs.filter(job=>!(job.track.provenance as Record<string,unknown>)?.deferredSoulseekWatchId)} onClose={() => (showDownloads = false)} onRefresh={() => void refreshJobs()} onCancel={(jobId) => void run(async () => { await call("cancel_download", {jobId}); await refreshJobs(); })} onRetry={(jobId) => void run(async () => { await call("retry_download", {jobId}); await refreshJobs(); })} onShowFile={(path) => void run(() => call("open_in_file_manager", {path}))} />{/if}
+  {#if showDownloads}<DownloadActivity onViewAll={() => { openPlayerPanel(null); void navigate("downloads"); }} onFindSource={(job) => void openDownloadChooser(job.track)} tagStatuses={downloadTagStatuses} onVisiblePaths={setVisibleDownloadPaths} onReviewTags={(id)=>void openAutotagReview(id)} jobs={jobs.filter(job=>!(job.track.provenance as Record<string,unknown>)?.deferredSoulseekWatchId)} onClose={() => (showDownloads = false)} onRefresh={() => void refreshJobs()} onCancel={(jobId) => void run(async () => { await call("cancel_download", {jobId}); await refreshJobs(); })} onRetry={(jobId) => void run(async () => { await call("retry_download", {jobId}); await refreshJobs(); })} onShowFile={(path) => void run(() => call("open_in_file_manager", {path}))} />{/if}
   {#if showPlayingInfo || showQueue}<section class="player-panel-host" class:fullscreen-panel={showFullNowPlaying} aria-label="Player panel">{#if showQueue}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (Keyboard and pointer splitter.) -->
   <div class="queue-panel-resize" role="separator" tabindex="0" aria-label="Resize queue panel" aria-orientation="vertical" aria-valuemin="280" aria-valuemax="420" aria-valuenow={infoPanelWidth} onpointerdown={resizeQueuePanel} onkeydown={(event)=>{if(event.key==="ArrowLeft"||event.key==="ArrowRight"){event.preventDefault();saveLayoutWidth("info",infoPanelWidth+(event.key==="ArrowLeft"?10:-10));}}}></div>{/if}<nav class="player-panel-tabs"><button class:active={showPlayingInfo} onclick={()=>openPlayerPanel("info")}>Now playing</button><button class:active={showQueue} onclick={()=>openPlayerPanel("queue")}>Queue</button><button aria-label="Close player panel" onclick={()=>openPlayerPanel(null)}>×</button></nav>
@@ -10868,8 +11198,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   {#if seekBookmarkRequest}<SeekBookmarkMenu request={seekBookmarkRequest} {playerHeight} onAdd={addPlayingBookmark} onSeek={(value) => void seekPlayer(value)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => seekBookmarkRequest = null} />{/if}
   {#if infoSearchTarget}<TrackInfoSearch track={infoSearchTarget.track} candidate={infoSearchTarget.candidate} chapterTitle={infoSearchTarget.chapterTitle} onClose={() => (infoSearchTarget=null)} onCatalogSearch={openCatalogInfoSearch} onWebSearch={openWebInfoSearch} onOpenSource={openInfoSource} />{/if}
   {#if showFullNowPlaying && playingTrack}
+    {@const nowPlayingTrack = playingTrack}
     {@const artworkTrack = activeRecordingMatch?.assessment.relationship === "alternative" ? expandedPlayingTrack ?? playingTrack : playingTrack}
-    <NowPlayingView {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={playingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? playingTrack} lyricsTrack={currentLyricsTrack ?? playingTrack} absolutePosition={position} loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()})} chooseLyrics={(scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId})} saveLyrics={async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;}} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={changeLyricsTranslationLanguage} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={translateCurrentTrackLyrics} syncLyrics={playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,playbackQueue.entryIds[queueIndex]??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
+    {#await loadNowPlayingView()}
+      <div class="now-playing-load-state" style:bottom={`${playerHeight}px`}>
+        <p class="lazy-view-status" role="status">Loading Now Playing…</p>
+      </div>
+    {:then NowPlayingView}
+    <NowPlayingView {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={nowPlayingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? nowPlayingTrack} lyricsTrack={currentLyricsTrack ?? nowPlayingTrack} absolutePosition={position} loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()})} chooseLyrics={(scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId})} saveLyrics={async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;}} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={changeLyricsTranslationLanguage} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={translateCurrentTrackLyrics} syncLyrics={playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,playbackQueue.entryIds[queueIndex]??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
       titleMode={playbackDisplay.title} onTitleModeChange={showSetTitleChoice ? title => setPlaybackDisplay({ title }) : undefined}
       artworkUrl={radioStationCover ?? artworkDisplayUrls[artworkTrack.artworkUrl ?? ""]} fallbackArtworkUrl={playingFallbackCover} sourceArtworkUrl={originalArtworkSource(artworkTrack.artworkUrl)} detectedArtworkUrl={segmentDisplayArtwork} artworkMode={playbackDisplay.artwork} onArtworkModeChange={artwork => setPlaybackDisplay({ artwork })} bottom={immersedNowPlaying ? 0 : playerHeight}
       immersive={immersedNowPlaying} onToggleImmersive={() => void toggleImmersiveNowPlaying()}
@@ -10881,6 +11217,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         void discoverArtist(unbound ? {...track,artist:displayArtist,provider:"unknown",providerId:""} : track, { resolveFromRecording: true }); }}
       onAlbum={activeRecordingMatch?.assessment.relationship !== "alternative" && trackAlbumTarget(playbackActionTrack ?? playingTrack) ? () => { showFullNowPlaying = false; void openTrackAlbum(playbackActionTrack ?? playingTrack!, { allowExternal: false }); } : undefined}
       onQueue={() => openPlayerPanel("queue")} onFavorite={() => void favorite(playbackActionTrack ?? playingTrack!)} />
+    {:catch}
+      <div class="now-playing-load-state" style:bottom={`${playerHeight}px`}>
+        <p role="alert">Could not load Now Playing.</p>
+        <button type="button" onclick={() => { showFullNowPlaying = false; }}>Close</button>
+      </div>
+    {/await}
   {/if}
   {#if showFullscreenLyrics && playingTrack}
     <LyricsPanel transcriptTrack={playingTrack} bottomInset={playerHeight} onSeek={seekChapter} track={currentLyricsTrack ?? playingTrack} absolutePosition={position} fullscreenRequested={true} onFullscreenClose={()=>{showFullscreenLyrics=false;void tick().then(()=>lyricsButton?.focus());}}
@@ -11017,5 +11359,16 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
 {/if}
 
 <style>
+  .now-playing-load-state {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: 8px;
+    background: var(--surface);
+    color: var(--text);
+  }
   footer.player.immersive-hidden:not(:focus-within){transform:translateY(100%);pointer-events:none}
 </style>

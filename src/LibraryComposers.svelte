@@ -9,19 +9,20 @@
   import type { ArtworkLookup } from "./lib/visible-artwork";
   import {
     buildClassicalIndex, cachedClassicalLibrary, classicalTextMatches, compareWorksByCatalogue, enrichClassicalComposerLinks, invalidateClassicalLibrary,
-    isLocalTrack, loadClassicalLibrary, movementLabel, resolveClassicalComposerKey, resolveClassicalWorkKey, CLASSICAL_MAX_TRACKS,
+    isLocalTrack, loadClassicalLibrary, loadClassicalSavedTrackIds, movementLabel, resolveClassicalComposerKey, resolveClassicalWorkKey, CLASSICAL_MAX_TRACKS,
     type ClassicalLibrarySnapshot, type ClassicalRecording, type ComposerArtistTarget, type LibraryComposer, type LibraryWork,
   } from "./lib/classical-library";
-  import { libraryOriginLabel, matchesLibraryCopySource, saveLibraryEntityLayouts, type LibraryBrowserState } from "./lib/library";
+  import { LIBRARY_ORIGIN_OPTIONS, libraryCopySourceSelection, libraryOriginLabel, saveLibraryEntityLayouts, type LibraryBrowserState } from "./lib/library";
   import type { Track } from "./lib/types";
 
   type TrackActions = Pick<ComponentProps<typeof TrackList>,
     "onPlay" | "onQueue" | "onNext" | "onDownload" | "onFavorite" | "onArtist" | "onAlbum" | "onPlaylist" | "onContext"
     | "playingTrack" | "bufferingTrack" | "bufferingTrackId" | "playbackFailed" | "paused" | "showProviderCounts">;
-  let { call, browserState, libraryServers = { jellyfin: false, subsonic: false }, onStateChange, onNavigate, trackActions, onOpenComposerArtist, onQueueRecordings }: {
+  let { call, browserState, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, onStateChange, onNavigate, trackActions, onOpenComposerArtist, onQueueRecordings }: {
     call: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
     browserState: LibraryBrowserState;
     libraryServers?: { jellyfin: boolean; subsonic: boolean };
+    showCatalogProviderFilter?: boolean;
     /** Filter and sort changes (no history entry). */
     onStateChange: (next: LibraryBrowserState) => void;
     /** Opening a composer or work (adds a history entry). */
@@ -34,8 +35,12 @@
   // A cached index (from an earlier visit) renders at once; no library read runs for it.
   let snapshot = $state.raw<ClassicalLibrarySnapshot | null>(untrack(() => cachedClassicalLibrary(call)));
   let loading = $state(untrack(() => !snapshot));
-  let error = $state("");
+  let loadFailed = $state(false);
   let playbackError = $state("");
+  let refreshing = $state(false);
+  let membershipIds = $state.raw<ReadonlySet<string> | null>(null);
+  let membershipFailed = $state(false);
+  let membershipRetry = $state(0);
   let recordingFilter = $state("");
   type ClassicalAction = {
     title: string;
@@ -48,19 +53,46 @@
   let composerResolution: AbortController | null = null;
 
   const sourceLabel = (provider: string) => libraryOriginLabel(provider);
-  const sourceKey = (provider: string) => provider === "catalog" ? "musicbrainz" : provider;
+
+  function trackOrigin(track: Track) {
+    const origin = (track.provenance as { catalogProvider?: unknown } | null)?.catalogProvider;
+    return typeof origin === "string" && origin !== "" ? origin.toLowerCase()
+      : track.provider === "catalog" ? "__metadata__" : track.provider.toLowerCase();
+  }
 
   const availability = $derived(browserState.availability === "local" || browserState.availability === "not-local" ? browserState.availability : "all");
-  const source = $derived(browserState.classicalSource ?? "");
-  const sources = $derived([...new Set((snapshot?.entries ?? []).map(entry => sourceKey(entry.track.provider)))].sort());
+  const origin = $derived(showCatalogProviderFilter ? browserState.entityAddedFrom
+    ?? LIBRARY_ORIGIN_OPTIONS.find(option => option.id === browserState.classicalSource)?.id ?? "" : "");
+  const locations = $derived(libraryCopySourceSelection(browserState.entitySource));
+  const needsMembership = $derived(Boolean(locations?.includes("saved") && snapshot?.entries.some(({ track }) =>
+    (track.provider === "jellyfin" || track.provider === "subsonic") && !locations.includes(track.provider))));
+  const membershipUnavailable = $derived(needsMembership && (refreshing || membershipIds === null));
+
+  $effect(() => {
+    membershipRetry;
+    const canLoad = needsMembership && !refreshing && !loadFailed;
+    membershipIds = null;
+    membershipFailed = false;
+    if (!canLoad) return;
+    const controller = new AbortController();
+    void loadClassicalSavedTrackIds(call, controller.signal).then(ids => {
+      if (!controller.signal.aborted) membershipIds = ids;
+    }).catch(() => {
+      if (!controller.signal.aborted) membershipFailed = true;
+    });
+    return () => controller.abort();
+  });
+
   // Filters narrow recordings, so composers and works recount from the matching tracks.
   const index = $derived.by(() => {
-    if (!snapshot) return null;
-    if (availability === "all" && !source && !browserState.entitySource) return snapshot.index;
+    if (!snapshot || membershipUnavailable) return null;
+    if (availability === "all" && !origin && locations === null) return snapshot.index;
     return buildClassicalIndex(snapshot.entries.filter(({ track }) =>
       (availability === "all" || isLocalTrack(track) === (availability === "local"))
-      && matchesLibraryCopySource(track.provider, browserState.entitySource)
-      && (!source || sourceKey(track.provider) === source)), snapshot.index.grouping);
+      && (locations === null || locations.some(location => location === "saved"
+        ? (track.provider !== "jellyfin" && track.provider !== "subsonic") || membershipIds?.has(track.id)
+        : track.provider === location))
+      && (!origin || trackOrigin(track) === origin)), snapshot.index.grouping);
   });
   const workKey = $derived(browserState.workKey ?? null);
   const composerKey = $derived(browserState.composerKey ?? null);
@@ -103,7 +135,8 @@
     const request = ++generation;
     composerResolution?.abort();
     if (!snapshot) loading = true;
-    error = "";
+    refreshing = true;
+    loadFailed = false;
     try {
       const next = await loadClassicalLibrary(call);
       if (request === generation) {
@@ -113,10 +146,10 @@
           if (request === generation) snapshot = enriched;
         });
       }
-    } catch (failure) {
-      if (request === generation) error = failure instanceof Error ? failure.message : String(failure);
+    } catch {
+      if (request === generation) loadFailed = true;
     } finally {
-      if (request === generation) loading = false;
+      if (request === generation) { loading = false; refreshing = false; }
     }
   }
   onMount(() => {
@@ -217,21 +250,35 @@
     <option value="not-local">Not on this device</option>
   </select>
   <LibrarySourcePicker entity value={browserState.entitySource} servers={libraryServers} onchange={entitySource => change({ entitySource })} />
-  {#if sources.length > 1 || source}
-    <select aria-label="Added from" value={source} onchange={event => change({ classicalSource: event.currentTarget.value })}>
-      <option value="">Added from: All</option>
-      {#each sources as provider (provider)}<option value={provider}>{sourceLabel(provider)}</option>{/each}
-    </select>
+  {#if showCatalogProviderFilter}
+    <label class="library-source-filter">Added from
+      <select aria-label="Added from" value={origin} onchange={event => change({ entityAddedFrom: event.currentTarget.value, classicalSource: undefined })}>
+        <option value="">All origins</option>
+        {#each LIBRARY_ORIGIN_OPTIONS as option (option.id)}<option value={option.id}>{option.label}</option>{/each}
+      </select>
+    </label>
   {/if}
   <button aria-label="Toggle classical sort direction" onclick={() => change({ entityDescending: !descending })}>{descending ? "Descending" : "Ascending"}</button>
+{/snippet}
+
+{#snippet membershipStatus()}
+  {#if membershipFailed || loadFailed}
+    <p role="alert">{loadFailed ? "Could not load composers." : "Could not check saved library membership."}</p>
+    <button type="button" onclick={() => { if (loadFailed) void load(); else membershipRetry++; }}>Retry</button>
+  {:else}
+    <p role="status">Checking saved library membership…</p>
+  {/if}
 {/snippet}
 
 <section class="library-composers" aria-label="Composers">
   {#if loading && !snapshot}
     <p role="status">Loading composers…</p>
-  {:else if error && !snapshot}
-    <p role="alert">{error}</p>
+  {:else if loadFailed && !snapshot}
+    <p role="alert">Could not load composers.</p>
     <button type="button" onclick={() => void load()}>Retry</button>
+  {:else if membershipUnavailable && (workKey || composerKey !== null)}
+    <div class="controls">{@render availabilityControls()}</div>
+    {@render membershipStatus()}
   {:else if workKey}
     {#if work}
       <ArtistBanner class="entity-header" name={work.title} label={work.fromTitles ? "Work · recognised from track titles" : "Work"}
@@ -281,7 +328,7 @@
         </ul>
       </section>
     {:else}
-      <p>This work is no longer in the saved library{availability !== "all" || source ? " or does not match the current filters" : ""}.</p>
+      <p>This work is no longer in the saved library{availability !== "all" || origin || locations !== null ? " or does not match the current filters" : ""}.</p>
     {/if}
   {:else if composerKey !== null}
     {#if composer}
@@ -329,7 +376,7 @@
         {/each}
       </ul>
     {:else}
-      <p>This composer is no longer in the saved library{availability !== "all" || source ? " or does not match the current filters" : ""}.</p>
+      <p>This composer is no longer in the saved library{availability !== "all" || origin || locations !== null ? " or does not match the current filters" : ""}.</p>
     {/if}
   {:else}
     <div class="controls">
@@ -342,10 +389,12 @@
       {@render availabilityControls()}
       <ListGridToggle value={layout} itemLabel="composers" groupLabel="Library layout" onchange={setLayout} />
     </div>
-    {#if error}<p role="alert">{error}</p>{/if}
+    {#if loadFailed && !membershipUnavailable}<p role="alert">Could not load composers.</p>{/if}
     {#if playbackError}<p role="alert">{playbackError}</p>{/if}
     {#if snapshot?.truncated}<p role="status">Showing composers from the first {CLASSICAL_MAX_TRACKS.toLocaleString()} candidate recordings.</p>{/if}
-    {#if visibleComposers.length}
+    {#if membershipUnavailable}
+      {@render membershipStatus()}
+    {:else if visibleComposers.length}
       <small>{visibleComposers.length} {visibleComposers.length === 1 ? "composer" : "composers"}</small>
       <div class="entity-grid" class:entity-list={layout === "list"}>
         {#each visibleComposers as entry (entry.key)}
@@ -362,7 +411,7 @@
           </button>{@render moreActions(action)}</div>
         {/each}
       </div>
-    {:else if browserState.query.trim() || availability !== "all" || source}
+    {:else if browserState.query.trim() || availability !== "all" || origin || locations !== null}
       <p>No composers match these filters.</p>
     {:else}
       <p>No classical works are saved yet. Composers and works are recognised from MusicBrainz work data, from work and movement tags in imported files, or from track titles that carry a catalogue number (for example “Cello Suite No. 1 in G Major, BWV 1007: I. Prélude”).</p>

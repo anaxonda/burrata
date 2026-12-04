@@ -12,6 +12,12 @@ import { FIXED_RESOLVER_FAILURES } from "./lib/playback-failure";
 import { filePresence } from "./lib/library-availability";
 
 const mocks = vi.hoisted(() => ({ call: vi.fn(), listen: vi.fn(), captureRadioPcm: vi.fn(), isDesktop: true }));
+const nowPlayingImport = vi.hoisted(() => ({ wait: undefined as Promise<void> | undefined, started: false }));
+vi.mock("./NowPlayingView.svelte", async importOriginal => {
+  nowPlayingImport.started = true;
+  await nowPlayingImport.wait;
+  return importOriginal();
+});
 vi.mock("./lib/api", () => ({
   call: mocks.call,
   listen: mocks.listen,
@@ -319,6 +325,29 @@ async function openDownloadActivityFromLibrary() {
   expect(activity, "The Downloads playlist exposes job activity").not.toBeNull();
   activity!.click();
   await settle();
+}
+function observeDownloadActivity(visible: (index: number) => boolean = () => true) {
+  let matches = visible;
+  let notify: IntersectionObserverCallback | undefined;
+  const activityRows = new Set<Element>();
+  const publish = () => notify?.([...activityRows].map((target, index) => ({
+    target, isIntersecting: matches(index),
+  }) as IntersectionObserverEntry), {} as IntersectionObserver);
+  vi.stubGlobal("IntersectionObserver", class {
+    private activity: boolean;
+    constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+      this.activity = options?.root instanceof Element && options.root.classList.contains("activity-list");
+      if (this.activity) notify = callback;
+    }
+    observe(node: Element) {
+      if (!this.activity) return;
+      activityRows.add(node);
+      if (activityRows.size === 1) queueMicrotask(publish);
+    }
+    unobserve(node: Element) { if (this.activity) activityRows.delete(node); }
+    disconnect() { if (this.activity) activityRows.clear(); }
+  });
+  return (next: (index: number) => boolean) => { matches = next; publish(); };
 }
 function lastCallOf(command: string) { const calls = mocks.call.mock.calls.filter(([name]) => name === command); return calls[calls.length - 1]; }
 function collectionCard(name = "Saved Collection"): HTMLButtonElement {
@@ -1350,6 +1379,56 @@ afterEach(async () => {
 
 afterEach(() => { if (vi.isFakeTimers()) vi.useRealTimers(); });
 
+it("waits for the fullscreen panel import and keeps a pending close closed", async () => {
+  let finishImport!: () => void;
+  nowPlayingImport.wait = new Promise<void>(resolve => { finishImport = resolve; });
+  nativePlaybackSnapshot = makeNativeSnapshot({
+    status: "paused", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0,
+  });
+  const instance = mount(App, { target: document.body });
+  unmountApp = () => { void unmount(instance); };
+  await settle();
+  const requestPanel = (requestId: string, panel: "now-playing" | "closed") => {
+    eventHandlers.get("automation-player-panel")!({
+      event: "automation-player-panel", id: 1, payload: { requestId, panel },
+    });
+  };
+
+  try {
+    requestPanel("open-during-import", "now-playing");
+    await vi.waitFor(() => {
+      expect(nowPlayingImport.started).toBe(true);
+      expect(document.querySelector(".now-playing-load-state")).not.toBeNull();
+    });
+    expect(document.querySelector(".now-playing-view")).toBeNull();
+    expect(mocks.call).not.toHaveBeenCalledWith("automation_player_panel_complete",
+      expect.objectContaining({ requestId: "open-during-import" }));
+
+    requestPanel("close-during-import", "closed");
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("automation_player_panel_complete", {
+      requestId: "close-during-import", panel: "closed", status: "complete",
+    });
+    finishImport();
+    await vi.waitFor(() => {
+      expect(mocks.call).toHaveBeenCalledWith("automation_player_panel_complete", {
+        requestId: "open-during-import", panel: "now-playing", status: "failed",
+      });
+    });
+    expect(document.querySelector(".now-playing-view, .now-playing-load-state")).toBeNull();
+
+    requestPanel("open-after-import", "now-playing");
+    await settle();
+    expect(document.querySelector(".now-playing-view")).not.toBeNull();
+    expect(mocks.call).toHaveBeenCalledWith("automation_player_panel_complete", {
+      requestId: "open-after-import", panel: "now-playing", status: "complete",
+    });
+  } finally {
+    finishImport();
+    nowPlayingImport.wait = undefined;
+  }
+});
+
 describe("collapsible sidebar", () => {
   const toggle = () => document.querySelector<HTMLButtonElement>(".library-topbar .rail-toggle")!;
   const content = () => document.getElementById(toggle().getAttribute("aria-controls")!)!;
@@ -1366,6 +1445,65 @@ describe("collapsible sidebar", () => {
   };
 
   afterEach(() => localStorage.removeItem(SIDEBAR_COLLAPSED_KEY));
+
+  it.each([true, false])("uses cached layout before hydration and restored layout after it (collapsed cache %s)", async cachedCollapsed => {
+    await resize(1280);
+    const cachedLayout = {
+      [SIDEBAR_COLLAPSED_KEY]: String(cachedCollapsed),
+      "burrata.layout.sidebar.v1": "240",
+      "burrata.layout.info.v1": "360",
+    };
+    const writeCachedLayout = () => {
+      for (const [key, value] of Object.entries(cachedLayout)) localStorage.setItem(key, value);
+    };
+    writeCachedLayout();
+
+    const original = mocks.call.getMockImplementation()!;
+    let finishPreferences!: (preferences: {
+      nonce: string;
+      currentSessionId: string;
+      preferences: Record<string, unknown>;
+    }) => void;
+    const pending = new Promise<unknown>(resolve => { finishPreferences = resolve; });
+    mocks.call.mockImplementation((command, args) => {
+      if (command === "get_backup_frontend_preferences") return pending;
+      // Simulate a WebKit rollback after verified local writes, before startup consumes the restore overrides.
+      if (command === "ack_backup_frontend_preferences") writeCachedLayout();
+      return original(command, args);
+    });
+
+    try {
+      await mountShell();
+      const shell = document.querySelector<HTMLElement>(".app-shell")!;
+      expect(shell.inert).toBe(true);
+      expect(toggle().getAttribute("aria-expanded")).toBe(String(!cachedCollapsed));
+      expect(shell.style.getPropertyValue("--library-sidebar-width")).toBe(cachedCollapsed ? "64px" : "240px");
+      expect(shell.style.getPropertyValue("--info-panel-width")).toMatch(/360px\)$/);
+      expect(mocks.call).not.toHaveBeenCalledWith("migrate_native_playback", expect.anything());
+
+      finishPreferences({
+        nonce: "344e4567-e89b-42d3-a456-426614174000",
+        currentSessionId: "445e4567-e89b-42d3-a456-426614174000",
+        preferences: {
+          [SIDEBAR_COLLAPSED_KEY]: !cachedCollapsed,
+          "burrata.layout.sidebar.v1": 280,
+          "burrata.layout.info.v1": 400,
+        },
+      });
+      await settle();
+      expect(shell.inert).toBe(false);
+      expect(toggle().getAttribute("aria-expanded")).toBe(String(cachedCollapsed));
+      expect(shell.style.getPropertyValue("--info-panel-width")).toMatch(/400px\)$/);
+      if (!cachedCollapsed) {
+        expect(shell.style.getPropertyValue("--library-sidebar-width")).toBe("64px");
+        toggle().click();
+        await settle();
+      }
+      expect(shell.style.getPropertyValue("--library-sidebar-width")).toBe("280px");
+    } finally {
+      for (const key of Object.keys(cachedLayout)) localStorage.removeItem(key);
+    }
+  });
 
   it("collapses and expands from the visible toggle and restores the saved choice on reload", async () => {
     await resize(1280);
@@ -1435,6 +1573,103 @@ describe("collapsible sidebar", () => {
 });
 
 describe("saved library navigation", () => {
+  it.each(["unique", "ambiguous", "stale"])("checks the exact saved album first for a downloaded row (%s)", async (scenario) => {
+    const track: Track = {
+      ...savedTrack, id: "local:harbor-bells", provider: "soulseek", providerId: "harbor-bells",
+      title: "01-10 Harbor Bells", artist: "Glass Orchard", albumArtist: "Glass Orchard",
+      album: "Evening Signals", assetId: "asset:harbor-bells", localPath: "/synthetic/harbor-bells.flac",
+      localAvailability: "available", provenance: {},
+    };
+    const album = {
+      id: "album:ref:local:evening-signals", kind: "album", name: track.album, artist: track.artist,
+      provider: "local", explicitlySaved: false, trackCount: 9, totalTracks: 10, albumCount: 0,
+    };
+    const artist = { provider: "musicbrainz", id: "11111111-1111-4111-8111-111111111111" } as const;
+    const release: ArtistReleaseRef = {
+      release: { provider: "musicbrainz", id: "22222222-2222-4222-8222-222222222222" },
+      title: "Evening Signals", sourceUrl: "https://musicbrainz.org/release/22222222-2222-4222-8222-222222222222",
+      credits: [], tracks: [], trackCount: 10,
+    };
+    const catalogTracks = Array.from({ length: 10 }, (_, index): Track => ({
+      ...savedTrack, provider: "catalog", id: `catalog:evening-signals:${index + 1}`,
+      title: index === 0 ? "Harbor Bells" : `Evening Song ${index + 1}`,
+      artist: track.artist, album: track.album, durationSeconds: 180 + index,
+    }));
+    savedChartTracks = [track];
+    const originalCall = mocks.call.getMockImplementation()!;
+    const target = { entity: album, familyListingId: null };
+    let catalogOwned = 8;
+    let finishLookup!: (targets: Array<typeof target>) => void;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "list_library_albums_for_track") {
+        if (scenario === "stale") return new Promise(resolve => { finishLookup = resolve; });
+        return scenario === "ambiguous"
+          ? [target, { ...target, entity: { ...album, id: "album:local:evening-signals-alt" } }]
+          : [target];
+      }
+      if (command === "list_library_entity_tracks") return { tracks: [track], total: 9 };
+      if (command === "resolve_track_album") return scenario === "unique"
+        ? { status: "resolved", destination: { release, artist } }
+        : { status: "unavailable", reason: "No verified catalog edition" };
+      if (command === "get_release_tracks") return catalogTracks;
+      if (command === "list_release_owned_tracks") return catalogTracks.slice(0, catalogOwned).map(track => track.id);
+      if (command === "local_ownership") return (args?.items as unknown[]).map(() => ({ kind: "track", status: "notOwned" }));
+      return originalCall(command, args);
+    });
+    const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); };
+    await settle();
+    const link = document.querySelector<HTMLButtonElement>('[aria-label="Open album Evening Signals"]')!;
+    expect(link).toBeTruthy();
+    const start = mocks.call.mock.calls.length;
+    link.click();
+    await settle();
+    if (scenario === "stale") {
+      expect(finishLookup).toBeTypeOf("function");
+      [...document.querySelectorAll<HTMLButtonElement>("nav button")].find(button => button.textContent?.includes("Search"))!.click();
+      await settle();
+      finishLookup([target]);
+      await settle();
+      expect(document.querySelector('[aria-label="Search music"]')).toBeTruthy();
+    }
+    await settle();
+    const reads = mocks.call.mock.calls.slice(start);
+    expect(reads[0]).toEqual(["list_library_albums_for_track", { listingId: track.id }]);
+    if (scenario !== "unique") {
+      expect(document.querySelector(".album-detail")).toBeNull();
+      expect(reads.some(([command]) => command === "get_cached_track_album")).toBe(scenario === "ambiguous");
+      expect(reads.some(([command]) => command === "resolve_track_album")).toBe(scenario === "ambiguous");
+      return;
+    }
+    expect(reads.some(([command]) => command === "get_cached_track_album")).toBe(false);
+    expect(reads.some(([command]) => ["get_managed_provider_session_status", "list_search_sources",
+      "resolve_track_album", "search_source", "get_release_tracks", "browse_remote_album_tracks"].includes(command))).toBe(false);
+    expect(document.querySelector(".album-detail h1")?.textContent).toBe("Evening Signals");
+    const catalogButton = [...document.querySelectorAll<HTMLButtonElement>(".album-detail button")]
+      .find(button => button.textContent?.trim() === "Browse catalog")!;
+    expect(catalogButton).toBeTruthy();
+    const catalogStart = mocks.call.mock.calls.length;
+    catalogButton.click();
+    await settle();
+    await settle();
+    const catalogReads = mocks.call.mock.calls.slice(catalogStart);
+    expect(catalogReads[0]).toEqual(["list_library_entity_tracks", { id: album.id, familyListingId: null, limit: 1, offset: 0 }]);
+    expect(catalogReads.some(([command]) => command === "list_library_albums_for_track")).toBe(false);
+    expect(catalogReads.some(([command]) => command === "resolve_track_album")).toBe(true);
+    expect(catalogReads).toContainEqual(["list_release_owned_tracks", {
+      provider: release.release.provider, releaseId: release.release.id,
+      listingIds: catalogTracks.map(track => track.id),
+    }]);
+    expect(document.querySelector(".release-view")?.textContent).toContain("8 of 10 owned");
+    catalogOwned = 9;
+    window.dispatchEvent(new Event("library-entities-refreshed"));
+    await settle();
+    expect(document.querySelector(".release-view")?.textContent).toContain("9 of 10 owned");
+    const marked = [...document.querySelectorAll('.release-view [aria-label="In library"]')];
+    expect(marked).toHaveLength(9);
+    expect(marked.some(icon => icon.closest("li")?.textContent?.includes("Harbor Bells"))).toBe(true);
+    expect(marked.some(icon => icon.closest("li")?.textContent?.includes("Evening Song 10"))).toBe(false);
+  });
+
   it.each(["library", "library-search"])("opens the complete public album from %s without Spotify and marks saved songs", async (origin) => {
     const track: Track = { ...savedTrack, id: "spotify:10kPtnOQEYspBU9WDLy0mY", provider: "spotify", providerId: "10kPtnOQEYspBU9WDLy0mY", title: "Mac 11 On the Dresser", artist: "Nipsey Hussle", album: "The Marathon", durationSeconds: 161, provenance: {} };
     const artist = { provider: "musicbrainz" as const, id: "11111111-1111-4111-8111-111111111111" };
@@ -1684,6 +1919,49 @@ describe("saved library navigation", () => {
     [...document.querySelectorAll<HTMLButtonElement>('.library-browser button')].find(b=>b.textContent==='Browse catalog')!.click();await settle();
     expect(mocks.call).toHaveBeenCalledWith('get_release_tracks',expect.objectContaining({artist:{provider:'musicbrainz',id:artistId},release:expect.objectContaining({release:{provider:'musicbrainz',id:releaseId}})}));
     expect(mocks.call.mock.calls.some(([command])=>command==='search_artists')).toBe(false);
+  });
+
+  it.each([true, false])("starts a saved album YouTube search safely while provider capabilities refresh (cached = %s)", async cached => {
+    const entry = { id: "album:local:youtube-search", kind: "album", name: "Borrowed Light",
+      artist: "Nora Vale", explicitlySaved: true, trackCount: 1, totalTracks: 1, albumCount: 0 };
+    const track = { ...savedTrack, album: entry.name, artist: entry.artist };
+    const original = mocks.call.getMockImplementation()!;
+    let holdSources = false;
+    let sourcesRequested = false;
+    let releaseSources!: () => void;
+    const sourcesGate = new Promise<void>(resolve => { releaseSources = resolve; });
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "list_search_sources") {
+        if (holdSources) {
+          sourcesRequested = true;
+          await sourcesGate;
+        } else if (!cached) return [];
+      }
+      if (command === "list_library_entities") return { items: [entry], total: 1 };
+      if (command === "list_library_entity_tracks") return { tracks: [track], total: 1 };
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); };
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>(".library-view-tabs button")].find(button => button.textContent === "Albums")!.click();
+    await settle();
+    document.querySelector<HTMLButtonElement>(".entity-card .album-title")!.click();
+    await settle();
+    document.querySelector<HTMLElement>('[aria-label="More album actions for Borrowed Light"]')!.click();
+    holdSources = true;
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Search YouTube")!.click();
+    await settle();
+    const expected = expect.objectContaining({ sourceIds: ["youtube"], query: "Nora Vale Borrowed Light" });
+    try {
+      expect(sourcesRequested).toBe(true);
+      if (cached) expect(mocks.call).toHaveBeenCalledWith("search_source", expected);
+      else expect(mocks.call).not.toHaveBeenCalledWith("search_source", expected);
+    } finally {
+      releaseSources();
+    }
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("search_source", expected);
+    expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Nora Vale Borrowed Light");
   });
 
   it("shows the shared saved album detail and analyzes its complete locally registered saved scope", async () => {
@@ -4518,9 +4796,9 @@ describe("saved recording navigation", () => {
       payload: { requestId: directNavigationId, target: { kind: "spotify_artist", spotifyArtistId: artistId } } });
     await settle();
     expect(document.querySelector(".spotify-artist .hero img")).toBeNull();
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", {
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({
       requestId: directNavigationId, destination: artistId, status: "complete",
-    });
+    }));
     expect(remoteCalls()).toBe(callsBeforeBack);
   });
 
@@ -5485,6 +5763,48 @@ describe("saved recording navigation", () => {
     expect(rows.join(" ")).not.toContain("Other Song");
   });
 
+  it("waits for the saved import when history reuses the chart shell", async () => {
+    directBrowserImport = { ...oldImport, sourceUrl: "https://example.test/other-chart" };
+    delayedBrowserImports = Promise.resolve([latestImport, directBrowserImport]);
+    let holdImport = false;
+    let finishImport: (() => void) | undefined;
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (holdImport && command === "load_browser_import" && args?.id === latestImport.id) {
+        await new Promise<void>(resolve => { finishImport = resolve; });
+      }
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    await refreshSidebarBrowserImports();
+    importedPlaylistCard(latestImport.title).click();
+    await settle();
+    importedPlaylistCard(oldImport.title).click();
+    await settle();
+
+    holdImport = true;
+    eventHandlers.get("automation-ui-navigation")!({
+      event: "automation-ui-navigation", id: 1,
+      payload: { requestId: "restore-import-back", target: { kind: "history", historyDirection: "back" } },
+    });
+    await settle();
+    expect(document.querySelector('#main-content[data-view="charts"] > header')).not.toBeNull();
+    expect(finishImport).toBeTypeOf("function");
+    const completion = () => mocks.call.mock.calls.find(([command, args]) =>
+      command === "automation_ui_navigation_complete" && args?.requestId === "restore-import-back")?.[1];
+    expect(completion()).toBeUndefined();
+
+    const importAvailableAt = performance.now();
+    finishImport!();
+    await settle();
+    expect(completion()).toMatchObject({ destination: "back", status: "complete" });
+    const timings = completion()?.navigationTimings as { firstContentMs: number; settledMs: number };
+    expect(timings.firstContentMs).toBeGreaterThanOrEqual(importAvailableAt);
+    expect(timings.settledMs).toBeGreaterThanOrEqual(timings.firstContentMs);
+  });
+
   it("keeps duration bounds collapsed in download and chart toolbars until Filters is opened", async () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
@@ -5511,6 +5831,272 @@ describe("saved recording navigation", () => {
       expect(minimum.value).toBe("2:00");
       expect(filters.textContent).toContain("1");
     }
+  });
+
+  it("refreshes visible Downloads badges from the current registered file hash", async () => {
+    observeDownloadActivity();
+    const job = { id: "tagging-download", track: savedTrack, candidate: youtubeCandidate(savedTrack),
+      state: "downloading", progress: 37, createdAt: "2026-10-01T12:00:00Z",
+      outputProfile: "source", formatId: null } satisfies DownloadJob;
+    const outputPath = "/music/tagged-download.flac";
+    const asset = { id: "tagging-asset", recordingId: savedTrack.id, path: outputPath, hash: "current-retry",
+      track: savedTrack, sourceCodec: "flac", finalCodec: "flac", processing: "complete" };
+    const tag = (inputHash: string, status: string) => ({
+      assetId: asset.id, inputHash, status, version: "autotag-v1", candidates: [],
+    });
+    const prior = tag("prior-hash", "applied");
+    let tagging = [prior];
+    let presence = "present";
+    const transferring = { ...job, id: "background-transfer" };
+    downloadJobs = [job, transferring];
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_autotag_jobs") return tagging;
+      if (command === "list_asset_presence_for_paths") {
+        return savedAssets.filter(row => (args?.paths as string[]).includes(row.path)).map(row => ({ ...row, presence }));
+      }
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    await openDownloadActivityFromLibrary();
+    const activity = () => document.querySelector("[aria-label='Download activity']")?.textContent ?? "";
+    expect(activity()).toContain("Saved Recording");
+    expect(activity()).not.toContain("Tagged");
+
+    const published = { ...job, state: "completed", progress: 100, outputPath };
+    savedAssets = [asset];
+    downloadJobs = [published, transferring];
+    eventHandlers.get("download-progress")!({ event: "download-progress", id: 1, payload: published });
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("list_asset_presence_for_paths", { paths: [outputPath] });
+    expect(activity()).not.toContain("Tagged");
+
+    const emitTag = async (hash: string, status: string) => {
+      savedAssets = [{ ...asset, hash }];
+      tagging = [prior, tag(hash, status)];
+      eventHandlers.get("autotag-status")!({ event: "autotag-status", id: 2, payload: tagging[1] });
+      await settle();
+    };
+    await emitTag(asset.hash, "retry");
+    expect(activity()).toContain("Retrying tag lookup");
+    expect(activity()).not.toContain("Tagged");
+
+    await emitTag("applied-hash", "applied");
+    expect(activity()).toContain("Tagged");
+    expect(activity()).not.toContain("Retrying tag lookup");
+
+    await emitTag("recognition-hash", "recognition_applied");
+    expect(activity()).toContain("Recognized tags applied");
+    expect(activity()).not.toContain("Tagged");
+
+    const presenceReads = () => mocks.call.mock.calls.filter(([command]) => command === "list_asset_presence_for_paths").length;
+    const beforeProbe = presenceReads();
+    for (const progress of [71, 83, 99]) {
+      eventHandlers.get("download-progress")!({
+        event: "download-progress", id: 3, payload: { ...transferring, progress },
+      });
+    }
+    eventHandlers.get("download-progress")!({ event: "download-progress", id: 3, payload: { ...published } });
+    await settle();
+    expect(presenceReads()).toBe(beforeProbe);
+
+    document.querySelector<HTMLButtonElement>('[aria-label="Refresh downloads"]')!.click();
+    await settle();
+    expect(presenceReads()).toBe(beforeProbe + 1);
+    expect(activity()).toContain("Recognized tags applied");
+
+    const refresh = async () => {
+      document.querySelector<HTMLButtonElement>('[aria-label="Refresh downloads"]')!.click();
+      await settle();
+    };
+    for (const unconfirmed of ["missing", "unverified"]) {
+      presence = unconfirmed;
+      await refresh();
+      expect(activity()).not.toContain("Recognized tags applied");
+      presence = "present";
+      await refresh();
+      expect(activity()).toContain("Recognized tags applied");
+    }
+    savedAssets = [];
+    await refresh();
+    expect(activity()).not.toContain("Recognized tags applied");
+  });
+
+  it("keeps the latest Download Activity Autotag response for an identical hash", async () => {
+    observeDownloadActivity();
+    const outputPath = "/music/same-hash.flac";
+    const asset = { id: "same-hash-asset", recordingId: savedTrack.id, path: outputPath,
+      hash: "unchanged-hash", track: savedTrack, sourceCodec: "flac", finalCodec: "flac", processing: "complete" };
+    const tag = (status: string) => ({ assetId: asset.id, inputHash: asset.hash, status, version: "autotag-v1", candidates: [] });
+    savedAssets = [asset];
+    downloadJobs = [{ id: "same-hash-download", track: savedTrack, candidate: youtubeCandidate(savedTrack),
+      state: "completed", progress: 100, outputPath, createdAt: "2026-10-01T12:00:00Z",
+      outputProfile: "source", formatId: null }];
+    let getJobs = async (): Promise<ReturnType<typeof tag>[]> => [];
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_autotag_jobs") return getJobs();
+      if (command === "list_asset_presence_for_paths") return [{ ...asset, presence: "present" }];
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    await openDownloadActivityFromLibrary();
+    const activity = () => document.querySelector("[aria-label='Download activity']")?.textContent ?? "";
+    const emit = (status: string) => eventHandlers.get("autotag-status")!({
+      event: "autotag-status", id: 1, payload: tag(status),
+    });
+    let resolveOld: ((jobs: ReturnType<typeof tag>[]) => void) | undefined;
+    getJobs = () => new Promise(resolve => { resolveOld = resolve; });
+    emit("failed");
+    await settle();
+    expect(resolveOld).toBeDefined();
+    getJobs = async () => [tag("retry")];
+    emit("retry");
+    await settle();
+    expect(activity()).toContain("Retrying tag lookup");
+    resolveOld!([tag("failed")]);
+    await settle();
+    expect(activity()).toContain("Retrying tag lookup");
+    expect(activity()).not.toContain("Tagging failed");
+  });
+
+  it("probes the visible activity window beyond 200 jobs and qualifies both files of one recording", async () => {
+    const setVisible = observeDownloadActivity(index => index < 2);
+    const assets = ["preferred", "other"].map(name => ({
+      id: name, recordingId: savedTrack.id, path: `/music/${name}.flac`, hash: `hash-${name}`,
+      track: savedTrack, sourceCodec: "flac", finalCodec: "flac", processing: "complete", presence: "present",
+    }));
+    const completed = (id: string, outputPath: string): DownloadJob => ({
+      id, track: { ...savedTrack, title: id, assetId: assets[0].id }, candidate: youtubeCandidate(savedTrack),
+      state: "completed", progress: 100, outputPath, createdAt: "2026-10-01T12:00:00Z",
+      outputProfile: "source", formatId: null,
+    });
+    downloadJobs = [
+      ...Array.from({ length: 205 }, (_, index) => completed(`old-window-${index}`, `/music/window-${index}.flac`)),
+      completed("Preferred output", assets[0].path),
+      completed("Nonpreferred output", assets[1].path),
+      completed("Duplicate path", assets[1].path),
+    ];
+    let releaseFirst: ((rows: typeof assets) => void) | undefined;
+    let probeCount = 0;
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_autotag_jobs") return assets.map(asset => ({
+        assetId: asset.id, inputHash: asset.hash, status: "applied", version: "autotag-v1", candidates: [],
+      }));
+      if (command === "list_asset_presence_for_paths") {
+        if (++probeCount === 1) return new Promise<typeof assets>(resolve => { releaseFirst = resolve; });
+        return assets.filter(asset => (args?.paths as string[]).includes(asset.path));
+      }
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    await openDownloadActivityFromLibrary();
+    expect(lastCallOf("list_asset_presence_for_paths")?.[1]).toEqual({ paths: ["/music/window-0.flac", "/music/window-1.flac"] });
+    setVisible(index => index >= 205);
+    await settle();
+    expect(probeCount).toBe(1);
+    releaseFirst!([]);
+    await settle();
+    expect(probeCount).toBe(2);
+    expect(lastCallOf("list_asset_presence_for_paths")?.[1]).toEqual({ paths: assets.map(asset => asset.path).sort() });
+    const rows = [...document.querySelectorAll(".activity-job")];
+    expect(rows[205].textContent).toContain("Tagged");
+    expect(rows[206].textContent).toContain("Tagged");
+    expect(rows[207].textContent).toContain("Tagged");
+    expect(rows[0].textContent).not.toContain("Tagged");
+    expect(mocks.call).not.toHaveBeenCalledWith("check_downloads_page", { trackIds: [savedTrack.id] });
+  });
+
+  it("merges newer download events into a delayed manual activity refresh", async () => {
+    observeDownloadActivity();
+    const job = { id: "download-refresh-race", track: { ...savedTrack, title: "Completing output" },
+      candidate: youtubeCandidate(savedTrack), state: "downloading", progress: 37,
+      createdAt: "2026-10-01T12:00:00Z", outputProfile: "source", formatId: null } satisfies DownloadJob;
+    downloadJobs = [job];
+    const outputPath = "/music/completed-during-refresh.flac";
+    const file = { id: "published-asset", path: outputPath, hash: "published-hash", presence: "present" };
+    let releaseSnapshot: ((jobs: DownloadJob[]) => void) | undefined;
+    let deferSnapshot = false;
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "list_jobs" && deferSnapshot) return new Promise<DownloadJob[]>(resolve => { releaseSnapshot = resolve; });
+      if (command === "list_asset_presence_for_paths") return (args?.paths as string[]).includes(outputPath) ? [file] : [];
+      if (command === "get_autotag_jobs") return [{
+        assetId: file.id, inputHash: file.hash, status: "applied", version: "autotag-v1", candidates: [],
+      }];
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    await openDownloadActivityFromLibrary();
+    deferSnapshot = true;
+    document.querySelector<HTMLButtonElement>('[aria-label="Refresh downloads"]')!.click();
+    await settle();
+    expect(releaseSnapshot).toBeDefined();
+    const emit = (payload: DownloadJob) => eventHandlers.get("download-progress")!({ event: "download-progress", id: 1, payload });
+    emit({ ...job, state: "completed", progress: 100, outputPath });
+    emit({ ...job, id: "arrived-during-refresh", track: { ...job.track, title: "Newly queued output" } });
+    await settle();
+    releaseSnapshot!([job]);
+    await settle();
+    const rows = [...document.querySelectorAll(".activity-job")];
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain("Newly queued output");
+    expect(rows[1].querySelector(".state-label")?.textContent).toBe("Saved to library");
+    expect(rows[1].textContent).toContain("Tagged");
+    expect(rows[1].querySelector(".show-file")).not.toBeNull();
+    expect(lastCallOf("list_asset_presence_for_paths")?.[1]).toEqual({ paths: [outputPath] });
+  });
+
+  it("binds each activity progress description to its visible job status after sorting", async () => {
+    downloadJobs = ([
+      { id: "job done", title: "Zulu synthetic saved", state: "completed", progress: 100 },
+      { id: "job / active", title: "Alpha synthetic retry", state: "downloading", progress: 37 },
+      { id: "another job", title: "Alpha synthetic retry", state: "downloading", progress: 19 },
+    ] as const).map(({ id, title, state, progress }) => {
+      const track = { ...savedTrack, id: `track-${id}`, title };
+      return { id, track, candidate: youtubeCandidate(track), state, progress,
+        createdAt: "2026-10-01T12:00:00Z", outputProfile: "source", formatId: null } satisfies DownloadJob;
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    await openDownloadActivityFromLibrary();
+    document.querySelector<HTMLButtonElement>('[aria-label="View all downloads"]')!.click();
+    await settle();
+
+    const titles = () => [...document.querySelectorAll(".queue .job strong")].map(node => node.textContent);
+    const descriptions = () => Object.fromEntries(
+      [...document.querySelectorAll<HTMLProgressElement>(".queue .job progress")].map(progress => {
+        const reference = progress.getAttribute("aria-describedby");
+        expect(reference).toBeTruthy();
+        const status = document.getElementById(reference!);
+        expect(status?.closest(".job")).toBe(progress.closest(".job"));
+        expect(status?.tagName).toBe("SMALL");
+        expect(progress.getAttribute("aria-label")).toBe("Alpha synthetic retry download progress");
+        expect(status?.textContent?.replace(/\s*·\s*/g, " · ")).toBe(`Downloading · ${progress.value}%`);
+        return [progress.value, reference];
+      }),
+    );
+    expect(titles()[0]).toBe("Zulu synthetic saved");
+    const before = descriptions();
+    expect(Object.keys(before)).toEqual(["19", "37"]);
+    expect(before[19]).not.toBe(before[37]);
+
+    const sort = document.querySelector<HTMLSelectElement>('[aria-label="Sort download jobs"]')!;
+    sort.value = "title";
+    sort.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(titles()).toEqual(["Alpha synthetic retry", "Alpha synthetic retry", "Zulu synthetic saved"]);
+    expect(descriptions()).toEqual(before);
   });
 
   it("opens the full download history and virtualizes later job actions with stable identity", async () => {
@@ -5632,7 +6218,7 @@ describe("saved recording navigation", () => {
     await settle();
     expect(document.querySelector(".now-playing-view")).toBeNull();
     expect(document.querySelector("main h1")?.textContent).toBe("Downloads");
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", { requestId: "navigate-from-fullscreen", destination: "downloads", status: "complete" });
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({ requestId: "navigate-from-fullscreen", destination: "downloads", status: "complete" }));
   });
 
   it("finite playlist navigation acknowledges route separately from contents and restores Library Back Forward",async()=>{
@@ -5649,16 +6235,20 @@ describe("saved recording navigation", () => {
     const go=async(requestId:string,target:unknown)=>{eventHandlers.get("automation-ui-navigation")!({event:"automation-ui-navigation",id:1,payload:{requestId,target}});await settle();await settle();};
     await go("exact-playlist",{kind:"spotify_playlist",spotifyPlaylistId:id});
     expect(mocks.call).toHaveBeenCalledWith("browse_remote_playlist",expect.objectContaining({provider:"spotify",playlistId:`https://open.spotify.com/playlist/${id}`}));
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",{requestId:"exact-playlist",destination:id,status:"complete"});
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",expect.objectContaining({requestId:"exact-playlist",destination:id,status:"complete"}));
     expect(document.querySelector("#remote-playlist-detail-title")?.textContent).toBe("Remote playlist");
     finish({provider:"spotify",playlistId:id,title:"Verified navigation fixture",tracks:[savedTrack],nextCursor:null,total:1,complete:true});await settle();
     expect(document.querySelector("#remote-playlist-detail-title")?.textContent).toBe("Verified navigation fixture");
+    mocks.call.mockClear();
     await go("history-back",{kind:"history",historyDirection:"back"});
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",{requestId:"history-back",destination:"back",status:"complete"});
+    const firstPageReads = mocks.call.mock.calls.filter(([command, args]) =>
+      command === "list_tracks_page" && args?.view === "library" && args.offset === 0);
+    expect(firstPageReads).toEqual([["list_tracks_page", expect.objectContaining({ query: "preserved-navigation-filter" })]]);
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",expect.objectContaining({requestId:"history-back",destination:"back",status:"complete"}));
     expect(document.querySelector("main h1")?.textContent).toBe("Library");
     expect(document.querySelector<HTMLInputElement>('[aria-label="Filter tracks"]')?.value).toBe("preserved-navigation-filter");
     await go("history-forward",{kind:"history",historyDirection:"forward"});
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",{requestId:"history-forward",destination:"forward",status:"complete"});
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",expect.objectContaining({requestId:"history-forward",destination:"forward",status:"complete"}));
     expect(document.querySelector("#remote-playlist-detail-title")?.textContent).toBe("Verified navigation fixture");
     expect(mocks.call.mock.calls.some(([command])=>["open_external_url","import_remote_playlists","resolve_playback_track","playback_command"].includes(String(command)))).toBe(false);
   });
@@ -5672,7 +6262,7 @@ describe("saved recording navigation", () => {
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
     for(const id of ["11223344556677889900aa","11223344556677889900bb"]) {
       eventHandlers.get("automation-ui-navigation")!({event:"automation-ui-navigation",id:1,payload:{requestId:id,target:{kind:"spotify_playlist",spotifyPlaylistId:id}}});await settle();await settle();
-      expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",{requestId:id,destination:id,status:"complete"});
+      expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",expect.objectContaining({requestId:id,destination:id,status:"complete"}));
       expect(document.querySelector("#remote-playlist-detail-title")?.textContent).toBe(`https://open.spotify.com/playlist/${id}`);
     }
   });
@@ -5713,7 +6303,7 @@ describe("saved recording navigation", () => {
     await go("back", {kind:"history",historyDirection:"back"});
     expect(document.querySelector('[aria-label="Sort download jobs"]')).not.toBeNull();
     expect(document.querySelector('section.settings[aria-label="Settings"]')).toBeNull();
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",{requestId:"back",destination:"back",status:"complete"});
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",expect.objectContaining({requestId:"back",destination:"back",status:"complete"}));
 
     sourceGroup("spotify").querySelector<HTMLButtonElement>('[aria-label="Search Spotify playlists"]')!.click();
     await settle(); await settle();
@@ -5743,7 +6333,7 @@ describe("saved recording navigation", () => {
     expect(timeout.closest<HTMLDetailsElement>("details#playback-advanced")?.open).toBe(false);
     expect([...timeout.options].map(option=>option.textContent)).toEqual(["20 seconds","30 seconds","45 seconds"]);
     expect(timeout.value).toBe("20");
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",{requestId:"navigate-playback-settings",destination:"settings",status:"complete"});
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",expect.objectContaining({requestId:"navigate-playback-settings",destination:"settings",status:"complete"}));
   });
 
   it("finds Jellyfin and focuses a collapsed Playback setting from Settings search", async () => {
@@ -5884,7 +6474,7 @@ describe("saved recording navigation", () => {
       expect(document.activeElement).toBe(control);
       const completionCall = mocks.call.mock.calls.findIndex(([name,args]) => name === "automation_ui_navigation_complete" && args?.requestId === "focus-playback-timeout");
       expect(scrollIntoView.mock.invocationCallOrder[0]).toBeLessThan(mocks.call.mock.invocationCallOrder[completionCall]);
-      expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",{requestId:"focus-playback-timeout",destination:"settings",status:"complete"});
+      expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",expect.objectContaining({requestId:"focus-playback-timeout",destination:"settings",status:"complete"}));
     } finally {
       if(previousScrollIntoView)Object.defineProperty(HTMLElement.prototype,"scrollIntoView",{configurable:true,value:previousScrollIntoView});
       else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
@@ -5912,9 +6502,9 @@ describe("saved recording navigation", () => {
       payload:{requestId:successId,target:{kind:"view",view:"settings"}} });
     await settle(); await settle();
     expect(document.querySelector('section.settings[aria-label="Settings"]')).not.toBeNull();
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", {
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({
       requestId:successId,destination:"settings",status:"complete",
-    });
+    }));
 
     const staleId = "navigate-settings-stale";
     eventHandlers.get("automation-ui-navigation")?.({ event:"automation-ui-navigation", id:72,
@@ -5952,7 +6542,7 @@ describe("saved recording navigation", () => {
     const requestId = "navigate-public-profile";
     eventHandlers.get("automation-ui-navigation")?.({ event: "automation-ui-navigation", id: 76, payload: { requestId, target: { kind: "spotify_profile", spotifyProfileId: owner } } });
     await settle(); await settle();
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", { requestId, destination: owner, status: "complete" });
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({ requestId, destination: owner, status: "complete" }));
     expect(document.querySelector(".remote-profile-heading strong")?.textContent).toBe(ownerUrl);
     expect(document.querySelector(".remote-source-tabs")).toBeNull();
     expect(document.querySelectorAll(".remote-result-row")).toHaveLength(1);
@@ -6689,6 +7279,210 @@ describe("saved recording navigation", () => {
     expect(mocks.call).toHaveBeenCalledWith("create_collection", { name: "Saved" });
   });
 
+  it("refreshes only the open Track Info file after an applied Autotag event", async () => {
+    const trackA = { ...savedTrack, assetId: "tagged-asset-a" };
+    const trackB = { ...secondTrack, title: "Other Recording", assetId: "tagged-asset-b" };
+    const fileA = { id: trackA.assetId, recordingId: trackA.id, path: "/music/current-track.flac",
+      hash: "before-autotag", sourceCodec: "flac", finalCodec: "flac", finalBitrate: 700, processing: "complete",
+      track: trackA, presence: "present" as const };
+    const fileB = { ...fileA, id: trackB.assetId, recordingId: trackB.id, path: "/music/other-track.flac", track: trackB };
+    const appliedFile = { ...fileA, hash: "after-autotag", finalBitrate: 815 };
+    savedChartTracks = [trackA, trackB];
+    savedAssets = [fileA, fileB];
+    let filesA = [fileA];
+    let refreshPending = false;
+    let resolveRefresh: ((files: typeof filesA) => void) | undefined;
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "list_track_info_files") {
+        if (args?.trackId === trackB.id) return [fileB];
+        if (args?.trackId === trackA.id) {
+          if (refreshPending) return new Promise<typeof filesA>(resolve => { resolveRefresh = resolve; });
+          return filesA;
+        }
+      }
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    await chooseTrackAction("Track information");
+    const panel = () => document.querySelector(".playing-info");
+    const reads = () => mocks.call.mock.calls.filter(([command]) => command === "list_track_info_files").length;
+    const emitAutotag = (assetId: string, status: string) => eventHandlers.get("autotag-status")!({
+      event: "autotag-status", id: 1, payload: { assetId, status, inputHash: appliedFile.hash },
+    });
+    expect(panel()?.textContent).toContain("700 kbps");
+    const initialReads = reads();
+
+    filesA = [appliedFile];
+    emitAutotag(fileB.id, "applied");
+    emitAutotag(fileA.id, "retry");
+    await settle();
+    expect(reads()).toBe(initialReads);
+    expect(panel()?.textContent).toContain("700 kbps");
+
+    emitAutotag(fileA.id, "applied");
+    await settle();
+    expect(reads()).toBe(initialReads + 1);
+    expect(panel()?.textContent).toContain("815 kbps");
+
+    refreshPending = true;
+    emitAutotag(fileA.id, "recognition_applied");
+    await settle();
+    expect(resolveRefresh).toBeDefined();
+    panel()!.querySelector<HTMLButtonElement>('[aria-label="Close playing track information"]')!.click();
+    await settle();
+    expect(panel()).toBeNull();
+
+    const closedReads = reads();
+    emitAutotag(fileA.id, "applied");
+    await settle();
+    expect(reads()).toBe(closedReads);
+    await chooseTrackAction("Track information", trackB.title);
+    resolveRefresh!([appliedFile]);
+    await settle();
+    expect(panel()?.textContent).toContain("other-track.flac");
+    expect(panel()?.textContent).not.toContain("current-track.flac");
+  });
+
+  it("refreshes fresh same-recording Autotag files without letting old panel lookups write", async () => {
+    const track = { ...savedTrack, assetId: undefined };
+    const other = { ...secondTrack, title: "Other Recording" };
+    savedChartTracks = [track, other];
+    const fresh = { id: "newly-published", recordingId: track.id, path: "/music/published.flac",
+      hash: "applied-hash", finalCodec: "flac", processing: "complete", track, presence: "present" as const };
+    const unrelated = { ...fresh, id: "other-asset", recordingId: other.id, track: other };
+    const late = { ...fresh, id: "another-publication", hash: "late-hash" };
+    let files: typeof fresh[] = [];
+    let resolveFresh: ((asset: typeof fresh) => void) | undefined;
+    let resolveLate: ((asset: typeof fresh) => void) | undefined;
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "list_track_info_files") return args?.trackId === track.id ? files : [];
+      if (command === "get_asset_by_id") {
+        if (args?.assetId === unrelated.id) return unrelated;
+        if (args?.assetId === fresh.id) {
+          if (!files.length) return fresh;
+          return new Promise<typeof fresh>(resolve => { resolveFresh = resolve; });
+        }
+        if (args?.assetId === late.id) return new Promise<typeof fresh>(resolve => { resolveLate = resolve; });
+      }
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    await chooseTrackAction("Track information");
+    const panel = () => document.querySelector(".playing-info");
+    const reads = () => mocks.call.mock.calls.filter(([command]) => command === "list_track_info_files").length;
+    const emitAutotag = (assetId: string, inputHash: string) => eventHandlers.get("autotag-status")!({
+      event: "autotag-status", id: 1, payload: { assetId, inputHash, version: "autotag-v1", status: "applied" },
+    });
+    const initialReads = reads();
+    expect(panel()?.textContent).not.toContain("published.flac");
+
+    emitAutotag(unrelated.id, unrelated.hash);
+    emitAutotag(fresh.id, "superseded-hash");
+    await settle();
+    expect(reads()).toBe(initialReads);
+
+    files = [fresh];
+    const lookupCount = () => mocks.call.mock.calls.filter(([command, args]) =>
+      command === "get_asset_by_id" && (args as { assetId?: string } | undefined)?.assetId === fresh.id).length;
+    const beforeFresh = lookupCount();
+    emitAutotag(fresh.id, fresh.hash);
+    emitAutotag(fresh.id, fresh.hash);
+    await settle();
+    expect(lookupCount()).toBe(beforeFresh + 1);
+    resolveFresh!(fresh);
+    await settle();
+    expect(reads()).toBe(initialReads + 1);
+    expect(panel()?.textContent).toContain("published.flac");
+
+    emitAutotag(late.id, late.hash);
+    await settle();
+    expect(resolveLate).toBeDefined();
+    panel()!.querySelector<HTMLButtonElement>('[aria-label="Close playing track information"]')!.click();
+    await settle();
+    await chooseTrackAction("Track information");
+    const reopenedReads = reads();
+    resolveLate!(late);
+    await settle();
+    expect(reads()).toBe(reopenedReads);
+    expect(panel()?.textContent).toContain("published.flac");
+  });
+
+  it("refreshes open Track Info from registered download publication without Autotag", async () => {
+    const track = { ...savedTrack, assetId: undefined };
+    savedChartTracks = [track];
+    const path = "/music/completed-without-autotag.flac";
+    const asset = { id: "download-publication", recordingId: track.id, path, hash: "new-file",
+      track, sourceCodec: "flac", finalCodec: "flac", processing: "complete", presence: "present" };
+    const job = { id: "download-publication-job", track: secondTrack, candidate: youtubeCandidate(secondTrack),
+      state: "downloading", progress: 70, outputPath: path, createdAt: "2026-10-01T12:00:00Z",
+      outputProfile: "source", formatId: null } satisfies DownloadJob;
+    downloadJobs = [job];
+    let files: typeof asset[] = [];
+    let resolvePublication: ((assets: typeof asset[]) => void) | undefined;
+    let resolveLate: ((assets: typeof asset[]) => void) | undefined;
+    const latePath = "/music/late-publication.flac";
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "list_track_info_files") return args?.trackId === track.id ? files : [];
+      if (command === "list_assets_for_paths") {
+        const paths = args?.paths as string[];
+        if (paths[0] === path) return new Promise<typeof asset[]>(resolve => { resolvePublication = resolve; });
+        if (paths[0] === latePath) return new Promise<typeof asset[]>(resolve => { resolveLate = resolve; });
+      }
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    await chooseTrackAction("Track information");
+    const panel = () => document.querySelector(".playing-info");
+    const reads = (command: string) => mocks.call.mock.calls.filter(([name]) => name === command).length;
+    const emit = (payload: DownloadJob) => eventHandlers.get("download-progress")!({
+      event: "download-progress", id: 1, payload,
+    });
+    const initialFiles = reads("list_track_info_files");
+    const initialPaths = reads("list_assets_for_paths");
+    for (const progress of [79, 88, 97]) emit({ ...job, progress });
+    emit({ ...job, id: "failed-publication", state: "failed" });
+    await settle();
+    expect(reads("list_assets_for_paths")).toBe(initialPaths);
+    expect(reads("list_track_info_files")).toBe(initialFiles);
+
+    const otherPath = "/music/unrelated-publication.flac";
+    savedAssets = [{ ...asset, id: "other-asset", path: otherPath, recordingId: secondTrack.id, track: secondTrack }];
+    emit({ ...job, id: "other-publication", state: "completed", outputPath: otherPath, progress: 100 });
+    await settle();
+    expect(reads("list_track_info_files")).toBe(initialFiles);
+
+    files = [asset];
+    const complete = { ...job, state: "completed", progress: 100 };
+    emit(complete);
+    emit(complete);
+    await settle();
+    expect(reads("list_assets_for_paths")).toBe(initialPaths + 2);
+    expect(reads("list_track_info_files")).toBe(initialFiles);
+    resolvePublication!([asset]);
+    await settle();
+    expect(reads("list_track_info_files")).toBe(initialFiles + 1);
+    expect(panel()?.textContent).toContain("completed-without-autotag.flac");
+
+    emit({ ...complete, id: "late-publication", outputPath: latePath });
+    await settle();
+    panel()!.querySelector<HTMLButtonElement>('[aria-label="Close playing track information"]')!.click();
+    await settle();
+    await chooseTrackAction("Track information");
+    const reopenedReads = reads("list_track_info_files");
+    resolveLate!([{ ...asset, path: latePath }]);
+    await settle();
+    expect(reads("list_track_info_files")).toBe(reopenedReads);
+  });
+
   it("opens the universal track information panel and adds its selected track to a playlist", async () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
@@ -6860,14 +7654,14 @@ describe("saved recording navigation", () => {
     } });
     await settle();
     expect(finishToolCheck).toBeTypeOf("function");
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", {
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({
       requestId: "settings-with-pending-tool-check", destination: "settings", status: "complete",
-    });
+    }));
     finishToolCheck([]);
     await settle();
   });
 
-  it("opens the Library Artists tab from MCP without reading a hidden Tracks page", async () => {
+  it("opens the Library Artists tab from MCP and restores it through Back without reading a hidden Tracks page", async () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
@@ -6884,9 +7678,39 @@ describe("saved recording navigation", () => {
     expect(document.querySelector('.library-view-tabs button[aria-pressed="true"]')?.textContent).toBe("Artists");
     expect(mocks.call).toHaveBeenCalledWith("list_library_entities", expect.objectContaining({ kind: "artist" }));
     expect(mocks.call.mock.calls.some(([command]) => command === "list_tracks_page")).toBe(false);
-    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", {
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({
       requestId: "library-artists", destination: "library", status: "complete",
-    });
+    }));
+    navigate({ event: "automation-ui-navigation", id: 3, payload: {
+      requestId: "leave-library-artists", target: { kind: "view", view: "settings" },
+    } });
+    await settle();
+    mocks.call.mockClear();
+    navigate({ event: "automation-ui-navigation", id: 4, payload: {
+      requestId: "restore-library-artists", target: { kind: "history", historyDirection: "back" },
+    } });
+    await settle();
+    expect(document.querySelector('.library-view-tabs button[aria-pressed="true"]')?.textContent).toBe("Artists");
+    expect(mocks.call).toHaveBeenCalledWith("list_library_entities", expect.objectContaining({ kind: "artist" }));
+    expect(mocks.call.mock.calls.some(([command]) => command === "list_tracks_page")).toBe(false);
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({
+      requestId: "restore-library-artists", destination: "back", status: "complete",
+    }));
+  });
+
+  it("starts the exact MusicBrainz Overview profile before mounting the lazy page", async () => {
+    const artist = { provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000" };
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    const reads = () => mocks.call.mock.calls.filter(([command]) => command === "get_artist_profile");
+    eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: {
+      requestId: "open-exact-overview", target: { kind: "catalog_artist", catalogArtist: artist, catalogArtistSection: "overview" },
+    } });
+    expect(reads()).toEqual([["get_artist_profile", { artist }]]);
+    await settle();
+    expect(document.querySelector(".artist-page")?.textContent).toContain("Visible Artist");
+    expect(reads()).toHaveLength(1);
   });
 
   it("navigates exact catalog artist sections without search, playback or external navigation", async () => {
@@ -6906,9 +7730,9 @@ describe("saved recording navigation", () => {
       await settle(); await settle();
       expect(mocks.call).toHaveBeenCalledWith("get_artist_profile", { artist });
       expect(document.querySelector(".artist-page .tabs button.active")?.textContent).toBe(section === "releases" ? "Discography" : section === "tracks" ? "Tracks" : "Overview");
-      expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", {
+      expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({
         requestId: `catalog-section-${index}`, destination: artist.id, status: "complete",
-      });
+      }));
     }
     expect(mocks.call).toHaveBeenCalledWith("get_artist_tracks", expect.objectContaining({ artist: { provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000" } }));
     expect(mocks.call.mock.calls.some(([command]) => ["search_artists", "open_external_url", "resolve_playback_track", "playback_command"].includes(String(command)))).toBe(false);
@@ -6918,26 +7742,55 @@ describe("saved recording navigation", () => {
     const artist={provider:"musicbrainz",id:"123e4567-e89b-12d3-a456-426614174000"} as const;
     const releaseId="223e4567-e89b-12d3-a456-426614174001";
     const releaseGroupId="323e4567-e89b-12d3-a456-426614174002";
-    const release:ArtistReleaseRef={release:{provider:"musicbrainz",id:releaseId},title:"Exact Release",sourceUrl:`https://musicbrainz.org/release/${releaseId}`,tracks:[],credits:[{name:"Exact Artist",role:"artist",artist,sourceUrl:`https://musicbrainz.org/artist/${artist.id}`}]};
-    discoveryAlbumTracks=[{...savedTrack,id:"exact-release-track",sourceUrl:release.sourceUrl,provenance:{catalogProvider:"musicbrainz",releaseId}}];
+    const release:ArtistReleaseRef={release:{provider:"musicbrainz",id:releaseId},title:"Exact Release",trackCount:3,sourceUrl:`https://musicbrainz.org/release/${releaseId}`,tracks:[],credits:[{name:"Exact Artist",role:"artist",artist,sourceUrl:`https://musicbrainz.org/artist/${artist.id}`}]};
+    discoveryAlbumTracks=[{...savedTrack,id:"exact-release-track",sourceUrl:release.sourceUrl,provenance:{catalogProvider:"musicbrainz",releaseId,libraryAlbumSnapshot:{complete:true,total:1}}}];
     configuredMusicDirectory="/music";
     configuredPreferredDownloadSource="youtube";
+    let finishReleaseTracks: ((tracks: Track[]) => void) | undefined;
     let deferSettings=false,finishBatchSettings:((settings:Settings)=>void)|undefined;
+    let holdSearchSources = false;
+    let searchSourcesRequested = false;
+    let unblockSearchSources: () => void = () => {};
+    const searchSourcesGate = new Promise<void>(resolve => { unblockSearchSources = resolve; });
     const originalCall=mocks.call.getMockImplementation()!;
     mocks.call.mockImplementation(async(command:string,args?:Record<string,unknown>)=>{
+      if (command === "list_search_sources" && holdSearchSources) {
+        searchSourcesRequested = true;
+        await searchSourcesGate;
+      }
       if(command==="get_artist_discography")return {artist,items:[{...release,release:{provider:"musicbrainz",id:releaseGroupId},sourceUrl:`https://musicbrainz.org/release-group/${releaseGroupId}`}],nextCursor:null,warnings:[]};
       if(command==="get_artist_releases")return {artist,items:[release],nextCursor:null,warnings:[]};
+      if(command==="get_release_tracks"&&!finishReleaseTracks)return await new Promise<Track[]>(resolve=>{finishReleaseTracks=resolve;});
       if(command==="get_settings"&&deferSettings)return await new Promise<Settings>(resolve=>{finishBatchSettings=resolve;});
       return originalCall(command,args);
     });
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
+    holdSearchSources = true;
     eventHandlers.get("automation-ui-navigation")!({event:"automation-ui-navigation",id:101,payload:{requestId:"exact-release-nav",target:{kind:"catalog_release",catalogArtist:artist,catalogRelease:release.release}}});
+    await settle();await settle();
+    try {
+      expect(searchSourcesRequested).toBe(true);
+      expect(document.querySelector(".release-view h1")?.textContent).toBe("Exact Release");
+    } finally {
+      holdSearchSources = false;
+      unblockSearchSources();
+    }
+    expect(mocks.call).not.toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({requestId:"exact-release-nav"}));
+    expect(finishReleaseTracks).toBeTypeOf("function");
+    const releaseRowsAvailableAt = performance.now();
+    finishReleaseTracks!(discoveryAlbumTracks);
     await settle();await settle();
     expect(mocks.call).toHaveBeenCalledWith("get_artist_discography", { artist, cursor: null });
     expect(mocks.call).toHaveBeenCalledWith("get_artist_releases", { artist, cursor: null });
     expect(document.querySelector(".release-view h1")?.textContent).toBe("Exact Release");
     const navigationCompletion=mocks.call.mock.calls.find(([command,args])=>command==="automation_ui_navigation_complete"&&args?.requestId==="exact-release-nav")?.[1];
     expect(navigationCompletion).toMatchObject({destination:releaseId,status:"complete",trackCount:1});
+    const timings = navigationCompletion?.navigationTimings as { routeStartMs: number; firstContentMs: number; settledMs: number };
+    expect(Object.keys(timings).sort()).toEqual(["firstContentMs", "routeStartMs", "settledMs"]);
+    expect(timings.routeStartMs).toBeGreaterThanOrEqual(0);
+    expect(timings.firstContentMs).toBeGreaterThanOrEqual(timings.routeStartMs);
+    expect(timings.firstContentMs).toBeLessThanOrEqual(releaseRowsAvailableAt);
+    expect(timings.settledMs).toBeGreaterThanOrEqual(releaseRowsAvailableAt);
     expect(typeof navigationCompletion?.releaseRevision).toBe("string");
     const operationId="123e4567-e89b-42d3-a456-426614174000";
     const settingsCallsBeforeBatch=mocks.call.mock.calls.filter(([command])=>command==="get_settings").length;
@@ -6958,6 +7811,63 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.some(([command])=>command==="save_settings")).toBe(false);
     expect(configuredPreferredDownloadSource).toBe("youtube");
     expect(mocks.call.mock.calls.some(([command])=>command==="get_release_tracks")).toBe(true);
+  });
+
+  it.each([
+    ["Search release", 3, undefined],
+    ["Artist edition", 3, undefined],
+    ["Artist edition", undefined, 3],
+    ["Artist edition", undefined, null],
+  ] as const)("blocks a known partial Download album from %s (release count %s, snapshot total %s)", async (surface, releaseCount, snapshotTotal) => {
+    const artist = { provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000" } as const;
+    const releaseId = "223e4567-e89b-12d3-a456-426614174001";
+    const release: ArtistReleaseRef = {
+      release: { provider: "musicbrainz", id: releaseId }, title: "Partial Release",
+      sourceUrl: `https://musicbrainz.org/release/${releaseId}`, primaryType: "Album", tracks: [], trackCount: releaseCount,
+      credits: [{ name: "Exact Artist", role: "artist", artist, sourceUrl: `https://musicbrainz.org/artist/${artist.id}` }],
+    };
+    discoveryAlbumTracks = [{ ...savedTrack, id: "partial-release-track", sourceUrl: release.sourceUrl,
+      provenance: {
+        catalogProvider: "musicbrainz", releaseId,
+        ...(snapshotTotal === undefined ? {} : { libraryAlbumSnapshot: { complete: false, total: snapshotTotal } }),
+      } }];
+    configuredMusicDirectory = "/music";
+    configuredPreferredDownloadSource = "youtube";
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      const page = { artist, items: [release], nextCursor: null, sourceCoverage: [], warnings: [] };
+      if (command === "get_artist_profile") return { ...await original(command, args), releases: page };
+      if (command === "get_artist_discography" || command === "get_artist_releases") return page;
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    const target = surface === "Search release"
+      ? { kind: "catalog_release", catalogArtist: artist, catalogRelease: release.release }
+      : { kind: "catalog_artist", catalogArtist: artist, catalogArtistSection: "releases" };
+    eventHandlers.get("automation-ui-navigation")!({
+      event: "automation-ui-navigation", id: 104, payload: { requestId: "partial-release", target },
+    });
+    await settle(); await settle();
+
+    const menu = document.querySelector<HTMLDetailsElement>(
+      surface === "Search release" ? ".release-view .download-menu" : ".artist-page .release-card .release-menu",
+    )!;
+    menu.querySelector("summary")!.click();
+    const download = menu.querySelector<HTMLButtonElement>(
+      surface === "Search release" ? ".download-album-action" : '[aria-label="Download album Partial Release"]',
+    )!;
+    expect(download.disabled).toBe(false);
+    download.click();
+    await settle(); await settle();
+
+    expect(mocks.call).toHaveBeenCalledWith("get_release_tracks", expect.objectContaining({
+      release: expect.objectContaining({ release: release.release }),
+    }));
+    const batchCommands = ["prepare_download_match_identity", "find_candidates", "find_download_candidates", "enqueue_download", "queue_download_watch"];
+    expect(mocks.call.mock.calls.filter(([command]) => batchCommands.includes(command))).toEqual([]);
+    expect(document.body.textContent).toContain("The complete album tracklist is required.");
   });
 
   it("opens the exact album plus credited artist as an enabled Soulseek album search", async () => {
@@ -6995,8 +7905,9 @@ describe("saved recording navigation", () => {
     } });
     await settle(); await settle();
     expect(document.querySelector(".release-view h1")?.textContent).toBe(albumTitle);
-    document.querySelector<HTMLDetailsElement>(".album-actions-menu")!.querySelector("summary")!.click();
-    const soulseekAction = document.querySelector<HTMLButtonElement>(`[aria-label="Search album ${albumTitle} on Soulseek"]`)!;
+    const more = document.querySelector<HTMLDetailsElement>(".album-actions-menu.more-menu")!;
+    more.querySelector("summary")!.click();
+    const soulseekAction = more.querySelector<HTMLButtonElement>(`[aria-label="Search album ${albumTitle} on Soulseek"]`)!;
     expect(soulseekAction.disabled).toBe(false);
     soulseekAction.click();
     await settle(); await settle();
@@ -7931,7 +8842,11 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.some(([command]) => command === "list_assets")).toBe(false);
   });
 
-  it("restores the selected artist profile through back and forward without adding a route loop", async () => {
+  it("reports Artist Overview scroll without echoing DOM writes and restores it through Back and Forward", async () => {
+    artistProfileTopTracks = Array.from({ length: 19 }, (_, index) => ({
+      ...savedTrack, id: `artist-scroll-${index}`, providerId: `artist-scroll-${index}`,
+      title: `Artist recording ${index + 1}`,
+    }));
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
@@ -7942,12 +8857,32 @@ describe("saved recording navigation", () => {
     await settle();
     expect(document.querySelector(".artist-heading")?.textContent).toContain("Visible Artist");
     expect(mocks.call.mock.calls.filter(([command]) => command === "get_artist_profile")).toHaveLength(1);
+    expect(document.body.textContent).toContain("19 of 19 loaded tracks");
+    const artistPage = document.querySelector<HTMLElement>(".artist-page")!;
+    const setScrollTop = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!.set!;
+    const scrollWrites = vi.spyOn(artistPage, "scrollTop", "set");
+    for (const position of [180, 360, 720, 720, 360]) {
+      setScrollTop.call(artistPage, position);
+      artistPage.dispatchEvent(new Event("scroll"));
+      await settle();
+      expect(artistPage.scrollTop).toBe(position);
+    }
+    expect(scrollWrites).not.toHaveBeenCalled();
 
     (document.querySelector('[aria-label="Go back"]') as HTMLButtonElement).click();
     await settle();
     expect(document.querySelector(".artist-result")?.textContent).toContain("Visible Artist");
     (document.querySelector('[aria-label="Go forward"]') as HTMLButtonElement).click();
     await settle();
+    expect(document.querySelector<HTMLElement>(".artist-page")!.scrollTop).toBe(360);
+    const discography = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Artist sections"] button')]
+      .find(button => button.textContent?.trim() === "Discography")!;
+    discography.click();
+    await settle();
+    expect(document.querySelector<HTMLElement>(".artist-page")!.scrollTop).toBe(0);
+    document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
+    await settle();
+    expect(document.querySelector<HTMLElement>(".artist-page")!.scrollTop).toBe(360);
     expect(document.querySelector(".artist-heading")?.textContent).toContain("Visible Artist");
     expect(mocks.call.mock.calls.filter(([command]) => command === "get_artist_profile")).toHaveLength(1);
 
@@ -10777,6 +11712,60 @@ describe("native playback frontend", () => {
     expect(document.querySelector('[aria-label="Playback position"]')).toBeNull();
     expect(document.querySelector('[aria-label="Playback position, waveform"]')).toBeNull();
   });
+
+  it.each([["collapsed rail", 800], ["expanded sidebar", 1280]])(
+    "returns an open Search album to main Search from the %s",
+    async (_layout, width) => {
+      vi.stubGlobal("innerWidth", width);
+      discoveryAlbum = {
+        release: { provider: "musicbrainz", id: "sidebar-search-album" },
+        title: "Sidebar Search Album",
+        sourceUrl: "https://musicbrainz.org/release/sidebar-search-album",
+        tracks: [],
+        credits: [{ name: "Visible Artist", role: "artist",
+          artist: { provider: "musicbrainz", id: "artist-1" }, sourceUrl: "https://musicbrainz.org/artist/artist-1" }],
+      };
+      discoveryAlbumTracks = [{ ...savedTrack, id: "sidebar-album-track", title: "Sidebar Album Song" }];
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+
+      const sidebar = document.querySelector(".library-sidebar")!;
+      const searchButton = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Search"]')!;
+      expect(sidebar.classList.contains("compact")).toBe(width === 800);
+      searchButton.click();
+      await settle();
+      await selectSearchSources(["MusicBrainz"]);
+      [...document.querySelectorAll<HTMLButtonElement>(".filters button")]
+        .find(button => button.textContent?.trim() === "Albums")!.click();
+      await settle();
+      await searchDiscovery("Sidebar album query", ["musicbrainz"]);
+      document.querySelector<HTMLButtonElement>(".source-results .open-result")!.click();
+      await settle();
+      expect(document.querySelector(".release-view h1")?.textContent).toBe("Sidebar Search Album");
+
+      const searchInput = () => document.querySelector<HTMLInputElement>('main [aria-label="Search music"]');
+      expect(searchInput()).toBeNull();
+      searchButton.click();
+      await settle();
+      expect(document.querySelector(".release-view")).toBeNull();
+      expect(searchInput()).not.toBeNull();
+
+      const input = searchInput()!;
+      input.value = "Keep this Search query";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+      searchButton.click();
+      await settle();
+      expect(searchInput()).toBe(input);
+      expect(input.value).toBe("Keep this Search query");
+
+      document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
+      await settle();
+      expect(document.querySelector(".release-view h1")?.textContent).toBe("Sidebar Search Album");
+      expect(document.querySelector(".release-view .track-title")?.textContent).toBe("Sidebar Album Song");
+    },
+  );
 
   it("restores directory, search, album, and artist routes while discarding a late album response after Back", async () => {
     const {providerNavigationSnapshots}=await import("./lib/provider-navigation-snapshots");providerNavigationSnapshots.clear();

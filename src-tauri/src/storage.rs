@@ -18625,6 +18625,83 @@ mod tests {
             .is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn registered_activity_presence_keeps_two_files_of_one_recording_independent() {
+        let (dir, store) = db();
+        let track = track("activity-presence", "");
+        store.save_track(&track).unwrap();
+        let preferred_path = dir.path().join("preferred.flac");
+        let alternate_path = dir.path().join("alternate.flac");
+        let unregistered_path = dir.path().join("unregistered.flac");
+        for path in [&preferred_path, &alternate_path, &unregistered_path] {
+            std::fs::write(path, b"synthetic audio placeholder").unwrap();
+        }
+        let preferred = asset(
+            "activity-preferred",
+            &track,
+            &preferred_path,
+            "hash-preferred",
+        );
+        let alternate = asset(
+            "activity-alternate",
+            &track,
+            &alternate_path,
+            "hash-alternate",
+        );
+        store.save_asset(&preferred).unwrap();
+        store.save_asset(&alternate).unwrap();
+        store
+            .set_preferred_track_file(&track.id, &preferred.id)
+            .unwrap();
+        assert_eq!(
+            store
+                .get_preferred_track_file(&track.id)
+                .unwrap()
+                .as_deref(),
+            Some(preferred.id.as_str())
+        );
+        let recording_id = store.recording_id(&track.id).unwrap();
+        assert!(store
+            .check_downloads_page(std::slice::from_ref(&track.id))
+            .unwrap()
+            .is_empty());
+
+        let paths = vec![
+            preferred.path.clone(),
+            alternate.path.clone(),
+            alternate.path.clone(),
+            unregistered_path.to_str().unwrap().to_owned(),
+        ];
+        let assert_presence = |alternate_presence| {
+            let mut rows = crate::registered_asset_presence_for_paths(&store, &paths).unwrap();
+            rows.sort_by(|left, right| left.asset.id.cmp(&right.asset.id));
+            assert_eq!(rows.len(), 2, "deduplicated registrations only");
+            for (row, (expected, presence)) in rows
+                .iter()
+                .zip([(&alternate, alternate_presence), (&preferred, "present")])
+            {
+                assert_eq!(row.asset.id, expected.id);
+                assert_eq!(row.asset.hash, expected.hash);
+                assert_eq!(row.asset.path, expected.path);
+                assert_eq!(row.asset.track.id, track.id);
+                assert_eq!(row.asset.recording_id, recording_id);
+                assert_eq!(row.presence, presence);
+            }
+        };
+
+        assert_presence("present");
+        std::fs::remove_file(&alternate_path).unwrap();
+        assert_presence("missing");
+
+        // A self-referential symbolic link produces ELOOP even when tests run as root.
+        std::os::unix::fs::symlink(&alternate_path, &alternate_path).unwrap();
+        assert_presence("unverified");
+        assert!(
+            crate::registered_asset_presence_for_paths(&store, &vec![preferred.path; 201]).is_err()
+        );
+    }
+
     #[test]
     fn bounded_asset_queries_return_only_requested_recordings_paths_and_pages() {
         let (dir, store) = db();

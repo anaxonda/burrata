@@ -50,7 +50,7 @@
     linkedArtistRefs = [],
     artistProviderOnly = false,
     initialSection = "overview",
-    initialScroll = 0,
+    scrollRestore,
     restoringNavigationSnapshot = false,
     onSectionChange,
     onArtistSelected,
@@ -235,6 +235,11 @@
   let review = $state<MetadataReview | null>(null);
   let selectedFields = $state<MetadataFieldKey[]>([]);
   let requestGeneration = 0;
+  let initialTrackRead: {
+    artistKey: string;
+    query: string;
+    promise: Promise<ArtistTrackPage>;
+  } | undefined;
   let discographyLayout = $state<DiscographyLayout>(readDiscographyLayout());
   function setDiscographyLayout(layout: DiscographyLayout) {
     discographyLayout = layout;
@@ -306,7 +311,7 @@
   const releaseOrderLoads = new Map<string, Promise<void>>();
   let lastInitialSection = $state<"overview" | "releases" | "tracks" | "collaborations" | "local">("overview");
   let pageElement = $state<HTMLElement | null>(null);
-  let lastInitialScroll = $state(0);
+  let lastScrollRestore: typeof scrollRestore;
   let scrollRestorePending = $state(true);
   let lastInitialArtistKey = $state<string | null>(null);
   let lastInitialArtistName = $state("");
@@ -650,12 +655,12 @@
   });
 
   $effect(() => {
-    if (lastInitialScroll !== initialScroll) {
-      lastInitialScroll = initialScroll;
+    if (lastScrollRestore !== scrollRestore) {
+      lastScrollRestore = scrollRestore;
       scrollRestorePending = true;
     }
     if (scrollRestorePending && pageElement && !busy && (!selectedArtist || profile)) {
-      pageElement.scrollTop = Math.max(0, initialScroll);
+      pageElement.scrollTop = Math.max(0, scrollRestore?.top ?? 0);
       scrollRestorePending = false;
     }
   });
@@ -1180,6 +1185,7 @@
 
   function advanceRequestGeneration() {
     requestGeneration++;
+    initialTrackRead = undefined;
     releaseIdentityRequest?.abort();
     releaseIdentityRequest = undefined;
     onCancelBandcampReads?.();
@@ -1454,7 +1460,15 @@
     scrollRestorePending = true;
     releases = null; tracks = null; collaborations = null;
     try {
-      const result = await getArtistProfile(artist.artist);
+      const profileRead = getArtistProfile(artist.artist);
+      if (section === "tracks" && artist.artist.provider === "musicbrainz") {
+        // MusicBrainz already has the exact recording lookup key. Other
+        // providers may need the verified crosswalk from the profile first.
+        const promise = getArtistTracks(artist.artist, undefined, trackSearch || undefined);
+        void promise.catch(() => {}); // The profile may settle after this read.
+        initialTrackRead = { artistKey: artistCatalogKey(artist.artist), query: trackSearch, promise };
+      }
+      const result = await profileRead;
       if (generation !== requestGeneration) return;
       selectedArtist = result.artist;
       profile = result;
@@ -1466,7 +1480,12 @@
       if (section === "releases" || section === "tracks") await loadSection(section);
       if (section === "local" && onLoadLocalAssetsPage) resetLocalArtistQuery();
     } catch (cause) { if (generation === requestGeneration) error = friendlyProfileError(cause, artist); }
-    finally { if (generation === requestGeneration) busy = false; }
+    finally {
+      if (generation === requestGeneration) {
+        initialTrackRead = undefined;
+        busy = false;
+      }
+    }
   }
 
   async function moreSearchResults() {
@@ -1527,7 +1546,12 @@
         await fetchReleasePage(selectedArtist.artist, null, generation);
       }
       if ((next === "tracks" || next === "overview") && (!tracks || (!tracks.items.length && tracks.warnings.length))) {
-        const result = await getArtistTracks(selectedArtist.artist, undefined, catalogTrackQuery || undefined);
+        const artist = selectedArtist.artist;
+        const query = catalogTrackQuery;
+        const initial = initialTrackRead;
+        const result = await (initial?.artistKey === artistCatalogKey(artist) && initial.query === query
+          ? initial.promise
+          : getArtistTracks(artist, undefined, query || undefined));
         if (generation === requestGeneration) tracks = result;
       }
       if (next === "collaborations" && (!collaborations || (!collaborations.items.length && collaborations.warnings.length))) {
@@ -1828,7 +1852,7 @@
             </select></label>
             <label>Direction<select aria-label="Artist top track sort direction" bind:value={topTrackDirection}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
             <TrackDurationFilter bind:minDuration={topTrackMinDuration} bind:maxDuration={topTrackMaxDuration} minLabel="Minimum artist top track duration" maxLabel="Maximum artist top track duration" /><TrackDownloadFilter bind:value={topDownloadAvailability} />
-            <span>{visibleTopTracks.length} of {topTracks.length} loaded tracks</span>
+            <span class="loaded-track-count">{visibleTopTracks.length} of {topTracks.length} loaded tracks</span>
           </div>
           {#if visibleTopTracks.length}<TrackList {showProviderCounts} showLibraryStatus presentation="playlist" tracks={visibleTopTracks} selectionContext={`artist-top:${selectedArtist?.artist.provider}:${selectedArtist?.artist.id}:${activeTopRef?.id ?? topProvider}`} selectionKeys={visibleTopTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={topTracks} selectionTrackKeys={topTracks.map((_, index) => String(index))} listLabel="Artist top tracks" onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{:else}<p class="muted">No loaded top tracks match these filters.</p>{/if}
         {:else if !activeTopPage?.loading && !activeTopPage?.error && !autoTopPagePending && (!activeTopRef || activeTopPage)}
@@ -1993,7 +2017,7 @@
                 </label>
                 <label>Direction<select aria-label="Release track sort direction" bind:value={releaseTrackSortDirection}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
                 <TrackDurationFilter bind:minDuration={releaseTrackMinDuration} bind:maxDuration={releaseTrackMaxDuration} minLabel="Minimum loaded release track duration" maxLabel="Maximum loaded release track duration" /><TrackDownloadFilter bind:value={releaseDownloadAvailability} />
-                <span>{visibleReleaseTracks.length} of {sourceTracks.length} loaded tracks</span>
+                <span class="loaded-track-count">{visibleReleaseTracks.length} of {sourceTracks.length} loaded tracks</span>
               </div>
               {#if visibleReleaseTracks.length}
                 <TrackList {showProviderCounts} showLibraryStatus libraryMembership={ownership.ids(release.sourceUrl)} presentation="playlist" tracks={visibleReleaseTracks} selectionContext={`artist-release:${release.sourceUrl}`} selectionKeys={visibleReleaseOccurrences.map(row => String(row.sourceIndex))} selectionTracks={sourceTracks} selectionTrackKeys={sourceTracks.map((_, index) => String(index))} listLabel={`${release.title} tracks`} position={(_track, index) => (visibleReleaseOccurrences[index]?.sourceIndex ?? index) + 1} onPlay={canUseReleasePlayback(release) ? (_track, _list, index) => void playReleaseOccurrence(release, visibleReleaseOccurrences[index]?.sourceIndex ?? -1) : undefined} onDownload={canUseReleasePlayback(release) ? onDownloadTrack : undefined} onFavorite={onFavoriteTrack} onNext={canUseReleasePlayback(release) && onQueueTracks ? track => onQueueTracks([track], "next") : undefined} onQueue={canUseReleasePlayback(release) && onQueueTracks ? track => onQueueTracks([track], "append") : undefined} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={canUseReleasePlayback(release) && onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={canUseReleasePlayback(release) ? onTrackContext : undefined} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
@@ -2148,10 +2172,10 @@
     .release-track-controls > input { flex:1 1 100%; min-width:0; }
     .release-track-controls > label:first-of-type { flex-basis:170px; }
     .release-track-controls > label:nth-of-type(2) { flex-basis:110px; }
-    .release-track-controls > span { flex:0 1 auto; font-size:12px; line-height:1.3; align-self:center; }
   }
   .artist-page .artist-provider-action{box-sizing:border-box;min-height:34px;height:auto;padding:.3rem .6rem;font-size:.8rem;line-height:1.2}
   .artist-page .artist-provider-action{display:inline-flex;vertical-align:middle;margin-top:0;margin-left:.5rem}
   .artist-page .catalog-controls>select,.artist-page .catalog-controls>label>select,.artist-page .edition-select select{appearance:none;-webkit-appearance:none;box-sizing:border-box;display:block;height:34px;min-height:34px;max-height:34px;padding:0 30px 0 9px;font-size:12px;line-height:18px;text-align:left;background-image:linear-gradient(45deg,transparent 50%,var(--muted,#a3a8ae) 50%),linear-gradient(135deg,var(--muted,#a3a8ae) 50%,transparent 50%);background-position:calc(100% - 14px) 50%,calc(100% - 10px) 50%;background-size:4px 4px;background-repeat:no-repeat}
+  .catalog-controls > .loaded-track-count { flex:0 1 auto; min-width:0; font-size:12px; line-height:1.3; color:var(--muted,#a3a8ae); align-self:center; }
   .catalog-controls > .shared-discography-toggle{flex:0 0 auto;min-width:0;max-width:100%;white-space:normal}
 </style>
