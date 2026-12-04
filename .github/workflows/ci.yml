@@ -21,6 +21,10 @@ on:
         description: Run all platforms and Linux bundles unless limited by other inputs
         type: boolean
         default: false
+      windows_managed_sample_sha:
+        description: Reviewed SHA for the dedicated Windows managed-provider diagnostic
+        type: string
+        default: ''
       test_filter:
         description: Run only native tests matching this name substring on Linux
         type: string
@@ -54,8 +58,11 @@ concurrency:
 jobs:
   changes:
     name: Select CI coverage
-    runs-on: ubuntu-22.04
-    if: github.event_name != 'schedule' || github.ref == 'refs/heads/main'
+    runs-on: ${{ github.ref == 'refs/heads/codex-windows-managed-stock-sample-held' && 'windows-2022' || 'ubuntu-22.04' }}
+    if: >-
+      (github.ref != 'refs/heads/codex-windows-managed-stock-sample-held' && !inputs.windows_managed_sample_sha &&
+      (github.event_name != 'schedule' || github.ref == 'refs/heads/main')) ||
+      (github.ref == 'refs/heads/codex-windows-managed-stock-sample-held' && github.event_name == 'workflow_dispatch' && github.repository == 'anaxonda/burrata' && github.run_attempt == '1' && github.workflow_sha == github.sha && inputs.windows_managed_sample_sha == github.sha && inputs.full_matrix && !inputs.tests_only && !inputs.linux_only && !inputs.test_filter && !inputs.vitest_files && !inputs.test_all_targets && !inputs.live_only && !inputs.playback_redteam)
     permissions:
       contents: read
       pull-requests: read
@@ -114,11 +121,12 @@ jobs:
       RUSTC_WRAPPER: sccache
       SCCACHE_GHA_ENABLED: "true"
       CARGO_INCREMENTAL: "0"
+      MANAGED_SAMPLE: ${{ github.ref == 'refs/heads/codex-windows-managed-stock-sample-held' && matrix.os == 'windows-2022' }}
       STEP_A_RECEIPTS: ${{ github.event_name == 'workflow_dispatch' && inputs.full_matrix && !inputs.linux_only && !inputs.test_filter && !inputs.vitest_files && matrix.os == 'ubuntu-22.04' }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ needs.changes.outputs.full == 'true' && !inputs.linux_only && fromJSON('["ubuntu-22.04","macos-15","windows-2022"]') || fromJSON('["ubuntu-22.04"]') }}
+        os: ${{ github.ref == 'refs/heads/codex-windows-managed-stock-sample-held' && fromJSON('["windows-2022"]') || needs.changes.outputs.full == 'true' && !inputs.linux_only && fromJSON('["ubuntu-22.04","macos-15","windows-2022"]') || fromJSON('["ubuntu-22.04"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -362,6 +370,7 @@ jobs:
           BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
           BURRATA_DIRECT_YOUTUBE: '0'
           BURRATA_BANDCAMP_PLAYBACK: '0'
+          MANAGED_SAMPLE_SHA: ${{ inputs.windows_managed_sample_sha }}
         run: |
           runner_temp="$RUNNER_TEMP"
           if [[ "$RUNNER_OS" == Windows ]]; then runner_temp="$(cygpath -m "$runner_temp")"; fi
@@ -379,6 +388,10 @@ jobs:
             fi
             exit "$status"
           fi
+          if [[ "$MANAGED_SAMPLE" == true ]]; then
+            python -I -B scripts/ci/windows-managed-sample/route.py capture "$fixture_dir" "$runner_temp/managed-provider-sample"
+            exit $?
+          fi
           cargo test --workspace --locked --color never | tee "$fixture_dir/suite.log"
       - name: Verify exact Step A command receipts
         if: ${{ env.STEP_A_RECEIPTS == 'true' }}
@@ -391,6 +404,7 @@ jobs:
           path: ${{ runner.temp }}/step-a-receipts/
           if-no-files-found: warn
       - name: Decode native playback fixture without audio hardware
+        id: managed_sample_decode
         shell: bash
         if: ${{ !cancelled() && steps.native_suite.outcome != 'skipped' }}
         run: |
@@ -401,6 +415,24 @@ jobs:
             trap 'rm -f -- "$fixture_dir/suite.log" "$fixture_dir/sine-440hz.wav"; rmdir -- "$fixture_dir"' EXIT
           fi
           python scripts/release/test-native-playback-contract.py --assert-suite-output "$fixture_dir/suite.log"
+      - name: Seal bounded managed-provider receipt after stock decode
+        id: managed_sample_receipt
+        if: ${{ !cancelled() && env.MANAGED_SAMPLE == 'true' && steps.native_suite.outcome != 'skipped' }}
+        shell: bash
+        env:
+          MANAGED_SAMPLE_SHA: ${{ inputs.windows_managed_sample_sha }}
+          MANAGED_SAMPLE_DECODE: ${{ steps.managed_sample_decode.outcome }}
+        run: |
+          runner_temp="$(cygpath -m "$RUNNER_TEMP")"
+          python -I -B scripts/ci/windows-managed-sample/route.py seal \
+            "$runner_temp/burrata-native-playback" "$runner_temp/managed-provider-sample"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && env.MANAGED_SAMPLE == 'true' && steps.managed_sample_receipt.outcome == 'success' }}
+        with:
+          name: windows-managed-provider-sample-${{ github.sha }}-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/managed-provider-sample/receipt.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Test vendored CPAL macOS default-output disconnect callback
         if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'macOS' }}
         timeout-minutes: 10
@@ -417,7 +449,7 @@ jobs:
         run: sccache --show-stats
       - name: Diagnose Windows native loader failure
         timeout-minutes: 10
-        if: failure() && runner.os == 'Windows'
+        if: failure() && runner.os == 'Windows' && env.MANAGED_SAMPLE != 'true'
         shell: pwsh
         run: |
           python -m pip install pefile
@@ -428,7 +460,7 @@ jobs:
             $report.missing | ConvertTo-Json -Depth 8
           }
       - uses: actions/upload-artifact@v7
-        if: failure() && runner.os == 'Windows'
+        if: failure() && runner.os == 'Windows' && env.MANAGED_SAMPLE != 'true'
         with:
           name: windows-loader-diagnostics-${{ github.sha }}
           path: windows-loader-imports.json
@@ -438,7 +470,7 @@ jobs:
   linux-frontend-tests:
     name: Frontend tests (ubuntu-22.04)
     needs: changes
-    if: needs.changes.outputs.native == 'true' && !inputs.test_filter && !inputs.vitest_files && !inputs.live_only
+    if: github.ref != 'refs/heads/codex-windows-managed-stock-sample-held' && needs.changes.outputs.native == 'true' && !inputs.test_filter && !inputs.vitest_files && !inputs.live_only
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -460,7 +492,7 @@ jobs:
   linux-direct-compat:
     name: Direct resolver compatibility (ubuntu-22.04)
     needs: changes
-    if: needs.changes.outputs.native == 'true' && needs.changes.outputs.full == 'true' && !inputs.live_only
+    if: github.ref != 'refs/heads/codex-windows-managed-stock-sample-held' && needs.changes.outputs.native == 'true' && needs.changes.outputs.full == 'true' && !inputs.live_only
     runs-on: ubuntu-22.04
     env:
       RUSTC_WRAPPER: sccache
@@ -493,7 +525,7 @@ jobs:
 
   linux-bundles:
     name: Linux configured bundle targets
-    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.live_only && !inputs.tests_only && needs.changes.result == 'success') || (needs.changes.outputs.full == 'true' && !inputs.tests_only && needs.changes.result == 'success' && needs.test.result == 'success' && needs.linux-frontend-tests.result == 'success' && needs.linux-direct-compat.result == 'success')) }}
+    if: ${{ !cancelled() && github.ref != 'refs/heads/codex-windows-managed-stock-sample-held' && ((github.event_name == 'workflow_dispatch' && inputs.live_only && !inputs.tests_only && needs.changes.result == 'success') || (needs.changes.outputs.full == 'true' && !inputs.tests_only && needs.changes.result == 'success' && needs.test.result == 'success' && needs.linux-frontend-tests.result == 'success' && needs.linux-direct-compat.result == 'success')) }}
     runs-on: ubuntu-22.04
     needs: [changes, test, linux-frontend-tests, linux-direct-compat]
     steps:
