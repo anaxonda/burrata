@@ -20,10 +20,12 @@ PINS = {
 }
 
 
-def file_row(path):
+def file_row(path, *, allow_cargo_hardlink=False):
     info = path.lstat()
-    if path.resolve(strict=True) != path.absolute() or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        raise ValueError("browser host path is not a standalone regular file")
+    if path.resolve(strict=True) != path.absolute() or not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"browser host is not a canonical regular file: {path}")
+    if info.st_nlink != 1 and not allow_cargo_hardlink:
+        raise ValueError(f"browser host is not a standalone regular file: {path} (links={info.st_nlink})")
     if not 0 < info.st_size <= 16 * 1024**2:
         raise ValueError("browser host exceeds size bound")
     with path.open("rb") as stream:
@@ -57,7 +59,8 @@ def admit(sealed, resources, release, *, pins=PINS, inspect=loader_identity):
         source = sealed / role
         if file_row(source) != pins[role]:
             raise ValueError(f"original browser host mode, size or hash differs for {role}")
-        if file_row(destination)[0] != pins[role][0] or inspect(source) != inspect(destination):
+        compiled_mode, _, _ = file_row(destination, allow_cargo_hardlink=(role == "bin-browser-host"))
+        if compiled_mode != pins[role][0] or inspect(source) != inspect(destination):
             raise ValueError(f"compiled browser host mode or loader identity differs for {role}")
 
     for role, destination in destinations.items():

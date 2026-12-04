@@ -415,6 +415,12 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: python3 scripts/release/package-youtube-support.py
+      - name: Check Cargo browser-host output replacement
+        if: matrix.startup_arm
+        timeout-minutes: 2
+        env:
+          TARGET: ${{ matrix.target }}
+        run: python3 -B .matched-workflow/scripts/release/shared-startup/check_browser_host_output.py "$TARGET"
       - name: Build and stage native helpers
         shell: bash
         env:
