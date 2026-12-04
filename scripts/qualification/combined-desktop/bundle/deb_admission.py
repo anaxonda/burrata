@@ -13,7 +13,7 @@ from deb_runtime import SMOKE_SHA
 
 PRODUCT = "ad043f60dbf4db211c30eed909511eb315ee4752"
 TREE = "e4b4d7531e842a2689d1c7307e743abea9296417"
-REF = "codex2-ad043f60-deb-native-startup-held"
+REF = "codex2-ad043f60-deb-cleanup-startup-held"
 HERE = Path(__file__).resolve().parent
 EXPECTED = {
     "productSha": PRODUCT, "productTree": TREE, "producerRun": 47217375084,

@@ -1,5 +1,6 @@
 ad0c553d010935612886a33d8425527cff8d01beae6331b645753b089c7b1e58  ./deb_intake.py
 d5bf44eac10cbf0c7f45fd7bf0dfdd501ba298841ababfece07edafade3384a0  ./deb_zip.py
-1753953f54b6567eabb438b1ebd9d7b3c9115de157d3bd760fcbe8dcb6112e90  ./observe-deb.sh
+5579d4afba414419f53459ebf8502bbf95ad5cad3fdb52447a06031c8e1303e0  ./observe-deb.sh
 4be4a39207fe4e7567f2d191c5d8d304bbaa7f868babfad9d45d4fc8593190a6  ./observe-producer.sh
+c8ee85db9817f0208084bddf7906920cb7e177bc105e435b0affb1494b87e1fc  ./restore-fixture-access.py
 9c72e32d187e53d00d44a1d87840043586c02223546144999591c7828f9e44ac  ./transfer_admission.py

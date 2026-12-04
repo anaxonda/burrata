@@ -22,6 +22,7 @@ test "$(findmnt -T /var/tmp -n -o FSTYPE)" = ext4
 stage="$(mktemp -d /var/tmp/burrata-deb-startup.XXXXXX)"
 pending=0
 installed_removed=0
+fixture_cleanup_pin=
 remove_package() {
   local status
   if [[ -e "$stage/install-begun" ]]; then
@@ -39,6 +40,10 @@ cleanup() {
   fi
   if [[ "$installed_removed" != 1 ]]; then
     remove_package || return 1
+  fi
+  if [[ -n "$fixture_cleanup_pin" ]]; then
+    python3 -B "$root/restore-fixture-access.py" restore "$seed" "$fixture_cleanup_pin" || return 1
+    fixture_cleanup_pin=
   fi
   rm -rf --one-file-system -- "$stage"
 }
@@ -62,6 +67,7 @@ for seeder in history_seed search_seed musicbrainz_artist_seed playlist_seed; do
   python3 -B "$bundle/$seeder.py" "$seed" "$stage/config.json"
 done
 python3 -B "$bundle/track_info_seed.py" append "$seed" "$stage/config.json"
+fixture_cleanup_pin="$(python3 -B "$root/restore-fixture-access.py" record "$seed")"
 mkdir -m 700 "$seed/input" "$seed/state"/{home,state,runtime}
 mkdir -m 700 "$seed/state/home/tmp"
 mkdir -p "$seed/input/scripts/release"
