@@ -7,34 +7,26 @@ Status: `[ ]` open, `[~]` in progress, `[i]` implemented but not yet verified li
 History and evidence: [November 24–26 history](nov-todo-history-2026-11-24-to-26.md) · [November 26–28 history](nov-todo-history-2026-11-26-to-28.md) · [November 28–30 history](nov-todo-history-2026-11-28-to-30.md) (0.1.66 integration, qualification, review closure, and public release record) · plan before the 2026-11-28 restructure: commit `ef688e2`. External audits: [Claude](claudesuggestions.md) · [Gemini](geminisuggestions.md).
 Plan hygiene: navigation is folded into the matching-contract item (#2); archive completed items at each release.
 
-## Current state (2026-12-01)
+<a id="current-state-2026-12-01"></a>
 
-> **Taking over?** Read [orchestration.md](orchestration.md) first. Binding specs are in [specs/](specs/), and the user request addenda are in [plans/user-request-addenda.md](plans/user-request-addenda.md). The sections below this one are the historical checklist from 2026-11-30.
+## Current state (2026-12-04)
 
-**Main** is at `0a049bb`. It has the CI speed-up (Phases 0–6), navigation and identity (Steps 1–5), library batch A, and playback S1–S7, and it's installed locally and live-checked. **The release is held until the whole plan is done** (pre-approved at that point: public release plus local install).
+Main is at crate split Step E, `36d0981e`. Step E passed its full matrix (`47296243531`) and Linux installer checks (`47305476851`). The installed AppImage is still `f58bf0b`.
 
-| # | Item | Status | Where |
-|---|---|---|---|
-| 1 | CI speed-up | ✅ on main, plus parallel Linux jobs, mold trial, runtime budgets and the matching preflight in CI (integration-2) | `docs/plans/ci-speed-up.md` |
-| 2 | Navigation and identity | ✅ on main | `specs/navigation-identity-matcher.md` |
-| 3 | Library and downloads correctness | ✅ code complete. F1 root check, F2 relink, F3 organize, F4 Soulseek tags, F5 layout, Downloads playlist reconciliation, legacy chapter playlists, playbar display menu, all in **integration-2** | `specs/library-files-f1-f5.md`, addenda 1–8 |
-| 3b | Playback acceptance | ✅ S1–S7 on main (live: El Diapazón, Pilentze Pee and De Tu Casa pass). **S8** (Bel ami candidate order) is approved and in CI on `playback-s8`. **Mi Gente** plays but its first audio comes at about 28 s. **The fix is in progress** (one absolute deadline, a fallback reserve, no false "superseded"; addendum 12) | `specs/playback-acceptance-s1-s7.md`, `specs/playback-s8-candidate-order.md`, addendum 10 |
-| 4 | App speed | 🔄 backend done (`startupPhasesMs`, deferred watcher, Lidarr concurrency and cache) in integration-2. **Frontend next:** warm interactive is 2451 ms against a target of about 1 s (slow pre-interactive IPCs of about 1 s each: backup prefs, playback restore, native migrate), plus navigation timing and the sidebar (addendum 11) | addenda 9–11 |
-| 5 | "You already have this" | ✅ backend (`local_ownership`, download preflight) in integration-2; UI green on `codex-ownership-ui` | addendum 9 |
-| 6a | Control surfaces | 🔄 done: compact status, `explain_playback_failure`, `wait_for`, `get_capabilities`, read-only token, typed errors, dryRun, `query_tracks` (paths opt-in, full token only), audit log, `burrata-dev` and its check. **In progress:** change feed, schema min-reader table, `resolve_any`. **Deferred:** `replay_operation` needs matcher-input capture | `plans/control-surfaces.md` |
-| 6b | Crate split | ⏳ analysis done; Codex is writing the step plan. **Starts once in-flight Rust branches merge** (a Rust freeze; frontend continues) | `plans/crate-split-analysis.md` |
-| 6c | Release hardening | ✅ extension guard in `release.yml`, weekly dry run, AppImage tool checksum procedure | `ci-builds.md` |
-| 6d | Schema notes | 🔄 migration 16 min-reader 0.1.67 is done; the full table and contract test are in progress | — |
-| — | Artist auto-link and clean header | 🔄 (user priority) silent linking on cross-refs, ISRC or distinctive shared titles, with presets and a preview tool; linked-only icons | `specs/artist-auto-link.md` |
-| — | Server-backed work | ⏸ held | — |
+### Work before the final build
 
-**Integration flow:**
-1. Green branches merge into `integration-N` (from main) and get one `full_matrix`.
-2. Then a `release.yml` linux_only build.
-3. Then main fast-forwards.
-4. Then the installed live check.
+- Land crate split F–J together on `crate-f-j`. Require one full CI matrix and a playback-matching corpus check with zero unexplained changes.
+- Finish the cached startup layout and use navigation timings to fix the slowest artist, album, search and library views. Review and land each speed fix with one CI gate.
+- Clean up merged branches. Send unmerged held branches older than 24 hours to Claude for a deletion decision.
 
-`integration-2` was in its final full matrix at f8ff1dd (Windows path-alias fixes).
+### Release checks
+
+1. Pass the full CI matrix on the exact final commit.
+2. Pass Linux installer smoke tests for DEB, AppImage and RPM on that same commit.
+3. Run one AppImage upgrade against an isolated copy of the real profile backup. Verify migration, library and playlist access, and preservation of the copied data.
+4. Claude checks the user's installed app. Play *Bel ami*, *Mi Gente* and *De Tu Casa*, check Javier Ruibal’s merged discography and the library file features, and time startup on the user’s machine.
+
+After these pass, publish the release, update the local install, verify both and stop. Recovery and portable backup resume after release with Recovery rollout off. The Weston, stock and paired startup probes, hosted backup proofs and other old qualification lanes are retired from the release gate. The sections below retain the working checklist and historical context.
 
 ## Agent rules & CI workflow
 
