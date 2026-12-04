@@ -18,6 +18,13 @@ pub(crate) fn split_source_credit_title(value: &str) -> Option<(&str, &str)> {
 /// Undo the old search import's delimiter guess only when the untouched pair
 /// still reproduces that guess from the caption of the same video.
 pub(crate) fn repair_legacy_youtube_caption(track: &mut Value) {
+    repair_legacy_youtube_caption_with(track, crate::acquisition::youtube_video_id);
+}
+
+fn repair_legacy_youtube_caption_with(
+    track: &mut Value,
+    resolve_youtube_id: impl FnOnce(&str) -> Option<String>,
+) {
     let provenance = &track["provenance"];
     if track["provider"] != "youtube"
         || provenance["sourceKind"] != "audioSearch"
@@ -48,7 +55,7 @@ pub(crate) fn repair_legacy_youtube_caption(track: &mut Value) {
         || candidate["url"] != track["sourceUrl"]
         || candidate["url"]
             .as_str()
-            .and_then(crate::acquisition::youtube_video_id)
+            .and_then(resolve_youtube_id)
             .as_deref()
             != Some(id)
     {
@@ -382,9 +389,8 @@ fn normalize(value: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn youtube_caption_repair_requires_untouched_fields_from_the_same_video() {
-        let mut track = json!({
+    fn legacy_youtube_caption() -> Value {
+        json!({
             "provider": "youtube",
             "providerId": "LSHM_bkSYQI",
             "id": "youtube:LSHM_bkSYQI",
@@ -402,7 +408,12 @@ mod tests {
                     "title": "No Viviré - Gipsy Kings"
                 }
             }
-        });
+        })
+    }
+
+    #[test]
+    fn youtube_caption_repair_requires_untouched_fields_from_the_same_video() {
+        let mut track = legacy_youtube_caption();
         for (field, wrong) in [
             (
                 "/provenance/audioCandidate/id",
@@ -425,6 +436,89 @@ mod tests {
         assert_eq!(track["title"], "No Viviré - Gipsy Kings");
         assert_eq!(track["artist"], "");
         assert_eq!(track["provenance"]["artistSource"], "unknown");
+    }
+
+    #[test]
+    fn artist_only_structured_refresh_preserves_caption_parse() {
+        let old = json!({
+            "artist": "Provider Artist",
+            "title": "Old Weak Title",
+            "provenance": {
+                "weakFields": {"artist": false, "title": true},
+                "artistSource": "metadata",
+                "artistCredits": [{"name": "Provider Artist"}]
+            }
+        });
+        let mut incoming = legacy_youtube_caption();
+        incoming["provenance"]["parsedTitle"] = json!({"sentinel": true});
+        let mut expected = incoming.clone();
+        expected["artist"] = old["artist"].clone();
+        expected["provenance"]["weakFields"]["artist"] = json!(false);
+        expected["provenance"]["artistSource"] = old["provenance"]["artistSource"].clone();
+        expected["provenance"]["artistCredits"] = old["provenance"]["artistCredits"].clone();
+
+        preserve_structured_youtube_search_fields(&old, &mut incoming);
+
+        assert_eq!(incoming, expected);
+    }
+
+    #[test]
+    fn youtube_caption_repair_resolves_id_only_after_local_guards() {
+        for (url, accepted) in [
+            ("https://www.youtube.com/watch?v=LSHM_bkSYQI", true),
+            ("http://youtu.be/LSHM_bkSYQI", true),
+            ("https://music.youtube.com/watch?v=LSHM_bkSYQI", true),
+            ("https://user@www.youtube.com/watch?v=LSHM_bkSYQI", false),
+            ("https://youtube.example/watch?v=LSHM_bkSYQI", false),
+            ("not a URL", false),
+        ] {
+            let mut track = legacy_youtube_caption();
+            track["sourceUrl"] = json!(url);
+            track["provenance"]["audioCandidate"]["url"] = json!(url);
+            let before = track.clone();
+            let mut calls = 0;
+            repair_legacy_youtube_caption_with(&mut track, |observed| {
+                calls += 1;
+                assert_eq!(observed, url);
+                crate::acquisition::youtube_video_id(observed)
+            });
+            assert_eq!(calls, 1, "{url}");
+            let mut expected = before;
+            if accepted {
+                let caption = "No Viviré - Gipsy Kings";
+                expected["artist"] = json!("");
+                expected["title"] = json!(caption);
+                expected["provenance"]["artistSource"] = json!("unknown");
+                expected["provenance"]["parsedTitle"] =
+                    json!(crate::recording_identity::parse_title(caption));
+            }
+            assert_eq!(track, expected, "{url}");
+        }
+
+        let mut track = legacy_youtube_caption();
+        let before = track.clone();
+        let mut calls = 0;
+        repair_legacy_youtube_caption_with(&mut track, |_| {
+            calls += 1;
+            Some("4xo5tQUAqeA".into())
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(track, before);
+
+        for (field, value) in [
+            ("/playbackRange", json!({"startTime": 1})),
+            ("/provenance/manualFields", json!({"title": true})),
+            ("/provenance/weakFields/title", json!(false)),
+            ("/sourceUrl", json!("http://youtu.be/LSHM_bkSYQI")),
+            ("/title", json!("No Viviré - Gipsy Kings")),
+        ] {
+            let mut track = legacy_youtube_caption();
+            let (parent, key) = field.rsplit_once('/').unwrap();
+            track.pointer_mut(parent).unwrap()[key] = value;
+            let before = track.clone();
+            repair_legacy_youtube_caption_with(&mut track, |_| panic!("eager parse: {field}"));
+            assert_eq!(track, before, "{field}");
+        }
     }
 
     #[test]
