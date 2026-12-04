@@ -70,6 +70,7 @@ python3 -B "$bundle/track_info_seed.py" append "$seed" "$stage/config.json"
 fixture_cleanup_pin="$(python3 -B "$root/restore-fixture-access.py" record "$seed")"
 mkdir -m 700 "$seed/input" "$seed/state"/{home,state,runtime}
 mkdir -m 700 "$seed/state/home/tmp"
+touch "$seed/input/mount-control" "$seed/state/mount-control"
 mkdir -p "$seed/input/scripts/release"
 git -C "$product" show HEAD:scripts/release/smoke-installed.py > "$seed/input/scripts/release/smoke-installed.py"
 test "$(sha256sum "$seed/input/scripts/release/smoke-installed.py" | cut -d' ' -f1)" = e32f15667f73d970e929d11abc1ec38302c6566b85fd9637b9fbd0602c9e443c

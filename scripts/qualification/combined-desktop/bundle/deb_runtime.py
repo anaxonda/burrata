@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import time
 
@@ -69,6 +70,38 @@ def admit_scope(unit, common):
         target.write(unit + "\n")
 
 
+def require_read_only_file(path):
+    if not path.is_absolute() or path.resolve(strict=True) != path:
+        raise ValueError("Noncanonical DEB mount member")
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("Nonregular DEB mount member")
+        if not os.fstatvfs(fd).f_flag & os.ST_RDONLY:
+            raise ValueError("Writable DEB mount member")
+    finally:
+        os.close(fd)
+
+
+def probe_member_mounts():
+    system_file = Path("/usr/bin/true")
+    system_stat = system_file.stat()
+    if system_stat.st_uid != 0 or system_stat.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise ValueError("Invalid stock system mount control")
+    require_read_only_file(system_file)
+    require_read_only_file(INPUT / "mount-control")
+    writable = STATE / "mount-control"
+    try:
+        require_read_only_file(writable)
+    except ValueError as error:
+        if str(error) != "Writable DEB mount member":
+            raise
+    else:
+        raise ValueError("Writable DEB mount control was admitted")
+    with writable.open("ab") as target:
+        target.write(b"probe\n")
+
+
 class InstalledSession(OwnedSession):
     def __init__(self, config, installed, stock, common, mcp):
         super().__init__({}, config["provenance"], {}, common, mcp, None)
@@ -89,7 +122,7 @@ class InstalledSession(OwnedSession):
                    GDK_BACKEND="x11")
         for name, digest in self.installed["paths"].items():
             path = Path(name)
-            self.common.verify_read_only(path)
+            require_read_only_file(path)
             self.common.verify_pins({path: digest})
         if DISCOVERY.exists() or DISCOVERY.is_symlink():
             raise ValueError("Stale read endpoint")
@@ -157,6 +190,7 @@ def main(action, unit):
     common = load_driver(INPUT / "bootstrap-primitives.py", COMMON_SHA)
     admit_scope(unit, common)
     if action == "probe":
+        probe_member_mounts()
         for name in ("dbus-run-session", "xvfb-run", "pulseaudio"):
             if not os.access(f"/usr/bin/{name}", os.X_OK):
                 raise ValueError("Installed smoke runtime dependency")
