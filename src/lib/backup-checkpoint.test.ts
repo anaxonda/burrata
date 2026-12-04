@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { NativePlaybackBridge } from "./native-playback";
 import { createBackupCheckpointResponse, respondToBackupCheckpoint } from "./backup-checkpoint";
 
 describe("backup checkpoint response", () => {
@@ -51,6 +52,43 @@ describe("backup checkpoint response", () => {
       queue: { entryIds: ["occurrence-a", "occurrence-b"], currentIndex: 1 },
       session: { position: 12.25 },
     });
+  });
+
+  it("sealed qualified and ordinary Restore use distinct checkpoint paths", async () => {
+    let ingressClosed = true;
+    const calls: string[] = [];
+    const invoke = async <T,>(command: string, args?: Record<string, unknown>): Promise<T> => {
+      expect(command).toBe("playback_command");
+      expect(args).toEqual({ command: { action: "pause" } });
+      calls.push("pause");
+      if (ingressClosed) throw new Error("Native playback is closing");
+      return undefined as T;
+    };
+    const bridge = new NativePlaybackBridge(invoke, async () => () => {});
+    const capturePlayback = vi.fn(() => ({ unauthorized: true }));
+    const respond = (restorePurpose: boolean) => respondToBackupCheckpoint(
+      { requestId: "native-restore", includeWebviewPlayback: false, restorePurpose, deadlineMs: 8_000 },
+      () => ({ theme: "dark" }),
+      capturePlayback,
+      async response => {
+        calls.push("submit");
+        expect(response).toEqual({
+          requestId: "native-restore",
+          frontendPreferences: { theme: "dark" },
+        });
+      },
+      async () => { await bridge.command({ action: "pause" }); },
+    );
+    await expect(respond(true)).rejects.toThrow("Native playback is closing");
+    expect(calls.splice(0)).toEqual(["pause"]);
+
+    await respond(false);
+    expect(calls.splice(0)).toEqual(["submit"]);
+
+    ingressClosed = false;
+    await respond(true);
+    expect(calls).toEqual(["pause", "submit"]);
+    expect(capturePlayback).not.toHaveBeenCalled();
   });
 
   it("does not submit a restore checkpoint when playback cannot be paused", async () => {

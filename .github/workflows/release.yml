@@ -729,8 +729,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = d12449f8f0a93d802fdabe36180e869fd5dc0f73
-          test "$(git diff --name-only HEAD^ HEAD)" = "$(printf '%s\n' .github/workflows/release.yml)"
+          test "$(git rev-parse HEAD^)" = 690a2edf80f8e36e65db620d91476e9bf07cd0e9
+          test "$(git diff --name-only HEAD^ HEAD)" = "$(printf '%s\n' .github/workflows/release.yml src/lib/backup-checkpoint.test.ts)"
       - uses: actions/setup-node@v6
         with:
           node-version: '24.21.0'
@@ -760,6 +760,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential cmake curl dbus-x11 file gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav libasound2-dev libdbus-1-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev nasm patchelf perl pulseaudio pulseaudio-utils rpm libfuse2 xvfb
       - run: npm ci
+      - name: Check qualified and ordinary Restore checkpoint responses
+        timeout-minutes: 2
+        run: npm test -- src/lib/backup-checkpoint.test.ts -t 'sealed qualified and ordinary Restore use distinct checkpoint paths'
       - name: Restore verified prepared tool runtimes
         id: prepared-tools-cache
         uses: actions/cache/restore@v4
