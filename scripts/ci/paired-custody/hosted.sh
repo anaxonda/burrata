@@ -19,7 +19,7 @@ mounted=false
 token=$GH_TOKEN
 unset GH_TOKEN
 finish() {
-  local code=$? cleanup=true job=0
+  local code=$? cleanup=true job=0 receipt_sha
   trap - EXIT
   set +e
   unset token
@@ -45,9 +45,11 @@ finish() {
           $(stat -c %s "$result.tmp") -le 16384 ]] ||
      ! jq -e --arg sha "$GITHUB_SHA" --argjson run "$GITHUB_RUN_ID" --argjson job "$job" \
           '.head==$sha and .run==$run and .job==$job' "$result.tmp" >/dev/null ||
+     ! receipt_sha=$(sha256sum < "$result.tmp") ||
      ! mv -T -- "$result.tmp" "$result" ||
      ! [[ -f "$result" && ! -L "$result" && -s "$result" &&
           $(stat -c %s "$result") -le 16384 ]] ||
+     ! printf '%s  %s\n' "${receipt_sha%% *}" "$result" | sha256sum --status -c - ||
      ! jq -e --arg sha "$GITHUB_SHA" --argjson run "$GITHUB_RUN_ID" --argjson job "$job" --argjson code "$code" \
           '.head==$sha and .run==$run and .job==$job and
            (if $code==0 then .status=="pass" and .cleanup==true else .status=="incomplete" end)' \
