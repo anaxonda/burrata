@@ -6,10 +6,12 @@ from pathlib import Path
 import re
 import sys
 import time
+from urllib.error import HTTPError
 from urllib.parse import quote, unquote, urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
 ARCHIVE = "https://archive.ubuntu.com/ubuntu/"
+FROZEN_SNAPSHOT = "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/"
 MAX_BYTES = 120_000_000
 WORKERS = 4
 
@@ -35,12 +37,24 @@ def exact_url(row):
     return pinned
 
 
-def acquire(row, target, deadline, *, opener=None, now=time.monotonic):
+def acquire(row, target, deadline, *, opener=None, now=time.monotonic, frozen_snapshot=False):
+    url = exact_url(row)
+    try:
+        download(row, url, target, deadline, opener=opener, now=now)
+    except HTTPError as error:
+        if not frozen_snapshot or error.code not in (404, 410):
+            raise
+        error.close()
+        url = FROZEN_SNAPSHOT + quote(row["filename"], safe="/")
+        print(f"Using frozen snapshot for {row['filename']} after HTTP {error.code}", flush=True)
+        download(row, url, target, deadline, opener=opener, now=now)
+
+
+def download(row, url, target, deadline, *, opener, now):
     size = row["size"]
     digest = row["sha256"]
     if type(size) is not int or not 0 < size <= MAX_BYTES or not re.fullmatch(r"[a-f0-9]{64}", digest):
         raise ValueError("archive-pin")
-    url = exact_url(row)
     remaining = deadline - now()
     if remaining <= 0:
         raise TimeoutError("archive-deadline")
@@ -84,20 +98,31 @@ def acquire(row, target, deadline, *, opener=None, now=time.monotonic):
             partial.unlink(missing_ok=True)
 
 
+def bind_signed_rows(rows, signed_map):
+    signed = [tuple(line.split("\t")) for line in signed_map.read_text().splitlines()]
+    wanted = {(row["filename"], str(row["size"]), row["sha256"]) for row in rows}
+    if len(signed) != len(wanted) or set(signed) != wanted:
+        raise ValueError("signed archive map differs from verified origins")
+
+
 def main():
-    manifest, output = sys.argv[1:]
+    manifest, output, *signed = sys.argv[1:]
+    if len(signed) > 1:
+        raise ValueError("unexpected archive intake arguments")
     rows = json.loads(Path(manifest).read_text())
     if (len(rows) != 184 or len({row["filename"] for row in rows}) != 184
             or len({row["sha256"] for row in rows}) != 184
             or sum(row["size"] for row in rows) > MAX_BYTES
             or sum("librarian_url" in row for row in rows) != 4):
         raise ValueError("archive-inventory")
+    if signed:
+        bind_signed_rows(rows, Path(signed[0]))
     target = None if output == "--verify-only" else Path(output)
     if target is not None:
         target.mkdir(mode=0o700)
     deadline = time.monotonic() + 720
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        for row, result in zip(rows, pool.map(lambda row: acquire(row, target, deadline), rows)):
+        for row, result in zip(rows, pool.map(lambda row: acquire(row, target, deadline, frozen_snapshot=bool(signed)), rows)):
             print(f"Verified archive {row['package']} {row['version']} {row['architecture']}", flush=True)
     print("PASS 184 exact archive bytes")
 

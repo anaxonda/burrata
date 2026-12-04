@@ -74,7 +74,8 @@ stage=inner-parity-and-maintainer-controls
 mkdir -m 0700 "$scratch/staged" "$scratch/out"
 timeout --kill-after=5s 160s python3 -B "$here/inspect_inputs.py" "$scratch" "$scratch/staged" > "$scratch/staged/cheap.json"
 stage=signed-prefix-archive-intake
-timeout --kill-after=10s 735s python3 -B "$smoke/acquire.py" "$smoke/verified-origins.json" "$scratch/verified-cache"
+timeout --kill-after=10s 735s python3 -B "$smoke/acquire.py" "$smoke/verified-origins.json" "$scratch/verified-cache" \
+  "$smoke/signed-cache-map.tsv"
 stage=immutable-image
 image=docker.io/library/ubuntu@sha256:b682e31336cc8e0a73ed91ab32b7a95e32591c5ff09994490a20accf9b3600f9
 timeout --kill-after=10s 90s docker pull --platform linux/amd64 "$image"
