@@ -403,6 +403,8 @@ jobs:
           log="$RUNNER_TEMP/recovery-workspace-tests.log"
           cargo test --workspace --locked --features burrata/recovery-package-qualification --color never | tee "$log"
           [[ "$(grep -Fxc "test $fixture ... ok" "$log")" == 1 ]]
+          scratch_fixture=youtube_support::tests::profile_scratch_keeps_helper_archives_outside_reset_inventory
+          [[ "$(grep -Fxc "test $scratch_fixture ... ok" "$log")" == 1 ]]
         # Public-provider qualification is an explicit live run. Unit fixtures
         # must not fall through to YouTube when they exercise fake helpers.
         env:
