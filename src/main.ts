@@ -1,6 +1,6 @@
 import { mount } from "svelte";
-import App from "./App.svelte";
 import { call, desktop } from "./lib/api";
+import { beginBackupStartupReads } from "./lib/backup-startup-reads";
 import { installNativeDropdowns } from "./lib/native-dropdown";
 import { startupMark, timeStartupStep } from "./lib/startup-timing";
 import "./style.css";
@@ -18,7 +18,8 @@ function resetBurrataStorage(storage: Storage) {
 
 async function start() {
   let startupWarning = "";
-  if (desktop()) {
+  const desktopStartup = desktop();
+  if (desktopStartup) {
     try {
       const status = await timeStartupStep("factoryReset", () => call<{ resetId: string | null; warning: string | null }>("get_factory_reset_status"));
       startupWarning = status.warning ?? "";
@@ -35,9 +36,21 @@ async function start() {
       return;
     }
   }
+  // Dispatch the small native reads before loading and mounting the full UI.
+  // Slow restore reads still use the in-app recovery UI.
+  const startupBackupReads = desktopStartup ? beginBackupStartupReads(call) : undefined;
+  const { default: App } = await import("./App.svelte");
+  if (startupBackupReads) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([startupBackupReads.settled, new Promise<void>(resolve => { timer = setTimeout(resolve, 35); })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   installNativeDropdowns(document.body);
   startupMark("app.mount.begin");
-  mount(App, { target, props: { startupWarning } });
+  mount(App, { target, props: { startupWarning, startupBackupReads } });
   startupMark("app.mount.end");
 }
 

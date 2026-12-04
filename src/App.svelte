@@ -1,5 +1,9 @@
 <script lang="ts">
-  let { startupWarning = "" }: { startupWarning?: string } = $props();
+  let { startupWarning = "", startupBackupReads }: {
+    startupWarning?: string;
+    startupBackupReads?: BackupStartupReads;
+  } = $props();
+  import { beginBackupStartupReads, type BackupStartupReads } from "./lib/backup-startup-reads";
   import { modalDialog } from "./lib/modal-dialog";
   import { browserCompanionStatus } from "./lib/browser-companion-status";
   import HeartIcon from "./HeartIcon.svelte";
@@ -387,7 +391,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import LibrarySidebar from "./LibrarySidebar.svelte";
   import AddRadioStationDialog from "./AddRadioStationDialog.svelte";
   import { PlaybackQueue, savePlaybackQueue, loadPlaybackQueue } from "./lib/playback-queue";
-  import { applyPendingBackupPlaybackRestore, type BackupPlaybackRestoreAck, type PendingBackupPlaybackRestore } from "./lib/backup-playback-hydration";
+  import { applyPendingBackupPlaybackRestore, type BackupPlaybackRestoreAck } from "./lib/backup-playback-hydration";
   import { consumeStartupPlaybackControls, persistPlaybackControlsWhenOwned, playbackToggleAction } from "./lib/playback-controls";
   import { lyricsTiming } from "./lib/lyrics-timing.svelte";
   import { startAfterBackupHydration } from "./lib/backup-startup-gate";
@@ -7971,15 +7975,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     return preferences;
   }
 
-  async function applyPendingBackupFrontendPreferences(): Promise<boolean> {
+  async function applyPendingBackupFrontendPreferences(preloaded?: BackupStartupReads): Promise<boolean> {
     if (!desktop()) return true;
-    const pendingPlayback = timeStartupStep("hydration.playbackRead", () =>
-      call<PendingBackupPlaybackRestore | null>("get_backup_playback_restore"));
-    // Read both independent handoffs together. Apply preferences first and keep
-    // the playback read handled even when preference hydration fails.
-    void pendingPlayback.catch(() => {});
+    const { playback, preferences } = preloaded ?? beginBackupStartupReads(call);
     try {
-      await timeStartupStep("hydration.preferences", hydrateBackupFrontendPreferences);
+      await timeStartupStep("hydration.preferencesApply", () => hydrateBackupFrontendPreferences(() => preferences));
     } catch (failure) {
       // Keep the native pending envelope so the next startup can retry.
       backupHydrationError = String(failure);
@@ -7987,9 +7987,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       return false;
     }
     try {
-      await pendingPlayback;
+      await playback;
       await timeStartupStep("hydration.playbackApply", () => applyPendingBackupPlaybackRestore(
-        () => pendingPlayback,
+        () => playback,
         localStorage,
         (nonce, receiptSessionId) => call<BackupPlaybackRestoreAck>("ack_backup_playback_restore", { nonce, receiptSessionId }),
         values => values.forEach((value, key) => backupStartupStorageOverrides.set(key, value)),
@@ -8001,9 +8001,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       return false;
     }
   }
-  async function hydrateBackupFrontendPreferences() {
+  function hydrateBackupFrontendPreferences(
+    read = () => call<PendingBackupFrontendPreferences | null>("get_backup_frontend_preferences"),
+  ) {
     return applyBackupFrontendPreferences(
-      () => call<PendingBackupFrontendPreferences | null>("get_backup_frontend_preferences"),
+      read,
       localStorage,
       (nonce, receiptSessionId) => call<BackupFrontendPreferenceAck>("ack_backup_frontend_preferences", { nonce, receiptSessionId }),
       values => values.forEach((value, key) => backupStartupStorageOverrides.set(key, value)),
@@ -8041,7 +8043,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       { desktop: desktop(), hydrated: backupHydrationReady, engineOwned: playbackControlsOwned },
     );
   });
-  const backupFrontendHydration = timeStartupStep("hydration", () => applyPendingBackupFrontendPreferences());
+  const backupFrontendHydration = timeStartupStep("hydration", () => applyPendingBackupFrontendPreferences(startupBackupReads));
 
   async function pausePlaybackForRestoreCheckpoint(request: BackupCheckpointRequest) {
     cancelPendingArtistPlayback();
