@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import re
+import select
+import signal
 import stat
 import sys
 import time
@@ -102,6 +104,60 @@ def probe_member_mounts():
         target.write(b"probe\n")
 
 
+def collect_attested_descendant(epoch, scope, app):
+    """Use a PID-bound signal only while the attested process still belongs to this unit."""
+    if epoch is None:
+        return True
+    pid, ticks = epoch
+    proc = Path(f"/proc/{pid}")
+    if not proc.exists():
+        return True
+    if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+        return False
+
+    def same_owner():
+        return (process_identity(proc)[1] == ticks and scope_path(proc) == scope
+                and scope_path(Path("/proc/self")) == scope
+                and proc.joinpath("exe").resolve(strict=True) == app
+                and proc.joinpath("ns/net").samefile("/proc/self/ns/net"))
+
+    try:
+        if not same_owner():
+            return False
+        fd = os.pidfd_open(pid)
+        try:
+            if not same_owner():
+                return False
+            poller = select.poll()
+            poller.register(fd, select.POLLIN)
+            if not poller.poll(0):
+                signal.pidfd_send_signal(fd, signal.SIGTERM)
+            if not poller.poll(1500):
+                return False
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, IndexError):
+        return not proc.exists()
+    # A PID-bound exit notification does not establish that the process was reaped.
+    deadline = time.monotonic() + .5
+    while proc.exists() and time.monotonic() < deadline:
+        time.sleep(.025)
+    return not proc.exists()
+
+
+def probe_pidfd():
+    # Signal zero checks handle support and permission without delivering a signal.
+    fd = os.pidfd_open(os.getpid())
+    try:
+        signal.pidfd_send_signal(fd, 0)
+        watcher = select.poll()
+        watcher.register(fd, select.POLLIN)
+        if watcher.poll(0):
+            raise ValueError("Unexpected readiness of live private probe pidfd")
+    finally:
+        os.close(fd)
+
+
 class InstalledSession(OwnedSession):
     def __init__(self, config, installed, stock, common, mcp):
         super().__init__({}, config["provenance"], {}, common, mcp, None)
@@ -182,7 +238,7 @@ class InstalledSession(OwnedSession):
         finally:
             for child in reversed(self.managed):
                 self.stock.stop_process(child, STATE)
-        app_pid_gone = self.epoch is None or not Path(f"/proc/{self.epoch[0]}").exists()
+        app_pid_gone = collect_attested_descendant(self.epoch, self.scope, self.app)
         return {"collected": bool(self.child and app_pid_gone and all(child.poll() is not None for child in self.managed))}
 
 
@@ -191,6 +247,7 @@ def main(action, unit):
     admit_scope(unit, common)
     if action == "probe":
         probe_member_mounts()
+        probe_pidfd()
         for name in ("dbus-run-session", "xvfb-run", "pulseaudio"):
             if not os.access(f"/usr/bin/{name}", os.X_OK):
                 raise ValueError("Installed smoke runtime dependency")

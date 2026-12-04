@@ -119,3 +119,7 @@ cleanup
 test ! -e "$stage"
 trap - EXIT INT TERM
 jq -ce '.host = {probeCollected:true, unitCollected:true, packageRemoved:true, privateScratchRemoved:true}' <<<"$projected"
+# Diagnostic publication does not turn unconfirmed inner collection into job success.
+if jq -e '.schema == "burrata.deb-startup-failure.v1"' >/dev/null <<<"$projected"; then
+  exit 1
+fi

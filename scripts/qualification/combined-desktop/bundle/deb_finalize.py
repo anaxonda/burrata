@@ -23,7 +23,9 @@ def finish(startup, config, deb, installed, codes):
             or not 0 < deb["bytes"] <= 400 * 1024**2 or re.fullmatch(r"[0-9a-f]{64}", deb["sha256"]) is None):
         raise ValueError("DEB member receipt")
     if startup["innerClose"] not in {"closed", "no-app-child"}:
-        raise ValueError("Inner scope not independently ready for collection credit")
+        return {"schema": "burrata.deb-startup-failure.v1",
+                "provenance": startup["provenance"], "failure": "inner-close-unconfirmed",
+                "reportedInnerClose": startup["innerClose"]}
     return {"schema": "burrata.deb-startup-diagnostic.v1", "startup": startup,
             "deb": deb, "installedMembers": installed["paths"],
             "package": {key: installed[key] for key in ("package", "version", "architecture")}}
