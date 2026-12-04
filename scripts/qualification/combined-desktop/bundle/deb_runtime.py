@@ -105,49 +105,57 @@ def probe_member_mounts():
         target.write(b"probe\n")
 
 
-def collect_attested_descendant(epoch, scope, app):
-    """Use a PID-bound signal only while the attested process still belongs to this unit."""
+def matches_live_app(epoch, scope, app):
+    pid, ticks = epoch
+    proc = Path(f"/proc/{pid}")
+    return (process_identity(proc)[1] == ticks and scope_path(proc) == scope
+            and scope_path(Path("/proc/self")) == scope
+            and proc.joinpath("exe").resolve(strict=True) == app
+            and proc.joinpath("ns/net").samefile("/proc/self/ns/net"))
+
+
+def pin_live_app(epoch, scope, app):
+    if not matches_live_app(epoch, scope, app):
+        raise ValueError("Private app identity before pidfd")
+    fd = os.pidfd_open(epoch[0])
+    try:
+        if not matches_live_app(epoch, scope, app):
+            raise ValueError("Private app identity after pidfd")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def collect_attested_descendant(epoch, scope, app, fd):
+    """Wait on the live-attested handle, even if the process has since exited."""
     if epoch is None:
         return True
-    pid, ticks = epoch
+    pid, _ = epoch
     proc = Path(f"/proc/{pid}")
     if not proc.exists():
         return True
-    if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+    if fd is None:
         return False
-
-    def same_owner():
-        return (process_identity(proc)[1] == ticks and scope_path(proc) == scope
-                and scope_path(Path("/proc/self")) == scope
-                and proc.joinpath("exe").resolve(strict=True) == app
-                and proc.joinpath("ns/net").samefile("/proc/self/ns/net"))
-
     try:
-        if not same_owner():
+        poller = select.poll()
+        poller.register(fd, select.POLLIN)
+        if not poller.poll(0):
+            if not matches_live_app(epoch, scope, app):
+                return False
+            signal.pidfd_send_signal(fd, signal.SIGTERM)
+        if not poller.poll(1500):
             return False
-        fd = os.pidfd_open(pid)
         try:
-            if not same_owner():
+            reaped = os.waitid(os.P_PIDFD, fd, os.WEXITED | os.WNOHANG)
+        except ChildProcessError:
+            # A remaining non-child must disappear independently.
+            pass
+        else:
+            if reaped is not None and reaped.si_pid != pid:
                 return False
-            poller = select.poll()
-            poller.register(fd, select.POLLIN)
-            if not poller.poll(0):
-                signal.pidfd_send_signal(fd, signal.SIGTERM)
-            if not poller.poll(1500):
-                return False
-            try:
-                reaped = os.waitid(os.P_PIDFD, fd, os.WEXITED | os.WNOHANG)
-            except ChildProcessError:
-                # A remaining non-child must disappear independently.
-                pass
-            else:
-                if reaped is not None and reaped.si_pid != pid:
-                    return False
-        finally:
-            os.close(fd)
     except (OSError, ValueError, IndexError):
         return not proc.exists()
-    # A PID-bound exit notification does not establish that the process was reaped.
     deadline = time.monotonic() + .5
     while proc.exists() and time.monotonic() < deadline:
         time.sleep(.025)
@@ -217,6 +225,7 @@ class InstalledSession(OwnedSession):
         self.console = Path(installed["console"])
         self.installed = installed
         self.epoch = None
+        self.app_pidfd = None
         self.scope = scope_path(Path("/proc/self"))
         self.managed = []
         self.discovery = None
@@ -245,6 +254,7 @@ class InstalledSession(OwnedSession):
                     self.epoch = choices[0]
                     self.discovery = DISCOVERY.stat()
                     if self.owns_session():
+                        self.app_pidfd = pin_live_app(self.epoch, self.scope, self.app)
                         break
             time.sleep(.05)
         else:
@@ -287,9 +297,14 @@ class InstalledSession(OwnedSession):
         try:
             self.stack.close()
         finally:
-            for child in reversed(self.managed):
-                self.stock.stop_process(child, STATE)
-        app_pid_gone = collect_attested_descendant(self.epoch, self.scope, self.app)
+            try:
+                for child in reversed(self.managed):
+                    self.stock.stop_process(child, STATE)
+                app_pid_gone = collect_attested_descendant(self.epoch, self.scope, self.app, self.app_pidfd)
+            finally:
+                if self.app_pidfd is not None:
+                    os.close(self.app_pidfd)
+                    self.app_pidfd = None
         return {"collected": bool(self.child and app_pid_gone and all(child.poll() is not None for child in self.managed))}
 
 

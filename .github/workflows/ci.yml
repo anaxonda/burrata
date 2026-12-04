@@ -55,7 +55,7 @@ jobs:
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
-    if: github.ref != 'refs/heads/codex2-ad043f60-deb-reap-startup-held' && (github.event_name != 'schedule' || github.ref == 'refs/heads/main')
+    if: github.ref != 'refs/heads/codex2-ad043f60-deb-live-pidfd-startup-held' && (github.event_name != 'schedule' || github.ref == 'refs/heads/main')
     permissions:
       contents: read
       pull-requests: read
@@ -703,7 +703,7 @@ jobs:
     name: Private installed DEB startup diagnostic
     if: >-
       github.event_name == 'workflow_dispatch' && github.repository == 'anaxonda/burrata' &&
-      github.ref == 'refs/heads/codex2-ad043f60-deb-reap-startup-held' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/codex2-ad043f60-deb-live-pidfd-startup-held' && github.run_attempt == 1 &&
       inputs.live_only && inputs.linux_only && inputs.tests_only &&
       inputs.test_filter && inputs.vitest_files &&
       !inputs.full_matrix && !inputs.test_all_targets && !inputs.playback_redteam
@@ -715,7 +715,7 @@ jobs:
     env:
       PRODUCT_SHA: ad043f60dbf4db211c30eed909511eb315ee4752
       PRODUCT_TREE: e4b4d7531e842a2689d1c7307e743abea9296417
-      BUNDLE_MANIFEST: 477bb91f46b47d731b35f98268c27858a616d4aa12d67a243d1fd4405a0d3d9b
+      BUNDLE_MANIFEST: 04a967508fbcfe2e96c74e8b69cb4f1af12cba2cc18e60a777eb0a62692bafc1
       ENTRY_MANIFEST: 898483256db9b1116444e569a838e0457a264bd3adc2c9b32d0b4f55809b38f1
       BUNDLE: scripts/qualification/combined-desktop/bundle
       ENTRY: scripts/qualification/combined-desktop/entry
