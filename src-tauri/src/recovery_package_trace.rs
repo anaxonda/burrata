@@ -169,6 +169,7 @@ async fn run_action(
     app: &tauri::AppHandle,
     profile: &Path,
     action: Action,
+    inventory_evidence: &mut Option<Value>,
 ) -> Result<Value, String> {
     use tauri::Manager;
     let state = app.state::<crate::AppState>();
@@ -230,7 +231,12 @@ async fn run_action(
         Action::Reset => {
             crate::factory_reset_with_failure(app.clone(), app.state(), "RESET".into())
                 .await
-                .map_err(|failure| failure.category().to_owned())?;
+                .map_err(|failure| {
+                    if let crate::FactoryResetFailure::ResetInventory(ref refusal) = failure {
+                        *inventory_evidence = Some(refusal.evidence());
+                    }
+                    failure.category().to_owned()
+                })?;
             Ok(Value::Null)
         }
         Action::Play { entry } => crate::play_recovered_occurrence(app.state(), entry).await,
@@ -292,10 +298,16 @@ pub(crate) fn start_actor(app: tauri::AppHandle, profile: std::path::PathBuf) {
             };
             let is_seek = matches!(&action, Action::Seek { .. });
             let is_reset = matches!(&action, Action::Reset);
-            let payload = match run_action(&app, &profile, action).await {
+            let mut inventory_evidence = None;
+            let payload = match run_action(&app, &profile, action, &mut inventory_evidence).await {
                 Ok(value) => json!({"status":"ok","value":value}),
                 Err(error) if is_seek => json!({"status":"failed","reason":seek_failure(&error)}),
-                Err(category) if is_reset => json!({"status":"failed","reason":category}),
+                Err(category) if is_reset => match inventory_evidence {
+                    Some(evidence) => {
+                        json!({"status":"failed","reason":category,"inventory":evidence})
+                    }
+                    None => json!({"status":"failed","reason":category}),
+                },
                 Err(_) => json!({"status":"failed"}),
             };
             let encoded = payload.to_string();

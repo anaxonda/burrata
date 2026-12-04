@@ -1165,7 +1165,7 @@ pub(crate) enum FactoryResetFailure {
     PendingRestoreProbe(String),
     PendingRestorePresent(String),
     ProtectedDestination(String),
-    ResetInventory(String),
+    ResetInventory(factory_reset::InventoryRefusal),
     ResetJournalRead(String),
     ResetJournalExists(String),
     ResetJournalWrite(String),
@@ -1180,10 +1180,10 @@ impl FactoryResetFailure {
             | Self::PendingRestoreProbe(message)
             | Self::PendingRestorePresent(message)
             | Self::ProtectedDestination(message)
-            | Self::ResetInventory(message)
             | Self::ResetJournalRead(message)
             | Self::ResetJournalExists(message)
             | Self::ResetJournalWrite(message) => message,
+            Self::ResetInventory(failure) => failure.message,
         }
     }
 

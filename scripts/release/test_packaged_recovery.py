@@ -176,6 +176,34 @@ class PackagedRecovery(unittest.TestCase):
             with self.subTest(reason=reason), self.assertRaisesRegex(collector.EvidenceError, "^fixture_action_reset$"):
                 collector.actor_result("reset", {"status": "failed", "reason": reason})
 
+    def test_inventory_refusal_projects_only_fixed_entry_kind_reason(self):
+        cases = (
+            ("burrata.sqlite", "unknown", "metadata"),
+            ("artwork", "symlink", "wrong_type"),
+            ("automation.json", "directory", "wrong_type"),
+            ("artwork", "directory", "directory_read"),
+            ("artwork", "unknown", "child_entry"),
+            ("artwork", "unknown", "child_type"),
+            ("artwork", "regular", "protected_audio"),
+            ("youtube-support", "symlink", "protected_archive"),
+        )
+        for entry, kind, reason in cases:
+            detail = {"entry": entry, "kind": kind, "reason": reason}
+            with self.subTest(detail=detail), self.assertRaises(collector.InventoryRefusal) as error:
+                collector.actor_result("reset", {"status": "failed", "reason": "reset_inventory", "inventory": detail})
+            self.assertEqual(error.exception.evidence, detail)
+        for detail in (
+            {"entry": "/private/profile", "kind": "symlink", "reason": "wrong_type"},
+            {"entry": "artwork", "kind": "directory", "reason": "wrong_type"},
+            {"entry": "automation.json", "kind": "regular", "reason": "protected_audio"},
+            {"entry": "artwork", "kind": ["symlink"], "reason": "wrong_type"},
+            {"entry": "artwork", "kind": "symlink", "reason": "wrong_type", "path": "/private"},
+            {"entry": "artwork", "kind": "unknown", "reason": "raw message"},
+        ):
+            with self.subTest(detail=detail), self.assertRaisesRegex(collector.EvidenceError, "^reset_inventory$") as error:
+                collector.actor_result("reset", {"status": "failed", "reason": "reset_inventory", "inventory": detail})
+            self.assertNotIsInstance(error.exception, collector.InventoryRefusal)
+
     def test_actual_deb_reader_accepts_both_canonical_spellings(self):
         expected = hashlib.sha256(INERT_ELF).hexdigest()
         with tempfile.TemporaryDirectory() as scratch:

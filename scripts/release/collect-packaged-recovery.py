@@ -52,6 +52,47 @@ RESET_FAILURES = {
 }
 
 
+RESET_INVENTORY_FILES = {
+    "burrata.sqlite", "burrata.sqlite-wal", "burrata.sqlite-shm", "burrata.sqlite-journal",
+    "playback-history.sqlite", "playback-history.sqlite-wal", "playback-history.sqlite-shm",
+    "playback-history.sqlite-journal", "automation.json", "browser-bridge.json",
+}
+RESET_INVENTORY_DIRS = {"managed-provider-session", "youtube-support", "artwork", "subsonic", "jellyfin"}
+RESET_INVENTORY_KINDS = {"regular", "directory", "symlink", "other"}
+
+
+class InventoryRefusal(EvidenceError):
+    def __init__(self, evidence):
+        super().__init__("reset_inventory")
+        self.evidence = evidence
+
+
+def inventory_refusal(detail):
+    if not isinstance(detail, dict) or detail.keys() != {"entry", "kind", "reason"}:
+        return None
+    entry, kind, reason = (detail[key] for key in ("entry", "kind", "reason"))
+    if not all(isinstance(value, str) for value in (entry, kind, reason)):
+        return None
+    if entry not in RESET_INVENTORY_FILES | RESET_INVENTORY_DIRS:
+        return None
+    directory = entry in RESET_INVENTORY_DIRS
+    if reason == "metadata":
+        valid = kind == "unknown"
+    elif reason == "wrong_type":
+        valid = kind in RESET_INVENTORY_KINDS - {"directory" if directory else "regular"}
+    elif not directory:
+        valid = False
+    elif reason == "directory_read":
+        valid = kind == "directory"
+    elif reason in {"child_entry", "child_type"}:
+        valid = kind == "unknown"
+    elif reason in {"protected_audio", "protected_archive"}:
+        valid = kind in RESET_INVENTORY_KINDS
+    else:
+        valid = False
+    return detail if valid else None
+
+
 def actor_result(action, result):
     if result.get("status") == "ok":
         return result["value"]
@@ -59,6 +100,10 @@ def actor_result(action, result):
     if action == "seek" and isinstance(reason, str) and reason in SEEK_FAILURES:
         raise EvidenceError(reason)
     if action == "reset" and isinstance(reason, str) and reason in RESET_FAILURES:
+        if reason == "reset_inventory":
+            detail = inventory_refusal(result.get("inventory"))
+            if detail is not None:
+                raise InventoryRefusal(detail)
         raise EvidenceError(reason)
     raise EvidenceError("fixture_action_" + action)
 
@@ -802,6 +847,8 @@ def main():
                        failedPhase=error.phase.value, reason=str(error))
     except Inconclusive as error:
         receipt.update(status="inconclusive", failedPhase=phase, reason=str(error))
+    except InventoryRefusal as error:
+        receipt.update(failedPhase=phase, reason=str(error), resetInventory=error.evidence)
     except EvidenceError as error:
         receipt.update(failedPhase=phase, reason=str(error))
     except Exception as error:

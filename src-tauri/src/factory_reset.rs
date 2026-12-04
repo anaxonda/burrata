@@ -93,7 +93,7 @@ pub(crate) fn stage(
             }
         }
     }
-    inventory(profile).map_err(ResetInventory)?;
+    inventory_with_refusal(profile).map_err(ResetInventory)?;
     let existing = read_journal(profile).map_err(ResetJournalRead)?;
     if existing
         .as_ref()
@@ -376,19 +376,71 @@ fn metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct InventoryRefusal {
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "recovery-package-qualification")),
+        allow(dead_code)
+    )]
+    entry: &'static str,
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "recovery-package-qualification")),
+        allow(dead_code)
+    )]
+    kind: &'static str,
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "recovery-package-qualification")),
+        allow(dead_code)
+    )]
+    reason: &'static str,
+    pub(crate) message: String,
+}
+
+impl InventoryRefusal {
+    #[cfg(all(target_os = "linux", feature = "recovery-package-qualification"))]
+    pub(crate) fn evidence(&self) -> serde_json::Value {
+        serde_json::json!({"entry": self.entry, "kind": self.kind, "reason": self.reason})
+    }
+}
+
+fn entry_kind(kind: fs::FileType) -> &'static str {
+    if kind.is_symlink() {
+        "symlink"
+    } else if kind.is_dir() {
+        "directory"
+    } else if kind.is_file() {
+        "regular"
+    } else {
+        "other"
+    }
+}
+
 fn inventory(profile: &Path) -> Result<Vec<String>, String> {
+    inventory_with_refusal(profile).map_err(|failure| failure.message)
+}
+
+fn inventory_with_refusal(profile: &Path) -> Result<Vec<String>, InventoryRefusal> {
     let mut entries = Vec::new();
     for (names, directory) in [(FILES, false), (DIRECTORIES, true)] {
         for &name in names {
             let path = profile.join(name);
-            let Some(meta) = metadata(&path)? else {
+            let failure = |kind, reason, message| InventoryRefusal {
+                entry: name,
+                kind,
+                reason,
+                message,
+            };
+            let Some(meta) =
+                metadata(&path).map_err(|message| failure("unknown", "metadata", message))?
+            else {
                 continue;
             };
             if (directory && !meta.is_dir()) || (!directory && !meta.is_file()) {
-                return Err(format!("Burrata's {name} has an unexpected file type. Restore the regular profile entry and retry."));
+                return Err(failure(entry_kind(meta.file_type()), "wrong_type", format!("Burrata's {name} has an unexpected file type. Restore the regular profile entry and retry.")));
             }
             if directory {
-                protect_user_files(&path)?;
+                scan_user_files(&path)
+                    .map_err(|(kind, reason, message)| failure(kind, reason, message))?;
             }
             entries.push(name.to_owned());
         }
@@ -397,13 +449,25 @@ fn inventory(profile: &Path) -> Result<Vec<String>, String> {
 }
 
 fn protect_user_files(directory: &Path) -> Result<(), String> {
+    scan_user_files(directory).map_err(|(_, _, message)| message)
+}
+
+fn scan_user_files(directory: &Path) -> Result<(), (&'static str, &'static str, String)> {
     let mut folders = vec![directory.to_path_buf()];
     while let Some(path) = folders.pop() {
-        let entries = fs::read_dir(path).map_err(|e| format!("Cannot check reset folder: {e}"))?;
+        let entries = fs::read_dir(path).map_err(|e| {
+            (
+                "directory",
+                "directory_read",
+                format!("Cannot check reset folder: {e}"),
+            )
+        })?;
         for entry in entries {
-            let entry = entry.map_err(|e| e.to_string())?;
+            let entry = entry.map_err(|e| ("unknown", "child_entry", e.to_string()))?;
             let path = entry.path();
-            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            let kind = entry
+                .file_type()
+                .map_err(|e| ("unknown", "child_type", e.to_string()))?;
             let archive = path
                 .extension()
                 .and_then(|ext| ext.to_str())
@@ -411,7 +475,7 @@ fn protect_user_files(directory: &Path) -> Result<(), String> {
                     ext.eq_ignore_ascii_case("burrata-backup") || ext.eq_ignore_ascii_case("zip")
                 });
             if archive || crate::is_supported_import_audio(&path) {
-                return Err(format!("Move the music file or backup outside Burrata's reset folders before retrying: {}", path.display()));
+                return Err((entry_kind(kind), if archive { "protected_archive" } else { "protected_audio" }, format!("Move the music file or backup outside Burrata's reset folders before retrying: {}", path.display())));
             }
             if kind.is_dir() {
                 folders.push(path);
