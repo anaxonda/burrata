@@ -126,10 +126,20 @@ def restore_work_failure(rows, excluded, observed, session, certification):
     def owned_rows(event, pid):
         return [row for row in rows if row["event"] == event and row["pid"] == pid]
 
-    witness = owned_rows("restore_witness_work_failure", parent)
-    terminal = [row for row in owned_rows("exit_certification", parent)
-                if exit_certification(row, excluded, observed) is not None]
+    def owned_child_rows(event):
+        candidates = []
+        for row in owned_rows(event, parent):
+            facts = row.get("facts")
+            subject = facts.get("child") if isinstance(facts, dict) else None
+            if type(subject) is int and subject != child:
+                continue
+            candidates.append(row)
+        return candidates
+
+    witness = owned_child_rows("restore_witness_work_failure")
+    terminal = owned_child_rows("exit_certification")
     if (len(witness) != 1 or len(terminal) != 1
+            or exit_certification(terminal[0], excluded, observed) != certification
             or not ordered(witness[0], terminal[0])):
         return None
     facts = witness[0].get("facts")

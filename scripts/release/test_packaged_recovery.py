@@ -759,7 +759,15 @@ class PackagedRecovery(unittest.TestCase):
                             attempt=token, stage="frame_eof")
         malformed = event("restore_witness_work_failure", 1, 3, child=2, session="old",
                           attempt=token, stage=["unbounded"])
+        malformed_terminal = event("exit_certification", 1, 3, child=2,
+                                   phase="work_processing_failed", osExit=["raw"])
+        unrelated_terminal = event("exit_certification", 1, 3, child=8,
+                                   phase="work_processing_failed", osExit=["raw"])
         for rows, expected in (
+            ([producer, witness, terminal, malformed_terminal], None),
+            ([producer, witness, malformed_terminal, terminal], None),
+            ([producer, witness, terminal, unrelated_terminal],
+             {"producer": "draft_publication", "witness": "frame_eof"}),
             ([producer, witness, terminal], {"producer": "draft_publication", "witness": "frame_eof"}),
             ([producer, witness, conflict, terminal], {"witness": "frame_eof"}),
             ([mismatched, witness, terminal], {"witness": "frame_eof"}),
