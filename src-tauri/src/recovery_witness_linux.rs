@@ -372,7 +372,12 @@ impl RecoveryWitness {
     }
 
     /// Only the exact lock-owning predecessor can bind the first exit request.
-    pub(crate) fn begin(&mut self, stream: &mut UnixStream, session: Uuid) -> io::Result<bool> {
+    pub(crate) fn begin(
+        &mut self,
+        stream: &mut UnixStream,
+        session: Uuid,
+        before_grant: impl FnOnce(),
+    ) -> io::Result<bool> {
         if self.decision.is_some() || !authenticated_child(stream, &mut self.predecessor)? {
             return Ok(false);
         }
@@ -392,6 +397,7 @@ impl RecoveryWitness {
         decision.deadline = deadline;
         decision.restart = request.restart;
         self.decision = Some(decision);
+        before_grant();
         write_frame(stream, &grant, deadline)?;
         Ok(true)
     }

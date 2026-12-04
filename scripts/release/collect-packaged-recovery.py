@@ -35,9 +35,10 @@ class Inconclusive(EvidenceError):
     pass
 
 class ResetReadinessTimeout(Inconclusive):
-    def __init__(self, stage, observations):
+    def __init__(self, stage, observations, certification=None):
         super().__init__(stage)
         self.observations = observations
+        self.certification = certification
 
 
 RESET_WAIT_STAGES = {
@@ -55,6 +56,33 @@ RESET_PROCESS_EVENTS = {
     "journals_opened": "journalsOpenedSeen",
     "reset_finished": "resetFinishedSeen",
 }
+
+
+EXIT_CERTIFICATION_PHASES = {
+    "request_poll_failed", "pre_request_exit", "no_readable_request",
+    "request_processing_failed", "request_refused", "grant_write_failed",
+    "work_processing_failed", "work_refused", "release_processing_failed",
+    "release_refused", "exit_observation_failed", "exit_uncertified", "certified",
+}
+OS_EXIT_CLASSES = {"success", "nonzero", "signaled", "unavailable"}
+
+
+def exit_certification(row, excluded, observed):
+    if row["event"] != "exit_certification":
+        return None
+    facts = row.get("facts")
+    if not isinstance(facts, dict) or facts.keys() != {"child", "phase", "osExit"}:
+        return None
+    child, phase, disposition = (facts[key] for key in ("child", "phase", "osExit"))
+    if type(child) is not int or child not in excluded:
+        return None
+    owner = observed.get(child)
+    if owner is None or row["pid"] != owner[0]["parent"]:
+        return None
+    if (not isinstance(phase, str) or phase not in EXIT_CERTIFICATION_PHASES
+            or not isinstance(disposition, str) or disposition not in OS_EXIT_CLASSES):
+        return None
+    return {"phase": phase, "osExit": disposition}
 
 
 def observe_reset_trace(observations, row, excluded):
@@ -365,10 +393,21 @@ class Case:
             *RESET_CHILD_EVENTS.values(), *RESET_PROCESS_EVENTS.values(),
         ), False)
 
+        certification = None
+        conflicting_certification = False
+
         def probe():
+            nonlocal certification, conflicting_certification
             for row in trace(self.profile):
                 if observations is not None:
                     observe_reset_trace(observations, row, excluded)
+                if reset_wait == "successor" and row["event"] == "exit_certification":
+                    evidence = exit_certification(row, excluded, self.observed)
+                    if evidence is not None:
+                        if certification is None:
+                            certification = evidence
+                        elif certification != evidence:
+                            conflicting_certification = True
                 pid = row["pid"]
                 if row["event"] != "interactive" or pid in excluded:
                     continue
@@ -393,7 +432,9 @@ class Case:
         except Inconclusive as error:
             if observations is None or str(error) != stage:
                 raise
-            raise ResetReadinessTimeout(stage, observations) from None
+            raise ResetReadinessTimeout(
+                stage, observations, None if conflicting_certification else certification,
+            ) from None
 
     def action(self, pid, action, *, may_exit=False, **arguments):
         identity, _ = self.observed[pid]
@@ -925,6 +966,8 @@ def main():
     except ResetReadinessTimeout as error:
         receipt.update(status="inconclusive", failedPhase=phase, reason=str(error),
                        resetReadiness=error.observations)
+        if error.certification is not None:
+            receipt["resetExitCertification"] = error.certification
     except Inconclusive as error:
         receipt.update(status="inconclusive", failedPhase=phase, reason=str(error))
     except InventoryRefusal as error:

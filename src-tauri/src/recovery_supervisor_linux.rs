@@ -329,18 +329,30 @@ fn supervise(
                 return Err(failed_child_error(&mut child, error));
             }
         };
-        let certified = drive_exit(&mut witness, stream, session).unwrap_or(false);
+        let mut phase = ExitPhase::RequestPollFailed;
+        let certified = drive_exit(&mut witness, stream, session, &mut phase).unwrap_or(false);
         #[cfg(feature = "recovery-package-qualification")]
         let pid = witness.predecessor_pid();
-        let status = witness.wait_predecessor()?;
+        let disposition = witness.wait_predecessor();
         #[cfg(feature = "recovery-package-qualification")]
-        crate::recovery_package_trace::record(
-            "child_exit",
-            serde_json::json!({
-                "child": pid, "session": session, "certified": certified, "success": status.success(),
-            "code": status.code(), "signal": std::os::unix::process::ExitStatusExt::signal(&status),
-            }),
-        );
+        {
+            if let Ok(status) = &disposition {
+                crate::recovery_package_trace::record(
+                    "child_exit",
+                    serde_json::json!({
+                        "child": pid, "session": session, "certified": certified, "success": status.success(),
+                        "code": status.code(), "signal": std::os::unix::process::ExitStatusExt::signal(status),
+                    }),
+                );
+            }
+            crate::recovery_package_trace::record(
+                "exit_certification",
+                serde_json::json!({
+                    "child": pid, "phase": phase.label(), "osExit": os_exit_class(&disposition),
+                }),
+            );
+        }
+        let status = disposition?;
         if predecessor.is_some() || !status.success() || !certified {
             return Ok(status);
         }
@@ -449,14 +461,66 @@ fn await_bootstrap(
     ))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExitPhase {
+    RequestPollFailed,
+    PreRequestExit,
+    NoReadableRequest,
+    RequestProcessingFailed,
+    RequestRefused,
+    GrantWriteFailed,
+    WorkProcessingFailed,
+    WorkRefused,
+    ReleaseProcessingFailed,
+    ReleaseRefused,
+    ExitObservationFailed,
+    ExitUncertified,
+    Certified,
+}
+
+#[cfg(feature = "recovery-package-qualification")]
+impl ExitPhase {
+    fn label(self) -> &'static str {
+        match self {
+            Self::RequestPollFailed => "request_poll_failed",
+            Self::PreRequestExit => "pre_request_exit",
+            Self::NoReadableRequest => "no_readable_request",
+            Self::RequestProcessingFailed => "request_processing_failed",
+            Self::RequestRefused => "request_refused",
+            Self::GrantWriteFailed => "grant_write_failed",
+            Self::WorkProcessingFailed => "work_processing_failed",
+            Self::WorkRefused => "work_refused",
+            Self::ReleaseProcessingFailed => "release_processing_failed",
+            Self::ReleaseRefused => "release_refused",
+            Self::ExitObservationFailed => "exit_observation_failed",
+            Self::ExitUncertified => "exit_uncertified",
+            Self::Certified => "certified",
+        }
+    }
+}
+
+#[cfg(feature = "recovery-package-qualification")]
+fn os_exit_class(disposition: &io::Result<ExitStatus>) -> &'static str {
+    use std::os::unix::process::ExitStatusExt;
+    match disposition {
+        Ok(status) if status.success() => "success",
+        Ok(status) if status.signal().is_some() => "signaled",
+        Ok(status) if status.code().is_some() => "nonzero",
+        _ => "unavailable",
+    }
+}
+
 fn drive_exit(
     witness: &mut RecoveryWitness,
     mut stream: UnixStream,
     session: Uuid,
+    phase: &mut ExitPhase,
 ) -> io::Result<bool> {
     // Wait without starting the exit budget while the predecessor is active.
+    *phase = ExitPhase::RequestPollFailed;
     loop {
         if witness.predecessor_exited()? {
+            *phase = ExitPhase::PreRequestExit;
             return Ok(false);
         }
         let mut fd = libc::pollfd {
@@ -468,6 +532,7 @@ fn drive_exit(
         let ready = unsafe { libc::poll(&mut fd, 1, 100) };
         if ready > 0 {
             if fd.revents & libc::POLLIN == 0 {
+                *phase = ExitPhase::NoReadableRequest;
                 return Ok(false);
             }
             break;
@@ -476,18 +541,35 @@ fn drive_exit(
             return Err(io::Error::last_os_error());
         }
     }
-    if witness.begin(&mut stream, session)?
-        && witness.accept_work(&mut stream)?
-        && witness.release_predecessor(&mut stream)?
-    {
-        loop {
-            if let Some(certified) = witness.poll_exit()? {
-                return Ok(certified);
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
+    *phase = ExitPhase::RequestProcessingFailed;
+    if !witness.begin(&mut stream, session, || {
+        *phase = ExitPhase::GrantWriteFailed
+    })? {
+        *phase = ExitPhase::RequestRefused;
+        return Ok(false);
     }
-    Ok(false)
+    *phase = ExitPhase::WorkProcessingFailed;
+    if !witness.accept_work(&mut stream)? {
+        *phase = ExitPhase::WorkRefused;
+        return Ok(false);
+    }
+    *phase = ExitPhase::ReleaseProcessingFailed;
+    if !witness.release_predecessor(&mut stream)? {
+        *phase = ExitPhase::ReleaseRefused;
+        return Ok(false);
+    }
+    *phase = ExitPhase::ExitObservationFailed;
+    loop {
+        if let Some(certified) = witness.poll_exit()? {
+            *phase = if certified {
+                ExitPhase::Certified
+            } else {
+                ExitPhase::ExitUncertified
+            };
+            return Ok(certified);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }
 
 #[cfg(test)]

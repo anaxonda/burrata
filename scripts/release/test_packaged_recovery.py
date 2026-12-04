@@ -465,6 +465,46 @@ class PackagedRecovery(unittest.TestCase):
                 case.child(process)
             self.assertNotIsInstance(error.exception, collector.ResetReadinessTimeout)
 
+    def test_exit_certification_is_fixed_and_bound_to_observed_parent(self):
+        observed = {2: ({"parent": 1}, {})}
+        for phase in sorted(collector.EXIT_CERTIFICATION_PHASES):
+            for disposition in sorted(collector.OS_EXIT_CLASSES):
+                row = event("exit_certification", 1, 1, child=2, phase=phase, osExit=disposition)
+                self.assertEqual(collector.exit_certification(row, (2,), observed),
+                                 {"phase": phase, "osExit": disposition})
+        for row in (
+            event("exit_certification", 9, 1, child=2, phase="certified", osExit="success"),
+            event("exit_certification", 1, 1, child=4, phase="certified", osExit="success"),
+            event("exit_certification", 1, 1, child=2, phase=["certified"], osExit="success"),
+            event("exit_certification", 1, 1, child=2, phase="certified", osExit=9),
+            event("exit_certification", 1, 1, child=2, phase="certified", osExit="success", path="/private"),
+        ):
+            self.assertIsNone(collector.exit_certification(row, (2,), observed))
+        for case in ((), (2,)):
+            self.assertIsNone(collector.exit_certification(
+                event("exit_certification", 1, 1, child=2, phase="certified", osExit="success"),
+                case, {},
+            ))
+
+    def test_reset_successor_certification_omits_conflicts_and_initial_waits(self):
+        case = object.__new__(collector.Case)
+        case.profile = Path("/inert")
+        case.observed = {2: ({"parent": 1}, {})}
+        process = type("Scope", (), {"pid": 1})()
+        first = event("exit_certification", 1, 1, child=2, phase="work_refused", osExit="nonzero")
+        conflicting = event("exit_certification", 1, 2, child=2, phase="certified", osExit="success")
+        for phase, rows, expected in (
+            ("successor", [first], {"phase": "work_refused", "osExit": "nonzero"}),
+            ("successor", [first, conflicting], None),
+            ("initial", [first], None),
+        ):
+            with self.subTest(phase=phase, rows=rows), patch.object(collector, "trace", return_value=rows), patch.object(
+                collector.time, "monotonic", side_effect=[0, 1, 2, 20]
+            ), patch.object(collector.time, "sleep"):
+                with self.assertRaises(collector.ResetReadinessTimeout) as error:
+                    case.child(process, excluded=(2,), reset_wait=phase)
+            self.assertEqual(error.exception.certification, expected)
+
     def test_trace_rejects_counter_reset_or_missing_sequence(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
