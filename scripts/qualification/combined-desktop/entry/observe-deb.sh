@@ -48,6 +48,9 @@ trap 'exit 130' INT TERM
 gh api "repos/$GITHUB_REPOSITORY/actions/runs/47217375084" > "$stage/producer.json"
 gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15783595000" > "$stage/artifact.json"
 python3 -B "$root/deb_intake.py" metadata "$stage/producer.json" "$stage/artifact.json"
+gh api "repos/$GITHUB_REPOSITORY/actions/runs/47232335790" > "$stage/custody-run.json"
+gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15785374416" > "$stage/custody-artifact.json"
+python3 -B "$bundle/deb_admission.py" custody-metadata "$stage/custody-run.json" "$stage/custody-artifact.json"
 python3 -B "$bundle/deb_admission.py" config "$template" "$3" > "$stage/config.json"
 
 # Existing populated seed, including the same inert actor fixture data, with no actor invocation.
