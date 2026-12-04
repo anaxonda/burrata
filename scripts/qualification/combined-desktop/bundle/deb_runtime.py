@@ -6,10 +6,11 @@ import re
 import select
 import signal
 import stat
+import subprocess
 import sys
 import time
 
-from ctypes import CDLL
+from ctypes import CDLL, get_errno
 from observe import load_driver
 from owned_session import OwnedSession
 from startup_diagnostic import run_startup
@@ -134,6 +135,14 @@ def collect_attested_descendant(epoch, scope, app):
                 signal.pidfd_send_signal(fd, signal.SIGTERM)
             if not poller.poll(1500):
                 return False
+            try:
+                reaped = os.waitid(os.P_PIDFD, fd, os.WEXITED | os.WNOHANG)
+            except ChildProcessError:
+                # A remaining non-child must disappear independently.
+                pass
+            else:
+                if reaped is not None and reaped.si_pid != pid:
+                    return False
         finally:
             os.close(fd)
     except (OSError, ValueError, IndexError):
@@ -154,6 +163,48 @@ def probe_pidfd():
         watcher.register(fd, select.POLLIN)
         if watcher.poll(0):
             raise ValueError("Unexpected readiness of live private probe pidfd")
+    finally:
+        os.close(fd)
+
+
+def enable_private_subreaper():
+    # Linux PR_SET_CHILD_SUBREAPER, scoped to the private diagnostic Python process.
+    if not hasattr(os, "P_PIDFD"):
+        raise ValueError("PID-bound reap support unavailable")
+    if CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0:
+        raise OSError(get_errno(), "Private subreaper admission")
+
+
+def probe_adopted_reap():
+    # The short-lived wrapper exits first. Its inert descendant must be adopted here.
+    wrapper = subprocess.run([sys.executable, "-I", "-S", "-c", """
+import os
+pid = os.fork()
+if pid == 0:
+    os._exit(73)
+print(pid, flush=True)
+"""], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=2, check=True)
+    raw = wrapper.stdout.strip()
+    if not raw.isdigit() or len(raw) > 10:
+        raise ValueError("Invalid adopted pidfd probe ID")
+    pid = int(raw)
+    proc = Path(f"/proc/{pid}")
+    parent, ticks = process_identity(proc)
+    scope = scope_path(Path("/proc/self"))
+    if parent != os.getpid() or scope_path(proc) != scope:
+        raise ValueError("Private pidfd probe was not adopted")
+    fd = os.pidfd_open(pid)
+    try:
+        if process_identity(proc) != (parent, ticks) or scope_path(proc) != scope:
+            raise ValueError("Private pidfd probe identity changed")
+        watcher = select.poll()
+        watcher.register(fd, select.POLLIN)
+        if not watcher.poll(1000):
+            raise ValueError("Private pidfd probe did not exit")
+        event = os.waitid(os.P_PIDFD, fd, os.WEXITED | os.WNOHANG)
+        if event is None or event.si_pid != pid or event.si_code != os.CLD_EXITED \
+                or event.si_status != 73 or proc.exists():
+            raise ValueError("Private pidfd probe was not reaped")
     finally:
         os.close(fd)
 
@@ -248,6 +299,8 @@ def main(action, unit):
     if action == "probe":
         probe_member_mounts()
         probe_pidfd()
+        enable_private_subreaper()
+        probe_adopted_reap()
         for name in ("dbus-run-session", "xvfb-run", "pulseaudio"):
             if not os.access(f"/usr/bin/{name}", os.X_OK):
                 raise ValueError("Installed smoke runtime dependency")
@@ -259,6 +312,7 @@ def main(action, unit):
     paths = json.loads((INPUT / "deb-installed.json").read_bytes())
     stock = load_driver(INPUT / "scripts/release/smoke-installed.py", SMOKE_SHA)
     mcp = load_driver(INPUT / "mcp-client.py", MCP_SHA)
+    enable_private_subreaper()
     report = run_startup(InstalledSession(config, paths, stock, common, mcp), None, config["provenance"])
     print(json.dumps(report, sort_keys=True))
 
