@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
-supervisor=recovery_supervisor_linux::tests::launcher_authenticates_a_direct_child_and_rejects_missing_lock
-seek=recovery_package_trace::tests::fixture_seek_forwards_the_observed_owner_and_keeps_failure_categories_bounded
+focused_fixtures=(
+    supervisor recovery_supervisor_linux::tests::launcher_authenticates_a_direct_child_and_rejects_missing_lock
+    seek recovery_package_trace::tests::fixture_seek_forwards_the_observed_owner_and_keeps_failure_categories_bounded
+    scratch youtube_support::tests::profile_scratch_keeps_helper_archives_outside_reset_inventory
+    witness_cutoff recovery_witness_linux::tests::exact_cutoff_stale_work_and_abrupt_exit_never_grant_proof
+    witness_transport recovery_witness_linux::tests::transport_rejects_wrong_peer_truncated_oversized_and_expired_frames
+    witness_lock recovery_witness_linux::tests::lock_evidence_requires_exclusive_original_inode_and_peer_owner
+)
 scratch="$(mktemp -d "${RUNNER_TEMP:?}/recovery-source.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
 mkdir -p .cache
@@ -28,19 +34,21 @@ run_focused() {
     fi
 }
 
-run_focused supervisor "$supervisor"
-run_focused seek "$seek"
+for ((i=0; i<${#focused_fixtures[@]}; i+=2)); do
+    run_focused "${focused_fixtures[i]}" "${focused_fixtures[i+1]}"
+done
 
 emit_receipt() {
-python3 - "$scratch" "$supervisor" "$seek" "$1" <<'PYTHON'
+python3 - "$scratch" "$1" "${focused_fixtures[@]}" <<'PYTHON'
 import json
 import os
 from pathlib import Path
 import re
 import sys
 
-scratch, supervisor, seek, workspace_state = sys.argv[1:]
+scratch, workspace_state, *fixture_pairs = sys.argv[1:]
 root = Path(scratch)
+fixtures = dict(zip(fixture_pairs[::2], fixture_pairs[1::2], strict=True))
 diagnostic = re.compile(
     r"role=(?:staged|owns-lock|failed|missing-lock) reopen=(?:true|false) "
     r"successor=(?:true|false) expected=(?:true|false) "
@@ -121,14 +129,12 @@ def result(stage, fixtures, *, focused=False):
             "failedNamedFixtures": sorted(failures), "supervisorDiagnostics": details, **selection}
 
 
-stages = {
-    "supervisor": result("supervisor", [supervisor], focused=True),
-    "seek": result("seek", [seek], focused=True),
-    "workspace": result("workspace", [supervisor, seek]),
-}
+stages = {stage: result(stage, [fixture], focused=True)
+          for stage, fixture in fixtures.items()}
+stages["workspace"] = result("workspace", list(fixtures.values()))
 if workspace_state == "focused_done":
     workspace_state = ("workspace_pending"
-                       if all(stages[key]["status"] == "passed" for key in ("supervisor", "seek"))
+                       if all(stages[key]["status"] == "passed" for key in fixtures)
                        else "skipped_focused_red")
     stages["workspace"]["status"] = workspace_state
 passed = all(stage["status"] == "passed" for stage in stages.values())
