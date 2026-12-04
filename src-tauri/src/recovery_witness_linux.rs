@@ -43,10 +43,30 @@ pub(crate) enum RestartIntent {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct RestoreAnchor {
+    pub(crate) profile_device: u64,
+    pub(crate) profile_inode: u64,
+    pub(crate) transaction: Uuid,
+    pub(crate) staged_digest: [u8; 32],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RestoreProof {
+    pub(crate) anchor: RestoreAnchor,
+    pub(crate) predecessor_session: Uuid,
+    pub(crate) witness_attempt: Uuid,
+    pub(crate) journal_digest: [u8; 32],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ExitRequestFrame {
     identity: AttemptId,
     requested_ns: u64,
     restart: Option<RestartIntent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restore: Option<RestoreAnchor>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -65,12 +85,43 @@ impl ExitRequestFrame {
             },
             requested_ns,
             restart: None,
+            restore: None,
         }
     }
 
     pub(crate) fn with_restart(mut self, restart: Option<RestartIntent>) -> Self {
         self.restart = restart;
         self
+    }
+
+    pub(crate) fn with_restore(mut self, anchor: RestoreAnchor) -> Self {
+        self.restart = Some(RestartIntent::Restore);
+        self.restore = Some(anchor);
+        self
+    }
+
+    pub(crate) fn restore_proof(self, digest: [u8; 32]) -> Option<RestoreProof> {
+        Some(RestoreProof {
+            anchor: self.restore?,
+            predecessor_session: self.identity.session,
+            witness_attempt: self.identity.attempt,
+            journal_digest: digest,
+        })
+    }
+
+    fn check_restore(self, proof: Option<RestoreProof>) -> io::Result<()> {
+        if self.restore != proof.map(|proof| proof.anchor)
+            || proof.is_some_and(|proof| {
+                proof.journal_digest == [0; 32]
+                    || self.restore_proof(proof.journal_digest) != Some(proof)
+            })
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Restore proof differs",
+            ));
+        }
+        Ok(())
     }
 
     fn grant(self, now_ns: u64) -> Option<ExitGrant> {
@@ -120,12 +171,23 @@ struct ExitRelease {
 
 impl ExitRequestFrame {
     pub(crate) fn prepare(self, profile_dir: &Path, deadline: Instant) -> io::Result<[u8; 32]> {
+        self.prepare_with_restore(profile_dir, deadline, None)
+    }
+
+    pub(crate) fn prepare_with_restore(
+        self,
+        profile_dir: &Path,
+        deadline: Instant,
+        restore: Option<RestoreProof>,
+    ) -> io::Result<[u8; 32]> {
+        self.check_restore(restore)?;
         if Instant::now() >= deadline {
             return Err(expired());
         }
         let data = serde_json::to_vec(&Prepared {
             identity: self.identity,
             phase: "prepared".into(),
+            restore,
         })
         .map_err(io::Error::other)?;
         let mut staged = tempfile::NamedTempFile::new_in(profile_dir)?;
@@ -150,12 +212,24 @@ impl ExitRequestFrame {
         digest: [u8; 32],
         deadline: Instant,
     ) -> io::Result<()> {
+        self.report_completed_work_with_restore(stream, digest, deadline, None)
+    }
+
+    pub(crate) fn report_completed_work_with_restore(
+        self,
+        stream: &mut UnixStream,
+        digest: [u8; 32],
+        deadline: Instant,
+        restore: Option<RestoreProof>,
+    ) -> io::Result<()> {
+        self.check_restore(restore)?;
         let work = Work {
             identity: self.identity,
             checkpoint: true,
             shutdown: true,
             synced: true,
             digest,
+            restore,
         };
         write_frame(stream, &work, deadline)?;
         let received: ExitRelease =
@@ -244,6 +318,8 @@ pub(crate) fn write_frame(
 struct Prepared {
     identity: AttemptId,
     phase: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restore: Option<RestoreProof>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -254,6 +330,8 @@ struct Work {
     shutdown: bool,
     synced: bool,
     digest: Fingerprint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restore: Option<RestoreProof>,
 }
 
 #[derive(Deserialize)]
@@ -270,6 +348,8 @@ struct Decision {
     finished: bool,
     proof: Option<Fingerprint>,
     restart: Option<RestartIntent>,
+    restore: Option<RestoreAnchor>,
+    restore_work: Option<RestoreProof>,
 }
 
 impl Decision {
@@ -282,6 +362,8 @@ impl Decision {
             finished: false,
             proof: None,
             restart: None,
+            restore: None,
+            restore_work: None,
         }
     }
 
@@ -389,6 +471,14 @@ impl RecoveryWitness {
         {
             return Ok(false);
         }
+        if request.restore.is_some_and(|anchor| {
+            request.restart != Some(RestartIntent::Restore)
+                || anchor.transaction.is_nil()
+                || (anchor.profile_device, anchor.profile_inode)
+                    != (self.profile.device, self.profile.inode)
+        }) {
+            return Ok(false);
+        }
         let Some(grant) = request.grant(monotonic_ns()?) else {
             return Ok(false);
         };
@@ -396,6 +486,7 @@ impl RecoveryWitness {
         let mut decision = Decision::new(request.identity, Instant::now());
         decision.deadline = deadline;
         decision.restart = request.restart;
+        decision.restore = request.restore;
         self.decision = Some(decision);
         before_grant();
         write_frame(stream, &grant, deadline)?;
@@ -419,10 +510,30 @@ impl RecoveryWitness {
         {
             return Ok(false);
         }
-        let Some(fingerprint) = prepared_digest(&self.profile_dir, decision.identity)? else {
+        let Some((fingerprint, restore)) = prepared_evidence(&self.profile_dir, decision.identity)?
+        else {
             return Ok(false);
         };
-        Ok(decision.accept(work, fingerprint, Instant::now()))
+        if work.restore != restore
+            || decision.restore != restore.map(|proof| proof.anchor)
+            || restore.is_some_and(|proof| {
+                proof.predecessor_session != decision.identity.session
+                    || proof.witness_attempt != decision.identity.attempt
+                    || proof.journal_digest == [0; 32]
+            })
+        {
+            return Ok(false);
+        }
+        if let Some(proof) = restore.as_ref() {
+            if !super::backup_manager::verify_qualified_restore_work(&self.profile_dir, proof)? {
+                return Ok(false);
+            }
+        }
+        let accepted = decision.accept(work, fingerprint, Instant::now());
+        if accepted {
+            decision.restore_work = restore;
+        }
+        Ok(accepted)
     }
 
     /// Send release only after timely, authenticated work. A transport
@@ -483,28 +594,30 @@ impl RecoveryWitness {
         stream: &UnixStream,
         successor: &mut Child,
         previous: Option<Uuid>,
-    ) -> io::Result<bool> {
+    ) -> io::Result<(bool, Option<RestoreProof>)> {
         let Some(decision) = self.decision.as_mut() else {
-            return Ok(false);
+            return Ok((false, None));
         };
         if !authenticated_child(stream, successor)?
             || !owns_profile_lock(&self.profile_dir, self.profile, successor.id())?
         {
-            return Ok(false);
+            return Ok((false, None));
         }
         if previous != Some(decision.identity.session) {
             decision.proof.take();
-            return Ok(false);
+            return Ok((false, None));
         }
         let fingerprint = prepared_digest(&self.profile_dir, decision.identity)
             .ok()
             .flatten();
-        Ok(decision.claim(
+        let claimed = decision.claim(
             Claim {
                 identity: decision.identity,
             },
             fingerprint,
-        ))
+        );
+        let restore = decision.restore_work.take().filter(|_| claimed);
+        Ok((claimed, restore))
     }
 
     /// A separate supervised successor must own the existing lock under its
@@ -675,6 +788,13 @@ fn matches_lock(line: &str, expected: LockIdentity, pid: u32) -> bool {
 /// Reopen the fixed prepared path on every observation. The witness has
 /// no file handle or write path for the canonical armed marker.
 fn prepared_digest(profile_dir: &Path, identity: AttemptId) -> io::Result<Option<Fingerprint>> {
+    Ok(prepared_evidence(profile_dir, identity)?.map(|(digest, _)| digest))
+}
+
+fn prepared_evidence(
+    profile_dir: &Path,
+    identity: AttemptId,
+) -> io::Result<Option<(Fingerprint, Option<RestoreProof>)>> {
     use std::os::unix::fs::FileExt;
     let candidate = OpenOptions::new()
         .read(true)
@@ -700,7 +820,7 @@ fn prepared_digest(profile_dir: &Path, identity: AttemptId) -> io::Result<Option
     let prepared: Prepared = serde_json::from_slice(data).map_err(io::Error::other)?;
     Ok(
         (prepared.identity == identity && prepared.phase == "prepared")
-            .then(|| Sha256::digest(data).into()),
+            .then(|| (Sha256::digest(data).into(), prepared.restore)),
     )
 }
 
@@ -727,6 +847,7 @@ mod tests {
             shutdown: true,
             synced: true,
             digest,
+            restore: None,
         }
     }
 
@@ -797,11 +918,38 @@ mod tests {
     }
 
     #[test]
+    fn qualified_restore_proof_is_bound_to_exact_grant() {
+        let session = Uuid::new_v4();
+        let anchor = RestoreAnchor {
+            profile_device: 42,
+            profile_inode: 52,
+            transaction: Uuid::new_v4(),
+            staged_digest: [2; 32],
+        };
+        let request =
+            ExitRequestFrame::first_at(session, monotonic_ns().unwrap()).with_restore(anchor);
+        let proof = request.restore_proof([3; 32]).unwrap();
+        assert_eq!(proof.predecessor_session, session);
+        assert!(request.check_restore(Some(proof)).is_ok());
+        assert!(request.check_restore(None).is_err());
+        let mut other = proof;
+        other.witness_attempt = Uuid::new_v4();
+        assert!(request.check_restore(Some(other)).is_err());
+        let mut other = proof;
+        other.anchor.transaction = Uuid::new_v4();
+        assert!(request.check_restore(Some(other)).is_err());
+        let mut other = proof;
+        other.journal_digest = [0; 32];
+        assert!(request.check_restore(Some(other)).is_err());
+    }
+
+    #[test]
     fn grant_uses_first_request_even_with_delayed_supervisor() {
         let request = ExitRequestFrame {
             identity: fixture().0,
             requested_ns: 10,
             restart: None,
+            restore: None,
         };
         let cutoff = 10 + crate::graceful_exit::EXIT_BUDGET.as_nanos() as u64;
         assert!(request.grant(9).is_none());

@@ -119,6 +119,19 @@ pub(crate) fn prepare_startup(profile: &Path, restore_pending: bool) -> Result<S
     prepare_startup_with_admission(profile, restore_pending, true)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn qualified_restore_reset_conflict(profile: &Path) -> Result<bool, String> {
+    let Some(journal) = read_journal(profile)? else {
+        return Ok(false);
+    };
+    match journal.phase {
+        Phase::Finished { .. } | Phase::Failed { .. } => {
+            Ok(metadata(&quarantine_dir(profile, journal.id))?.is_some())
+        }
+        Phase::Staged | Phase::Moving { .. } | Phase::Applied => Ok(true),
+    }
+}
+
 pub(crate) fn prepare_startup_with_admission(
     profile: &Path,
     restore_pending: bool,

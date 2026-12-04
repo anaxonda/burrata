@@ -486,6 +486,15 @@ pub enum OutputCommand {
         generation: u64,
     },
     Pause,
+    SealForRestore {
+        generation: u64,
+        deadline: Instant,
+        settled: std_mpsc::SyncSender<Result<Option<f64>, String>>,
+    },
+    ReleaseRestoreSeal {
+        generation: u64,
+        resume: bool,
+    },
     Resume,
     Stop,
     Seek {
@@ -1020,6 +1029,7 @@ struct Playback {
     decoder_session: Arc<DecoderSession>,
     generation: u64,
     player: Player,
+    restore_samples: Arc<AtomicU32>,
     samples: Arc<AtomicU64>,
     sample_rate: Arc<std::sync::atomic::AtomicU32>,
     channels: Arc<std::sync::atomic::AtomicU32>,
@@ -1613,6 +1623,58 @@ fn run_worker(
                     current.paused = true;
                 } else if let Some(reconnect) = reconnect.as_mut() {
                     reconnect.paused = true;
+                }
+            }
+            Ok(OutputCommand::SealForRestore {
+                generation,
+                deadline,
+                settled,
+            }) => {
+                let result = match player.as_mut() {
+                    Some(current)
+                        if current.active_generation.load(Ordering::Acquire) == generation =>
+                    {
+                        current
+                            .restore_samples
+                            .fetch_or(SAMPLE_SEALED, Ordering::AcqRel);
+                        while current.restore_samples.load(Ordering::Acquire) & SAMPLE_ACTIVE != 0
+                            && Instant::now() < deadline
+                        {
+                            thread::yield_now();
+                        }
+                        if Instant::now() >= deadline
+                            || current.active_generation.load(Ordering::Acquire) != generation
+                        {
+                            current
+                                .restore_samples
+                                .fetch_and(!SAMPLE_SEALED, Ordering::Release);
+                            Err("Native Restore sample fence could not settle".into())
+                        } else {
+                            current.player.pause();
+                            current.paused = true;
+                            Ok(Some(playback_position(current)))
+                        }
+                    }
+                    Some(_) => Err("Native Restore output ownership changed".into()),
+                    None if reconnect.is_none() => Ok(None),
+                    None => Err("Native Restore output is reconnecting".into()),
+                };
+                // The owner queues ReleaseRestoreSeal on timeout or abandonment.
+                // Keep the seal until that generation-bound release arrives.
+                let _ = settled.send(result);
+            }
+            Ok(OutputCommand::ReleaseRestoreSeal { generation, resume }) => {
+                if let Some(current) = player.as_mut().filter(|current| {
+                    current.active_generation.load(Ordering::Acquire) == generation
+                }) {
+                    let owned = current
+                        .restore_samples
+                        .fetch_and(!SAMPLE_SEALED, Ordering::AcqRel)
+                        & SAMPLE_SEALED
+                        != 0;
+                    if owned && resume {
+                        resume_playback(current, &events);
+                    }
                 }
             }
             Ok(OutputCommand::Resume) => {
@@ -2450,12 +2512,16 @@ fn start_playback_with_reserve_policy_and_gain(
         normalization_ramp_remaining: 0,
         exhausted: false,
     };
-    player.append(NativeCrossfadeSource::new(
-        primary,
-        crossfade_queued.clone(),
-        crossfade_available.clone(),
-        crossfade_in_progress.clone(),
-    ));
+    let restore_samples = Arc::new(AtomicU32::new(0));
+    player.append(RestoreSampleFence {
+        state: restore_samples.clone(),
+        source: NativeCrossfadeSource::new(
+            primary,
+            crossfade_queued.clone(),
+            crossfade_available.clone(),
+            crossfade_in_progress.clone(),
+        ),
+    });
     if !paused {
         player.play();
     }
@@ -2463,6 +2529,7 @@ fn start_playback_with_reserve_policy_and_gain(
         decoder_session,
         generation,
         player,
+        restore_samples,
         samples,
         sample_rate,
         channels,
@@ -3402,6 +3469,72 @@ impl Drop for NativeCrossfadeSource {
         }
         self.available.store(false, Ordering::Release);
         self.in_progress.store(false, Ordering::Release);
+    }
+}
+
+const SAMPLE_ACTIVE: u32 = 1;
+const SAMPLE_SEALED: u32 = 2;
+
+struct RestoreSampleFence<S> {
+    state: Arc<AtomicU32>,
+    source: S,
+}
+
+struct SamplePull<'a>(&'a AtomicU32);
+
+impl Drop for SamplePull<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_and(!SAMPLE_ACTIVE, Ordering::Release);
+    }
+}
+
+impl<S: Iterator<Item = f32>> Iterator for RestoreSampleFence<S> {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self
+            .state
+            .compare_exchange(0, SAMPLE_ACTIVE, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return Some(0.0);
+        }
+        let _pull = SamplePull(&self.state);
+        self.source.next()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn restore_sample_seal_does_not_advance_an_active_source() {
+    let state = Arc::new(AtomicU32::new(0));
+    let mut source = RestoreSampleFence {
+        state: state.clone(),
+        source: [1.0, 2.0, 3.0].into_iter(),
+    };
+    assert_eq!(source.next(), Some(1.0));
+    assert_eq!(state.fetch_or(SAMPLE_SEALED, Ordering::AcqRel), 0);
+    assert_eq!(source.next(), Some(0.0));
+    assert_eq!(source.next(), Some(0.0));
+    assert_eq!(
+        state.fetch_and(!SAMPLE_SEALED, Ordering::AcqRel),
+        SAMPLE_SEALED
+    );
+    assert_eq!(source.next(), Some(2.0));
+}
+
+impl<S: Source<Item = f32>> Source for RestoreSampleFence<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> NonZeroU16 {
+        self.source.channels()
+    }
+    fn sample_rate(&self) -> NonZeroU32 {
+        self.source.sample_rate()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        self.source.total_duration()
     }
 }
 
@@ -6671,6 +6804,7 @@ mod tests {
             decoder_session: Arc::new(DecoderSession::default()),
             generation: 1,
             player,
+            restore_samples: Arc::new(AtomicU32::new(0)),
             samples,
             sample_rate: Arc::new(std::sync::atomic::AtomicU32::new(44_100)),
             channels: Arc::new(std::sync::atomic::AtomicU32::new(2)),

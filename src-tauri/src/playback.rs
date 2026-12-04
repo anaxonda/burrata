@@ -2348,6 +2348,8 @@ struct Inner {
     checkpoint_attempts: Mutex<CheckpointAttempts>,
     recovery_mode: RecoveryMode,
     commands: tokio::sync::Mutex<()>,
+    #[cfg(target_os = "linux")]
+    restore_stop_epoch: Mutex<u64>,
     exit_fence: ExitFence,
     migration_pending: AtomicBool,
     output: NativeOutput,
@@ -2362,6 +2364,57 @@ struct Inner {
 #[derive(Clone)]
 pub struct PlaybackService {
     inner: Arc<Inner>,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct RestorePlaybackHold {
+    service: PlaybackService,
+    closure: Option<crate::graceful_exit::QuiescedRestoreIngress>,
+    generation: u64,
+    stop_epoch: u64,
+    resume: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl RestorePlaybackHold {
+    pub(crate) fn adopt(mut self) -> Result<ExitAttempt, ExitFailure> {
+        self.closure
+            .take()
+            .ok_or(ExitFailure::IngressClosed)?
+            .adopt()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for RestorePlaybackHold {
+    fn drop(&mut self) {
+        let Some(closure) = self.closure.take() else {
+            return;
+        };
+        // If a command currently owns the lane, unseal without reviving audio.
+        let lane = self.service.inner.commands.try_lock().ok();
+        let epoch = self.service.inner.restore_stop_epoch.lock().ok();
+        let resume = lane.is_some()
+            && self.resume
+            && epoch.as_deref() == Some(&self.stop_epoch)
+            && self.service.current(self.generation);
+        let sent = self
+            .service
+            .inner
+            .output
+            .send(OutputCommand::ReleaseRestoreSeal {
+                generation: self.generation,
+                resume,
+            })
+            .is_ok();
+        if resume && sent {
+            self.service.change(|state| {
+                state.status = "playing".into();
+                state.message = "Playing audio".into();
+            });
+        }
+        drop(closure);
+    }
 }
 
 /// Full native playback state captured for a backup checkpoint. Routine
@@ -2872,6 +2925,8 @@ impl PlaybackService {
                 checkpoint_attempts: Mutex::new(CheckpointAttempts::default()),
                 recovery_mode,
                 commands: tokio::sync::Mutex::new(()),
+                #[cfg(target_os = "linux")]
+                restore_stop_epoch: Mutex::new(0),
                 exit_fence: ExitFence::new(
                     armed_session
                         .map_or_else(uuid::Uuid::new_v4, crate::backup_manager::ArmedSession::id),
@@ -4673,6 +4728,15 @@ impl PlaybackService {
         commit: Option<QueuedPlaybackCommit>,
         ingress: PlaybackIngress,
     ) -> Result<Value, String> {
+        #[cfg(target_os = "linux")]
+        if command["action"].as_str() == Some("stop") {
+            let mut epoch = self
+                .inner
+                .restore_stop_epoch
+                .lock()
+                .map_err(|_| "Restore stop intent unavailable")?;
+            *epoch = epoch.wrapping_add(1);
+        }
         let operation_received_at = Instant::now();
         let operation_received_wall_ms = system_time_ms();
         let (_command, ingress_permit) =
@@ -8105,6 +8169,90 @@ impl PlaybackService {
             &self.inner.state,
             &self.inner.migration_pending,
             |queue, session| self.inner.store.save_playback_checkpoint(queue, session),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn quiesce_for_qualified_restore(
+        &self,
+        owner: uuid::Uuid,
+    ) -> Result<RestorePlaybackHold, String> {
+        if !self.native_enabled() {
+            return Err("Qualified Restore requires native playback".into());
+        }
+        let stop_epoch = *self
+            .inner
+            .restore_stop_epoch
+            .lock()
+            .map_err(|_| "Restore stop intent unavailable")?;
+        let closure = {
+            let _lane = self.inner.commands.blocking_lock();
+            self.inner
+                .exit_fence
+                .quiesce_restore(owner)
+                .map_err(|error| format!("Restore playback closure failed: {error:?}"))?
+        };
+        let deadline = Instant::now() + crate::graceful_exit::EXIT_BUDGET;
+        closure
+            .wait(deadline)
+            .map_err(|error| format!("Restore playback drain failed: {error:?}"))?;
+        let (generation, resume) = {
+            let state = self
+                .inner
+                .state
+                .lock()
+                .map_err(|_| "Native playback state unavailable")?;
+            (state.generation, state.status == "playing")
+        };
+        let hold = RestorePlaybackHold {
+            service: self.clone(),
+            closure: Some(closure),
+            generation,
+            stop_epoch,
+            resume,
+        };
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        self.inner.output.send(OutputCommand::SealForRestore {
+            generation,
+            deadline,
+            settled: send,
+        })?;
+        let settled = receive
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| "Restore output did not settle")??;
+        if !self.current(generation) || (resume && settled.is_none()) {
+            return Err("Restore output owner changed before capture".into());
+        }
+        if let Some(position) = settled {
+            if !position.is_finite() || position < 0.0 {
+                return Err("Invalid settled Restore position".into());
+            }
+            self.change(|state| {
+                state.position = (position - state.offset).max(0.0);
+                if state.status == "playing" {
+                    state.status = "paused".into();
+                    state.message = "Paused".into();
+                }
+            });
+            self.inner.audible.send_replace(false);
+        }
+        Ok(hold)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn final_restore_checkpoint(
+        &self,
+        drained: crate::graceful_exit::DrainedIngress,
+        write: impl FnOnce(Option<&Value>, Option<&Value>) -> Result<(), String>,
+    ) -> Result<(), ExitFailure> {
+        if !self.inner.exit_fence.owns_drain(&drained) || drained.witness_attempt().is_none() {
+            return Err(ExitFailure::WrongSession);
+        }
+        self.inner.persistence.final_write(
+            drained,
+            &self.inner.state,
+            &self.inner.migration_pending,
+            write,
         )
     }
 

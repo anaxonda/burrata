@@ -11087,6 +11087,11 @@ pub fn run() {
             // restored database pair is never swapped under open writers.
             let profile_lock = backup_manager::acquire_profile_lock(&dir)
                 .map_err(std::io::Error::other)?;
+            #[cfg(target_os = "linux")]
+            let recovered_qualified_restore =
+                backup_manager::recover_qualified_restore_before_open(&profile_lock)?;
+            #[cfg(not(target_os = "linux"))]
+            let recovered_qualified_restore = false;
             // Claim before the fresh arm, while this child owns the profile lock.
             #[cfg(target_os = "linux")]
             let qualified_recovery = bootstrap.is_some();
@@ -11102,8 +11107,8 @@ pub fn run() {
                 (recovery_mode::RecoveryMode::Normal, None)
             };
             #[cfg(target_os = "linux")]
-            let (recovery, restart) = if let Some((mut stream, accepted)) = binding {
-                recovery_supervisor_linux::Bootstrap::report_armed(
+            let (recovery, restart, restore_authorization) = if let Some((mut stream, accepted)) = binding {
+                let restore_authorization = recovery_supervisor_linux::Bootstrap::report_armed(
                     &mut stream, armed_playback_session.as_ref().map(backup_manager::ArmedSession::id),
                 )?;
                 #[cfg(feature = "recovery-package-qualification")]
@@ -11119,22 +11124,35 @@ pub fn run() {
                 if accepted.clean_previous && armed_playback_session.as_ref().is_some_and(|marker| {
                     marker.previous == backup_manager::PreviousSession::Unclean
                 }) {
-                    (recovery_mode::RecoveryMode::Normal, accepted.restart)
+                    let restore_authorization = restore_authorization
+                        .filter(|_| accepted.restart == Some(StagedRecoveryRestart::Restore));
+                    (recovery_mode::RecoveryMode::Normal, accepted.restart, restore_authorization)
                 } else {
-                    (recovery, None)
+                    (recovery, None, None)
                 }
             } else {
-                (recovery, None)
+                (recovery, None, None)
             };
             #[cfg(not(target_os = "linux"))]
             let restart: Option<StagedRecoveryRestart> = None;
             let admit_reset = !qualified_recovery || matches!(restart, Some(StagedRecoveryRestart::Reset));
-            let admit_restore = !qualified_recovery || matches!(restart, Some(StagedRecoveryRestart::Restore));
+            #[cfg(all(target_os = "linux", feature = "recovery-package-qualification"))]
+            let admit_restore = !qualified_recovery || restore_authorization.is_some();
             let automatic_work = recovery.allows_automatic_work();
             #[cfg(all(target_os = "linux", feature = "recovery-package-qualification"))]
             recovery_package_trace::record("journal_begin", serde_json::json!({
                 "admit_reset": admit_reset, "admit_restore": admit_restore,
             }));
+            #[cfg(target_os = "linux")]
+            let applied_qualified_restore = if let Some(authorization) = restore_authorization {
+                let session = armed_playback_session.as_ref()
+                    .ok_or_else(|| std::io::Error::other("Qualified Restore successor is not armed"))?;
+                backup_manager::apply_qualified_restore_before_open(&profile_lock, session.id(), authorization)?
+            } else {
+                false
+            };
+            #[cfg(not(target_os = "linux"))]
+            let applied_qualified_restore = false;
             let reset_at_startup = factory_reset::prepare_startup_with_admission(
                 &dir, backup_manager::pending_restore_exists(&dir).map_err(std::io::Error::other)?, admit_reset,
             ).map_err(std::io::Error::other)?;
@@ -11158,8 +11176,11 @@ pub fn run() {
             };
             let backup_staging = backup_staging::BackupStaging::open(&dir)?;
             backup_staging.cleanup_abandoned()?;
-            let restored_profile = backup_manager::apply_pending_restore_with_admission(&dir, &backup_staging, admit_restore)
-                .map_err(std::io::Error::other)?;
+            let restored_profile = backup_manager::apply_pending_restore_with_admission(
+                &dir, &backup_staging, !qualified_recovery,
+            ).map_err(std::io::Error::other)?;
+            let restored_profile =
+                restored_profile || applied_qualified_restore || recovered_qualified_restore;
             #[cfg(all(target_os = "linux", feature = "recovery-package-qualification"))]
             recovery_package_trace::record("journals_opened", serde_json::json!({
                 "restored": restored_profile,
@@ -11911,6 +11932,27 @@ fn held_recovery_exit_handler(
             }
             #[cfg(target_os = "linux")]
             let requested_ns = recovery_witness_linux::monotonic_ns();
+            let state = app.state::<AppState>();
+            #[cfg(target_os = "linux")]
+            let adopted_restore = if code == Some(0) {
+                match state.backup_manager.take_qualified_restore() {
+                    Ok(Some(mut restore)) => match restore.adopt() {
+                        Ok(attempt) => Some((attempt, restore)),
+                        Err(_) => {
+                            state.backup_manager.abandon_qualified_restore(app, restore);
+                            api.prevent_exit();
+                            return;
+                        }
+                    },
+                    Ok(None) => None,
+                    Err(_) => {
+                        api.prevent_exit();
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
             let request = gate
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -11922,7 +11964,11 @@ fn held_recovery_exit_handler(
             if request == ExitRequest::Wait {
                 return;
             }
-            let state = app.state::<AppState>();
+            #[cfg(target_os = "linux")]
+            let (attempt, qualified_restore) = match adopted_restore {
+                Some((attempt, restore)) => (Ok(attempt), Some(restore)),
+                None => (state.playback.begin_native_ingress_drain(), None),
+            };
             #[cfg(target_os = "linux")]
             let mut witness = {
                 let witness = witness
@@ -11948,11 +11994,16 @@ fn held_recovery_exit_handler(
                         } else {
                             None
                         });
+                        let request = match qualified_restore.as_ref() {
+                            Some(restore) => request.with_restore(restore.anchor()),
+                            None => request,
+                        };
                         Ok::<_, ExitFailure>((request, stream))
                     })
                     .transpose();
                 witness
             };
+            #[cfg(not(target_os = "linux"))]
             let attempt = state.playback.begin_native_ingress_drain();
             let app = app.clone();
             let gate = gate.clone();
@@ -11974,6 +12025,10 @@ fn held_recovery_exit_handler(
                         .ok()
                         .and_then(|binding| binding.as_ref())
                         .map(|(request, _)| *request);
+                    #[cfg(target_os = "linux")]
+                    let restore_proof = Arc::new(std::sync::Mutex::new(None));
+                    #[cfg(target_os = "linux")]
+                    let worker_proof = restore_proof.clone();
                     attempt.coordinate(
                         |drained| {
                             let (send, receive) = std::sync::mpsc::channel();
@@ -11984,30 +12039,68 @@ fn held_recovery_exit_handler(
                                 let deadline = drained.deadline();
                                 let state = worker_app.state::<AppState>();
                                 #[cfg(target_os = "linux")]
-                                let checkpoint_committed =
+                                let (checkpoint_committed, proof) =
                                     match recovery_supervisor_linux::exit_fault() {
-                                        Ok(recovery_supervisor_linux::ExitFault::None) => state
-                                            .playback
-                                            .final_checkpoint_after_drain(drained)
-                                            .is_ok(),
+                                        Ok(recovery_supervisor_linux::ExitFault::None) => {
+                                            match qualified_restore {
+                                                Some(restore) => match prepare_request {
+                                                    Some(request) => state
+                                                        .backup_manager
+                                                        .finish_qualified_restore(
+                                                            restore, drained, request,
+                                                        )
+                                                        .map_or((false, None), |proof| {
+                                                            (true, Some(proof))
+                                                        }),
+                                                    None => (false, None),
+                                                },
+                                                None => (
+                                                    state
+                                                        .playback
+                                                        .final_checkpoint_after_drain(drained)
+                                                        .is_ok(),
+                                                    None,
+                                                ),
+                                            }
+                                        }
                                         Ok(recovery_supervisor_linux::ExitFault::WithholdWork) => {
                                             // Keep the result channel alive past the shared cutoff.
                                             std::thread::sleep(graceful_exit::EXIT_BUDGET);
                                             return;
                                         }
                                         Ok(recovery_supervisor_linux::ExitFault::FinalWrite)
-                                        | Err(_) => false,
+                                        | Err(_) => (false, None),
                                     };
                                 #[cfg(not(target_os = "linux"))]
                                 let checkpoint_committed =
                                     state.playback.final_checkpoint_after_drain(drained).is_ok();
+                                #[cfg(all(
+                                    target_os = "linux",
+                                    feature = "recovery-package-qualification"
+                                ))]
+                                if proof.is_some() {
+                                    recovery_package_trace::staged_intent(
+                                        &state.profile_dir,
+                                        StagedRecoveryRestart::Restore,
+                                    );
+                                }
                                 let shutdown_complete = shutdown_playback_helpers(&state);
                                 #[cfg(target_os = "linux")]
                                 let prepared_digest = prepare_request
                                     .filter(|_| checkpoint_committed && shutdown_complete)
                                     .and_then(|request| {
-                                        request.prepare(&state.profile_dir, deadline).ok()
+                                        request
+                                            .prepare_with_restore(
+                                                &state.profile_dir,
+                                                deadline,
+                                                proof,
+                                            )
+                                            .ok()
                                     });
+                                #[cfg(target_os = "linux")]
+                                if let Ok(mut slot) = worker_proof.lock() {
+                                    *slot = proof;
+                                }
                                 #[cfg(not(target_os = "linux"))]
                                 let prepared_digest = None;
                                 let _ = send.send(ExitWork {
@@ -12025,8 +12118,14 @@ fn held_recovery_exit_handler(
                             if let (Ok(Some((request, stream))), Some(digest)) =
                                 (witness.as_mut(), prepared_digest)
                             {
+                                let proof = restore_proof
+                                    .lock()
+                                    .map_err(|_| ExitFailure::Marker)?
+                                    .take();
                                 return request
-                                    .report_completed_work(stream, digest, deadline)
+                                    .report_completed_work_with_restore(
+                                        stream, digest, deadline, proof,
+                                    )
                                     .map_err(|_| ExitFailure::Marker);
                             }
                             let _ = (deadline, prepared_digest);

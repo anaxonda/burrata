@@ -64,6 +64,34 @@ struct Armed {
 #[serde(deny_unknown_fields)]
 struct Ready {
     session: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restore: Option<super::recovery_witness_linux::RestoreProof>,
+}
+
+/// Moves from authenticated Ready to qualified first apply once.
+pub(crate) struct RestoreAuthorization {
+    proof: super::recovery_witness_linux::RestoreProof,
+    successor_session: Uuid,
+}
+
+impl RestoreAuthorization {
+    #[cfg(test)]
+    pub(crate) fn fixture(
+        proof: super::recovery_witness_linux::RestoreProof,
+        successor_session: Uuid,
+    ) -> Self {
+        Self {
+            proof,
+            successor_session,
+        }
+    }
+
+    pub(crate) fn into_proof(
+        self,
+        session: Uuid,
+    ) -> Option<super::recovery_witness_linux::RestoreProof> {
+        (self.successor_session == session).then_some(self.proof)
+    }
 }
 
 fn invalid(reason: &'static str) -> io::Error {
@@ -207,7 +235,10 @@ impl Bootstrap {
         Ok((stream, reply))
     }
 
-    pub(crate) fn report_armed(stream: &mut UnixStream, session: Option<Uuid>) -> io::Result<()> {
+    pub(crate) fn report_armed(
+        stream: &mut UnixStream,
+        session: Option<Uuid>,
+    ) -> io::Result<Option<RestoreAuthorization>> {
         let deadline = Instant::now() + BOOT_BUDGET;
         write_frame(stream, &Armed { session }, deadline)?;
         let ready: Ready =
@@ -215,7 +246,18 @@ impl Bootstrap {
         if ready.session != session {
             return Err(invalid("Recovery armed session differs"));
         }
-        Ok(())
+        match ready.restore {
+            Some(proof) => {
+                let successor_session = session
+                    .filter(|session| !session.is_nil())
+                    .ok_or_else(|| invalid("Restore claim lacks a successor session"))?;
+                Ok(Some(RestoreAuthorization {
+                    proof,
+                    successor_session,
+                }))
+            }
+            None => Ok(None),
+        }
     }
 }
 
@@ -407,12 +449,12 @@ fn await_bootstrap(
                 "child": pid, "previous": hello.previous,
             }),
         );
-        let (clean_previous, restart) = match predecessor.as_mut() {
+        let (clean_previous, restart, restore) = match predecessor.as_mut() {
             Some((witness, restart)) => {
-                let clean = witness.claim_bootstrap(&stream, child, hello.previous)?;
-                (clean, if clean { *restart } else { None })
+                let (clean, restore) = witness.claim_bootstrap(&stream, child, hello.previous)?;
+                (clean, if clean { *restart } else { None }, restore)
             }
-            _ => (false, None),
+            _ => (false, None, None),
         };
         #[cfg(feature = "recovery-package-qualification")]
         crate::recovery_package_trace::record(
@@ -447,6 +489,7 @@ fn await_bootstrap(
             &mut stream,
             &Ready {
                 session: armed.session,
+                restore: restore.filter(|_| armed.session.is_some_and(|session| !session.is_nil())),
             },
             deadline,
         )?;

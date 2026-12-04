@@ -26,6 +26,7 @@ pub(crate) enum ExitFailure {
 struct IngressState {
     closed: bool,
     active: usize,
+    restore_owner: Option<Uuid>,
 }
 
 #[derive(Default)]
@@ -80,6 +81,55 @@ impl ExitRequestGate {
 
 pub(crate) struct IngressPermit<'a> {
     fence: &'a ExitFence,
+}
+
+/// Reversible pre-grant Restore closure. After adoption, dropping the
+/// predecessor's Restore job cannot reopen playback ingress.
+pub(crate) struct QuiescedRestoreIngress {
+    fence: ExitFence,
+    owner: Uuid,
+}
+
+impl QuiescedRestoreIngress {
+    pub(crate) fn wait(&self, deadline: Instant) -> Result<(), ExitFailure> {
+        self.fence.wait_for_ingress(deadline, Some(self.owner))
+    }
+
+    pub(crate) fn adopt(self) -> Result<ExitAttempt, ExitFailure> {
+        let fence = self.fence.clone();
+        {
+            let mut state = fence
+                .ingress
+                .state
+                .lock()
+                .map_err(|_| ExitFailure::IngressClosed)?;
+            if state.restore_owner != Some(self.owner) || !state.closed || state.active != 0 {
+                return Err(ExitFailure::IngressClosed);
+            }
+            state.restore_owner = None;
+        }
+        Ok(ExitAttempt {
+            fence,
+            witness_attempt: None,
+            deadline: Instant::now() + EXIT_BUDGET,
+        })
+    }
+}
+
+impl Drop for QuiescedRestoreIngress {
+    fn drop(&mut self) {
+        let mut state = self
+            .fence
+            .ingress
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if state.restore_owner == Some(self.owner) {
+            state.restore_owner = None;
+            state.closed = false;
+            self.fence.ingress.drained.notify_all();
+        }
+    }
 }
 
 /// Remains owned by the caller which holds the profile's armed marker token.
@@ -145,6 +195,49 @@ impl ExitFence {
         }
         state.active += 1;
         Ok(IngressPermit { fence: self })
+    }
+
+    pub(crate) fn quiesce_restore(
+        &self,
+        owner: Uuid,
+    ) -> Result<QuiescedRestoreIngress, ExitFailure> {
+        let mut state = self
+            .ingress
+            .state
+            .lock()
+            .map_err(|_| ExitFailure::IngressClosed)?;
+        if owner.is_nil() || state.closed {
+            return Err(ExitFailure::IngressClosed);
+        }
+        state.closed = true;
+        state.restore_owner = Some(owner);
+        Ok(QuiescedRestoreIngress {
+            fence: self.clone(),
+            owner,
+        })
+    }
+
+    fn wait_for_ingress(&self, deadline: Instant, owner: Option<Uuid>) -> Result<(), ExitFailure> {
+        let mut state = self
+            .ingress
+            .state
+            .lock()
+            .map_err(|_| ExitFailure::IngressClosed)?;
+        loop {
+            let budget = remaining(deadline, Instant::now())?;
+            if !state.closed || state.restore_owner != owner {
+                return Err(ExitFailure::IngressClosed);
+            }
+            if state.active == 0 {
+                return Ok(());
+            }
+            state = self
+                .ingress
+                .drained
+                .wait_timeout(state, budget)
+                .map_err(|_| ExitFailure::IngressClosed)?
+                .0;
+        }
     }
 
     pub(crate) fn begin(&self, session: Uuid) -> Result<ExitAttempt, ExitFailure> {
@@ -219,34 +312,12 @@ impl ExitAttempt {
         Ok(())
     }
 
-    fn wait_for_ingress(&self) -> Result<(), ExitFailure> {
-        let mut state = self
-            .fence
-            .ingress
-            .state
-            .lock()
-            .map_err(|_| ExitFailure::IngressClosed)?;
-        loop {
-            let budget = remaining(self.deadline, Instant::now())?;
-            if state.active == 0 {
-                return Ok(());
-            }
-            state = self
-                .fence
-                .ingress
-                .drained
-                .wait_timeout(state, budget)
-                .map_err(|_| ExitFailure::IngressClosed)?
-                .0;
-        }
-    }
-
     pub(crate) fn drain_for_checkpoint(self) -> Result<DrainedIngress, ExitFailure> {
         self.drained()
     }
 
     fn drained(&self) -> Result<DrainedIngress, ExitFailure> {
-        self.wait_for_ingress()?;
+        self.fence.wait_for_ingress(self.deadline, None)?;
         Ok(DrainedIngress {
             session: self.fence.session,
             witness_attempt: self.witness_attempt,
@@ -358,6 +429,30 @@ mod tests {
             exit.finish_at(bound, cutoff, |_, _, _| panic!("late worker")),
             Err(ExitFailure::Timeout)
         );
+    }
+
+    #[test]
+    fn restore_quiescence_reopens_only_before_adoption() {
+        let fence = ExitFence::new(Uuid::new_v4());
+        let active = fence.try_enter().unwrap();
+        let owner = Uuid::new_v4();
+        let rejected = fence.quiesce_restore(owner).unwrap();
+        assert!(fence.try_enter().is_err());
+        assert!(rejected.adopt().is_err());
+        assert!(fence.try_enter().is_ok());
+        drop(active);
+
+        let abandoned = fence.quiesce_restore(owner).unwrap();
+        abandoned.wait(Instant::now() + EXIT_BUDGET).unwrap();
+        drop(abandoned);
+        assert!(fence.try_enter().is_ok());
+
+        let held = fence.quiesce_restore(owner).unwrap();
+        held.wait(Instant::now() + EXIT_BUDGET).unwrap();
+        let attempt = held.adopt().unwrap();
+        assert!(fence.try_enter().is_err());
+        assert!(attempt.drain_for_checkpoint().is_ok());
+        assert!(fence.try_enter().is_err());
     }
 
     #[test]

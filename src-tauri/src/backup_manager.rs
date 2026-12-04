@@ -41,6 +41,32 @@ use uuid::Uuid;
 mod session_marker;
 pub(crate) use session_marker::{ArmedSession, PreviousSession};
 
+#[cfg(target_os = "linux")]
+#[path = "qualified_restore_swap.rs"]
+mod qualified_restore_swap;
+
+#[cfg(target_os = "linux")]
+pub(crate) fn recover_qualified_restore_before_open(lock: &ProfileLock) -> std::io::Result<bool> {
+    qualified_restore_swap::recover(lock)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn apply_qualified_restore_before_open(
+    lock: &ProfileLock,
+    session: Uuid,
+    authorization: crate::recovery_supervisor_linux::RestoreAuthorization,
+) -> std::io::Result<bool> {
+    qualified_restore_swap::first_apply(lock, session, authorization)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn verify_qualified_restore_work(
+    profile: &Path,
+    proof: &crate::recovery_witness_linux::RestoreProof,
+) -> std::io::Result<bool> {
+    qualified_restore_swap::verify_work_journal(profile, proof)
+}
+
 const SCHEDULE_KEY: &str = "backupSchedule.v1";
 const OWNED_ARCHIVES_KEY: &str = "backupOwnedArchives.v1";
 const PENDING_RESTORE_FILE: &str = ".burrata-pending-restore.json";
@@ -321,6 +347,35 @@ struct JobRecord {
     status: Mutex<BackupJobStatus>,
 }
 
+impl JobRecord {
+    fn cancel(&self) -> Result<(), String> {
+        let status = self
+            .status
+            .lock()
+            .map_err(|_| "Backup job status lock was poisoned")?;
+        if status.phase.as_deref() == Some("Restore staged; restarting Burrata") {
+            return Err("Restore is staged for restart and can no longer be canceled".into());
+        }
+        self.cancel.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn adopt_restore<T>(
+        &self,
+        adopt: impl FnOnce() -> Result<T, crate::graceful_exit::ExitFailure>,
+    ) -> Result<T, crate::graceful_exit::ExitFailure> {
+        use crate::graceful_exit::ExitFailure;
+        let mut status = self.status.lock().map_err(|_| ExitFailure::IngressClosed)?;
+        if self.cancel.load(Ordering::Acquire) {
+            return Err(ExitFailure::IngressClosed);
+        }
+        let attempt = adopt()?;
+        status.phase = Some("Restore staged; restarting Burrata".into());
+        Ok(attempt)
+    }
+}
+
 struct PreviewRecord {
     archive: ValidatedArchive,
     _scratch: ProfileStage,
@@ -360,6 +415,38 @@ struct RestoreFreeze {
     _history: crate::playback_history::HistoryRestoreFreeze,
 }
 
+enum RestorePreparation {
+    Legacy,
+    #[cfg(target_os = "linux")]
+    Qualified(StagedQualifiedRestore),
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct StagedQualifiedRestore {
+    pub(crate) hold: Option<crate::playback::RestorePlaybackHold>,
+    draft: qualified_restore_swap::PreparedDraft,
+    permit: RestorePermit,
+    library_change_count: u64,
+    history_change_count: u64,
+    sealed: PlaybackBackupCheckpoint,
+    job: Arc<JobRecord>,
+}
+
+#[cfg(target_os = "linux")]
+impl StagedQualifiedRestore {
+    pub(crate) fn anchor(&self) -> crate::recovery_witness_linux::RestoreAnchor {
+        self.draft.anchor()
+    }
+
+    pub(crate) fn adopt(
+        &mut self,
+    ) -> Result<crate::graceful_exit::ExitAttempt, crate::graceful_exit::ExitFailure> {
+        use crate::graceful_exit::ExitFailure;
+        self.job
+            .adopt_restore(|| self.hold.take().ok_or(ExitFailure::IngressClosed)?.adopt())
+    }
+}
+
 impl std::ops::Deref for ManagedPreparedBackup {
     type Target = backup_state::PreparedBackup;
     fn deref(&self) -> &Self::Target {
@@ -390,6 +477,8 @@ pub struct BackupManager {
     schedule_job_running: AtomicBool,
     active_job: Mutex<Option<String>>,
     restore_freeze: Mutex<Option<RestoreFreeze>>,
+    #[cfg(target_os = "linux")]
+    qualified_restore: Mutex<Option<StagedQualifiedRestore>>,
 }
 
 impl BackupManager {
@@ -440,6 +529,8 @@ impl BackupManager {
             schedule_job_running: AtomicBool::new(false),
             active_job: Mutex::new(None),
             restore_freeze: Mutex::new(None),
+            #[cfg(target_os = "linux")]
+            qualified_restore: Mutex::new(None),
         }
     }
 
@@ -1272,16 +1363,7 @@ impl BackupManager {
             .lock()
             .map_err(|_| "Backup jobs lock was poisoned")?;
         let job = jobs.get(job_id).ok_or("Backup job was not found")?;
-        let status = job
-            .status
-            .lock()
-            .map_err(|_| "Backup job status lock was poisoned")?;
-        if status.phase.as_deref() == Some("Restore staged; restarting Burrata") {
-            return Err("Restore is staged for restart and can no longer be canceled".into());
-        }
-        drop(status);
-        job.cancel.store(true, Ordering::Relaxed);
-        Ok(())
+        job.cancel()
     }
 
     pub fn start_create(
@@ -3267,8 +3349,21 @@ impl BackupManager {
             None,
         );
         let result = self.prepare_restore(app, &job, preview_id, &request);
+        #[cfg(target_os = "linux")]
+        let result = match result {
+            Ok(RestorePreparation::Qualified(draft)) => match self.qualified_restore.lock() {
+                Ok(mut slot) if slot.is_none() => {
+                    *slot = Some(draft);
+                    drop(slot);
+                    app.exit(0);
+                    return;
+                }
+                _ => Err("Qualified Restore draft could not be reserved".into()),
+            },
+            other => other,
+        };
         match result {
-            Ok(()) => self.update(
+            Ok(RestorePreparation::Legacy) => self.update(
                 app,
                 &job,
                 "complete",
@@ -3277,6 +3372,8 @@ impl BackupManager {
                 Some(5),
                 None,
             ),
+            #[cfg(target_os = "linux")]
+            Ok(RestorePreparation::Qualified(_)) => unreachable!("qualified draft handled above"),
             Err(error) => self.update(
                 app,
                 &job,
@@ -3291,12 +3388,120 @@ impl BackupManager {
                 Some(error),
             ),
         }
-        if self.pending_exists()
-            && !crate::request_staged_recovery_restart(app, crate::StagedRecoveryRestart::Restore)
-        {
+        #[cfg(target_os = "linux")]
+        let ordinary = !app
+            .try_state::<crate::AppState>()
+            .is_some_and(|state| state.qualified_recovery);
+        #[cfg(not(target_os = "linux"))]
+        let ordinary = true;
+        if self.pending_exists() && ordinary {
             app.restart();
         }
         self.release_job(job_id);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn take_qualified_restore(
+        &self,
+    ) -> Result<Option<StagedQualifiedRestore>, crate::graceful_exit::ExitFailure> {
+        self.qualified_restore
+            .lock()
+            .map(|mut slot| slot.take())
+            .map_err(|_| crate::graceful_exit::ExitFailure::IngressClosed)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn abandon_qualified_restore(
+        &self,
+        app: &AppHandle,
+        restore: StagedQualifiedRestore,
+    ) {
+        let id = restore
+            .job
+            .status
+            .lock()
+            .ok()
+            .map(|status| status.job_id.clone());
+        let cancelled = restore.job.cancel.load(Ordering::Acquire);
+        self.update(
+            app,
+            &restore.job,
+            if cancelled { "canceled" } else { "failed" },
+            if cancelled {
+                "Restore canceled"
+            } else {
+                "Restore could not adopt playback drain"
+            },
+            None,
+            None,
+            None,
+        );
+        drop(restore);
+        if let Some(id) = id {
+            self.release_job(&id);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn finish_qualified_restore(
+        &self,
+        attempt: StagedQualifiedRestore,
+        drained: crate::graceful_exit::DrainedIngress,
+        request: crate::recovery_witness_linux::ExitRequestFrame,
+    ) -> Result<crate::recovery_witness_linux::RestoreProof, crate::graceful_exit::ExitFailure>
+    {
+        use crate::graceful_exit::ExitFailure;
+        let deadline = drained.deadline();
+        let proof_anchor = request
+            .restore_proof([0; 32])
+            .ok_or(ExitFailure::WrongSession)?;
+        if proof_anchor.anchor != attempt.draft.anchor()
+            || proof_anchor.predecessor_session != drained.session()
+            || Some(proof_anchor.witness_attempt) != drained.witness_attempt()
+        {
+            return Err(ExitFailure::WrongSession);
+        }
+        let mut freeze_slot = self
+            .restore_freeze
+            .lock()
+            .map_err(|_| ExitFailure::Checkpoint)?;
+        if freeze_slot.is_some() {
+            return Err(ExitFailure::Checkpoint);
+        }
+        let mut history = self
+            .history
+            .freeze_for_restore(&attempt.permit, attempt.history_change_count)
+            .map_err(|_| ExitFailure::Checkpoint)?;
+        let playback = self.playback.as_ref().ok_or(ExitFailure::Checkpoint)?;
+        let mut library = None;
+        playback.final_restore_checkpoint(drained, |queue, session| {
+            if queue != attempt.sealed.queue.as_ref() || session != attempt.sealed.session.as_ref()
+            {
+                return Err("Final Restore playback pair differs from recovery archive".into());
+            }
+            let queue = queue.ok_or("Qualified Restore final queue missing")?;
+            let session = session.ok_or("Qualified Restore final session missing")?;
+            library = Some(self.store.commit_restore_checkpoint_and_freeze(
+                &attempt.permit,
+                attempt.library_change_count,
+                queue,
+                session,
+            )?);
+            Ok(())
+        })?;
+        let mut library = library.ok_or(ExitFailure::Checkpoint)?;
+        let proof = attempt
+            .draft
+            .publish(&self.data_dir, request, deadline)
+            .map_err(|_| ExitFailure::Marker)?;
+        library.keep_frozen();
+        history.keep_frozen();
+        *freeze_slot = Some(RestoreFreeze {
+            _permit: attempt.permit,
+            _library: library,
+            _history: history,
+        });
+        Ok(proof)
     }
 
     fn pending_exists(&self) -> bool {
@@ -3306,10 +3511,10 @@ impl BackupManager {
     fn prepare_restore(
         &self,
         app: &AppHandle,
-        job: &JobRecord,
+        job: &Arc<JobRecord>,
         preview_id: &str,
         request: &RestoreRequest,
-    ) -> Result<(), String> {
+    ) -> Result<RestorePreparation, String> {
         let mut previews = self
             .previews
             .lock()
@@ -3318,6 +3523,27 @@ impl BackupManager {
             .get_mut(preview_id)
             .ok_or("Backup preview expired")?;
         let transaction_id = Uuid::new_v4();
+        #[cfg(target_os = "linux")]
+        let qualified = app
+            .try_state::<crate::AppState>()
+            .filter(|state| state.qualified_recovery);
+        #[cfg(target_os = "linux")]
+        let hold = if qualified.is_some() {
+            qualified_restore_swap::require_startable(&self.data_dir)
+                .map_err(|error| error.to_string())?;
+            Some(
+                self.playback
+                    .as_ref()
+                    .ok_or("Qualified Restore needs playback")?
+                    .quiesce_for_qualified_restore(transaction_id)?,
+            )
+        } else {
+            None
+        };
+        #[cfg(target_os = "linux")]
+        let defer_freeze = hold.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let defer_freeze = false;
         let snapshot_id = record.preview.snapshot_id.clone();
         let stage_dir = self
             .data_dir
@@ -3387,12 +3613,16 @@ impl BackupManager {
         // both live connections, and reject any DB edits made since the
         // snapshot used to build that recovery archive.
         let restore_permit = self.store.try_restore_permit()?;
-        let mut library_freeze = self
-            .store
-            .freeze_for_restore(&restore_permit, current.library_change_count)?;
-        let mut history_freeze = self
-            .history
-            .freeze_for_restore(&restore_permit, current.history_change_count)?;
+        let freezes = if defer_freeze {
+            None
+        } else {
+            Some((
+                self.store
+                    .freeze_for_restore(&restore_permit, current.library_change_count)?,
+                self.history
+                    .freeze_for_restore(&restore_permit, current.history_change_count)?,
+            ))
+        };
         self.update(
             app,
             job,
@@ -3545,6 +3775,23 @@ impl BackupManager {
             had_library: self.data_dir.join("burrata.sqlite").exists(),
             had_history: self.data_dir.join("playback-history.sqlite").exists(),
         };
+        #[cfg(target_os = "linux")]
+        if let (Some(hold), Some(state)) = (hold, qualified) {
+            let sealed = native_checkpoint.ok_or("Qualified Restore snapshot lacks native pair")?;
+            let draft = qualified_restore_swap::PreparedDraft::new(&state._profile_lock, &pending)
+                .map_err(|error| error.to_string())?;
+            return Ok(RestorePreparation::Qualified(StagedQualifiedRestore {
+                hold: Some(hold),
+                draft,
+                permit: restore_permit,
+                library_change_count: current.library_change_count,
+                history_change_count: current.history_change_count,
+                sealed,
+                job: job.clone(),
+            }));
+        }
+        let (mut library_freeze, mut history_freeze) =
+            freezes.ok_or("Legacy Restore freeze is missing")?;
         self.update(
             app,
             job,
@@ -3569,7 +3816,7 @@ impl BackupManager {
             _library: library_freeze,
             _history: history_freeze,
         });
-        Ok(())
+        Ok(RestorePreparation::Legacy)
     }
 }
 
@@ -4477,6 +4724,26 @@ mod tests {
             warning.contains("Lyrics sidecar for audio asset asset-conflict")
                 && warning.contains("audio file was not installed or verified")
         }));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn qualified_restore_cancel_and_adoption_have_one_winner() {
+        fn job() -> JobRecord {
+            JobRecord {
+                cancel: Arc::new(AtomicBool::new(false)),
+                status: Mutex::new(BackupJobStatus::new("restore".into(), false)),
+            }
+        }
+        let cancelled = job();
+        cancelled.cancel().unwrap();
+        assert!(cancelled
+            .adopt_restore::<()>(|| panic!("cancelled job adopted"))
+            .is_err());
+        let adopted = job();
+        adopted.adopt_restore(|| Ok(())).unwrap();
+        assert!(adopted.cancel().is_err());
+        assert!(!adopted.cancel.load(Ordering::Acquire));
     }
 
     #[test]

@@ -2283,10 +2283,47 @@ impl Store {
         if queue.is_none() && session.is_none() && engine.is_none() {
             return Ok(());
         }
+        let mut connection = self.lock_connection()?;
+        Self::save_playback_pair_on(&mut connection, queue, session, engine)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn commit_restore_checkpoint_and_freeze(
+        self: &Arc<Self>,
+        permit: &RestorePermit,
+        expected_changes: u64,
+        queue: &serde_json::Value,
+        session: &serde_json::Value,
+    ) -> Result<StoreRestoreFreeze> {
+        if !permit.belongs_to(&self.library_barrier) {
+            return Err("Restore permit belongs to another library profile".into());
+        }
+        let mut connection = self.lock_connection()?;
+        let actual: u64 = connection
+            .query_row("SELECT total_changes()", [], |row| row.get(0))
+            .map_err(err)?;
+        if actual != expected_changes {
+            return Err("Library changed after the restore recovery snapshot".into());
+        }
+        Self::save_playback_pair_on(&mut connection, Some(queue), Some(session), None)?;
+        connection
+            .execute_batch("PRAGMA query_only=ON;")
+            .map_err(err)?;
+        Ok(StoreRestoreFreeze {
+            store: self.clone(),
+            armed: true,
+        })
+    }
+
+    fn save_playback_pair_on(
+        connection: &mut Connection,
+        queue: Option<&serde_json::Value>,
+        session: Option<&serde_json::Value>,
+        engine: Option<&serde_json::Value>,
+    ) -> Result<()> {
         let engine = engine.map(encode).transpose()?;
         let queue = queue.map(encode).transpose()?;
         let session = session.map(encode).transpose()?;
-        let mut connection = self.lock_connection()?;
         let transaction = connection.transaction().map_err(err)?;
         for (key, value) in [
             ("nativePlaybackQueue.v1", queue),
@@ -11533,6 +11570,36 @@ mod tests {
         store
             .set_json_preference("restore-freeze-test", &serde_json::json!(false))
             .unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn qualified_restore_checkpoint_commits_both_rows_before_freeze() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&root.path().join("library.sqlite")).unwrap());
+        let permit = store.try_restore_permit().unwrap();
+        let baseline = store.change_count_for_restore(&permit).unwrap();
+        let queue = serde_json::json!({"entryIds": ["first", "second"]});
+        let session = serde_json::json!({"currentEntryId": "second", "position": 12.75});
+        assert!(store.try_library_write().is_err());
+        let freeze = store
+            .commit_restore_checkpoint_and_freeze(&permit, baseline, &queue, &session)
+            .unwrap();
+        assert!(store
+            .set_json_preference("unrelated-writer", &serde_json::json!(true))
+            .is_err());
+        assert_eq!(
+            store.get_json_preference("nativePlaybackQueue.v1").unwrap(),
+            Some(queue)
+        );
+        assert_eq!(
+            store
+                .get_json_preference("nativePlaybackSession.v1")
+                .unwrap(),
+            Some(session)
+        );
+        drop(freeze);
+        drop(permit);
     }
 
     #[test]
