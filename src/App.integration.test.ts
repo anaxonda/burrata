@@ -2072,6 +2072,35 @@ describe("selected playback restore startup gate", () => {
     for(const command of deferred) expect(commands()).toContain(command);
   });
 
+  it("releases startup maintenance only after the first Library page settles", async () => {
+    const original = mocks.call.getMockImplementation()!;
+    let finishPage!: (page: { tracks: Track[]; total: number }) => void;
+    const initialPage = new Promise<{ tracks: Track[]; total: number }>(resolve => { finishPage = resolve; });
+    mocks.call.mockImplementation((command, args) => {
+      if (command === "list_tracks_page" && args?.view === "library") return initialPage;
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    const publications = () => mocks.call.mock.calls.filter(([command]) => command === "set_automation_frontend_ready");
+    await settle();
+    try {
+      expect(document.querySelector<HTMLElement>(".app-shell")?.inert).toBe(false);
+      expect(publications()).toEqual([["set_automation_frontend_ready",
+        expect.objectContaining({ ready: true, startupLibraryComplete: false })]]);
+      expect(mocks.call.mock.calls.some(([command]) => command === "count_assets" || command === "get_connections")).toBe(false);
+    } finally {
+      finishPage({ tracks: [savedTrack], total: 1 });
+    }
+    await settle();
+    expect(document.querySelector(".shared-track-list")?.textContent).toContain(savedTrack.title);
+    expect(publications()).toHaveLength(2);
+    expect(publications()[1]).toEqual(["set_automation_frontend_ready",
+      expect.objectContaining({ ready: true, startupLibraryComplete: true, startupLibraryPageMs: expect.any(Number) })]);
+    expect(mocks.call.mock.calls.some(([command]) => command === "count_assets")).toBe(true);
+    expect(mocks.call.mock.calls.some(([command]) => command === "get_connections")).toBe(true);
+  });
+
   function pendingRestore() {
     return {
       version: 1, nonce: "a1b2c3d4-e5f6-4711-8222-334455667788",

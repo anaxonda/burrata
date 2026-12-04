@@ -4390,6 +4390,19 @@ impl AutomationService {
             }
         }
     }
+    pub(crate) fn record_startup_library_page(&self, elapsed_ms: Option<f64>) {
+        let Some(ms) = elapsed_ms.filter(|value| (0.0..=3_600_000.0).contains(value)) else {
+            return;
+        };
+        if let Ok(mut timings) = self.startup_timings.lock() {
+            if let Some(Value::Object(timings)) = timings.as_mut() {
+                timings
+                    .entry("library.firstPage")
+                    .or_insert(json!(ms.round()));
+            }
+        }
+    }
+
     async fn resize_app_window(&self, arguments: &Value) -> Result<Value, ToolError> {
         let request = parse_resize_window_request(arguments)?;
         let window = self

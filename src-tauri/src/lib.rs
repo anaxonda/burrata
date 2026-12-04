@@ -4664,15 +4664,22 @@ fn set_automation_frontend_ready(
     ready: bool,
     startup_timings: Option<serde_json::Value>,
     time_origin_ms: Option<f64>,
+    startup_library_complete: Option<bool>,
+    startup_library_page_ms: Option<f64>,
 ) {
     state.automation.set_frontend_ready(ready);
     if ready {
         state
             .automation
             .record_startup_timings(startup_timings.as_ref(), time_origin_ms);
-        state
-            .startup_readiness
-            .store(true, std::sync::atomic::Ordering::Release);
+        if startup_library_complete.unwrap_or(true) {
+            state
+                .automation
+                .record_startup_library_page(startup_library_page_ms);
+            state
+                .startup_readiness
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
     }
 }
 #[tauri::command]

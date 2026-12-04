@@ -1,5 +1,9 @@
 <script lang="ts">
-  let { startupWarning = "" }: { startupWarning?: string } = $props();
+  let { startupWarning = "", startupBackupReads }: {
+    startupWarning?: string;
+    startupBackupReads?: BackupStartupReads;
+  } = $props();
+  import { beginBackupStartupReads, type BackupStartupReads } from "./lib/backup-startup-reads";
   import { modalDialog } from "./lib/modal-dialog";
   import { browserCompanionStatus } from "./lib/browser-companion-status";
   import HeartIcon from "./HeartIcon.svelte";
@@ -387,7 +391,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import LibrarySidebar from "./LibrarySidebar.svelte";
   import AddRadioStationDialog from "./AddRadioStationDialog.svelte";
   import { PlaybackQueue, savePlaybackQueue, loadPlaybackQueue } from "./lib/playback-queue";
-  import { applyPendingBackupPlaybackRestore, type BackupPlaybackRestoreAck, type PendingBackupPlaybackRestore } from "./lib/backup-playback-hydration";
+  import { applyPendingBackupPlaybackRestore, type BackupPlaybackRestoreAck } from "./lib/backup-playback-hydration";
   import { consumeStartupPlaybackControls, persistPlaybackControlsWhenOwned, playbackToggleAction } from "./lib/playback-controls";
   import { lyricsTiming } from "./lib/lyrics-timing.svelte";
   import { startAfterBackupHydration } from "./lib/backup-startup-gate";
@@ -3376,6 +3380,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       localSortPending = false;
       tracks = applied.tracks;
       localPageTotal = applied.total;
+      if (!append && acceptsStartupLibraryPage(options.view, requestContext) && !startupLibraryPageSettled) {
+        startupLibraryPageMs = performance.now();
+        startupMark("library.firstPage");
+      }
       if (!append) {
         localSortAvailabilityPending = sortAvailabilityIsPending(page);
         localSortAvailability = localSortAvailabilityPending ? null : page.sortAvailability ?? null;
@@ -3386,13 +3394,21 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       void loadAssetFilesForTracks(page.tracks, append, () => request === localPageRequest && requestContext === activeContext)
         .catch(failure => { if (request === localPageRequest && requestContext === activeContext) error = String(failure); });
     } catch (failure) { if(request===localPageRequest)error=String(failure); }
-    finally { if(request===localPageRequest)localPageLoading=false; }
+    finally {
+      if (request === localPageRequest) {
+        localPageLoading = false;
+        if (!append && acceptsStartupLibraryPage(options.view, requestContext)) startupLibraryPageSettled = true;
+      }
+    }
+  }
+  function acceptsStartupLibraryPage(requestView: View, context: string) {
+    return requestView === "library" && context === activeContext && view === "library" && showsLocalTrackTable(view);
   }
   let assetCountRequest = 0;
   $effect(() => {
     const shouldCount = view === "library" && desktop();
     const request = ++assetCountRequest;
-    if (!shouldCount) return;
+    if (!shouldCount || startupLibraryPagePending) return;
     untrack(() => {
       void (scopedAssetCommandsSupported ? call<number>("count_assets").catch(async failure => {
         if (!isUnknownAssetCommand(failure)) throw failure;
@@ -7971,15 +7987,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     return preferences;
   }
 
-  async function applyPendingBackupFrontendPreferences(): Promise<boolean> {
+  async function applyPendingBackupFrontendPreferences(preloaded?: BackupStartupReads): Promise<boolean> {
     if (!desktop()) return true;
-    const pendingPlayback = timeStartupStep("hydration.playbackRead", () =>
-      call<PendingBackupPlaybackRestore | null>("get_backup_playback_restore"));
-    // Read both independent handoffs together. Apply preferences first and keep
-    // the playback read handled even when preference hydration fails.
-    void pendingPlayback.catch(() => {});
+    const { playback, preferences } = preloaded ?? beginBackupStartupReads(call);
     try {
-      await timeStartupStep("hydration.preferences", hydrateBackupFrontendPreferences);
+      await timeStartupStep("hydration.preferencesApply", () => hydrateBackupFrontendPreferences(() => preferences));
     } catch (failure) {
       // Keep the native pending envelope so the next startup can retry.
       backupHydrationError = String(failure);
@@ -7987,9 +7999,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       return false;
     }
     try {
-      await pendingPlayback;
+      await playback;
       await timeStartupStep("hydration.playbackApply", () => applyPendingBackupPlaybackRestore(
-        () => pendingPlayback,
+        () => playback,
         localStorage,
         (nonce, receiptSessionId) => call<BackupPlaybackRestoreAck>("ack_backup_playback_restore", { nonce, receiptSessionId }),
         values => values.forEach((value, key) => backupStartupStorageOverrides.set(key, value)),
@@ -8001,9 +8013,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       return false;
     }
   }
-  async function hydrateBackupFrontendPreferences() {
+  function hydrateBackupFrontendPreferences(
+    read = () => call<PendingBackupFrontendPreferences | null>("get_backup_frontend_preferences"),
+  ) {
     return applyBackupFrontendPreferences(
-      () => call<PendingBackupFrontendPreferences | null>("get_backup_frontend_preferences"),
+      read,
       localStorage,
       (nonce, receiptSessionId) => call<BackupFrontendPreferenceAck>("ack_backup_frontend_preferences", { nonce, receiptSessionId }),
       values => values.forEach((value, key) => backupStartupStorageOverrides.set(key, value)),
@@ -8014,20 +8028,25 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let backupHydrationReady = $state(false);
   const startupPending = $derived(desktop() && (!backupHydrationReady || !playbackControlsOwned));
   const startupError = $derived(backupHydrationError ?? playbackStartupError);
-  // Background reads that do not affect the initial view or restored playback
-  // wait until the shell is interactive (or startup has failed), so they do not
-  // compete with backup hydration and native playback restore for IPC.
+  let startupLibraryPageSettled = $state(false);
+  let startupLibraryPageMs: number | undefined;
+  const startupLibraryPagePending = $derived(desktop() && !startupLibraryPageSettled
+    && view === "library" && showsLocalTrackTable(view));
+  let publishStartupMaintenanceReady: (() => void) | undefined;
+  // Nonessential reads wait until playback and the foreground library request
+  // have both finished, while an explicit startup error still releases them.
   let startupDeferredTasks: (() => void)[] | null = [];
   function afterStartup(task: () => void) {
     if (startupDeferredTasks) startupDeferredTasks.push(task);
     else task();
   }
   $effect(() => {
-    if (startupPending && !startupError) return;
+    if ((startupPending || startupLibraryPagePending) && !startupError) return;
     const tasks = startupDeferredTasks;
     if (!tasks) return;
     startupDeferredTasks = null;
     untrack(() => {
+      publishStartupMaintenanceReady?.();
       startupMark("deferred.begin");
       for (const task of tasks) { try { task(); } catch { /* Each deferred read reports its own failures. */ } }
     });
@@ -8041,7 +8060,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       { desktop: desktop(), hydrated: backupHydrationReady, engineOwned: playbackControlsOwned },
     );
   });
-  const backupFrontendHydration = timeStartupStep("hydration", () => applyPendingBackupFrontendPreferences());
+  const backupFrontendHydration = timeStartupStep("hydration", () => applyPendingBackupFrontendPreferences(startupBackupReads));
 
   async function pausePlaybackForRestoreCheckpoint(request: BackupCheckpointRequest) {
     cancelPendingArtistPlayback();
@@ -8887,11 +8906,23 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     sidebarWidth = readLayoutWidth("sidebar", sidebarWidth);
     infoPanelWidth = readLayoutWidth("info", infoPanelWidth);
     let frontendListenersReady = false;
+    let frontendPublished = false;
+    let maintenancePublished = false;
+    let readinessPublication: Promise<void> | undefined;
     const publishFrontendReady = () => {
       if (disposed || !frontendListenersReady || !playbackControlsOwned) return;
+      const startupLibraryComplete = !startupLibraryPagePending;
+      if (frontendPublished && (!startupLibraryComplete || maintenancePublished)) return;
       const report = takeStartupTimingReport();
-      void call("set_automation_frontend_ready", report ? {ready:true, ...report} : {ready:true}).catch(()=>{});
+      frontendPublished = true;
+      maintenancePublished = startupLibraryComplete;
+      const args = { ready: true, startupLibraryComplete, startupLibraryPageMs, ...report };
+      const publish = async () => {
+        if (!disposed) await call("set_automation_frontend_ready", args);
+      };
+      readinessPublication = (readinessPublication ? readinessPublication.then(publish) : publish()).catch(() => {});
     };
+    publishStartupMaintenanceReady = publishFrontendReady;
     const restorePlayback = async () => {
       playbackStartupError = null;
       try {
@@ -9652,6 +9683,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     return () => {
 
       disposed = true;
+      publishStartupMaintenanceReady = undefined;
       window.removeEventListener("focus", refreshOpenSearchSources);
       window.removeEventListener("focus", recheckDownloads);
       document.removeEventListener("visibilitychange", recheckDownloads);
