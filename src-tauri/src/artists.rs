@@ -6242,6 +6242,7 @@ fn parse_discogs_release(value: &Value) -> Option<ArtistReleaseRef> {
         catalog_number: value["catno"].as_str().map(str::to_owned),
         format,
         primary_type,
+        secondary_types: Vec::new(),
         track_count: None,
         tracks: Vec::new(),
         source_url: format!("https://www.discogs.com/{entity}/{raw_id}"),

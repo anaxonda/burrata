@@ -1351,6 +1351,13 @@
       const list = releaseTrackCache[release.sourceUrl] ?? await loadReleaseTracks(release);
       if (generation !== requestGeneration) return;
       if (!list.length) throw new Error(releaseLoadErrors[release.sourceUrl] || "No album tracks were returned for this release.");
+      if (completeLibraryAlbumTrackCount(list, release.trackCount) === null) {
+        const message = release.release.provider === "bandcamp"
+          ? "The complete Bandcamp tracklist is required."
+          : "The complete album tracklist is required.";
+        albumActionState = { ...albumActionState, [release.sourceUrl]: { busy: false, message } };
+        return;
+      }
       albumActionState = { ...albumActionState, [release.sourceUrl]: { busy: true, message: "Starting album download…" } };
       const receipt = await onDownloadAlbum(list, release);
       if (generation !== requestGeneration) return;
