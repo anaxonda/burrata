@@ -33,6 +33,8 @@ use std::{
         Arc, Mutex,
     },
 };
+#[cfg(target_os = "linux")]
+use tauri::Manager;
 use tauri::{AppHandle, Emitter};
 use tempfile::NamedTempFile;
 use uuid::Uuid;
