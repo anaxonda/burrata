@@ -59,7 +59,7 @@ describe("ArtistPage", () => {
     };
   }
 
-  it("renders linked editions as one row with a Latin alias and stored edition labels", async () => {
+  it("renders linked editions as one row with a Latin alias and stored edition labels and independent album actions", async () => {
     const ref = { ...artist("trifonov", "Даниил Трифонов"),
       nameAliases: [{ name: "Daniil Trifonov", locale: "en", primary: true }] };
     const youtube = { provider: "youtube-music", id: "UCaaaaaaaaaaaaaaaaaaaaaa" } as const;
@@ -71,7 +71,7 @@ describe("ArtistPage", () => {
     });
     const spotifyEdition = remote(spotify, "sur-spotify", "Mi historia americana Sur", 39);
     const deluxe = remote(youtube, "sur-yt", "Mi Historia Americana: Sur (Deluxe)", 42);
-    const getReleaseTracks = vi.fn(async () => []);
+    const getReleaseTracks = vi.fn(async (_release: ArtistReleaseRef, _artist: ArtistRef, _signal: AbortSignal) => []);
     const target = render({
       initialArtistRef: ref.artist, linkedArtistRefs: [youtube, spotify], initialSection: "releases",
       albumPlaybackSourceOrder: ["spotify"], getReleaseTracks, onPlayTrack: vi.fn(),
@@ -91,6 +91,13 @@ describe("ArtistPage", () => {
     expect(shared.querySelector('[data-release-editions]')?.getAttribute("data-release-editions")).toContain(deluxe.sourceUrl);
     expect(shared.querySelector("select")?.textContent).toContain("Deluxe");
     expect(target.textContent).not.toContain("0 of 39 owned");
+    expect(getReleaseTracks).not.toHaveBeenCalled();
+    shared.querySelector<HTMLButtonElement>('button[aria-label^="Play album"]')!.click();
+    await settle();
+    expect(getReleaseTracks).toHaveBeenCalledWith(spotifyEdition, spotify, expect.any(AbortSignal));
+    shared.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click();
+    await settle();
+    expect(getReleaseTracks).toHaveBeenCalledWith(primary, ref.artist, expect.any(AbortSignal));
   });
 
   it("merges slow providers independently, retries one outage and keeps the current control focused", async () => {
