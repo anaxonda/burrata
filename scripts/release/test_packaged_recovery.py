@@ -508,9 +508,68 @@ class PackagedRecovery(unittest.TestCase):
                 self.assertNotIsInstance(error.exception, collector.ResetReadinessTimeout)
                 self.assertEqual(waits, list(stages[:blocked + 1]))
                 if blocked == 2:
-                    target.action.assert_called_once_with(2, "restore", may_exit=True)
+                    target.action.assert_called_once_with(2, "restore", may_exit=True, distinguish_exit=True)
                 else:
                     target.action.assert_not_called()
+
+    def test_restore_job_distinguishes_response_missing_on_exit_and_invalid_value(self):
+        case = object.__new__(collector.Case)
+        with tempfile.TemporaryDirectory() as directory, patch.object(case, "send_action", create=True) as send:
+            response = Path(directory) / "result.json"
+            send.return_value = response
+            with patch.object(collector, "wait_for", side_effect=lambda probe, _: probe()), patch.object(
+                Path, "exists", return_value=False
+            ):
+                self.assertIs(case.action(2, "restore", may_exit=True, distinguish_exit=True),
+                              collector.ACTOR_EXITED)
+                self.assertIsNone(case.action(2, "quit", may_exit=True))
+            job = "00000000-0000-4000-8000-000000000001"
+            response.write_text(json.dumps({"status": "ok", "value": {"jobId": job}}))
+            with patch.object(collector, "wait_for", side_effect=lambda probe, _: probe()), patch.object(
+                Path, "is_file", side_effect=[False, True]
+            ), patch.object(Path, "exists", return_value=False):
+                self.assertEqual(case.action(2, "restore", may_exit=True, distinguish_exit=True),
+                                 {"jobId": job})
+            response.write_text(json.dumps({"status": "ok", "value": None}))
+            with patch.object(collector, "wait_for", side_effect=lambda probe, _: probe()):
+                self.assertIsNone(case.action(2, "restore", may_exit=True, distinguish_exit=True))
+        for acknowledgment, expected, exited in (
+            (collector.ACTOR_EXITED, "predecessor_exit", True),
+            (None, "invalid_response", False),
+            ({"jobId": "private-shaped raw value"}, "invalid_response", False),
+        ):
+            evidence = {}
+            self.assertIsNone(collector.observe_restore_job(case, 2, acknowledgment, evidence))
+            self.assertEqual(evidence, {"acknowledgment": expected, "status": "unobserved",
+                                        "predecessorExited": exited})
+
+    def test_restore_job_status_is_exact_bounded_and_survives_predecessor_exit(self):
+        job = "00000000-0000-4000-8000-000000000001"
+        evidence = {}
+        with tempfile.TemporaryDirectory() as directory:
+            response = Path(directory) / "result.json"
+            case = Mock()
+            case.send_action.return_value = response
+            observe = collector.observe_restore_job(case, 2, {"jobId": job}, evidence)
+            exists = Path.exists
+            live = True
+
+            def process_exists(path):
+                return live if path == Path("/proc/2") else exists(path)
+
+            with patch.object(Path, "exists", process_exists), patch.object(
+                collector.time, "monotonic", side_effect=[1, 2]
+            ):
+                observe()
+                case.send_action.assert_called_once_with(2, "backup_status", job=job)
+                response.write_text(json.dumps({"status": "ok", "value": "running"}))
+                observe()
+                response.write_text(json.dumps({"status": "ok", "value": "failed"}))
+                live = False
+                observe()
+            self.assertEqual(evidence, {"acknowledgment": "actor_response", "status": "failed",
+                                        "predecessorExited": True})
+            self.assertNotIn(job, json.dumps(evidence))
 
     def test_restore_successor_timeout_projects_only_bound_exit_certification(self):
         case = object.__new__(collector.Case)

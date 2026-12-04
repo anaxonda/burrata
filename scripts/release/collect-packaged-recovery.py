@@ -25,6 +25,10 @@ SOURCE_BRANCH = "refs/heads/codex3-recovery-package-proof"
 MARKER = ".burrata-session-marker.json"
 MAX_TRACE = 256 * 2048
 TARGET = "x86_64-unknown-linux-gnu"
+ACTOR_EXITED = object()
+RESTORE_JOB_STATES = {"queued", "running", "complete", "failed", "canceled"}
+RESTORE_JOB_TERMINAL = {"complete", "failed", "canceled"}
+
 
 
 class EvidenceError(Exception):
@@ -463,7 +467,8 @@ class Case:
     def status(self, name="playback_state"):
         return self.harness.private_automation(self.profile / "automation.json", name, {}, 5)
 
-    def child(self, process, excluded=(), *, reset_wait=None, restore_wait=None, restore_session=None):
+    def child(self, process, excluded=(), *, reset_wait=None, restore_wait=None,
+              restore_session=None, observe_restore_job=None):
         stage = "qualified_child_interactive"
         if reset_wait is not None:
             stage = RESET_WAIT_STAGES[reset_wait]
@@ -484,6 +489,8 @@ class Case:
 
         def probe():
             nonlocal certification, conflicting_certification, restore_rows
+            if observe_restore_job is not None:
+                observe_restore_job()
             rows = trace(self.profile)
             if restore_successor:
                 restore_rows = rows
@@ -530,7 +537,7 @@ class Case:
                 raise
             raise ResetReadinessTimeout(stage, observations, evidence) from None
 
-    def action(self, pid, action, *, may_exit=False, **arguments):
+    def send_action(self, pid, action, **arguments):
         identity, _ = self.observed[pid]
         require(proc_identity(pid, self.app) == identity, "command_child_changed")
         sequence = self.sequences[pid]
@@ -542,13 +549,21 @@ class Case:
         with temporary.open("x") as stream:
             json.dump({"action": action, **arguments}, stream)
         temporary.rename(request)
+        return response
+
+    def action(self, pid, action, *, may_exit=False, distinguish_exit=False, **arguments):
+        response = self.send_action(pid, action, **arguments)
         def probe():
             if response.is_file():
                 return read_json(response)
             if may_exit and not Path(f"/proc/{pid}").exists():
-                return {"status": "ok", "value": None}
+                # The response may have been renamed between the first check and exit.
+                return read_json(response) if response.is_file() else ACTOR_EXITED
             return None
-        return actor_result(action, wait_for(probe, "fixture_action_" + action))
+        returned = wait_for(probe, "fixture_action_" + action)
+        if returned is ACTOR_EXITED:
+            return ACTOR_EXITED if distinguish_exit else None
+        return actor_result(action, returned)
 
     def seed(self, pid, track):
         queue = self.action(pid, "queue", track=track)
@@ -881,7 +896,56 @@ def open_seeded(case, *, reset_wait=None, restore_wait=None):
     return process, pid, parent, session, case.seed(pid, track)
 
 
-def restore(harness, app, resource, binary):
+def observe_restore_job(case, predecessor, acknowledgment, evidence):
+    """Observe one exact actor job without waiting on status or delaying readiness."""
+    evidence.update(acknowledgment="invalid_response", status="unobserved",
+                    predecessorExited=acknowledgment is ACTOR_EXITED)
+    if acknowledgment is ACTOR_EXITED:
+        evidence["acknowledgment"] = "predecessor_exit"
+        return None
+    job = acknowledgment.get("jobId") if isinstance(acknowledgment, dict) else None
+    try:
+        canonical = str(uuid.UUID(job)) if isinstance(job, str) else None
+    except ValueError:
+        return None
+    if canonical is None or canonical != job:
+        return None
+    evidence["acknowledgment"] = "actor_response"
+    pending = None
+    requests = 0
+    next_request = 0.0
+
+    def observe():
+        nonlocal pending, requests, next_request
+        if pending is not None and pending.is_file():
+            try:
+                value = actor_result("backup_status", read_json(pending, 4096))
+                if isinstance(value, str) and value in RESTORE_JOB_STATES:
+                    evidence["status"] = value
+            except (EvidenceError, OSError, KeyError, ValueError, TypeError, AttributeError):
+                # The original successor predicates still determine the verdict.
+                pass
+            pending = None
+        if not Path(f"/proc/{predecessor}").exists():
+            evidence["predecessorExited"] = True
+            return
+        now = time.monotonic()
+        if (pending is not None or requests >= 20 or now < next_request
+                or evidence["status"] in RESTORE_JOB_TERMINAL):
+            return
+        requests += 1
+        next_request = now + 0.5
+        try:
+            pending = case.send_action(predecessor, "backup_status", job=job)
+        except FileNotFoundError:
+            evidence["predecessorExited"] = not Path(f"/proc/{predecessor}").exists()
+        except (EvidenceError, OSError):
+            pass
+
+    return observe
+
+
+def restore(harness, app, resource, binary, job_evidence=None):
     with disposable(harness, app, resource, binary) as source:
         _, pid, _, _, saved = open_seeded(source, restore_wait="source_initial")
         job = source.action(pid, "create_backup")["job"]
@@ -900,9 +964,12 @@ def restore(harness, app, resource, binary):
             destination = target.profile / archive.name
             destination.write_bytes(archive.read_bytes())
             require(digest(destination) == archive_hash, "archive_identity")
-            target.action(old, "restore", may_exit=True)
+            acknowledgment = target.action(old, "restore", may_exit=True, distinguish_exit=True)
+            job_evidence = {} if job_evidence is None else job_evidence
+            observe = observe_restore_job(target, old, acknowledgment, job_evidence)
             new, actual_parent = target.child(
-                process, excluded=(old,), restore_wait="target_successor", restore_session=old_session)
+                process, excluded=(old,), restore_wait="target_successor", restore_session=old_session,
+                observe_restore_job=observe)
             require(actual_parent == parent, "restore_supervisor")
             validate_successor(trace(target.profile), parent, old, new, old_session,
                                marker(target.profile), "Restore")
@@ -1054,7 +1121,12 @@ def main():
                         measurements = routine(case)
                     receipt["cases"][name] = {"status": "passed", **(measurements or {})}
                 phase = "restore"
-                restore(harness, app, resource, binary)
+                job_evidence = {}
+                try:
+                    restore(harness, app, resource, binary, job_evidence)
+                finally:
+                    if job_evidence:
+                        receipt["restoreJob"] = job_evidence
                 receipt["cases"][phase] = {"status": "passed"}
         receipt["status"] = "passed"
     except PackageError as error:
