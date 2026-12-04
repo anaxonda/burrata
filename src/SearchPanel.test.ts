@@ -499,6 +499,57 @@ describe("SearchPanel", () => {
     expect(onPlaylistTracks).toHaveBeenCalledWith([mbTrack]);
   });
 
+  it.each([
+    ["merged unqualified", "queen i want to break free", true, false, [201, 208]],
+    ["merged separate version", "queen i want to break free single remix", true, false, [259, 208]],
+    ["merged version in title", "queen i want to break free extended mix", true, false, [262, 208]],
+    ["merged compound credit", "queen & guest i want to break free", true, false, [223, 208]],
+    ["explicit duration sort", "queen i want to break free", true, true, [201, 208, 223, 259, 262]],
+    ["single provider", "queen i want to break free", false, false, [259, 201, 262, 223]],
+  ])("orders split-field Tracks for %s", async (_name, query, merged, sort, expected) => {
+    const title = "I Want to Break Free";
+    const makeRow = (sourceId: string, artist: string, trackTitle: string, durationSeconds: number, version?: string) => {
+      const id = `${sourceId}:fixture-${durationSeconds}`;
+      const track = { id, provider: sourceId, providerId: id, artist, title: trackTitle, version, durationSeconds, favorite: false, provenance: {} };
+      return { id, kind: "track", sourceId, title: trackTitle, track };
+    };
+    const delivered = [
+      makeRow("deezer", "Queen", title, 259, "Single Remix"),
+      makeRow("deezer", "Queen", title, 201),
+      makeRow("deezer", "Queen", title + " (Extended Mix)", 262),
+      makeRow("deezer", "Queen & Guest", title, 223),
+    ];
+    const decoy = makeRow("itunes", "Fixture Performer", `${query} Cover`, 208);
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify(merged
+      ? { mode: "online", sourceId: "custom", sourceIds: ["deezer", "itunes"], merged: true }
+      : { mode: "online", sourceId: "deezer" }));
+    const target = document.createElement("div");
+    document.body.append(target);
+    const instance = mount(SearchPanel, { target, props: {
+      query,
+      availableSources: [{ id: "deezer", name: "Deezer", kinds: ["track"] }, { id: "itunes", name: "iTunes", kinds: ["track"] }],
+      searchSource: async ({ sourceIds }: { sourceIds: string[] }) => ({
+        complete: true, results: sourceIds[0] === "deezer" ? delivered : [decoy],
+      }),
+    } as never });
+    destroy = () => unmount(instance);
+    await settle();
+    [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === "Tracks")!.click();
+    await settle();
+    if (sort) {
+      const control = target.querySelector<HTMLSelectElement>("[aria-label='Sort loaded tracks']")!;
+      control.value = "duration";
+      control.dispatchEvent(new Event("change", { bubbles: true }));
+      await settle();
+    }
+    const snapshot = instance.inspectAutomationSearchUi();
+    expect(snapshot).toMatchObject({ status: "ready", kind: "tracks", sourceId: merged ? "merged" : "deezer" });
+    const rows: { durationSeconds?: number | null }[] = snapshot.rows!;
+    const order = rows.map(row => row.durationSeconds);
+    expect([...order].sort((a, b) => a! - b!)).toEqual(merged ? [201, 208, 223, 259, 262] : [201, 223, 259, 262]);
+    expect(order.slice(0, expected.length)).toEqual(expected);
+  });
+
   it("queues merged results in displayed order and continues from the selected video occurrence", async () => {
     const tracks = ["Truck Drivin' Man", "Act Naturally", "Together Again"].map((title, index) => ({ id: `youtube:video${index}`, provider: "youtube", providerId: `video${index}`, artist: "Buck Owens", title, favorite: false, provenance: {} }));
     storage.set("burrata.discovery.search-scope.v2", JSON.stringify({ mode: "online", sourceId: "custom", sourceIds: ["youtube-music"], merged: true }));
@@ -1293,6 +1344,56 @@ describe("SearchPanel", () => {
     await settle();
     expect(target.querySelector(".compact-track .track-title")?.textContent).toContain(track.title);
     expect(target.querySelector(".compact-track .source-count")?.textContent ?? null).toBe(showProviderCounts ? "42 views" : null);
+  });
+
+  it("lazily discloses plain text on an exact YouTube video without replacing its focused summary", async () => {
+    const videoId = "FixtureA_01";
+    const track = { id: "youtube:" + videoId, provider: "youtube", providerId: videoId,
+      title: "Synthetic video", artist: "Fixture", favorite: false, provenance: {} };
+    const response = deferred();
+    apiCall.mockImplementation(async command => command === "load_youtube_video_description"
+      ? response.promise : {});
+    const target = render({
+      initialSources: ["youtube"],
+      availableSources: [{ id: "youtube", name: "YouTube", enabled: true, kinds: ["video"] }],
+      searchSource: async () => ({ sourceId: "youtube", complete: true, results: [
+        { id: "exact", kind: "video", sourceId: "youtube", title: track.title, track },
+        { id: "other-kind", kind: "track", sourceId: "youtube", title: "Audio only",
+          track: { ...track, id: "other", providerId: "FixtureB_02", title: "Audio only" } },
+      ] }),
+    });
+    const query = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    query.value = track.title;
+    query.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector<HTMLFormElement>(".search-form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    const summaries = target.querySelectorAll<HTMLElement>('summary[aria-label^="Video description for"]');
+    expect(summaries).toHaveLength(1);
+    const summary = summaries[0]!;
+    const disclosure = summary.closest("details")!;
+    expect(disclosure.closest(".virtual-result-item")).not.toBeNull();
+    const calls = () => apiCall.mock.calls.filter(([command]) => command === "load_youtube_video_description");
+    expect(calls()).toHaveLength(0);
+    summary.focus();
+    const toggle = (open: boolean) => {
+      disclosure.open = open;
+      disclosure.dispatchEvent(new Event("toggle"));
+    };
+    toggle(true);
+    expect(calls()).toEqual([["load_youtube_video_description", { videoId, requestId: expect.any(String) }]]);
+    const literal = "<img src=x onerror=decoy()>\nSecond line";
+    response.resolve({ kind: "available", text: literal });
+    await settle();
+    expect(disclosure.querySelector("p")?.textContent).toBe(literal);
+    expect(disclosure.querySelector("img")).toBeNull();
+    expect(document.activeElement).toBe(summary);
+    toggle(false);
+    await settle();
+    toggle(true);
+    await settle();
+    expect(calls()).toHaveLength(1);
+    expect(document.activeElement).toBe(summary);
   });
 
   it("plays only the exact inspected search occurrence and rejects stale row handles", async () => {

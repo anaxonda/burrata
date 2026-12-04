@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
+// @ts-expect-error Use the same client signals as the compiled component.
+import { get, set, state as signal } from "svelte/internal/client";
 import { afterEach, expect, it, vi } from "vitest";
 // @ts-expect-error Svelte internal client runtime lacks public declarations
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
@@ -49,13 +51,16 @@ type ComposerCall = (command: string, args?: Record<string, unknown>) => Promise
 async function render(patch: Partial<LibraryBrowserState> = {}, rows: Track[] = [...titled, ...tagged, sortName], call = vi.fn<ComposerCall>(async (_command, args) => {
   const offset = Number(args?.offset ?? 0), limit = Number(args?.limit ?? 0);
   return { tracks: [...rows].reverse().slice(offset, offset + limit), total: rows.length };
-})) {
+}), showCatalogProviderFilter = false) {
   const onNavigate = vi.fn(), onStateChange = vi.fn(), onPlay = vi.fn(), onOpenComposerArtist = vi.fn();
   const target = document.createElement("div"); document.body.append(target);
   const browserState = { ...initialLibraryBrowserState(), tab: "works" as const, artistLayout: "list" as const, ...patch };
-  instance = mount(LibraryComposers, { target, props: { call, browserState, onNavigate, onStateChange, onOpenComposerArtist, trackActions: { onPlay } } as never });
+  const state = signal(browserState);
+  instance = mount(LibraryComposers, { target, props: { call,
+    get browserState() { return get(state); }, showCatalogProviderFilter, onNavigate, onStateChange, onOpenComposerArtist, trackActions: { onPlay } } as never });
   await settle();
-  return { target, call, onNavigate, onStateChange, onPlay, onOpenComposerArtist };
+  const setSource = (entitySource: string) => set(state, { ...browserState, entitySource });
+  return { target, call, onNavigate, onStateChange, onPlay, onOpenComposerArtist, setSource };
 }
 const cardNames = (target: HTMLElement) => [...target.querySelectorAll(".composer-card strong")].map(node => node.textContent);
 
@@ -87,8 +92,119 @@ it("filters composers by work text, availability and source, and sorts by record
   expect(cardNames(local.target)).toEqual(["Johann Sebastian Bach", "Ludwig van Beethoven"]);
   expect(local.target.querySelector(".composer-card")!.textContent).toContain("1 work · 1 recording");
   await unmount(instance); instance = undefined; document.body.innerHTML = "";
-  const source = await render({ classicalSource: "subsonic", classicalSort: "recordings", entityDescending: true });
+  const source = await render({ entitySource: "subsonic", classicalSort: "recordings", entityDescending: true });
   expect(cardNames(source.target)).toEqual(["Johann Sebastian Bach", "Wolfgang Amadeus Mozart"]);
+});
+
+it.each([
+  ["__saved__", ["Johann Sebastian Bach", "Ludwig van Beethoven"]],
+  ["subsonic", ["Johann Sebastian Bach", "Wolfgang Amadeus Mozart"]],
+  ["saved,subsonic", ["Johann Sebastian Bach", "Ludwig van Beethoven", "Wolfgang Amadeus Mozart"]],
+  ["none", []],
+] as const)("uses exact saved membership for the %s copy-location selection", async (entitySource, names) => {
+  const rows = [titled[0], titled[4], tagged[0]];
+  const call = vi.fn<ComposerCall>(async (command, args) => {
+    if (command !== "list_tracks_page") return null;
+    const tracks = args?.provider === "saved" ? [titled[0], tagged[0]] : rows;
+    return { tracks, total: tracks.length };
+  });
+  const { target } = await render({ entitySource }, rows, call);
+  expect(cardNames(target)).toEqual(names);
+  const savedCalls = call.mock.calls.filter(([command, args]) => command === "list_tracks_page" && args?.provider === "saved");
+  expect(savedCalls).toHaveLength(entitySource === "__saved__" ? 1 : 0);
+});
+
+it("abandons a pending Local scan on server-only selection and caches a later success", async () => {
+  const rows = [titled[0], titled[4], tagged[0]];
+  let failFirst!: (reason: Error) => void;
+  let attempts = 0;
+  const call = vi.fn<ComposerCall>(async (command, args) => {
+    if (command !== "list_tracks_page") return null;
+    if (args?.provider !== "saved") return { tracks: rows, total: rows.length };
+    if (++attempts === 1) return new Promise((_resolve, reject) => { failFirst = reject; });
+    return { tracks: [titled[0], tagged[0]], total: 2 };
+  });
+  const { target, setSource } = await render({}, rows, call);
+  expect(attempts).toBe(0);
+  expect(cardNames(target)).toHaveLength(3);
+  setSource("__saved__"); await settle();
+  expect(target.textContent).toContain("Checking saved library membership");
+  setSource("subsonic"); await settle();
+  failFirst(new Error("old scan failed")); await settle();
+  expect(cardNames(target)).toEqual(["Johann Sebastian Bach", "Wolfgang Amadeus Mozart"]);
+  expect(target.querySelector('[role="alert"]')).toBeNull();
+  setSource("__saved__"); await settle();
+  expect(cardNames(target)).toEqual(["Johann Sebastian Bach", "Ludwig van Beethoven"]);
+  setSource(""); await settle();
+  setSource("__saved__"); await settle();
+  expect(attempts).toBe(2);
+  expect(cardNames(target)).toHaveLength(2);
+  window.dispatchEvent(new Event("library-changed")); await settle();
+  expect(attempts).toBe(3);
+});
+
+const privateFailure = "sqlite: /home/synthetic/private/library.db token=fixture-private-sentinel";
+
+it("reports a fixed membership failure and retries the active Local selection", async () => {
+  let attempts = 0;
+  const rows = [titled[0], tagged[0]];
+  const call = vi.fn<ComposerCall>(async (command, args) => {
+    if (command !== "list_tracks_page") return null;
+    if (args?.provider !== "saved") return { tracks: rows, total: rows.length };
+    if (++attempts === 1) throw new Error(privateFailure);
+    return { tracks: [titled[0], tagged[0]], total: 2 };
+  });
+  const { target } = await render({ entitySource: "__saved__" }, rows, call);
+  expect(target.querySelector('[role="alert"]')?.textContent).toBe("Could not check saved library membership.");
+  expect(target.textContent).not.toContain("fixture-private-sentinel");
+  expect(target.textContent).not.toContain("/home/synthetic/private/library.db");
+  expect(cardNames(target)).toEqual([]);
+  [...target.querySelectorAll("button")].find(button => button.textContent === "Retry")!.click();
+  await settle();
+  expect(target.querySelector('[role="alert"]')).toBeNull();
+  expect(cardNames(target)).toEqual(["Johann Sebastian Bach", "Ludwig van Beethoven"]);
+});
+
+it("keeps an active Local filter's refresh failure private and retries the base load", async () => {
+  const rows = [titled[0], tagged[0]];
+  let baseReads = 0;
+  let savedReads = 0;
+  const call = vi.fn<ComposerCall>(async (command, args) => {
+    if (command !== "list_tracks_page") return null;
+    if (args?.provider === "saved") savedReads++;
+    else if (++baseReads === 2) throw privateFailure;
+    return { tracks: rows, total: rows.length };
+  });
+  const { target } = await render({ entitySource: "__saved__" }, rows, call);
+  expect(savedReads).toBe(1);
+  window.dispatchEvent(new Event("library-changed"));
+  await settle();
+  expect(target.querySelector('[role="alert"]')?.textContent).toBe("Could not load composers.");
+  expect(target.textContent).not.toContain("fixture-private-sentinel");
+  expect(target.textContent).not.toContain("/home/synthetic/private/library.db");
+  expect(savedReads).toBe(1);
+  [...target.querySelectorAll("button")].find(button => button.textContent === "Retry")!.click();
+  await settle();
+  expect(target.querySelector('[role="alert"]')).toBeNull();
+  expect(baseReads).toBe(3);
+  expect(savedReads).toBe(2);
+  expect(cardNames(target)).toHaveLength(2);
+});
+
+it.each([false, true])("uses canonical Added from only when enabled (%s)", async enabled => {
+  const rows = [
+    { ...titled[0], provider: "import", provenance: { catalogProvider: "musicbrainz" } },
+    { ...titled[4], provider: "import" },
+  ];
+  const call = vi.fn<ComposerCall>(async command => command === "list_tracks_page"
+    ? { tracks: rows, total: rows.length } : null);
+  const { target } = await render({ entityAddedFrom: "musicbrainz" }, rows, call, enabled);
+  const origin = target.querySelector('[aria-label="Added from"]');
+  expect(Boolean(origin)).toBe(enabled);
+  if (enabled) expect(origin?.textContent).toContain("Browser import");
+  expect(cardNames(target)).toEqual(enabled
+    ? ["Johann Sebastian Bach"] : ["Johann Sebastian Bach", "Wolfgang Amadeus Mozart"]);
+  expect(call.mock.calls.filter(([command]) => command === "list_tracks_page")).toHaveLength(1);
 });
 
 it("keeps a title-only composer visible while resolving its portrait identity", async () => {

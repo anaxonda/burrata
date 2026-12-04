@@ -21,7 +21,6 @@
     <button type="button" disabled={busy} onclick={onShowMissing}>Show missing</button>
     <button
       type="button"
-      class="notification-close"
       aria-label="Dismiss missing files banner"
       onclick={onDismiss}
     >Dismiss</button>
@@ -30,16 +29,13 @@
 
 <style>
   .missing-root-banner {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.5rem 0.75rem;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.5rem;
   }
   .missing-root-actions {
-    display: inline-flex;
+    display: flex;
     flex-wrap: wrap;
-    align-items: center;
     gap: 0.4rem;
-    margin-left: auto;
   }
 </style>

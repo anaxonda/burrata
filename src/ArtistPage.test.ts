@@ -399,7 +399,7 @@ describe("ArtistPage", () => {
     minimum.value = "60"; minimum.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
     expect([...target.querySelectorAll<HTMLButtonElement>('[aria-label="Artist top tracks"] .track-title')].map(button => button.textContent?.trim())).toEqual(["Gamma", "Alpha"]);
-    expect(target.querySelector('[aria-label="Artist top tracks controls"]')?.textContent).toContain("2 of 3 loaded tracks");
+    expect(target.querySelector('[aria-label="Artist top tracks controls"] .loaded-track-count')?.textContent).toBe("2 of 3 loaded tracks");
   });
 
   it("defaults the shared artist Top Tracks selector to the loaded YouTube Music shelf", async () => {
@@ -537,6 +537,59 @@ describe("ArtistPage", () => {
     expect(loadArtistOverrides).toHaveBeenCalledWith(youtube);
     expect(target.textContent).toContain("MusicBrainz · Not this artist");
     expect(target.textContent).not.toContain("MusicBrainz: Linked via MusicBrainz");
+  });
+
+  it("uses the exact linked catalogs on a shared Spotify-origin artist page", async () => {
+    const spotify = { provider: "spotify", id: "0123456789012345678901" } as const;
+    const linked: ArtistRef[] = [
+      { provider: "musicbrainz", id: "00000000-0000-4000-8000-000000000099" },
+      { provider: "youtube-music", id: "UCaaaaaaaaaaaaaaaaaaaaaa" },
+      { provider: "discogs", id: "13579" },
+      { provider: "bandcamp", id: "https://orchard-fixture.bandcamp.com" },
+    ];
+    const primary = { ...artist(spotify.id, "Orchard Fixture"), artist: spotify };
+    const releaseFor = (ref: ArtistRef): ArtistReleaseRef => ({
+      release: { provider: ref.provider, id: `${ref.provider}-edition` },
+      sourceUrl: `https://example.invalid/${ref.provider}/edition`,
+      title: `Title from ${ref.provider}`, primaryType: "Album", tracks: [],
+      credits: [{ name: primary.name, role: "artist", sourceUrl: "" }],
+    });
+    const getArtistReleases = vi.fn(async (ref: ArtistRef) => ({
+      ...emptyReleasePage(ref.id, [releaseFor(ref)]), artist: ref,
+    }));
+    const getArtistTopTracks = vi.fn(async (ref: ArtistRef) => ({
+      items: [{ id: `top-${ref.provider}`, provider: ref.provider, providerId: ref.id,
+        sourceUrl: "", artist: primary.name, title: `Shelf from ${ref.provider}`,
+        favorite: false, provenance: {} }], nextCursor: null,
+    }));
+    const target = render({
+      initialArtistRef: spotify, linkedArtistRefs: linked, initialSection: "overview",
+      getArtistProfile: async () => profile(primary, { ...emptyReleasePage(spotify.id, [releaseFor(spotify)]), artist: spotify }),
+      getArtistReleases, getArtistTopTracks,
+    });
+    await settle();
+    const shelf = target.querySelector<HTMLSelectElement>('[aria-label="Top tracks source"]')!;
+    expect(shelf.value).toBe("spotify");
+    expect([...shelf.options].map(option => option.value)).toEqual(["spotify", "youtube-music", "lastfm"]);
+    shelf.value = "youtube-music";
+    shelf.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(getArtistTopTracks.mock.calls).toEqual([[spotify, null], [linked[1], null]]);
+    const openTab = (label: string) => [...target.querySelectorAll<HTMLButtonElement>(".tabs button")]
+      .find(button => button.textContent?.trim() === label)!.click();
+    openTab("Discography");
+    await settle();
+    for (const ref of linked) {
+      expect(getArtistReleases).toHaveBeenCalledWith(ref, null);
+      expect(target.querySelector(".release-list")?.textContent).toContain(`Title from ${ref.provider}`);
+    }
+    target.querySelector<HTMLButtonElement>('[aria-label="Shared discography"]')!.click();
+    await settle();
+    expect(target.querySelector(".release-list")?.textContent).toContain("Title from spotify");
+    expect(target.querySelector(".release-list")?.textContent).not.toContain("Title from youtube-music");
+    openTab("Overview");
+    await settle();
+    expect(target.querySelector<HTMLSelectElement>('[aria-label="Top tracks source"]')?.value).toBe("youtube-music");
   });
 
   it("keeps Spotify top tracks first when supplemental YouTube Music and MusicBrainz refs arrive", async () => {
@@ -694,7 +747,7 @@ describe("ArtistPage", () => {
     const album = release("album-1", "Dragon New Warm Mountain", "https://musicbrainz.org/release-group/album-1", "Album");
     const ep = release("ep-1", "Little Things", "https://musicbrainz.org/release-group/ep-1", "EP");
     const onScroll = vi.fn();
-    const target = render({ initialArtistRef: { provider: "musicbrainz", id: "artist-2" }, initialSection: "releases", initialScroll: 46, onScroll,
+    const target = render({ initialArtistRef: { provider: "musicbrainz", id: "artist-2" }, initialSection: "releases", scrollRestore: { top: 46 }, onScroll,
       getArtistProfile: async () => profile(artist("artist-2"), emptyReleasePage("artist-2", [album, ep])),
     });
     await settle();
