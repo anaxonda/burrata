@@ -138,8 +138,9 @@ def runtime(staged, apt):
         found[row] = deb
     need(found.keys() == expected.keys(), "missing signed consumer dependencies")
     print("PASS signed same-arm dependency plan and archive digests", file=sys.stderr, flush=True)
-    for deb in (found[row] for row in plans["A"]):
-        passive_extract(deb, "/")
+    for row in plans["A"]:
+        subprocess.run(["/bin/bash", "/custody/extract-runtime.sh", "/", found[row], expected[row][0]],
+                       check=True, timeout=150)
     # Build only loader metadata. There is no init, package install, hook or service.
     subprocess.run(["/sbin/ldconfig", "-X"], check=True, timeout=30)
     pins = json.loads(Path(__file__).with_name("pins.json").read_bytes())

@@ -22,7 +22,7 @@ stage=verified-prefix-extraction
 mkdir -p /workspace-build/prefix
 # The immutable base has APT but no Python yet. Each signed closure DEB is
 # extracted without hooks inside runtime-bootstrap before invoking the verifier.
-bash /custody/bootstrap.sh /scratch/cache/archives
+bash /custody/bootstrap.sh /scratch/cache/archives /scratch/verified-copy.tsv
 python3 -B -c 'from pathlib import Path; import json; from custody import extract_prefix; p=Path("/staged"); extract_prefix(p/"prefix.tar.gz", Path("/workspace-build/prefix"), json.loads((p/"prefix-receipt.json").read_bytes()))'
 stage=signed-consumer-plan-and-abi
 python3 -B /custody/runtime.py /staged "${apt_opts[@]}" > /result/runtime.json
