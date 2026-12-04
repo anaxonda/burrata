@@ -22,6 +22,16 @@ pub(crate) async fn get_at(
     path: &str,
     query: &[(&str, String)],
 ) -> Result<Value, String> {
+    get_at_with_slots(client, base, path, query, &REQUEST_SLOTS).await
+}
+
+pub(crate) async fn get_at_with_slots(
+    client: &reqwest::Client,
+    base: &str,
+    path: &str,
+    query: &[(&str, String)],
+    slots: &Semaphore,
+) -> Result<Value, String> {
     let mut url = reqwest::Url::parse(base)
         .map_err(|_| "Invalid metadata endpoint")?
         .join(path)
@@ -31,10 +41,7 @@ pub(crate) async fn get_at(
     }
     let started = Instant::now();
     let result = tokio::time::timeout(REQUEST_BUDGET, async {
-        let _slot = REQUEST_SLOTS
-            .acquire()
-            .await
-            .map_err(|_| "Lidarr unavailable")?;
+        let _slot = slots.acquire().await.map_err(|_| "Lidarr unavailable")?;
         crate::diagnostic_metrics::record_http_send_attempt();
         let mut response = client
             .get(url)

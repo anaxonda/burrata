@@ -227,11 +227,19 @@ struct Endpoints {
     monochrome: String,
 }
 
+#[cfg(test)]
+struct FixtureProviderAdmission {
+    lidarr_slots: tokio::sync::Semaphore,
+    discogs_last: tokio::sync::Mutex<std::time::Instant>,
+}
+
 #[derive(Clone)]
 pub struct ArtistService {
     store: Arc<Store>,
     client: Client,
     endpoints: Endpoints,
+    #[cfg(test)]
+    fixture_admission: Option<Arc<FixtureProviderAdmission>>,
     requests: Arc<
         tokio::sync::Mutex<
             std::collections::HashMap<[u8; 32], std::sync::Weak<tokio::sync::Mutex<()>>>,
@@ -253,6 +261,8 @@ impl ArtistService {
         Ok(Self {
             store,
             client,
+            #[cfg(test)]
+            fixture_admission: None,
             requests: Arc::default(),
             endpoints: Endpoints {
                 musicbrainz: MUSICBRAINZ.into(),
@@ -363,7 +373,14 @@ impl ArtistService {
                 musicbrainz_rate_limit().await;
             }
             if rate_target == Some("discogs") {
-                discogs_rate_limit().await;
+                #[cfg(test)]
+                let fixture_last = self
+                    .fixture_admission
+                    .as_ref()
+                    .map(|admission| &admission.discogs_last);
+                #[cfg(not(test))]
+                let fixture_last = None;
+                discogs_rate_limit_with(fixture_last).await;
             }
             let mut request = self.client.get(url.clone());
             if monochrome_error_label
@@ -472,6 +489,16 @@ impl ArtistService {
     async fn lidarr_get(&self, path: &str, query: &[(&str, String)]) -> Result<Value, String> {
         #[cfg(test)]
         {
+            if let Some(admission) = &self.fixture_admission {
+                return crate::lidarr_metadata::get_at_with_slots(
+                    &self.client,
+                    &self.endpoints.lidarr,
+                    path,
+                    query,
+                    &admission.lidarr_slots,
+                )
+                .await;
+            }
             crate::lidarr_metadata::get_at(&self.client, &self.endpoints.lidarr, path, query).await
         }
         #[cfg(not(test))]
@@ -7806,10 +7833,17 @@ pub(crate) async fn musicbrainz_rate_limit() {
 }
 
 async fn discogs_rate_limit() {
+    discogs_rate_limit_with(None).await;
+}
+
+async fn discogs_rate_limit_with(fixture_last: Option<&tokio::sync::Mutex<std::time::Instant>>) {
     use std::sync::OnceLock;
     use tokio::sync::Mutex;
+
     static LAST: OnceLock<Mutex<std::time::Instant>> = OnceLock::new();
-    let lock = LAST.get_or_init(|| Mutex::new(std::time::Instant::now() - Duration::from_secs(2)));
+    let lock = fixture_last.unwrap_or_else(|| {
+        LAST.get_or_init(|| Mutex::new(std::time::Instant::now() - Duration::from_secs(2)))
+    });
     let mut last = lock.lock().await;
     let elapsed = last.elapsed();
     if elapsed < Duration::from_secs(1) {
@@ -8113,6 +8147,13 @@ mod tests {
         let mut service = ArtistService::new(store).unwrap();
         service.endpoints.lidarr = format!("http://{address}/lidarr/");
         service.endpoints.discogs = format!("http://{address}");
+        service.endpoints.musicbrainz = format!("http://{address}/ws/2");
+        service.fixture_admission = Some(Arc::new(FixtureProviderAdmission {
+            lidarr_slots: tokio::sync::Semaphore::new(4),
+            discogs_last: tokio::sync::Mutex::new(
+                std::time::Instant::now() - Duration::from_secs(2),
+            ),
+        }));
         let started = std::time::Instant::now();
         let cold = service.lidarr_release_group(GROUP).await.unwrap();
         let cold_ms = started.elapsed().as_millis();
