@@ -1921,6 +1921,49 @@ describe("saved library navigation", () => {
     expect(mocks.call.mock.calls.some(([command])=>command==='search_artists')).toBe(false);
   });
 
+  it.each([true, false])("starts a saved album YouTube search safely while provider capabilities refresh (cached = %s)", async cached => {
+    const entry = { id: "album:local:youtube-search", kind: "album", name: "Borrowed Light",
+      artist: "Nora Vale", explicitlySaved: true, trackCount: 1, totalTracks: 1, albumCount: 0 };
+    const track = { ...savedTrack, album: entry.name, artist: entry.artist };
+    const original = mocks.call.getMockImplementation()!;
+    let holdSources = false;
+    let sourcesRequested = false;
+    let releaseSources!: () => void;
+    const sourcesGate = new Promise<void>(resolve => { releaseSources = resolve; });
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "list_search_sources") {
+        if (holdSources) {
+          sourcesRequested = true;
+          await sourcesGate;
+        } else if (!cached) return [];
+      }
+      if (command === "list_library_entities") return { items: [entry], total: 1 };
+      if (command === "list_library_entity_tracks") return { tracks: [track], total: 1 };
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); };
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>(".library-view-tabs button")].find(button => button.textContent === "Albums")!.click();
+    await settle();
+    document.querySelector<HTMLButtonElement>(".entity-card .album-title")!.click();
+    await settle();
+    document.querySelector<HTMLElement>('[aria-label="More album actions for Borrowed Light"]')!.click();
+    holdSources = true;
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Search YouTube")!.click();
+    await settle();
+    const expected = expect.objectContaining({ sourceIds: ["youtube"], query: "Nora Vale Borrowed Light" });
+    try {
+      expect(sourcesRequested).toBe(true);
+      if (cached) expect(mocks.call).toHaveBeenCalledWith("search_source", expected);
+      else expect(mocks.call).not.toHaveBeenCalledWith("search_source", expected);
+    } finally {
+      releaseSources();
+    }
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("search_source", expected);
+    expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Nora Vale Borrowed Light");
+  });
+
   it("shows the shared saved album detail and analyzes its complete locally registered saved scope", async () => {
     const originalCall = mocks.call.getMockImplementation()!;
     const entry = { id: "album:ref:spotify:library-detail", kind: "album", name: "Borrowed Light", artist: "Nora Vale", provider: "spotify", providerId: "library-detail", explicitlySaved: false, trackCount: 2, totalTracks: 2, albumCount: 0 };

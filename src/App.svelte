@@ -1180,7 +1180,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const isSearchView = () => view === "search";
     if (!isSearchView()) {
       const ownerNavigation = navigationRequest;
-      await navigate("search", false, true, { searchDestination: "album" });
+      await navigate("search", false, true, { waitForSearchSources: false });
       if (!isSearchView() || (trackAlbumRequest !== undefined && (trackAlbumRequest !== trackAlbumLookupRequest || navigationRequest !== ownerNavigation + 1))) return;
     }
     clearSearchPanelInstance();
@@ -2452,7 +2452,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     showFullNowPlaying = false;
     const request = navigationRequest;
     rememberRoute();
-    await navigate("search", false);
+    const youtubeReady = availableSources.some(source => source.id === "youtube"
+      && source.enabled === true && source.kinds?.includes("track"));
+    await navigate("search", false, true, { waitForSearchSources: !youtubeReady });
     if (view !== "search" || navigationRequest !== request + 1) return;
     searchNavigationSnapshotKey = null;
     query = searchText;
@@ -4843,7 +4845,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     contexts.set(activeContext, { tracks, selected, filter, sort, descending, scroll: table?.scrollTop ?? 0 });
   }
   async function navigate(next: View, recordRoute = true, cacheCurrent = true,
-    { searchDestination, localRoute }: { searchDestination?: "album"; localRoute?: Route } = {},
+    { waitForSearchSources = true, localRoute }: { waitForSearchSources?: boolean; localRoute?: Route } = {},
   ) {
     downloadsRedownloadConfirmation = null;
     cancelAlbumLookup();
@@ -4886,7 +4888,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const request = ++navigationRequest;
     if (next === "search" && desktop()) {
       const sources = refreshSearchSources(() => request === navigationRequest && view === "search");
-      if (searchDestination !== "album") await sources;
+      if (waitForSearchSources) await sources;
     }
     if (next !== "history") historyRequest++;
     if (showsLocalTrackTable(next))
