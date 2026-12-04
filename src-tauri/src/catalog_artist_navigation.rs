@@ -104,6 +104,7 @@ fn search_row(
         image_url,
         artist_type: label.then(|| "Label".into()),
         sort_name: None,
+        name_aliases: Vec::new(),
         disambiguation: None,
         country: None,
         begin_date: None,

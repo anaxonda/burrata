@@ -841,6 +841,7 @@ mod tests {
             catalog_number: None,
             format: None,
             primary_type: None,
+            secondary_types: Vec::new(),
             track_count: Some(1),
             tracks: Vec::new(),
             source_url: "https://www.discogs.com/release/123".into(),

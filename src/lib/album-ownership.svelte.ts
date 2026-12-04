@@ -58,7 +58,7 @@ export function albumOwnershipCounts(albums: () => readonly AlbumOwnershipInput[
         for (const { id } of item.tracks) if (ownsLinkedOccurrence(id)) ids.add(id);
         const ownedCount = item.tracks.filter((track, i) => rows[i]?.status === "owned" || ownsLinkedOccurrence(track.id)).length;
         counts[item.key] = {
-          label: complete ? `${ownedCount} of ${total} owned` : undefined,
+          label: complete && ownedCount > 0 ? `${ownedCount} of ${total} owned` : undefined,
           ids,
         };
       }

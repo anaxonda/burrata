@@ -152,6 +152,7 @@ async fn compact_discography_paginates_groups_and_editions_are_explicit() {
         catalog_number: None,
         format: None,
         primary_type: None,
+        secondary_types: Vec::new(),
         track_count: None,
         tracks: Vec::new(),
         artwork_urls: Vec::new(),

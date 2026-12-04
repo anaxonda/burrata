@@ -13,6 +13,7 @@ export interface ArtistSearchResult {
   artist: ArtistRef;
   name: string;
   sortName?: string | null;
+  nameAliases?: { name: string; locale?: string | null; primary: boolean }[];
   disambiguation?: string | null;
   artistType?: string | null;
   country?: string | null;
@@ -59,6 +60,7 @@ export interface ArtistReleaseRef {
   catalogNumber?: string | null;
   format?: string | null;
   primaryType?: string | null;
+  secondaryTypes?: string[];
   trackCount?: number | null;
   tracks: ArtistReleaseTrack[];
   artworkUrls?: string[];
