@@ -7698,6 +7698,21 @@ describe("saved recording navigation", () => {
     }));
   });
 
+  it("starts the exact MusicBrainz Overview profile before mounting the lazy page", async () => {
+    const artist = { provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000" };
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    const reads = () => mocks.call.mock.calls.filter(([command]) => command === "get_artist_profile");
+    eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: {
+      requestId: "open-exact-overview", target: { kind: "catalog_artist", catalogArtist: artist, catalogArtistSection: "overview" },
+    } });
+    expect(reads()).toEqual([["get_artist_profile", { artist }]]);
+    await settle();
+    expect(document.querySelector(".artist-page")?.textContent).toContain("Visible Artist");
+    expect(reads()).toHaveLength(1);
+  });
+
   it("navigates exact catalog artist sections without search, playback or external navigation", async () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };

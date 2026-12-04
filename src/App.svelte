@@ -462,6 +462,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let nativeArtistComponent = $state<{captureNavigationSnapshot:(key:string)=>string;restoreNavigationSnapshot:(key:string)=>Promise<void>}|undefined>();
   type NativeArtistPageInstance = NonNullable<typeof nativeArtistComponent>;
   const pendingNativeArtistResolvers = new Set<(instance: NativeArtistPageInstance | null) => void>();
+  let pendingArtistOverview: { id: string; navigation: number; profile: Promise<ArtistProfile> } | undefined;
   function captureNativeArtistInstance(instance: unknown) {
     nativeArtistComponent = instance as NativeArtistPageInstance;
     for (const resolve of pendingNativeArtistResolvers) resolve(nativeArtistComponent);
@@ -469,6 +470,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
   function clearNativeArtistInstance() {
     nativeArtistComponent = undefined;
+    pendingArtistOverview = undefined;
     for (const resolve of pendingNativeArtistResolvers) resolve(null);
     pendingNativeArtistResolvers.clear();
   }
@@ -6283,6 +6285,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     artistSection = initialSection; restoreArtistScroll(0);
     activeArtistRef = artist;
     linkedArtistRefs = linked;
+    pendingArtistOverview = undefined;
+    if (initialSection === "overview" && artist.provider === "musicbrainz" && !nativeArtistComponent && desktop()) {
+      const profile = getArtistProfile(artist);
+      void profile.catch(() => {}); // The lazy page handles this rejection when it mounts.
+      pendingArtistOverview = { id: artist.id, navigation: navigationRequest + 1, profile };
+    }
     await navigate("artist", false);
   }
   $effect(() => {
@@ -6626,6 +6634,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         await runArtistSuggestions(query, [source("spotify", session.spotifyAccountId)], signal, (_, rows) => publish(rows));
       })(),
     ]);
+  }
+  function getArtistPageProfile(artist: ArtistRef) {
+    const pending = pendingArtistOverview;
+    if (pending?.navigation === navigationRequest && artist.provider === "musicbrainz" && pending.id === artist.id) {
+      pendingArtistOverview = undefined;
+      return pending.profile;
+    }
+    return getArtistProfile(artist);
   }
   async function getArtistProfile(artist: ArtistRef): Promise<ArtistProfile> {
     if (artist.provider === "spotify") {
@@ -9717,7 +9733,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     onSectionChange: (section: string) => { if (artistSection !== section) { rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); } artistSection = section as typeof artistSection; },
     onArtistSelected: (artist: ArtistRef | null, name?: string, recordRoute = true) => { if (activeArtistRef?.id === artist?.id && activeArtistRef?.provider === artist?.provider) { if (name && !activeArtistName) activeArtistName = name; return; } if (recordRoute) rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); activeArtistRef = artist; linkedArtistRefs = []; if (name) activeArtistName = name; },
     localTracks: [], onLoadLocalAssetsPage: getArtistLocalAssetsPage,
-    searchArtists, getArtistProfile, getArtistReleases, getReleaseEditions, getReleaseTracks, getArtistTracks, getArtistTopTracks,
+    searchArtists, getArtistProfile: getArtistPageProfile, getArtistReleases, getReleaseEditions, getReleaseTracks, getArtistTracks, getArtistTopTracks,
     onCancelBandcampReads: () => bandcampArtistReads.cancelAll(),
     bandcampPlaybackEnabled: availableSources.find(source => source.id === "bandcamp")?.playbackEnabled !== false,
     enrichReleaseIdentity: (releases: readonly ArtistReleaseRef[], signal?: AbortSignal) => {
