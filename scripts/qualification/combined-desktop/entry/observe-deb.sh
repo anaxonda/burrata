@@ -20,9 +20,14 @@ sudo -n true
 test "$(findmnt -T /var/tmp -n -o FSTYPE)" = ext4
 
 stage="$(mktemp -d /var/tmp/burrata-deb-extracted.XXXXXX)"
+stage_pin="$(python3 -B "$root/stage_scope.py" record "$stage")"
 pending=0
 fixture_cleanup_pin=
 cleanup() {
+  if ! python3 -B "$root/stage_scope.py" verify "$stage" "$stage_pin"; then
+    printf '%s\n' 'private-stage-identity-unconfirmed; retaining backing' >&2
+    return 1
+  fi
   if [[ "$pending" == 1 ]]; then
     printf '%s\n' 'private-scope-unconfirmed; retaining DEB startup backing' >&2
     return 1
@@ -31,6 +36,7 @@ cleanup() {
     python3 -B "$root/restore-fixture-access.py" restore "$seed" "$fixture_cleanup_pin" || return 1
     fixture_cleanup_pin=
   fi
+  python3 -B "$root/stage_scope.py" verify "$stage" "$stage_pin" || return 1
   rm -rf --one-file-system -- "$stage"
 }
 trap cleanup EXIT
@@ -55,14 +61,17 @@ done
 python3 -B "$bundle/track_info_seed.py" append "$seed" "$stage/config.json"
 fixture_cleanup_pin="$(python3 -B "$root/restore-fixture-access.py" record "$seed")"
 mkdir -m 700 "$seed/input" "$seed/state"/{home,state,runtime}
-mkdir -m 700 "$seed/state/home/tmp"
+mkdir -m 700 "$seed/state/home/tmp" "$stage/probe-pkg"
+cp -- "$bundle/pkg-probe.py" "$stage/probe-pkg/probe.py"
+chmod 700 "$stage/probe-pkg/probe.py"
 touch "$seed/input/mount-control" "$seed/state/mount-control"
 mkdir -p "$seed/input/scripts/release"
 git -C "$product" show HEAD:scripts/release/smoke-installed.py > "$seed/input/scripts/release/smoke-installed.py"
 test "$(sha256sum "$seed/input/scripts/release/smoke-installed.py" | cut -d' ' -f1)" = e32f15667f73d970e929d11abc1ec38302c6566b85fd9637b9fbd0602c9e443c
 cp -- "$stage/config.json" "$seed/input/deb-config.json"
 cd "$bundle"
-cp -- deb_runtime.py observe.py receipt.schema.json startup_diagnostic.py owned_session.py   bootstrap-primitives.py runtime-hash.py mcp-client.py "$seed/input/"
+cp -- deb_runtime.py observe.py receipt.schema.json startup_diagnostic.py owned_session.py   bootstrap-primitives.py runtime-hash.py mcp-client.py payload_tree.py "$seed/input/"
+cp -- "$root/deb_members.py" "$root/deb_zip.py" "$seed/input/"
 cp -r -- routes "$seed/input/routes"
 python3 -I -B stage_description.py seed "$seed"
 
@@ -72,7 +81,8 @@ confirm_collection() {
   for tick in {1..40}; do
     if sample="$(sudo -n systemctl show "$unit" --property=LoadState,ActiveState,MainPID --no-pager)" &&
        grep -qxF 'LoadState=not-found' <<<"$sample" && grep -qxF 'ActiveState=inactive' <<<"$sample" &&
-       grep -qxF 'MainPID=0' <<<"$sample"; then
+       grep -qxF 'MainPID=0' <<<"$sample" &&
+       python3 -B "$root/stage_scope.py" collected "$unit"; then
       return 0
     fi
     sleep .1
@@ -82,7 +92,7 @@ confirm_collection() {
 run_scope() {
   local phase="$1" kind="$2" timeout="$3" output="$4" unit status=0
   local readonly="$seed/input:/input $seed/fixture:/fixture"
-  if [[ "$phase" == observe ]]; then readonly+=" $stage/out/payload:/pkg"; fi
+  if [[ "$phase" == observe ]]; then readonly+=" $stage/out/payload:/pkg"; else readonly+=" $stage/probe-pkg:/pkg"; fi
   unit="burrata-deb-$kind-$(cat /proc/sys/kernel/random/uuid).service"
   pending=1
   sudo -n systemd-run --quiet --wait --pipe --collect --unit="$unit"     --property="User=$(id -u)" --property="Group=$(id -g)"     --property=KillMode=control-group --property=PrivateNetwork=yes --property=PrivateTmp=yes     --property=PrivateDevices=yes --property=ProtectSystem=strict --property=ProtectHome=yes     --property=NoNewPrivileges=yes --property=MemoryMax=2500M --property=RuntimeMaxSec="$timeout"     --property="BindReadOnlyPaths=$readonly"     --property="BindPaths=$seed/state:/state"     --working-directory=/state     /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME=/state/home     XDG_RUNTIME_DIR=/state/runtime TMPDIR=/state/home/tmp     /usr/bin/python3 -B /input/deb_runtime.py "$phase" "$unit" > "$output" || status=$?
@@ -92,7 +102,7 @@ run_scope() {
   return "$status"
 }
 printf '%s\n' 'Verifying harmless private mount/network/runtime probe before DEB transfer.' >&2
-run_scope probe probe 15 "$stage/probe.json"
+run_scope probe probe 30 "$stage/probe.json"
 test ! -s "$stage/probe.json"
 
 gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15783595000/zip" | head -c 265502407 > "$stage/producer.zip"
@@ -106,7 +116,7 @@ sudo -n systemd-run --quiet --wait --pipe --collect --unit="$extract_unit" \
   --property=KillMode=control-group --property=RuntimeMaxSec=90 --property=MemoryMax=1024M \
   --property=PrivateNetwork=yes --property=PrivateTmp=yes --property=PrivateDevices=yes \
   --property=ProtectSystem=strict --property=ProtectHome=yes --property=NoNewPrivileges=yes \
-  --property="BindReadOnlyPaths=$stage/Burrata_0.1.66_amd64.deb:/package.deb $stage/deb-blob.json:/package.json $root:/input" \
+  --property="BindReadOnlyPaths=$stage/Burrata_0.1.66_amd64.deb:/package.deb $stage/deb-blob.json:/package.json $seed/input:/input" \
   --property="BindPaths=$stage/out:/out" /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 \
   /usr/bin/python3 -B /input/deb_members.py /package.deb /package.json "$extract_unit" > "$stage/extracted.json" || extract_status=$?
 sudo -n systemctl stop "$extract_unit" >/dev/null 2>&1 || true
@@ -114,6 +124,7 @@ confirm_collection "$extract_unit" "$stage/out/scope-entered"
 pending=0
 test "$extract_status" = 0 || exit "$extract_status"
 python3 -B "$bundle/deb_admission.py" stage "$stage/Burrata_0.1.66_amd64.deb" "$stage/extracted.json" "$stage" > "$seed/input/deb-payload.json"
+cp -- "$stage/out/payload-tree.json" "$seed/input/payload-tree.json"
 printf '%s\n' 'Verified extracted payload, starting startup-only scope.' >&2
 run_scope observe startup 105 "$stage/startup.json"
 python3 -B "$bundle/deb_finalize.py" "$stage/startup.json" "$stage/config.json"   "$stage/deb-blob.json" "$seed/input/deb-payload.json" > "$stage/provisional.json"

@@ -3,6 +3,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+
+from payload_tree import verify
 import re
 import stat
 import sys
@@ -10,7 +12,7 @@ import sys
 
 PRODUCT = "ad043f60dbf4db211c30eed909511eb315ee4752"
 TREE = "e4b4d7531e842a2689d1c7307e743abea9296417"
-REF = "codex2-ad043f60-deb-extracted-startup-held"
+REF = "codex2-ad043f60-deb-extracted-ownership-held"
 HERE = Path(__file__).resolve().parent
 EXPECTED = {
     "productSha": PRODUCT, "productTree": TREE, "producerRun": 47217375084,
@@ -125,11 +127,13 @@ def stage_payload(deb, projection, stage):
     if file_identity(deb, deb_pin["size"]) != deb_pin:
         raise ValueError("Raw DEB bytes differ from verified custody")
     custody_result = json.loads(projection.read_bytes())
-    if custody_result != {key: evidence[key] for key in ("control", "members")}:
+    tree_pin = custody_result.pop("treeSha256")
+    if not re.fullmatch(r"[0-9a-f]{64}", tree_pin) or custody_result != {key: evidence[key] for key in ("control", "members")}:
         raise ValueError("Extracted DEB projection differs from custody")
     payload = stage / "out/payload"
     if payload.resolve(strict=True) != payload or not payload.is_dir():
         raise ValueError("Noncanonical DEB staging root")
+    verify(payload, stage / "out/payload-tree.json", tree_pin)
     paths = {}
     for member, expected in evidence["members"].items():
         source = payload / member
@@ -138,7 +142,7 @@ def stage_payload(deb, projection, stage):
         paths[str(Path("/pkg") / member)] = expected["sha256"]
     return dict(app=str(Path("/pkg") / APP.relative_to("/")),
                 console=str(Path("/pkg") / RESOURCE_ROOT.relative_to("/") / TOOL_ROOT / "burrata-mcp"),
-                paths=paths)
+                paths=paths, treeSha256=tree_pin)
 
 
 if __name__ == "__main__":

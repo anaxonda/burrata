@@ -10,6 +10,7 @@ import sys
 import tarfile
 
 from deb_zip import hash_stream
+from payload_tree import inspect
 
 CONTROL = {"Package": "burrata", "Version": "0.1.66", "Architecture": "amd64"}
 ROOT = "usr/lib/Burrata/resources"
@@ -267,7 +268,10 @@ def main(package, expected, scope_name):
             raise ValueError("Projected DEB members changed")
         if package_identity(source, pin) != original:
             raise ValueError("DEB descriptor changed across custody")
-    print(json.dumps(dict(control=control, members=members), sort_keys=True))
+    tree = inspect(output)
+    with (Path("/out") / "payload-tree.json").open("xb") as target:
+        target.write(tree)
+    print(json.dumps(dict(control=control, members=members, treeSha256=sha256(tree).hexdigest()), sort_keys=True))
 
 
 if __name__ == "__main__":

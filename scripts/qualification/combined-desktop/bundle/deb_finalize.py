@@ -27,7 +27,7 @@ def finish(startup, config, deb, installed, codes):
                 "provenance": startup["provenance"], "failure": "inner-close-unconfirmed",
                 "reportedInnerClose": startup["innerClose"]}
     return {"schema": "burrata.extracted-deb-startup-diagnostic.v1", "startup": startup,
-            "deb": deb, "stagedMembers": installed["paths"]}
+            "deb": deb, "stagedMembers": installed["paths"], "treeSha256": installed["treeSha256"]}
 
 
 if __name__ == "__main__":

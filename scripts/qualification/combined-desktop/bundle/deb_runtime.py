@@ -13,6 +13,7 @@ import time
 from ctypes import CDLL, get_errno
 from observe import load_driver
 from owned_session import OwnedSession
+from payload_tree import verify
 from startup_diagnostic import run_startup
 
 SMOKE_SHA = "e32f15667f73d970e929d11abc1ec38302c6566b85fd9637b9fbd0602c9e443c"
@@ -226,9 +227,57 @@ def probe_dependencies():
     )
     if query.returncode != 0 or query.stdout.splitlines() != ["installed"] * len(names):
         raise ValueError("Required pre-existing DEB runtime dependencies unavailable")
-    for name in ("pactl", "xauth", "dpkg-deb"):
+    for name in ("pactl", "xauth", "dpkg-deb", "xdpyinfo", "dbus-send", "dbus-daemon", "Xvfb"):
         if not os.access(f"/usr/bin/{name}", os.X_OK):
             raise ValueError("Required pre-existing DEB host helper unavailable")
+
+
+def probe_launcher(common, stock, unit):
+    common.verify_mount("/pkg")
+    inert = Path("/pkg/probe.py")
+    require_read_only_file(inert)
+    private = STATE / "wrapper-probe"
+    private.mkdir(mode=0o700)
+    home = private / "home"
+    home.mkdir(mode=0o700)
+    (home / "tmp").mkdir(mode=0o700)
+    env = stock.platform_environment(home, private / "app-data")
+    env["GDK_BACKEND"] = "x11"
+    audio = app = None
+    try:
+        audio = stock.start_linux_audio(env, private)
+        app = stock.launch_app(inert, env, private)
+        deadline = time.monotonic() + 8
+        marker = private / "ready"
+        scope = f"/system.slice/{unit}"
+        targets = [Path("/usr/bin/Xvfb").resolve(strict=True), Path("/usr/bin/dbus-daemon").resolve(strict=True)]
+        while app.poll() is None and time.monotonic() < deadline:
+            if marker.is_file() and not marker.is_symlink():
+                raw = marker.read_text().strip()
+                if not re.fullmatch(r"[1-9][0-9]{0,9}", raw):
+                    raise ValueError("Invalid inert wrapper probe result")
+                inert_exe = Path(sys.executable).resolve(strict=True)
+                if not owner_candidate(int(raw), inert_exe, scope, app.pid):
+                    raise ValueError("Inert bind executable ownership")
+                for executable in targets:
+                    found = []
+                    for proc in Path("/proc").iterdir():
+                        if proc.name.isdecimal():
+                            try:
+                                if owner_candidate(int(proc.name), executable, scope, app.pid):
+                                    found.append(proc.name)
+                            except (OSError, ValueError, IndexError):
+                                pass
+                    if len(found) != 1:
+                        raise ValueError("Ambiguous stock wrapper process")
+                return
+            time.sleep(.05)
+        raise ValueError("Stock wrapper readiness probe refused")
+    finally:
+        try:
+            stock.stop_process(app, private)
+        finally:
+            stock.stop_process(audio, private)
 
 
 class ExtractedSession(OwnedSession):
@@ -335,12 +384,15 @@ def main(action, unit):
             if not os.access(f"/usr/bin/{name}", os.X_OK):
                 raise ValueError("Installed smoke runtime dependency")
         CDLL("libwebkit2gtk-4.1.so.0")
+        stock = load_driver(INPUT / "scripts/release/smoke-installed.py", SMOKE_SHA)
+        probe_launcher(common, stock, unit)
         return
     if action != "observe":
         raise ValueError("Unknown DEB runtime phase")
     config = json.loads((INPUT / "deb-config.json").read_bytes())
     paths = json.loads((INPUT / "deb-payload.json").read_bytes())
     common.verify_mount("/pkg")
+    verify(Path("/pkg"), INPUT / "payload-tree.json", paths["treeSha256"])
     stock = load_driver(INPUT / "scripts/release/smoke-installed.py", SMOKE_SHA)
     mcp = load_driver(INPUT / "mcp-client.py", MCP_SHA)
     enable_private_subreaper()
