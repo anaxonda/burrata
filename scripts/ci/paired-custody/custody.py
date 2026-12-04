@@ -145,6 +145,32 @@ def admit_abi(receipt_path, prefix_pin, abi_path):
     need(prefix_abi.identify(prefix_abi.PREFIX) == needed, "final consumer ABI/loader mismatch")
 
 
+def parity_bundle(path, apps):
+    with open_zip(path, apps["parity"], {"matched-startup-verdict.json": 4096}) as bundle:
+        verdict = json.loads(bundle.read("matched-startup-verdict.json"))
+    need(verdict.get("status") == "passed" and verdict.get("runId") == apps["run"]
+         and verdict.get("workflowSha") == apps["head"]
+         and all(verdict.get(key) is True for key in ("receiptParity", "completeStagedParity",
+                 "completeDebMemberParity", "appElfDifferenceOnly")), "producer parity verdict mismatch")
+    seal = verdict.get("mediaSealSha256", "")
+    need(isinstance(seal, str) and len(seal) == 64 and all(c in "0123456789abcdef" for c in seal),
+         "invalid shared media seal")
+    arms = verdict["arms"]
+    need(set(arms) == {"A", "B"}, "unexpected verdict arm inventory")
+    for arm in arms:
+        row = arms[arm]
+        need(set(row) == {"sourceCommit", "sourceTree", "debSha256", "elfSha256"}
+             and row["sourceCommit"] == apps[arm]["source"] and row["sourceTree"] == apps[arm]["tree"],
+             "wrong producer verdict arm")
+        for key in ("debSha256", "elfSha256"):
+            digest = row[key]
+            need(isinstance(digest, str) and len(digest) == 64
+                 and all(c in "0123456789abcdef" for c in digest), "invalid producer verdict digest")
+    need(all(arms["A"][key] != arms["B"][key] for key in ("debSha256", "elfSha256")),
+         "producer verdict arms alias")
+    return verdict
+
+
 def app_bundle(path, artifact_pin, arms, arm, private):
     member = "Burrata_0.1.66_amd64.deb"
     with open_zip(path, artifact_pin, {member: ELF_DEB_LIMIT, "receipt.json": 8192}) as bundle:
@@ -166,7 +192,8 @@ def admit_pair(plan, app_run, app_jobs, artifacts, archives, staged, prefix_rece
     need(plan["authority"] == "exact-authorized", "consumer remains held")
     apps = plan["apps"]
     need(prefix_abi.hash_file(Path(package.__file__)) == apps["receiptSourceSha256"], "wrong app receipt verifier")
-    terminal(app_run, app_jobs, apps, {apps["prepareJob"], apps["A"]["job"], apps["B"]["job"]})
+    terminal(app_run, app_jobs, apps, {apps["prepareJob"], apps["sealJob"], apps["parityJob"],
+                                         apps["A"]["job"], apps["B"]["job"]})
     need(set(artifacts) == set(archives) == {"A", "B"}, "incomplete app artifact inventory")
     receipts = {}
     for arm in ("A", "B"):

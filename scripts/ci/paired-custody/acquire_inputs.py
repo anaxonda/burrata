@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 import time
 
-from custody import artifact, need, terminal
+from custody import artifact, need, parity_bundle, terminal
 from transport import Actions
 
 ROOT = "https://api.github.com/repos/anaxonda/burrata/actions"
@@ -121,12 +121,18 @@ def main(dest):
     )
     (dest / "job-id").write_text(str(job_id))
     get_run(client, prefix, {prefix["job"]})
-    get_run(client, apps, {apps["prepareJob"], apps["A"]["job"], apps["B"]["job"]})
-    for label, pin, producer in (
+    get_run(client, apps, {apps["prepareJob"], apps["sealJob"], apps["parityJob"],
+                           apps["A"]["job"], apps["B"]["job"]})
+    parity = apps["parity"]
+    artifact(client.metadata(parity["artifact"]), parity, apps)
+    copy_archive(client, parity, dest / "parity.zip")
+    parity_bundle(dest / "parity.zip", apps)
+    payloads = (
         ("prefix", prefix, prefix), ("A", apps["A"]["artifact"], apps), ("B", apps["B"]["artifact"], apps),
-    ):
-        meta = client.metadata(pin["artifact"])
-        artifact(meta, pin, producer)
+    )
+    for _, pin, producer in payloads:
+        artifact(client.metadata(pin["artifact"]), pin, producer)
+    for label, pin, _ in payloads:
         copy_archive(client, pin, dest / f"{label}.zip")
 
 

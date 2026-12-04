@@ -137,7 +137,7 @@ def runtime(staged, apt):
         need(deb.stat().st_size == size and hash_file(deb) == digest, "signed consumer dependency mismatch")
         found[row] = deb
     need(found.keys() == expected.keys(), "missing signed consumer dependencies")
-    print("PASS signed same-arm dependency plan and archive digests", flush=True)
+    print("PASS signed same-arm dependency plan and archive digests", file=sys.stderr, flush=True)
     for deb in (found[row] for row in plans["A"]):
         passive_extract(deb, "/")
     # Build only loader metadata. There is no init, package install, hook or service.
@@ -165,6 +165,7 @@ def runtime(staged, apt):
     need(hash_file(STATUS) == original_status, "dpkg status changed during extraction-only check")
     return {
         "status": "pass", "scope": "extract-only-consumer-abi", "packageParity": True,
+        "producerParityArchiveSha256": cheap["producerParityArchiveSha256"],
         "passiveControlMembers": cheap["controlMembers"], "arms": cheap["arms"],
         "signedDependencyPlanSha256": sha256(json.dumps(
             [[*row, *expected[row]] for row in plans["A"]], separators=(",", ":")

@@ -10,7 +10,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 REPO = "anaxonda/burrata"
 API = f"https://api.github.com/repos/{REPO}/actions/artifacts"
-ARTIFACT_IDS = frozenset({15777679868, 15781079962, 15781521579})
+ARTIFACT_IDS = frozenset({15777679868, 15799365121, 15797821364, 15795051658})
 
 
 class NoRedirect(HTTPRedirectHandler):

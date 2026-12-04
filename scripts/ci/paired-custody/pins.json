@@ -17,37 +17,46 @@
   },
   "apps": {
     "workflow": 383929454,
-    "run": 47216305118,
+    "run": 47245163519,
     "attempt": 1,
-    "head": "38d7d8329263afcb144766985cd96e266b4de6ba",
+    "head": "c3402dbd863657f8d9492590922e826f6ac272bd",
     "A": {
-      "job": 144646758902,
+      "job": 144746993556,
       "source": "61476387a2f0d38ecc0bf2d7d21d1db6cb81eea1",
       "tree": "f377e72675599633cf9d42743efc11dbac71e1f4",
       "artifact": {
-        "artifact": 15781079962,
+        "artifact": 15797821364,
         "name": "matched-startup-deb-A-61476387a2f0d38ecc0bf2d7d21d1db6cb81eea1",
-        "archiveBytes": 265479131,
-        "archiveSha256": "0903431de7044422e66bf5170366fd5a2e4b2c8e1c4068503cd89aeafc7ba423",
-        "expiresAt": "2026-12-10T22:49:18Z"
+        "archiveBytes": 265479813,
+        "archiveSha256": "58fc02454492aa9248d1afb11a2ee024e042a0789a2fc0a7d98a9fe3691402d8",
+        "expiresAt": "2026-12-11T02:15:16Z"
       }
     },
     "B": {
-      "job": 144646758891,
+      "job": 144746993594,
       "source": "395391d6dfd2850464c801b85f6b18230e3c048e",
       "tree": "8621884ab039ac1a109986dddc0b4195dca2e758",
       "artifact": {
-        "artifact": 15781521579,
+        "artifact": 15795051658,
         "name": "matched-startup-deb-B-395391d6dfd2850464c801b85f6b18230e3c048e",
-        "archiveBytes": 265477909,
-        "archiveSha256": "3dc8df683ad304b570781ca198c8f26b21e9ac4ff8966960f7030e2372039e0e",
-        "expiresAt": "2026-12-10T22:43:25Z"
+        "archiveBytes": 265477471,
+        "archiveSha256": "9b7edb5f58784a3acb07625807f5e885258921ca951bfad8ce0c34ca543e4fd2",
+        "expiresAt": "2026-12-11T01:57:02Z"
       }
     },
-    "jobsExpected": 6,
-    "prepareJob": 144646624733,
+    "jobsExpected": 8,
+    "prepareJob": 144746480774,
     "receiptSourceSha256": "015b3ab6a37d5838775cd2b297e7b142c02031b21a0bf31bee2fb0a8050487d7",
     "observedConclusion": "success",
-    "observedArtifactCount": 2
+    "observedArtifactCount": 6,
+    "sealJob": 144746588521,
+    "parityJob": 144763518192,
+    "parity": {
+      "artifact": 15799365121,
+      "name": "matched-startup-parity-verdict",
+      "archiveBytes": 673,
+      "archiveSha256": "d571bf175fa23af0e3adb3a672b85151a021ca6f202766fb52e8895c386987a2",
+      "expiresAt": "2026-12-11T02:15:33Z"
+    }
   }
 }
