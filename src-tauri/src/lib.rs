@@ -12074,16 +12074,6 @@ fn held_recovery_exit_handler(
                                 #[cfg(not(target_os = "linux"))]
                                 let checkpoint_committed =
                                     state.playback.final_checkpoint_after_drain(drained).is_ok();
-                                #[cfg(all(
-                                    target_os = "linux",
-                                    feature = "recovery-package-qualification"
-                                ))]
-                                if proof.is_some() {
-                                    recovery_package_trace::staged_intent(
-                                        &state.profile_dir,
-                                        StagedRecoveryRestart::Restore,
-                                    );
-                                }
                                 let shutdown_complete = shutdown_playback_helpers(&state);
                                 #[cfg(target_os = "linux")]
                                 let prepared_digest = prepare_request

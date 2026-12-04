@@ -91,6 +91,18 @@ pub(crate) fn staged_intent(profile: &Path, intent: crate::StagedRecoveryRestart
     record("staged_intent", json!({"intent":intent, "phase":phase}));
 }
 
+/// Called by qualified publication after the draft and directory are synced.
+/// Qualified drafts never appear at the legacy pending Restore path.
+pub(crate) fn qualified_restore_prepared() {
+    record(
+        "staged_intent",
+        json!({
+            "intent": crate::StagedRecoveryRestart::Restore,
+            "phase": "prepared",
+        }),
+    );
+}
+
 pub(crate) fn frontend_ready(mode: crate::recovery_mode::RecoveryMode) {
     static RECORDED: AtomicBool = AtomicBool::new(false);
     if !RECORDED.swap(true, Ordering::AcqRel) {

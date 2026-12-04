@@ -545,6 +545,24 @@ class PackagedRecovery(unittest.TestCase):
                     case.child(process, excluded=(2,), restore_wait="target_successor")
             self.assertEqual(error.exception.certification, expected)
 
+    def test_qualified_restore_prepared_trace_is_required_for_successor(self):
+        staged = json.loads(
+            '{"event":"staged_intent","pid":2,"sequence":0,"ns":1,"samples":0,'
+            '"facts":{"intent":"Restore","phase":"prepared"}}'
+        )
+        rows = [staged, *chain("Restore")[1:]]
+        observed = {2: ({"parent": 1}, {})}
+        collector.validate_successor(rows, 1, 2, 3, "old", "new", "Restore")
+        self.assertEqual(collector.restore_successor_boundary(
+            rows, (2,), observed, "old"), "interactive_qualification")
+        for phase in (None, "qualified_swap_v1"):
+            with self.subTest(phase=phase):
+                wrong = [{**staged, "facts": {"intent": "Restore", "phase": phase}}, *rows[1:]]
+                with self.assertRaisesRegex(collector.EvidenceError, "missing_staged_intent"):
+                    collector.validate_successor(wrong, 1, 2, 3, "old", "new", "Restore")
+                self.assertEqual(collector.restore_successor_boundary(
+                    wrong, (2,), observed, "old"), "staged_intent")
+
     def test_restore_successor_boundary_is_the_first_unproven_owned_milestone(self):
         owned = {2: ({"parent": 1}, {})}
         rows = chain("Restore")

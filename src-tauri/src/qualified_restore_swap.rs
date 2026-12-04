@@ -208,6 +208,8 @@ impl PreparedDraft {
         if Instant::now() >= deadline {
             return Err(io::Error::from(io::ErrorKind::TimedOut));
         }
+        #[cfg(feature = "recovery-package-qualification")]
+        crate::recovery_package_trace::qualified_restore_prepared();
         Ok(RestoreProof {
             journal_digest: Sha256::digest(&bytes).into(),
             ..identity
