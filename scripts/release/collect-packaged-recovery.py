@@ -34,6 +34,59 @@ class EvidenceError(Exception):
 class Inconclusive(EvidenceError):
     pass
 
+class ResetReadinessTimeout(Inconclusive):
+    def __init__(self, stage, observations):
+        super().__init__(stage)
+        self.observations = observations
+
+
+RESET_WAIT_STAGES = {
+    "initial": "reset_initial_interactive",
+    "successor": "reset_successor_interactive",
+}
+RESET_CHILD_EVENTS = {
+    "child_lock": "childLockSeen",
+    "child_claim": "childClaimSeen",
+    "child_arm": "childArmSeen",
+}
+RESET_PROCESS_EVENTS = {
+    "startup_authority": "startupAuthoritySeen",
+    "journal_begin": "journalBeginSeen",
+    "journals_opened": "journalsOpenedSeen",
+    "reset_finished": "resetFinishedSeen",
+}
+
+
+def observe_reset_trace(observations, row, excluded):
+    observations["traceRowsSeen"] = True
+    event, pid = row["event"], row["pid"]
+    if not isinstance(event, str):
+        return
+    if event == "interactive":
+        key = "excludedInteractiveSeen" if pid in excluded else "candidateInteractiveSeen"
+        observations[key] = True
+    elif event in RESET_PROCESS_EVENTS and pid not in excluded:
+        observations[RESET_PROCESS_EVENTS[event]] = True
+        facts = row.get("facts")
+        if event == "journal_begin" and isinstance(facts, dict) and facts.get("admit_reset") is True:
+            observations["resetAdmissionSeen"] = True
+    elif event in RESET_CHILD_EVENTS or event == "child_exit":
+        facts = row.get("facts")
+        if not isinstance(facts, dict):
+            return
+        child = facts.get("child")
+        if type(child) is not int or child <= 0:
+            return
+        if event == "child_exit" and child in excluded:
+            observations["predecessorExitSeen"] = True
+            if facts.get("certified") is True and facts.get("success") is True:
+                observations["certifiedPredecessorExitSeen"] = True
+        elif event in RESET_CHILD_EVENTS and child not in excluded:
+            observations[RESET_CHILD_EVENTS[event]] = True
+            if event == "child_claim" and facts.get("claimed") is True and facts.get("intent") == "Reset":
+                observations["resetIntentClaimSeen"] = True
+
+
 SEEK_FAILURES = {
     "seek_owner_missing", "seek_precondition", "seek_token_offer_failed",
     "seek_superseded", "seek_pending", "seek_retrying", "seek_status_missing", "seek_rejected",
@@ -302,24 +355,45 @@ class Case:
     def status(self, name="playback_state"):
         return self.harness.private_automation(self.profile / "automation.json", name, {}, 5)
 
-    def child(self, process, excluded=()):
+    def child(self, process, excluded=(), *, reset_wait=None):
+        stage = "qualified_child_interactive" if reset_wait is None else RESET_WAIT_STAGES[reset_wait]
+        observations = None if reset_wait is None else dict.fromkeys((
+            "traceRowsSeen", "excludedInteractiveSeen", "candidateInteractiveSeen",
+            "candidateProcessMissing", "candidateParentMissing",
+            "predecessorExitSeen", "certifiedPredecessorExitSeen",
+            "resetIntentClaimSeen", "resetAdmissionSeen",
+            *RESET_CHILD_EVENTS.values(), *RESET_PROCESS_EVENTS.values(),
+        ), False)
+
         def probe():
             for row in trace(self.profile):
+                if observations is not None:
+                    observe_reset_trace(observations, row, excluded)
                 pid = row["pid"]
                 if row["event"] != "interactive" or pid in excluded:
                     continue
+                identity_read = False
                 try:
                     identity = proc_identity(pid, self.app)
+                    identity_read = True
                     parent = identity["parent"]
                     parent_identity = proc_identity(parent, self.app)
                 except FileNotFoundError:
+                    if observations is not None:
+                        key = "candidateParentMissing" if identity_read else "candidateProcessMissing"
+                        observations[key] = True
                     continue
                 validate_launch(identity, parent=parent, scope=process.pid, binary=self.binary)
                 validate_launch(parent_identity, parent=process.pid, scope=process.pid, binary=self.binary)
                 self.observed[pid] = (identity, parent_identity)
                 return pid, parent
             return None
-        return wait_for(probe, "qualified_child_interactive")
+        try:
+            return wait_for(probe, stage)
+        except Inconclusive as error:
+            if observations is None or str(error) != stage:
+                raise
+            raise ResetReadinessTimeout(stage, observations) from None
 
     def action(self, pid, action, *, may_exit=False, **arguments):
         identity, _ = self.observed[pid]
@@ -658,10 +732,13 @@ def ordinary(case):
     require(not (case.profile / MARKER).exists() and not trace(case.profile), "rollout_off_state")
 
 
-def open_seeded(case):
+def open_seeded(case, *, reset_wait=None):
     track = case.fixture()
     process = case.launch()
-    pid, parent = case.child(process)
+    if reset_wait is None:
+        pid, parent = case.child(process)
+    else:
+        pid, parent = case.child(process, reset_wait=reset_wait)
     session = marker(case.profile)
     one(trace(case.profile), "child_arm", parent, child=pid, session=session)
     return process, pid, parent, session, case.seed(pid, track)
@@ -698,11 +775,11 @@ def restore(harness, app, resource, binary):
 
 
 def reset(case):
-    process, old, parent, old_session, previous = open_seeded(case)
+    process, old, parent, old_session, previous = open_seeded(case, reset_wait="initial")
     sentinel = case.profile / "protected-fixture.txt"
     sentinel.write_bytes(b"synthetic protected fixture")
     case.action(old, "reset", may_exit=True)
-    new, actual_parent = case.child(process, excluded=(old,))
+    new, actual_parent = case.child(process, excluded=(old,), reset_wait="successor")
     require(actual_parent == parent, "reset_supervisor")
     validate_successor(trace(case.profile), parent, old, new, old_session,
                        marker(case.profile), "Reset")
@@ -845,6 +922,9 @@ def main():
     except PackageError as error:
         receipt.update(status="inconclusive" if error.inconclusive else "failed",
                        failedPhase=error.phase.value, reason=str(error))
+    except ResetReadinessTimeout as error:
+        receipt.update(status="inconclusive", failedPhase=phase, reason=str(error),
+                       resetReadiness=error.observations)
     except Inconclusive as error:
         receipt.update(status="inconclusive", failedPhase=phase, reason=str(error))
     except InventoryRefusal as error:

@@ -403,6 +403,68 @@ class PackagedRecovery(unittest.TestCase):
             with self.assertRaises(collector.EvidenceError):
                 collector.validate_preplay(bad, 3, "new", "second", 200)
 
+    def test_reset_readiness_distinguishes_initial_and_successor_timeouts(self):
+        case = object.__new__(collector.Case)
+        case.profile = Path("/inert")
+        case.app = Path("/inert-app")
+        process = type("Scope", (), {"pid": 1})()
+        with patch.object(collector, "trace", return_value=[]) as trace, patch.object(
+            collector.time, "monotonic", side_effect=[0, 1, 20]
+        ), patch.object(collector.time, "sleep") as sleep:
+            with self.assertRaisesRegex(collector.ResetReadinessTimeout, "^reset_initial_interactive$") as error:
+                case.child(process, reset_wait="initial")
+            self.assertFalse(any(error.exception.observations.values()))
+            trace.assert_called_once_with(case.profile)
+            sleep.assert_called_once_with(0.05)
+
+        rows = [
+            event("interactive", 2, 1),
+            event("startup_authority", 2, 2),
+            event("reset_finished", 2, 3),
+            event("child_exit", 1, 4, child=2, certified=True, success=True),
+            event("child_lock", 1, 5, child=3),
+            event("child_claim", 1, 6, child=3, claimed=True, intent="Reset"),
+            event("child_arm", 1, 7, child=3),
+            event("startup_authority", 3, 8),
+            event("journal_begin", 3, 9, admit_reset=True),
+            event("journals_opened", 3, 10),
+            event("interactive", 3, 11),
+            event("interactive", 4, 12),
+            event("child_arm", 1, 13, child="/not-a-valid-pid"),
+        ]
+        with patch.object(collector, "trace", return_value=rows), patch.object(
+            collector, "proc_identity", side_effect=[FileNotFoundError, {"parent": 7}, FileNotFoundError]
+        ) as identity, patch.object(collector.time, "monotonic", side_effect=[0, 1, 20]), patch.object(
+            collector.time, "sleep"
+        ):
+            with self.assertRaisesRegex(collector.ResetReadinessTimeout, "^reset_successor_interactive$") as error:
+                case.child(process, excluded=(2,), reset_wait="successor")
+        self.assertEqual([call.args[0] for call in identity.call_args_list], [3, 4, 7])
+        observations = error.exception.observations
+        self.assertTrue(all(type(value) is bool for value in observations.values()))
+        self.assertEqual({key for key, value in observations.items() if not value}, {"resetFinishedSeen"})
+
+    def test_reset_wait_preserves_identity_refusal_and_other_case_label(self):
+        case = object.__new__(collector.Case)
+        case.profile = Path("/inert")
+        case.app = Path("/inert-app")
+        case.binary = "inert-binary"
+        case.observed = {}
+        process = type("Scope", (), {"pid": 1})()
+        with patch.object(collector, "trace", return_value=[event("interactive", 2, 1)]), patch.object(
+            collector, "proc_identity", side_effect=[{"parent": 3}, {"parent": 1}]
+        ), patch.object(collector, "validate_launch", side_effect=collector.EvidenceError("launch_identity")) as validate:
+            with self.assertRaisesRegex(collector.EvidenceError, "^launch_identity$"):
+                case.child(process, reset_wait="initial")
+            validate.assert_called_once_with({"parent": 3}, parent=3, scope=1, binary="inert-binary")
+            self.assertEqual(case.observed, {})
+        with patch.object(collector, "trace", return_value=[]), patch.object(
+            collector.time, "monotonic", side_effect=[0, 1, 20]
+        ), patch.object(collector.time, "sleep"):
+            with self.assertRaisesRegex(collector.Inconclusive, "^qualified_child_interactive$") as error:
+                case.child(process)
+            self.assertNotIsInstance(error.exception, collector.ResetReadinessTimeout)
+
     def test_trace_rejects_counter_reset_or_missing_sequence(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
