@@ -3380,6 +3380,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       localSortPending = false;
       tracks = applied.tracks;
       localPageTotal = applied.total;
+      if (!append && acceptsStartupLibraryPage(options.view, requestContext) && !startupLibraryPageSettled) {
+        startupLibraryPageMs = performance.now();
+        startupMark("library.firstPage");
+      }
       if (!append) {
         localSortAvailabilityPending = sortAvailabilityIsPending(page);
         localSortAvailability = localSortAvailabilityPending ? null : page.sortAvailability ?? null;
@@ -3390,13 +3394,21 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       void loadAssetFilesForTracks(page.tracks, append, () => request === localPageRequest && requestContext === activeContext)
         .catch(failure => { if (request === localPageRequest && requestContext === activeContext) error = String(failure); });
     } catch (failure) { if(request===localPageRequest)error=String(failure); }
-    finally { if(request===localPageRequest)localPageLoading=false; }
+    finally {
+      if (request === localPageRequest) {
+        localPageLoading = false;
+        if (!append && acceptsStartupLibraryPage(options.view, requestContext)) startupLibraryPageSettled = true;
+      }
+    }
+  }
+  function acceptsStartupLibraryPage(requestView: View, context: string) {
+    return requestView === "library" && context === activeContext && view === "library" && showsLocalTrackTable(view);
   }
   let assetCountRequest = 0;
   $effect(() => {
     const shouldCount = view === "library" && desktop();
     const request = ++assetCountRequest;
-    if (!shouldCount) return;
+    if (!shouldCount || startupLibraryPagePending) return;
     untrack(() => {
       void (scopedAssetCommandsSupported ? call<number>("count_assets").catch(async failure => {
         if (!isUnknownAssetCommand(failure)) throw failure;
@@ -8016,20 +8028,25 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let backupHydrationReady = $state(false);
   const startupPending = $derived(desktop() && (!backupHydrationReady || !playbackControlsOwned));
   const startupError = $derived(backupHydrationError ?? playbackStartupError);
-  // Background reads that do not affect the initial view or restored playback
-  // wait until the shell is interactive (or startup has failed), so they do not
-  // compete with backup hydration and native playback restore for IPC.
+  let startupLibraryPageSettled = $state(false);
+  let startupLibraryPageMs: number | undefined;
+  const startupLibraryPagePending = $derived(desktop() && !startupLibraryPageSettled
+    && view === "library" && showsLocalTrackTable(view));
+  let publishStartupMaintenanceReady: (() => void) | undefined;
+  // Nonessential reads wait until playback and the foreground library request
+  // have both finished, while an explicit startup error still releases them.
   let startupDeferredTasks: (() => void)[] | null = [];
   function afterStartup(task: () => void) {
     if (startupDeferredTasks) startupDeferredTasks.push(task);
     else task();
   }
   $effect(() => {
-    if (startupPending && !startupError) return;
+    if ((startupPending || startupLibraryPagePending) && !startupError) return;
     const tasks = startupDeferredTasks;
     if (!tasks) return;
     startupDeferredTasks = null;
     untrack(() => {
+      publishStartupMaintenanceReady?.();
       startupMark("deferred.begin");
       for (const task of tasks) { try { task(); } catch { /* Each deferred read reports its own failures. */ } }
     });
@@ -8889,11 +8906,23 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     sidebarWidth = readLayoutWidth("sidebar", sidebarWidth);
     infoPanelWidth = readLayoutWidth("info", infoPanelWidth);
     let frontendListenersReady = false;
+    let frontendPublished = false;
+    let maintenancePublished = false;
+    let readinessPublication: Promise<void> | undefined;
     const publishFrontendReady = () => {
       if (disposed || !frontendListenersReady || !playbackControlsOwned) return;
+      const startupLibraryComplete = !startupLibraryPagePending;
+      if (frontendPublished && (!startupLibraryComplete || maintenancePublished)) return;
       const report = takeStartupTimingReport();
-      void call("set_automation_frontend_ready", report ? {ready:true, ...report} : {ready:true}).catch(()=>{});
+      frontendPublished = true;
+      maintenancePublished = startupLibraryComplete;
+      const args = { ready: true, startupLibraryComplete, startupLibraryPageMs, ...report };
+      const publish = async () => {
+        if (!disposed) await call("set_automation_frontend_ready", args);
+      };
+      readinessPublication = (readinessPublication ? readinessPublication.then(publish) : publish()).catch(() => {});
     };
+    publishStartupMaintenanceReady = publishFrontendReady;
     const restorePlayback = async () => {
       playbackStartupError = null;
       try {
@@ -9654,6 +9683,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     return () => {
 
       disposed = true;
+      publishStartupMaintenanceReady = undefined;
       window.removeEventListener("focus", refreshOpenSearchSources);
       window.removeEventListener("focus", recheckDownloads);
       document.removeEventListener("visibilitychange", recheckDownloads);
