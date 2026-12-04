@@ -1,4 +1,5 @@
 """Exercise the actual Cargo bin layout and replacement without building Burrata."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -24,20 +25,31 @@ def preflight(target, root):
         encoding="utf-8",
     )
     build = root / "target"
-    subprocess.run(["cargo", "build", "--offline", "--release", "--target", target,
-                    "--target-dir", build], cwd=root, timeout=60, check=True)
+    result = subprocess.run(
+        ["cargo", "build", "--offline", "--release", "--target", target,
+         "--target-dir", build, "--message-format=json"],
+        cwd=root, timeout=60, check=True, stdout=subprocess.PIPE, text=True,
+    )
+    events = (json.loads(line) for line in result.stdout.splitlines())
+    outputs = [Path(event["executable"]) for event in events
+               if event["reason"] == "compiler-artifact" and event.get("executable")
+               and event["target"]["name"] == NAME and "bin" in event["target"]["kind"]]
     release = build / target / "release"
-    binary = release / NAME
+    require(outputs == [release / NAME], "Cargo did not report the expected fixture executable")
+    binary, = outputs
     file_row(binary, allow_cargo_hardlink=True)
-    if binary.stat().st_nlink == 1:
+    original_links = binary.stat().st_nlink
+    deps = release / "deps"
+    siblings = [path for path in deps.iterdir()
+                if not path.is_symlink() and path.is_file() and os.path.samefile(path, binary)] \
+        if original_links > 1 and deps.is_dir() else []
+    if siblings:
+        sibling = siblings[0]
+        print(f"Cargo reported {original_links} links; found a release/deps sibling by inode")
+    else:
         sibling = root / "scratch-cargo-sibling"
         os.link(binary, sibling)
-        print("Cargo output was a singleton; added an inert scratch link for the replacement check")
-    else:
-        siblings = [path for path in (release / "deps").glob("burrata_browser_host-*")
-                    if not path.is_symlink() and path.is_file() and os.path.samefile(path, binary)]
-        require(bool(siblings), "Cargo output hardlink has no matching deps sibling")
-        sibling = siblings[0]
+        print(f"Cargo reported {original_links} links; added an inert scratch witness")
     before = binary.stat()
     original = sibling.read_bytes()
     original_mode = stat.S_IMODE(before.st_mode)
