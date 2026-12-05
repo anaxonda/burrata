@@ -11242,7 +11242,7 @@ pub fn run() {
             startup_mark("services.begin");
             let connections = Arc::new(connections::ConnectionManager::new(store.clone()));
             let acquisition =
-                Arc::new(AcquisitionManager::new(app.handle().clone(), store.clone(), connections.clone()));
+                Arc::new(AcquisitionManager::new(app_context::TauriAppContext::new(app.handle().clone()).events(), store.clone(), connections.clone()));
             let artists = Arc::new(artists::ArtistService::new(store.clone()).map_err(std::io::Error::other)?);
             let analysis = Arc::new(analysis::AnalysisManager::new(app_context::TauriAppContext::new(app.handle().clone()).events(), store.clone()));
             acquisition.set_analysis_manager(analysis.clone());

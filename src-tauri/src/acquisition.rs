@@ -17,7 +17,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::Emitter;
+use crate::app_context::EventSink;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::{Child, Command},
@@ -8715,7 +8715,7 @@ pub(crate) struct RecoveryAcquisitionFixture {
 }
 
 struct Inner {
-    app: Option<tauri::AppHandle>,
+    events: Option<Arc<dyn EventSink>>,
     store: Arc<Store>,
     connections: Arc<ConnectionManager>,
     monochrome_playback: Mutex<Option<Arc<crate::monochrome_playback::MonochromePlaybackService>>>,
@@ -8888,17 +8888,26 @@ pub struct SoulseekAlbumAssignment {
 
 impl AcquisitionManager {
     pub fn new(
-        app: tauri::AppHandle,
+        events: Arc<dyn EventSink>,
         store: Arc<Store>,
         connections: Arc<ConnectionManager>,
     ) -> Self {
-        Self::with_optional_app(Some(app), store, connections)
+        Self::with_optional_app(Some(events), store, connections)
     }
 
     /// Construct the production acquisition pipeline for headless diagnostics.
     /// Uses the supplied store and connections without emitting GUI events.
     pub fn new_for_diagnostics(store: Arc<Store>, connections: Arc<ConnectionManager>) -> Self {
         Self::with_optional_app(None, store, connections)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_for_event_test(
+        events: Arc<dyn EventSink>,
+        store: Arc<Store>,
+        connections: Arc<ConnectionManager>,
+    ) -> Self {
+        Self::with_optional_app(Some(events), store, connections)
     }
 
     #[cfg(test)]
@@ -8948,7 +8957,7 @@ impl AcquisitionManager {
     }
 
     fn with_optional_app(
-        app: Option<tauri::AppHandle>,
+        events: Option<Arc<dyn EventSink>>,
         store: Arc<Store>,
         connections: Arc<ConnectionManager>,
     ) -> Self {
@@ -8958,7 +8967,7 @@ impl AcquisitionManager {
             #[cfg(test)]
             bandcamp_playback_override: None,
             inner: Arc::new(Inner {
-                app,
+                events,
                 store,
                 connections,
                 monochrome_playback: Mutex::new(None),
@@ -9049,8 +9058,8 @@ impl AcquisitionManager {
     }
 
     pub(crate) fn notify_source_ready(&self, track: &Track, provider: &str) {
-        if let Some(app) = &self.inner.app {
-            let _ = app.emit(
+        if let Some(events) = &self.inner.events {
+            events.emit_json(
                 "playback-source-ready",
                 serde_json::json!({"trackId":track.id,"title":track.title,"provider":provider}),
             );
@@ -10049,8 +10058,8 @@ impl AcquisitionManager {
     }
     fn update(&self, job: &DownloadJob) -> Result<(), String> {
         self.inner.store.save_job(job)?;
-        if let Some(app) = &self.inner.app {
-            let _ = app.emit("download-progress", job);
+        if let Some(events) = &self.inner.events {
+            crate::app_context::emit(events.as_ref(), "download-progress", job);
         }
         Ok(())
     }
@@ -13883,6 +13892,28 @@ async fn download_direct(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn source_ready_notification_goes_through_event_sink() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&directory.path().join("events.sqlite")).unwrap());
+        let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
+        let sink = crate::app_context::RecordingEventSink::new();
+        let manager = AcquisitionManager::new_for_event_test(sink.clone(), store, connections);
+        let track = Track {
+            id: "t1".into(),
+            title: "Night Drive".into(),
+            ..Track::default()
+        };
+        manager.notify_source_ready(&track, "youtube");
+        assert_eq!(
+            sink.events(),
+            vec![(
+                "playback-source-ready".to_owned(),
+                serde_json::json!({"trackId":"t1","title":"Night Drive","provider":"youtube"})
+            )]
+        );
+    }
+
     #[test]
     fn bandcamp_download_admits_only_canonical_track_and_stream_format() {
         let mut candidate = Candidate {
