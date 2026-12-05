@@ -2300,34 +2300,9 @@ fn official_youtube_credit_superset_source(
     };
     channel.ends_with(" - Topic")
         || meta["channelIsVerified"].as_bool() == Some(true)
-            && (request_primary_credits
+            && request_primary_credits
                 .iter()
                 .any(|primary| uploader_matches_request_artist(channel, primary))
-                || generated_credits_name_request_primary(meta, request_primary_credits))
-}
-
-/// A verified channel's auto-generated "Provided to YouTube by <distributor>"
-/// recording (its credit line already proved to equal `{title} · {credits}`)
-/// whose credits include the request's primary artist by folded equality. The
-/// channel's own display name (an abbreviation such as "LA Phil") is not used.
-fn generated_credits_name_request_primary(
-    meta: &Value,
-    request_primary_credits: &[String],
-) -> bool {
-    meta["youtubeGeneratedDistributor"]
-        .as_str()
-        .is_some_and(|distributor| !distributor.trim().is_empty())
-        && meta["youtubeGeneratedArtistCredits"]
-            .as_array()
-            .is_some_and(|credits| {
-                credits.iter().filter_map(Value::as_str).any(|credit| {
-                    let credit = norm_artist(credit);
-                    !credit.is_empty()
-                        && request_primary_credits
-                            .iter()
-                            .any(|primary| norm_artist(primary) == credit)
-                })
-            })
 }
 
 fn candidate_version_is_plain(
