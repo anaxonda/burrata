@@ -7,6 +7,7 @@ pub mod legacy_discogs_credit;
 pub mod match_observation;
 pub mod match_policy;
 pub mod matching;
+pub mod metadata_normalization;
 pub mod models;
 pub mod playback_failure;
 pub mod playback_policy;
