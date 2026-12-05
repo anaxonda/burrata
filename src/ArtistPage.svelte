@@ -62,7 +62,7 @@
     localTracks,
     onLoadLocalAssetsPage,
     searchArtists,
-    getArtistProfile,
+    getArtistProfile, prepareArtistProfileTopTracks,
     onCancelBandcampReads,
     bandcampPlaybackEnabled = true,
     getArtistTopTracks,
@@ -113,6 +113,7 @@
   const requestedArtistKey = $derived(requestedArtistRef ? artistCatalogKey(requestedArtistRef) : null);
   let profile = $state<ArtistProfile | null>(null);
   let primaryReleaseUnavailable = $state(false);
+  let profileTrackMatchFailed = $state(false);
   let lastfmRetryGeneration = $state<number>();
   function displayLinkedCredit(name: string, artist?: ArtistRef | null): string {
     if (!selectedArtist) return name;
@@ -1538,6 +1539,22 @@
     ? allTrackSortFieldsAvailable()
     : trackSortAvailability(tracks?.items ?? []));
 
+  function publishArtistProfile(result: ArtistProfile, generation: number) {
+    profile = result;
+    profileTrackMatchFailed = false;
+    const published = profile;
+    if (!prepareArtistProfileTopTracks || !result.topTracks.length) return;
+    void prepareArtistProfileTopTracks(result).then(topTracks => {
+      if (generation === requestGeneration && profile === published && !navigationDestroyed) {
+        profile = { ...result, topTracks };
+      }
+    }).catch(() => {
+      if (generation === requestGeneration && profile === published && !navigationDestroyed) {
+        profileTrackMatchFailed = true;
+      }
+    });
+  }
+
   async function openArtist(artist: ArtistSearchResult, trackSearch = "", recordRoute = true) {
     requestedArtistRef = artist.artist;
     onArtistSelected?.(artist.artist, artist.name, recordRoute);
@@ -1566,7 +1583,7 @@
       const result = await profileRead;
       if (generation !== requestGeneration) return;
       selectedArtist = result.artist;
-      profile = result;
+      publishArtistProfile(result, generation);
       if (!artist.name.trim() && result.artist.name.trim()) {
         onArtistSelected?.(artist.artist, result.artist.name, false);
       }
@@ -1791,7 +1808,7 @@
     lastfmRetryGeneration = generation;
     try {
       const refreshed = await getArtistProfile(artist);
-      if (generation === requestGeneration && !navigationDestroyed) profile = refreshed;
+      if (generation === requestGeneration && !navigationDestroyed) publishArtistProfile(refreshed, generation);
     } catch {
       // The existing unavailable state remains available for another retry.
     } finally {
@@ -1834,6 +1851,9 @@
         </div>
       {/if}
     </div>
+  {/if}
+  {#if profile && profileTrackMatchFailed && section === "overview"}
+    <p class="muted" role="status">Local playback matches are unavailable.</p>
   {/if}
   {#if overrideError}<p role="status">Artist source changes are unavailable.</p>{/if}
   {#if bandcampTrackOrigin}

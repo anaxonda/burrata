@@ -234,6 +234,7 @@ export interface ArtistPageProps {
   onLoadLocalAssetsPage?: (request: ArtistLocalAssetsPageRequest) => Promise<ArtistLocalAssetsPage>;
   searchArtists: (query: string, page: number) => Promise<ArtistSearchPage>;
   getArtistProfile: (artist: ArtistRef) => Promise<ArtistProfile>;
+  prepareArtistProfileTopTracks?: (profile: ArtistProfile) => Promise<Track[]>;
   onCancelBandcampReads?: () => void;
   bandcampPlaybackEnabled?: boolean;
   getArtistTopTracks?: (artist: ArtistRef, cursor?: string | null) => Promise<{ items: Track[]; nextCursor?: string | null }>;

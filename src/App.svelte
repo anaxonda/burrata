@@ -6676,10 +6676,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       };
     }
     if (artist.provider === "bandcamp") return bandcampArtistReads.read("get_artist_profile", { artist });
-    const profile = await call<ArtistProfile>("get_artist_profile", { artist });
-    if (artist.provider === "youtube-music") return profile;
-    const names = [profile.artist.name, ...profile.aliases].filter(Boolean);
-    return { ...profile, topTracks: await matchArtistPlaybackSources(profile.topTracks, names) };
+    return call<ArtistProfile>("get_artist_profile", { artist });
+  }
+  function prepareArtistProfileTopTracks(profile: ArtistProfile): Promise<Track[]> {
+    if (["spotify", "youtube-music", "bandcamp"].includes(profile.artist.artist.provider)) {
+      return Promise.resolve(profile.topTracks);
+    }
+    return matchArtistPlaybackSources(profile.topTracks, [profile.artist.name, ...profile.aliases].filter(Boolean));
   }
   async function loadArtistProfileArtwork(artist: ArtistRef) {
     return call<{imageUrl?:string|null}>("get_artist_artwork", { artist });
@@ -9771,7 +9774,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     onSectionChange: (section: string) => { if (artistSection !== section) { rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); } artistSection = section as typeof artistSection; },
     onArtistSelected: (artist: ArtistRef | null, name?: string, recordRoute = true) => { if (activeArtistRef?.id === artist?.id && activeArtistRef?.provider === artist?.provider) { if (name && !activeArtistName) activeArtistName = name; return; } if (recordRoute) rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); activeArtistRef = artist; linkedArtistRefs = []; activeArtistName = name ?? ""; },
     localTracks: [], onLoadLocalAssetsPage: getArtistLocalAssetsPage,
-    searchArtists, getArtistProfile: getArtistPageProfile, getArtistReleases, getReleaseEditions, getReleaseTracks, getArtistTracks, getArtistTopTracks,
+    searchArtists, getArtistProfile: getArtistPageProfile, prepareArtistProfileTopTracks, getArtistReleases, getReleaseEditions, getReleaseTracks, getArtistTracks, getArtistTopTracks,
     onCancelBandcampReads: () => bandcampArtistReads.cancelAll(),
     albumPlaybackSourceOrder: [
       settings.preferredStreamingSource,

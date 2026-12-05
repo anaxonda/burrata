@@ -7742,6 +7742,41 @@ describe("saved recording navigation", () => {
     expect(reads()).toHaveLength(1);
   });
 
+  it.each([
+    ["Ruibal", "en-US", "Javier Ruibal", true],
+    ["Trifonov", "C", "Daniil Trifonov", true],
+    ["Trifonov", "C", "Daniil Trifonov", false],
+  ])("renders the %s header after exact Discography navigation", async (name, locale, heading, slowMatching) => {
+    const { default: fixture } = await import("./test-fixtures/trifonov-profile-live.json");
+    const captured = fixture.result;
+    const artist = name === "Trifonov" ? captured.artist.artist
+      : { provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000" };
+    const profile = name === "Trifonov" ? captured
+      : { ...captured, artist: { ...captured.artist, artist, name: heading, nameAliases: [] } };
+    const readLanguage = vi.spyOn(navigator, "language", "get").mockReturnValue(locale);
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "get_artist_profile") return slowMatching ? { ...profile, topTracks: [savedTrack] } : profile;
+      if (command === "match_artist_playback_sources" && slowMatching) return new Promise(() => {});
+      return original(command, args);
+    });
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await vi.waitFor(() => expect(eventHandlers.has("automation-ui-navigation")).toBe(true));
+      eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: {
+        requestId: "artist-header", target: { kind: "catalog_artist", catalogArtist: artist, catalogArtistSection: "releases" },
+      } });
+      await vi.waitFor(() => expect(mocks.call).toHaveBeenCalledWith("get_artist_profile", { artist }), { timeout: 6000 });
+      await vi.waitFor(() => expect(document.querySelector(".artist-heading h2")?.textContent).toBe(heading), { timeout: 2000 });
+      expect(document.querySelector(".artist-page .tabs button.active")?.textContent).toBe("Discography");
+      expect(mocks.call).toHaveBeenCalledWith("get_artist_profile", { artist });
+      expect(document.querySelectorAll(".release-card").length).toBeGreaterThan(0);
+    } finally {
+      readLanguage.mockRestore();
+    }
+  }, 12000);
+
   it("navigates exact catalog artist sections without search, playback or external navigation", async () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
@@ -8866,8 +8901,9 @@ describe("saved recording navigation", () => {
     await settle();
     document.querySelector<HTMLButtonElement>(".artist-result")!.click();
     await settle();
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Artist catalog unavailable.");
-    expect(document.querySelector('[role="alert"]')?.textContent).not.toContain("database busy");
+    expect(document.querySelector(".artist-heading h2")?.textContent).toBe("Visible Artist");
+    expect(document.querySelector(".artist-page")?.textContent).toContain("Local playback matches are unavailable.");
+    expect(document.querySelector(".artist-page")?.textContent).not.toContain("database busy");
     expect(mocks.call.mock.calls.some(([command]) => command === "list_assets")).toBe(false);
   });
 
