@@ -7403,6 +7403,35 @@ pub(crate) struct ExtractorIdentityFields {
     pub(crate) chapters: Option<Vec<Chapter>>,
 }
 
+/// A copy of a YouTube full-info response whose truncated display title (an
+/// ellipsis after at least 64 folded characters) is replaced by `track` when
+/// `track` strictly extends the visible text. Any other response is unchanged.
+fn youtube_info_with_truncated_title_from_track(
+    candidate: &Candidate,
+    info: &Value,
+) -> Option<Value> {
+    if candidate.provider != "youtube" {
+        return None;
+    }
+    let fold = |value: &str| crate::matching::normalize_title_ignoring_intraword_apostrophes(value);
+    let title = info["title"].as_str()?.trim();
+    let visible = title
+        .strip_suffix("...")
+        .or_else(|| title.strip_suffix('\u{2026}'))?;
+    let visible = fold(visible);
+    let track = info["track"].as_str()?.trim();
+    let folded_track = fold(track);
+    if visible.chars().count() < 64
+        || folded_track.len() <= visible.len()
+        || !folded_track.starts_with(&visible)
+    {
+        return None;
+    }
+    let mut adjusted = info.clone();
+    adjusted["title"] = Value::String(track.to_owned());
+    Some(adjusted)
+}
+
 pub(crate) fn extractor_identity_fields(
     candidate: &Candidate,
     info: &Value,
@@ -7415,6 +7444,12 @@ fn extractor_identity_fields_scoped(
     info: &Value,
     exact_release: bool,
 ) -> ExtractorIdentityFields {
+    // YouTube cuts its own title at ~100 characters, in full info as well. When
+    // the distributor's `track` strictly extends that visible text, the track
+    // is the recording title the credit line and identity checks refer to.
+    let track_resolved_info = youtube_info_with_truncated_title_from_track(candidate, info);
+    let truncated_title_resolved = track_resolved_info.is_some();
+    let info: &Value = track_resolved_info.as_ref().unwrap_or(info);
     let duration_seconds = info["duration"]
         .as_f64()
         .filter(|duration| duration.is_finite() && *duration > 0.0);
@@ -7438,6 +7473,14 @@ fn extractor_identity_fields_scoped(
     } else {
         None
     };
+    let source_metadata = source_metadata.map(|mut metadata| {
+        if truncated_title_resolved {
+            if let Some(object) = metadata.as_object_mut() {
+                object.insert("truncatedTitleResolvedFromTrack".into(), Value::Bool(true));
+            }
+        }
+        metadata
+    });
     let resolved_title = source_metadata
         .as_ref()
         .filter(|metadata| metadata["youtubeGeneratedComposer"].is_string())
