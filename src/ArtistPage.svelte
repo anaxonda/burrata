@@ -633,6 +633,39 @@
       loadedReleases:releases?.items.length??0,loadedTracks:tracks?.items.length??0,loadedCollaborations:collaborations?.items.length??0,loadedLocal:localArtistTracks.length,loadedSearch:results.length,
       scroll:pageElement?.scrollTop??0,needsRefetch:false };
   }
+  /**
+   * Apply Discography filters as if the controls were used. Rejects when a value
+   * is not one of the options the page offers, so callers can report failure.
+   */
+  export async function applyDiscographyOptions(options: { type?: "albums" | "eps" | "singles" | "all"; source?: string; shared?: boolean; sort?: "newest" | "oldest" | "title" }) {
+    const types = { albums: "Albums", eps: "EPs", singles: "Singles", all: "All" } as const;
+    if (options.type !== undefined && !Object.keys(types).includes(options.type)) throw new Error("Unknown release type");
+    if (options.sort !== undefined && !["newest", "oldest", "title"].includes(options.sort)) throw new Error("Unknown sort");
+    // The Discography section must be open, loaded and settled for the opened artist.
+    for (let attempt = 0; attempt < 200 && (section !== "releases" || !selectedArtist || busy); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    if (section !== "releases" || !selectedArtist) throw new Error("Discography is not open");
+    if (options.source !== undefined && options.source !== "all") {
+      // Providers can appear while linked sources load; give them a short bounded window.
+      for (let attempt = 0; attempt < 40 && !releaseProviders.includes(options.source as (typeof releaseProviders)[number]); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      if (!releaseProviders.includes(options.source as (typeof releaseProviders)[number])) throw new Error("Unknown discography source");
+    }
+    if (options.type !== undefined) releaseFilter = types[options.type];
+    if (options.sort !== undefined) releaseSort = options.sort;
+    if (options.source === "all" || options.shared === true) {
+      releaseProvider = "All sources";
+      if (artistProviderOnly) void onShowMergedArtist?.();
+    } else if (options.source !== undefined) {
+      releaseProvider = options.source;
+    } else if (options.shared === false && sharedDiscography) {
+      releaseProvider = selectedArtist.artist.provider;
+    }
+    await tick();
+    return { type: releaseFilter, source: releaseProvider, shared: sharedDiscography, sort: releaseSort };
+  }
   export function captureNavigationSnapshot(key:string):string {
     const snapshot=nativeNavigationSnapshot();
     const editionRows=Object.values(releaseEditionPages).reduce((sum,page)=>sum+page.items.length,0);
@@ -1681,7 +1714,7 @@
       }
       if (!releases) releases = result.releases;
       if (bandcampLabel || (result.artist.artist.provider === "bandcamp" && section === "overview")) section = "releases";
-      if (section === "releases" || section === "tracks") await loadSection(section);
+      if (section === "releases" || section === "tracks" || section === "collaborations") await loadSection(section);
       if (section === "local" && onLoadLocalAssetsPage) resetLocalArtistQuery();
     } catch (cause) {
       if (generation === requestGeneration) {

@@ -242,6 +242,23 @@ preparation to be distinguished from actual foreground reuse.
 
 `navigate_ui` is a Control-permission tool for finite app routes (`library`, `favorites`, `history`, `downloads`, `settings`) or an exact Spotify artist/profile/playlist identifier, or Back/Forward history direction. Artist and playlist IDs must be 22 ASCII alphanumeric characters. It confirms route entry, with a 15-second bound and cancellation/stale/unmount guards; provider data may continue loading. It accepts no arbitrary URL, script or selector. See [the command contract and qualification limits](automation/navigate_ui.md).
 
+For a catalog artist (`catalogArtist`: MusicBrainz, Discogs, YouTube Music or
+Bandcamp identity), `navigate_ui` accepts an optional `section`: `overview`
+(default), `discography`, `tracks`, `collaborations`, `local` or `history`.
+Unknown values are rejected. `section` replaces the older
+`catalogArtistSection` (`overview`, `releases`, `tracks`), which still works;
+send only one of them, and neither together with `catalogRelease`. An optional
+`discography` object, `{type?, source?, shared?, sort?}`, is applied after the
+Discography section opens (and implies `section: "discography"`):
+`type` is `albums`, `eps`, `singles` or `all`; `source` is `all` or a provider id
+offered by the page's source select (for example `bandcamp`); `shared` is the
+Shared discography toggle (`true` means all sources, so it cannot be combined
+with a single-provider `source`); `sort` is `newest`, `oldest` or `title`.
+A source the page does not offer makes the call return `status: "failed"`. The
+receipt echoes `section` and `discography`. A page and section that is already
+open reports `complete`, and a catalog artist whose page was replaced by its
+proven canonical MusicBrainz identity also reports `complete`.
+
 For a specific Library tab, use `navigate_ui` with `view: "library"` and
 `libraryTab: "tracks"`, `"artists"`, `"albums"`, `"composers"` (internal id
 `"works"`, which is also accepted and is what the receipt reports) or

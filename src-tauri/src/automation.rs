@@ -220,6 +220,109 @@ impl PlayerPanel {
     }
 }
 
+/// Optional Discography filters applied after the artist's Discography section opens.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct DiscographyOptions {
+    kind: Option<String>,
+    source: Option<String>,
+    shared: Option<bool>,
+    sort: Option<String>,
+}
+impl DiscographyOptions {
+    fn is_empty(&self) -> bool {
+        self.kind.is_none() && self.source.is_none() && self.shared.is_none() && self.sort.is_none()
+    }
+    fn to_value(&self) -> Value {
+        let mut map = serde_json::Map::new();
+        if let Some(kind) = &self.kind {
+            map.insert("type".into(), json!(kind));
+        }
+        if let Some(source) = &self.source {
+            map.insert("source".into(), json!(source));
+        }
+        if let Some(shared) = self.shared {
+            map.insert("shared".into(), json!(shared));
+        }
+        if let Some(sort) = &self.sort {
+            map.insert("sort".into(), json!(sort));
+        }
+        Value::Object(map)
+    }
+}
+
+/// Public artist-page section names and the page's internal section ids.
+const UI_ARTIST_SECTIONS: [(&str, &str); 6] = [
+    ("overview", "overview"),
+    ("discography", "releases"),
+    ("tracks", "tracks"),
+    ("collaborations", "collaborations"),
+    ("local", "local"),
+    ("history", "history"),
+];
+
+fn parse_discography_options(value: &Value) -> Result<DiscographyOptions, ToolError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| ToolError::bad("discography must be an object"))?;
+    let mut options = DiscographyOptions::default();
+    for (key, value) in object {
+        match key.as_str() {
+            "type" => {
+                let kind = value
+                    .as_str()
+                    .filter(|kind| matches!(*kind, "albums" | "eps" | "singles" | "all"))
+                    .ok_or_else(|| {
+                        ToolError::bad("discography.type must be albums, eps, singles or all")
+                    })?;
+                options.kind = Some(kind.to_owned());
+            }
+            "source" => {
+                let source = value
+                    .as_str()
+                    .filter(|source| {
+                        !source.is_empty()
+                            && source.len() <= 64
+                            && source.bytes().all(|byte| {
+                                byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                            })
+                    })
+                    .ok_or_else(|| {
+                        ToolError::bad("discography.source must be a provider id or all")
+                    })?;
+                options.source = Some(source.to_owned());
+            }
+            "shared" => {
+                options.shared = Some(
+                    value
+                        .as_bool()
+                        .ok_or_else(|| ToolError::bad("discography.shared must be a boolean"))?,
+                );
+            }
+            "sort" => {
+                let sort = value
+                    .as_str()
+                    .filter(|sort| matches!(*sort, "newest" | "oldest" | "title"))
+                    .ok_or_else(|| {
+                        ToolError::bad("discography.sort must be newest, oldest or title")
+                    })?;
+                options.sort = Some(sort.to_owned());
+            }
+            _ => return Err(ToolError::bad("discography has an unsupported option")),
+        }
+    }
+    let shared_source_conflict = match (options.shared, options.source.as_deref()) {
+        (Some(true), Some(source)) => source != "all",
+        (Some(false), Some(source)) => source == "all",
+        _ => false,
+    };
+    if shared_source_conflict {
+        return Err(ToolError::bad(
+            "discography.shared conflicts with discography.source",
+        ));
+    }
+    Ok(options)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum UiNavigationTarget {
     View(String),
@@ -231,7 +334,7 @@ enum UiNavigationTarget {
     SettingsTarget(String, String),
     SettingsControl(String),
     SpotifyArtist(String),
-    CatalogArtist(ArtistRef, String),
+    CatalogArtist(ArtistRef, String, DiscographyOptions),
     CatalogRelease(ArtistRef, ArtistRef),
     SpotifyProfile(String),
     SpotifyPlaylist(String),
@@ -249,7 +352,7 @@ impl UiNavigationTarget {
             | Self::SettingsTarget(_, _)
             | Self::SettingsControl(_) => "view",
             Self::SpotifyArtist(_) => "spotify_artist",
-            Self::CatalogArtist(_, _) => "catalog_artist",
+            Self::CatalogArtist(_, _, _) => "catalog_artist",
             Self::CatalogRelease(_, _) => "catalog_release",
             Self::SpotifyProfile(_) => "spotify_profile",
             Self::SpotifyPlaylist(_) => "spotify_playlist",
@@ -261,7 +364,7 @@ impl UiNavigationTarget {
         match self {
             Self::View(view) => view,
             Self::LibraryTab(_) | Self::LibraryComposer(_) | Self::LibraryWork(_) => "library",
-            Self::CatalogArtist(artist, _) => &artist.id,
+            Self::CatalogArtist(artist, _, _) => &artist.id,
             Self::CatalogRelease(_, release) => &release.id,
             Self::SettingsCategory(_) | Self::SettingsTarget(_, _) | Self::SettingsControl(_) => {
                 "settings"
@@ -296,8 +399,12 @@ impl UiNavigationTarget {
                 "kind":"view","view":"settings","settingsCategory":"playback","settingsControl":control
             }),
             Self::SpotifyArtist(id) => json!({"kind":"spotify_artist","spotifyArtistId":id}),
-            Self::CatalogArtist(artist, section) => {
-                json!({"kind":"catalog_artist","catalogArtist":artist,"catalogArtistSection":section})
+            Self::CatalogArtist(artist, section, discography) => {
+                let mut payload = json!({"kind":"catalog_artist","catalogArtist":artist,"catalogArtistSection":section});
+                if !discography.is_empty() {
+                    payload["discography"] = discography.to_value();
+                }
+                payload
             }
             Self::CatalogRelease(artist, release) => {
                 json!({"kind":"catalog_release","catalogArtist":artist,"catalogRelease":release})
@@ -335,13 +442,24 @@ fn parse_ui_navigation_request(arguments: &Value) -> Result<UiNavigationTarget, 
         }
         return Ok(UiNavigationTarget::CatalogRelease(artist, release));
     }
-    if object.contains_key("catalogArtist") || object.contains_key("catalogArtistSection") {
-        if !object
-            .keys()
-            .all(|key| matches!(key.as_str(), "catalogArtist" | "catalogArtistSection"))
-        {
+    if object.contains_key("catalogArtist")
+        || object.contains_key("catalogArtistSection")
+        || object.contains_key("section")
+        || object.contains_key("discography")
+    {
+        if !object.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "catalogArtist" | "catalogArtistSection" | "section" | "discography"
+            )
+        }) {
             return Err(ToolError::bad(
-                "Catalog artist navigation accepts only an artist and optional section",
+                "Catalog artist navigation accepts only an artist, optional section and optional discography filters",
+            ));
+        }
+        if object.contains_key("catalogArtistSection") && object.contains_key("section") {
+            return Err(ToolError::bad(
+                "Use either section or catalogArtistSection, not both",
             ));
         }
         let artist = object
@@ -367,21 +485,37 @@ fn parse_ui_navigation_request(arguments: &Value) -> Result<UiNavigationTarget, 
         if !valid {
             return Err(ToolError::bad("Catalog artist identity is invalid"));
         }
-        let section = match object.get("catalogArtistSection") {
-            None => "overview",
-            Some(Value::String(section))
+        let discography = match object.get("discography") {
+            None => DiscographyOptions::default(),
+            Some(value) => parse_discography_options(value)?,
+        };
+        let section: &str = match (object.get("catalogArtistSection"), object.get("section")) {
+            (None, None) if !discography.is_empty() => "releases",
+            (None, None) => "overview",
+            (Some(Value::String(section)), None)
                 if matches!(section.as_str(), "overview" | "releases" | "tracks") =>
             {
-                section
+                section.as_str()
             }
+            (None, Some(Value::String(section))) => UI_ARTIST_SECTIONS
+                .iter()
+                .find(|(public, _)| *public == section.as_str())
+                .map(|(_, internal)| *internal)
+                .ok_or_else(|| ToolError::bad("Artist section is unsupported"))?,
             _ => return Err(ToolError::bad("Catalog artist section is unsupported")),
         };
+        if !discography.is_empty() && section != "releases" {
+            return Err(ToolError::bad(
+                "discography filters require the discography section",
+            ));
+        }
         return Ok(UiNavigationTarget::CatalogArtist(
             ArtistRef {
                 provider: provider.into(),
                 id: id.into(),
             },
             section.into(),
+            discography,
         ));
     }
     if let Some(target) = object.get("settingsTarget") {
@@ -573,9 +707,18 @@ fn sanitize_ui_navigation_completion(
             result["settingsCategory"] = json!(category);
             result["settingsTarget"] = json!(target);
         }
-        UiNavigationTarget::CatalogArtist(artist, section) => {
+        UiNavigationTarget::CatalogArtist(artist, section, discography) => {
             result["catalogArtist"] = json!(artist);
             result["catalogArtistSection"] = json!(section);
+            if let Some((public, _)) = UI_ARTIST_SECTIONS
+                .iter()
+                .find(|(_, internal)| *internal == section.as_str())
+            {
+                result["section"] = json!(public);
+            }
+            if !discography.is_empty() {
+                result["discography"] = discography.to_value();
+            }
         }
         UiNavigationTarget::CatalogRelease(artist, release) => {
             result["catalogArtist"] = json!(artist);
@@ -605,7 +748,7 @@ fn sanitize_ui_navigation_completion(
             | UiNavigationTarget::LibraryComposer(_)
             | UiNavigationTarget::LibraryWork(_)
             | UiNavigationTarget::HistoryDirection(_)
-            | UiNavigationTarget::CatalogArtist(_, _)
+            | UiNavigationTarget::CatalogArtist(_, _, _)
             | UiNavigationTarget::CatalogRelease(_, _)
     ) {
         result["completionScope"] = json!("route_transition");
@@ -10872,7 +11015,7 @@ fn tool_definitions() -> Vec<Value> {
  ("play_search_result","Play one exact currently loaded search occurrence by its expiring UI token", "control"),
  ("interact_queue_ui","Dispatch finite synthetic queue DOM events in a marked isolated paused native profile; not a trusted OS gesture", "control"),
  ("set_player_panel","Open full-screen Now Playing, artist/credits or lyrics, the playback queue, track information panel, or close the player panel", "control"),
- ("navigate_ui","Navigate to a finite view, a Library tab (tracks, artists, albums, composers, bookmarks), a Library composer page (composerKey or composerName) or work page (workKey), one settings category, a settings-search target (settingsTarget: opens collapsed sections and focuses it), the Playback startup timeout control, exact Spotify artist/profile/playlist, a saved local playlist, a validated MusicBrainz, Discogs, or YouTube Music catalog artist and section or exact catalog release, or Back/Forward. settingsCategory is allowed only with view=settings; settingsControl is allowed only for playbackStartupTimeout under Playback settings. Composer and work pages return classicalPage with the composer key and its work keys", "control"),
+ ("navigate_ui","Navigate to a finite view, a Library tab (tracks, artists, albums, composers, bookmarks), a Library composer page (composerKey or composerName) or work page (workKey), one settings category, a settings-search target (settingsTarget: opens collapsed sections and focuses it), the Playback startup timeout control, exact Spotify artist/profile/playlist, a saved local playlist, a validated MusicBrainz, Discogs, or YouTube Music catalog artist and section (overview, discography, tracks, collaborations, local or history; discography accepts type, source, shared and sort filters) or exact catalog release, or Back/Forward. settingsCategory is allowed only with view=settings; settingsControl is allowed only for playbackStartupTimeout under Playback settings. Composer and work pages return classicalPage with the composer key and its work keys", "control"),
  ("download_loaded_catalog_release_album","Download the currently loaded exact catalog release through the app’s album download action. Requires a caller UUID and the loaded release revision returned by navigate_ui; retrying the same UUID is idempotent. Optional sourceProviderId overrides the primary source for this operation without changing saved settings; configured fallbacks still apply. This queues local downloads only.","manage"),
  ("get_catalog_release_download_status","Poll catalog release selection/enqueue progress by caller UUID. processedCount (legacy completedCount) counts processed tracks, not successful downloads; inspect queued job IDs with download_jobs for acquisition outcomes. Polling never starts a second batch.","read"),
  ("download_loaded_local_playlist","Download the currently loaded saved local playlist through the app’s existing playlist batch action. Requires a caller UUID and collection revision returned by navigate_ui; retrying the same UUID is idempotent. Uses saved source and fallback preferences; queues local downloads only.","manage"),
@@ -11028,6 +11171,9 @@ fn tool_definitions() -> Vec<Value> {
  if name=="navigate_ui" { input_schema["properties"]["collectionId"]=json!({"type":"string","minLength":1,"maxLength":300,"description":"Exact saved local playlist ID"}); input_schema["oneOf"]=json!([{"required":["view"]},{"required":["collectionId"]},{"required":["catalogArtist","catalogRelease"],"not":{"required":["catalogArtistSection"]}},{"required":["spotifyArtistId"]},{"required":["spotifyProfileId"]},{"required":["spotifyPlaylistId"]},{"required":["historyDirection"]},{"required":["catalogArtist"],"not":{"required":["catalogRelease"]}}]); input_schema["if"]=json!({"required":["settingsCategory"]}); input_schema["then"]=json!({"required":["view"],"properties":{"view":{"const":"settings"}}}); input_schema["allOf"]=json!([{"if":{"required":["settingsControl"]},"then":{"required":["view","settingsCategory"],"properties":{"view":{"const":"settings"},"settingsCategory":{"const":"playback"}}}},{"if":{"required":["catalogArtistSection"]},"then":{"required":["catalogArtist"]}}]); }
  if name=="navigate_ui" { input_schema["properties"]["catalogRelease"]=catalog_identity_schema(true); }
  if name=="navigate_ui" {
+    input_schema["properties"]["section"]=json!({"type":"string","enum":["overview","discography","tracks","collaborations","local","history"],"description":"Optional artist-page section to open with catalogArtist (not with catalogArtistSection or catalogRelease); defaults to overview"});
+    input_schema["properties"]["discography"]=json!({"type":"object","properties":{"type":{"type":"string","enum":["albums","eps","singles","all"]},"source":{"type":"string","pattern":"^[a-z0-9-]{1,64}$","description":"Provider id shown in the Discography source select, or all for every source"},"shared":{"type":"boolean","description":"Shared discography toggle; true means all sources, so it cannot be combined with a single-provider source"},"sort":{"type":"string","enum":["newest","oldest","title"]}},"additionalProperties":false,"description":"Optional Discography filters applied after the Discography section opens; with catalogArtist only. Implies section=discography"});
+    input_schema["allOf"].as_array_mut().unwrap().push(json!({"if":{"anyOf":[{"required":["section"]},{"required":["discography"]}]},"then":{"required":["catalogArtist"],"not":{"anyOf":[{"required":["catalogRelease"]},{"required":["catalogArtistSection"]}]}}}));
     input_schema["properties"]["libraryTab"]=json!({"type":"string","enum":["tracks","artists","albums","composers","works","bookmarks"],"description":"Open a Library tab; requires view=library. composers and works name the same Composers tab"});
     input_schema["allOf"].as_array_mut().unwrap().push(json!({"if":{"required":["libraryTab"]},"then":{"required":["view"],"properties":{"view":{"const":"library"}}}}));
     input_schema["properties"]["composerKey"]=json!({"type":"string","minLength":1,"maxLength":300,"description":"Open this composer's page in Library → Composers (a key from an earlier navigate_ui classicalPage)"});
@@ -13136,7 +13282,11 @@ mod tests {
                 .unwrap();
                 assert_eq!(
                     target,
-                    UiNavigationTarget::CatalogArtist(artist.clone(), section.into())
+                    UiNavigationTarget::CatalogArtist(
+                        artist.clone(),
+                        section.into(),
+                        DiscographyOptions::default()
+                    )
                 );
                 assert_eq!(
                     target.payload(),
@@ -13159,7 +13309,8 @@ mod tests {
                     provider: "musicbrainz".into(),
                     id: id.into()
                 },
-                "overview".into()
+                "overview".into(),
+                DiscographyOptions::default()
             )
         );
         for arguments in [
@@ -13416,8 +13567,10 @@ mod tests {
                 "collectionId",
                 "composerKey",
                 "composerName",
+                "discography",
                 "historyDirection",
                 "libraryTab",
+                "section",
                 "settingsCategory",
                 "settingsControl",
                 "settingsTarget",
@@ -13468,6 +13621,94 @@ mod tests {
             assert!(artist_arg(&json!({"artist":invalid.clone()})).is_err());
             assert!(parse_ui_navigation_request(&json!({"catalogArtist":invalid})).is_err());
         }
+    }
+
+    #[test]
+    fn catalog_artist_navigation_accepts_sections_and_discography_filters() {
+        let id = "123e4567-e89b-12d3-a456-426614174000";
+        let artist = json!({"provider":"musicbrainz","id":id});
+        for (public, internal) in [
+            ("overview", "overview"),
+            ("discography", "releases"),
+            ("tracks", "tracks"),
+            ("collaborations", "collaborations"),
+            ("local", "local"),
+            ("history", "history"),
+        ] {
+            let target =
+                parse_ui_navigation_request(&json!({"catalogArtist":artist,"section":public}))
+                    .unwrap();
+            assert_eq!(
+                target.payload(),
+                json!({"kind":"catalog_artist","catalogArtist":artist,"catalogArtistSection":internal})
+            );
+            let result = sanitize_ui_navigation_completion(&target, id, "complete").unwrap();
+            assert_eq!(result["section"], public);
+            assert_eq!(result["catalogArtistSection"], internal);
+        }
+        let target = parse_ui_navigation_request(&json!({
+            "catalogArtist":artist,
+            "section":"discography",
+            "discography":{"type":"eps","source":"bandcamp","shared":false,"sort":"title"}
+        }))
+        .unwrap();
+        assert_eq!(
+            target.payload()["discography"],
+            json!({"type":"eps","source":"bandcamp","shared":false,"sort":"title"})
+        );
+        let result = sanitize_ui_navigation_completion(&target, id, "complete").unwrap();
+        assert_eq!(result["discography"]["sort"], "title");
+        // Filters alone imply the Discography section.
+        let implied = parse_ui_navigation_request(
+            &json!({"catalogArtist":artist,"discography":{"type":"all","shared":true}}),
+        )
+        .unwrap();
+        assert_eq!(implied.payload()["catalogArtistSection"], "releases");
+        for arguments in [
+            json!({"catalogArtist":artist,"section":"biography"}),
+            json!({"catalogArtist":artist,"section":"releases"}),
+            json!({"catalogArtist":artist,"section":"tracks","discography":{"type":"all"}}),
+            json!({"catalogArtist":artist,"section":"tracks","catalogArtistSection":"tracks"}),
+            json!({"catalogArtist":artist,"discography":{"type":"lps"}}),
+            json!({"catalogArtist":artist,"discography":{"sort":"popular"}}),
+            json!({"catalogArtist":artist,"discography":{"source":"Bandcamp"}}),
+            json!({"catalogArtist":artist,"discography":{"shared":"yes"}}),
+            json!({"catalogArtist":artist,"discography":{"shared":true,"source":"bandcamp"}}),
+            json!({"catalogArtist":artist,"discography":{"shared":false,"source":"all"}}),
+            json!({"catalogArtist":artist,"discography":{"selector":"*"}}),
+            json!({"section":"tracks"}),
+            json!({"catalogArtist":artist,"catalogRelease":{"provider":"musicbrainz","id":id},"section":"tracks"}),
+            json!({"view":"library","section":"tracks"}),
+        ] {
+            assert!(
+                parse_ui_navigation_request(&arguments).is_err(),
+                "{arguments}"
+            );
+        }
+        let schema = tool_definitions()
+            .into_iter()
+            .find(|tool| tool["name"] == "navigate_ui")
+            .unwrap()["inputSchema"]
+            .clone();
+        assert_eq!(
+            schema["properties"]["section"]["enum"],
+            json!([
+                "overview",
+                "discography",
+                "tracks",
+                "collaborations",
+                "local",
+                "history"
+            ])
+        );
+        assert_eq!(
+            schema["properties"]["discography"]["additionalProperties"],
+            false
+        );
+        assert_eq!(
+            schema["properties"]["discography"]["properties"]["type"]["enum"],
+            json!(["albums", "eps", "singles", "all"])
+        );
     }
 
     #[test]

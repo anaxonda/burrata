@@ -7837,6 +7837,34 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.some(([command]) => ["search_artists", "open_external_url", "resolve_playback_track", "playback_command"].includes(String(command)))).toBe(false);
   });
 
+  it("opens artist sections and applies Discography filters from navigation, and reports success when the page is already open", async () => {
+    const artist = { provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000" };
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    const handler = eventHandlers.get("automation-ui-navigation")!;
+    const send = async (requestId: string, target: Record<string, unknown>) => {
+      handler({ event: "automation-ui-navigation", id: 1, payload: { requestId, target: { kind: "catalog_artist", catalogArtist: artist, ...target } } });
+      await settle(); await settle();
+    };
+    await send("section-collaborations", { catalogArtistSection: "collaborations" });
+    expect(document.querySelector(".artist-page .tabs button.active")?.textContent).toBe("Collaborations");
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({ requestId: "section-collaborations", status: "complete" }));
+    await send("section-history", { catalogArtistSection: "history" });
+    expect(document.querySelector(".artist-page .tabs button.active")?.textContent).toBe("History");
+    await send("filters", { catalogArtistSection: "releases", discography: { type: "all", sort: "title", shared: true } });
+    await vi.waitFor(() => expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({ requestId: "filters", status: "complete" })), { timeout: 4000 });
+    expect(document.querySelector(".artist-page .tabs button.active")?.textContent).toBe("Discography");
+    expect(document.querySelector<HTMLSelectElement>('select[aria-label="Release type"]')!.value).toBe("All");
+    expect(document.querySelector<HTMLSelectElement>('select[aria-label="Sort releases"]')!.value).toBe("title");
+    // The same page and section again is a no-op route, not a superseded navigation.
+    await send("again", { catalogArtistSection: "releases" });
+    expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({ requestId: "again", destination: artist.id, status: "complete" }));
+    // An option the page does not offer fails instead of reporting success.
+    await send("bad-source", { catalogArtistSection: "releases", discography: { source: "no-such-provider" } });
+    await vi.waitFor(() => expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({ requestId: "bad-source", status: "failed" })), { timeout: 4000 });
+  }, 15000);
+
   it("opens an exact catalog release and routes its revision-guarded download through the loaded album action", async () => {
     const artist={provider:"musicbrainz",id:"123e4567-e89b-12d3-a456-426614174000"} as const;
     const releaseId="223e4567-e89b-12d3-a456-426614174001";
@@ -8054,7 +8082,7 @@ describe("saved recording navigation", () => {
     for (const [index, artist, section] of [
       [1, { provider: "musicbrainz", id: "not-a-uuid" }, "tracks"],
       [2, { provider: "discogs", id: "18446744073709551616" }, "overview"],
-      [3, { provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000" }, "local"],
+      [3, { provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000" }, "biography"],
       [4, { provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000", script: "ignored" }, "overview"],
       [5, { provider: "youtube-music", id: "not-a-channel" }, "releases"],
     ] as const) {

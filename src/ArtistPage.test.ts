@@ -608,6 +608,35 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".release-list")?.textContent).toContain("Under My Thumb");
   });
 
+  it("applies automation Discography filters through the page's own controls and rejects unavailable ones", async () => {
+    const ref = artist("fixture", "Fixture Artist");
+    const items = [release("a1", "Alpha Album", "https://musicbrainz.org/release/a1", "Album"),
+      release("s1", "Beta Single", "https://musicbrainz.org/release/s1", "Single")];
+    const target = render({
+      initialArtistRef: ref.artist, initialSection: "releases",
+      getArtistReleases: vi.fn(async (source: ArtistRef) => emptyReleasePage(source.id, items)),
+      getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, items)),
+    });
+    await settle();
+    const instance = snapshotInstance as unknown as { applyDiscographyOptions: (options: Record<string, unknown>) => Promise<Record<string, unknown>> };
+    expect(target.querySelector(".release-list")?.textContent).toContain("Alpha Album");
+    const applied = await instance.applyDiscographyOptions({ type: "singles", sort: "title", shared: false });
+    await settle();
+    expect(applied).toMatchObject({ type: "Singles", sort: "title", shared: false, source: "musicbrainz" });
+    expect(target.querySelector<HTMLSelectElement>('select[aria-label="Release type"]')!.value).toBe("Singles");
+    expect(target.querySelector<HTMLSelectElement>('select[aria-label="Sort releases"]')!.value).toBe("title");
+    expect(target.querySelector('button[aria-label="Shared discography"]')?.getAttribute("aria-pressed")).toBe("false");
+    expect(target.querySelector<HTMLSelectElement>('select[aria-label="Source provider"]')!.value).toBe("musicbrainz");
+    expect(target.querySelector(".release-list")?.textContent).toContain("Beta Single");
+    expect(target.querySelector(".release-list")?.textContent).not.toContain("Alpha Album");
+    await expect(instance.applyDiscographyOptions({ source: "nonexistent-provider" })).rejects.toThrow("Unknown discography source");
+    await expect(instance.applyDiscographyOptions({ type: "lps" })).rejects.toThrow("Unknown release type");
+    await instance.applyDiscographyOptions({ type: "all", source: "all" });
+    await settle();
+    expect(target.querySelector('button[aria-label="Shared discography"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(target.querySelector(".release-list")?.textContent).toContain("Alpha Album");
+  });
+
   it("opens a Bandcamp label directly without exposing artist actions", async () => {
     const label = { artist: storefront, name: "Fixture label", artistType: "Label", sourceUrl: storefront.id };
     const items = [labelRelease("1", "One release", "First Artist"), labelRelease("2", "Two releases", "Second Artist")];

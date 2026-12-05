@@ -469,7 +469,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     genreUrl = $state(""),
     chart = $state<Chart | null>(null),
     snapshots = $state<Chart[]>([]);
-  let nativeArtistComponent = $state<{captureNavigationSnapshot:(key:string)=>string;restoreNavigationSnapshot:(key:string)=>Promise<void>}|undefined>();
+  let nativeArtistComponent = $state<{captureNavigationSnapshot:(key:string)=>string;restoreNavigationSnapshot:(key:string)=>Promise<void>;applyDiscographyOptions?:(options:AutomationDiscographyOptions)=>Promise<unknown>}|undefined>();
+  type AutomationDiscographyOptions = { type?: "albums" | "eps" | "singles" | "all"; source?: string; shared?: boolean; sort?: "newest" | "oldest" | "title" };
+  const AUTOMATION_ARTIST_SECTIONS = ["overview", "releases", "tracks", "collaborations", "local", "history"] as const;
   type NativeArtistPageInstance = NonNullable<typeof nativeArtistComponent>;
   const pendingNativeArtistResolvers = new Set<(instance: NativeArtistPageInstance | null) => void>();
   let pendingArtistOverview: { id: string; navigation: number; profile: Promise<ArtistProfile> } | undefined;
@@ -6333,7 +6335,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     return browseArtistProvider(composer, "spotify");
   }
   setContext<(artist: ArtistRef) => void>(OPEN_CREDIT_ARTIST, artist => void discoverArtistRef(artist));
-  async function discoverArtistRef(artist: ArtistRef, initialSection: "overview" | "releases" | "tracks" = "overview", linked: readonly ArtistRef[] = [], name = "", providerOnly = false, artworkUrl?: string | null, force = false) {
+  async function discoverArtistRef(artist: ArtistRef, initialSection: typeof artistSection = "overview", linked: readonly ArtistRef[] = [], name = "", providerOnly = false, artworkUrl?: string | null, force = false) {
     // A proven-linked identity of the page already open is the same page: no new history entry.
     if (view === "artist" && !providerOnly && !artistProviderOnly && !spotifyArtistId && !spotifyAlbumId
       && !force && sameArtistPage(activeArtistRef, linkedArtistRefs, artist) && artistSection === initialSection) return;
@@ -9252,7 +9254,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       let activeUiNavigationRequest: string | null = null;
       let navigationContentObserver: MutationObserver | undefined;
       extraListeners.push(() => navigationContentObserver?.disconnect());
-      const navigationListenerReady = register<{requestId:string;target:{kind:"view";view:"library"|"favorites"|"history"|"downloads"|"settings"|"radio";settingsCategory?:SettingsCategory;settingsControl?:string;settingsTarget?:string;libraryTab?:LibraryBrowserState["tab"];composerKey?:string;composerName?:string;workKey?:string}|{kind:"catalog_artist";catalogArtist:ArtistRef;catalogArtistSection?:"overview"|"releases"|"tracks"}|{kind:"catalog_release";catalogArtist:ArtistRef;catalogRelease:ArtistRef}|{kind:"spotify_artist";spotifyArtistId:string}|{kind:"spotify_profile";spotifyProfileId:string}|{kind:"spotify_playlist";spotifyPlaylistId:string}|{kind:"local_playlist";collectionId:string}|{kind:"history";historyDirection:"back"|"forward"}}>("automation-ui-navigation", request => {
+      const navigationListenerReady = register<{requestId:string;target:{kind:"view";view:"library"|"favorites"|"history"|"downloads"|"settings"|"radio";settingsCategory?:SettingsCategory;settingsControl?:string;settingsTarget?:string;libraryTab?:LibraryBrowserState["tab"];composerKey?:string;composerName?:string;workKey?:string}|{kind:"catalog_artist";catalogArtist:ArtistRef;catalogArtistSection?:typeof AUTOMATION_ARTIST_SECTIONS[number];discography?:AutomationDiscographyOptions}|{kind:"catalog_release";catalogArtist:ArtistRef;catalogRelease:ArtistRef}|{kind:"spotify_artist";spotifyArtistId:string}|{kind:"spotify_profile";spotifyProfileId:string}|{kind:"spotify_playlist";spotifyPlaylistId:string}|{kind:"local_playlist";collectionId:string}|{kind:"history";historyDirection:"back"|"forward"}}>("automation-ui-navigation", request => {
         navigationContentObserver?.disconnect();
         activeUiNavigationRequest = request.requestId;
         const routeStartMs = performance.now();
@@ -9402,8 +9404,17 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
                 artist.provider === "youtube-music" ? /^UC[\w-]{22}$/.test(artist.id) :
                 artist.provider === "bandcamp" ? nativeBandcampArtist(artist.id)?.id === artist.id :
                 artist.provider === "monochrome" && /^[A-Za-z0-9_-]{1,80}$/.test(artist.id));
-              if (!validArtist || !["overview","releases","tracks"].includes(section)) throw new Error("invalid catalog artist target");
+              if (!validArtist || !(AUTOMATION_ARTIST_SECTIONS as readonly string[]).includes(section)) throw new Error("invalid catalog artist target");
+              const options = target.discography;
+              if (options !== undefined && (section !== "releases" || typeof options !== "object" || options === null)) throw new Error("invalid discography options");
               await discoverArtistRef(artist, section, [], "", false, null, true);
+              if (options !== undefined) {
+                await tick();
+                const page = await Promise.race([waitForNativeArtistInstance(), new Promise<null>(resolve => setTimeout(() => resolve(null), 10000))]);
+                if (disposed || activeUiNavigationRequest !== request.requestId) return;
+                if (!page?.applyDiscographyOptions) throw new Error("Artist page is unavailable");
+                await page.applyDiscographyOptions(options);
+              }
             } else if (target.kind === "catalog_release") {
               const {catalogArtist: artist,catalogRelease: releaseRef}=target;
               const valid=(identity:ArtistRef)=>identity && Object.keys(identity).length===2 && typeof identity.id==="string" && (identity.provider==="musicbrainz" ? /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(identity.id) : identity.provider==="discogs" ? /^[1-9][0-9]{0,19}$/.test(identity.id) : identity.provider==="monochrome" && /^[A-Za-z0-9_-]{1,80}$/.test(identity.id));
