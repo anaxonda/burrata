@@ -2273,3 +2273,38 @@ describe("artist discography ordering", () => {
    expect(getArtistProfile).toHaveBeenCalledTimes(2);
    expect(target.querySelector('[role="alert"]')).toBeNull();
  });
+
+  it("renders grouped, de-duplicated relationships with provider badges and compact status", async () => {
+    const ref = artist("disiz", "Disiz");
+    const rel = (provider: "musicbrainz" | "discogs", id: string, name: string, role: string, description: string | null) => ({
+      credits: [{ name: "Disiz", artist: ref.artist, role: "artist", sourceUrl: ref.sourceUrl },
+        { name, artist: { provider, id }, role, sourceUrl: `https://${provider}.test/${id}` }],
+      description, sourceUrl: ref.sourceUrl,
+    });
+    const onArtistNavigate = vi.fn();
+    const target = render({
+      initialArtistRef: ref.artist, initialSection: "collaborations", onArtistNavigate,
+      getArtistProfile: async () => profile(ref),
+      getArtistCollaborations: async (source: ArtistRef) => ({ artist: source, nextCursor: null, warnings: [],
+        sourceCoverage: [{ provider: "musicbrainz", status: "available", detail: "Artist relationships loaded." },
+          { provider: "discogs", status: "available", detail: "Artist member and group relationships loaded." }],
+        items: [rel("musicbrainz", "fd", "Fuck Dat", "founder", "Relationship direction: forward"),
+          rel("musicbrainz", "sm", "Sérigne M'Baye Gueye", "is person", "Relationship direction: backward"),
+          rel("musicbrainz", "os", "One Shot", "member of band", "Relationship direction: forward"),
+          rel("discogs", "77", "One Shot", "Group member of", "Active relationship")] }),
+    });
+    await settle();
+    [...target.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === "Collaborations")?.click();
+    await settle();
+    const text = target.textContent ?? "";
+    expect(text).not.toContain("Relationship direction");
+    expect(text).not.toContain("Date unknown");
+    expect(text).not.toContain("Source ↗");
+    expect([...target.querySelectorAll(".rel-group h3")].map(h => h.textContent)).toEqual(["Member of", "Founded", "Real name / Legal identity"]);
+    const oneShot = [...target.querySelectorAll(".rel-entry")].filter(e => e.textContent?.includes("One Shot"));
+    expect(oneShot).toHaveLength(1);
+    expect(oneShot[0].querySelectorAll(".rel-badge")).toHaveLength(2);
+    expect(target.querySelector(".rel-status")?.textContent).toContain("MusicBrainz");
+    target.querySelector<HTMLButtonElement>(".rel-name")!.click();
+    expect(onArtistNavigate).toHaveBeenCalled();
+  });

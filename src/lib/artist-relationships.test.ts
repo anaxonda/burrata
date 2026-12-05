@@ -1,0 +1,58 @@
+import { describe, expect, it } from "vitest";
+import { formatDateRange, groupRelationships, mapRelationship, providerStatusChips } from "./artist-relationships";
+import type { ArtistCollaboration } from "./artist-types";
+
+const disiz = { provider: "musicbrainz", id: "disiz" } as const;
+export const rel = (provider: "musicbrainz" | "discogs", id: string, name: string, role: string, description?: string | null, date?: string | null): ArtistCollaboration => ({
+  credits: [
+    { name: "Disiz", artist: disiz, role: "artist", sourceUrl: "https://musicbrainz.org/artist/disiz" },
+    { name: name, artist: { provider, id }, role, sourceUrl: `https://${provider}.test/${id}` },
+  ],
+  description, date, sourceUrl: "https://musicbrainz.org/artist/disiz",
+});
+export const disizFixture = [
+  rel("musicbrainz", "fd", "Fuck Dat", "founder", "Relationship direction: forward"),
+  rel("musicbrainz", "sm", "Sérigne M'Baye Gueye", "is person", "Relationship direction: backward"),
+  rel("musicbrainz", "rag", "Rimeurs à Gages", "member of band", "Relationship direction: forward"),
+  rel("musicbrainz", "os", "One Shot", "member of band", "Relationship direction: forward"),
+  rel("discogs", "77", "One Shot", "Group member of", "Active relationship"),
+  rel("discogs", "78", "Rimeurs A Gages", "Group member of", "Former relationship"),
+];
+
+describe("artist relationships", () => {
+  it("groups, phrases and de-duplicates the Disiz fixture", () => {
+    const groups = groupRelationships(disizFixture);
+    expect(groups.map(g => g.label)).toEqual(["Member of", "Founded", "Real name / Legal identity"]);
+    const memberOf = groups[0].entries;
+    expect(memberOf.map(e => e.name)).toEqual(["One Shot", "Rimeurs à Gages"]);
+    expect(memberOf[0].sources.map(s => s.provider)).toEqual(["musicbrainz", "discogs"]);
+    expect(memberOf[1].attributes).toEqual(["Former"]);
+    expect(groups[1].entries[0].name).toBe("Fuck Dat");
+  });
+  it("uses direction for perspective", () => {
+    expect(mapRelationship("member of band", "backward").label).toBe("Members");
+    expect(mapRelationship("founder", "backward").label).toBe("Founded by");
+    expect(mapRelationship("is person", "forward").label).toBe("Also known as");
+    expect(mapRelationship("Member", null).label).toBe("Members");
+  });
+  it("puts unknown types in Other with a humanized label", () => {
+    const groups = groupRelationships([rel("musicbrainz", "x", "Y", "named_after", null)]);
+    expect(groups[0].label).toBe("Other relationships");
+    expect(groups[0].entries[0].attributes).toEqual(["Named after"]);
+  });
+  it("formats date ranges", () => {
+    expect(formatDateRange(null)).toBeNull();
+    expect(formatDateRange("Unknown")).toBeNull();
+    expect(formatDateRange("2001/2008")).toBe("2001–2008");
+    expect(formatDateRange("2001/")).toBe("since 2001");
+    expect(formatDateRange("2001")).toBe("2001");
+  });
+  it("shows warnings only on failure", () => {
+    const chips = providerStatusChips([
+      { provider: "musicbrainz", status: "available", detail: "ok" },
+      { provider: "discogs", status: "unavailable", detail: "Relationship request failed." },
+      { provider: "x", status: "not linked", detail: "" },
+    ]);
+    expect(chips.map(c => [c.ok, c.label])).toEqual([[true, "MusicBrainz ✓"], [false, "Discogs: Relationship request failed."]]);
+  });
+});
