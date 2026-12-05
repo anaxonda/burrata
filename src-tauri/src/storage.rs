@@ -10059,8 +10059,31 @@ thread_local! {
 }
 
 /// Returns true when the triggers were (re)created.
+/// Hash of the installed trigger text, so edited, missing or extra triggers are all detected.
+fn installed_sort_availability_fingerprint(conn: &Connection) -> Result<String> {
+    let mut statement = conn
+        .prepare(
+            "SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name GLOB 'sort_availability_*' ORDER BY name",
+        )
+        .map_err(err)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(err)?;
+    let mut text = String::new();
+    for row in rows {
+        let (name, sql) = row.map_err(err)?;
+        text.push_str(&name);
+        text.push('\0');
+        text.push_str(&sql);
+        text.push('\0');
+    }
+    Ok(format!("{:016x}", fnv1a_64(&text)))
+}
+
 fn ensure_sort_availability_triggers(conn: &Connection) -> Result<bool> {
-    let expected = format!("{:016x}", fnv1a_64(SORT_AVAILABILITY_TRIGGERS_SQL));
+    let source = format!("{:016x}", fnv1a_64(SORT_AVAILABILITY_TRIGGERS_SQL));
     let stored: Option<String> = conn
         .query_row(
             "SELECT value FROM settings WHERE key=?1",
@@ -10069,15 +10092,12 @@ fn ensure_sort_availability_triggers(conn: &Connection) -> Result<bool> {
         )
         .optional()
         .map_err(err)?;
-    if stored.as_deref() == Some(expected.as_str()) {
-        let present: usize = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name GLOB 'sort_availability_*'",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(err)?;
-        if present == SORT_AVAILABILITY_TRIGGER_NAMES.len() {
+    if let Some((stored_source, stored_installed)) =
+        stored.as_deref().and_then(|v| v.split_once(':'))
+    {
+        if stored_source == source
+            && stored_installed == installed_sort_availability_fingerprint(conn)?
+        {
             return Ok(false);
         }
     }
@@ -10086,9 +10106,10 @@ fn ensure_sort_availability_triggers(conn: &Connection) -> Result<bool> {
     let tx = conn.unchecked_transaction().map_err(err)?;
     tx.execute_batch(SORT_AVAILABILITY_TRIGGERS_SQL)
         .map_err(err)?;
+    let marker = format!("{source}:{}", installed_sort_availability_fingerprint(&tx)?);
     tx.execute(
         "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        [SORT_AVAILABILITY_TRIGGERS_MARKER, expected.as_str()],
+        [SORT_AVAILABILITY_TRIGGERS_MARKER, marker.as_str()],
     )
     .map_err(err)?;
     tx.commit().map_err(err)?;
@@ -11326,10 +11347,9 @@ mod tests {
         // Fresh profile: triggers created and hash stored.
         Store::open(&path).unwrap();
         let conn = Connection::open(&path).unwrap();
-        assert_eq!(
-            marker(&conn, SORT_AVAILABILITY_TRIGGERS_MARKER).as_deref(),
-            Some(expected.as_str())
-        );
+        assert!(marker(&conn, SORT_AVAILABILITY_TRIGGERS_MARKER)
+            .unwrap()
+            .starts_with(&format!("{expected}:")));
         let baseline = trigger_sql(&conn);
         for name in SORT_AVAILABILITY_TRIGGER_NAMES {
             assert!(baseline.iter().any(|(n, _)| n == name), "{name}");
@@ -11352,10 +11372,9 @@ mod tests {
         .unwrap();
         Store::open(&path).unwrap();
         assert_eq!(SCHEMA_TRIGGER_REBUILDS.with(|c| c.get()), rebuilds + 1);
-        assert_eq!(
-            marker(&conn, SORT_AVAILABILITY_TRIGGERS_MARKER).as_deref(),
-            Some(expected.as_str())
-        );
+        assert!(marker(&conn, SORT_AVAILABILITY_TRIGGERS_MARKER)
+            .unwrap()
+            .starts_with(&format!("{expected}:")));
         assert_eq!(trigger_sql(&conn), baseline);
 
         // A manually dropped trigger is recreated even with a matching hash.
