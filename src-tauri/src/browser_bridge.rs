@@ -836,30 +836,7 @@ impl BrowserBridge {
             token: token.clone(),
         })
         .map_err(|e| e.to_string())?;
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let pending = data_dir.join(format!("browser-bridge-{}.tmp", uuid::Uuid::new_v4()));
-        let mut file = options.open(&pending).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))
-                .map_err(|e| e.to_string())?;
-        }
-        file.write_all(&bytes).map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
-        drop(file);
-        // Same-directory rename publishes a complete discovery file with restrictive permissions.
-        #[cfg(windows)]
-        if discovery.exists() {
-            std::fs::remove_file(&discovery).map_err(|e| e.to_string())?;
-        }
-        std::fs::rename(&pending, &discovery).map_err(|e| e.to_string())?;
+        let discovery_for_write = discovery.clone();
         let (tx, rx) = oneshot::channel();
         let bridge = Arc::new(Self {
             app,
@@ -908,6 +885,42 @@ impl BrowserBridge {
                         let _ = rx.await;
                     })
                     .await;
+            }
+        });
+        // The listener is already bound, so connections queue until serving
+        // starts. The fsync-bound discovery publish runs off the setup path;
+        // the file still appears atomically via same-directory rename.
+        std::thread::spawn(move || {
+            let discovery = discovery_for_write;
+            let result = (|| -> Result<(), String> {
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                let pending = data_dir.join(format!("browser-bridge-{}.tmp", uuid::Uuid::new_v4()));
+                let mut file = options.open(&pending).map_err(|e| e.to_string())?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                        .map_err(|e| e.to_string())?;
+                }
+                file.write_all(&bytes).map_err(|e| e.to_string())?;
+                file.sync_all().map_err(|e| e.to_string())?;
+                drop(file);
+                // Same-directory rename publishes a complete discovery file with restrictive permissions.
+                #[cfg(windows)]
+                if discovery.exists() {
+                    std::fs::remove_file(&discovery).map_err(|e| e.to_string())?;
+                }
+                std::fs::rename(&pending, &discovery).map_err(|e| e.to_string())?;
+                Ok(())
+            })();
+            if let Err(error) = result {
+                log::warn!("Could not publish the browser bridge discovery file: {error}");
             }
         });
         Ok(bridge)

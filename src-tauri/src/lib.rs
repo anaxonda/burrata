@@ -11357,8 +11357,28 @@ pub fn run() {
             discovery.set_remote_service(remote_playlists.clone());
             automation.set_remote_service(remote_playlists.clone());
             startup_mark("automation_endpoint.begin");
-            automation.set_base_url(&browser.base_url()).map_err(std::io::Error::other)?;
-            startup_mark("automation_endpoint.registered");
+            // The listener is already bound. Writing the owner-only discovery files
+            // is fsync-bound (~1 s on a loaded disk), so it runs off the setup
+            // path; the files are only published after the endpoint is listening.
+            {
+                let automation = automation.clone();
+                let base_url = browser.base_url();
+                let thread_started = startup_started;
+                let spawned = std::thread::Builder::new()
+                    .name("automation-discovery".into())
+                    .spawn(move || {
+                        match automation.set_base_url(&base_url) {
+                            Ok(()) => {
+                                if startup_trace {
+                                    eprintln!("[startup] phase=automation_endpoint.registered elapsed_ms={}", thread_started.elapsed().as_millis());
+                                }
+                            }
+                            Err(error) => log::error!("Could not publish the automation discovery files: {error}"),
+                        }
+                    });
+                spawned.map_err(std::io::Error::other)?;
+            }
+            startup_mark("automation_endpoint.dispatched");
             local_audio.set_base_url(browser.base_url());
             subsonic.set_base_url(browser.base_url());
             jellyfin.set_base_url(browser.base_url());
