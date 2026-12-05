@@ -392,3 +392,36 @@ record is retained. A fixed-size seen-ID filter rejects reuse of evicted IDs for
 retry from restarting playback. The filter may conservatively reject a fresh UUID
 as unknown/expired; generate a new UUID in that case. Status records and the
 frontend retry outbox are process/session state, not durable jobs.
+
+## Command-line client (`burrata-cli`)
+
+`burrata-cli` is a thin client for the same local automation endpoint the MCP
+tools use. It reads the owner-only discovery file (`automation.json`, or
+`automation-read.json` with `--read-only`) from the app data directory
+(`--data-dir DIR` or `BURRATA_DATA_DIR`; default `org.burrata.discovery` under
+the platform data dir), connects only to loopback `http` URLs, and never prints
+the token. If the app is not running it exits non-zero with
+"Burrata is not running or automation is disabled".
+
+Build: `cargo build -p burrata-cli --release` (a workspace member, not a default member).
+
+```sh
+burrata-cli tools                       # name + one-line description
+burrata-cli call search_library --json '{"query":"can","limit":5}'
+burrata-cli call set_volume --arg volume=0.3 --raw
+burrata-cli status                      # get_app_status detail=summary
+burrata-cli now                         # status, track, artist, position
+burrata-cli play | pause
+burrata-cli queue --limit 20
+burrata-cli search "pink floyd"
+burrata-cli history --artist Can --limit 10
+burrata-cli volume 40                   # 0-100
+burrata-cli --read-only status
+```
+
+`--arg key=value` parses the value as JSON when possible, otherwise as a
+string, and overrides keys from `--json`. Output is pretty JSON; `--raw` gives
+compact JSON. `next`/`prev` map to tools that this build does not expose, so
+they fail with a clear message until such tools exist. With the read-only
+credential, control tools are denied by the app, and `now` falls back to the
+status summary.

@@ -1,5 +1,5 @@
 [workspace]
-members = ["src-tauri", "crates/burrata-core"]
+members = ["src-tauri", "crates/burrata-core", "crates/burrata-cli"]
 default-members = ["src-tauri"]
 resolver = "2"
 exclude = [
