@@ -24,16 +24,46 @@ function artistKey(artist: ArtistRef) {
   return `${artist.provider}:${artist.id}`;
 }
 
-type Entry = { release: ArtistReleaseRef; year: number; reissue: boolean };
+// Matches the generic title exclusions used by catalog artist corroboration.
+const genericTitles = new Set([
+  "intro", "outro", "interlude", "live", "live album", "remix", "remixes", "greatest hits",
+  "best of", "the best of", "grandes exitos", "lo mejor", "collection", "untitled", "demo", "demos",
+  "single", "singles", "ep", "album", "track", "bonus", "bonus track", "hidden track", "instrumental",
+  "self titled", "eponymous", "mixtape", "mixtapes", "compilation", "anthology", "skit", "prelude", "reprise",
+]);
+const subtitleSeparator = /:|\s+-\s+/u;
+const numberedSubtitle = /\b(?:vol|volume|part|pt|disc|ii|2)\b/i;
 
-export function linkedAlbumEditionProofs(releases: readonly ArtistReleaseRef[], artists: readonly ArtistRef[]): Map<string, string> {
+type Entry = { release: ArtistReleaseRef; year: number; reissue: boolean; linkedCredit: boolean };
+type Bucket = { entries: Entry[]; title: string; subtitleBase: string | undefined; hasSubtitleMatch: boolean };
+
+function sameMusicBrainzGroup(left: ArtistReleaseRef, right: ArtistReleaseRef) {
+  return Boolean(left.releaseGroupId && left.releaseGroupId === right.releaseGroupId
+    && left.release.provider === "musicbrainz" && right.release.provider === "musicbrainz");
+}
+
+function matchingSubtitle(base: string, left: Entry, right: Entry) {
+  if (!left.linkedCredit || !right.linkedCredit || left.year !== right.year) return false;
+  const a = left.release.trackCount;
+  const b = right.release.trackCount;
+  if (a != null && b != null) return a === b;
+  return sameMusicBrainzGroup(left.release, right.release)
+    || (base.includes(" ") && !genericTitles.has(base));
+}
+
+export function linkedAlbumEditionProofs(
+  releases: readonly ArtistReleaseRef[], artists: readonly ArtistRef[], artistNames: readonly string[] = [],
+): Map<string, string> {
   const linked = new Set(artists.map(artistKey));
+  const linkedNames = new Set(artistNames.map(foldedTitle).filter(Boolean));
   const result = new Map<string, string>();
-  if (linked.size < 2) return result;
-  const buckets = new Map<string, Entry[][]>();
+  if (!linked.size) return result;
+  const buckets = new Map<string, Map<string, Bucket[]>>();
   for (const release of releases) {
-    const performer = release.credits.find(credit => credit.artist)?.artist;
-    if (performer && !linked.has(artistKey(performer))) continue;
+    const referencedCredits = release.credits.flatMap(({ artist }) => artist ? [artist] : []);
+    const linkedId = referencedCredits.some(artist => linked.has(artistKey(artist)));
+    const linkedCredit = linkedId || release.credits.some(credit => !credit.artist && linkedNames.has(foldedTitle(credit.name)));
+    if (referencedCredits.length && !linkedCredit) continue;
     const dateYear = Number(release.releaseDate?.slice(0, 4)) || 0;
     const year = release.year || dateYear;
     if (!year) continue;
@@ -44,21 +74,50 @@ export function linkedAlbumEditionProofs(releases: readonly ArtistReleaseRef[], 
     const compilation = /\bcompilation\b/i.test(types);
     const type = compilation ? "album" : release.primaryType?.toLowerCase() || (/\b(?:single|ep)\b/i.exec(release.format ?? "")?.[0].toLowerCase() ?? "album");
     const version = /\blive\b/i.test(`${release.title} ${types}`) ? "live" : "studio";
-    const groupKey = JSON.stringify([normalized, type, compilation, version]);
-    const groups = buckets.get(groupKey) ?? [];
+    const separator = subtitleSeparator.exec(title);
+    const subtitleBase = separator && !numberedSubtitle.test(title.slice(separator.index + separator[0].length))
+      ? foldedTitle(title.slice(0, separator.index)) : undefined;
+    const groupKey = JSON.stringify([type, compilation, version]);
+    const byTitle = buckets.get(groupKey) ?? new Map<string, Bucket[]>();
+    const groups = byTitle.get(normalized) ?? [];
     const reissue = /\breissue\b/i.test(label) || Boolean(dateYear && release.year && dateYear !== release.year);
-    let group = groups.find(items => items.every(item => item.year === year || (
-      Math.abs(item.year - year) === 1 && item.reissue !== reissue)));
-    if (!group) groups.push(group = []);
+    let group = groups.find(bucket => bucket.entries.every(item =>
+      item.year === year || (Math.abs(item.year - year) === 1 && item.reissue !== reissue)));
+    if (!group) {
+      group = { entries: [], title: normalized, subtitleBase, hasSubtitleMatch: false };
+      groups.push(group);
+    } else if (group.subtitleBase !== subtitleBase) {
+      group.subtitleBase = undefined;
+    }
     // Track-count disagreements stay in the edition selector. This proof never
     // combines the tracks or asserts that two editions are interchangeable.
-    group.push({ release, year, reissue });
-    buckets.set(groupKey, groups);
+    group.entries.push({ release, year, reissue, linkedCredit });
+    byTitle.set(normalized, groups);
+    buckets.set(groupKey, byTitle);
   }
-  for (const groups of buckets.values()) {
-    for (const items of groups) {
-      if (new Set(items.map(item => item.release.release.provider)).size < 2) continue;
-      const proof = `discography:${items.map(item => item.release.sourceUrl).sort()[0]}`;
+  for (const byTitle of buckets.values()) {
+    const groups = [...byTitle.values()].flat();
+    const joined = new Set<Bucket>();
+    for (const group of groups) {
+      if (!group.subtitleBase || group.hasSubtitleMatch || joined.has(group)) continue;
+      const bases = byTitle.get(group.subtitleBase) ?? [];
+      const base = bases.find(candidate => candidate !== group && !candidate.hasSubtitleMatch && !joined.has(candidate)
+        && candidate.entries.every(left => group.entries.every(right => matchingSubtitle(candidate.title, left, right))));
+      if (!base) continue;
+      // A subtitle proof can join two MusicBrainz anchors, but must not
+      // also collapse different MusicBrainz releases of either exact title.
+      if ([base, group].some(item => new Set(item.entries
+        .filter(({ release }) => release.release.provider === "musicbrainz")
+        .map(({ release }) => release.releaseGroupId ?? release.release.id)).size > 1)) continue;
+      base.entries.push(...group.entries);
+      base.hasSubtitleMatch = true;
+      joined.add(group);
+    }
+    for (const group of groups) {
+      if (joined.has(group)) continue;
+      const items = group.entries;
+      if (!group.hasSubtitleMatch && (linked.size < 2 || new Set(items.map(item => item.release.release.provider)).size < 2)) continue;
+      const proof = `${group.hasSubtitleMatch ? "discography-subtitle" : "discography"}:${items.map(item => item.release.sourceUrl).sort()[0]}`;
       for (const item of items) result.set(item.release.sourceUrl, proof);
     }
   }

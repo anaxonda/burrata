@@ -1,3 +1,5 @@
+export const DISPLAY_LINKED_ARTIST_CREDIT = Symbol("display linked artist credit");
+
 import type { ArtistSearchResult } from "./artist-types";
 
 function isLatin(name: string): boolean {

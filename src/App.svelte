@@ -9764,7 +9764,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     initialSection: artistSection, scrollRestore: artistScrollRestore, restoringNavigationSnapshot: restoringNativeArtistSnapshot,
     onScroll: (position: number) => artistScroll = position,
     onSectionChange: (section: string) => { if (artistSection !== section) { rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); } artistSection = section as typeof artistSection; },
-    onArtistSelected: (artist: ArtistRef | null, name?: string, recordRoute = true) => { if (activeArtistRef?.id === artist?.id && activeArtistRef?.provider === artist?.provider) { if (name && !activeArtistName) activeArtistName = name; return; } if (recordRoute) rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); activeArtistRef = artist; linkedArtistRefs = []; if (name) activeArtistName = name; },
+    onArtistSelected: (artist: ArtistRef | null, name?: string, recordRoute = true) => { if (activeArtistRef?.id === artist?.id && activeArtistRef?.provider === artist?.provider) { if (name && !activeArtistName) activeArtistName = name; return; } if (recordRoute) rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); activeArtistRef = artist; linkedArtistRefs = []; activeArtistName = name ?? ""; },
     localTracks: [], onLoadLocalAssetsPage: getArtistLocalAssetsPage,
     searchArtists, getArtistProfile: getArtistPageProfile, getArtistReleases, getReleaseEditions, getReleaseTracks, getArtistTracks, getArtistTopTracks,
     onCancelBandcampReads: () => bandcampArtistReads.cancelAll(),

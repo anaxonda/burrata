@@ -20,7 +20,7 @@
   import ArtworkImage from "./ArtworkImage.svelte";
   import ArtistBanner from "./ArtistBanner.svelte";
   import { linkedAlbumEditionProofs, sharedAlbumArtwork, splitAlbumEdition } from "./lib/shared-discography";
-  import { artistDisplayName } from "./lib/artist-display-name";
+  import { artistDisplayName, DISPLAY_LINKED_ARTIST_CREDIT } from "./lib/artist-display-name";
   import ProviderLogo from "./ProviderLogo.svelte";
   import { dismissDetails } from "./lib/dismiss-details";
 
@@ -37,7 +37,7 @@
   } from "./lib/artist-types";
   import ArtistIdentityChip from "./ArtistIdentityChip.svelte";
   import { artistCorroborationSeed, corroborationMatchesRoute, evidenceTooltip, identityProviders, type ArtistCorroboration, type ArtistOverrideDecision, type ArtistOverrides } from "./lib/artist-corroboration";
-  import { onMount, onDestroy, tick, untrack } from "svelte";
+  import { onMount, onDestroy, setContext, tick, untrack } from "svelte";
   import { providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
 
   let {
@@ -110,7 +110,17 @@
   let searchHasMore = $state(false);
   let selectedArtist = $state<ArtistSearchResult | null>(null);
   let profile = $state<ArtistProfile | null>(null);
+  let primaryReleaseUnavailable = $state(false);
   let lastfmRetryGeneration = $state<number>();
+  function displayLinkedCredit(name: string, artist?: ArtistRef | null): string {
+    if (!selectedArtist) return name;
+    const { name: alias, original } = artistDisplayName({ ...selectedArtist, sortName: undefined }, profile?.aliases, navigator.language);
+    if (name !== original) return name;
+    if (artist && ![selectedArtist.artist, ...supplementalArtists].some(linked =>
+      linked.provider === artist.provider && linked.id === artist.id)) return name;
+    return alias;
+  }
+  setContext(DISPLAY_LINKED_ARTIST_CREDIT, displayLinkedCredit);
   const bandcampLabel = $derived(selectedArtist?.artist.provider === "bandcamp" && selectedArtist.artistType === "Label");
   type TopProvider = "youtube-music" | "spotify" | "lastfm";
   let topChoice = $state<TopProvider | null>(null);
@@ -482,9 +492,18 @@
     };
   });
 
+  function discogsAppearance(item: ArtistReleaseRef, artist: ArtistRef | undefined): boolean {
+    if (item.release.provider !== "discogs") return false;
+    if (artist && item.credits.some(credit => /^main$/i.test(credit.role)
+      && credit.artist?.provider === artist.provider && credit.artist.id === artist.id)) return false;
+    return item.credits.some(credit => /^(?:appearance|trackappearance|unofficialrelease|producer)$/i.test(credit.role)
+      || /^various(?: artists)?$/i.test(credit.name));
+  }
+
   const combinedReleaseItems = $derived(dedupeReleases([
     ...(releases?.items ?? []).filter(item => {
       const provider = item.release.provider;
+      if (discogsAppearance(item, selectedArtist?.artist.provider === "discogs" ? selectedArtist.artist : supplementalArtists.find(ref => ref.provider === "discogs"))) return false;
       if (provider === selectedArtist?.artist.provider) return true;
       const source = releases?.sourceCoverage.find(coverage => coverage.provider === provider);
       const ref = source?.sourceUrl ? linkedCatalogArtist({ url: source.sourceUrl, label: provider }) : null;
@@ -495,7 +514,7 @@
     }),
     ...supplementalArtists.flatMap(artist => {
       const items = linkedReleasePages[artistCatalogKey(artist)]?.items ?? [];
-      if (artist.provider !== "bandcamp") return items;
+      if (artist.provider !== "bandcamp") return items.filter(item => !discogsAppearance(item, artist));
       if (items.some(item => item.label)) return [];
       return items.filter(item => item.credits.some(credit => {
         const agreement = compareArtistNames(credit.name, selectedArtist?.name);
@@ -626,6 +645,7 @@
       lastInitialSection = initialSection;
       section = initialSection;
     }
+    const incomingArtistName = artistName?.trim() ?? "";
     const artistKey = initialArtistRef ? `${initialArtistRef.provider}:${initialArtistRef.id}` : null;
     const artistChanged = artistKey !== lastInitialArtistKey;
     if (artistChanged) {
@@ -641,13 +661,16 @@
       }
     }
     if (initialArtistRef && (selectedArtist?.artist.provider !== initialArtistRef.provider || selectedArtist?.artist.id !== initialArtistRef.id)) {
-      void openArtist({ artist: initialArtistRef, name: artistName?.trim() || activeTrack?.artist || "", sourceUrl: artistCatalogUrl(initialArtistRef) });
+      const previousName = lastInitialArtistName;
+      lastInitialArtistName = incomingArtistName;
+      const name = selectedArtist && (incomingArtistName === previousName || incomingArtistName === selectedArtist.name)
+        ? "" : incomingArtistName || (!selectedArtist ? activeTrack?.artist ?? "" : "");
+      void openArtist({ artist: initialArtistRef, name, sourceUrl: artistCatalogUrl(initialArtistRef) });
       return;
     }
     if (initialSectionChanged && profile && (initialSection === "releases" || initialSection === "tracks")) {
       void loadSection(initialSection);
     }
-    const incomingArtistName = artistName?.trim() ?? "";
     if (incomingArtistName !== lastInitialArtistName) {
       lastInitialArtistName = incomingArtistName;
       if (incomingArtistName && !initialArtistRef && incomingArtistName !== query.trim()) {
@@ -825,6 +848,47 @@
     });
   }
 
+  function musicBrainzReleaseUnavailable(page: ArtistReleasePage): boolean {
+    return page.sourceCoverage.some(source => source.provider === "musicbrainz" && source.status === "unavailable");
+  }
+
+  async function readArtistReleasePage(artist: ArtistRef, cursor: string | null | undefined, generation: number, previouslyFailed = false) {
+    if (artist.provider !== "musicbrainz") return getArtistReleases(artist, cursor);
+    const read = async () => {
+      const page = await getArtistReleases(artist, cursor);
+      if (musicBrainzReleaseUnavailable(page)) throw new Error("MusicBrainz releases unavailable.");
+      return page;
+    };
+    const retry = async () => {
+      await new Promise<void>(resolve => setTimeout(resolve, 2000));
+      if (generation !== requestGeneration) throw new Error("Artist route changed.");
+      return read();
+    };
+    if (previouslyFailed) return retry();
+    return read().catch(retry);
+  }
+
+  async function loadPrimaryMusicBrainzReleases(artist: ArtistRef, generation: number, previouslyFailed = false) {
+    primaryReleaseUnavailable = false;
+    try {
+      await fetchReleasePage(artist, releases?.nextCursor ?? null, generation, previouslyFailed);
+    } catch {
+      if (generation === requestGeneration) primaryReleaseUnavailable = true;
+    }
+  }
+
+  async function retryPrimaryReleases() {
+    if (!selectedArtist || busy) return;
+    const generation = requestGeneration;
+    busy = true;
+    try {
+      await loadPrimaryMusicBrainzReleases(selectedArtist.artist, generation);
+      if (generation === requestGeneration && !supplementalArtists.length) await completeReleaseOrder(generation);
+    } finally {
+      if (generation === requestGeneration) busy = false;
+    }
+  }
+
   async function loadLinkedReleasePage(artist: ArtistRef, cursor: string | null = null) {
     const generation = requestGeneration;
     const key = artistCatalogKey(artist);
@@ -838,7 +902,7 @@
     linkedReleaseLoading[key] = true;
     linkedReleaseErrors[key] = "";
     try {
-      const page = await getArtistReleases(artist, cursor);
+      const page = await readArtistReleasePage(artist, cursor, generation);
       if (generation !== requestGeneration) return;
       const restorePosition = preserveReleasePosition();
       linkedReleasePages[key] = {
@@ -854,14 +918,14 @@
     }
   }
 
-  async function fetchReleasePage(artist: ArtistRef, cursor: string | null | undefined, generation: number): Promise<ArtistReleasePage> {
+  async function fetchReleasePage(artist: ArtistRef, cursor: string | null | undefined, generation: number, previouslyFailed = false): Promise<ArtistReleasePage> {
     const key = `${generation}:${artist.provider}:${artist.id}:${cursor ?? "first"}`;
     const existing = releasePageLoads.get(key);
     if (existing) return existing;
     let task!: Promise<ArtistReleasePage>;
     task = (async () => {
       try {
-        const page = await getArtistReleases(artist, cursor);
+        const page = await readArtistReleasePage(artist, cursor, generation, previouslyFailed);
         if (generation === requestGeneration) {
           if (cursor == null && releases) {
             // A profile may return its compact index while this independent
@@ -944,7 +1008,8 @@
   const editionPairKey = (a: ArtistReleaseRef, b: ArtistReleaseRef) => [a.sourceUrl, b.sourceUrl].sort().join("\0");
   const editionOptions = $derived({ allowUnspecifiedReleaseType: groupUnspecifiedReleaseTypes });
   const linkedEditionProofs = $derived(linkedAlbumEditionProofs(combinedReleaseItems,
-    selectedArtist && sharedDiscography ? [selectedArtist.artist, ...supplementalArtists] : []));
+    selectedArtist && sharedDiscography ? [selectedArtist.artist, ...supplementalArtists] : [],
+    selectedArtist ? [selectedArtist.name, ...(profile?.aliases ?? []), ...(selectedArtist.nameAliases ?? []).map(alias => alias.name)] : []));
 
   function releaseIdentity(item: ArtistReleaseRef, additionalProofs: string[] = []) {
     const titleYear = linkedEditionProofs.get(item.sourceUrl);
@@ -1474,6 +1539,7 @@
     onArtistSelected?.(artist.artist, artist.name, recordRoute);
     const generation = advanceRequestGeneration();
     busy = true; error = ""; review = null;
+    primaryReleaseUnavailable = false;
     resetLinkedReleases();
     loadingReleaseOrder = false;
     releaseTrackCache = {}; releaseEditionPages = {}; loadingReleaseEditions = {}; releaseEditionErrors = {}; loadingRelease = {}; releaseLoadErrors = {}; expandedEditionUrl = ""; editionByGroup = {};
@@ -1504,7 +1570,15 @@
       if (bandcampLabel || (result.artist.artist.provider === "bandcamp" && section === "overview")) section = "releases";
       if (section === "releases" || section === "tracks") await loadSection(section);
       if (section === "local" && onLoadLocalAssetsPage) resetLocalArtistQuery();
-    } catch (cause) { if (generation === requestGeneration) error = friendlyProfileError(cause, artist); }
+    } catch (cause) {
+      if (generation === requestGeneration) {
+        if (artist.artist.provider === "musicbrainz" && section === "releases") {
+          await loadPrimaryMusicBrainzReleases(artist.artist, generation);
+        } else {
+          error = friendlyProfileError(cause, artist);
+        }
+      }
+    }
     finally {
       if (generation === requestGeneration) {
         initialTrackRead = undefined;
@@ -1567,8 +1641,9 @@
     const generation = requestGeneration;
     busy = true; error = "";
     try {
-      if (next === "releases" && !releases) {
-        await fetchReleasePage(selectedArtist.artist, null, generation);
+      if (next === "releases" && (!releases || musicBrainzReleaseUnavailable(releases))) {
+        if (selectedArtist.artist.provider === "musicbrainz") await loadPrimaryMusicBrainzReleases(selectedArtist.artist, generation, Boolean(releases));
+        else await fetchReleasePage(selectedArtist.artist, null, generation);
       }
       if ((next === "tracks" || next === "overview") && (!tracks || (!tracks.items.length && tracks.warnings.length))) {
         const artist = selectedArtist.artist;
@@ -1626,7 +1701,12 @@
       await fetchReleasePage(artist, releases.nextCursor, generation);
       if (generation !== requestGeneration) return;
       if (!supplementalArtists.length) await completeReleaseOrder(generation);
-    } catch (cause) { if (generation === requestGeneration) error = message(cause); }
+    } catch (cause) {
+      if (generation === requestGeneration) {
+        if (artist.provider === "musicbrainz") primaryReleaseUnavailable = true;
+        else error = message(cause);
+      }
+    }
     finally { if (generation === requestGeneration) busy = false; }
   }
 
@@ -1762,7 +1842,9 @@
   {/if}
   {#if searchWarnings.length}<p class="notice">Some catalog results are unavailable.</p>{/if}
 
-  {#if !selectedArtist}
+  {#if initialArtistRef && selectedArtist && artistCatalogKey(initialArtistRef) !== artistCatalogKey(selectedArtist.artist)}
+    <p class="muted" role="status">Loading artist…</p>
+  {:else if !selectedArtist}
     <div class="results" aria-live="polite">
       {#each results as result (result.artist.provider + result.artist.id)}
         {@const display = artistDisplayName(result, [], navigator.language)}
@@ -1972,7 +2054,7 @@
           ...(displayEdition.artworkUrls ?? []), ...group.editions.flatMap(edition => edition.artworkUrls ?? []), ...artworkSources,
         ]) : artworkSources}
         <CompactAlbumCard class="release-card" ownershipVisibility={{ key: release.sourceUrl, observe: ownershipVisibility.observe }} layout={discographyLayout} title={displayTitle}
-          artist={release.credits.map((credit, index) => credit.name + (index < release.credits.length - 1 ? credit.joinPhrase || ", " : "")).join("") || selectedArtist.name}
+          artist={release.credits.map((credit, index) => displayLinkedCredit(credit.name, credit.artist) + (index < release.credits.length - 1 ? credit.joinPhrase || ", " : "")).join("") || displayLinkedCredit(selectedArtist.name, selectedArtist.artist)}
           artwork={rowArtwork} expanded={expandedRelease === group.key} loading={Boolean(loadingRelease[release.sourceUrl])}
           playDisabled={!getReleaseTracks || !onPlayTrack || !canUseReleasePlayback(playEdition)} onPlay={() => void playRelease(playEdition)}
           onTracks={() => void toggleRelease(group)}>
@@ -2075,8 +2157,11 @@
         </CompactAlbumCard>
       {/each}</div>
       {#if combinedReleaseItems.length && !releaseGroups.length}<p class="muted">No loaded releases match these filters. <button class="secondary" onclick={() => { releaseQuery = ""; releaseFilter = "All"; }}>Clear filters</button></p>{/if}
+      {#if primaryReleaseUnavailable}
+        <p class="muted">Some releases couldn't load · <button type="button" onclick={() => void retryPrimaryReleases()}>Retry</button></p>
+      {/if}
       <div class="release-pagination" role="group" aria-label="Discography source pages">
-        {#if releases?.nextCursor && (releaseProvider === "All sources" || releaseProvider === releases.artist.provider || releases.sourceCoverage.some(coverage => coverage.provider === releaseProvider))}
+        {#if !primaryReleaseUnavailable && releases?.nextCursor && (releaseProvider === "All sources" || releaseProvider === releases.artist.provider || releases.sourceCoverage.some(coverage => coverage.provider === releaseProvider))}
           <button class="secondary" onclick={() => void moreReleases()} disabled={busy}>{releases.warnings.length ? "Retry" : "Load more"}{supplementalArtists.length ? ` ${providerLabel(releases.artist.provider)}` : ""} releases</button>
         {/if}
         {#each supplementalArtists as artist (artistCatalogKey(artist))}
@@ -2085,13 +2170,15 @@
           {#if releaseProvider === "All sources" || releaseProvider === artist.provider}
             {#if linkedReleaseLoading[key] && !corroborateArtist}
               <span class="muted" role="status">Loading {providerLabel(artist.provider)} releases…</span>
+            {:else if !linkedReleaseLoading[key] && linkedReleaseErrors[key] && artist.provider === "musicbrainz"}
+              <span class="muted">Some releases couldn't load · <button type="button" onclick={() => void loadLinkedReleasePage(artist, cursor)}>Retry</button></span>
             {:else if !linkedReleaseLoading[key] && (linkedReleaseErrors[key] || cursor)}
               <button class="secondary" onclick={() => void loadLinkedReleasePage(artist, cursor)}>{linkedReleaseErrors[key] ? "Retry" : "Load more"} {providerLabel(artist.provider)} releases</button>
             {/if}
           {/if}
         {/each}
       </div>
-      {#if !combinedReleaseItems.length && !busy && !Object.values(linkedReleaseLoading).some(Boolean)}<p class="muted">No releases are available from the linked catalogs.</p>{/if}
+      {#if !combinedReleaseItems.length && !busy && !primaryReleaseUnavailable && !Object.values(linkedReleaseLoading).some(Boolean)}<p class="muted">No releases are available from the linked catalogs.</p>{/if}
     {:else if section === "tracks"}
       <form class="catalog-controls" aria-label="Artist catalog search" onsubmit={(event) => { event.preventDefault(); void searchCatalogTracks(catalogTrackInput.trim()); }}>
         <input bind:value={catalogTrackInput} maxlength="120" placeholder="Song title" aria-label="Song title" />

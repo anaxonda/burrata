@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
+// @ts-expect-error Use the browser store runtime with the Svelte test mount.
+import { fromStore, writable } from "../node_modules/svelte/src/store/index-client.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ArtistProfile, ArtistRef, ArtistReleasePage, ArtistReleaseRef, ArtistSearchResult } from "./lib/artist-types";
 import type { Track } from "./lib/types";
@@ -33,17 +35,17 @@ function profile(result: ArtistSearchResult, page = emptyReleasePage(result.arti
 let destroy: (() => void) | undefined;
 let snapshotInstance: {captureNavigationSnapshot:(key:string)=>string;restoreNavigationSnapshot:(key:string)=>Promise<void>};
 afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; vi.restoreAllMocks(); vi.useRealTimers(); });
-async function settle() { for (let i = 0; i < 10; i++) await Promise.resolve(); await tick(); }
+async function settle() { for (let i = 0; i < 20; i++) await Promise.resolve(); await tick(); }
 function render(props: Record<string, unknown>) {
   const target = document.createElement("div"); document.body.append(target);
-  const instance = mount(ArtistPage, { target, props: {
+  const instance = mount(ArtistPage, { target, props: Object.defineProperties({
     activeTrack: null, localTracks: [], searchArtists: vi.fn(async () => ({ query: "", page: 1, pageSize: 25, hasMore: false, results: [], warnings: [] })),
     getArtistProfile: vi.fn(async (ref: { id: string }) => profile(artist(ref.id))),
     getArtistReleases: vi.fn(async (ref: { id: string }) => emptyReleasePage(ref.id)),
     getArtistTracks: vi.fn(async (ref: { id: string }) => ({ artist: ref, items: [], source: "MusicBrainz", warnings: [] })),
     getArtistCollaborations: vi.fn(async (ref: { id: string }) => ({ artist: ref, items: [], sourceCoverage: [], warnings: [] })),
-    resolveRecordingMetadata: vi.fn(), onApplyMetadata: vi.fn(), ...props,
-  } as never });
+    resolveRecordingMetadata: vi.fn(), onApplyMetadata: vi.fn(),
+  }, Object.getOwnPropertyDescriptors(props)) as never });
   snapshotInstance=instance;
   destroy = () => unmount(instance);
   return target;
@@ -98,6 +100,183 @@ describe("ArtistPage", () => {
     shared.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click();
     await settle();
     expect(getReleaseTracks).toHaveBeenCalledWith(primary, ref.artist, expect.any(AbortSignal));
+  });
+
+  it("merges the composer-first Tchaikovsky edition across three providers", async () => {
+    const ref = artist("trifonov-classical", "Daniil Trifonov");
+    const spotify = { provider: "spotify", id: "0123456789012345678901" } as const;
+    const youtube = { provider: "youtube-music", id: "UCaaaaaaaaaaaaaaaaaaaaaa" } as const;
+    const monochrome = { provider: "monochrome", id: "12345" } as const;
+    const composer = { name: "Pyotr Ilyich Tchaikovsky", artist: { provider: "musicbrainz" as const, id: "tchaikovsky" },
+      role: "composer", sourceUrl: ref.sourceUrl };
+    const performer = { name: ref.name, artist: ref.artist, role: "performer", sourceUrl: ref.sourceUrl };
+    const title = "Tchaikovsky: The Sleeping Beauty; Children's Album; Piano Sonata, Op. 80; Theme and Variations, Op. 19/6";
+    const edition = (source: ArtistRef, id: string, credits: ArtistReleaseRef["credits"]) => ({
+      ...release(id, title, `https://fixture.test/${id}`, "Album"), release: { provider: source.provider, id },
+      year: 2025, trackCount: 53, credits,
+    });
+    const unrelated = edition(monochrome, "other-performer", [composer]);
+    const items = {
+      spotify: [edition(spotify, "spotify-classical", [performer, composer])],
+      "youtube-music": [edition(youtube, "youtube-classical", [performer])],
+      monochrome: [edition(monochrome, "monochrome-classical", [composer, performer]), unrelated],
+    };
+    const target = render({
+      initialArtistRef: ref.artist, linkedArtistRefs: [spotify, youtube, monochrome], initialSection: "releases",
+      getArtistProfile: async () => profile(ref),
+      getArtistReleases: async (source: ArtistRef) => ({
+        ...emptyReleasePage(source.id, items[source.provider as keyof typeof items] ?? []), artist: source,
+      }),
+    });
+    await settle();
+    const rows = [...target.querySelectorAll(".release-card")];
+    expect(rows).toHaveLength(2);
+    const joined = rows.find(row => row.querySelector('[aria-label="Album sources"]'))!;
+    expect(joined.querySelectorAll('[aria-label="Album sources"] [role="img"]')).toHaveLength(3);
+    const urls = JSON.parse(joined.querySelector("[data-release-editions]")!.getAttribute("data-release-editions")!);
+    expect(urls).toContain(items.monochrome[0].sourceUrl);
+    expect(urls).not.toContain(unrelated.sourceUrl);
+  });
+
+  it.each([
+    ["Destination Rachmaninov", "The Piano Concertos, Paganini Rhapsody, Transcriptions", undefined, undefined, 1],
+    ["Greatest Hits", "Vol. 2", 20, 20, 2],
+    ["Greatest Hits", "The Collection", undefined, undefined, 2],
+    ["Destination Rachmaninov", "The Piano Concertos", 20, 21, 2],
+    ["Destination Rachmaninov", "The Piano Concertos", 20, 20, 1],
+  ] as const)("groups MusicBrainz subtitle variants only with compatible evidence (%s: %s)", async (base, subtitle, a, b, count) => {
+    const ref = { ...artist("00000000-0000-4000-8000-000000000001", "Даниил Трифонов"),
+      nameAliases: [{ name: "Daniil Trifonov", locale: "en", primary: true }] };
+    const performer = { name: ref.name, artist: ref.artist, role: "performer", sourceUrl: ref.sourceUrl };
+    const unrelated = { name: "Рахманинов", artist: { provider: "musicbrainz" as const, id: "rachmaninov" },
+      role: "composer", sourceUrl: ref.sourceUrl };
+    const first = { ...release("base", base, "https://musicbrainz.org/release-group/base", "Album"),
+      releaseGroupId: "base", credits: [performer, unrelated], year: 2023, trackCount: a };
+    const second = { ...release("subtitle", `${base}: ${subtitle}`, "https://musicbrainz.org/release-group/subtitle", "Album"),
+      releaseGroupId: "subtitle", credits: [performer], year: 2023, trackCount: b };
+    const page = emptyReleasePage(ref.artist.id, [first, second]);
+    const track: Track = { id: "classical-track", provider: "musicbrainz", providerId: "classical-track",
+      sourceUrl: "", artist: ref.name, title: "Piano Concerto", favorite: false, provenance: {
+        classicalWork: { classical: true },
+        recordingRelations: [{ type: "performer", artist: { id: ref.artist.id, name: ref.name } }],
+      } };
+    const target = render({
+      initialArtistRef: ref.artist, initialSection: "releases",
+      getArtistProfile: async () => profile(ref, page), getArtistReleases: async () => page,
+      getReleaseTracks: async () => [track],
+    });
+    await settle();
+    const rows = [...target.querySelectorAll(".release-card")];
+    expect(rows).toHaveLength(count);
+    expect(rows[0].textContent).toContain("Daniil Trifonov");
+    expect(rows[0].textContent).not.toContain("Даниил Трифонов");
+    if (count === 1) {
+      rows[0].querySelector<HTMLButtonElement>("button[aria-expanded]")!.click();
+      await settle();
+      expect(rows[0].querySelector('.track-subtitle [title="Performer"]')?.textContent).toBe("Daniil Trifonov");
+    }
+  });
+
+  it("folds case, diacritics and dashes and uses matching credit IDs before their spelling", async () => {
+    const ref = artist("case-artist", "Yo-Yo Ma");
+    const spotify = { provider: "spotify", id: "0123456789012345678901" } as const;
+    const pairs = [
+      ["En vivo en el Gran Rex 2006", "En Vivo en el Gran Rex 2006", 2024, "Yo-Yo Ma", "Yo–Yo Ma"],
+      ["Préludes / Piano Sonata no. 2", "Preludes : Piano Sonata No. 2", 2002, "Frédéric Chopin", "Fryderyk Chopin"],
+      ["New Impossibilities ‐ Live", "New Impossibilities — Live", 2007, "Yo-Yo Ma", "Yo‑Yo Ma"],
+    ] as const;
+    const page = (source: ArtistRef) => ({
+      ...emptyReleasePage(source.id, pairs.map(([mb, sp, year, leftName, rightName], index) => {
+        const mbRow = source.provider === "musicbrainz";
+        const id = `${source.provider}-${index}`;
+        const credits: ArtistReleaseRef["credits"] = [{ name: mbRow ? leftName : rightName, role: "artist",
+          sourceUrl: ref.sourceUrl, artist: index === 1 ? ref.artist : undefined }];
+        if (index === 2) credits.unshift({ name: "Guest performer", artist: { provider: "musicbrainz", id: "guest" },
+          role: "performer", sourceUrl: ref.sourceUrl });
+        return { ...release(id, mbRow ? mb : sp, `https://fixture.test/${id}`, "Album"),
+          release: { provider: source.provider, id }, credits, year };
+      })), artist: source,
+    });
+    const target = render({
+      initialArtistRef: ref.artist, linkedArtistRefs: [spotify], initialSection: "releases",
+      getArtistProfile: async () => profile(ref, page(ref.artist)), getArtistReleases: async (source: ArtistRef) => page(source),
+    });
+    await settle();
+    expect(target.querySelectorAll(".release-card")).toHaveLength(3);
+    expect(target.querySelectorAll('[aria-label="Album sources"]')).toHaveLength(3);
+  });
+
+  it("excludes Discogs appearances, unofficial and producer-only credits from Ruibal discography", async () => {
+    const ref = { ...artist("ruibal", "Javier Ruibal"), artist: { provider: "discogs", id: "643508" } as const };
+    const rows = [
+      ["Zenetlanos", "Zenet", "Appearance"], ["El Siglo Del Loro", "Pala", "TrackAppearance"],
+      ["La Paloma De Picasso", "Luis Pastor", "Producer"], ["La Sonrisa De Krahe", "Various", "Main"],
+      ["Unofficial record", "Javier Ruibal", "UnofficialRelease"], ["Ruibal album", "Javier Ruibal", "Main"],
+    ].map(([title, name, role], index) => ({
+      ...release(String(index), title, `https://www.discogs.com/release/${index}`, "Album"),
+      release: { provider: "discogs" as const, id: String(index) }, credits: [{ name, role, sourceUrl: ref.sourceUrl }],
+    }));
+    const page = { ...emptyReleasePage(ref.artist.id, rows), artist: ref.artist };
+    const target = render({
+      initialArtistRef: ref.artist, initialSection: "releases", getArtistProfile: async () => profile(ref, page),
+    });
+    await settle();
+    const cards = [...target.querySelectorAll(".release-card")];
+    expect(cards).toHaveLength(1);
+    expect(cards[0].textContent).toContain("Ruibal album");
+  });
+
+  it("clears Trifonov's header and rows as soon as the route moves to Ruibal", async () => {
+    const previous = artist("trifonov-route", "Daniil Trifonov");
+    const next = artist("ruibal-route", "Javier Ruibal");
+    const route = writable(previous.artist);
+    const current = fromStore(route);
+    let finish!: (profile: ArtistProfile) => void;
+    const pending = new Promise<ArtistProfile>(resolve => { finish = resolve; });
+    const previousPage = emptyReleasePage(previous.artist.id, [release("old-album", "Trifonov album", "https://fixture.test/old", "Album")]);
+    const target = render({
+      get initialArtistRef() { return current.current; },
+      artistName: previous.name, initialSection: "releases",
+      getArtistProfile: async (source: ArtistRef) => source.id === previous.artist.id ? profile(previous, previousPage) : pending,
+    });
+    await settle();
+    expect(target.querySelector(".artist-heading")?.textContent).toContain(previous.name);
+    route.set(next.artist);
+    await settle();
+    expect(target.textContent).not.toContain(previous.name);
+    expect(target.textContent).not.toContain("Trifonov album");
+    finish(profile(next));
+    await settle();
+    expect(target.querySelector(".artist-heading")?.textContent).toContain(next.name);
+  });
+
+  it("retries MusicBrainz once while keeping linked Spotify albums visible", async () => {
+    vi.useFakeTimers();
+    const ref = artist("mb-temporary-failure", "Fixture artist");
+    const spotify = { provider: "spotify", id: "0123456789012345678901" } as const;
+    const remote = { ...release("remote-album", "Spotify album", "https://fixture.test/spotify", "Album"),
+      release: { provider: spotify.provider, id: "remote-album" } };
+    const getArtistReleases = vi.fn(async (source: ArtistRef) => {
+      if (source.provider === "musicbrainz") throw new Error("private MusicBrainz HTTP 503 body");
+      return { ...emptyReleasePage(source.id, [remote]), artist: source };
+    });
+    const target = render({
+      initialArtistRef: ref.artist, linkedArtistRefs: [spotify], initialSection: "releases",
+      getArtistProfile: async () => { throw new Error("MusicBrainz temporarily unavailable"); },
+      getArtistReleases,
+    });
+    await settle();
+    expect(target.querySelector(".release-card")?.textContent).toContain("Spotify album");
+    const mbReads = () => getArtistReleases.mock.calls.filter(([source]) => source.provider === "musicbrainz");
+    expect(mbReads()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(mbReads()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(mbReads()).toHaveLength(2);
+    expect(target.textContent).toContain("Some releases couldn't load");
+    expect(target.textContent).not.toContain("HTTP 503");
+    expect(target.querySelector(".release-card")?.textContent).toContain("Spotify album");
   });
 
   it("merges slow providers independently, retries one outage and keeps the current control focused", async () => {
@@ -1252,6 +1431,7 @@ describe("ArtistPage", () => {
   });
 
   it("clears an unavailable warning after retry and continues through the returned cursor", async () => {
+    vi.useFakeTimers();
     const ref = artist("retry-discography", "Retry Artist");
     const first = release("retry-first", "Recovered Album", "https://musicbrainz.org/release-group/retry-first", "Album");
     const second = release("retry-second", "Next Album", "https://musicbrainz.org/release-group/retry-second", "Album");
@@ -1264,8 +1444,9 @@ describe("ArtistPage", () => {
       getArtistProfile: async () => profile(ref, { ...emptyReleasePage(ref.artist.id, [], "retry-cursor"), sourceCoverage: [{ provider: "musicbrainz", status: "unavailable", detail: "Timed out" }], warnings: ["MusicBrainz unavailable"] }) });
     await settle();
     expect(target.querySelector(".source-coverage")?.textContent).toContain("unavailable");
-    const retry = [...target.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Retry releases")!;
-    retry.click(); await settle();
+    expect(getArtistReleases).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2000);
+    await settle();
     expect(getArtistReleases).toHaveBeenCalledWith(ref.artist, "retry-cursor");
     expect(getArtistReleases).toHaveBeenCalledWith(ref.artist, "second-cursor");
     expect(target.querySelector(".release-list")?.textContent).toContain("Recovered Album");

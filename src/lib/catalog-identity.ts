@@ -180,6 +180,10 @@ function uncontestedAlbumProofs(pairs: readonly AlbumProofPair[], anchors: Reado
   });
 }
 
+function albumSubtitleProof(identity: CatalogIdentity): string | undefined {
+  return identity.editionProofKeys?.find(key => key.startsWith("discography-subtitle:"));
+}
+
 function compatible(left: CatalogIdentity, right: CatalogIdentity, artistLinkOwners: ReadonlyMap<string, ReadonlySet<string>>): boolean {
   if (left.kind !== right.kind) return false;
   if ((left.kind === "artist" || left.kind === "album")
@@ -190,6 +194,8 @@ function compatible(left: CatalogIdentity, right: CatalogIdentity, artistLinkOwn
       const other = right.canonicalEntityKey && artistLinkOwners.get(right.canonicalEntityKey);
       return Boolean(owners && other && [...owners].some(owner => other.has(owner)));
     }
+    const subtitleProof = albumSubtitleProof(left);
+    if (subtitleProof && subtitleProof === albumSubtitleProof(right)) return true;
     if (left.entity.provider === "discogs"
         && left.key.startsWith("discogs:master:") !== right.key.startsWith("discogs:master:")) {
       return strongKeys(left).includes(`album:${right.key}`) || strongKeys(right).includes(`album:${left.key}`);
@@ -271,7 +277,7 @@ export function groupCatalogItems<T>(rows: readonly T[], identify: (row: T) => C
     if (identity.kind !== "album") continue;
     const group = root(index);
     const anchor = musicBrainzAlbumAnchor(identity);
-    if (anchor) albumAnchors.set(group, anchor);
+    if (anchor) albumAnchors.set(group, albumSubtitleProof(identity) ?? anchor);
     if (contestedTargets.has(`album:${identity.key}`)) continue;
     for (const key of identity.editionProofKeys ?? []) {
       const matches = byAlbumProof.get(key) ?? [];

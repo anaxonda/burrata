@@ -2,6 +2,7 @@
   import { trackAvailabilityLabel } from "./lib/library-availability";
   import { ALBUM_LOOKUP_PENDING } from "./lib/album-navigation";
   import HeartIcon from "./HeartIcon.svelte";
+  import { DISPLAY_LINKED_ARTIST_CREDIT } from "./lib/artist-display-name";
   import { getContext, onMount } from "svelte";
   import { FAVORITE_MEMBERSHIP, type FavoriteMembership } from "./lib/favorite-membership";
   import { createOwnershipCache, ownedTrackIds } from "./lib/local-ownership";
@@ -325,6 +326,7 @@
     const destination = fromPosition - 1 + (event.key === "ArrowUp" ? -1 : 1);
     void movePlaylistOccurrence(track, fromPosition, destination);
   }
+  const displayLinkedCredit = getContext<((name: string, artist?: ArtistRef | null) => string) | undefined>(DISPLAY_LINKED_ARTIST_CREDIT);
   const openCreditArtist = getContext<((artist: ArtistRef) => void) | undefined>(OPEN_CREDIT_ARTIST);
   const albumLookupPending = getContext<((id: string) => boolean) | undefined>(ALBUM_LOOKUP_PENDING);
   const sourceOpener = getContext<SourceOpener | undefined>(SOURCE_OPENER);
@@ -392,7 +394,7 @@
     {@const performerCredits = classicalRow ? classical?.credits.filter(credit => credit.role !== "Composer") ?? [] : []}
     {@const upcomingYoutube = showUpcomingAvailability && isUpcomingYouTubeUpload(track)}
     {@const featuredArtist = youtubeFeaturedArtist(track)}
-    {@const artistName = track.artist || featuredArtist}
+    {@const artistName = (displayLinkedCredit?.(track.artist) ?? track.artist) || featuredArtist}
     {@const albumName = displayAlbum(track.album)}
     {@const providerCount = showProviderCounts ? trackProviderCount(track) : null}
     {@const rowMeta = meta?.(track, index)}
@@ -415,8 +417,9 @@
       <div class="track-copy">
         {#snippet creditLinks(credits: ClassicalCredit[])}
           {#each credits as credit, creditIndex (`${credit.artist.id}:${credit.role}`)}
+            {@const name = displayLinkedCredit?.(credit.name, credit.artist) ?? credit.name}
             {#if creditIndex > 0}<span aria-hidden="true"> · </span>{/if}
-            {#if openCreditArtist}<button class="artist-link" aria-label={`${credit.name}, ${credit.role.toLowerCase()}`} title={credit.role} onclick={() => openCreditArtist(credit.artist)}>{credit.name}</button>{:else}<span title={credit.role}>{credit.name}</span>{/if}
+            {#if openCreditArtist}<button class="artist-link" aria-label={`${name}, ${credit.role.toLowerCase()}`} title={credit.role} onclick={() => openCreditArtist(credit.artist)}>{name}</button>{:else}<span title={credit.role}>{name}</span>{/if}
           {/each}
         {/snippet}
         {#snippet titleButton(label: string)}
@@ -433,7 +436,7 @@
             {#if providerCount}<span class="source-count" title={providerCount.full}>{providerCount.label}</span>{" · "}{/if}
             <span class="classical-movement">{classicalRow.movement}</span>
             {#if performerCredits.length}<span aria-hidden="true">{" · "}</span>{@render creditLinks(performerCredits)}
-            {:else if classicalRow.performers.length}{@const performers = classicalRow.performers.join(", ")}<span aria-hidden="true">{" · "}</span>{#if onArtist}<button class="artist-link" aria-label={`Find recordings by ${track.artist}`} title={track.artist} onclick={() => onArtist?.(track)}>{performers}</button>{:else}<span title={track.artist}>{performers}</span>{/if}{/if}
+            {:else if classicalRow.performers.length}{@const performers = classicalRow.performers.map(name => displayLinkedCredit?.(name) ?? name).join(", ")}<span aria-hidden="true">{" · "}</span>{#if onArtist}<button class="artist-link" aria-label={`Find recordings by ${track.artist}`} title={track.artist} onclick={() => onArtist?.(track)}>{performers}</button>{:else}<span title={track.artist}>{performers}</span>{/if}{/if}
             {#if albumName}<span class="album">{" · "}{#if onAlbum}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}{albumName}{/if}</button>{:else}{albumName}{/if}</span>{/if}
             {#if availabilityLabel}<span class="local-asset-status" class:local-asset-missing={availabilityLabel === "Not available"}>{availabilityLabel}</span>{/if}
             {#if rowMeta}<span>{" · "}{rowMeta}</span>{/if}
@@ -444,10 +447,7 @@
           {#if providerCount}<span class="source-count" title={providerCount.full}>{providerCount.label}</span>{#if artistName || albumName || rowMeta}{" · "}{/if}{/if}
           {#if classical?.movement && classical.workTitle}<span>{classical.workTitle} · </span>{/if}
           {#if classical?.credits.length}
-            {#each classical.credits as credit, creditIndex (`${credit.artist.id}:${credit.role}`)}
-              {#if creditIndex > 0}<span aria-hidden="true"> · </span>{/if}
-              {#if openCreditArtist}<button class="artist-link" aria-label={`${credit.name}, ${credit.role.toLowerCase()}`} title={credit.role} onclick={() => openCreditArtist(credit.artist)}>{credit.name}</button>{:else}<span title={credit.role}>{credit.name}</span>{/if}
-            {/each}
+            {@render creditLinks(classical.credits)}
           {:else if artistName}{@const shownArtist = shortArtistCredit(artistName)}{#if onArtist}<button class="artist-link" aria-label={`Find recordings by ${artistName}`} title={featuredArtist ? "Featured artist from the video title" : shownArtist.truncated ? shownArtist.full : undefined} onclick={() => onArtist?.(track)}>{shownArtist.text}</button>{:else}<span title={featuredArtist ? "Featured artist from the video title" : shownArtist.truncated ? shownArtist.full : undefined}>{shownArtist.text}</span>{/if}{/if}
           {#if albumName}<span class="album">{artistName || classical?.credits.length ? " · " : ""}{#if onAlbum}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}{albumName}{/if}</button>{:else}{albumName}{/if}</span>{/if}
           {#if availabilityLabel}<span class="local-asset-status" class:local-asset-missing={availabilityLabel === "Not available"}>{availabilityLabel}</span>{/if}

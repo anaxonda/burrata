@@ -3600,6 +3600,7 @@ impl ArtistService {
             .as_array()
             .into_iter()
             .flatten()
+            .filter(|value| discogs_main_artist_release(value, discogs_id))
             .filter_map(parse_discogs_release)
             .collect();
         Ok((releases, raw_len > 0 && page < pages))
@@ -6185,6 +6186,28 @@ pub(crate) fn parse_musicbrainz_release(
     })
 }
 
+fn discogs_main_artist_release(value: &Value, artist_id: &str) -> bool {
+    let main_credit = value["artists"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|artist| {
+            let matches = artist["id"].as_str() == Some(artist_id)
+                || artist["id"]
+                    .as_u64()
+                    .is_some_and(|id| id.to_string() == artist_id);
+            matches
+                && artist["role"]
+                    .as_str()
+                    .is_none_or(|role| role.eq_ignore_ascii_case("Main"))
+        });
+    let role = value["role"].as_str().unwrap_or_default();
+    let various = value["artist"].as_str().is_some_and(|name| {
+        name.eq_ignore_ascii_case("Various") || name.eq_ignore_ascii_case("Various Artists")
+    });
+    main_credit || (role.eq_ignore_ascii_case("Main") && !various)
+}
+
 fn parse_discogs_release(value: &Value) -> Option<ArtistReleaseRef> {
     let raw_id = value["id"].as_u64()?.to_string();
     let entity = value["type"].as_str().unwrap_or("release");
@@ -6216,6 +6239,20 @@ fn parse_discogs_release(value: &Value) -> Option<ArtistReleaseRef> {
             None
         }
     });
+    let source_url = format!("https://www.discogs.com/{entity}/{raw_id}");
+    let main_credits = discogs_credit_values(&value["artists"], &source_url, "Main");
+    let credits = if main_credits.is_empty() {
+        vec![ArtistCredit {
+            name: credited_as.clone().unwrap_or_default(),
+            artist: None,
+            role,
+            credited_as,
+            join_phrase: None,
+            source_url: source_url.clone(),
+        }]
+    } else {
+        main_credits
+    };
     Some(ArtistReleaseRef {
         identity_links: Vec::new(),
         artwork_urls: value["cover_image"]
@@ -6245,15 +6282,8 @@ fn parse_discogs_release(value: &Value) -> Option<ArtistReleaseRef> {
         secondary_types: Vec::new(),
         track_count: None,
         tracks: Vec::new(),
-        source_url: format!("https://www.discogs.com/{entity}/{raw_id}"),
-        credits: vec![ArtistCredit {
-            name: credited_as.clone().unwrap_or_default(),
-            artist: None,
-            role,
-            credited_as,
-            join_phrase: None,
-            source_url: format!("https://www.discogs.com/{entity}/{raw_id}"),
-        }],
+        source_url,
+        credits,
     })
 }
 
@@ -8932,6 +8962,44 @@ mod tests {
     }
 
     #[test]
+    fn discogs_discography_admits_only_main_artist_releases() {
+        let artist = "643508";
+        for (title, name, role) in [
+            ("Zenetlanos", "Zenet", "Appearance"),
+            ("El Siglo Del Loro", "Pala", "TrackAppearance"),
+            ("La Paloma De Picasso", "Luis Pastor", "Producer"),
+            ("La Sonrisa De Krahe", "Various", "Main"),
+            ("Unofficial", "Javier Ruibal", "UnofficialRelease"),
+        ] {
+            assert!(
+                !discogs_main_artist_release(
+                    &json!({
+                        "title": title, "artist": name, "role": role,
+                    }),
+                    artist
+                ),
+                "{title}"
+            );
+        }
+        assert!(discogs_main_artist_release(
+            &json!({"artist": "Javier Ruibal", "role": "Main"}),
+            artist
+        ));
+        assert!(discogs_main_artist_release(
+            &json!({
+                "artist": "Various", "artists": [{"id": 643508, "name": "Javier Ruibal"}],
+            }),
+            artist
+        ));
+        assert!(!discogs_main_artist_release(
+            &json!({
+                "artist": "Various", "artists": [{"id": 643508, "name": "Javier Ruibal", "role": "Producer"}],
+            }),
+            artist
+        ));
+    }
+
+    #[test]
     fn discogs_master_and_release_are_distinct_source_entities() {
         let master =
             parse_discogs_release(&json!({"id":123,"type":"master","title":"Pulse"})).unwrap();
@@ -10301,7 +10369,7 @@ mod tests {
                     observed.fetch_add(1, Ordering::SeqCst);
                     json!({
                         "pagination":{"pages":1},
-                        "releases":(1..=65).map(|index| json!({"id":index,"type":"release","title":format!("DG {index}")})).collect::<Vec<_>>()
+                        "releases":(1..=65).map(|index| json!({"id":index,"type":"release","role":"Main","title":format!("DG {index}")})).collect::<Vec<_>>()
                     })
                 } else {
                     panic!("Unexpected provider request: {route}");
