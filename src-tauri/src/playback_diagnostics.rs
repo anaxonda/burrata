@@ -817,6 +817,7 @@ fn bool_key(key: &str) -> bool {
             | "resolvedChannelIdPresent"
             | "candidateRowsTruncated"
             | "versionConflictFlag"
+            | "truncatedTitleLead"
             | "requestedTitlePhrasePresent"
             | "catalogTitleExact"
             | "canonicalArtistPhrasePresent"

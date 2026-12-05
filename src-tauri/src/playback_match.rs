@@ -813,7 +813,13 @@ fn candidate_gate_result(
     track: &Track,
     candidate: &Candidate,
 ) -> CandidateGateResult {
-    let path = if !matches!(a.action, MatchAction::Inspect | MatchAction::Accept) {
+    let truncated_lead = !matches!(a.action, MatchAction::Inspect | MatchAction::Accept)
+        && truncated_title_lead_admissible(a, track, candidate);
+    let path = if truncated_lead {
+        // A YouTube display title cut at ~100 characters is only a lead: the
+        // extractor's full-info identity verification must still pass.
+        CandidateGatePath::PolicyInspect
+    } else if !matches!(a.action, MatchAction::Inspect | MatchAction::Accept) {
         CandidateGatePath::Rejected
     } else {
         // Keep ranking tied to the shared assessment's relationship/action facts.
@@ -829,11 +835,114 @@ fn candidate_gate_result(
     let artist_alias_lookahead = artist_alias_lookahead_gap(a);
     let mut shared = SharedEvidenceRank::from_assessment(a);
     shared.alternative_category = recording_match::alternative_rank(a, track, candidate);
+    if truncated_lead {
+        shared.relationship = MatchRelationship::Unresolved;
+        shared.action = MatchAction::Inspect;
+        shared.proof_strength = ProofStrength::MetadataOnly;
+        shared.alternative_category = 0;
+    }
     CandidateGateResult {
         path,
         shared,
         artist_alias_lookahead,
     }
+}
+
+/// A flat YouTube search title cut by the platform ("..." or an ellipsis after
+/// roughly 100 characters) whose visible, folded text is a long strict prefix of
+/// the requested title with its version. The unclosed parenthetical in such a
+/// title defeats annotation parsing, so the comparison reports a title conflict
+/// even for the official upload.
+pub(super) fn truncated_title_lead_shape(track: &Track, candidate: &Candidate) -> bool {
+    if candidate.provider != "youtube" {
+        return false;
+    }
+    let title = candidate.title.trim();
+    let Some(visible) = title
+        .strip_suffix("...")
+        .or_else(|| title.strip_suffix('\u{2026}'))
+    else {
+        return false;
+    };
+    let fold = |value: &str| crate::matching::normalize_title_ignoring_intraword_apostrophes(value);
+    let visible = fold(visible);
+    if visible.chars().count() < TRUNCATED_TITLE_LEAD_MIN_PREFIX_CHARS {
+        return false;
+    }
+    let mut requested = track.title.clone();
+    if let Some(version) = track
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|version| !version.is_empty())
+    {
+        if !fold(&requested).contains(&fold(version)) {
+            requested.push(' ');
+            requested.push_str(version);
+        }
+    }
+    let requested = fold(&requested);
+    requested.len() > visible.len() && requested.starts_with(&visible)
+}
+
+const TRUNCATED_TITLE_LEAD_MIN_PREFIX_CHARS: usize = 64;
+
+/// Fresh yt-dlp full info must name a `track` that strictly extends the visible
+/// text of the truncated flat title.
+fn truncated_title_full_info_extends(flat: &Candidate, resolved: &Candidate) -> bool {
+    let fold = |value: &str| crate::matching::normalize_title_ignoring_intraword_apostrophes(value);
+    let title = flat.title.trim();
+    let Some(visible) = title
+        .strip_suffix("...")
+        .or_else(|| title.strip_suffix('\u{2026}'))
+    else {
+        return false;
+    };
+    let visible = fold(visible);
+    let Some(metadata) = resolved.source_metadata.as_ref() else {
+        return false;
+    };
+    metadata["sourceMetadataOrigin"] == "ytDlpFullInfo"
+        && metadata["track"]
+            .as_str()
+            .map(fold)
+            .is_some_and(|track| track.len() > visible.len() && track.starts_with(&visible))
+}
+
+/// Search-gate admission of a truncated-title lead. Only a title conflict may
+/// have rejected the row; every other conflict keeps it rejected. The runtime
+/// must agree and the visible text must not introduce an unrequested version.
+fn truncated_title_lead_admissible(
+    assessment: &MatchAssessment,
+    track: &Track,
+    candidate: &Candidate,
+) -> bool {
+    assessment.action == MatchAction::Reject
+        && assessment
+            .reasons
+            .contains(&crate::recording_match::MatchReason::TitleConflict)
+        && !assessment.reasons.iter().any(|reason| {
+            matches!(
+                reason,
+                crate::recording_match::MatchReason::SourceIdentityConflict
+                    | crate::recording_match::MatchReason::ConflictingRequestIdentifiers
+                    | crate::recording_match::MatchReason::SoundtrackWorkConflict
+                    | crate::recording_match::MatchReason::ArtistConflict
+                    | crate::recording_match::MatchReason::GuestConflict
+                    | crate::recording_match::MatchReason::VersionConflict
+                    | crate::recording_match::MatchReason::IsrcConflict
+                    | crate::recording_match::MatchReason::RuntimeConflict
+                    | crate::recording_match::MatchReason::ConflictingRequestVersions
+                    | crate::recording_match::MatchReason::ConflictingCandidateVersions
+            )
+        })
+        && truncated_title_lead_shape(track, candidate)
+        && track
+            .duration_seconds
+            .zip(candidate.duration_seconds)
+            .is_some_and(|(expected, observed)| recording_match::runtime_close(expected, observed))
+        && (recording_match::request_has_version_marker(track)
+            || !recording_match::candidate_has_version_marker(track, candidate))
 }
 
 fn artist_alias_lookahead_gap(assessment: &MatchAssessment) -> bool {
@@ -1421,6 +1530,14 @@ pub(super) fn verify_with_discogs_credit_variant_and_options_traced(
         return Some(VerifiedRecordingProof {
             kind: RecordingProofKind::ExplicitSource,
         });
+    }
+    // A truncated flat title is only a lead: the fresh full info must carry the
+    // complete track name that extends the visible text.
+    if extractor
+        && truncated_title_lead_shape(track, candidate)
+        && !truncated_title_full_info_extends(candidate, &resolved)
+    {
+        return None;
     }
     let verified_classical_source = resolved.provider == "youtube"
         && trace.and_then(|value| value.classical_disc_track.as_deref()) == Some(track);
@@ -4932,5 +5049,272 @@ mod retained_locator_tests {
 
         // Gate behavior for Bel ami: Topic candidate earns TopicCreditSuperset/proof in Flexible.
         let _ = store;
+    }
+
+    const MARION_TITLE: &str = "Marion's Theme (From \"Raiders of the Lost Ark\" / Live at Walt Disney Concert Hall, Los Angeles / 2019)";
+    const MARION_FLAT_TITLE: &str = "Marion's Theme (From \"Raiders of the Lost Ark\" / Live at Walt Disney Concert Hall, Los Angeles...";
+
+    fn marion_request() -> Track {
+        Track {
+            id: "deezer:4364601611".into(),
+            provider: "deezer".into(),
+            provider_id: "4364601611".into(),
+            artist: "Los Angeles Philharmonic".into(),
+            title: MARION_TITLE.into(),
+            version: Some(
+                "(From \"Raiders of the Lost Ark\" / Live at Walt Disney Concert Hall, Los Angeles / 2019)"
+                    .into(),
+            ),
+            duration_seconds: Some(251.0),
+            ..Track::default()
+        }
+    }
+
+    fn marion_flat(title: &str, duration: f64) -> Candidate {
+        Candidate {
+            id: "youtube:Q71-WZ5IG7Y".into(),
+            provider: "youtube".into(),
+            url: "https://www.youtube.com/watch?v=Q71-WZ5IG7Y".into(),
+            title: title.into(),
+            uploader: Some("Los Angeles Philharmonic".into()),
+            duration_seconds: Some(duration),
+            ..Candidate::default()
+        }
+    }
+
+    fn title_conflict_rejection(
+        reasons: Vec<crate::recording_match::MatchReason>,
+    ) -> MatchAssessment {
+        use crate::recording_match::{MatchDimensions, MatchReason};
+        let mut all = vec![MatchReason::TitleConflict];
+        all.extend(reasons);
+        MatchAssessment {
+            relationship: MatchRelationship::Unresolved,
+            action: MatchAction::Reject,
+            alternative_kind: None,
+            reasons: all,
+            dimensions: MatchDimensions {
+                title: Comparison::Conflict,
+                artists: Comparison::Unknown,
+                guests: Comparison::Unknown,
+                version: Comparison::Unknown,
+                runtime: Comparison::Agree,
+                isrc: Comparison::Unknown,
+                work: Comparison::Unknown,
+            },
+            proof_strength: ProofStrength::MetadataOnly,
+            evidence: None,
+        }
+    }
+
+    #[test]
+    fn truncated_title_lead_admits_only_long_agreeing_prefixes() {
+        let request = marion_request();
+        let rejection = title_conflict_rejection(vec![]);
+        let gate = |candidate: &Candidate| candidate_gate_result(&rejection, &request, candidate);
+
+        let lead = gate(&marion_flat(MARION_FLAT_TITLE, 252.0));
+        assert_eq!(lead.path, CandidateGatePath::PolicyInspect);
+        assert_eq!(lead.shared.action, MatchAction::Inspect);
+        assert_eq!(lead.shared.relationship, MatchRelationship::Unresolved);
+        assert_eq!(lead.shared.proof_strength, ProofStrength::MetadataOnly);
+        assert!(!lead.artist_alias_lookahead);
+
+        // The single ellipsis character, curly quotes and case fold the same way.
+        let folded = MARION_FLAT_TITLE
+            .replace("...", "\u{2026}")
+            .replace('\'', "\u{2019}")
+            .replace('"', "\u{201c}")
+            .to_uppercase();
+        assert_eq!(
+            gate(&marion_flat(&folded, 252.0)).path,
+            CandidateGatePath::PolicyInspect
+        );
+
+        // Different venue: the visible text is not a prefix of the request.
+        let bowl = MARION_FLAT_TITLE.replace("Walt Disney Concert Hall", "Hollywood Bowl");
+        assert_eq!(
+            gate(&marion_flat(&bowl, 252.0)).path,
+            CandidateGatePath::Rejected
+        );
+        let wrong_lead = format!("Wrong performance {MARION_FLAT_TITLE}");
+        assert_eq!(
+            gate(&marion_flat(&wrong_lead, 252.0)).path,
+            CandidateGatePath::Rejected
+        );
+        // Prefix shorter than 64 folded characters.
+        assert_eq!(
+            gate(&marion_flat(
+                "Marion's Theme (From \"Raiders of the Lost Ark\" / Live...",
+                252.0
+            ))
+            .path,
+            CandidateGatePath::Rejected
+        );
+        // Runtime outside the shared tolerance.
+        assert_eq!(
+            gate(&marion_flat(MARION_FLAT_TITLE, 305.0)).path,
+            CandidateGatePath::Rejected
+        );
+        assert_eq!(
+            gate(&Candidate {
+                duration_seconds: None,
+                ..marion_flat(MARION_FLAT_TITLE, 252.0)
+            })
+            .path,
+            CandidateGatePath::Rejected
+        );
+        // Not truncated: the complete title is never a lead.
+        assert_eq!(
+            gate(&marion_flat(MARION_TITLE, 252.0)).path,
+            CandidateGatePath::Rejected
+        );
+        // Only YouTube display titles are truncated this way.
+        assert_eq!(
+            gate(&Candidate {
+                provider: "soundcloud".into(),
+                id: "soundcloud:1".into(),
+                ..marion_flat(MARION_FLAT_TITLE, 252.0)
+            })
+            .path,
+            CandidateGatePath::Rejected
+        );
+        // Any other conflict keeps the row rejected.
+        for reason in [
+            crate::recording_match::MatchReason::ArtistConflict,
+            crate::recording_match::MatchReason::RuntimeConflict,
+            crate::recording_match::MatchReason::VersionConflict,
+            crate::recording_match::MatchReason::IsrcConflict,
+        ] {
+            let other = title_conflict_rejection(vec![reason]);
+            assert_eq!(
+                candidate_gate_result(&other, &request, &marion_flat(MARION_FLAT_TITLE, 252.0))
+                    .path,
+                CandidateGatePath::Rejected
+            );
+        }
+        // An assessment that is not a title-conflict rejection is unchanged.
+        let mut no_title_conflict = title_conflict_rejection(vec![]);
+        no_title_conflict.reasons = vec![crate::recording_match::MatchReason::InsufficientEvidence];
+        assert_eq!(
+            candidate_gate_result(
+                &no_title_conflict,
+                &request,
+                &marion_flat(MARION_FLAT_TITLE, 252.0)
+            )
+            .path,
+            CandidateGatePath::Rejected
+        );
+    }
+
+    #[test]
+    fn truncated_title_lead_in_shared_evaluator_and_other_uploads() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("library.db")).unwrap();
+        let request = marion_request();
+        let path = |candidate: &Candidate| {
+            evaluate(
+                &request,
+                &[],
+                &[],
+                None,
+                candidate,
+                MatchLevel::Balanced,
+                &store,
+            )
+            .path
+        };
+        assert_eq!(
+            path(&marion_flat(MARION_FLAT_TITLE, 252.0)),
+            CandidateGatePath::PolicyInspect
+        );
+        assert_eq!(
+            path(&marion_flat(MARION_FLAT_TITLE, 305.0)),
+            CandidateGatePath::Rejected
+        );
+        let other = |id: &str, title: &str, channel: &str, duration: f64| Candidate {
+            id: format!("youtube:{id}"),
+            uploader: Some(channel.into()),
+            ..marion_flat(title, duration)
+        };
+        for candidate in [
+            other(
+                "16eoHSvJupU",
+                "Marion's Theme (From \"Indiana Jones and the Raiders of the Lost Ark\")",
+                "Berliner Philharmoniker",
+                245.0,
+            ),
+            other(
+                "1kGXwRrEQJA",
+                "Marion's Theme (From \"Raiders of the Lost Ark\")",
+                "Wiener Philharmoniker",
+                242.0,
+            ),
+            other(
+                "qYCI04ZJsoM",
+                "Marion's Theme (From \"Raiders of the Lost Ark\" / Live at Hollywood Bowl...",
+                "Hollywood Bowl",
+                221.0,
+            ),
+        ] {
+            assert_eq!(
+                path(&candidate),
+                CandidateGatePath::Rejected,
+                "{}",
+                candidate.id
+            );
+        }
+    }
+
+    #[test]
+    fn truncated_title_lead_needs_full_info_track_and_credits() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("library.db")).unwrap();
+        let request = marion_request();
+        let flat = marion_flat(MARION_FLAT_TITLE, 252.0);
+        let trace = super::super::SourceTrace::new(None, None, None);
+        let options = crate::recording_match::FlexibleMatchingOptions::default();
+        let channel_id = "UC1234567890123456789012";
+        let info = json!({
+            "id":"Q71-WZ5IG7Y", "title":MARION_TITLE, "track":MARION_TITLE,
+            "album":"Celebrating John Williams", "duration":251.0,
+            "artists":["Los Angeles Philharmonic","Gustavo Dudamel"],
+            "channel":"Los Angeles Philharmonic", "uploader":"Los Angeles Philharmonic",
+            "channel_id":channel_id, "channel_is_verified":true,
+            "description":"Provided to YouTube by Universal Music Group\n\nMarion's Theme · Los Angeles Philharmonic · Gustavo Dudamel\n\nCelebrating John Williams\n\nAuto-generated by YouTube.",
+            "url":"https://media.googlevideo.com/audio", "acodec":"mp4a.40.2",
+            "vcodec":"none", "ext":"m4a", "protocol":"https", "format_id":"140",
+        });
+        let verifies = |info: &Value| {
+            let mut candidate = flat.clone();
+            let audio = acquisition::preview_audio_from_metadata(&candidate, info).unwrap();
+            verify_with_discogs_credit_variant_and_options_traced(
+                &request,
+                &[],
+                &[],
+                None,
+                &mut candidate,
+                &audio,
+                true,
+                MatchLevel::Balanced,
+                &store,
+                None,
+                options.clone(),
+                Some(&trace),
+            )
+            .is_some()
+        };
+        assert!(verifies(&info));
+        let mut no_track = info.clone();
+        no_track.as_object_mut().unwrap().remove("track");
+        assert!(!verifies(&no_track));
+        let mut truncated_track = info.clone();
+        truncated_track["track"] = json!(MARION_FLAT_TITLE);
+        assert!(!verifies(&truncated_track));
+        let mut other_artists = info.clone();
+        other_artists["artists"] = json!(["Berliner Philharmoniker"]);
+        other_artists["channel"] = json!("Berliner Philharmoniker");
+        other_artists["uploader"] = json!("Berliner Philharmoniker");
+        assert!(!verifies(&other_artists));
     }
 }
