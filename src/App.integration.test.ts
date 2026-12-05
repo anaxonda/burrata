@@ -13222,7 +13222,8 @@ it("shows newly resolved artwork in the open fullscreen player", async () => {
   await settle();
 
   expect(document.querySelector(".now-playing-view")).toBe(fullscreen);
-  expect(fullscreen.querySelector(".hero-art img")?.getAttribute("src")).toBe(artworkUrl);
+  // The fullscreen hero requests the high-resolution variant of the resolved artwork first.
+  expect(fullscreen.querySelector(".hero-art img")?.getAttribute("src")).toBe("https://i.ytimg.com/vi/0123456789A/maxresdefault.jpg");
 });
 
 it.each(["agree", "conflict"] as const)("uses the catalog cover for a same-artist alternate with artist evidence %s", async (artists) => {
