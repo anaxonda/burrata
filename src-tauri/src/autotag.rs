@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, process::Stdio, sync::Arc, time::Duration};
 use strsim::jaro_winkler;
-use tauri::Emitter;
+use crate::app_context::EventSink;
 use tokio::sync::{mpsc, Mutex, Semaphore};
 
 pub const VERSION: &str = "autotag-v1";
@@ -22,6 +22,11 @@ const SETTINGS_KEY: &str = "autotag.settings";
 const MAX_DURATION_DELTA: f64 = 10.0;
 const MAX_DURATION_RATIO: f64 = 0.03;
 const MAX_PROVIDER_ATTEMPTS: u32 = 8;
+
+/// Notify the frontend that an auto-tag job changed.
+fn publish_status(events: &dyn EventSink, job: &AutoTagJob) {
+    crate::app_context::emit(events, "autotag-status", job);
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -276,7 +281,7 @@ pub struct AutoTagger {
     store: Arc<Store>,
     artists: Arc<ArtistService>,
     connections: Arc<crate::connections::ConnectionManager>,
-    app: tauri::AppHandle,
+    events: Arc<dyn EventSink>,
     sender: mpsc::UnboundedSender<String>,
     workers: Arc<Semaphore>,
     fingerprint_gate: Arc<Mutex<()>>,
@@ -288,7 +293,7 @@ pub struct AutoTagger {
 
 impl AutoTagger {
     pub fn new(
-        app: tauri::AppHandle,
+        events: Arc<dyn EventSink>,
         store: Arc<Store>,
         artists: Arc<ArtistService>,
         connections: Arc<crate::connections::ConnectionManager>,
@@ -298,7 +303,7 @@ impl AutoTagger {
             store,
             artists,
             connections,
-            app,
+            events,
             sender,
             workers: Arc::new(Semaphore::new(2)),
             fingerprint_gate: Arc::new(Mutex::new(())),
@@ -426,7 +431,7 @@ impl AutoTagger {
             .into_iter()
             .find(|job| job.asset_id == asset_id && job.input_hash == asset.hash)
         {
-            let _ = self.app.emit("autotag-status", &job);
+            publish_status(self.events.as_ref(), &job);
         }
         Ok(true)
     }
@@ -500,7 +505,7 @@ impl AutoTagger {
             release_retry_slot(&self.pending, asset_id);
             return Err("Autotag worker is not running".into());
         }
-        let _ = self.app.emit("autotag-status", &job);
+        publish_status(self.events.as_ref(), &job);
         Ok(true)
     }
 
@@ -554,7 +559,7 @@ impl AutoTagger {
             job.status = "paused".into();
             job.updated_at = chrono::Utc::now().to_rfc3339();
             self.persist(&job)?;
-            let _ = self.app.emit("autotag-status", &job);
+            publish_status(self.events.as_ref(), &job);
             return Ok(());
         }
         let connection_settings = self.connections.settings().unwrap_or_default();
@@ -568,7 +573,7 @@ impl AutoTagger {
             warnings: vec![],
         };
         let result = self.run_job(&mut job, &asset, &credentials).await;
-        let _ = self.app.emit("autotag-status", &job);
+        publish_status(self.events.as_ref(), &job);
         result
     }
 
@@ -1870,7 +1875,7 @@ impl AutoTagger {
             )?;
         }
         self.persist(&job)?;
-        let _ = self.app.emit("autotag-status", &job);
+        publish_status(self.events.as_ref(), &job);
         Ok(updated)
     }
 
@@ -1955,7 +1960,7 @@ impl AutoTagger {
             media::acknowledge_retag_journal(&settings, id)?;
         }
         self.persist(&job)?;
-        let _ = self.app.emit("autotag-status", &job);
+        publish_status(self.events.as_ref(), &job);
         Ok(updated)
     }
 
@@ -3055,6 +3060,19 @@ mod tests {
             fields: track(artist, title, duration),
             evidence: vec![],
         }
+    }
+
+    #[test]
+    fn publish_status_emits_autotag_status_payload() {
+        let sink = crate::app_context::RecordingEventSink::new();
+        let job = persisted_job("hash-1", "queued");
+        publish_status(sink.as_ref(), &job);
+        let events = sink.events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, "autotag-status");
+        assert_eq!(events[0].1, serde_json::to_value(&job).unwrap());
+        assert_eq!(events[0].1["assetId"], "asset-1");
+        assert_eq!(events[0].1["status"], "queued");
     }
 
     fn persisted_job(hash: &str, status: &str) -> AutoTagJob {

@@ -11247,7 +11247,7 @@ pub fn run() {
             let analysis = Arc::new(analysis::AnalysisManager::new(app_context::TauriAppContext::new(app.handle().clone()).events(), store.clone()));
             acquisition.set_analysis_manager(analysis.clone());
             let discovery = Arc::new(discovery::DiscoveryService::new(artists.clone(), acquisition.clone(), store.clone(), connections.clone()));
-            let autotag = autotag::AutoTagger::new(app.handle().clone(), store.clone(), artists.clone(), connections.clone());
+            let autotag = autotag::AutoTagger::new(app_context::TauriAppContext::new(app.handle().clone()).events(), store.clone(), artists.clone(), connections.clone());
             acquisition.set_autotag_manager(autotag.clone());
             acquisition.start_download_watch_scheduler();
             let recovery_acquisition = acquisition.clone();
