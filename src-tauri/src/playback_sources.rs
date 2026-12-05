@@ -1916,6 +1916,19 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
             }
         }
     }
+    if let Err(error) = &result {
+        crate::failure_log::record(
+            &track.id,
+            &track.title,
+            trace
+                .native_operation_id
+                .clone()
+                .unwrap_or_else(|| trace.id.to_string())
+                .as_str(),
+            crate::playback_failure::classify(error).category,
+            error,
+        );
+    }
     record_play_anyway_offer(track, &result, &trace);
     completion.finish(&result);
     result

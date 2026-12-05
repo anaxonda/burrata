@@ -22,6 +22,7 @@ const FILES: &[&str] = &[
     "playback-history.sqlite-journal",
     "automation.json",
     "browser-bridge.json",
+    "playback-failures.json",
 ];
 const DIRECTORIES: &[&str] = &[
     "managed-provider-session",

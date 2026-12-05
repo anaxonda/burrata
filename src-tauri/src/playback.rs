@@ -678,6 +678,26 @@ struct Preloaded {
 
 /// Identity of one speculative preparation. Queue position and generation alone
 /// can be reused after pause/resume; the watch channel distinguishes its owner.
+/// Observable state of the scheduled next-track preparation, exposed as
+/// `nextPreparation` in the playback snapshot. Holds only sanitized facts.
+#[derive(Clone, Debug)]
+struct NextPreparationInfo {
+    generation: u64,
+    entry: String,
+    track_id: String,
+    status: &'static str,
+    source: Option<Value>,
+    ready_at_ms: Option<i64>,
+    failure_reason: Option<String>,
+}
+
+impl NextPreparationInfo {
+    fn to_value(&self) -> Value {
+        json!({"trackId":self.track_id,"status":self.status,"source":self.source,
+            "readyAt":self.ready_at_ms,"failureReason":self.failure_reason})
+    }
+}
+
 struct PreloadPreparationOwner {
     generation: u64,
     index: usize,
@@ -808,6 +828,7 @@ fn finish_preload_resolution<T>(
 }
 
 fn cancel_preload_state(state: &mut State) {
+    state.next_preparation = None;
     if let Some(cancel) = state.preload_cancel.take() {
         cancel.send_replace(true);
     }
@@ -1029,6 +1050,7 @@ struct State {
     output_ready: bool,
     preload: Option<Preloaded>,
     preload_cancel: Option<watch::Sender<bool>>,
+    next_preparation: Option<NextPreparationInfo>,
     manual_fade: Option<PendingManualFade>,
     native_decoder_diagnostic: Option<NativeDecoderDiagnosticContext>,
 }
@@ -1140,6 +1162,7 @@ impl Default for State {
             output_ready: false,
             preload: None,
             preload_cancel: None,
+            next_preparation: None,
             manual_fade: None,
             native_decoder_diagnostic: None,
         }
@@ -1208,6 +1231,11 @@ impl State {
             .as_ref()
             .map_or(Value::Null, |handoff_id| json!(handoff_id));
         value["naturalQueueEnd"] = json!(self.natural_queue_end);
+        value["nextPreparation"] = self
+            .next_preparation
+            .as_ref()
+            .filter(|info| info.generation == self.generation)
+            .map_or(Value::Null, NextPreparationInfo::to_value);
         value["failure"] = if self.status == "failed" {
             let mut failure = crate::playback_failure::classify(&self.message);
             if self.failure_attempt_generation == Some(self.generation) {
@@ -6753,6 +6781,18 @@ impl PlaybackService {
             }
             let (tx, rx) = watch::channel(false);
             s.preload_cancel = Some(tx.clone());
+            let preparing = NextPreparationInfo {
+                generation: s.generation,
+                entry: preload_entry(&s, index)
+                    .expect("prepared queue occurrence has an entry")
+                    .clone(),
+                track_id: track.id.clone(),
+                status: "preparing",
+                source: None,
+                ready_at_ms: None,
+                failure_reason: None,
+            };
+            s.next_preparation = Some(preparing);
             let owner = PreloadPreparationOwner {
                 generation: s.generation,
                 index,
@@ -6983,6 +7023,9 @@ impl PlaybackService {
             )
             .await;
             let resolved_ok = resolved.is_ok();
+            let failure_reason = resolved.as_ref().err().map(|error| {
+                crate::playback::safe_failure_text(error.lines().next().unwrap_or_default(), 160)
+            });
             trace.event(
                 "next_preparation_resolve_end",
                 "other",
@@ -7042,6 +7085,14 @@ impl PlaybackService {
             let mut s = service.inner.state.lock().unwrap();
             let preparation_current = preload_preparation_is_current(&s, &owner);
             let Some(resolved) = finish_preload_resolution(&mut s, &owner, resolved) else {
+                if preparation_current && !resolved_ok {
+                    if let Some(info) = s.next_preparation.as_mut().filter(|info| {
+                        info.entry == owner.entry && info.generation == owner.generation
+                    }) {
+                        info.status = "failed";
+                        info.failure_reason = failure_reason.clone();
+                    }
+                }
                 let fallback = (preparation_current && !resolved_ok)
                     .then(|| {
                         s.manual_fade
@@ -7160,6 +7211,19 @@ impl PlaybackService {
                                 .then_some(0)
                         }
                     });
+            let source_info = json!({
+                "provider": resolved.candidate.as_ref().map_or(track.provider.as_str(), |candidate| candidate.provider.as_str()),
+                "id": resolved.candidate.as_ref().map_or(track.provider_id.as_str(), |candidate| candidate.id.as_str()),
+            });
+            if let Some(info) = s
+                .next_preparation
+                .as_mut()
+                .filter(|info| info.entry == owner.entry && info.generation == owner.generation)
+            {
+                info.status = "ready";
+                info.source = Some(source_info);
+                info.ready_at_ms = Some(chrono::Utc::now().timestamp_millis());
+            }
             s.preload = Some(Preloaded {
                 buffered_audio,
                 preparation_trace: Some(trace.clone()),
@@ -7204,6 +7268,11 @@ impl PlaybackService {
                 {
                     s.preload = None;
                 }
+                if let Some(info) = s.next_preparation.as_mut() {
+                    info.status = "failed";
+                    info.ready_at_ms = None;
+                    info.failure_reason = Some("Audio output was unavailable".into());
+                }
             }
             trace.event(
                 "next_preparation_queued",
@@ -7225,6 +7294,7 @@ impl PlaybackService {
             return false;
         }
         let p = s.preload.take().unwrap();
+        s.next_preparation = None;
         let manual = s
             .manual_fade
             .take()
@@ -10286,6 +10356,29 @@ fn set_queue_shuffle(state: &mut State, enabled: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn next_preparation_is_exposed_only_for_the_playing_generation() {
+        let mut state = super::State::default();
+        state.generation = 4;
+        assert!(state.snapshot(true, false)["nextPreparation"].is_null());
+        state.next_preparation = Some(super::NextPreparationInfo {
+            generation: 4,
+            entry: "entry-b".into(),
+            track_id: "track-b".into(),
+            status: "ready",
+            source: Some(serde_json::json!({"provider":"youtube","id":"youtube:abc"})),
+            ready_at_ms: Some(1234),
+            failure_reason: None,
+        });
+        let snapshot = state.snapshot(true, false);
+        assert_eq!(snapshot["nextPreparation"]["trackId"], "track-b");
+        assert_eq!(snapshot["nextPreparation"]["status"], "ready");
+        assert_eq!(snapshot["nextPreparation"]["source"]["provider"], "youtube");
+        assert_eq!(snapshot["nextPreparation"]["readyAt"], 1234);
+        state.generation = 5;
+        assert!(state.snapshot(true, false)["nextPreparation"].is_null());
+    }
+
     #[test]
     fn soft_next_track_selection_stages_a_new_queue_until_the_target_starts() {
         let track = |id: &str| Track {

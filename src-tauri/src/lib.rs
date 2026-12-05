@@ -59,6 +59,7 @@ pub mod discovery;
 mod download_verification;
 pub mod external_player;
 mod factory_reset;
+mod failure_log;
 mod import_drop;
 mod import_metadata;
 pub mod imports;
@@ -11018,6 +11019,7 @@ pub fn run() {
             let dir = override_data_dir.map(PathBuf::from).unwrap_or(app.path().app_data_dir()?);
             std::fs::create_dir_all(&dir)?;
             let dir = std::fs::canonicalize(&dir)?;
+            failure_log::initialize(&dir);
             // Tauri restart starts its replacement process before this process
             // exits. Keep the profile locked until process teardown so a
             // restored database pair is never swapped under open writers.

@@ -7812,8 +7812,24 @@ impl AutomationService {
                 )
                 .await?
             }
-            "pause_playback" => self.playback("pause", vec![], None, None, None).await?,
-            "resume_playback" => self.playback("resume", vec![], None, None, None).await?,
+            "pause_playback" | "resume_playback" => {
+                let full = playback_detail_full(&a)?;
+                let action = if name == "pause_playback" {
+                    "pause"
+                } else {
+                    "resume"
+                };
+                let state = self.playback(action, vec![], None, None, None).await?;
+                if full {
+                    state
+                } else {
+                    compact_playback_summary(&state)
+                }
+            }
+            "list_recent_failures" => {
+                let limit = usize_arg(&a, "limit", 200)?.unwrap_or(25);
+                crate::failure_log::list(limit)
+            }
             "queue_tracks" => {
                 self.queue_tracks(
                     string_array(&a, "trackIds", 500)?,
@@ -8517,6 +8533,35 @@ fn playback_diagnostics_report(
     }))
 }
 
+/// `detail` for playback control tools: omitted or `summary` is compact.
+fn playback_detail_full(arguments: &Value) -> Result<bool, ToolError> {
+    if arguments.is_null() {
+        return Ok(false);
+    }
+    let object = arguments
+        .as_object()
+        .ok_or_else(|| ToolError::bad("Playback arguments must be an object"))?;
+    match (object.len(), object.get("detail").and_then(Value::as_str)) {
+        (0, None) | (1, Some("summary")) => Ok(false),
+        (1, Some("full")) => Ok(true),
+        _ => Err(ToolError::bad("detail must be summary or full")),
+    }
+}
+
+/// Small acknowledgement for pause/resume instead of the whole queue.
+fn compact_playback_summary(state: &Value) -> Value {
+    json!({
+        "status": state["status"],
+        "position": state["position"],
+        "trackId": state["trackId"],
+        "title": state["track"]["title"],
+        "currentIndex": state["currentIndex"],
+        "queueTotal": state["queueTotal"].as_u64().or_else(|| state["queue"].as_array().map(|queue| queue.len() as u64)),
+        "queueUndo": state["queueUndo"],
+        "detail": "summary",
+    })
+}
+
 fn app_status_summary_requested(arguments: &Value) -> Result<bool, ToolError> {
     if arguments.is_null() {
         return Ok(false);
@@ -8585,14 +8630,18 @@ fn playback_failure_selector(arguments: &Value) -> Result<PlaybackFailureSelecto
         .filter(|object| object.len() == 1)
         .ok_or_else(|| ToolError::bad("Provide exactly one operationId or historyEntryId"))?;
     let (key, value) = object.iter().next().unwrap();
+    // Operation IDs may be `preparation:<kind>:<uuid>`; history entry IDs never contain ':'.
+    let allow_colon = key == "operationId";
     let id = value
         .as_str()
         .filter(|id| {
             !id.is_empty()
                 && id.len() <= 128
-                && id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+                && id.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric()
+                        || matches!(byte, b'-' | b'_')
+                        || (allow_colon && byte == b':')
+                })
         })
         .ok_or_else(|| ToolError::bad("Invalid playback failure identifier"))?;
     match key.as_str() {
@@ -9361,6 +9410,7 @@ fn tool_scope(name: &str) -> Option<&'static str> {
         | "get_playback_diagnostics_status"
         | "get_playback_diagnostics_report"
         | "explain_playback_failure"
+        | "list_recent_failures"
         | "get_acquisition_preferences"
         | "get_youtube_support_status"
         | "check_youtube_support_update"
@@ -10800,7 +10850,7 @@ fn tool_definitions() -> Vec<Value> {
  ("cancel_playing_track_identification","Cancel one native or WebView audio identification request by its captureId UUID", "control"),
  ("play_tracks_queued","Accept an exact playback queue without waiting for sound; caller UUID permits receipt recovery", "control"),("get_playback_operation","Get queued playback operation status by caller UUID", "control"),("cancel_playback_operation","Cancel only the named playback operation; supports pre-cancel", "control"),
  ("playback_state","Get player state", "control"),("play_tracks","Play specific track IDs and wait for playback to start. Use play_tracks_queued for an immediate queue acceptance receipt and operation ID.", "control"),("pause_playback","Pause playback", "control"),("resume_playback","Resume playback", "control"),("queue_tracks","Queue specific track IDs. They are user-queued (Next up) by default: mode append adds them after the last Next up track, next puts them first in Next up, replace replaces the whole queue (offering queueUndo when enough tracks are dropped). origin context instead continues the current context: append adds at the end of the whole queue", "control"),("restore_queue","Undo a queue replacement: restore the discarded queue, its order, Next up tracks, current track and position from playback_state queueUndo.token (single use, expires)", "control"),("seek_playback","Seek in seconds", "control"),("set_volume","Set volume from 0 to 1", "control"),("create_playlist","Create a playlist", "control"),("add_tracks_to_playlist","Append track IDs to a playlist", "control"),
- ("search_audio_sources","Search audio sources for a track or query", "read"),("inspect_audio_source","Inspect formats and chapters for an explicit source candidate", "read"),("assess_download_source","Assess an explicit source against a saved track using shared recording match policy; read-only", "read"),("browse_soulseek_directory","List exact audio files in a Soulseek peer directory; source-reported metadata", "read"),("get_playback_diagnostics_status","Read bounded playback diagnostic logging status", "read"),("explain_playback_failure","Explain an exact recorded playback operation or recent queue failure entry without changing playback", "read"),("get_playback_diagnostics_report","Read sanitized playback diagnostics. Supply operationId or a limit for a bounded page of recent events. Empty arguments export the full report.", "read"),("get_acquisition_preferences","Read only the live BPM toggle and download folder layout", "read"),("set_live_bpm_enabled","Set whether live BPM analysis is enabled", "manage"),("get_youtube_support_status","Read the installed yt-dlp version and YouTube support state", "read"),("check_youtube_support_update","Check for a newer yt-dlp on the recommended, stable or nightly channel", "read"),("update_youtube_support","Install a newer yt-dlp like the Troubleshooting update button; refuses while downloads are active", "manage"),("list_library_entities","Read one page of saved library artists or albums", "read"),("create_track_bookmark","Add a named seek-bar bookmark to a saved track at a position", "manage"),("set_download_layout","Set the download folder layout", "manage"),("set_playback_diagnostics_enabled","Enable or disable opt-in playback diagnostic logging", "manage"),("clear_playback_diagnostics","Clear captured playback diagnostic events", "manage"),("start_slskd_search","Start a Soulseek search", "read"),("get_slskd_search","Poll a Soulseek search", "read"),("cancel_slskd_search","Cancel a Soulseek search", "read"),("download_candidate","Download one explicitly selected candidate", "manage"),("download_jobs","List download jobs", "read"),("retry_download","Retry a failed download", "manage"),("cancel_download","Cancel a download", "manage"),("analyze_library","Queue library analysis", "manage"),("analysis_status","Get analysis status", "read"),("export_mixxx_playlist","Export playlist for Mixxx", "manage")].into_iter().filter(|(name,_,_)| *name != "capture_webview_stereo_diagnostic" || webview_stereo_diagnostic_environment_enabled()).map(|(name,description,_scope)|{
+ ("search_audio_sources","Search audio sources for a track or query", "read"),("inspect_audio_source","Inspect formats and chapters for an explicit source candidate", "read"),("assess_download_source","Assess an explicit source against a saved track using shared recording match policy; read-only", "read"),("browse_soulseek_directory","List exact audio files in a Soulseek peer directory; source-reported metadata", "read"),("get_playback_diagnostics_status","Read bounded playback diagnostic logging status", "read"),("explain_playback_failure","Explain an exact recorded playback operation (including preparation:<kind>:<uuid>) or recent queue failure entry without changing playback", "read"),("list_recent_failures","List recent failed plays and background preparations (track, operation ID, failure category, one-line reason, time) from a bounded persistent log that survives restarts", "read"),("get_playback_diagnostics_report","Read sanitized playback diagnostics. Supply operationId or a limit for a bounded page of recent events. Empty arguments export the full report.", "read"),("get_acquisition_preferences","Read only the live BPM toggle and download folder layout", "read"),("set_live_bpm_enabled","Set whether live BPM analysis is enabled", "manage"),("get_youtube_support_status","Read the installed yt-dlp version and YouTube support state", "read"),("check_youtube_support_update","Check for a newer yt-dlp on the recommended, stable or nightly channel", "read"),("update_youtube_support","Install a newer yt-dlp like the Troubleshooting update button; refuses while downloads are active", "manage"),("list_library_entities","Read one page of saved library artists or albums", "read"),("create_track_bookmark","Add a named seek-bar bookmark to a saved track at a position", "manage"),("set_download_layout","Set the download folder layout", "manage"),("set_playback_diagnostics_enabled","Enable or disable opt-in playback diagnostic logging", "manage"),("clear_playback_diagnostics","Clear captured playback diagnostic events", "manage"),("start_slskd_search","Start a Soulseek search", "read"),("get_slskd_search","Poll a Soulseek search", "read"),("cancel_slskd_search","Cancel a Soulseek search", "read"),("download_candidate","Download one explicitly selected candidate", "manage"),("download_jobs","List download jobs", "read"),("retry_download","Retry a failed download", "manage"),("cancel_download","Cancel a download", "manage"),("analyze_library","Queue library analysis", "manage"),("analysis_status","Get analysis status", "read"),("export_mixxx_playlist","Export playlist for Mixxx", "manage")].into_iter().filter(|(name,_,_)| *name != "capture_webview_stereo_diagnostic" || webview_stereo_diagnostic_environment_enabled()).map(|(name,description,_scope)|{
  let scope=tool_scope(name).unwrap_or("read");
  let (properties,required)=match name{
  "preview_verification_playlist_intent"=>(json!({"provider":{"type":"string","enum":["spotify","youtube"]}}),json!(["provider"])),
@@ -10880,7 +10930,9 @@ fn tool_definitions() -> Vec<Value> {
  "playback_state"=>(json!({"offset":{"type":"integer","minimum":0,"maximum":1000000},"limit":{"type":"integer","minimum":1,"maximum":200}}),json!([])),
  "inspect_native_output"|"get_live_bpm"|"get_acquisition_preferences"=>(json!({}),json!([])),
  "get_app_status"=>(json!({"detail":{"type":"string","enum":["summary","full"],"default":"full"}}),json!([])),
- "explain_playback_failure"=>(json!({"operationId":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"historyEntryId":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$","description":"Exact recent failed queue occurrence ID"}}),json!([])),
+ "list_recent_failures"=>(json!({"limit":{"type":"integer","minimum":1,"maximum":200,"default":25}}),json!([])),
+ "pause_playback"|"resume_playback"=>(json!({"detail":{"type":"string","enum":["summary","full"],"default":"summary","description":"summary returns status, position, track and queue counts; full returns the whole player state including the queue"}}),json!([])),
+ "explain_playback_failure"=>(json!({"operationId":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_:-]+$"},"historyEntryId":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$","description":"Exact recent failed queue occurrence ID"}}),json!([])),
  "wait_for"=>(json!({"condition":{"oneOf":[
      {"type":"object","properties":{"type":{"const":"playbackState"},"state":{"enum":["playing","paused","stopped"]}},"required":["type","state"],"additionalProperties":false},
      {"type":"object","properties":{"type":{"const":"operationTerminal"},"operationId":{"type":"string","format":"uuid"}},"required":["type","operationId"],"additionalProperties":false},
@@ -11094,6 +11146,13 @@ mod tests {
         ] {
             assert!(playback_failure_selector(&invalid).is_err());
         }
+        assert!(matches!(
+            playback_failure_selector(
+                &json!({"operationId":"preparation:search-result:123e4567-e89b-42d3-a456-426614174000"})
+            ),
+            Ok(PlaybackFailureSelector::Operation(_))
+        ));
+        assert!(playback_failure_selector(&json!({"historyEntryId":"a:b"})).is_err());
         let tools = tool_definitions();
         let tool = tools
             .iter()
@@ -11102,6 +11161,42 @@ mod tests {
         assert_eq!(tool["scope"], "read");
         assert_eq!(tool["inputSchema"]["oneOf"].as_array().unwrap().len(), 2);
         assert_eq!(tool_scope("explain_playback_failure"), Some("read"));
+    }
+
+    #[test]
+    fn recent_failures_tool_and_compact_playback_controls_are_registered() {
+        let tools = tool_definitions();
+        let failures = tools
+            .iter()
+            .find(|row| row["name"] == "list_recent_failures")
+            .unwrap();
+        assert_eq!(failures["scope"], "read");
+        assert_eq!(tool_scope("list_recent_failures"), Some("read"));
+        assert_eq!(
+            failures["inputSchema"]["properties"]["limit"]["maximum"],
+            200
+        );
+        for name in ["pause_playback", "resume_playback"] {
+            let tool = tools.iter().find(|row| row["name"] == name).unwrap();
+            assert!(tool["inputSchema"]["properties"]["detail"].is_object());
+        }
+        assert_eq!(playback_detail_full(&json!({})).unwrap(), false);
+        assert_eq!(playback_detail_full(&Value::Null).unwrap(), false);
+        assert_eq!(
+            playback_detail_full(&json!({"detail":"full"})).unwrap(),
+            true
+        );
+        assert!(playback_detail_full(&json!({"detail":"x"})).is_err());
+        let state = json!({"status":"paused","position":12.5,"trackId":"t1",
+            "track":{"title":"Song"},"currentIndex":3,"queueTotal":900,
+            "queue":[{"id":"a"},{"id":"b"}],"queueUndo":{"token":"u"}});
+        let summary = compact_playback_summary(&state);
+        assert_eq!(summary["status"], "paused");
+        assert_eq!(summary["title"], "Song");
+        assert_eq!(summary["currentIndex"], 3);
+        assert_eq!(summary["queueTotal"], 900);
+        assert_eq!(summary["queueUndo"]["token"], "u");
+        assert!(summary.get("queue").is_none());
     }
 
     #[test]

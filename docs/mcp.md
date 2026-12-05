@@ -202,6 +202,14 @@ sample-derived progress and qualified completion observations; it does not prove
 physical audibility. `inspect_native_output` is reserved for the explicitly
 enabled synthetic installed-artifact fixture, not general playback inspection.
 
+`list_recent_failures(limit)` returns the last failed plays and background
+preparations (track, operation ID, category, one-line reason, time) from a
+bounded (200) sanitized log that survives restarts and works with diagnostics
+off. `explain_playback_failure` accepts `preparation:<kind>:<uuid>` operation
+IDs. `playback_state.nextPreparation` reports the scheduled next track's
+`{trackId, status, source, readyAt, failureReason}`. `pause_playback` and
+`resume_playback` return a compact summary unless `detail: "full"` is passed.
+
 The exported report uses `diagnosticRevision: 4`. It includes available platform
 and helper context and, when available, a SHA-256 identifying the on-disk app
 executable at export time. This is not a source-tree hash; avoid replacing the app
