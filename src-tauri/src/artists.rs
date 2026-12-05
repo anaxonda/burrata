@@ -1890,6 +1890,8 @@ impl ArtistService {
         let mut discogs_profile_data: Option<Value> = None;
         let mut image_url = None;
         let mut lastfm_available = false;
+        // A MusicBrainz page prefers Wikipedia text over the terser linked Discogs profile.
+        let mut discogs_supplement_biography: Option<String> = None;
         let mut discogs_crosslink = (artist.provider == "discogs").then(|| artist.id.clone());
         let mut base_artist = match artist.provider.as_str() {
             "monochrome" => {
@@ -2083,15 +2085,12 @@ impl ArtistService {
                     {
                         Ok(data) => {
                             discogs_available = true;
-                            if biography.is_none() {
-                                biography = data["profile"]
-                                    .as_str()
-                                    .map(str::to_owned)
-                                    .filter(|value| !value.trim().is_empty());
-                                biography_source = biography.as_ref().map(|_| "Discogs".to_owned());
-                                if biography.is_some() {
-                                    discogs_profile_data = Some(data.clone());
-                                }
+                            discogs_supplement_biography = data["profile"]
+                                .as_str()
+                                .map(str::to_owned)
+                                .filter(|value| !value.trim().is_empty());
+                            if discogs_supplement_biography.is_some() {
+                                discogs_profile_data = Some(data.clone());
                             }
                             if image_url.is_none() {
                                 image_url = data["images"].as_array().and_then(|items| {
@@ -2139,6 +2138,29 @@ impl ArtistService {
                 }
             }
         }
+        // Only follow an explicit identity relation, never a name-based Wikipedia search.
+        if biography.is_none() && artist.provider == "musicbrainz" {
+            if let Some(qid) = links.iter().find_map(|link| wikidata_item_id(&link.url)) {
+                if let Ok(Some((text, source))) =
+                    tokio::time::timeout(Duration::from_secs(3), self.wikipedia_biography(&qid))
+                        .await
+                {
+                    biography = Some(text);
+                    biography_source = Some("Wikipedia".into());
+                    links.push(ArtistExternalLink {
+                        label: "Wikipedia biography".into(),
+                        url: source,
+                        provider: Some("wikipedia".into()),
+                    });
+                }
+            }
+        }
+        fill_biography(
+            &mut biography,
+            &mut biography_source,
+            discogs_supplement_biography.take(),
+            "Discogs",
+        );
         if artist.provider != "monochrome" {
             if let Some(token) = credentials
                 .lastfm_api_key
@@ -2187,23 +2209,6 @@ impl ArtistService {
                     Err(error) => {
                         log::warn!("Last.fm artist details unavailable: {error}");
                     }
-                }
-            }
-        }
-        // Only follow an explicit identity relation, never a name-based Wikipedia search.
-        if biography.is_none() && artist.provider == "musicbrainz" {
-            if let Some(qid) = links.iter().find_map(|link| wikidata_item_id(&link.url)) {
-                if let Ok(Some((text, source))) =
-                    tokio::time::timeout(Duration::from_secs(3), self.wikipedia_biography(&qid))
-                        .await
-                {
-                    biography = Some(text);
-                    biography_source = Some("Wikipedia".into());
-                    links.push(ArtistExternalLink {
-                        label: "Wikipedia biography".into(),
-                        url: source,
-                        provider: Some("wikipedia".into()),
-                    });
                 }
             }
         }
@@ -7688,6 +7693,21 @@ fn uuid_like(id: &str) -> bool {
             _ => c.is_ascii_hexdigit(),
         })
 }
+/// Fills an empty biography with `text`, labelling its source; an existing biography wins.
+fn fill_biography(
+    biography: &mut Option<String>,
+    source: &mut Option<String>,
+    text: Option<String>,
+    label: &str,
+) {
+    if biography.is_none() {
+        if let Some(text) = text.filter(|value| !value.trim().is_empty()) {
+            *biography = Some(text);
+            *source = Some(label.to_owned());
+        }
+    }
+}
+
 fn wikidata_item_id(raw: &str) -> Option<String> {
     let url = Url::parse(raw).ok()?;
     if url.scheme() != "https"
@@ -8228,6 +8248,33 @@ mod tests {
         let raw = json!({"cover-art-archive":{"front":true},"release-group":{"id":group}});
         assert_eq!(musicbrainz_artwork_urls(&raw, "release", edition).len(), 2);
         assert!(musicbrainz_artwork_urls(&raw, "release", edition)[0].contains(edition));
+    }
+
+    #[test]
+    fn fill_biography_keeps_existing_text_and_skips_blank_fallbacks() {
+        let mut biography = Some("Wikipedia text".to_owned());
+        let mut source = Some("Wikipedia".to_owned());
+        fill_biography(
+            &mut biography,
+            &mut source,
+            Some("Discogs text".into()),
+            "Discogs",
+        );
+        assert_eq!(biography.as_deref(), Some("Wikipedia text"));
+        assert_eq!(source.as_deref(), Some("Wikipedia"));
+
+        let mut biography = None;
+        let mut source = None;
+        fill_biography(&mut biography, &mut source, Some("  ".into()), "Discogs");
+        assert!(biography.is_none() && source.is_none());
+        fill_biography(
+            &mut biography,
+            &mut source,
+            Some("Discogs text".into()),
+            "Discogs",
+        );
+        assert_eq!(biography.as_deref(), Some("Discogs text"));
+        assert_eq!(source.as_deref(), Some("Discogs"));
     }
 
     #[test]
