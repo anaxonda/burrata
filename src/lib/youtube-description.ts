@@ -13,6 +13,16 @@ export function boundedDescription(value: unknown): string | null {
     new TextEncoder().encode(value).length <= MAX_TEXT_BYTES ? value : null;
 }
 
+export function existingYoutubeDescription(provenance: unknown): string | null {
+  const fields = provenance as {
+    youtubeDescription?: unknown;
+    sourceMetadata?: { description?: unknown };
+    remoteCatalog?: { description?: unknown };
+  } | null | undefined;
+  return boundedDescription(fields?.youtubeDescription) ?? boundedDescription(fields?.sourceMetadata?.description)
+    ?? boundedDescription(fields?.remoteCatalog?.description);
+}
+
 function projectDescription(value: unknown): Description {
   if (typeof value === "object" && value !== null && "kind" in value) {
     if (value.kind === "available" && "text" in value) {

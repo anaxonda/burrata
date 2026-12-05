@@ -46,6 +46,7 @@ pub(crate) struct YoutubeWebSearchCandidate {
 pub(crate) struct ExactYoutubeVideoMetadata {
     pub(crate) row: YoutubeWebSearchCandidate,
     pub(crate) views: Option<u64>,
+    pub description: Option<String>,
 }
 
 fn client() -> Result<&'static Client, &'static str> {
@@ -294,7 +295,13 @@ fn parse_exact_video_response(
         .ok_or("YouTube WEB did not return a usable title and duration for the exact video")?;
     let views = display_text(&item["videoRenderer"]["viewCountText"])
         .and_then(|text| exact_english_view_count(&text));
-    Ok(ExactYoutubeVideoMetadata { row, views })
+    let description =
+        display_text(&item["videoRenderer"]["detailedMetadataSnippets"][0]["snippetText"]);
+    Ok(ExactYoutubeVideoMetadata {
+        row,
+        views,
+        description,
+    })
 }
 
 fn primary_exact_video_row(renderer: &Value, video_id: &str) -> Option<YoutubeWebSearchCandidate> {

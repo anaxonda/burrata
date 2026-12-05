@@ -3249,6 +3249,12 @@ fn raw_search_track(candidate: Candidate, info: &Value) -> Track {
         ..Track::default()
     };
     if candidate.provider == "youtube" {
+        if let Some(description) = info["description"]
+            .as_str()
+            .filter(|text| text.len() <= DESCRIPTION_TEXT_LIMIT && !text.trim().is_empty())
+        {
+            track.provenance["youtubeDescription"] = Value::from(description);
+        }
         if info["live_status"].as_str() == Some("is_upcoming") {
             track.provenance["youtubeUpcoming"] = Value::Bool(true);
             track.provenance["youtubeUpcomingObservedAt"] =
@@ -9317,6 +9323,7 @@ impl AcquisitionManager {
                     "duration": row.duration_seconds,
                     "uploader": row.uploader,
                     "view_count": metadata.views,
+                    "description": metadata.description,
                     "url": format!("https://www.youtube.com/watch?v={id}"),
                     "thumbnail": format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"),
                 });
@@ -21567,6 +21574,28 @@ Remixer: Bugz in the Attic"
         );
         assert_eq!(private.permission, "restricted");
     }
+    #[test]
+    fn raw_youtube_search_projects_only_bounded_nonempty_descriptions() {
+        let mut info = serde_json::json!({
+            "id": "FixtureA_01",
+            "title": "Fixture",
+            "url": "https://www.youtube.com/watch?v=FixtureA_01",
+            "description": "Public description",
+        });
+        let candidate = candidate_from_json(&info, "youtube");
+        assert_eq!(
+            raw_search_track(candidate.clone(), &info).provenance["youtubeDescription"],
+            "Public description"
+        );
+        for rejected in [" ".into(), "x".repeat(DESCRIPTION_TEXT_LIMIT + 1)] {
+            info["description"] = Value::from(rejected);
+            assert!(
+                raw_search_track(candidate.clone(), &info).provenance["youtubeDescription"]
+                    .is_null()
+            );
+        }
+    }
+
     #[test]
     fn raw_search_track_preserves_known_artist_and_does_not_promote_uploader() {
         let metadata = serde_json::json!({"id":"abc","artist":"Artist Name","track":"Track Name","title":"Artist Name - Track Name","uploader":"Label Channel","album":"EP","genre":"House","release_date":"20250101"});

@@ -10,6 +10,8 @@
   import { call } from "./lib/api";
   import type { ArtistRef } from "./lib/artist-types";
   import type { Track } from "./lib/types";
+  import YoutubeVideoDescription from "./YoutubeVideoDescription.svelte";
+  import { existingYoutubeDescription, validYoutubeDescriptionId } from "./lib/youtube-description";
   import TrackMenu from "./TrackMenu.svelte";
   import BufferingSpinner from "./BufferingSpinner.svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
@@ -47,7 +49,7 @@
 
   type ClassicalCredit = NonNullable<ReturnType<typeof classicalTrackDisplay>>["credits"][number];
   let {
-    tracks, orderedRows, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onPlaylist, onArtist, onAlbum, onInfo, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showUpcomingAvailability = false,
+    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onPlaylist, onArtist, onAlbum, onInfo, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showUpcomingAvailability = false,
     onContext, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder,
   }: {
     tracks: Track[];
@@ -68,6 +70,7 @@
     onPlaylist?: (track: Track) => void | Promise<void>;
     onArtist?: (track: Track) => void | Promise<void>;
     onAlbum?: (track: Track) => void | Promise<void>;
+    videoDescription?: string | null;
     onInfo?: (track: Track) => void | Promise<void>;
     onContext?: (track: Track, event: MouseEvent) => void;
     onSelect?: (track: Track, event: MouseEvent, index: number) => void;
@@ -394,6 +397,8 @@
     {@const performerCredits = classicalRow ? classical?.credits.filter(credit => credit.role !== "Composer") ?? [] : []}
     {@const upcomingYoutube = showUpcomingAvailability && isUpcomingYouTubeUpload(track)}
     {@const featuredArtist = youtubeFeaturedArtist(track)}
+    {@const description = track.provider === "youtube" && validYoutubeDescriptionId(track.providerId)
+      ? videoDescription ?? existingYoutubeDescription(track.provenance) : null}
     {@const artistName = (displayLinkedCredit?.(track.artist) ?? track.artist) || featuredArtist}
     {@const albumName = displayAlbum(track.album)}
     {@const providerCount = showProviderCounts ? trackProviderCount(track) : null}
@@ -464,6 +469,7 @@
         {#if onPlay && !upcomingYoutube}<button class="icon-action play" class:buffering={buffering && presentation !== "playlist"} aria-busy={buffering && presentation !== "playlist"} aria-label={buffering && presentation !== "playlist" ? `Buffering ${track.title}` : `Play ${track.title}`} title={buffering && presentation !== "playlist" ? "Buffering audio" : "Play"} onclick={() => onPlay?.(track, tracks, index)}>▶</button>{/if}
         {#if onFavorite}<button class="icon-action favorite" class:active={favorite} aria-label={`${favorite ? "Remove" : "Add"} ${track.title} ${favorite ? "from" : "to"} favorites`} aria-pressed={favorite} title={favorite ? "Remove from favorites" : "Add to favorites"} onclick={() => onFavorite?.(track)}><HeartIcon filled={favorite} /></button>{/if}
         {#if onDownload}<button class="icon-action" aria-label={`Download ${track.title}`} title="Download" onclick={() => onDownload?.(track)}>↓</button>{/if}
+        {#if description}{#key track.providerId}<YoutubeVideoDescription title={track.title} text={description} />{/key}{/if}
         {#if onContext || onNext || onQueue || onPlaylist || onArtist || onInfo || onFavorite || onDownload || onSelect || onAddSelectedToPlaylist || trackSource(track)}
           <button class="more-trigger row-more" aria-label={`Actions for ${track.title}`} aria-haspopup="dialog" title="Track actions" onclick={(event) => openActions(track, index, event)}>⋯</button>
         {/if}
