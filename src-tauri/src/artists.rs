@@ -193,6 +193,13 @@ pub struct ArtistProfile {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub biography_entities: BTreeMap<String, String>,
     pub image_url: Option<String>,
+    /// Every biography the profile load already fetched (source ids such as
+    /// "wikipedia", "discogs"). The frontend picks one by the user's source order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub biographies: Vec<ArtistBiographyOption>,
+    /// Every photo the profile load already found (source ids such as "discogs").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ArtistImageOption>,
     pub genres: Vec<String>,
     pub tags: Vec<String>,
     pub source_tags: Vec<ArtistTag>,
@@ -204,6 +211,22 @@ pub struct ArtistProfile {
     pub lastfm_available: bool,
     pub source_coverage: Vec<ArtistSourceCoverage>,
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistBiographyOption {
+    pub source: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistImageOption {
+    pub source: String,
+    pub url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1905,6 +1928,8 @@ impl ArtistService {
         let mut biography_source = None;
         let mut discogs_profile_data: Option<Value> = None;
         let mut image_url = None;
+        let mut biography_options: Vec<ArtistBiographyOption> = Vec::new();
+        let mut image_options: Vec<ArtistImageOption> = Vec::new();
         let mut lastfm_available = false;
         // A MusicBrainz page prefers Wikipedia text over the terser linked Discogs profile.
         let mut discogs_supplement_biography: Option<String> = None;
@@ -1943,6 +1968,13 @@ impl ArtistService {
                     .map(str::to_owned);
                 biography_source = biography.as_ref().map(|_| "Monochrome".into());
                 image_url = profile.image_url.clone();
+                push_biography_option(
+                    &mut biography_options,
+                    "monochrome",
+                    biography.clone(),
+                    None,
+                );
+                push_image_option(&mut image_options, "monochrome", image_url.clone());
                 links.push(ArtistExternalLink {
                     label: "Monochrome catalog".into(),
                     url: profile.source_url.clone(),
@@ -2044,6 +2076,8 @@ impl ArtistService {
                         .iter()
                         .find_map(|item| item["uri"].as_str().and_then(secure_url))
                 });
+                push_biography_option(&mut biography_options, "discogs", biography.clone(), None);
+                push_image_option(&mut image_options, "discogs", image_url.clone());
                 for url in string_array(&data["urls"]) {
                     if let Some(url) = secure_url(&url) {
                         let provider = link_provider(&url);
@@ -2108,12 +2142,20 @@ impl ArtistService {
                             if discogs_supplement_biography.is_some() {
                                 discogs_profile_data = Some(data.clone());
                             }
+                            push_biography_option(
+                                &mut biography_options,
+                                "discogs",
+                                discogs_supplement_biography.clone(),
+                                None,
+                            );
+                            let discogs_image = data["images"].as_array().and_then(|items| {
+                                items
+                                    .iter()
+                                    .find_map(|item| item["uri"].as_str().and_then(secure_url))
+                            });
+                            push_image_option(&mut image_options, "discogs", discogs_image.clone());
                             if image_url.is_none() {
-                                image_url = data["images"].as_array().and_then(|items| {
-                                    items
-                                        .iter()
-                                        .find_map(|item| item["uri"].as_str().and_then(secure_url))
-                                });
+                                image_url = discogs_image;
                             }
                             extend_unique(&mut aliases, string_array(&data["aliases"]));
                             let discogs_genres = string_array(&data["genres"]);
@@ -2161,6 +2203,12 @@ impl ArtistService {
                     tokio::time::timeout(Duration::from_secs(3), self.wikipedia_biography(&qid))
                         .await
                 {
+                    push_biography_option(
+                        &mut biography_options,
+                        "wikipedia",
+                        Some(text.clone()),
+                        Some(source.clone()),
+                    );
                     biography = Some(text);
                     biography_source = Some("Wikipedia".into());
                     links.push(ArtistExternalLink {
@@ -2189,15 +2237,24 @@ impl ArtistService {
                 match lastfm_result {
                     Ok(data) => {
                         lastfm_available = true;
+                        let lastfm_bio = data["bio"]["content"]
+                            .as_str()
+                            .map(strip_html)
+                            .filter(|value| !value.is_empty());
+                        let lastfm_photo = lastfm_image(&data["image"]);
+                        push_biography_option(
+                            &mut biography_options,
+                            "lastfm",
+                            lastfm_bio.clone(),
+                            None,
+                        );
+                        push_image_option(&mut image_options, "lastfm", lastfm_photo.clone());
                         if biography.is_none() {
-                            biography = data["bio"]["content"]
-                                .as_str()
-                                .map(strip_html)
-                                .filter(|value| !value.is_empty());
+                            biography = lastfm_bio;
                             biography_source = biography.as_ref().map(|_| "Last.fm".to_owned());
                         }
                         if image_url.is_none() {
-                            image_url = lastfm_image(&data["image"]);
+                            image_url = lastfm_photo;
                         }
                         let lastfm_tags = named_items(&data["tags"]["tag"]);
                         source_tags.extend(lastfm_tags.iter().cloned().map(|name| ArtistTag {
@@ -2233,6 +2290,7 @@ impl ArtistService {
                 if let Ok(Some((image, source))) =
                     tokio::time::timeout(Duration::from_secs(3), self.wikidata_portrait(&qid)).await
                 {
+                    push_image_option(&mut image_options, "wikimedia", Some(image.clone()));
                     image_url = Some(image);
                     links.push(ArtistExternalLink {
                         label: "Artist image (Wikimedia Commons)".into(),
@@ -2253,17 +2311,20 @@ impl ArtistService {
             }
         }
         let mut biography_entities = BTreeMap::new();
-        if let (Some(text), Some(data), Some(token)) = (
-            biography.as_deref(),
+        // Names are filled for the Discogs text whichever source is shown, so the
+        // user's source order can pick it without another load.
+        if let (Some(text), Some(data), Some(_token)) = (
+            biography_options
+                .iter()
+                .find(|option| option.source == "discogs")
+                .map(|option| option.text.as_str()),
             discogs_profile_data.as_ref(),
             credentials
                 .discogs_token
                 .as_deref()
                 .filter(|value| !value.trim().is_empty()),
         ) {
-            if biography_source.as_deref() == Some("Discogs") {
-                biography_entities = self.cached_discogs_biography_entities(text, data).0;
-            }
+            biography_entities = self.cached_discogs_biography_entities(text, data).0;
         }
         let releases = self
             .get_artist_discography(artist, None, credentials)
@@ -2286,6 +2347,8 @@ impl ArtistService {
                 biography_source,
                 biography_entities: BTreeMap::new(),
                 image_url,
+                biographies: biography_options,
+                images: image_options,
                 genres: dedupe(genres),
                 tags: dedupe(tags),
                 source_tags: dedupe_source_tags(source_tags),
@@ -2380,6 +2443,8 @@ impl ArtistService {
             biography_source,
             biography_entities,
             image_url,
+            biographies: biography_options,
+            images: image_options,
             genres: dedupe(genres),
             tags: dedupe(tags),
             source_tags: dedupe_source_tags(source_tags),
@@ -7747,6 +7812,36 @@ fn uuid_like(id: &str) -> bool {
             _ => c.is_ascii_hexdigit(),
         })
 }
+/// Records a fetched biography once per source; blank text is ignored.
+fn push_biography_option(
+    options: &mut Vec<ArtistBiographyOption>,
+    source: &str,
+    text: Option<String>,
+    url: Option<String>,
+) {
+    if let Some(text) = text.filter(|value| !value.trim().is_empty()) {
+        if !options.iter().any(|option| option.source == source) {
+            options.push(ArtistBiographyOption {
+                source: source.to_owned(),
+                text,
+                url,
+            });
+        }
+    }
+}
+
+/// Records a found photo once per source.
+fn push_image_option(options: &mut Vec<ArtistImageOption>, source: &str, url: Option<String>) {
+    if let Some(url) = url.filter(|value| !value.is_empty()) {
+        if !options.iter().any(|option| option.source == source) {
+            options.push(ArtistImageOption {
+                source: source.to_owned(),
+                url,
+            });
+        }
+    }
+}
+
 /// Fills an empty biography with `text`, labelling its source; an existing biography wins.
 fn fill_biography(
     biography: &mut Option<String>,
@@ -8302,6 +8397,35 @@ mod tests {
         let raw = json!({"cover-art-archive":{"front":true},"release-group":{"id":group}});
         assert_eq!(musicbrainz_artwork_urls(&raw, "release", edition).len(), 2);
         assert!(musicbrainz_artwork_urls(&raw, "release", edition)[0].contains(edition));
+    }
+
+    #[test]
+    fn source_options_keep_one_entry_per_source_and_skip_blanks() {
+        let mut bios = Vec::new();
+        push_biography_option(
+            &mut bios,
+            "wikipedia",
+            Some("Text".into()),
+            Some("https://w".into()),
+        );
+        push_biography_option(&mut bios, "wikipedia", Some("Other".into()), None);
+        push_biography_option(&mut bios, "discogs", Some("  ".into()), None);
+        push_biography_option(&mut bios, "lastfm", None, None);
+        assert_eq!(bios.len(), 1);
+        assert_eq!(bios[0].text, "Text");
+        assert_eq!(bios[0].url.as_deref(), Some("https://w"));
+        let mut images = Vec::new();
+        push_image_option(&mut images, "discogs", Some("https://i/1".into()));
+        push_image_option(&mut images, "discogs", Some("https://i/2".into()));
+        push_image_option(&mut images, "lastfm", Some(String::new()));
+        push_image_option(&mut images, "wikimedia", None);
+        assert_eq!(
+            images,
+            vec![ArtistImageOption {
+                source: "discogs".into(),
+                url: "https://i/1".into()
+            }]
+        );
     }
 
     #[test]

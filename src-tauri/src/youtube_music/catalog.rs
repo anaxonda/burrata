@@ -836,12 +836,29 @@ fn parse_artist_page(
         }
     }
     let source_coverage = coverage(&artist.id, "YouTube Music artist and discography");
+    let biographies = biography
+        .iter()
+        .map(|text| crate::artists::ArtistBiographyOption {
+            source: "youtube-music".into(),
+            text: text.clone(),
+            url: None,
+        })
+        .collect();
+    let images = image_url
+        .iter()
+        .map(|url| crate::artists::ArtistImageOption {
+            source: "youtube-music".into(),
+            url: url.clone(),
+        })
+        .collect();
     let profile = ArtistProfile {
         artist: artist_row.clone(),
         biography_source: biography.as_ref().map(|_| "YouTube Music".to_owned()),
         biography_entities: Default::default(),
         biography,
         image_url,
+        biographies,
+        images,
         genres: Vec::new(),
         tags: Vec::new(),
         source_tags: Vec::new(),

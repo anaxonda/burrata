@@ -40,6 +40,7 @@
   } from "./lib/artist-types";
   import ArtistIdentityChip from "./ArtistIdentityChip.svelte";
   import { artistCorroborationSeed, corroborationMatchesRoute, evidenceTooltip, identityProviders, type ArtistCorroboration, type ArtistOverrideDecision, type ArtistOverrides } from "./lib/artist-corroboration";
+  import { applyArtistSources, artistSourceLabel, readArtistSourceChoice, saveArtistSourceChoice, selectBiography, selectImage, wikipediaUrl } from "./lib/artist-sources";
   import { onMount, onDestroy, setContext, tick, untrack } from "svelte";
   import { providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
 
@@ -74,6 +75,7 @@
     getArtistReleases,
     enrichReleaseIdentity,
     groupUnspecifiedReleaseTypes = true,
+    artistBiographySourceOrder = undefined, artistImageSourceOrder = undefined,
     getReleaseEditions,
     getReleaseTracks,
     getArtistTracks,
@@ -104,7 +106,7 @@
     playingTrackId = "",
     bufferingTrackId = "",
     paused = false, showProviderCounts = true, albumPlaybackSourceOrder = [],
-  }: ArtistPageProps & { showSearchResultsButton?: boolean; albumPlaybackSourceOrder?: readonly string[]; onSaveLoadedTracks?: (tracks: Track[]) => Promise<void>; onDownloadAlbum?: (tracks: Track[], release: ArtistReleaseRef) => unknown | Promise<unknown>; onSearchAlbumYouTube?: (release: ArtistReleaseRef) => void; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => unknown | Promise<unknown>; soulseekSearchAvailable?: boolean; onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>; onSaveAlbumToLibrary?: (tracks: Track[], release: ArtistReleaseRef) => Promise<void>; onBrowseArtistProvider?: (name: string, provider: string) => void | Promise<void>; artistSearchProviders?: readonly { id: string; name: string; enabled?: boolean }[]; onTrackAlbum?: (track: Track) => void | Promise<void> } = $props();
+  }: ArtistPageProps & { artistBiographySourceOrder?: readonly string[]; artistImageSourceOrder?: readonly string[]; showSearchResultsButton?: boolean; albumPlaybackSourceOrder?: readonly string[]; onSaveLoadedTracks?: (tracks: Track[]) => Promise<void>; onDownloadAlbum?: (tracks: Track[], release: ArtistReleaseRef) => unknown | Promise<unknown>; onSearchAlbumYouTube?: (release: ArtistReleaseRef) => void; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => unknown | Promise<unknown>; soulseekSearchAvailable?: boolean; onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>; onSaveAlbumToLibrary?: (tracks: Track[], release: ArtistReleaseRef) => Promise<void>; onBrowseArtistProvider?: (name: string, provider: string) => void | Promise<void>; artistSearchProviders?: readonly { id: string; name: string; enabled?: boolean }[]; onTrackAlbum?: (track: Track) => void | Promise<void> } = $props();
 
   let query = $state("");
   let results = $state<ArtistSearchResult[]>([]);
@@ -115,8 +117,20 @@
   let requestedArtistRef = $state<ArtistRef | null>(null);
   const requestedArtistKey = $derived(requestedArtistRef ? artistCatalogKey(requestedArtistRef) : null);
   let profile = $state<ArtistProfile | null>(null);
+  // Per-artist source choices (remembered by canonical artist key) override the global order.
+  let sourceChoiceVersion = $state(0);
+  const sourceKey = $derived(selectedArtist ? artistCatalogKey(selectedArtist.artist) : "");
+  const biographyChoice = $derived.by(() => { sourceChoiceVersion; return sourceKey ? readArtistSourceChoice(sourceKey, "biography") : null; });
+  const imageChoice = $derived.by(() => { sourceChoiceVersion; return sourceKey ? readArtistSourceChoice(sourceKey, "image") : null; });
+  const shownProfile = $derived(applyArtistSources(profile, { biographyOrder: artistBiographySourceOrder, imageOrder: artistImageSourceOrder, biographyChoice, imageChoice }));
+  const biographyChoices = $derived(selectBiography(profile, artistBiographySourceOrder, biographyChoice));
+  const imageChoices = $derived(selectImage(profile, artistImageSourceOrder, imageChoice));
+  const wikipediaPage = $derived(wikipediaUrl(profile));
+  function chooseSource(kind: "biography" | "image", source: string) {
+    if (sourceKey) { saveArtistSourceChoice(sourceKey, kind, source); sourceChoiceVersion++; }
+  }
   // Names for Discogs biography references resolved in the background after the profile renders.
-  const biographyResolution = $derived(biographyResolutionId(profile));
+  const biographyResolution = $derived(biographyResolutionId(shownProfile));
   let resolvedBiography = $state<{id: string; names: BiographyEntities} | null>(null);
   $effect(() => {
     const id = biographyResolution;
@@ -1936,14 +1950,15 @@
   {:else}
     {#if showSearchResultsButton}<button class="back" onclick={backToResults}>← Search results</button>{/if}
     {@const display = artistDisplayName(selectedArtist, profile?.aliases, navigator.language)}
-    <ArtistBanner class="artist-heading" originalName={display.original} name={display.name || (busy ? "Loading artist…" : "Artist")} label={bandcampLabel ? "Bandcamp label" : undefined} artworkUrl={profile?.imageUrl}>
+    <ArtistBanner class="artist-heading" originalName={display.original} name={display.name || (busy ? "Loading artist…" : "Artist")} label={bandcampLabel ? "Bandcamp label" : undefined} artworkUrl={shownProfile?.imageUrl}>
       {#snippet details()}
+        {#if imageChoices.options.length > 1 && imageChoices.selected}<label class="source-picker">Photo <select aria-label="Photo source" value={imageChoices.selected.source} onchange={(event) => chooseSource("image", event.currentTarget.value)}>{#each imageChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select></label>{/if}
         {#if selectedArtist?.artist.provider !== "discogs" && selectedArtist?.disambiguation}<p class="muted">{selectedArtist.disambiguation}</p>{/if}
       {/snippet}
       {#snippet actions()}
         {#if selectedArtist?.name}
           {#if !bandcampLabel && (selectedArtist.artist.provider !== "bandcamp" || profile)}
-            <SaveArtistButton name={selectedArtist.name} provider={selectedArtist.artist.provider} providerId={selectedArtist.artist.id} sourceUrl={selectedArtist.sourceUrl} artworkUrl={profile?.imageUrl} />
+            <SaveArtistButton name={selectedArtist.name} provider={selectedArtist.artist.provider} providerId={selectedArtist.artist.id} sourceUrl={selectedArtist.sourceUrl} artworkUrl={shownProfile?.imageUrl} />
           {/if}
           {#if linkedArtistSources.length}
             <div class="linked-provider-icons" aria-label="Linked providers">
@@ -2021,7 +2036,7 @@
       {@const lastfmCoverage = profile?.sourceCoverage?.find(coverage => coverage.provider === "lastfm")}
       {@const topSortSources = topProvider === "lastfm" ? ["lastfm-top-tracks"] : [topProvider === "youtube-music" ? "youtube" : "spotify"]}
       {#if profile || topProvider === "youtube-music"}
-        {#if profile?.biography}<section class="artist-biography" aria-label="Artist biography"><h3>Biography {#if profile.biographySource}<small>· {profile.biographySource}</small>{/if}</h3><p class="bio">{#each biographySegments(profile.biography, profile.biographySource, mergeBiographyEntities(profile.biographyEntities, resolvedBiography && resolvedBiography.id === biographyResolution ? resolvedBiography.names : null)) as segment}{#if segment.artist}<a href={segment.url} onclick={(event) => { event.preventDefault(); const ref = segment.artist!; void openArtist({ artist: ref, name: segment.text, sourceUrl: artistCatalogUrl(ref) }); }}>{segment.text}</a>{:else if segment.url}<a href={segment.url} target="_blank" rel="noopener noreferrer">{segment.text}</a>{:else}{segment.text}{/if}{/each}</p></section>{/if}
+        {#if shownProfile?.biography}<section class="artist-biography" aria-label="Artist biography"><h3>Biography {#if shownProfile.biographySource}<small>· {shownProfile.biographySource}</small>{/if}{#if biographyChoices.options.length > 1 && biographyChoices.selected}<label class="source-picker"><select aria-label="Biography source" value={biographyChoices.selected.source} onchange={(event) => chooseSource("biography", event.currentTarget.value)}>{#each biographyChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select></label>{/if}{#if wikipediaPage}<a class="wikipedia-link" href={wikipediaPage} target="_blank" rel="noopener noreferrer">Wikipedia ↗</a>{/if}</h3><p class="bio">{#each biographySegments(shownProfile.biography, shownProfile.biographySource, mergeBiographyEntities(shownProfile.biographyEntities, resolvedBiography && resolvedBiography.id === biographyResolution ? resolvedBiography.names : null)) as segment}{#if segment.artist}<a href={segment.url} onclick={(event) => { event.preventDefault(); const ref = segment.artist!; void openArtist({ artist: ref, name: segment.text, sourceUrl: artistCatalogUrl(ref) }); }}>{segment.text}</a>{:else if segment.url}<a href={segment.url} target="_blank" rel="noopener noreferrer">{segment.text}</a>{:else}{segment.text}{/if}{/each}</p></section>{/if}
         <section class="top-tracks" aria-label="Artist top tracks">
         <h2>Top tracks</h2>
         {#if topOptions.length > 1}<label>Source <select aria-label="Top tracks source" value={topProvider} onchange={(event) => topChoice = event.currentTarget.value as TopProvider}>
@@ -2368,7 +2383,7 @@
   input:not([type=checkbox]){background:var(--input,#22262b);border:1px solid var(--border,#383d43);color:inherit;border-radius:7px;padding:.65rem}
   .back{background:transparent;color:var(--text);border:1px solid var(--line);align-self:start}
   .results,.release-list{display:flex;flex-direction:column;gap:.5rem;min-width:0}.artist-result{width:100%;min-width:0;text-align:left;background:var(--input,#22262b);color:inherit;border:1px solid var(--border,#383d43);padding:.8rem;border-radius:8px;overflow-wrap:anywhere}.artist-result span{min-width:0;overflow-wrap:anywhere}.artist-result span:first-child{display:flex;flex-direction:column;gap:.2rem}.artist-result .source{text-align:right}
-  .artist-provider-action{display:block;margin-top:.5rem}.notice{padding:.65rem .8rem;border-left:3px solid var(--accent,#67c3a5);background:var(--input,#22262b);border-radius:4px}.error{border-color:var(--danger)}.error-actions{display:flex;gap:.5rem;margin-top:.5rem;align-items:center}.artist-details{margin:1.25rem 0}.artist-details>summary{cursor:pointer;color:var(--muted);font-size:13px}.artist-details[open]>summary{margin-bottom:.75rem}.artist-details .links{margin-top:.75rem}.top-tracks h2{font-size:20px;margin:0 0 .5rem}.overview-grid{display:grid;align-items:start;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.75rem}.overview-grid article,.review{padding:.8rem;border:1px solid var(--border,#383d43);border-radius:8px}.bio{white-space:pre-wrap;max-height:20rem;overflow:auto;line-height:1.6;overflow-wrap:anywhere}.bio a{color:var(--accent)}.artist-biography{margin-bottom:1.25rem}.links{display:flex;gap:.75rem;flex-wrap:wrap}.review{display:flex;flex-direction:column;gap:.6rem}.field{display:flex;gap:.65rem;align-items:flex-start;padding:.5rem;border:1px solid var(--border,#383d43);border-radius:6px}.field>span{display:flex;flex-direction:column;gap:.2rem}.candidate{justify-content:space-between;padding:.5rem 0}
+  .artist-provider-action{display:block;margin-top:.5rem}.notice{padding:.65rem .8rem;border-left:3px solid var(--accent,#67c3a5);background:var(--input,#22262b);border-radius:4px}.error{border-color:var(--danger)}.error-actions{display:flex;gap:.5rem;margin-top:.5rem;align-items:center}.artist-details{margin:1.25rem 0}.artist-details>summary{cursor:pointer;color:var(--muted);font-size:13px}.artist-details[open]>summary{margin-bottom:.75rem}.artist-details .links{margin-top:.75rem}.top-tracks h2{font-size:20px;margin:0 0 .5rem}.overview-grid{display:grid;align-items:start;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.75rem}.overview-grid article,.review{padding:.8rem;border:1px solid var(--border,#383d43);border-radius:8px}.bio{white-space:pre-wrap;max-height:20rem;overflow:auto;line-height:1.6;overflow-wrap:anywhere}.bio a{color:var(--accent)}.artist-biography{margin-bottom:1.25rem}.source-picker{display:inline-flex;gap:.35rem;align-items:center;margin-left:.6rem;font-size:12px;font-weight:400;color:var(--muted)}.source-picker select{font-size:12px;background:var(--input,#22262b);color:inherit;border:1px solid var(--border,#383d43);border-radius:4px;padding:.1rem .25rem}.wikipedia-link{margin-left:.6rem;font-size:12px;font-weight:400;color:var(--accent)}.links{display:flex;gap:.75rem;flex-wrap:wrap}.review{display:flex;flex-direction:column;gap:.6rem}.field{display:flex;gap:.65rem;align-items:flex-start;padding:.5rem;border:1px solid var(--border,#383d43);border-radius:6px}.field>span{display:flex;flex-direction:column;gap:.2rem}.candidate{justify-content:space-between;padding:.5rem 0}
   .artist-provider-menu{position:relative}.artist-provider-menu summary{box-sizing:border-box;display:grid;place-items:center;min-width:34px;min-height:34px;cursor:pointer;list-style:none;background:var(--surface,#202328);border:1px solid var(--border,#383d43);border-radius:6px;padding:0 .4rem;font-size:1.2rem}.artist-provider-menu summary::-webkit-details-marker{display:none}.release-menu-content{position:absolute;z-index:5;right:0;top:100%;display:flex;flex-direction:column;gap:.25rem;min-width:10rem;padding:.4rem;background:var(--input,#22262b);border:1px solid var(--border,#383d43);border-radius:6px;box-shadow:0 4px 12px #0008}.artist-provider-menu .release-menu-content{gap:.1rem;min-width:13rem}.artist-provider-menu .release-menu-content>button,.artist-provider-menu .artist-source-options>summary,.provider-menu-main,.provider-menu-external{box-sizing:border-box;display:flex;align-items:center;gap:.5rem;padding:.43rem .58rem;font:inherit;font-size:.8rem;line-height:1.2;text-align:left;color:inherit;text-decoration:none;background:transparent;border:0;border-radius:6px;cursor:pointer;list-style:none}.artist-source-options>summary::-webkit-details-marker{display:none}.provider-menu-heading{margin:.1rem .58rem .2rem;font-size:.7rem;color:var(--muted,inherit);opacity:.8}.provider-menu-row{display:flex;align-items:stretch;gap:.1rem}.provider-menu-main{flex:1;min-width:0}.provider-menu-external{justify-content:center;flex:none}.artist-provider-menu .release-menu-content>button:hover,.artist-source-options>summary:hover,.provider-menu-main:hover,.provider-menu-external:hover{background:var(--raised,#30363a)}.artist-provider-menu .release-menu-content>button:focus-visible,.artist-source-options>summary:focus-visible,.provider-menu-main:focus-visible,.provider-menu-external:focus-visible{outline:2px solid var(--accent,currentColor);outline-offset:-2px}.provider-menu-divider{width:100%;margin:.25rem 0;border:0;border-top:1px solid var(--border,#383d43)}.album-load-status{margin:0}
   .release-list.discography-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr)); align-items:start; }
   .edition-select { display:flex; flex-direction:column; align-items:stretch; gap:.2rem; }

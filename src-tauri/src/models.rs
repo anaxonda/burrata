@@ -306,6 +306,12 @@ pub struct Settings {
         deserialize_with = "deserialize_default_true"
     )]
     pub group_unspecified_release_types: bool,
+    /// Preferred order of artist biography sources; the first with text wins.
+    #[serde(default = "default_artist_biography_source_order")]
+    pub artist_biography_source_order: Vec<String>,
+    /// Preferred order of artist photo sources; the first with a photo wins.
+    #[serde(default = "default_artist_image_source_order")]
+    pub artist_image_source_order: Vec<String>,
     pub yt_dlp_path: String,
     pub ffmpeg_path: String,
     pub ffprobe_path: String,
@@ -428,6 +434,29 @@ fn default_streaming_fallback_delay() -> u32 {
 }
 #[cfg(test)]
 #[test]
+fn artist_source_orders_default_and_load_from_old_settings() {
+    let mut value = serde_json::to_value(Settings::default()).unwrap();
+    assert_eq!(
+        value["artistBiographySourceOrder"][0], "wikipedia",
+        "MusicBrainz-linked Wikipedia leads the biography order"
+    );
+    assert_eq!(value["artistImageSourceOrder"][0], "wikimedia");
+    let object = value.as_object_mut().unwrap();
+    object.remove("artistBiographySourceOrder");
+    object.remove("artistImageSourceOrder");
+    let settings = serde_json::from_value::<Settings>(value).unwrap();
+    assert_eq!(
+        settings.artist_biography_source_order,
+        default_artist_biography_source_order()
+    );
+    assert_eq!(
+        settings.artist_image_source_order,
+        default_artist_image_source_order()
+    );
+}
+
+#[cfg(test)]
+#[test]
 fn unspecified_release_grouping_defaults_on_and_preserves_off() {
     let mut value = serde_json::to_value(Settings::default()).unwrap();
     assert_eq!(value["groupUnspecifiedReleaseTypes"], true);
@@ -463,6 +492,33 @@ fn deserialize_default_true<'de, D: serde::Deserializer<'de>>(
 }
 fn default_true() -> bool {
     true
+}
+/// MusicBrainz-linked Wikipedia first, then the previous built-in order
+/// (Discogs, Last.fm); single-source providers follow.
+fn default_artist_biography_source_order() -> Vec<String> {
+    [
+        "wikipedia",
+        "discogs",
+        "lastfm",
+        "youtube-music",
+        "monochrome",
+        "spotify",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+/// MusicBrainz-linked Wikimedia portrait first, then the previous built-in order.
+fn default_artist_image_source_order() -> Vec<String> {
+    [
+        "wikimedia",
+        "discogs",
+        "lastfm",
+        "youtube-music",
+        "monochrome",
+        "spotify",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 fn default_streaming_fallbacks() -> Vec<String> {
     // Legacy serde default; policy v0 migration adds Bandcamp only when its
@@ -546,6 +602,8 @@ impl Default for Settings {
             search_suggestions_enabled: true,
             show_library_catalog_filter: false,
             group_unspecified_release_types: true,
+            artist_biography_source_order: default_artist_biography_source_order(),
+            artist_image_source_order: default_artist_image_source_order(),
             yt_dlp_path: "yt-dlp".into(),
             ffmpeg_path: "ffmpeg".into(),
             ffprobe_path: "ffprobe".into(),

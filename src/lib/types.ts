@@ -366,6 +366,10 @@ export interface Settings {
   searchSuggestionsEnabled?: boolean;
   showLibraryCatalogFilter?: boolean;
   groupUnspecifiedReleaseTypes?: boolean;
+  /** Preferred artist biography sources, first with text wins. */
+  artistBiographySourceOrder?: string[];
+  /** Preferred artist photo sources, first with a photo wins. */
+  artistImageSourceOrder?: string[];
   ytDlpPath: string;
   ffmpegPath: string;
   ffprobePath: string;

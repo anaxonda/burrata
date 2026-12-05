@@ -51,6 +51,8 @@ function render(props: Record<string, unknown>) {
   return target;
 }
 
+function stubStorage(){const stored=new Map<string,string>();vi.stubGlobal("localStorage",{getItem:(k:string)=>stored.get(k)??null,setItem:(k:string,v:string)=>stored.set(k,v),removeItem:(k:string)=>stored.delete(k),clear:()=>stored.clear()});}
+
 describe("ArtistPage", () => {
   const storefront = { provider: "bandcamp", id: "https://fixture.bandcamp.com" } as const;
   function labelRelease(id: string, title: string, credit: string): ArtistReleaseRef {
@@ -2204,6 +2206,38 @@ describe("artist discography ordering", () => {
    expect(target.querySelector<HTMLDetailsElement>('.artist-details')?.open).toBe(false);
    expect(target.querySelector('.top-tracks')?.nextElementSibling?.classList.contains('artist-details')).toBe(true);
    expect(bio.querySelector('.bio')?.textContent).toContain("musician.\n\nSon");
+ });
+
+ it("switches the biography source per artist, remembers it, and links to Wikipedia", async () => {
+   stubStorage();
+   const ref=artist("mb-switch","Herb Alpert");
+   const withSources=()=>({...profile(ref),biography:"Wikipedia text",biographySource:"Wikipedia",
+     biographies:[{source:"wikipedia",text:"Wikipedia text",url:"https://en.wikipedia.org/wiki/Herb_Alpert"},{source:"lastfm",text:"Lastfm text"}],
+     images:[{source:"discogs",url:"https://i/d.jpg"},{source:"lastfm",url:"https://i/l.jpg"}]});
+   const target=render({initialArtistRef:ref.artist,getArtistProfile:async()=>withSources()});
+   await settle();
+   const bio=target.querySelector<HTMLElement>('.artist-biography')!;
+   expect(bio.textContent).toContain("Wikipedia text");
+   expect(bio.querySelector<HTMLAnchorElement>('a.wikipedia-link')?.href).toBe("https://en.wikipedia.org/wiki/Herb_Alpert");
+   const select=bio.querySelector<HTMLSelectElement>('select[aria-label="Biography source"]')!;
+   expect(Array.from(select.options).map(option=>option.textContent)).toEqual(["Wikipedia (via MusicBrainz)","Last.fm"]);
+   select.value="lastfm"; select.dispatchEvent(new Event("change",{bubbles:true}));
+   await settle();
+   expect(target.querySelector('.artist-biography')?.textContent).toContain("Lastfm text");
+   expect(target.querySelector('.artist-biography')?.textContent).toContain("· Last.fm");
+   expect(target.querySelector('.artist-biography a.wikipedia-link')).not.toBeNull();
+   expect(localStorage.getItem("burrata.artist.source-choices.v1")).toContain("lastfm");
+   expect(target.querySelector('select[aria-label="Photo source"]')).not.toBeNull();
+ });
+
+ it("hides the source switcher and Wikipedia link when there is one source and no Wikipedia URL", async () => {
+   stubStorage();
+   const ref=artist("mb-single","Solo");
+   const target=render({initialArtistRef:ref.artist,getArtistProfile:async()=>({...profile(ref),biography:"Only text",biographySource:"Discogs",biographies:[{source:"discogs",text:"Only text"}]})});
+   await settle();
+   expect(target.querySelector('.artist-biography')?.textContent).toContain("Only text");
+   expect(target.querySelector('select[aria-label="Biography source"]')).toBeNull();
+   expect(target.querySelector('a.wikipedia-link')).toBeNull();
  });
 
  it("combines repeated genres and tags while retaining their provider attribution", async () => {

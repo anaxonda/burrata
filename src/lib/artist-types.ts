@@ -81,6 +81,10 @@ export interface ArtistProfile {
   /** Names for ID-only Discogs references in the biography, keyed like "a104680". */
   biographyEntities?: Record<string, string> | null;
   imageUrl?: string | null;
+  /** Every biography the profile load fetched; sources are ids like "wikipedia", "discogs". */
+  biographies?: ArtistBiographyOption[] | null;
+  /** Every photo the profile load found. */
+  images?: ArtistImageOption[] | null;
   genres: string[];
   tags: string[];
   sourceTags: ArtistTag[];
@@ -92,6 +96,17 @@ export interface ArtistProfile {
   lastfmAvailable: boolean;
   sourceCoverage: ArtistSourceCoverage[];
   warnings: string[];
+}
+
+export interface ArtistBiographyOption {
+  source: string;
+  text: string;
+  url?: string | null;
+}
+
+export interface ArtistImageOption {
+  source: string;
+  url: string;
 }
 
 export interface ArtistTag {

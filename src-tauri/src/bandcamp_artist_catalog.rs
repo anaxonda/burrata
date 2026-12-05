@@ -193,6 +193,8 @@ fn cache_listing(
         biography_source: None,
         biography_entities: Default::default(),
         image_url: None,
+        biographies: Vec::new(),
+        images: Vec::new(),
         genres: Vec::new(),
         tags: Vec::new(),
         source_tags: Vec::new(),

@@ -169,6 +169,8 @@
   import { visibleLyricsTrack as makeVisibleLyricsTrack, lyricsTrackWithPlaybackDuration } from "./lib/lyrics-request";
   import { autoplayTrackWithLibraryMetadata, createAutoplayMetadataLookup } from "./lib/autoplay-track-metadata";
   import { ALBUM_LOOKUP_PENDING, albumHint, albumLookupArtist, directCatalogAlbumTarget, freshSpotifyAlbumContext, normalizeArtistLookup, trackAlbumTarget, youtubeMusicArtist, exactYouTubeMusicTrack, type TrackAlbumTarget } from "./lib/album-navigation";
+  import ArtistSourceOrder from "./ArtistSourceOrder.svelte";
+  import { applyArtistSources, DEFAULT_BIOGRAPHY_ORDER, DEFAULT_IMAGE_ORDER, readArtistSourceChoice } from "./lib/artist-sources";
   import { canonicalArtist, dropDuplicateArtistRoute, sameArtistPage } from "./lib/canonical-artist";
   import { canBrowseArtistCredit as canBrowseArtistCreditForSources, completeSpotifyTrackCredits, composerArtistNameMatches, exactSpotifyArtistCandidates, isSpotifyTrackId, resolveSpotifyTrackCredits, savedAlbumArtistRef, singleCatalogCreditedArtist, type SpotifyTrackArtistRef } from "./lib/artist-navigation";
   import { playbackOperationTrace, type PlaybackOperationTrace } from "./lib/native-playback";
@@ -847,6 +849,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     streamingFallbackEnabled: true,
     streamingFallbackDelayMs: 1500,
     streamingFallbackSources: ["youtube", "soundcloud", "bandcamp"],
+    artistBiographySourceOrder: [...DEFAULT_BIOGRAPHY_ORDER],
+    artistImageSourceOrder: [...DEFAULT_IMAGE_ORDER],
     bandcampFallbackEnabled: true,
     backgroundSourcePreparation: true,
     downloadFallbackEnabled: false,
@@ -1538,7 +1542,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   });
   async function loadNowPlayingArtist(track: Track): Promise<ArtistProfile | null> {
     if (track.provider === "radio" && !(track.provenance as {radioMetadata?:unknown}|null)?.radioMetadata) return null;
-    return (await trackArtistInformation.load(track))?.profile ?? null;
+    const profile = (await trackArtistInformation.load(track))?.profile ?? null;
+    if (!profile) return null;
+    const key = `${profile.artist.artist.provider}:${profile.artist.artist.id}`;
+    return applyArtistSources(profile, {
+      biographyOrder: settings.artistBiographySourceOrder, imageOrder: settings.artistImageSourceOrder,
+      biographyChoice: readArtistSourceChoice(key, "biography"), imageChoice: readArtistSourceChoice(key, "image"),
+    });
   }
   const recordingInformation = createRecordingInformationLoader({searchSource: request => call("search_source", {...request, cursor:null})});
   async function browseRecordingRelease(release: RecordingReleaseInfo, artist: ArtistRef | null) {
@@ -9783,6 +9793,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       if (activeArtistTrack) void discoverArtist(activeArtistTrack);
     } : undefined,
     groupUnspecifiedReleaseTypes: settings.groupUnspecifiedReleaseTypes !== false,
+    artistBiographySourceOrder: settings.artistBiographySourceOrder, artistImageSourceOrder: settings.artistImageSourceOrder,
     initialSection: artistSection, scrollRestore: artistScrollRestore, restoringNavigationSnapshot: restoringNativeArtistSnapshot,
     onScroll: (position: number) => artistScroll = position,
     onSectionChange: (section: string) => { if (artistSection !== section) { rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); } artistSection = section as typeof artistSection; },
@@ -10306,6 +10317,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
                 settings.groupUnspecifiedReleaseTypes = event.currentTarget.checked;
                 void saveSettingsFields(["groupUnspecifiedReleaseTypes"], "Edition grouping preference saved.");
               }} />
+          </SettingRow>
+          <SettingRow label="Artist biography sources" hint="The first source with a biography is shown; you can still switch per artist on the artist page.">
+            <ArtistSourceOrder label="Artist biography source order" order={settings.artistBiographySourceOrder} defaults={DEFAULT_BIOGRAPHY_ORDER}
+              onchange={order => { settings.artistBiographySourceOrder = order; void saveSettingsFields(["artistBiographySourceOrder"], "Artist biography source order saved."); }} />
+          </SettingRow>
+          <SettingRow label="Artist photo sources" hint="The first source with a photo is shown; you can still switch per artist on the artist page.">
+            <ArtistSourceOrder label="Artist photo source order" order={settings.artistImageSourceOrder} defaults={DEFAULT_IMAGE_ORDER}
+              onchange={order => { settings.artistImageSourceOrder = order; void saveSettingsFields(["artistImageSourceOrder"], "Artist photo source order saved."); }} />
           </SettingRow>
           <SettingRow label="Show catalog provider filter" hint="Adds a provider filter to Library." info="Filter Library artists and albums by providers such as MusicBrainz or Spotify."><input id="library-catalog-filter-setting" class="setting-switch" type="checkbox" checked={settings.showLibraryCatalogFilter === true}
             onchange={event => {
