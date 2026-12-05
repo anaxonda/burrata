@@ -923,6 +923,21 @@ struct QueueUndo {
     position: f64,
 }
 
+/// A durable, multi-use copy of the whole queue for automation harnesses.
+/// Unlike `QueueUndo` it is never consumed and does not expire; only the most
+/// recent `MAX_QUEUE_SNAPSHOTS` are kept, in memory.
+#[derive(Clone)]
+struct QueueSnapshot {
+    id: String,
+    created_at_ms: u64,
+    paused: bool,
+    shuffle: bool,
+    repeat: String,
+    record: QueueUndo,
+}
+
+const MAX_QUEUE_SNAPSHOTS: usize = 5;
+
 struct QueueAdditionUndo {
     token: String,
     created_at: Instant,
@@ -953,6 +968,7 @@ struct State {
     /// The queue a large context replacement discarded, for one Undo.
     queue_undo: Option<QueueUndo>,
     queue_addition_undo: Option<QueueAdditionUndo>,
+    queue_snapshots: Vec<QueueSnapshot>,
     queue_revision: u64,
     published_queue_revision: Option<u64>,
     persisted_queue_revision: Option<u64>,
@@ -1070,6 +1086,7 @@ impl Default for State {
             queue_context_name: None,
             queue_undo: None,
             queue_addition_undo: None,
+            queue_snapshots: Vec::new(),
             queue_revision: 0,
             published_queue_revision: None,
             persisted_queue_revision: None,
@@ -4893,6 +4910,41 @@ impl PlaybackService {
                     self.start(None, position, false);
                 }
             }
+            "restore_queue_snapshot" => {
+                let id = command["snapshotId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty() && id.len() <= 64)
+                    .ok_or("Queue snapshot ID is missing")?
+                    .to_owned();
+                let resume = command["resume"].as_bool();
+                {
+                    let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                    check_queue_snapshot(&state, &id)?;
+                }
+                self.clear_preload();
+                self.cancel();
+                let mut restored = Ok((0., false));
+                self.change(|s| match restore_queue_snapshot_state(s, &id, resume) {
+                    Ok(done) => {
+                        begin_operation(
+                            s,
+                            operation_id.as_deref(),
+                            "startup",
+                            operation_received_at,
+                            client_started_at_ms,
+                            click_to_ipc_ms,
+                            command_bytes,
+                        );
+                        s.queued_intent_epoch = s.queued_intent_epoch.wrapping_add(1);
+                        s.queued_operation_id = None;
+                        s.failed_occurrence_ids.clear();
+                        restored = Ok(done);
+                    }
+                    Err(error) => restored = Err(error),
+                });
+                let (position, paused) = restored?;
+                self.start_with_pause(None, position, false, paused);
+            }
             "restore" => {
                 let empty = self.inner.state.lock().unwrap().queue.is_empty();
                 if empty {
@@ -8175,6 +8227,26 @@ impl PlaybackService {
         Ok(self.snapshot_page(0, 50))
     }
 
+    /// Save the whole queue (including non-library entries) for later restore.
+    pub fn snapshot_queue(&self) -> Result<Value, String> {
+        let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        take_queue_snapshot(&mut state)
+    }
+
+    /// Replace the queue with a saved snapshot; the replaced queue gets a
+    /// normal `queueUndo`. `resume` overrides the snapshot's paused state.
+    pub async fn restore_queue_snapshot(
+        &self,
+        snapshot_id: &str,
+        resume: Option<bool>,
+    ) -> Result<Value, String> {
+        self.execute(
+            json!({"action":"restore_queue_snapshot","snapshotId":snapshot_id,"resume":resume}),
+        )
+        .await?;
+        Ok(self.snapshot_page(0, 50))
+    }
+
     /// Same as `execute_ids`, for callers that already resolved the track
     /// rows (for example exact remote catalog tracks that are not saved
     /// locally, the way the UI plays Spotify artist and album pages).
@@ -10140,7 +10212,13 @@ fn replaced_queue_undo(
             _ => dropped += 1,
         }
     }
-    (dropped >= QUEUE_UNDO_MIN_DROPPED).then(|| QueueUndo {
+    (dropped >= QUEUE_UNDO_MIN_DROPPED).then(|| capture_queue_record(state, dropped))
+}
+
+/// Copy the whole queue, its occurrence IDs, provenance-bearing track objects,
+/// Next up membership, current index and position.
+fn capture_queue_record(state: &State, dropped: usize) -> QueueUndo {
+    QueueUndo {
         token: uuid::Uuid::new_v4().to_string(),
         created_at: Instant::now(),
         dropped,
@@ -10152,7 +10230,71 @@ fn replaced_queue_undo(
         queue_context_name: state.queue_context_name.clone(),
         index: state.index,
         position: state.position,
-    })
+    }
+}
+
+/// Save the current queue as a reusable snapshot and describe it.
+fn take_queue_snapshot(state: &mut State) -> Result<Value, String> {
+    if state.queue.is_empty() {
+        return Err("The queue is empty; there is nothing to snapshot".into());
+    }
+    let snapshot = QueueSnapshot {
+        id: uuid::Uuid::new_v4().to_string(),
+        created_at_ms: system_time_ms(),
+        paused: !matches!(state.status.as_str(), "playing" | "buffering" | "resolving"),
+        shuffle: state.shuffle,
+        repeat: state.repeat.clone(),
+        record: capture_queue_record(state, 0),
+    };
+    let value = json!({
+        "snapshotId": snapshot.id,
+        "queueTotal": snapshot.record.queue.len(),
+        "currentIndex": snapshot.record.index,
+        "position": snapshot.record.position,
+        "paused": snapshot.paused,
+        "createdAt": snapshot.created_at_ms,
+    });
+    state.queue_snapshots.push(snapshot);
+    while state.queue_snapshots.len() > MAX_QUEUE_SNAPSHOTS {
+        state.queue_snapshots.remove(0);
+    }
+    Ok(value)
+}
+
+fn check_queue_snapshot(state: &State, id: &str) -> Result<(), String> {
+    state
+        .queue_snapshots
+        .iter()
+        .any(|snapshot| snapshot.id == id)
+        .then_some(())
+        .ok_or_else(|| "Unknown queue snapshot".to_string())
+}
+
+/// Replace the queue with a snapshot (which stays available) and make the
+/// replaced queue undoable. Returns the position and whether to stay paused.
+fn restore_queue_snapshot_state(
+    state: &mut State,
+    id: &str,
+    resume: Option<bool>,
+) -> Result<(f64, bool), String> {
+    check_queue_snapshot(state, id)?;
+    let snapshot = state
+        .queue_snapshots
+        .iter()
+        .find(|snapshot| snapshot.id == id)
+        .cloned()
+        .ok_or("Unknown queue snapshot")?;
+    let undo = (!state.queue.is_empty()).then(|| {
+        let dropped = state.queue.len().saturating_sub(state.index + 1);
+        capture_queue_record(state, dropped)
+    });
+    state.queue_undo = undo;
+    state.queue_addition_undo = None;
+    state.shuffle = snapshot.shuffle;
+    state.repeat = snapshot.repeat.clone();
+    let position = apply_queue_record(state, snapshot.record);
+    let paused = resume.map_or(snapshot.paused, |resume| !resume);
+    Ok((position, paused))
 }
 
 /// Remove remaining occurrences of the last explicit batch without restarting playback.
@@ -10227,6 +10369,11 @@ fn restore_queue_undo(state: &mut State, token: &str) -> Result<f64, String> {
         .queue_undo
         .take()
         .ok_or("There is no queue change to undo")?;
+    Ok(apply_queue_record(state, undo))
+}
+
+/// Put a saved queue record into the state; returns its position.
+fn apply_queue_record(state: &mut State, undo: QueueUndo) -> f64 {
     state.queue = undo.queue;
     state.entries = undo.entries;
     state.unshuffled_entries = undo.unshuffled_entries.filter(|_| state.shuffle);
@@ -10239,7 +10386,7 @@ fn restore_queue_undo(state: &mut State, token: &str) -> Result<f64, String> {
     clear_playback_failures(state);
     state.recovery = 0;
     mark_queue_changed(state);
-    Ok(undo.position)
+    undo.position
 }
 
 /// Insert queue additions; returns the first inserted position.
@@ -15949,6 +16096,97 @@ mod tests {
         state.index = 2;
         replace_play_queue(&mut state, vec![queued("d1")], 0);
         assert_eq!(queue_ids(&state), ["d1", "x", "y"]);
+    }
+
+    #[test]
+    fn queue_snapshot_round_trips_non_library_entries_and_is_multi_use() {
+        let mut state = State::default();
+        replace_play_queue(&mut state, vec![queued("a0"), queued("a1")], 1);
+        let autoplay = Track {
+            id: "yt-autoplay-1".into(),
+            provider: "youtube".into(),
+            provider_id: "abc123".into(),
+            provenance: json!({"autoplay": {"source": "youtubeMix", "seed": "abc000"}}),
+            ..Track::default()
+        };
+        state.queue.push(autoplay.clone());
+        state.entries.push("autoplay-entry".into());
+        insert_queue_tracks(&mut state, vec![queued("next")], "next", true);
+        state.queue_context_name = Some("Mix".into());
+        state.status = "paused".into();
+        state.position = 12.5;
+        state.shuffle = false;
+        state.repeat = "all".into();
+        let queue_before = state.queue.clone();
+        let entries_before = state.entries.clone();
+        let user_before = state.user_queued_entries.clone();
+        let info = take_queue_snapshot(&mut state).unwrap();
+        assert_eq!(info["queueTotal"], 4);
+        assert_eq!(info["currentIndex"], 1);
+        assert_eq!(info["position"], 12.5);
+        assert_eq!(info["paused"], true);
+        assert!(info["createdAt"].as_u64().is_some());
+        let id = info["snapshotId"].as_str().unwrap().to_owned();
+        assert!(!info.to_string().contains("yt-autoplay-1"));
+
+        for round in 0..2 {
+            // Change everything the snapshot covers.
+            replace_play_queue(&mut state, vec![queued("z0")], 0);
+            state.position = 3.;
+            state.status = "playing".into();
+            state.shuffle = true;
+            state.repeat = "off".into();
+            state.queue_context_name = None;
+            let (position, paused) = restore_queue_snapshot_state(&mut state, &id, None).unwrap();
+            assert_eq!(position, 12.5, "round {round}");
+            assert!(paused);
+            assert_eq!(state.queue, queue_before);
+            assert_eq!(state.queue[2].provenance, autoplay.provenance);
+            assert_eq!(state.entries, entries_before);
+            assert_eq!(state.user_queued_entries, user_before);
+            assert_eq!(state.index, 1);
+            assert_eq!(state.position, 12.5);
+            assert_eq!(state.repeat, "all");
+            assert!(!state.shuffle);
+            assert_eq!(state.queue_context_name.as_deref(), Some("Mix"));
+            assert_eq!(state.queue_snapshots.len(), 1, "snapshot is not consumed");
+        }
+
+        // The restore itself is undoable: it offers the replaced queue.
+        replace_play_queue(&mut state, vec![queued("q0"), queued("q1")], 0);
+        let (_, paused) = restore_queue_snapshot_state(&mut state, &id, Some(true)).unwrap();
+        assert!(!paused, "resume=true overrides the saved paused state");
+        let token = state.snapshot(true, false)["queueUndo"]["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        restore_queue_undo(&mut state, &token).unwrap();
+        assert_eq!(queue_ids(&state), ["q0", "q1"]);
+
+        assert!(restore_queue_snapshot_state(&mut state, "missing", None).is_err());
+        assert_eq!(
+            queue_ids(&state),
+            ["q0", "q1"],
+            "unknown ID changes nothing"
+        );
+    }
+
+    #[test]
+    fn queue_snapshots_keep_only_the_latest_few_and_refuse_an_empty_queue() {
+        let mut state = State::default();
+        assert!(take_queue_snapshot(&mut state).is_err());
+        replace_play_queue(&mut state, vec![queued("a")], 0);
+        let ids = (0..MAX_QUEUE_SNAPSHOTS + 2)
+            .map(|_| {
+                take_queue_snapshot(&mut state).unwrap()["snapshotId"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(state.queue_snapshots.len(), MAX_QUEUE_SNAPSHOTS);
+        assert!(check_queue_snapshot(&state, &ids[0]).is_err());
+        assert!(check_queue_snapshot(&state, ids.last().unwrap()).is_ok());
     }
 
     #[test]

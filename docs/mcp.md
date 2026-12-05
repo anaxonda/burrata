@@ -61,6 +61,18 @@ enough tracks were dropped, `playback_state.queueUndo` offers a `token`, and
 `restore_queue {token}` (Control) puts back the discarded queue, its order,
 Next up tracks, current track and position. The token is single-use and expires.
 
+`snapshot_queue` (Control) saves the whole queue server-side and returns
+`{snapshotId, queueTotal, currentIndex, position, paused, createdAt}` (not the
+queue). It includes entries that exist only in the queue (for example YouTube
+autoplay or Mix continuation tracks with their provenance), occurrence IDs,
+Next up marks, shuffle and repeat. The last five snapshots are kept in memory
+for the app session; an empty queue cannot be snapshotted.
+`restore_queue_snapshot {snapshotId, resume?}` (Control) replaces the queue with
+the snapshot at its saved index and position; `resume` true plays and false
+stays paused (default: the state when the snapshot was taken). Snapshots are
+reusable, and the replaced queue gets a normal `queueUndo`. Radio station
+sessions are not captured.
+
 When `playback_state` reports `lastSourceFailure.playAnyway` (a YouTube candidate held back only by metadata differences), `choose_play_anyway_source` with that `trackId` and `playAnyway.candidateId` stores it as the user-chosen, unverified source for the recording; `clear_user_chosen_playback_source` forgets the choice. Both require Manage permission. An offer exists only when the best extracted (or, failing that, ranked) YouTube candidate has metadata-level blockers alone: the runtime agrees within the normal tolerance, the title agrees (or differs only by one unclassified caption annotation such as `[Lyric Video]`, `(KOR/ENG)` or the album name in brackets), and nothing conflicts. Unknown or partial artist credits do not withdraw it; another named artist, another version (live, remix, cover), another title, a runtime conflict, an ISRC or work conflict, a preview or a full album always do.
 
 Automation runs only through the local stdio bridge to a running Burrata app; there is no remote HTTP MCP endpoint or embedded AI service. Read access is on by default. Playback/playlist control is on by default and can be disabled in Burrata's **Settings → AI control · MCP**. Download and audio-analysis management is off by default and must be enabled there. The bridge can export a playlist file for Mixxx from local audio; it does not control a live Mixxx deck. Browser chart imports are performed in Burrata's UI. Remote Spotify and YouTube playlist tools use the configured provider transport described above; an external browser companion is only one available path.

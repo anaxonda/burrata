@@ -5706,6 +5706,31 @@ impl AutomationService {
         strip_native_playback_fields(&mut value);
         Ok(value)
     }
+    async fn snapshot_queue(&self) -> Result<Value, ToolError> {
+        let playback = self
+            .playback
+            .get()
+            .filter(|p| p.native_enabled())
+            .ok_or_else(|| ToolError::failed("Native playback is unavailable"))?;
+        playback.snapshot_queue().map_err(ToolError::failed)
+    }
+    async fn restore_queue_snapshot(
+        &self,
+        snapshot_id: String,
+        resume: Option<bool>,
+    ) -> Result<Value, ToolError> {
+        let playback = self
+            .playback
+            .get()
+            .filter(|p| p.native_enabled())
+            .ok_or_else(|| ToolError::failed("Native playback is unavailable"))?;
+        let mut value = playback
+            .restore_queue_snapshot(&snapshot_id, resume)
+            .await
+            .map_err(ToolError::failed)?;
+        strip_native_playback_fields(&mut value);
+        Ok(value)
+    }
     async fn playback(
         &self,
         action: &str,
@@ -7839,6 +7864,16 @@ impl AutomationService {
                 .await?
             }
             "restore_queue" => self.restore_queue(queue_undo_token(&a)?).await?,
+            "snapshot_queue" => self.snapshot_queue().await?,
+            "restore_queue_snapshot" => {
+                let resume = match a.get("resume") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Bool(resume)) => Some(*resume),
+                    Some(_) => return Err(ToolError::bad("resume must be a boolean")),
+                };
+                self.restore_queue_snapshot(queue_snapshot_id(&a)?, resume)
+                    .await?
+            }
             "seek_playback" => {
                 let n = a
                     .get("position")
@@ -9477,6 +9512,8 @@ fn tool_scope(name: &str) -> Option<&'static str> {
         | "resume_playback"
         | "queue_tracks"
         | "restore_queue"
+        | "snapshot_queue"
+        | "restore_queue_snapshot"
         | "seek_playback"
         | "set_volume"
         | "create_playlist"
@@ -9543,6 +9580,21 @@ fn queue_origin(arguments: &Value) -> Result<&'static str, ToolError> {
             _ => Err(ToolError::bad("origin must be userQueued or context")),
         },
     }
+}
+fn queue_snapshot_id(arguments: &Value) -> Result<String, ToolError> {
+    arguments
+        .get("snapshotId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| {
+            !id.is_empty()
+                && id.len() <= 64
+                && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            ToolError::bad("snapshotId must be the snapshotId returned by snapshot_queue")
+        })
 }
 fn queue_undo_token(arguments: &Value) -> Result<String, ToolError> {
     arguments
@@ -10849,7 +10901,7 @@ fn tool_definitions() -> Vec<Value> {
  ("identify_playing_track","Identify current audio on explicit request; returns a separate result without editing tags", "control"),
  ("cancel_playing_track_identification","Cancel one native or WebView audio identification request by its captureId UUID", "control"),
  ("play_tracks_queued","Accept an exact playback queue without waiting for sound; caller UUID permits receipt recovery", "control"),("get_playback_operation","Get queued playback operation status by caller UUID", "control"),("cancel_playback_operation","Cancel only the named playback operation; supports pre-cancel", "control"),
- ("playback_state","Get player state", "control"),("play_tracks","Play specific track IDs and wait for playback to start. Use play_tracks_queued for an immediate queue acceptance receipt and operation ID.", "control"),("pause_playback","Pause playback", "control"),("resume_playback","Resume playback", "control"),("queue_tracks","Queue specific track IDs. They are user-queued (Next up) by default: mode append adds them after the last Next up track, next puts them first in Next up, replace replaces the whole queue (offering queueUndo when enough tracks are dropped). origin context instead continues the current context: append adds at the end of the whole queue", "control"),("restore_queue","Undo a queue replacement: restore the discarded queue, its order, Next up tracks, current track and position from playback_state queueUndo.token (single use, expires)", "control"),("seek_playback","Seek in seconds", "control"),("set_volume","Set volume from 0 to 1", "control"),("create_playlist","Create a playlist", "control"),("add_tracks_to_playlist","Append track IDs to a playlist", "control"),
+ ("playback_state","Get player state", "control"),("play_tracks","Play specific track IDs and wait for playback to start. Use play_tracks_queued for an immediate queue acceptance receipt and operation ID.", "control"),("pause_playback","Pause playback", "control"),("resume_playback","Resume playback", "control"),("queue_tracks","Queue specific track IDs. They are user-queued (Next up) by default: mode append adds them after the last Next up track, next puts them first in Next up, replace replaces the whole queue (offering queueUndo when enough tracks are dropped). origin context instead continues the current context: append adds at the end of the whole queue", "control"),("restore_queue","Undo a queue replacement: restore the discarded queue, its order, Next up tracks, current track and position from playback_state queueUndo.token (single use, expires)", "control"),("snapshot_queue","Save the whole player queue (including non-library entries such as YouTube autoplay, Next up marks, current index, position, paused, shuffle and repeat) server-side. Returns snapshotId and a summary, not the queue. The last 5 are kept in memory", "control"),("restore_queue_snapshot","Replace the queue with a snapshot from snapshot_queue, restoring entries, index, position, Next up, shuffle and repeat. resume overrides the saved paused state. Reusable; the replaced queue gets a normal queueUndo", "control"),("seek_playback","Seek in seconds", "control"),("set_volume","Set volume from 0 to 1", "control"),("create_playlist","Create a playlist", "control"),("add_tracks_to_playlist","Append track IDs to a playlist", "control"),
  ("search_audio_sources","Search audio sources for a track or query", "read"),("inspect_audio_source","Inspect formats and chapters for an explicit source candidate", "read"),("assess_download_source","Assess an explicit source against a saved track using shared recording match policy; read-only", "read"),("browse_soulseek_directory","List exact audio files in a Soulseek peer directory; source-reported metadata", "read"),("get_playback_diagnostics_status","Read bounded playback diagnostic logging status", "read"),("explain_playback_failure","Explain an exact recorded playback operation (including preparation:<kind>:<uuid>) or recent queue failure entry without changing playback", "read"),("list_recent_failures","List recent failed plays and background preparations (track, operation ID, failure category, one-line reason, time) from a bounded persistent log that survives restarts", "read"),("get_playback_diagnostics_report","Read sanitized playback diagnostics. Supply operationId or a limit for a bounded page of recent events. Empty arguments export the full report.", "read"),("get_acquisition_preferences","Read only the live BPM toggle and download folder layout", "read"),("set_live_bpm_enabled","Set whether live BPM analysis is enabled", "manage"),("get_youtube_support_status","Read the installed yt-dlp version and YouTube support state", "read"),("check_youtube_support_update","Check for a newer yt-dlp on the recommended, stable or nightly channel", "read"),("update_youtube_support","Install a newer yt-dlp like the Troubleshooting update button; refuses while downloads are active", "manage"),("list_library_entities","Read one page of saved library artists or albums", "read"),("create_track_bookmark","Add a named seek-bar bookmark to a saved track at a position", "manage"),("set_download_layout","Set the download folder layout", "manage"),("set_playback_diagnostics_enabled","Enable or disable opt-in playback diagnostic logging", "manage"),("clear_playback_diagnostics","Clear captured playback diagnostic events", "manage"),("start_slskd_search","Start a Soulseek search", "read"),("get_slskd_search","Poll a Soulseek search", "read"),("cancel_slskd_search","Cancel a Soulseek search", "read"),("download_candidate","Download one explicitly selected candidate", "manage"),("download_jobs","List download jobs", "read"),("retry_download","Retry a failed download", "manage"),("cancel_download","Cancel a download", "manage"),("analyze_library","Queue library analysis", "manage"),("analysis_status","Get analysis status", "read"),("export_mixxx_playlist","Export playlist for Mixxx", "manage")].into_iter().filter(|(name,_,_)| *name != "capture_webview_stereo_diagnostic" || webview_stereo_diagnostic_environment_enabled()).map(|(name,description,_scope)|{
  let scope=tool_scope(name).unwrap_or("read");
  let (properties,required)=match name{
@@ -10949,7 +11001,7 @@ fn tool_definitions() -> Vec<Value> {
  "resize_app_window"=>(json!({"width":{"type":"integer","minimum":320,"maximum":7680},"height":{"type":"integer","minimum":240,"maximum":4320},"restoreMaximized":{"type":"boolean","description":"Whether to maximize the window after resizing; omitted preserves its prior maximized state."}}),json!(["width","height"])),
  "play_tracks_queued"=>(json!({"trackIds":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"string"}},"operationId":{"type":"string","format":"uuid","minLength":36,"maxLength":36}}),json!(["trackIds","operationId"])),
  "get_playback_operation"|"cancel_playback_operation"=>(json!({"operationId":{"type":"string","format":"uuid","minLength":36,"maxLength":36}}),json!(["operationId"])),
- "play_tracks"=>(json!({"trackIds":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"string"}}}),json!(["trackIds"])),"queue_tracks"=>(json!({"trackIds":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"string"}},"mode":{"type":"string","enum":["append","replace","next"]},"origin":{"type":"string","enum":["userQueued","context"],"description":"userQueued (default): the user's own Next up additions. context: part of the current context queue"}}),json!(["trackIds"])),"restore_queue"=>(json!({"token":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9-]+$","description":"playback_state queueUndo.token"}}),json!(["token"])),"seek_playback"=>(json!({"position":{"type":"number","minimum":0}}),json!(["position"])),"set_volume"=>(json!({"volume":{"type":"number","minimum":0,"maximum":1}}),json!(["volume"])),
+ "play_tracks"=>(json!({"trackIds":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"string"}}}),json!(["trackIds"])),"queue_tracks"=>(json!({"trackIds":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"string"}},"mode":{"type":"string","enum":["append","replace","next"]},"origin":{"type":"string","enum":["userQueued","context"],"description":"userQueued (default): the user's own Next up additions. context: part of the current context queue"}}),json!(["trackIds"])),"restore_queue"=>(json!({"token":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9-]+$","description":"playback_state queueUndo.token"}}),json!(["token"])),"snapshot_queue"=>(json!({}),json!([])),"restore_queue_snapshot"=>(json!({"snapshotId":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9-]+$","description":"snapshotId returned by snapshot_queue"},"resume":{"type":"boolean","description":"true plays, false stays paused; default is the snapshot's state"}}),json!(["snapshotId"])),"seek_playback"=>(json!({"position":{"type":"number","minimum":0}}),json!(["position"])),"set_volume"=>(json!({"volume":{"type":"number","minimum":0,"maximum":1}}),json!(["volume"])),
  "create_playlist"=>(json!({"name":{"type":"string"},"idempotencyKey":{"type":"string"}}),json!(["name"])),"add_tracks_to_playlist"=>(json!({"playlistId":{"type":"string"},"trackIds":{"type":"array","items":{"type":"string"}},"idempotencyKey":{"type":"string"}}),json!(["playlistId","trackIds"])),
  "search_audio_sources"=>(json!({"trackId":{"type":"string"},"query":{"type":"string"},"providers":{"type":"array","items":{"type":"string","enum":["youtube","soundcloud","monochrome","bandcamp"]}}}),json!(["providers"])),"inspect_audio_source"=>(json!({"trackId":{"type":"string"},"candidate":{"type":"object"}}),json!(["trackId","candidate"])),"assess_download_source"=>(json!({"trackId":{"type":"string","minLength":1,"maxLength":300},"candidate":{"type":"object","description":"Explicit provider candidate; track identity is loaded from the saved library entry"}}),json!(["trackId","candidate"])),"browse_soulseek_directory"=>(json!({"username":{"type":"string","minLength":1,"maxLength":128},"directory":{"type":"string","minLength":1,"maxLength":2048}}),json!(["username","directory"])),"set_playback_diagnostics_enabled"=>(json!({"enabled":{"type":"boolean"}}),json!(["enabled"])),"start_slskd_search"=>(json!({"query":{"type":"string"}}),json!(["query"])),"get_slskd_search"|"cancel_slskd_search"=>(json!({"searchId":{"type":"string"}}),json!(["searchId"])),"download_candidate"=>(json!({"trackId":{"type":"string"},"candidate":{"type":"object"},"formatId":{"type":"string"},"outputProfile":{"type":"string","enum":["source","mp3"]},"chapterIds":{"type":"array","items":{"type":"string"}},"playlistContext":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":300},"name":{"type":"string","minLength":1,"maxLength":160}},"required":["id","name"],"additionalProperties":false},"disposition":{"type":"object","properties":{"mode":{"type":"string","enum":["keep","replace"]},"targetAssetId":{"type":"string"},"expectedHash":{"type":"string"}},"required":["mode"],"additionalProperties":false},"idempotencyKey":{"type":"string"}}),json!(["trackId","candidate"])),
  "retry_download"|"cancel_download"=>(json!({"jobId":{"type":"string"}}),json!(["jobId"])),"download_jobs"|"analysis_status"=>(json!({"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!([])),"export_mixxx_playlist"=>(json!({"playlistId":{"type":"string"}}),json!(["playlistId"])),"analyze_library"=>(json!({"assetIds":{"type":"array","items":{"type":"string"}},"force":{"type":"boolean"}}),json!([])),_ => (json!({}),json!([]))};
@@ -13297,6 +13349,11 @@ mod tests {
             assert!(queue_undo_token(&invalid).is_err(), "{invalid}");
         }
         assert_eq!(tool_scope("restore_queue"), Some("control"));
+        assert_eq!(tool_scope("snapshot_queue"), Some("control"));
+        assert_eq!(tool_scope("restore_queue_snapshot"), Some("control"));
+        assert!(queue_snapshot_id(&json!({"snapshotId":"3f1c-2a6e"})).is_ok());
+        assert!(queue_snapshot_id(&json!({"snapshotId":"a/b"})).is_err());
+        assert!(queue_snapshot_id(&json!({})).is_err());
         let tools = tool_definitions();
         let restore = tools
             .iter()
