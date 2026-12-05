@@ -5323,8 +5323,9 @@ mod retained_locator_tests {
             );
             assert!(proof.is_none(), "{:?}", events.lock().unwrap());
             let rejection = trace.resolved_rejection(&flat.id)?;
+            let captured = events.lock().unwrap().clone();
             crate::acoustid_verification::metadata_only_blockers(&rejection.assessment)
-                .then_some((rejection, events.lock().unwrap().clone()))
+                .then_some((rejection, captured))
         };
         let (rejection, events) = eligible(&info).expect("fingerprint-eligible lead");
         assert!(
