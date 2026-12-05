@@ -1,4 +1,5 @@
 //! Subprocess acquisition stays in Rust; only explicit queue requests download media.
+use crate::app_context::EventSink;
 use crate::{
     connections::ConnectionManager,
     matching, media,
@@ -17,7 +18,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use crate::app_context::EventSink;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::{Child, Command},
@@ -8715,6 +8715,8 @@ pub(crate) struct RecoveryAcquisitionFixture {
 }
 
 struct Inner {
+    /// Kept for non-event access to `AppState` (download_watches); not yet behind a seam.
+    app: Option<tauri::AppHandle>,
     events: Option<Arc<dyn EventSink>>,
     store: Arc<Store>,
     connections: Arc<ConnectionManager>,
@@ -8888,17 +8890,18 @@ pub struct SoulseekAlbumAssignment {
 
 impl AcquisitionManager {
     pub fn new(
+        app: tauri::AppHandle,
         events: Arc<dyn EventSink>,
         store: Arc<Store>,
         connections: Arc<ConnectionManager>,
     ) -> Self {
-        Self::with_optional_app(Some(events), store, connections)
+        Self::with_optional_app(Some(app), Some(events), store, connections)
     }
 
     /// Construct the production acquisition pipeline for headless diagnostics.
     /// Uses the supplied store and connections without emitting GUI events.
     pub fn new_for_diagnostics(store: Arc<Store>, connections: Arc<ConnectionManager>) -> Self {
-        Self::with_optional_app(None, store, connections)
+        Self::with_optional_app(None, None, store, connections)
     }
 
     #[cfg(test)]
@@ -8907,7 +8910,7 @@ impl AcquisitionManager {
         store: Arc<Store>,
         connections: Arc<ConnectionManager>,
     ) -> Self {
-        Self::with_optional_app(Some(events), store, connections)
+        Self::with_optional_app(None, Some(events), store, connections)
     }
 
     #[cfg(test)]
@@ -8915,7 +8918,7 @@ impl AcquisitionManager {
         store: Arc<Store>,
         connections: Arc<ConnectionManager>,
     ) -> Self {
-        Self::with_optional_app(None, store, connections)
+        Self::with_optional_app(None, None, store, connections)
     }
 
     #[cfg(test)]
@@ -8957,6 +8960,7 @@ impl AcquisitionManager {
     }
 
     fn with_optional_app(
+        app: Option<tauri::AppHandle>,
         events: Option<Arc<dyn EventSink>>,
         store: Arc<Store>,
         connections: Arc<ConnectionManager>,
@@ -8967,6 +8971,7 @@ impl AcquisitionManager {
             #[cfg(test)]
             bandcamp_playback_override: None,
             inner: Arc::new(Inner {
+                app,
                 events,
                 store,
                 connections,

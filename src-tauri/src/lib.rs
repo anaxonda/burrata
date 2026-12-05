@@ -1099,10 +1099,12 @@ async fn create_backup(
         name.push(".burrata-backup");
         destination.set_file_name(name);
     }
-    let job_id =
-        state
-            .backup_manager
-            .start_create(Arc::new(app_context::TauriEventSink::new(app)), destination, options.include_media, false)?;
+    let job_id = state.backup_manager.start_create(
+        Arc::new(app_context::TauriEventSink::new(app)),
+        destination,
+        options.include_media,
+        false,
+    )?;
     Ok(serde_json::json!({"jobId":job_id}))
 }
 
@@ -1152,9 +1154,11 @@ fn restore_backup(
     preview_id: String,
     options: backup_manager::RestoreRequest,
 ) -> Result<serde_json::Value> {
-    let job_id = state
-        .backup_manager
-        .start_restore(Arc::new(app_context::TauriEventSink::new(app)), preview_id, options)?;
+    let job_id = state.backup_manager.start_restore(
+        Arc::new(app_context::TauriAppContext::new(app)),
+        preview_id,
+        options,
+    )?;
     Ok(serde_json::json!({"jobId":job_id}))
 }
 
@@ -11242,7 +11246,7 @@ pub fn run() {
             startup_mark("services.begin");
             let connections = Arc::new(connections::ConnectionManager::new(store.clone()));
             let acquisition =
-                Arc::new(AcquisitionManager::new(app_context::TauriAppContext::new(app.handle().clone()).events(), store.clone(), connections.clone()));
+                Arc::new(AcquisitionManager::new(app.handle().clone(), app_context::TauriAppContext::new(app.handle().clone()).events(), store.clone(), connections.clone()));
             let artists = Arc::new(artists::ArtistService::new(store.clone()).map_err(std::io::Error::other)?);
             let analysis = Arc::new(analysis::AnalysisManager::new(app_context::TauriAppContext::new(app.handle().clone()).events(), store.clone()));
             acquisition.set_analysis_manager(analysis.clone());

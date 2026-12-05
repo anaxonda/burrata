@@ -75,8 +75,8 @@ impl AcquisitionManager {
             return Ok(());
         }
         self.inner.store.set_json_preference(KEY, &value)?;
-        if let Some(app) = &self.inner.app {
-            let _ = app.emit("download-watches-changed", ());
+        if let Some(events) = &self.inner.events {
+            events.emit_json("download-watches-changed", serde_json::Value::Null);
         }
         Ok(())
     }

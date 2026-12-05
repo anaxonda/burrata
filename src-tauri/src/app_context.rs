@@ -36,6 +36,8 @@ pub trait AppContext: Send + Sync + 'static {
     fn events(&self) -> Arc<dyn EventSink>;
     /// The per-user application data directory.
     fn app_data_dir(&self) -> Result<PathBuf, String>;
+    /// Restart the application process (does not return in production).
+    fn restart(&self);
 }
 
 /// `EventSink` backed by a Tauri `AppHandle`.
@@ -81,6 +83,10 @@ impl AppContext for TauriAppContext {
 
     fn app_data_dir(&self) -> Result<PathBuf, String> {
         self.app.path().app_data_dir().map_err(|e| e.to_string())
+    }
+
+    fn restart(&self) {
+        self.app.restart();
     }
 }
 

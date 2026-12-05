@@ -2,6 +2,7 @@
 //!
 //! Queue records use the dedicated durable autotag table and are enqueued only
 //! after a newly downloaded asset has been committed to the managed library.
+use crate::app_context::EventSink;
 use crate::{
     artists::ArtistService,
     media,
@@ -14,7 +15,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, process::Stdio, sync::Arc, time::Duration};
 use strsim::jaro_winkler;
-use crate::app_context::EventSink;
 use tokio::sync::{mpsc, Mutex, Semaphore};
 
 pub const VERSION: &str = "autotag-v1";

@@ -1,5 +1,6 @@
 //! Backup jobs, archive previews, opt-in scheduling, and cold-start restore.
 
+use crate::app_context::{AppContext, EventSink};
 use crate::{
     backup::BackupMediaSummary,
     backup_archive::{
@@ -33,7 +34,6 @@ use std::{
         Arc, Mutex,
     },
 };
-use crate::app_context::EventSink;
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
@@ -1305,7 +1305,7 @@ impl BackupManager {
         let task_id = job_id.clone();
         tauri::async_runtime::spawn_blocking(move || {
             manager.run_create(
-                &app,
+                app.as_ref(),
                 &task_id,
                 record,
                 &destination,
@@ -3118,7 +3118,7 @@ fn validate_installed_pair(data_dir: &Path) -> Result<(), String> {
 impl BackupManager {
     pub fn start_restore(
         self: &Arc<Self>,
-        app: Arc<dyn EventSink>,
+        app: Arc<dyn AppContext>,
         preview_id: String,
         request: RestoreRequest,
     ) -> Result<String, String> {
@@ -3210,21 +3210,23 @@ impl BackupManager {
         let manager = self.clone();
         let task_id = job_id.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            manager.run_restore(&app, &task_id, job, &preview_id, request)
+            manager.run_restore(app.as_ref(), &task_id, job, &preview_id, request)
         });
         Ok(job_id)
     }
 
     fn run_restore(
         &self,
-        app: &dyn EventSink,
+        app: &dyn AppContext,
         job_id: &str,
         job: Arc<JobRecord>,
         preview_id: &str,
         request: RestoreRequest,
     ) {
+        let events = app.events();
+        let events = events.as_ref();
         self.update(
-            app,
+            events,
             &job,
             "running",
             "Preparing isolated restore",
@@ -3232,10 +3234,10 @@ impl BackupManager {
             Some(5),
             None,
         );
-        let result = self.prepare_restore(app, &job, preview_id, &request);
+        let result = self.prepare_restore(events, &job, preview_id, &request);
         match result {
             Ok(()) => self.update(
-                app,
+                events,
                 &job,
                 "complete",
                 "Restore staged; restarting Burrata",
@@ -3244,7 +3246,7 @@ impl BackupManager {
                 None,
             ),
             Err(error) => self.update(
-                app,
+                events,
                 &job,
                 if job.cancel.load(Ordering::Relaxed) {
                     "canceled"
