@@ -11592,6 +11592,22 @@ pub fn run() {
                 });
             }
             // Throttled, pausable; waits well after startup before its first lookup.
+            {
+                // A crash or forced kill can leave a large WAL that slows the next open.
+                // Truncate it once the UI is ready, never on the setup path.
+                let store = store.clone();
+                let history = history.clone();
+                let readiness = startup_readiness.clone();
+                tauri::async_runtime::spawn(async move {
+                    wait_for_startup_readiness(&readiness).await;
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let budget = std::time::Duration::from_millis(1500);
+                        let threshold = storage::WAL_STARTUP_CHECKPOINT_THRESHOLD;
+                        if let Err(error) = store.checkpoint_wal_if_large(threshold, budget) { eprintln!("Library WAL startup checkpoint: {error}"); }
+                        if let Err(error) = history.checkpoint_wal_if_large(threshold, budget) { eprintln!("History WAL startup checkpoint: {error}"); }
+                    }).await;
+                });
+            }
             playlist_enrichment::start(acquisition.clone());
             app.manage(AppState { discovery, autotag, store, organize_download_jobs: Arc::default(), _profile_lock: profile_lock, profile_dir: dir, factory_reset_freeze: Arc::default(), backup_manager, import_drops, directory_browser, automation, playback, _system_media: system_media, #[cfg(target_os = "linux")] _mpris: mpris, local_audio, subsonic, jellyfin, webview_audio_transport, webview_audio_transcoder, acquisition, diagnostics: startup_diagnostics, browser, managed_provider_session, playback_provider_session_status, remote_playlists, preview_warmup_cancel:std::sync::Mutex::new(None), playback_resolution, startup_readiness, webview_identification: webview_identification::WebViewIdentification::default(), connections, artists, analysis, analysis_selection_jobs: analysis_selection::AnalysisSelectionJobs::new(), stream_analysis_selection_jobs: analysis_stream_selection::SelectedStreamAnalysisJobs::new(), loudness_analysis_jobs: Arc::default(), waveform_analysis_jobs: Arc::default(), history, playlist_watcher, provider_reads: Arc::new(provider_read_requests::ProviderReadRequests::default()), sort_availability_backfill, backup_frontend_preference_session_id });
             startup_mark("setup.end");
@@ -11785,6 +11801,11 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 let state = app.state::<AppState>();
                 state.playback.flush_checkpoint_for_exit();
+                // Leave small WALs behind so the next open does not recover a large one.
+                // Bounded and non-queueing: skipped if a write transaction is active.
+                let wal_budget = std::time::Duration::from_millis(1000);
+                if let Err(error) = state.store.checkpoint_wal(wal_budget) { eprintln!("Library WAL checkpoint: {error}"); }
+                if let Err(error) = state.history.checkpoint_wal(wal_budget) { eprintln!("History WAL checkpoint: {error}"); }
                 state.sort_availability_backfill.stop();
                 if let Err(error) = tauri::async_runtime::block_on(state.playback.shutdown_identification_for_exit()) { eprintln!("Recognition shutdown: {error}"); }
                 if let Err(error) = tauri::async_runtime::block_on(state.webview_identification.shutdown_for_exit()) { eprintln!("WebView recognition shutdown: {error}"); }

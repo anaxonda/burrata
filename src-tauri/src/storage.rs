@@ -9,7 +9,7 @@ use rusqlite::{
 use std::{
     collections::{BTreeMap, HashMap},
     ops::{Deref, DerefMut},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex, MutexGuard,
@@ -259,6 +259,95 @@ pub struct Store {
     library_barrier: LibraryWriteBarrier,
     connection_metrics_enabled: bool,
     connection_wait_metrics: ConnectionWaitMetrics,
+    wal_path: Option<PathBuf>,
+}
+
+/// WAL size above which a startup checkpoint is worth running. SQLite must scan
+/// the whole WAL index on open, so a large leftover WAL slows every start.
+pub(crate) const WAL_STARTUP_CHECKPOINT_THRESHOLD: u64 = 8 * 1024 * 1024;
+
+/// Outcome of a bounded checkpoint attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CheckpointOutcome {
+    Truncated,
+    /// Readers or a writer kept the WAL from being fully reset.
+    Incomplete,
+    /// A transaction was active, the connection was in use, or the WAL was
+    /// below the threshold; nothing was done.
+    Skipped,
+}
+
+/// Run `wal_checkpoint(TRUNCATE)` with a bounded busy wait. Skips when a
+/// transaction is open on this connection. Restores the 5 s busy timeout.
+pub(crate) fn checkpoint_truncate(
+    conn: &Connection,
+    busy_timeout: std::time::Duration,
+) -> std::result::Result<CheckpointOutcome, String> {
+    if !conn.is_autocommit() {
+        return Ok(CheckpointOutcome::Skipped);
+    }
+    conn.busy_timeout(busy_timeout).map_err(|e| e.to_string())?;
+    let result = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+        row.get::<_, i64>(0)
+    });
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
+    match result {
+        Ok(0) => Ok(CheckpointOutcome::Truncated),
+        Ok(_) => Ok(CheckpointOutcome::Incomplete),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Size of a `-wal` file, or 0 when absent.
+pub(crate) fn wal_len(wal_path: &Path) -> u64 {
+    std::fs::metadata(wal_path).map(|m| m.len()).unwrap_or(0)
+}
+
+/// Checkpoint `conn` only when its WAL file exceeds `threshold`.
+pub(crate) fn checkpoint_if_wal_large(
+    conn: &std::sync::Mutex<Connection>,
+    wal_path: Option<&Path>,
+    threshold: u64,
+    busy_timeout: std::time::Duration,
+) -> std::result::Result<CheckpointOutcome, String> {
+    if wal_path.is_none_or(|wal| wal_len(wal) <= threshold) {
+        return Ok(CheckpointOutcome::Skipped);
+    }
+    checkpoint_locked(conn, busy_timeout)
+}
+
+/// Bounded checkpoint that skips instead of queueing behind a busy connection.
+pub(crate) fn checkpoint_locked(
+    conn: &std::sync::Mutex<Connection>,
+    busy_timeout: std::time::Duration,
+) -> std::result::Result<CheckpointOutcome, String> {
+    match conn.try_lock() {
+        Ok(conn) => checkpoint_truncate(&conn, busy_timeout),
+        Err(std::sync::TryLockError::WouldBlock) => Ok(CheckpointOutcome::Skipped),
+        Err(std::sync::TryLockError::Poisoned(_)) => Err("connection poisoned".into()),
+    }
+}
+
+impl Store {
+    pub(crate) fn checkpoint_wal_if_large(
+        &self,
+        threshold: u64,
+        busy_timeout: std::time::Duration,
+    ) -> std::result::Result<CheckpointOutcome, String> {
+        checkpoint_if_wal_large(
+            &self.connection,
+            self.wal_path.as_deref(),
+            threshold,
+            busy_timeout,
+        )
+    }
+
+    pub(crate) fn checkpoint_wal(
+        &self,
+        busy_timeout: std::time::Duration,
+    ) -> std::result::Result<CheckpointOutcome, String> {
+        checkpoint_locked(&self.connection, busy_timeout)
+    }
 }
 
 /// Read-only cache view used by request-scoped verifiers while a caller already
@@ -1220,7 +1309,7 @@ impl Store {
         )
         .map_err(err)?;
         conn.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA journal_size_limit=67108864;",
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA journal_size_limit=8388608;",
         )
         .map_err(err)?;
         mark(crate::startup_phases::Phase::StorageOpen);
@@ -1707,7 +1796,12 @@ impl Store {
                     .collect()
             })
             .unwrap_or_default();
+        let wal_path = conn
+            .path()
+            .filter(|path| !path.is_empty())
+            .map(|path| PathBuf::from(format!("{path}-wal")));
         let store = Self {
+            wal_path,
             playback_settings: std::sync::RwLock::new(None),
             playlist_incremental: Mutex::new(crate::playlist_incremental::Cache::default()),
             change_feed: Mutex::new(crate::change_feed::Ring::default()),
@@ -10800,6 +10894,62 @@ mod tests {
                 .playback_startup_timeout_seconds,
             30
         );
+    }
+    #[test]
+    fn wal_checkpoint_truncates_and_startup_checkpoint_respects_threshold() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library.sqlite");
+        let wal = directory.path().join("library.sqlite-wal");
+        let store = Store::open(&path).unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.playback_startup_timeout_seconds = 45;
+        store.save_settings(&settings).unwrap();
+        let before = wal_len(&wal);
+        assert!(before > 0, "writes should leave frames in the WAL");
+        let budget = std::time::Duration::from_millis(500);
+        // Below-threshold WAL: no checkpoint, file untouched.
+        assert_eq!(
+            store.checkpoint_wal_if_large(before + 1, budget).unwrap(),
+            CheckpointOutcome::Skipped
+        );
+        assert_eq!(wal_len(&wal), before);
+        // Above-threshold WAL: truncated to zero bytes.
+        assert_eq!(
+            store.checkpoint_wal_if_large(0, budget).unwrap(),
+            CheckpointOutcome::Truncated
+        );
+        assert_eq!(wal_len(&wal), 0);
+        // Data survives the checkpoint.
+        assert_eq!(
+            store.settings().unwrap().playback_startup_timeout_seconds,
+            45
+        );
+        // An open transaction on the connection is skipped, not blocked on.
+        settings.playback_startup_timeout_seconds = 20;
+        store.save_settings(&settings).unwrap();
+        {
+            let conn = store.connection.lock().unwrap();
+            conn.execute_batch("BEGIN IMMEDIATE;").unwrap();
+            assert_eq!(
+                checkpoint_truncate(&conn, budget).unwrap(),
+                CheckpointOutcome::Skipped
+            );
+            conn.execute_batch("ROLLBACK;").unwrap();
+        }
+        assert!(wal_len(&wal) > 0);
+        // A held connection is skipped without queueing.
+        {
+            let _held = store.connection.lock().unwrap();
+            assert_eq!(
+                store.checkpoint_wal(budget).unwrap(),
+                CheckpointOutcome::Skipped
+            );
+        }
+        assert_eq!(
+            store.checkpoint_wal(budget).unwrap(),
+            CheckpointOutcome::Truncated
+        );
+        assert_eq!(wal_len(&wal), 0);
     }
     #[test]
     fn durable_analysis_cache_round_trips_and_refreshes_lru() {

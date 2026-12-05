@@ -153,6 +153,7 @@ pub struct PlaybackHistoryPage {
 
 /// Persistent playback history, stored independently from the library database.
 pub struct PlaybackHistory {
+    wal_path: Option<std::path::PathBuf>,
     connection: Mutex<Connection>,
     library_barrier: crate::storage::LibraryWriteBarrier,
 }
@@ -192,6 +193,7 @@ impl PlaybackHistory {
         crate::track_sort_text::register_sqlite(&connection)?;
         connection.execute_batch(
             "PRAGMA journal_mode = WAL;
+             PRAGMA journal_size_limit = 8388608;
              CREATE TABLE IF NOT EXISTS playback_history (
                session_id TEXT PRIMARY KEY NOT NULL,
                played_at TEXT NOT NULL,
@@ -203,9 +205,30 @@ impl PlaybackHistory {
              CREATE INDEX IF NOT EXISTS playback_history_track_id ON playback_history(json_extract(track_json,'$.id'),played_at DESC);",
         ).map_err(|e| e.to_string())?;
         Ok(Self {
+            wal_path: Some(std::path::PathBuf::from(format!("{}-wal", path.display()))),
             connection: Mutex::new(connection),
             library_barrier,
         })
+    }
+
+    pub(crate) fn checkpoint_wal_if_large(
+        &self,
+        threshold: u64,
+        busy_timeout: std::time::Duration,
+    ) -> Result<crate::storage::CheckpointOutcome, String> {
+        crate::storage::checkpoint_if_wal_large(
+            &self.connection,
+            self.wal_path.as_deref(),
+            threshold,
+            busy_timeout,
+        )
+    }
+
+    pub(crate) fn checkpoint_wal(
+        &self,
+        busy_timeout: std::time::Duration,
+    ) -> Result<crate::storage::CheckpointOutcome, String> {
+        crate::storage::checkpoint_locked(&self.connection, busy_timeout)
     }
 
     fn lock_connection(&self) -> Result<MutexGuard<'_, Connection>, String> {
