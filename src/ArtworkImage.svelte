@@ -1,7 +1,7 @@
 <script lang="ts">
   import { observeArtwork, type ArtworkLookup } from "./lib/visible-artwork";
   import type { ArtworkUpgradeCandidate } from "./lib/fullscreen-artwork";
-  let { urls = [], upgradeCandidates = [], ambient = false, fit = "cover", artworkLookup }: { artworkLookup?: ArtworkLookup; urls?: (string | null | undefined)[]; upgradeCandidates?: ArtworkUpgradeCandidate[]; ambient?: boolean; fit?: "cover" | "contain" } = $props();
+  let { urls = [], upgradeCandidates = [], ambient = false, fit = "cover", rejectPlaceholder = false, artworkLookup }: { artworkLookup?: ArtworkLookup; urls?: (string | null | undefined)[]; upgradeCandidates?: ArtworkUpgradeCandidate[]; ambient?: boolean; fit?: "cover" | "contain"; rejectPlaceholder?: boolean } = $props();
   let loadedArtwork = $state<{ key: string; url: string } | null>(null);
   const sources = $derived([...new Set([...urls, loadedArtwork?.key === artworkLookup?.key ? loadedArtwork?.url : null].filter((url): url is string => Boolean(url)))]);
   const signature = $derived(`${sources.join("\n")}\n--upgrade--\n${upgradeCandidates.map(candidate => candidate.url).join("\n")}`);
@@ -69,6 +69,11 @@
   $effect(() => { source; smallSourceSize = null; });
   function onImageLoad(event: Event) {
     const node = event.currentTarget as HTMLImageElement;
+    // YouTube serves a 120x90 placeholder (HTTP 200) when maxresdefault is missing.
+    if (rejectPlaceholder && !upgradedSource && node.naturalWidth > 0 && node.naturalWidth <= 120 && index < sources.length - 1) {
+      index += 1;
+      return;
+    }
     const natural = shortSide(node.naturalWidth, node.naturalHeight);
     const frame = node.parentElement?.clientWidth ?? 0;
     smallSourceSize = natural > 0 && frame > natural * 2.5 ? Math.round(Math.min(natural * 2, frame * 0.45)) : null;

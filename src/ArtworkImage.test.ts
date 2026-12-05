@@ -103,3 +103,24 @@ it("keeps a sharper mid-size cover when the full-size candidate fails", async ()
   await vi.waitFor(() => expect(document.querySelector("img")?.src).toBe(medium));
   expect(probes).toEqual([large, medium]);
 });
+
+it("skips a 120px placeholder to the next candidate only when rejectPlaceholder is set", async () => {
+  const urls = ["https://i.ytimg.com/vi/x/maxresdefault.jpg", "https://i.ytimg.com/vi/x/hqdefault.jpg"];
+  const load = async (width: number) => {
+    const img = document.querySelector("img")!;
+    Object.defineProperty(img, "naturalWidth", { value: width, configurable: true });
+    Object.defineProperty(img, "naturalHeight", { value: width * 0.75, configurable: true });
+    img.dispatchEvent(new Event("load")); await tick();
+  };
+  const instance = mount(ArtworkImage, {target:document.body,props:{urls,rejectPlaceholder:true}});
+  cleanup = () => unmount(instance); await tick();
+  await load(120);
+  expect(document.querySelector("img")?.src).toContain("hqdefault");
+  await load(120); // last candidate is kept even if small
+  expect(document.querySelector("img")?.src).toContain("hqdefault");
+  await cleanup(); document.body.innerHTML = "";
+  const plain = mount(ArtworkImage, {target:document.body,props:{urls}});
+  cleanup = () => unmount(plain); await tick();
+  await load(120);
+  expect(document.querySelector("img")?.src).toContain("maxresdefault");
+});
