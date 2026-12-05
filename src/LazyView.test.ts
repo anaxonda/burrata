@@ -47,6 +47,31 @@ describe("LazyView", () => {
     expect(loader).toHaveBeenCalledTimes(2);
   });
 
+  it("reports a render exception and remounts the failed artist view on Retry", async () => {
+    const error = new RangeError("fixture render error");
+    const diagnostics = vi.spyOn(console, "error").mockImplementation(() => {});
+    const loader = vi.fn(() => import("./LazyView.fixture.svelte").then(module => module.default));
+    const readTitle = vi.fn().mockImplementationOnce(() => { throw error; }).mockReturnValue("Artist recovered");
+    try {
+      component = mount(LazyView, { target: document.body, props: {
+        loader, label: "artist", renderErrorLabel: "Couldn't display this artist",
+        componentProps: { title: "Artist", readTitle },
+      } });
+      await until(() => Boolean(document.body.querySelector('[role="alert"] button')));
+      const alert = document.body.querySelector('[role="alert"]')!;
+      expect(alert.textContent).toContain("Couldn't display this artist ·");
+      expect(alert.textContent).not.toContain(error.message);
+      expect(diagnostics).toHaveBeenCalledWith("[view-render:artist]", error);
+      alert.querySelector("button")!.click();
+      await until(() => document.body.textContent?.includes("Artist recovered") === true);
+      expect(document.body.textContent).toContain("Artist recovered");
+      expect(document.body.querySelector('[role="alert"]')).toBeNull();
+      expect(loader).toHaveBeenCalledTimes(1);
+    } finally {
+      diagnostics.mockRestore();
+    }
+  });
+
   it("keeps the loaded child instance when parent props and an inline loader change", async () => {
     component = mount(LazyViewHarness, { target: document.body });
     await until(() => document.body.textContent?.includes("Before update") === true);

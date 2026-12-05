@@ -226,6 +226,20 @@ describe("ArtistPage", () => {
     expect(cards[0].textContent).toContain("Ruibal album");
   });
 
+  it.each(["en-US", "C", "en_US"])("renders the captured Trifonov profile with locale %s", async locale => {
+    vi.spyOn(navigator, "language", "get").mockReturnValue(locale);
+    const { default: fixture } = await import("./test-fixtures/trifonov-profile-live.json");
+    const captured = fixture.result as unknown as ArtistProfile;
+    const target = render({
+      initialArtistRef: captured.artist.artist, initialSection: "releases",
+      getArtistProfile: async () => captured,
+      getArtistReleases: async () => ({ ...captured.releases, nextCursor: null }),
+    });
+    await settle();
+    expect(target.querySelector(".artist-heading h2")?.textContent).toBe("Daniil Trifonov");
+    expect(target.querySelectorAll(".release-card").length).toBeGreaterThan(0);
+  });
+
   it("renders a large canonical classical catalog after a MusicBrainz route redirect", async () => {
     const requested = artist("d41468ad-65f9-4b68-9b2b-f5fdcac88c45");
     const canonical = { ...artist("00000000-0000-4000-8000-000000000007", "Даниил Трифонов"),

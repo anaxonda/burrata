@@ -7,9 +7,10 @@
     componentProps?: Record<string, unknown>;
     label?: string;
     onInstance?: (instance: unknown) => void;
+    renderErrorLabel?: string;
   };
 
-  let { loader, componentProps = {}, label = "view", onInstance }: Props = $props();
+  let { loader, componentProps = {}, label = "view", onInstance, renderErrorLabel }: Props = $props();
   let attempt = $state(0);
   let loadRequest = $state<Promise<Component<any>> | null>(null);
   let instance = $state<unknown>(null);
@@ -31,7 +32,19 @@
     {#await loadRequest}
       <div class="lazy-view-status" role="status" aria-live="polite">Loading {label}…</div>
     {:then View}
-      <View bind:this={instance} {...componentProps} />
+      {#if renderErrorLabel}
+        <svelte:boundary onerror={(error) => console.error(`[view-render:${label}]`, error)}>
+          <View bind:this={instance} {...componentProps} />
+          {#snippet failed(_error, reset)}
+            <div class="lazy-view-error" role="alert">
+              <span>{renderErrorLabel} ·</span>
+              <button type="button" onclick={reset}>Retry</button>
+            </div>
+          {/snippet}
+        </svelte:boundary>
+      {:else}
+        <View bind:this={instance} {...componentProps} />
+      {/if}
     {:catch}
       <div class="lazy-view-error" role="alert">
         <span>Could not load {label}.</span>
