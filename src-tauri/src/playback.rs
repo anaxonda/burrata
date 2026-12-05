@@ -16141,7 +16141,7 @@ mod tests {
             assert_eq!(position, 12.5, "round {round}");
             assert!(paused);
             assert_eq!(state.queue, queue_before);
-            assert_eq!(state.queue[2].provenance, autoplay.provenance);
+            assert_eq!(state.queue[3].provenance, autoplay.provenance);
             assert_eq!(state.entries, entries_before);
             assert_eq!(state.user_queued_entries, user_before);
             assert_eq!(state.index, 1);
@@ -16153,6 +16153,7 @@ mod tests {
         }
 
         // The restore itself is undoable: it offers the replaced queue.
+        state.user_queued_entries.clear();
         replace_play_queue(&mut state, vec![queued("q0"), queued("q1")], 0);
         let (_, paused) = restore_queue_snapshot_state(&mut state, &id, Some(true)).unwrap();
         assert!(!paused, "resume=true overrides the saved paused state");
