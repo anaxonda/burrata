@@ -9752,11 +9752,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
 
   const showProviderCounts = $derived(settings.showProviderCounts !== false);
+  // Playback state changes every track; keep it out of artistPageProps so the
+  // other props (and their closures) keep identity and the discography does not re-render.
+  const artistPlaybackProps = $derived({ playingTrack, bufferingTrack: loadingPlaybackTrack, paused });
   const artistPageProps = $derived({
     artistLinkingRevision,
     showProviderCounts,
     onTrackAlbum: (track: Track) => void openTrackAlbum(track), showSearchResultsButton: false,
-    playingTrack, bufferingTrack: loadingPlaybackTrack, paused,
     activeTrack: activeArtistTrack, artistName: activeArtistName, initialArtistRef: activeArtistRef, linkedArtistRefs, artistProviderOnly,
     corroborateArtist: desktop() ? (seed: ArtistCorroborationSeed, provider: ArtistProvider, signal: AbortSignal) =>
       artistNavigationReads.read<ArtistCorroboration>("catalog_artist_corroborate", { seed, provider }, signal) : undefined,
@@ -10130,7 +10132,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     {:else if view === "artist"}
       <section class="artist-page-host">
         {#if spotifyArtistId || spotifyAlbumId}<SpotifyArtist onDownloadAlbum={queueAlbumWithOwnership} onSearchAlbumSoulseek={soulseekAlbumSearchAvailable ? (title, artist) => void openSoulseekAlbumSearchByTitle(title, artist).catch(failure => setNotice(String(failure))) : undefined} onShowSharedDiscography={spotifyArtistId ? () => void discoverArtistRef({ provider: "spotify", id: spotifyArtistId }, "releases", [], activeArtistName) : undefined} onSearchAlbumYouTube={(title, artists) => void openRegularYouTubeSearch(youtubeSearchText(title, artists.join(" ")))} showProviderCounts={!!spotifyArtistId && showProviderCounts} onSaveCompleteAlbum={async (entry, items, expected) => { await saveCompleteLibraryAlbum(call, entry, items, expected); requestLocalPrefixRefresh(undefined, true); }} onSaveToLibrary={saveTracksToLibrary} onTrackAlbum={(track) => void openTrackAlbum(track)} bind:this={spotifyArtistComponent} navigationSnapshotKey={spotifyNavigationSnapshotKey} artistId={spotifyArtistId || spotifyAlbumId} initialAlbumId={spotifyAlbumId || null} searchArtistFallback={spotifyArtistSearchFallback} call={spotifyArtistCall} playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} onPlay={playArtistTrack} onPlaylist={addArtistTrack} onAddSelectedToPlaylist={addTracksToPlaylist} onQueueSelected={items=>queueArtistTracks(items,"append")} onAddAlbumToPlaylist={addAlbumToPlaylist} onBrowseArtistProvider={browseArtistProvider} onShowMergedArtist={spotifyArtistId ? () => void discoverArtistRef({ provider: "spotify", id: spotifyArtistId }, "overview", [], activeArtistName) : undefined} onFavorite={(track)=>void favorite(track)} onDownload={(track)=>void openDownloadChooser(track)} onNext={(track)=>queueArtistTracks([track],"next")} onQueue={(track)=>queueArtistTracks([track],"append")} onArtist={(track)=>void discoverArtist(track)} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} onAlbumOpening={()=>rememberRoute()} initialScroll={artistScroll} onScroll={(value)=>artistScroll=value}/>{:else}
-        <LazyView loader={loadArtistPage} label="artist" renderErrorLabel="Couldn't display this artist" componentProps={artistPageProps} onInstance={captureNativeArtistInstance} />{/if}
+        <LazyView loader={loadArtistPage} label="artist" renderErrorLabel="Couldn't display this artist" componentProps={artistPageProps} volatileProps={artistPlaybackProps} onInstance={captureNativeArtistInstance} />{/if}
       </section>
     {:else if view === "settings"}
       <section class="settings" aria-label="Settings">

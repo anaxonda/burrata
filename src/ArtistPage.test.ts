@@ -360,6 +360,41 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".artist-heading h2")?.textContent).toBe("Daniil Trifonov");
   });
 
+  it("keeps discography rows and artwork nodes when playback props change", async () => {
+    const ref = artist("stable-art", "Stable Artist");
+    const items = ["one", "two"].map(id => ({
+      ...release(id, `Album ${id}`, `https://musicbrainz.org/release-group/${id}`, "Album"),
+      artworkUrls: [`https://art.test/${id}.jpg`],
+    }));
+    const track = (id: string): Track => ({ id, provider: "spotify", providerId: id, sourceUrl: "", artist: ref.name, title: id, favorite: false, provenance: {} });
+    const playing = writable<Track | null>(null);
+    const buffering = writable<Track | null>(null);
+    const paused = writable(false);
+    const playingNow = fromStore(playing), bufferingNow = fromStore(buffering), pausedNow = fromStore(paused);
+    const target = render({
+      initialArtistRef: ref.artist, initialSection: "releases",
+      get playingTrack() { return playingNow.current; },
+      get bufferingTrack() { return bufferingNow.current; },
+      get paused() { return pausedNow.current; },
+      getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, items)),
+    });
+    await settle();
+    const rows = [...target.querySelectorAll(".release-card")];
+    const images = [...target.querySelectorAll(".release-card img")];
+    expect(rows).toHaveLength(2);
+    expect(images).toHaveLength(2);
+    const sources = images.map(image => image.getAttribute("src"));
+    for (const change of [() => playing.set(track("a")), () => buffering.set(track("b")), () => paused.set(true), () => playing.set(track("c"))]) {
+      change();
+      await settle();
+      expect([...target.querySelectorAll(".release-card")].every((row, index) => row === rows[index])).toBe(true);
+      expect(target.querySelectorAll(".release-card")).toHaveLength(2);
+      const after = [...target.querySelectorAll(".release-card img")];
+      expect(after.every((image, index) => image === images[index])).toBe(true);
+      expect(after.map(image => image.getAttribute("src"))).toEqual(sources);
+    }
+  });
+
   it("clears Trifonov's header and rows as soon as the route moves to Ruibal", async () => {
     const previous = artist("trifonov-route", "Daniil Trifonov");
     const next = artist("ruibal-route", "Javier Ruibal");

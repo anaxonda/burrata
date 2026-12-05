@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 // @ts-expect-error Use Svelte's browser runtime for direct component mounting.
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
+// @ts-expect-error Use the browser store runtime with the Svelte test mount.
+import { fromStore, writable } from "../node_modules/svelte/src/store/index-client.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import LazyView from "./LazyView.svelte";
 import LazyViewHarness from "./LazyViewHarness.svelte";
@@ -30,6 +32,24 @@ describe("LazyView", () => {
     resolve((await import("./LazyView.fixture.svelte")).default);
     await until(() => document.body.textContent?.includes("Loaded view") === true);
     expect(document.body.textContent).toContain("Loaded view");
+  });
+
+  it("does not re-evaluate stable props when only volatileProps change", async () => {
+    const readTitle = vi.fn(() => "Stable title");
+    const playback = writable(0);
+    const current = fromStore(playback);
+    component = mount(LazyView, { target: document.body, props: {
+      loader: () => import("./LazyView.fixture.svelte").then(module => module.default), label: "artist",
+      componentProps: { title: "Stable", readTitle },
+      get volatileProps() { return { playingTrack: current.current }; },
+    } });
+    await until(() => document.body.textContent?.includes("Stable title") === true);
+    const calls = readTitle.mock.calls.length;
+    const paragraph = document.body.querySelector("p");
+    playback.set(1);
+    await until(() => false);
+    expect(readTitle.mock.calls.length).toBe(calls);
+    expect(document.body.querySelector("p")).toBe(paragraph);
   });
 
   it("offers retry after a failed load", async () => {
