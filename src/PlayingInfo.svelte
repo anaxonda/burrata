@@ -43,6 +43,7 @@ import { trackSource } from "./lib/source-link";
     onClose,
     onArtist,
     onArtistRef,
+    onArtistName,
     loadArtist,
     loadRecording,
     contextLookupConfigured = false,
@@ -99,6 +100,7 @@ import { trackSource } from "./lib/source-link";
     onClose: () => void;
     onArtist: () => void;
     onArtistRef?: (artist: ArtistRef) => void;
+    onArtistName?: (name: string) => void;
     loadArtist?: (track: Track) => Promise<ArtistProfile | null>;
     loadRecording?: (track: Track) => Promise<RecordingInformationResult>;
     contextLookupConfigured?: boolean;
@@ -554,7 +556,7 @@ import { trackSource } from "./lib/source-link";
     {#if sourceCopyStatus}<p class="source-copy-status" role="status">{sourceCopyStatus}</p>{/if}
     {#if sourceOpenError}<p role="status">{sourceOpenError}</p>{/if}
 
-    {#if loadArtist && track.artist && (!radioLinks.isRadio || track.provenance && (track.provenance as Record<string, unknown>).radioMetadata)}<ArtistInformation {track} {loadArtist} {onArtist} {onArtistRef} compact />{/if}
+    {#if loadArtist && track.artist && (!radioLinks.isRadio || track.provenance && (track.provenance as Record<string, unknown>).radioMetadata)}<ArtistInformation {track} {loadArtist} {onArtist} {onArtistRef} {onArtistName} compact />{/if}
     {#if loadRecording && (!radioLinks.isRadio || track.provenance && (track.provenance as Record<string, unknown>).radioMetadata)}<RecordingInformation {track} {loadRecording} {contextLookupConfigured} {contextLookupRevision} {contextTargets} onRelease={onRecordingRelease} onArtist={onArtistRef} showSourceDetails={!docked} compact />{/if}
     <div class="actions">
       {#if onFavorite}<button aria-label={favorite ? "Remove from favorites" : "Add to favorites"} aria-pressed={favorite} onclick={onFavorite}><HeartIcon filled={favorite} /> {favorite ? "Favorited" : "Add to favorites"}</button>{/if}

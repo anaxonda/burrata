@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { biographySegments } from "./artist-biography";
+import { biographyLinkAction, biographySegments, lastFmArtistName } from "./artist-biography";
 
 describe("artist biographies", () => {
   it("normalizes Discogs paragraphs and links from the reported profile", () => {
     expect(biographySegments("Marty\r\n\rMet [url=https://en.wikipedia.org/wiki/Little_Jimmy_Dickens]Jimmy Dickens[/url] and [a2118004].", "Discogs")).toEqual([
       { text: "Marty\n\nMet " },
       { text: "Jimmy Dickens", url: "https://en.wikipedia.org/wiki/Little_Jimmy_Dickens" },
-      { text: " and " }, { text: "Artist on Discogs", url: "https://www.discogs.com/artist/2118004" }, { text: "." }
+      { text: " and " }, { text: "Artist on Discogs", url: "https://www.discogs.com/artist/2118004", artist: { provider: "discogs", id: "2118004" }, unnamed: true }, { text: "." }
     ]);
   });
   it("never creates unsafe URLs or interprets HTML", () => {
@@ -16,7 +16,7 @@ describe("artist biographies", () => {
   });
   it("keeps malformed markup as text and recognizes named and formatted credits", () => {
     expect(biographySegments("[a=Jimmy Dickens] [b]bold[/b] [url=https://x.test]unfinished", "Discogs")).toEqual([
-      {text:"Jimmy Dickens",url:"https://www.discogs.com/search/?q=Jimmy+Dickens&type=artist"}, {text:" bold [url=https://x.test]unfinished"}
+      {text:"Jimmy Dickens",artistName:"Jimmy Dickens",url:"https://www.discogs.com/search/?q=Jimmy+Dickens&type=artist"}, {text:" bold [url=https://x.test]unfinished"}
     ]);
   });
   it.each(["Wikipedia", "MusicBrainz", "Spotify"])("treats %s text as plain text", source => {
@@ -24,7 +24,7 @@ describe("artist biographies", () => {
   });
   it("normalizes visible carriage-return glyphs and renders nested Discogs formatting", () => {
     expect(biographySegments("Marty␍␍Met [url=https://example.org][b]Jimmy[/b] Dickens[/url] and [a2118004].", "discogs")).toEqual([
-      {text:"Marty\n\nMet "}, {text:"Jimmy Dickens",url:"https://example.org/"}, {text:" and "}, {text:"Artist on Discogs",url:"https://www.discogs.com/artist/2118004"}, {text:"."}
+      {text:"Marty\n\nMet "}, {text:"Jimmy Dickens",url:"https://example.org/"}, {text:" and "}, {text:"Artist on Discogs",url:"https://www.discogs.com/artist/2118004",artist:{provider:"discogs",id:"2118004"},unnamed:true}, {text:"."}
     ]);
   });
   it("renders Monochrome HTML as safe text and links while preserving paragraphs", () => {
@@ -49,11 +49,41 @@ describe("artist biographies", () => {
       { text: "Lani Hall", url: "https://www.discogs.com/artist/104680", artist: { provider: "discogs", id: "104680" } },
       { text: " (1973), see " }, { text: "Wrap Your Arms", url: "https://www.discogs.com/release/5" },
       { text: " and " }, { text: "A&M", url: "https://www.discogs.com/label/7" },
-      { text: " and " }, { text: "Artist on Discogs", url: "https://www.discogs.com/artist/9" }, { text: "." }
+      { text: " and " }, { text: "Artist on Discogs", url: "https://www.discogs.com/artist/9", artist: { provider: "discogs", id: "9" }, unnamed: true }, { text: "." }
     ]);
   });
   it("strips Discogs numeric disambiguation suffixes", () => {
     expect(biographySegments("[a35022]", "Discogs", {a35022: "Herb Alpert (2)"})[0]).toMatchObject({ text: "Herb Alpert" });
     expect(biographySegments("[a1]", "Discogs", {a1: "Boy (3) Band"})[0]).toMatchObject({ text: "Boy (3) Band" });
+  });
+
+  it("targets Discogs name references in-app, stripping numeric suffixes", () => {
+    const [, link] = biographySegments("not the American group, [a=The Dust Brothers].", "Discogs");
+    expect(link).toEqual({ text: "The Dust Brothers", url: "https://www.discogs.com/search/?q=The+Dust+Brothers&type=artist", artistName: "The Dust Brothers" });
+    expect(biographySegments("[a=Herb Alpert (2)]", "Discogs")[0]).toMatchObject({ artistName: "Herb Alpert" });
+    // Release and label name references have no in-app view and stay web links.
+    expect(biographySegments("[r=Some Album] [l=Some Label]", "Discogs").filter(s => s.artistName)).toEqual([]);
+  });
+
+  it("maps Last.fm and Monochrome artist anchors in HTML biographies", () => {
+    const html = '<a href="https://www.last.fm/music/The+Dust+Brothers">A</a> <a href="https://www.last.fm/music/Beck/+wiki">B</a> <a href="https://tracks.monochrome.st/artists/123">C</a> <a href="https://en.wikipedia.org/wiki/X">D</a>';
+    const segments = biographySegments(html, "Last.fm");
+    expect(segments[0]).toMatchObject({ text: "A", artistName: "The Dust Brothers" });
+    expect(segments[2]).toMatchObject({ text: "B", url: "https://www.last.fm/music/Beck/+wiki" });
+    expect(segments[2].artistName).toBeUndefined();
+    expect(segments[4]).toMatchObject({ text: "C", artist: { provider: "monochrome", id: "123" } });
+    expect(segments[6].artist ?? segments[6].artistName).toBeUndefined();
+    expect(lastFmArtistName("https://www.last.fm/music/AC%2FDC")).toBe("AC/DC");
+    expect(lastFmArtistName("https://example.org/music/X")).toBeUndefined();
+  });
+
+  it("routes clicks in-app when a handler exists and to the browser otherwise", () => {
+    const name = { text: "The Dust Brothers", url: "https://www.discogs.com/search/?q=x&type=artist", artistName: "The Dust Brothers" };
+    expect(biographyLinkAction(name, { artistName: true })).toEqual({ kind: "artistName", name: "The Dust Brothers" });
+    expect(biographyLinkAction(name, {})).toEqual({ kind: "url", url: name.url });
+    const ref = { text: "x", url: "https://www.discogs.com/artist/1", artist: { provider: "discogs" as const, id: "1" } };
+    expect(biographyLinkAction(ref, { artist: true })).toEqual({ kind: "artist", artist: ref.artist });
+    expect(biographyLinkAction(ref, {})).toEqual({ kind: "url", url: ref.url });
+    expect(biographyLinkAction({ text: "plain" }, { artist: true, artistName: true })).toBeNull();
   });
 });

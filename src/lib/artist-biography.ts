@@ -1,4 +1,33 @@
-export type BiographySegment = { text: string; url?: string; artist?: { provider: "discogs"; id: string } };
+import { linkedCatalogArtist } from "./artist-catalog";
+import type { ArtistRef } from "./artist-types";
+
+/** In-app destination for a link; `url` stays as the browser fallback. */
+export type BiographySegment = { text: string; url?: string; artist?: ArtistRef; artistName?: string; /** The text is a placeholder, not the artist name. */ unnamed?: true };
+type Target = { artist?: ArtistRef; artistName?: string; unnamed?: true };
+
+/** Where a biography link goes given the handlers the host view provides. */
+export type BiographyLinkAction =
+  | { kind: "artist"; artist: ArtistRef }
+  | { kind: "artistName"; name: string }
+  | { kind: "url"; url: string };
+
+export function biographyLinkAction(segment: BiographySegment, handlers: { artist?: boolean; artistName?: boolean }): BiographyLinkAction | null {
+  if (segment.artist && handlers.artist) return { kind: "artist", artist: segment.artist };
+  if (segment.artistName && handlers.artistName) return { kind: "artistName", name: segment.artistName };
+  return segment.url ? { kind: "url", url: segment.url } : null;
+}
+
+/** Last.fm artist pages (/music/<Artist>, nothing deeper) become name lookups. */
+export function lastFmArtistName(url: string): string | undefined {
+  try {
+    const parsed = new URL(url);
+    if (!/^(?:www\.)?last\.fm$/i.test(parsed.hostname)) return undefined;
+    const match = parsed.pathname.match(/^\/music\/([^/]+)\/?$/);
+    if (!match || match[1].startsWith("+")) return undefined;
+    const name = decodeURIComponent(match[1].replace(/\+/g, " ")).trim();
+    return name || undefined;
+  } catch { return undefined; }
+}
 /** Resolved Discogs ID references keyed like "a104680" (kind letter + id). */
 export type BiographyEntities = Record<string, string>;
 
@@ -14,11 +43,21 @@ function safeUrl(value: string): string | undefined {
   } catch { return undefined; }
 }
 
-function push(result: BiographySegment[], text: string, url?: string, artist?: BiographySegment["artist"]) {
+function push(result: BiographySegment[], text: string, url?: string, target?: Target) {
   if (!text) return;
   const last = result[result.length - 1];
-  if (last && last.url === url && !last.artist && !artist) last.text += text;
-  else result.push({text, ...(url ? {url} : {}), ...(artist ? {artist} : {})});
+  const hasTarget = (value?: Target) => Boolean(value?.artist || value?.artistName);
+  if (last && last.url === url && !hasTarget(last) && !hasTarget(target)) last.text += text;
+  else result.push({text, ...(url ? {url} : {}), ...(target?.artist ? {artist: target.artist} : {}), ...(target?.artistName ? {artistName: target.artistName} : {}), ...(target?.unnamed ? {unnamed: true as const} : {})});
+}
+
+/** In-app target for an anchor in an HTML biography, when the link is a known artist page. */
+function anchorTarget(url: string | undefined): Target | undefined {
+  if (!url) return undefined;
+  const name = lastFmArtistName(url);
+  if (name) return {artistName: name};
+  const artist = linkedCatalogArtist({url} as Parameters<typeof linkedCatalogArtist>[0]);
+  return artist && (artist.provider === "monochrome" || artist.provider === "discogs") ? {artist} : undefined;
 }
 
 /** Render provider text as text and explicitly validated links, never HTML. */
@@ -45,13 +84,14 @@ function discogsSegments(text: string, resolved?: BiographyEntities): BiographyS
       const kind = match[3].toLowerCase(), [path, fallback] = entities[kind];
       const known = resolved?.[`${kind}${match[4]}`];
       const name = typeof known === "string" ? cleanDiscogsName(known) : "";
-      push(result, name || fallback, `https://www.discogs.com/${path}/${match[4]}`, kind === "a" && name ? {provider: "discogs", id: match[4]} : undefined);
+      push(result, name || fallback, `https://www.discogs.com/${path}/${match[4]}`, kind === "a" ? {artist: {provider: "discogs", id: match[4]}, ...(name ? {} : {unnamed: true as const})} : undefined);
     } else if (match[5]) {
       const name = match[6].trim(), kind = entities[match[5].toLowerCase()][0];
       if (name) {
         const search = new URL("https://www.discogs.com/search/");
         search.searchParams.set("q", name); search.searchParams.set("type", kind);
-        push(result, match[6], search.href);
+        const artistName = match[5].toLowerCase() === "a" ? cleanDiscogsName(name) : "";
+        push(result, match[6], search.href, artistName ? {artistName} : undefined);
       } else push(result, match[0]);
     }
     position = match.index + match[0].length;
@@ -65,7 +105,7 @@ function htmlSegments(text: string): BiographySegment[] {
   template.innerHTML = text;
   const newline = () => { if (result.length && !result[result.length - 1]!.text.endsWith("\n")) push(result, "\n"); };
   const walk = (node: Node, link?: string) => {
-    if (node.nodeType === 3) { push(result, node.textContent ?? "", link); return; }
+    if (node.nodeType === 3) { push(result, node.textContent ?? "", link, anchorTarget(link)); return; }
     if (node.nodeType !== 1) return;
     const element = node as Element, tag = element.tagName.toLowerCase();
     if (["script", "style", "iframe", "object", "template"].includes(tag)) return;

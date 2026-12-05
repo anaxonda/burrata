@@ -2,14 +2,14 @@
   import { untrack } from "svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
   import { call } from "./lib/api";
-  import { biographySegments, type BiographyEntities } from "./lib/artist-biography";
+  import { biographyLinkAction, biographySegments, type BiographyEntities, type BiographySegment } from "./lib/artist-biography";
   import { biographyResolutionId, mergeBiographyEntities, resolveBiographyEntities } from "./lib/artist-biography-entities";
   import type { ArtistProfile, ArtistRef } from "./lib/artist-types";
   import type { Track } from "./lib/types";
   import { youtubeFeaturedArtist } from "./lib/track-display";
-  let {track, loadArtist, onArtist, onArtistRef, compact = false}: {
+  let {track, loadArtist, onArtist, onArtistRef, onArtistName, compact = false}: {
     track: Track; loadArtist: (track: Track) => Promise<ArtistProfile | null>;
-    onArtist: () => void; onArtistRef?: (artist: ArtistRef) => void; compact?: boolean;
+    onArtist: () => void; onArtistRef?: (artist: ArtistRef) => void; onArtistName?: (name: string) => void; compact?: boolean;
   } = $props();
   let profile = $state<ArtistProfile | null>(null);
   let loading = $state(false);
@@ -40,13 +40,19 @@
     void loadArtist(current).then(value => {if (!cancelled) profile = value;}).catch(() => {}).finally(() => {if (!cancelled) loading = false;});
     return () => {cancelled = true;};
   });
+  function openLink(segment: BiographySegment) {
+    const action = biographyLinkAction(segment, { artist: !!onArtistRef, artistName: !!onArtistName });
+    if (action?.kind === "artist") onArtistRef!(action.artist);
+    else if (action?.kind === "artistName") onArtistName!(action.name);
+    else if (action?.kind === "url") void call("open_external_url", { url: action.url });
+  }
   function browse() { if (profile && onArtistRef) onArtistRef(profile.artist.artist); else onArtist(); }
 </script>
 <section class="artist-information" class:compact aria-label="Artist information">
   <h2>About the artist</h2>
   {#if profile?.imageUrl}<div class="portrait"><ArtworkImage urls={[profile.imageUrl]} /></div>{/if}
   <button class="artist-name" onclick={browse}>{profile?.artist.name ?? (track.artist || featuredArtist || "Find artist")}</button>
-  {#if biography.length}<p class:clamped={!expanded}>{#each biography as segment}{#if segment.artist && onArtistRef}<button class="biography-link" onclick={() => onArtistRef(segment.artist!)}>{segment.text}</button>{:else if segment.url}<button class="biography-link" onclick={() => void call("open_external_url", { url: segment.url })}>{segment.text}</button>{:else}{segment.text}{/if}{/each}</p><button class="subtle" onclick={() => expanded = !expanded}>{expanded ? "Show less" : "Read more"}</button>{#if profile?.biographySource}<small class="attribution">{#if wikipediaSource}<button class="source" onclick={() => void call("open_external_url", { url: wikipediaSource })}>Wikipedia ↗</button> · <button class="source" onclick={() => void call("open_external_url", { url: "https://creativecommons.org/licenses/by-sa/4.0/" })}>CC BY-SA ↗</button>{:else}{profile.biographySource}{/if}</small>{/if}
+  {#if biography.length}<p class:clamped={!expanded}>{#each biography as segment}{#if segment.url || segment.artist || segment.artistName}<button class="biography-link" onclick={() => openLink(segment)} onauxclick={(event) => { if (event.button === 1 && segment.url) { event.preventDefault(); void call("open_external_url", { url: segment.url }); } }}>{segment.text}</button>{:else}{segment.text}{/if}{/each}</p><button class="subtle" onclick={() => expanded = !expanded}>{expanded ? "Show less" : "Read more"}</button>{#if profile?.biographySource}<small class="attribution">{#if wikipediaSource}<button class="source" onclick={() => void call("open_external_url", { url: wikipediaSource })}>Wikipedia ↗</button> · <button class="source" onclick={() => void call("open_external_url", { url: "https://creativecommons.org/licenses/by-sa/4.0/" })}>CC BY-SA ↗</button>{:else}{profile.biographySource}{/if}</small>{/if}
   {:else if featuredArtist}<p>Featured artist from the video title.</p>
   {:else}<p>{loading ? "Loading artist information…" : "Artist information is not available for this recording."}</p>{/if}
   <button class="browse" onclick={browse}>Browse artist</button>
