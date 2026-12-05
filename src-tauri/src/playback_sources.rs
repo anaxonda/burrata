@@ -5717,8 +5717,7 @@ fn own_provider_candidate(track: &Track, bandcamp_enabled: bool) -> Option<Candi
         || track.provenance["available"] == false
         || track.provenance["manualFields"]["sourceUrl"] == true
         || track.provenance["playbackMode"] == "lookup"
-            && (track.provenance["manualFields"]["playbackMode"] == true
-                || track.provenance["sourceKind"] == "audioSearch")
+            && track.provenance["manualFields"]["playbackMode"] == true
         || track.id.split_once(':') != Some((track.provider.as_str(), track.provider_id.as_str()))
     {
         return None;
@@ -13377,33 +13376,55 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn direct_source_sparse_youtube_playlist_resolves_before_empty_search_cache() {
+    async fn direct_source_saved_youtube_rows_resolve_before_empty_search_cache() {
         use std::sync::atomic::Ordering;
 
         const VIDEO: &str = "cJYHlpxz-l8";
         const WATCH: &str = "https://www.youtube.com/watch?v=cJYHlpxz-l8";
         const TITLE: &str = "Goran Bregović - Scena Đurđevdana na rijeci - (audio) - 1988";
-        for (source_url, resolved_id, succeeds) in [
-            (WATCH, VIDEO, true),
-            ("", VIDEO, true),
-            ("", "AAAAAAAAAAA", false),
+        const LIVE_VIDEO: &str = "_yer-9MCQG0";
+        const LIVE_WATCH: &str = "https://www.youtube.com/watch?v=_yer-9MCQG0";
+        let playlist = Track {
+            id: format!("youtube:{VIDEO}"),
+            provider: "youtube".into(),
+            provider_id: VIDEO.into(),
+            title: TITLE.into(),
+            album: Some(String::new()),
+            source_url: WATCH.into(),
+            duration_seconds: Some(296.0),
+            provenance: json!({
+                "channelName": "Goran Bregovic",
+                "remotePlaylist": true,
+                "available": true,
+                "position": 1
+            }),
+            ..Track::default()
+        };
+        let sparse_playlist = Track {
+            source_url: String::new(),
+            ..playlist.clone()
+        };
+        let saved_live_search = Track {
+            id: format!("youtube:{LIVE_VIDEO}"),
+            provider: "youtube".into(),
+            provider_id: LIVE_VIDEO.into(),
+            title: "Goran Bregović - Ederlezi - (LIVE) - Basilica Superiore di San Francesco in Assisi, Italy - 2005".into(),
+            source_url: LIVE_WATCH.into(),
+            provenance: json!({
+                "sourceKind": "audioSearch",
+                "playbackMode": "lookup",
+                "uploader": "Goran Bregovic",
+                "channelName": "Goran Bregovic",
+                "channelId": "UCpoyaas1yM4GhEVi1xAvwTQ"
+            }),
+            ..Track::default()
+        };
+        for (track, watch, resolved_id, resolved_title, succeeds) in [
+            (playlist, WATCH, VIDEO, TITLE, true),
+            (sparse_playlist.clone(), WATCH, VIDEO, TITLE, true),
+            (sparse_playlist, WATCH, "AAAAAAAAAAA", TITLE, false),
+            (saved_live_search, LIVE_WATCH, LIVE_VIDEO, "Ederlezi", true),
         ] {
-            let track = Track {
-                id: format!("youtube:{VIDEO}"),
-                provider: "youtube".into(),
-                provider_id: VIDEO.into(),
-                title: TITLE.into(),
-                album: Some(String::new()),
-                source_url: source_url.into(),
-                duration_seconds: Some(296.0),
-                provenance: json!({
-                    "channelName": "Goran Bregovic",
-                    "remotePlaylist": true,
-                    "available": true,
-                    "position": 1
-                }),
-                ..Track::default()
-            };
             assert!(
                 track.artist.is_empty() && track.album.as_deref().unwrap_or_default().is_empty()
             );
@@ -13425,7 +13446,7 @@ mod tests {
                     bitrate_kbps: None,
                     duration_seconds: Some(296.0),
                     source_metadata: None,
-                    resolved_title: Some(TITLE.into()),
+                    resolved_title: Some(resolved_title.into()),
                     resolved_provider_id: Some(resolved_id.into()),
                     chapters: None,
                     selected_format_id: None,
@@ -13475,7 +13496,7 @@ mod tests {
                 .iter()
                 .position(|event| event["phase"] == "extract_and_validate_start")
                 .unwrap();
-            assert_eq!(events[extract]["details"]["sourcePageUrl"], WATCH);
+            assert_eq!(events[extract]["details"]["sourcePageUrl"], watch);
             let search = events
                 .iter()
                 .position(|event| event["phase"] == "search_start");
