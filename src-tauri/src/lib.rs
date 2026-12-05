@@ -173,6 +173,7 @@ mod webview_audio_transport;
 pub mod webview_identification;
 pub mod webview_live_bpm;
 pub mod webview_radio_pcm;
+pub(crate) mod youtube_autoplay_metadata;
 pub mod youtube_channel;
 mod youtube_direct_experiment;
 mod youtube_download_recovery;

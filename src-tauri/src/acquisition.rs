@@ -8225,6 +8225,11 @@ fn resolved_extractor_identity_metadata_scoped(
             metadata.insert("channel".into(), Value::String(channel));
         }
     }
+    if candidate.provider == "youtube" {
+        if let Some(fields) = crate::youtube_autoplay_metadata::extractor_music_fields(info) {
+            metadata.insert(crate::youtube_autoplay_metadata::FIELDS_KEY.into(), fields);
+        }
+    }
     Some(Value::Object(metadata))
 }
 

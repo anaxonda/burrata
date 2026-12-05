@@ -5455,10 +5455,31 @@ impl PlaybackService {
                         .permits_automatic_chapter_inspection()
                         .then(|| candidate.clone())
                         .flatten();
+                    let mut autoplay_metadata_candidate: Option<Candidate> = None;
                     {
                         let mut s = service.inner.state.lock().unwrap();
                         if s.generation != g || *rx.borrow() {
                             return;
+                        }
+                        // YouTube autoplay entries start without music metadata; the
+                        // extraction of this exact video supplies the empty fields.
+                        if let Some(resolved_candidate) = candidate.as_ref() {
+                            let index = s.index;
+                            let now = chrono::Utc::now().to_rfc3339();
+                            if let Some(queued) = s.queue.get_mut(index) {
+                                if queued.id == track.id
+                                    && crate::youtube_autoplay_metadata::fill_track(
+                                        queued,
+                                        resolved_candidate,
+                                        &now,
+                                    )
+                                {
+                                    autoplay_metadata_candidate = Some(resolved_candidate.clone());
+                                }
+                            }
+                            if autoplay_metadata_candidate.is_some() {
+                                s.queue_revision = s.queue_revision.wrapping_add(1);
+                            }
                         }
                         let decoder_diagnostic =
                             crate::playback_diagnostics::is_enabled().then(|| {
@@ -5541,6 +5562,15 @@ impl PlaybackService {
                                 );
                             }
                         }
+                    }
+                    if let Some(autoplay_candidate) = autoplay_metadata_candidate {
+                        let store = service.inner.store.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            crate::youtube_autoplay_metadata::update_saved_row(
+                                &store,
+                                &autoplay_candidate,
+                            );
+                        });
                     }
                     service.publish();
                     if let Some(station) = station {
