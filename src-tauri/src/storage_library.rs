@@ -150,13 +150,44 @@ thread_local! {
     pub(super) static INIT_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn library_object_count(conn: &Connection) -> Result<i64> {
-    conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE name GLOB 'library_*'",
-        [],
-        |row| row.get(0),
-    )
-    .map_err(err)
+/// Fingerprint of the installed objects this module creates (names parsed from
+/// `LIBRARY_INIT_SQL`), so edited, missing or extra definitions change it. Objects
+/// created by other modules are deliberately excluded.
+fn library_objects_fingerprint(conn: &Connection) -> Result<String> {
+    let mut names: Vec<&str> = LIBRARY_INIT_SQL
+        .split("CREATE ")
+        .skip(1)
+        .filter_map(|part| {
+            let mut words = part.split_whitespace();
+            let kind = words.next()?;
+            if !matches!(kind, "TABLE" | "INDEX" | "TRIGGER") {
+                return None;
+            }
+            let mut word = words.next()?;
+            if word == "IF" {
+                words.next()?;
+                words.next()?;
+                word = words.next()?;
+            }
+            Some(word.split('(').next().unwrap_or(word))
+        })
+        .collect();
+    names.sort_unstable();
+    let mut statement = conn
+        .prepare("SELECT sql FROM sqlite_master WHERE name=?1")
+        .map_err(err)?;
+    let mut text = String::new();
+    for name in names {
+        let sql: Option<String> = statement
+            .query_row([name], |row| row.get(0))
+            .optional()
+            .map_err(err)?;
+        text.push_str(name);
+        text.push('\0');
+        text.push_str(sql.as_deref().unwrap_or("<missing>"));
+        text.push('\0');
+    }
+    Ok(format!("{:016x}", fnv1a_64(&text)))
 }
 
 pub(super) fn initialize(conn: &Connection) -> Result<()> {
@@ -172,10 +203,8 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
         )
         .optional()
         .map_err(err)?;
-    if let Some((stored_hash, stored_count)) = stored.as_deref().and_then(|v| v.split_once(':')) {
-        if stored_hash == hash
-            && stored_count.parse::<i64>().ok() == Some(library_object_count(conn)?)
-        {
+    if let Some((stored_hash, stored_objects)) = stored.as_deref().and_then(|v| v.split_once(':')) {
+        if stored_hash == hash && stored_objects == library_objects_fingerprint(conn)? {
             let revision: Option<i64> = conn
                 .query_row(
                     "SELECT revision FROM library_entity_projection_revision WHERE id=1",
@@ -218,7 +247,7 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
     }
     conn.execute(
         "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        [LIBRARY_INIT_MARKER, &format!("{hash}:{}", library_object_count(conn)?)],
+        [LIBRARY_INIT_MARKER, &format!("{hash}:{}", library_objects_fingerprint(conn)?)],
     )
     .map_err(err)?;
     conn.execute_batch("COMMIT;").map_err(err)?;
