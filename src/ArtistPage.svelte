@@ -20,6 +20,7 @@
   import { allTrackSortFieldsAvailable, trackSortAvailability, trackSortAvailabilityForSources, trackSortOptionLabel, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
   import type { Track } from "./lib/types";
   import TrackList from "./TrackList.svelte";
+  import ArtistHistory from "./ArtistHistory.svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
   import ArtistBanner from "./ArtistBanner.svelte";
   import { albumPlaybackProviderRank, attachEditionFallbacks, fillAlbumTrackDurations, hasAlbumTrackDuration, matchingAlbumTrackIndex } from "./lib/album-playback-edition";
@@ -276,7 +277,7 @@
   let collaborations = $state<ArtistCollaborationPage | null>(null);
   const relationshipGroups = $derived(groupRelationships(collaborations?.items ?? []));
   const relationshipChips = $derived(providerStatusChips(collaborations?.sourceCoverage ?? []));
-  let section = $state<"overview" | "releases" | "tracks" | "collaborations" | "local">("overview");
+  let section = $state<"overview" | "releases" | "tracks" | "collaborations" | "local" | "history">("overview");
   let busy = $state(false);
   let error = $state("");
   let review = $state<MetadataReview | null>(null);
@@ -356,7 +357,7 @@
   const releasePageLoads = new Map<string, Promise<ArtistReleasePage>>();
   const releaseEditionLoads = new Map<string, Promise<boolean>>();
   const releaseOrderLoads = new Map<string, Promise<void>>();
-  let lastInitialSection = $state<"overview" | "releases" | "tracks" | "collaborations" | "local">("overview");
+  let lastInitialSection = $state<"overview" | "releases" | "tracks" | "collaborations" | "local" | "history">("overview");
   let pageElement = $state<HTMLElement | null>(null);
   let lastScrollRestore: typeof scrollRestore;
   let scrollRestorePending = $state(true);
@@ -2036,7 +2037,7 @@
       {/snippet}
     </ArtistBanner>
     <nav class="tabs section-switcher sticky-toolbar" aria-label="Artist sections">
-      {#each [["overview", "Overview"], ["releases", "Discography"], ["tracks", "Tracks"], ["collaborations", "Collaborations"], ["local", "Local"]] as item}
+      {#each [["overview", "Overview"], ["releases", "Discography"], ["tracks", "Tracks"], ["collaborations", "Collaborations"], ["local", "Local"], ["history", "History"]] as item}
         {#if !bandcampLabel || item[0] === "releases"}
           <button class:active={section === item[0]} aria-pressed={section === item[0]} onclick={() => void loadSection(item[0] as typeof section)}>{item[1]}</button>
         {/if}
@@ -2328,6 +2329,8 @@
       {#if collaborations?.nextCursor}<button class="secondary" onclick={() => void moreCollaborations()} disabled={busy}>Load more collaborations</button>{/if}
       {#if collaborations?.warnings.length}<p class="muted">Some relationships are unavailable.</p>{/if}
       {#if collaborations && !collaborations.items.length && !collaborations.nextCursor}<p class="muted">No relationships are listed by the available sources.</p>{/if}
+    {:else if section === "history"}
+      <ArtistHistory artistKey={selectedArtist ? `${selectedArtist.artist.provider}:${selectedArtist.artist.id}` : ""} refs={[...(selectedArtist ? [selectedArtist.artist] : []), ...supplementalArtists, ...linkedArtistRefs]} names={localArtistNames()} {showProviderCounts} onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} {onQueueTracks} onAddToPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
     {:else}
       <p class="muted">Local recordings use exact artist-credit text after case and whitespace normalization. Same-name identities are not merged.</p>
       {#if onLoadLocalAssetsPage}

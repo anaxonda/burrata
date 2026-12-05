@@ -241,10 +241,10 @@ export interface ArtistPageProps {
   /** Artist identities verified by the catalog result that opened this page. */
   linkedArtistRefs?: readonly ArtistRef[];
   artistProviderOnly?: boolean;
-  initialSection?: "overview" | "releases" | "tracks" | "collaborations" | "local";
+  initialSection?: "overview" | "releases" | "tracks" | "collaborations" | "local" | "history";
   scrollRestore?: { top: number };
   restoringNavigationSnapshot?: boolean;
-  onSectionChange?: (section: "overview" | "releases" | "tracks" | "collaborations" | "local") => void;
+  onSectionChange?: (section: "overview" | "releases" | "tracks" | "collaborations" | "local" | "history") => void;
   onArtistSelected?: (artist: ArtistRef | null, name?: string, recordRoute?: boolean) => void;
   onScroll?: (position: number) => void;
   localTracks: Track[];
