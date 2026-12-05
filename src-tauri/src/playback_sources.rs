@@ -418,6 +418,8 @@ pub(crate) struct SourceTrace {
     spotify_track_role_finished: tokio::sync::watch::Sender<Option<bool>>,
     spotify_track_role_deadline: std::sync::Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
     pub(crate) skip_youtube_forbidden_retry: bool,
+    /// Set only for the single fast retry of an explicit own source.
+    pub(crate) alternate_youtube_client: bool,
     recovery_attempts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     bandcamp_linked_album_started: std::sync::Arc<std::sync::atomic::AtomicBool>,
     catalog_duration_enriched: bool,
@@ -501,6 +503,7 @@ impl SourceTrace {
             spotify_track_role_finished: tokio::sync::watch::channel(None).0,
             spotify_track_role_deadline: Default::default(),
             skip_youtube_forbidden_retry: false,
+            alternate_youtube_client: false,
             recovery_attempts: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             bandcamp_linked_album_started: Default::default(),
             catalog_duration_enriched: false,
@@ -1114,6 +1117,14 @@ impl SourceTrace {
                 |used| (used < 1).then_some(used + 1),
             )
             .is_ok()
+    }
+
+    fn refund_extraction_attempt(&self) {
+        let _ = self.extraction_attempts.fetch_update(
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+            |used| used.checked_sub(1),
+        );
     }
 
     pub(crate) fn extraction_attempts_used(&self) -> usize {
@@ -5247,9 +5258,12 @@ async fn resolve_inner_prepared_ordinary_primary(
         let fallback_failed = failed_with_excluded_candidate(failed, &linked);
         let linked_provider = linked.provider.clone();
         let linked_id = linked.id.clone();
+        let own_youtube_retry =
+            (own_source && linked.provider == "youtube").then(|| linked.clone());
+        let own_access_failed = std::sync::atomic::AtomicBool::new(false);
         let (branch_stop, branch_cancel) = watch::channel(false);
         let linked_primary = async {
-            let result = within_shared_deadline(
+            let mut result = within_shared_deadline(
                 linked_deadline,
                 Box::pin(resolve_serial(
                     store,
@@ -5266,6 +5280,67 @@ async fn resolve_inner_prepared_ordinary_primary(
                 )),
             )
             .await;
+            // One fast retry of the explicit own source before any search,
+            // with alternate yt-dlp player clients, inside the shared deadline.
+            if let Some(retry_candidate) = own_youtube_retry {
+                if result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|error| own_source_fast_retry_eligible(error))
+                {
+                    own_access_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                    let budget = own_source_retry_budget(deadline.remaining())
+                        .filter(|_| trace.can_spend_extraction_for("youtube"));
+                    if let Some(budget) = budget {
+                        trace.event(
+                            "own_source_retry_start",
+                            "youtube",
+                            json!({"delayMs":OWN_SOURCE_RETRY_DELAY.as_millis(),"budgetMs":budget.as_millis(),"alternateClient":true}),
+                        );
+                        tokio::select! {
+                            biased;
+                            _ = wait_for_cancellation(branch_cancel.clone()) => {}
+                            _ = tokio::time::sleep(OWN_SOURCE_RETRY_DELAY) => {}
+                        }
+                        if !*branch_cancel.borrow() {
+                            let mut retry_trace = trace.clone();
+                            retry_trace.alternate_youtube_client = true;
+                            let attempts_before = trace.extraction_attempts_used();
+                            let retry_deadline = PlaybackDeadline::at(deadline.cap(budget));
+                            let retried = within_shared_deadline(
+                                retry_deadline,
+                                Box::pin(resolve_serial(
+                                    store,
+                                    acquisition,
+                                    track,
+                                    Some(retry_candidate),
+                                    branch_cancel.clone(),
+                                    settings.clone(),
+                                    &retry_trace,
+                                    failed,
+                                    retry_deadline,
+                                    attempt_limit,
+                                    alias_pass,
+                                )),
+                            )
+                            .await;
+                            trace.event(
+                                "own_source_retry_end",
+                                "youtube",
+                                json!({"ok":retried.is_ok()}),
+                            );
+                            if retried.is_err() {
+                                // The retry is an extra bounded attempt. Do not
+                                // let it consume the fallback's extraction slot.
+                                if trace.extraction_attempts_used() > attempts_before {
+                                    trace.refund_extraction_attempt();
+                                }
+                            }
+                            result = retried;
+                        }
+                    }
+                }
+            }
             let result = result.and_then(|source| {
                 if let Some(link) = &catalog_video {
                     let accepted = source
@@ -5314,7 +5389,12 @@ async fn resolve_inner_prepared_ordinary_primary(
         // Stop only this resolver's losing waiter. Shared cache owners for
         // other consumers remain independent.
         branch_stop.send_replace(true);
-        return linked_result;
+        return linked_result.map_err(|error| {
+            explain_own_source_access_failure(
+                error,
+                own_access_failed.load(std::sync::atomic::Ordering::Relaxed),
+            )
+        });
     }
     Box::pin(resolve_ordinary_streaming_sources(
         store,
@@ -5461,6 +5541,59 @@ async fn resolve_ordinary_streaming_sources(
     };
     stop.send_replace(true);
     result
+}
+
+/// Shown when an explicit YouTube source existed but its audio stream could not
+/// be accessed, instead of reporting that no audio results were found.
+pub(crate) const SOURCE_ACCESS_REFUSED: &str =
+    "YouTube refused the audio stream; retry or choose another source";
+const OWN_SOURCE_RETRY_DELAY: Duration = Duration::from_secs(1);
+const OWN_SOURCE_RETRY_MAX: Duration = Duration::from_secs(5);
+/// Startup time that must remain for the search fallback after the retry.
+const OWN_SOURCE_RETRY_FALLBACK_RESERVE: Duration = Duration::from_secs(6);
+
+/// A source-access refusal or timeout of an explicit own source is often a
+/// transient stream/session hiccup. Terminal, support and sign-in failures are
+/// not retried.
+fn own_source_fast_retry_eligible(error: &str) -> bool {
+    use crate::playback_failure::FailureCategory;
+    if error == "Cancelled"
+        || error == PLAYBACK_DEADLINE_MESSAGE
+        || error == EXTRACTION_ATTEMPTS_EXHAUSTED
+        || error == crate::playback_failure::YOUTUBE_SUPPORT_OUTDATED
+        || error.contains("sign-in verification")
+    {
+        return false;
+    }
+    matches!(
+        crate::playback_failure::classify_extractor_failure(error).category,
+        FailureCategory::SourceAccess | FailureCategory::Timeout
+    )
+}
+
+/// Budget for the one fast retry, or `None` when it would starve the search
+/// fallback of the startup deadline.
+fn own_source_retry_budget(remaining: Duration) -> Option<Duration> {
+    let available =
+        remaining.checked_sub(OWN_SOURCE_RETRY_DELAY + OWN_SOURCE_RETRY_FALLBACK_RESERVE)?;
+    (available >= Duration::from_secs(2)).then(|| available.min(OWN_SOURCE_RETRY_MAX))
+}
+
+/// Replace a "no results" outcome with the access failure that actually
+/// happened when the explicit own source existed but was refused.
+fn explain_own_source_access_failure(error: String, own_access_failed: bool) -> String {
+    if !own_access_failed {
+        return error;
+    }
+    let no_results = matches!(
+        ResolutionFailure::new(error.clone()).kind,
+        ResolutionFailureKind::NoResults
+    );
+    if no_results || error == "Audio source access was denied; refresh or choose another source" {
+        SOURCE_ACCESS_REFUSED.to_owned()
+    } else {
+        error
+    }
 }
 
 fn implicit_link_error_is_terminal(error: &str, deadline: PlaybackDeadline) -> bool {
@@ -13815,6 +13948,101 @@ mod tests {
                 assert!(result.is_ok());
             }
         }
+    }
+
+    #[test]
+    fn own_source_fast_retry_is_limited_to_access_and_timeout_failures() {
+        for error in [
+            "Audio source access was denied; refresh or choose another source",
+            "Audio source access was denied (HTTP 403)",
+            "Audio source extraction timed out",
+        ] {
+            assert!(own_source_fast_retry_eligible(error), "{error}");
+        }
+        for error in [
+            "Cancelled",
+            PLAYBACK_DEADLINE_MESSAGE,
+            EXTRACTION_ATTEMPTS_EXHAUSTED,
+            crate::playback_failure::YOUTUBE_SUPPORT_OUTDATED,
+            "The provider requires sign-in verification for this source. Choose another source.",
+            "Audio source is private; choose another source",
+            "Audio source was removed; choose another source",
+            SOURCE_NO_RESULTS,
+        ] {
+            assert!(!own_source_fast_retry_eligible(error), "{error}");
+        }
+    }
+
+    #[test]
+    fn own_source_retry_budget_keeps_the_search_fallback_reserve() {
+        // 20 s startup, failure at about 9 s: the retry gets the time that
+        // remains after its 1 s delay and the 6 s fallback reserve.
+        assert_eq!(
+            own_source_retry_budget(Duration::from_secs(11)),
+            Some(Duration::from_secs(4))
+        );
+        assert_eq!(
+            own_source_retry_budget(Duration::from_secs(60)),
+            Some(OWN_SOURCE_RETRY_MAX)
+        );
+        assert_eq!(own_source_retry_budget(Duration::from_secs(8)), None);
+        assert_eq!(own_source_retry_budget(Duration::ZERO), None);
+    }
+
+    #[test]
+    fn refused_own_source_is_not_reported_as_missing_audio() {
+        assert_eq!(
+            explain_own_source_access_failure(SOURCE_NO_RESULTS.into(), true),
+            SOURCE_ACCESS_REFUSED
+        );
+        assert_eq!(
+            explain_own_source_access_failure(
+                "Audio source access was denied; refresh or choose another source".into(),
+                true
+            ),
+            SOURCE_ACCESS_REFUSED
+        );
+        // Without a recorded own-source access failure the text is unchanged,
+        // and unrelated failures are never rewritten.
+        assert_eq!(
+            explain_own_source_access_failure(SOURCE_NO_RESULTS.into(), false),
+            SOURCE_NO_RESULTS
+        );
+        assert_eq!(
+            explain_own_source_access_failure("Cancelled".into(), true),
+            "Cancelled"
+        );
+        assert_eq!(
+            explain_own_source_access_failure(SOURCE_IDENTITY_REJECTED.into(), true),
+            SOURCE_IDENTITY_REJECTED
+        );
+        let failure = crate::playback_failure::classify(SOURCE_ACCESS_REFUSED);
+        assert_eq!(
+            failure.category,
+            crate::playback_failure::FailureCategory::SourceAccess
+        );
+        assert!(!crate::playback_failure::should_skip_recording(&failure));
+    }
+
+    #[test]
+    fn own_source_retry_refund_restores_the_extraction_slot_and_dedupes_the_own_id() {
+        let trace = SourceTrace::new(None, None, None);
+        assert!(!trace.alternate_youtube_client);
+        assert!(trace.try_spend_extraction_for("youtube"));
+        assert!(trace.try_spend_extraction_for("youtube"));
+        assert!(!trace.try_spend_extraction_for("youtube"));
+        trace.refund_extraction_attempt();
+        assert_eq!(trace.extraction_attempts_used(), 1);
+        assert!(trace.try_spend_extraction_for("youtube"));
+        // The own ID is excluded from the fallback search exactly once.
+        let own = Candidate {
+            id: "youtube:iteDBk6k3N8".into(),
+            provider: "youtube".into(),
+            ..Candidate::default()
+        };
+        let excluded = failed_with_excluded_candidate(&[], &own);
+        assert_eq!(excluded.len(), 1);
+        assert!(candidate_failed(&own, &excluded));
     }
 
     #[test]

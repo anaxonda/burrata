@@ -5,6 +5,7 @@ pub use burrata_core::playback_failure::{
     YOUTUBE_SUPPORT_OUTDATED,
 };
 pub(crate) use burrata_core::playback_failure::{
-    extractor_diagnostic_reason, PlaybackStartupEvidence, EXTRACTOR_TEMP_STORAGE_FULL,
-    SOULSEEK_DOWNLOAD_REQUIRED, STARTUP_BUFFERING_TIMEOUT, YOUTUBE_PREMIERE_PENDING,
+    extractor_diagnostic_reason, source_access_stderr_category, PlaybackStartupEvidence,
+    EXTRACTOR_TEMP_STORAGE_FULL, SOULSEEK_DOWNLOAD_REQUIRED, STARTUP_BUFFERING_TIMEOUT,
+    YOUTUBE_PREMIERE_PENDING,
 };

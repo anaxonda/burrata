@@ -425,6 +425,7 @@ pub fn classify(reason: &str) -> PlaybackFailure {
             &[
                 "access denied",
                 "access was denied",
+                "refused the audio stream",
                 "forbidden",
                 "sign in",
                 "sign-in",
@@ -667,6 +668,49 @@ pub fn extractor_diagnostic_reason(raw: &str) -> &'static str {
         }
     }
 }
+/// Fixed label for the likely cause of a `source_access` extractor failure,
+/// matched on known stderr phrases. Returns only an enum value, never any
+/// part of the raw output (which can contain signed URLs, cookies or tokens).
+pub fn source_access_stderr_category(raw: &str) -> &'static str {
+    let message = raw.to_lowercase();
+    if has_any(
+        &message,
+        &["po token", "po_token", "potoken", "proof of origin"],
+    ) {
+        "po_token"
+    } else if has_any(
+        &message,
+        &[
+            "sign in to confirm",
+            "sign-in to confirm",
+            "requires sign-in verification",
+            "not a bot",
+            "confirm you\u{2019}re not a bot",
+        ],
+    ) {
+        "bot_challenge"
+    } else if has_any(
+        &message,
+        &[
+            "age-restricted",
+            "age restricted",
+            "confirm your age",
+            "inappropriate for some users",
+        ],
+    ) {
+        "age_restricted"
+    } else if message.contains("403") || message.contains("forbidden") {
+        "http_403"
+    } else if has_any(
+        &message,
+        &["video unavailable", "is unavailable", "not available"],
+    ) {
+        "unavailable"
+    } else {
+        "other"
+    }
+}
+
 /// Fixed safe messages preserve failure classes without exposing stderr/URLs/account material.
 pub const EXTRACTOR_TEMP_STORAGE_FULL: &str =
     "Not enough free space for audio extraction. Free up disk space and retry.";
@@ -1008,6 +1052,26 @@ mod tests {
                 "{message} https://private.invalid/media?token=secret Authorization: Bearer secret"
             );
             assert_eq!(extractor_diagnostic_reason(&raw), expected);
+        }
+    }
+    #[test]
+    fn source_access_stderr_category_uses_fixed_labels_only() {
+        for (message, expected) in [
+            ("HTTP Error 403: Forbidden", "http_403"),
+            ("Sign in to confirm you're not a bot", "bot_challenge"),
+            (
+                "The following content is not available on this app. po_token",
+                "po_token",
+            ),
+            (
+                "This video may be inappropriate for some users",
+                "age_restricted",
+            ),
+            ("Video unavailable", "unavailable"),
+            ("Something else entirely", "other"),
+        ] {
+            let raw = format!("{message} https://private.invalid/v?sig=secret Cookie: secret");
+            assert_eq!(source_access_stderr_category(&raw), expected, "{message}");
         }
     }
     #[test]

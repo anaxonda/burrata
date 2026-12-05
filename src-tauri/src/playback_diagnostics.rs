@@ -1126,6 +1126,14 @@ fn enum_values(key: &str) -> Option<&'static [&'static str]> {
             "source_unavailable",
             "other",
         ]),
+        "sourceAccessCause" => Some(&[
+            "http_403",
+            "bot_challenge",
+            "po_token",
+            "age_restricted",
+            "unavailable",
+            "other",
+        ]),
         "failureCategory" => Some(&[
             "helper_exited",
             "helper_status_check_failed",
@@ -2201,6 +2209,17 @@ mod tests {
         ] {
             assert!(!encoded.contains(private));
         }
+    }
+
+    #[test]
+    fn source_access_cause_retains_only_fixed_labels() {
+        let safe = sanitize_details(json!({"sourceAccessCause":"po_token"}));
+        assert_eq!(safe["sourceAccessCause"], "po_token");
+        assert!(sanitize_details(
+            json!({"sourceAccessCause":"https://private.invalid/?token=secret"})
+        )
+        .get("sourceAccessCause")
+        .is_none());
     }
 
     #[test]

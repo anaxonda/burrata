@@ -434,5 +434,15 @@
       "retryable": true
     },
     "skip": false
+  },
+  {
+    "reason": "YouTube refused the audio stream; retry or choose another source",
+    "failure": {
+      "category": "source_access",
+      "stage": "extraction",
+      "scope": "source",
+      "retryable": true
+    },
+    "skip": false
   }
 ]

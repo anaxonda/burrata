@@ -2771,6 +2771,8 @@ fn monochrome_playback_query_cache_key(profile: &str, query: &str) -> String {
     .to_string()
 }
 
+const SOUNDCLOUD_PLAYBACK_SEARCH_CAP: Duration = Duration::from_secs(3);
+
 async fn search_provider_candidates(
     provider: &str,
     track: &Track,
@@ -2790,6 +2792,19 @@ async fn search_provider_candidates(
         .map_or(per_provider_timeout, |limit| {
             limit.min(per_provider_timeout)
         });
+    // A foreground playback fallback search of SoundCloud must not burn more
+    // than a few seconds of the startup budget. The verified MusicBrainz
+    // fallback keeps its own explicit bound above.
+    let per_provider_timeout = if provider == "soundcloud"
+        && settings.preferred_streaming_source != "soundcloud"
+        && trace
+            .as_ref()
+            .is_some_and(|trace| trace.provider_search_timeout(provider).is_none())
+    {
+        per_provider_timeout.min(SOUNDCLOUD_PLAYBACK_SEARCH_CAP)
+    } else {
+        per_provider_timeout
+    };
     let alternate_titles = trace
         .as_ref()
         .map_or(&[][..], |trace| trace.verified_search_titles());
@@ -6066,7 +6081,18 @@ async fn extract_preview_audio_with_prepared_alternate(
         managed_provider_args_installed,
         format_selector_override,
     );
-    if forced_mweb {
+    // The one fast retry of an explicit source that failed with a source
+    // access error asks yt-dlp for different player clients than the first try.
+    let alternate_client = candidate.provider == "youtube"
+        && trace
+            .as_ref()
+            .is_some_and(|trace| trace.alternate_youtube_client);
+    if alternate_client {
+        args.extend([
+            "--extractor-args".into(),
+            "youtube:player_client=tv,web_safari".into(),
+        ]);
+    } else if forced_mweb {
         args.extend([
             "--extractor-args".into(),
             "youtube:player_client=mweb".into(),
@@ -6094,7 +6120,7 @@ async fn extract_preview_audio_with_prepared_alternate(
     if let Some(trace) = &trace {
         trace.event("source_context", &candidate.provider, serde_json::json!({
             "sourcePageUrl":candidate.url,
-            "youtubeClient":if candidate.provider != "youtube" { "not_youtube" } else if forced_mweb { "mweb" } else { "extractor_default" },
+            "youtubeClient":if candidate.provider != "youtube" { "not_youtube" } else if alternate_client { "tv_web_safari" } else if forced_mweb { "mweb" } else { "extractor_default" },
             "managedProviderInstalled":managed_provider_args_installed,
             "customHelper":!uses_managed_ytdlp(&settings.yt_dlp_path),
             "cookiesPresent":args.iter().any(|arg| arg == "--cookies" || arg == "--cookies-from-browser")
@@ -6145,6 +6171,11 @@ async fn extract_preview_audio_with_prepared_alternate(
                 serde_json::json!(crate::playback_failure::extractor_diagnostic_reason(error));
             if let Some(status) = failure.http_status {
                 details["httpStatus"] = serde_json::json!(status);
+            }
+            if failure.category == crate::playback_failure::FailureCategory::SourceAccess {
+                details["sourceAccessCause"] = serde_json::json!(
+                    crate::playback_failure::source_access_stderr_category(error)
+                );
             }
         }
         trace.event("extraction_end", &candidate.provider, details);
@@ -10841,6 +10872,9 @@ impl AcquisitionManager {
         let mut key = preview_audio_cache_key(candidate, settings, alternate_format);
         if trace.exact_release_projection {
             key.push_str("\nexact-release:true");
+        }
+        if trace.alternate_youtube_client {
+            key.push_str("\nalternate-client:true");
         }
         self.inner
             .playback_metadata_cache
