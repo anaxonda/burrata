@@ -88,6 +88,36 @@ describe("TrackList", () => {
     expect(openArtist).toHaveBeenCalledWith({ provider: "musicbrainz", id: conductor.id });
   });
 
+  it("opens each classical performer's own artist rather than the primary artist", async () => {
+    const bach = "4NJhFmfw43RLBLjQvxDuRS", viking = "0IDL5QL4iU03bpQWeTNjSm";
+    const track = { ...tracks[0], id: "goldberg", provider: "spotify", providerId: "1234567890abcdefghijkl",
+      title: "Goldberg Variations, BWV 988: Aria", artist: "Johann Sebastian Bach, Víkingur Ólafsson", album: "J.S. Bach: Goldberg Variations",
+      provenance: { catalog: { provider: "spotify", providerId: "1234567890abcdefghijkl", artistCount: 2, artists: [
+        { provider: "spotify", id: bach, name: "Johann Sebastian Bach" }, { provider: "spotify", id: viking, name: "Víkingur Ólafsson" }] } } };
+    const onArtist = vi.fn(), openArtist = vi.fn();
+    const target = document.createElement("div");
+    document.body.append(target);
+    const instance = mount(TrackList, { target, props: { tracks: [track], onArtist }, context: new Map([[OPEN_CREDIT_ARTIST, openArtist]]) });
+    cleanup = () => unmount(instance);
+    await tick();
+    const link = target.querySelector<HTMLButtonElement>(".track-subtitle .artist-link")!;
+    expect(link.textContent).toBe("Víkingur Ólafsson");
+    link.click();
+    expect(openArtist).toHaveBeenCalledWith({ provider: "spotify", id: viking });
+    expect(onArtist).not.toHaveBeenCalled();
+  });
+
+  it("opens an unresolved classical performer by name, never the primary artist", async () => {
+    const track = { ...tracks[0], id: "goldberg2", provider: "spotify", providerId: "", title: "Goldberg Variations, BWV 988: Aria",
+      artist: "Johann Sebastian Bach, Víkingur Ólafsson", album: "Goldberg" };
+    const onArtist = vi.fn();
+    const target = render({ tracks: [track], onArtist });
+    await tick();
+    target.querySelector<HTMLButtonElement>(".track-subtitle .artist-link")!.click();
+    expect(onArtist).toHaveBeenCalledTimes(1);
+    expect(onArtist.mock.calls[0]![0].artist).toBe("Víkingur Ólafsson");
+  });
+
   it("leads recognised classical movements with their work, the composer apart and the movement and performers below", async () => {
     const onArtist = vi.fn(), onPlay = vi.fn();
     const movement = { ...tracks[0], id: "suite", provider: "spotify", title: "Cello Suite No. 1 in G Major, BWV 1007: I. Prélude", artist: "Johann Sebastian Bach, Yo-Yo Ma", album: "Six Suites" };
@@ -99,7 +129,8 @@ describe("TrackList", () => {
     expect(classical!.querySelector('.classical-heading [title="Composer"]')?.textContent).toBe("Johann Sebastian Bach");
     expect(classical!.querySelector(".track-subtitle")?.textContent?.replace(/\s+/g, " ").trim()).toBe("I. Prélude · Yo-Yo Ma · Six Suites");
     classical!.querySelector<HTMLButtonElement>(".track-subtitle .artist-link")!.click();
-    expect(onArtist).toHaveBeenCalledWith(movement);
+    expect(onArtist).toHaveBeenCalledWith(expect.objectContaining({ artist: "Yo-Yo Ma", providerId: "" }));
+    expect(onArtist).not.toHaveBeenCalledWith(movement);
     classical!.querySelector<HTMLButtonElement>(".track-title")!.click();
     expect(onPlay).toHaveBeenCalledWith(movement, [movement, tracks[1]], 0);
     // Unrecognised tracks keep the normal title and artist rendering.

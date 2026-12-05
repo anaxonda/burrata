@@ -135,3 +135,40 @@ export function composerArtistNameMatches(
   return normalizeArtistLookup(candidate) === normalizeArtistLookup(composer)
     || (identityKey !== undefined && composerIdentity(candidate)?.key === identityKey);
 }
+
+function foldCreditName(value: string): string {
+  return normalizeArtistLookup(value).normalize("NFD").replace(/\p{M}+/gu, "");
+}
+
+/**
+ * Resolve one credited performer on a track to that performer's own artist
+ * reference using the artist list the track itself carries (Spotify credits,
+ * provenance.artistCredits or provenance.catalog.artists). Returns null when
+ * the name is not uniquely identified, so callers can navigate by name
+ * instead of falling back to the track's primary artist.
+ */
+export function trackCreditArtistRef(track: Track, name: string): ArtistRef | null {
+  const wanted = foldCreditName(name);
+  if (!wanted) return null;
+  const refs = new Map<string, ArtistRef>();
+  for (const credit of completeSpotifyTrackCredits(track)) {
+    if (foldCreditName(credit.name) === wanted) refs.set(`spotify:${credit.id}`, { provider: "spotify", id: credit.id });
+  }
+  const provenance = track.provenance as { artistCredits?: unknown; catalog?: TrackCatalogProvenance } | undefined;
+  const raw = [provenance?.artistCredits, provenance?.catalog?.artists].find(Array.isArray) as unknown[] | undefined;
+  for (const row of raw?.slice(0, 32) ?? []) {
+    const credit = (row && typeof row === "object" ? row : {}) as { name?: unknown; artist?: unknown };
+    const artist = (credit.artist && typeof credit.artist === "object" ? credit.artist : row) as { provider?: unknown; id?: unknown; name?: unknown };
+    const creditName = typeof credit.name === "string" ? credit.name : typeof artist.name === "string" ? artist.name : "";
+    if (typeof artist.provider !== "string" || typeof artist.id !== "string" || !artist.id || foldCreditName(creditName) !== wanted) continue;
+    if (artist.provider === "spotify" && !isSpotifyTrackId(artist.id)) continue;
+    if (!["musicbrainz", "discogs", "monochrome", "spotify", "youtube-music", "bandcamp"].includes(artist.provider)) continue;
+    refs.set(`${artist.provider}:${artist.id}`, { provider: artist.provider as ArtistRef["provider"], id: artist.id });
+  }
+  return refs.size === 1 ? refs.values().next().value! : null;
+}
+
+/** A name-only copy of a track for opening a performer without a known ref. */
+export function performerNameTrack(track: Track, name: string): Track {
+  return { ...track, artist: name, providerId: "", provenance: undefined };
+}
