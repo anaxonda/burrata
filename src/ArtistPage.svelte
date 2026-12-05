@@ -109,6 +109,8 @@
   let searchPage = $state(0);
   let searchHasMore = $state(false);
   let selectedArtist = $state<ArtistSearchResult | null>(null);
+  let requestedArtistRef = $state<ArtistRef | null>(null);
+  const requestedArtistKey = $derived(requestedArtistRef ? artistCatalogKey(requestedArtistRef) : null);
   let profile = $state<ArtistProfile | null>(null);
   let primaryReleaseUnavailable = $state(false);
   let lastfmRetryGeneration = $state<number>();
@@ -376,7 +378,7 @@
     const primary = selectedArtist.artist;
     if (loadArtistOverrides && !currentOverrides) return [];
     if (primary.provider === "bandcamp" && !profile) return [];
-    const routeRefs = initialArtistRef && artistCatalogKey(initialArtistRef) === artistCatalogKey(primary)
+    const routeRefs = initialArtistRef && artistCatalogKey(initialArtistRef) === requestedArtistKey
       ? linkedArtistRefs
       : [];
     const profileRefs = corroborateArtist ? [] : profile?.links
@@ -575,7 +577,7 @@
   let navigationDestroyed = false;
   onDestroy(() => { navigationDestroyed=true; navigationRestoreGeneration++; advanceRequestGeneration(); localArtistRequestGeneration++; });
   function nativeNavigationSnapshot() {
-    return { controls:{query, section, catalogTrackInput, catalogTrackQuery, releaseFilter, releaseQuery, releaseProvider, releaseSort, trackQuery, trackSort, trackSortDirection, trackMinDuration, trackMaxDuration, releaseTrackQuery, releaseTrackSort, releaseTrackSortDirection, releaseTrackMinDuration, releaseTrackMaxDuration, trackAvailability, topTrackQuery, topTrackSort, topTrackDirection, topTrackMinDuration, topTrackMaxDuration, localArtistQuery, localArtistSort, localArtistDirection, localArtistMinDuration, localArtistMaxDuration, localArtistAvailability, expandedEditionUrl, editionByGroup:{...editionByGroup}}, selectedArtist, profile, releases, tracks, collaborations, results, searchPage, searchHasMore, searchWarnings,
+    return { controls:{query, section, catalogTrackInput, catalogTrackQuery, releaseFilter, releaseQuery, releaseProvider, releaseSort, trackQuery, trackSort, trackSortDirection, trackMinDuration, trackMaxDuration, releaseTrackQuery, releaseTrackSort, releaseTrackSortDirection, releaseTrackMinDuration, releaseTrackMaxDuration, trackAvailability, topTrackQuery, topTrackSort, topTrackDirection, topTrackMinDuration, topTrackMaxDuration, localArtistQuery, localArtistSort, localArtistDirection, localArtistMinDuration, localArtistMaxDuration, localArtistAvailability, expandedEditionUrl, editionByGroup:{...editionByGroup}}, selectedArtist, requestedArtistRef, profile, releases, tracks, collaborations, results, searchPage, searchHasMore, searchWarnings,
       localArtistTracks,localArtistTotal,localArtistSortAvailability,releaseTrackCache:{...releaseTrackCache},releaseEditionPages:{...releaseEditionPages},linkedReleasePages:{...linkedReleasePages},releaseIdentityLinks:{...releaseIdentityLinks},
       loadedEditionPageTargets:Object.entries(releaseEditionPages).map(([sourceUrl,page])=>({sourceUrl,loadedPages:page.loadedPages})),
       loadedReleases:releases?.items.length??0,loadedTracks:tracks?.items.length??0,loadedCollaborations:collaborations?.items.length??0,loadedLocal:localArtistTracks.length,loadedSearch:results.length,
@@ -603,10 +605,10 @@
       return true;
     };
     const applyControls=()=>{ ({query, section, catalogTrackInput, catalogTrackQuery, releaseFilter, releaseQuery, releaseProvider, releaseSort, trackQuery, trackSort, trackSortDirection, trackMinDuration, trackMaxDuration, releaseTrackQuery, releaseTrackSort, releaseTrackSortDirection, releaseTrackMinDuration, releaseTrackMaxDuration, trackAvailability, topTrackQuery, topTrackSort, topTrackDirection, topTrackMinDuration, topTrackMaxDuration, localArtistQuery, localArtistSort, localArtistDirection, localArtistMinDuration, localArtistMaxDuration, localArtistAvailability, expandedEditionUrl}=saved.controls);editionByGroup={...saved.controls.editionByGroup}; };
-    selectedArtist=saved.selectedArtist;applyControls();
+    selectedArtist=saved.selectedArtist;requestedArtistRef=saved.requestedArtistRef ?? saved.selectedArtist?.artist ?? null;applyControls();
     if(saved.needsRefetch){
       if(saved.selectedArtist){
-        if(!await guarded(()=>openArtist(saved.selectedArtist!, saved.controls.catalogTrackQuery ?? "")))return;applyControls();
+        if(!await guarded(()=>openArtist({ ...saved.selectedArtist!, artist: requestedArtistRef ?? saved.selectedArtist!.artist }, saved.controls.catalogTrackQuery ?? "")))return;applyControls();
         if(!await guarded(()=>loadSection(saved.controls.section)))return;
         const deadline=Date.now()+15_000;
         while(isCurrent()&&Date.now()<deadline&&releases?.nextCursor&&(releases.items.length<saved.loadedReleases)){const before=releases.items.length;if(!await guarded(moreReleases))return;if(!isCurrent()||releases.items.length<=before)break;}
@@ -654,18 +656,19 @@
       if (!artistKey && previousArtistKey) {
         advanceRequestGeneration();
         resetTopTracks();
-        selectedArtist = null; profile = null; releases = null; tracks = null; collaborations = null; resetLinkedReleases();
+        selectedArtist = null; requestedArtistRef = null; profile = null; releases = null; tracks = null; collaborations = null; resetLinkedReleases();
         const restoreQuery = artistName?.trim() || query.trim();
         if (restoreQuery) { query = restoreQuery; void runSearch(Boolean(activeTrack)); }
         return;
       }
     }
-    if (initialArtistRef && (selectedArtist?.artist.provider !== initialArtistRef.provider || selectedArtist?.artist.id !== initialArtistRef.id)) {
+    if (initialArtistRef && artistKey !== requestedArtistKey) {
       const previousName = lastInitialArtistName;
       lastInitialArtistName = incomingArtistName;
       const name = selectedArtist && (incomingArtistName === previousName || incomingArtistName === selectedArtist.name)
         ? "" : incomingArtistName || (!selectedArtist ? activeTrack?.artist ?? "" : "");
-      void openArtist({ artist: initialArtistRef, name, sourceUrl: artistCatalogUrl(initialArtistRef) });
+      const ref = initialArtistRef;
+      untrack(() => { void openArtist({ artist: ref, name, sourceUrl: artistCatalogUrl(ref) }); });
       return;
     }
     if (initialSectionChanged && profile && (initialSection === "releases" || initialSection === "tracks")) {
@@ -788,7 +791,7 @@
       return;
     }
     query = track.artist;
-    selectedArtist = null;
+    selectedArtist = null; requestedArtistRef = null;
     profile = null;
     void runSearch();
   }
@@ -1506,7 +1509,7 @@
     const term = query.trim();
     if (!term) return;
     const generation = advanceRequestGeneration();
-    busy = true; error = ""; selectedArtist = null; profile = null; results = []; searchPage = 0; searchHasMore = false; searchWarnings = [];
+    busy = true; error = ""; selectedArtist = null; requestedArtistRef = null; profile = null; results = []; searchPage = 0; searchHasMore = false; searchWarnings = [];
     resetLinkedReleases();
     scrollRestorePending = true;
     try {
@@ -1536,6 +1539,7 @@
     : trackSortAvailability(tracks?.items ?? []));
 
   async function openArtist(artist: ArtistSearchResult, trackSearch = "", recordRoute = true) {
+    requestedArtistRef = artist.artist;
     onArtistSelected?.(artist.artist, artist.name, recordRoute);
     const generation = advanceRequestGeneration();
     busy = true; error = ""; review = null;
@@ -1619,7 +1623,7 @@
     localArtistLoading = false;
     busy = false;
     resetTopTracks();
-    selectedArtist = null;
+    selectedArtist = null; requestedArtistRef = null;
     profile = null;
     releases = null;
     resetLinkedReleases();
@@ -1842,7 +1846,7 @@
   {/if}
   {#if searchWarnings.length}<p class="notice">Some catalog results are unavailable.</p>{/if}
 
-  {#if initialArtistRef && selectedArtist && artistCatalogKey(initialArtistRef) !== artistCatalogKey(selectedArtist.artist)}
+  {#if initialArtistRef && selectedArtist && artistCatalogKey(initialArtistRef) !== requestedArtistKey}
     <p class="muted" role="status">Loading artist…</p>
   {:else if !selectedArtist}
     <div class="results" aria-live="polite">

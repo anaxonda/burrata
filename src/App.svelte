@@ -5347,7 +5347,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let pendingPlaybackTrack = $state<Track | null>(null), bufferingAudio = $state(false);
   let lastRequestedPlaybackTrack = $state<Track | null>(null);
   let playbackLoadSequence = 0;
-  const resolvingPlayback = $derived(pendingPlaybackTrack !== null || Boolean(nativeSnapshot?.pendingSelectionTrackId) || (nativeSnapshot?.engine === "native" && nativeSnapshot.status === "resolving"));
+  const settledNativePlayback = $derived(nativeSnapshot?.engine === "native"
+    && (nativeSnapshot.status === "playing" || nativeSnapshot.status === "paused"));
+  const pendingTrackResolution = $derived(Boolean(
+    pendingPlaybackTrack && !(settledNativePlayback && nativeSnapshot?.track && sameTrackIdentity(pendingPlaybackTrack, nativeSnapshot.track))
+    || nativeSnapshot?.pendingSelectionTrackId
+      && !(settledNativePlayback && nativeSnapshot.pendingSelectionTrackId === nativeSnapshot.trackId),
+  ));
+  const resolvingPlayback = $derived(pendingTrackResolution || (nativeSnapshot?.engine === "native" && nativeSnapshot.status === "resolving"));
   const playbackLoading = $derived(resolvingPlayback || bufferingAudio || pendingArtistPlayback !== null);
   const playbackFailed = $derived(nativePlaybackStatus === "failed" && !playbackLoading);
   const pendingSelectionTrack = $derived(nativeSnapshot?.pendingSelectionTrackId === lastRequestedPlaybackTrack?.id ? lastRequestedPlaybackTrack : null);
@@ -5403,7 +5410,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     document.querySelector<HTMLButtonElement>("#burrata-playback-controls .play-button")?.focus();
   }
   const playerStatusMessage = $derived.by(() => {
-      if ((pendingPlaybackTrack || nativeSnapshot?.pendingSelectionTrackId) && !bufferingAudio) return "Finding audio…";
+      if (pendingTrackResolution && !bufferingAudio) return "Finding audio…";
       switch (nativeSnapshot?.status) {
         case "failed": return "Playback unavailable";
         case "buffering": return "Buffering…";
@@ -11299,7 +11306,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         <button title="Previous recording" aria-label="Previous recording" onclick={() => { void advanceQueue(-1); }}>⏮</button>
         <button class="play-button" class:buffering={playbackLoading} aria-busy={playbackLoading} aria-label={playbackLoading ? "Pause loading playback" : paused ? "Play" : "Pause"} title={playbackLoading ? `${playbackLoadingLabel} · click to pause` : paused ? "Play" : "Pause"} onclick={toggleCurrentPlayback}>
           <span class="play-button-icon" aria-hidden="true">{playbackLoading ? "Ⅱ" : paused ? "▶" : "Ⅱ"}</span>
-          {#if playbackLoading}<span class="play-button-loading-ring" aria-hidden="true"></span>{/if}
+          {#if playbackLoading}
+            <svg class="play-button-loading-ring" width="30" height="30" viewBox="0 0 30 30" aria-hidden="true" focusable="false">
+              <path d="M15 2.5a12.5 12.5 0 0 1 12.5 12.5" />
+            </svg>
+          {/if}
         </button>
         <button title="Next recording" aria-label="Next recording" onclick={() => { void advanceQueue(1); }}>⏭</button>
         <button class="transport-mode" class:active={repeatMode !== "off"} title={repeatMode === "off" ? "Repeat: off. Repeat the queue." : repeatMode === "all" ? "Repeat: queue. Switch to repeat one." : "Repeat: one. Turn off repeat."} aria-label={`Repeat: ${repeatMode}`} aria-pressed={repeatMode !== "off"} onclick={cycleRepeat}><span aria-hidden="true">↻</span>{#if repeatMode === "one"}<span class="repeat-one-badge" aria-hidden="true">1</span>{/if}</button>

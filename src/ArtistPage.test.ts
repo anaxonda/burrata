@@ -226,6 +226,34 @@ describe("ArtistPage", () => {
     expect(cards[0].textContent).toContain("Ruibal album");
   });
 
+  it("renders a large canonical classical catalog after a MusicBrainz route redirect", async () => {
+    const requested = artist("d41468ad-65f9-4b68-9b2b-f5fdcac88c45");
+    const canonical = { ...artist("00000000-0000-4000-8000-000000000007", "Даниил Трифонов"),
+      nameAliases: [{ name: "Daniil Trifonov", locale: "en", primary: true }] };
+    const composer = { name: "Pyotr Ilyich Tchaikovsky", artist: { provider: "musicbrainz" as const, id: "composer" },
+      role: "composer", sourceUrl: requested.sourceUrl };
+    const performer = { name: canonical.name, artist: canonical.artist, role: "performer", sourceUrl: canonical.sourceUrl };
+    const entries = Array.from({ length: 180 }, (_, index) =>
+      ({ ...release(`classical-${index}`, `Classical album ${index}`, `https://musicbrainz.org/release-group/classical-${index}`, "Album"),
+        credits: [composer, performer], year: 2025 }));
+    const page = emptyReleasePage(canonical.artist.id, entries);
+    const read = vi.fn<() => Promise<ArtistProfile>>()
+      .mockResolvedValueOnce(profile(canonical, page))
+      .mockImplementation(() => new Promise<ArtistProfile>(() => {}));
+    const target = render({ initialArtistRef: requested.artist, initialSection: "releases", getArtistProfile: read });
+    await settle();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith(requested.artist);
+    expect(target.querySelector(".artist-heading h2")?.textContent).toBe("Daniil Trifonov");
+    expect(target.querySelectorAll(".release-card")).toHaveLength(180);
+    expect(target.textContent).not.toContain("Loading artist…");
+    const snapshot = snapshotInstance.captureNavigationSnapshot("canonical-artist");
+    await snapshotInstance.restoreNavigationSnapshot(snapshot);
+    await settle();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(target.querySelector(".artist-heading h2")?.textContent).toBe("Daniil Trifonov");
+  });
+
   it("clears Trifonov's header and rows as soon as the route moves to Ruibal", async () => {
     const previous = artist("trifonov-route", "Daniil Trifonov");
     const next = artist("ruibal-route", "Javier Ruibal");

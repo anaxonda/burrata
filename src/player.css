@@ -293,11 +293,15 @@ footer.player .player-volume-control .volume {
 
 footer.player .player-right > .queue-toggle { display:flex; gap:6px; width:auto; min-width:36px; padding:6px; font-size:12px; }
 footer.player .queue-toggle[aria-pressed="true"] { color:var(--accent); background:var(--raised); }
-footer.player .player-transport .play-button.buffering { position:relative; isolation:isolate; overflow:visible; }
+footer.player .player-transport .play-button.buffering { position:relative; isolation:isolate; overflow:hidden; }
 footer.player .play-button-icon { position:relative; z-index:1; display:grid; place-items:center; width:100%; height:100%; }
-footer.player .play-button-loading-ring { position:absolute; z-index:2; inset:-5px; box-sizing:border-box; border:3px solid var(--accent); border-left-color:transparent; border-bottom-color:transparent; border-radius:50%; animation:playback-loading 850ms linear infinite; pointer-events:none; }
+footer.player .play-button-loading-ring {
+  position:absolute; z-index:2; top:50%; left:50%; width:30px; height:30px; margin:-15px 0 0 -15px;
+  overflow:hidden; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round;
+  animation:playback-loading 850ms linear infinite; pointer-events:none;
+}
 @keyframes playback-loading { to { transform:rotate(360deg); } }
-@media(prefers-reduced-motion:reduce) { footer.player .play-button-loading-ring { animation:none; border-style:dashed; border-top-color:var(--base); } }
+@media(prefers-reduced-motion:reduce) { footer.player .play-button-loading-ring { animation:none; } }
 @media(max-width:1100px) { footer.player .queue-toggle span { display:none; } }
 
 footer.player .player-right > button:disabled {

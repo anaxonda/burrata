@@ -10771,6 +10771,32 @@ describe("native playback frontend", () => {
     expect(document.querySelector(".play-button-loading-ring")).toBeNull();
   });
 
+  it("clears stale resolving UI after native confirms the target is playing", async () => {
+    const resolving = makeNativeSnapshot({
+      revision: 1, status: "resolving", track: savedTrack, trackId: savedTrack.id,
+      pendingSelectionTrackId: savedTrack.id, paused: false,
+    });
+    mountNative(resolving);
+    await settle();
+    const ring = document.querySelector(".play-button-loading-ring");
+    expect(ring?.getAttribute("viewBox")).toBe("0 0 30 30");
+    expect(ring?.getAttribute("width")).toBe("30");
+    expect(ring?.closest(".play-button")).not.toBeNull();
+    expect(document.querySelector(".player-status")?.textContent).toContain("Finding audio");
+
+    const playing = { ...resolving, revision: 2, status: "playing" as const, position: 59, playerMessage: "Playing audio" };
+    emitNative(playing);
+    await settle();
+    expect(document.querySelector(".play-button-loading-ring")).toBeNull();
+    expect(document.querySelector(".player-status")?.textContent).toContain("Playing audio");
+    expect(document.querySelector(".player .play-button")?.getAttribute("aria-busy")).toBe("false");
+
+    emitNative({ ...playing, revision: 3, position: 70, pendingSelectionTrackId: secondTrack.id });
+    await settle();
+    expect(document.querySelector(".play-button-loading-ring")).not.toBeNull();
+    expect(document.querySelector(".player-status")?.textContent).toContain("Finding audio");
+  });
+
   it.each(["paused", "failed", "ended", "idle"] as const)("clears the playbar loading ring when buffering becomes %s", async status => {
     mountNative(makeNativeSnapshot({revision:1,status:"buffering",paused:false}));
     await settle();
