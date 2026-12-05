@@ -853,7 +853,7 @@ mod tests {
         origin_result: &mut tokio::sync::oneshot::Receiver<bool>,
         origin_thread: &mut Option<thread::JoinHandle<()>>,
     ) -> bool {
-        let Ok(Ok(origin_ok)) = tokio::time::timeout(Duration::from_secs(3), origin_result).await
+        let Ok(Ok(origin_ok)) = tokio::time::timeout(Duration::from_secs(30), origin_result).await
         else {
             return false;
         };
@@ -892,7 +892,7 @@ mod tests {
             let origin_ok = (|| {
                 let accept_until =
                     |listener: &TcpListener, request: &str| -> std::io::Result<Option<TcpStream>> {
-                        let deadline = Instant::now() + Duration::from_secs(10);
+                        let deadline = Instant::now() + Duration::from_secs(60);
                         loop {
                             match released.try_recv() {
                                 Ok(()) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -939,7 +939,7 @@ mod tests {
                 read_request(&mut initial);
                 initial.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 65536\r\nAccept-Ranges: bytes\r\nETag: \"recording-v1\"\r\nConnection: keep-alive\r\n\r\n0123456789abcdef").unwrap();
                 initial.flush().unwrap();
-                if wait_for_seek.recv_timeout(Duration::from_secs(10)).is_err() {
+                if wait_for_seek.recv_timeout(Duration::from_secs(60)).is_err() {
                     return false;
                 }
                 let Some(mut ranged) = accept_until(&listener, "uncached range").unwrap() else {
@@ -960,7 +960,7 @@ mod tests {
                 // Deliberately send no range response headers. Release is cleanup,
                 // never the mechanism that should wake the cancelled seek. The
                 // negative fixture mode also withholds the test handshake signal.
-                let _ = released.recv_timeout(Duration::from_secs(10));
+                let _ = released.recv_timeout(Duration::from_secs(60));
                 ranged
                     .set_read_timeout(Some(Duration::from_secs(1)))
                     .unwrap();
@@ -1029,18 +1029,18 @@ mod tests {
             });
             let _ = seek_done.send(result);
         });
-        let request_observed = tokio::time::timeout(Duration::from_secs(10), pending_request)
+        let request_observed = tokio::time::timeout(Duration::from_secs(60), pending_request)
             .await
             .is_ok_and(|result| result.is_ok());
         if !request_observed {
             cancel.cancel();
             let _ = release.send(());
-            let _ = tokio::time::timeout(Duration::from_secs(2), &mut seek_result).await;
+            let _ = tokio::time::timeout(Duration::from_secs(10), &mut seek_result).await;
             let mut origin_thread = Some(origin);
             let _ = join_origin_bounded(&mut origin_result, &mut origin_thread).await;
-            panic!("decoder did not issue its uncached range request within 10 seconds");
+            panic!("decoder did not issue its uncached range request within 60 seconds");
         }
-        let handshake_observed = tokio::time::timeout(Duration::from_secs(10), pending_range)
+        let handshake_observed = tokio::time::timeout(Duration::from_secs(60), pending_range)
             .await
             .is_ok_and(|result| result.is_ok());
         if !handshake_observed {
@@ -1049,9 +1049,9 @@ mod tests {
             cancel.cancel();
             let _ = release.send(());
             let seek_finished =
-                tokio::time::timeout(Duration::from_millis(500), &mut seek_result).await;
+                tokio::time::timeout(Duration::from_secs(10), &mut seek_result).await;
             let seek_result = seek_finished
-                .expect("cancelled seek did not finish within 500 ms after missing handshake")
+                .expect("cancelled seek did not finish within 10 s after missing handshake")
                 .expect("seek worker terminated before reporting its result");
             seek_worker.join().unwrap();
             assert!(

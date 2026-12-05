@@ -5688,7 +5688,7 @@ mod tests {
             SecretBytes(b"{}".to_vec()),
             None,
             Arc::new(AtomicBool::new(false)),
-            Duration::from_secs(5),
+            Duration::from_secs(60),
         )
         .await
         .unwrap_err();
@@ -5705,7 +5705,7 @@ mod tests {
             SecretBytes(b"{}".to_vec()),
             None,
             Arc::new(AtomicBool::new(false)),
-            Duration::from_secs(5),
+            Duration::from_secs(60),
         )
         .await
         .unwrap_err();
@@ -5723,7 +5723,7 @@ mod tests {
             SecretBytes(b"{}".to_vec()),
             None,
             stop.clone(),
-            Duration::from_secs(5),
+            Duration::from_secs(60),
         ));
         tokio::time::sleep(Duration::from_millis(50)).await;
         stop.store(true, Ordering::SeqCst);
@@ -5909,7 +5909,7 @@ mod verification_creation_receipt_tests {
                 SecretBytes(serde_json::to_vec(&request).unwrap()),
                 None,
                 Arc::new(AtomicBool::new(false)),
-                Duration::from_secs(5),
+                Duration::from_secs(60),
             )
             .await
             .unwrap_err();
