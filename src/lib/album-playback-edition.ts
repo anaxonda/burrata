@@ -63,3 +63,37 @@ export function fillAlbumTrackDurations(tracks: Track[], siblings: readonly Trac
     return durations.size === 1 ? { ...track, durationSeconds: [...durations][0] } : track;
   });
 }
+
+/** Directly playable sibling sources (Bandcamp track pages) that the resolver
+ * may try after the normal path fails. Monochrome is not carried: its tracks
+ * have no direct-playback route in the resolver yet. */
+export const EDITION_FALLBACK_PROVIDERS: readonly string[] = ["bandcamp"];
+const MAX_EDITION_FALLBACKS = 3;
+
+function isDirectFallback(track: Track): boolean {
+  return EDITION_FALLBACK_PROVIDERS.includes(track.provider) && /\/track\//.test(track.sourceUrl);
+}
+
+/** Attach each sibling edition's playable track to the matching queued track as
+ * `provenance.editionFallbacks`, matched by position + folded title. */
+export function attachEditionFallbacks(
+  tracks: readonly Track[],
+  siblings: readonly { provider: string; tracks: readonly Track[] }[],
+): Track[] {
+  const candidates = siblings.filter(sibling => EDITION_FALLBACK_PROVIDERS.includes(sibling.provider));
+  if (!candidates.length) return [...tracks];
+  return tracks.map((track, index) => {
+    if (isDirectFallback(track)) return track;
+    const fallbacks: Track[] = [];
+    for (const sibling of candidates) {
+      const matched = matchingAlbumTrackIndex(tracks, index, sibling.tracks);
+      const other = matched >= 0 ? sibling.tracks[matched] : undefined;
+      if (other && isDirectFallback(other) && other.id !== track.id && !fallbacks.some(item => item.id === other.id)) {
+        fallbacks.push(other);
+      }
+    }
+    if (!fallbacks.length) return track;
+    const base = track.provenance && typeof track.provenance === "object" ? track.provenance as Record<string, unknown> : {};
+    return { ...track, provenance: { ...base, editionFallbacks: fallbacks.slice(0, MAX_EDITION_FALLBACKS) } };
+  });
+}

@@ -19,7 +19,7 @@
   import TrackList from "./TrackList.svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
   import ArtistBanner from "./ArtistBanner.svelte";
-  import { albumPlaybackProviderRank, fillAlbumTrackDurations, hasAlbumTrackDuration, matchingAlbumTrackIndex } from "./lib/album-playback-edition";
+  import { albumPlaybackProviderRank, attachEditionFallbacks, fillAlbumTrackDurations, hasAlbumTrackDuration, matchingAlbumTrackIndex } from "./lib/album-playback-edition";
   import { linkedAlbumEditionProofs, sharedAlbumArtwork, splitAlbumEdition } from "./lib/shared-discography";
   import { artistDisplayName, DISPLAY_LINKED_ARTIST_CREDIT } from "./lib/artist-display-name";
   import ProviderLogo from "./ProviderLogo.svelte";
@@ -1225,6 +1225,19 @@
   }
 
   async function loadAlbumPlayback(editions: ArtistReleaseRef[], generation: number) {
+    const target = await loadAlbumPlaybackBase(editions, generation);
+    if (!target || generation !== requestGeneration) return target;
+    const siblings: { provider: string; tracks: Track[] }[] = [];
+    for (const release of editions) {
+      if (release.sourceUrl === target.release.sourceUrl || release.release.provider !== "bandcamp") continue;
+      const tracks = releaseTrackCache[release.sourceUrl] ?? await loadReleaseTracks(release);
+      if (generation !== requestGeneration) return;
+      if (tracks.length) siblings.push({ provider: release.release.provider, tracks });
+    }
+    return siblings.length ? { release: target.release, tracks: attachEditionFallbacks(target.tracks, siblings) } : target;
+  }
+
+  async function loadAlbumPlaybackBase(editions: ArtistReleaseRef[], generation: number) {
     const loaded: { release: ArtistReleaseRef; tracks: Track[] }[] = [];
     for (const release of editions) {
       const tracks = releaseTrackCache[release.sourceUrl] ?? await loadReleaseTracks(release);

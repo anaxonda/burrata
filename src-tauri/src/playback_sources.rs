@@ -3576,6 +3576,27 @@ async fn resolve_inner(
                            "attemptsUsed":trace.extraction_attempts_used()}),
                 );
             }
+            // A merged album group may attach a sibling edition's directly
+            // playable Bandcamp track; try it only after the normal path failed.
+            if result.is_err() && !*cancel.borrow()
+                && !source_resolution_is_pinned(&effective_track, selected.is_some(), &settings, true)
+            {
+                for sibling in edition_fallback_tracks(
+                    &effective_track, &settings, crate::bandcamp::playback_enabled(),
+                ) {
+                    if *cancel.borrow() || deadline.remaining().is_zero() { break; }
+                    let pass = AliasResolutionPass::default();
+                    let attempt = within_shared_deadline(deadline, Box::pin(resolve_serial(
+                        store, acquisition, &sibling, None, cancel.clone(), settings.clone(),
+                        &effective_trace, failed, deadline, 1, &pass,
+                    ))).await;
+                    trace.event("edition_fallback_end", "bandcamp", json!({"ok":attempt.is_ok()}));
+                    if let Ok(source) = attempt {
+                        result = Ok(source);
+                        break;
+                    }
+                }
+            }
             if result.is_err() && !*cancel.borrow()
                 && settings.streaming_fallback_sources.iter().any(|provider| provider == "bandcamp")
                 && settings.bandcamp_fallback_enabled
@@ -13464,6 +13485,42 @@ fn recorded_acquisition_deadline(deadline: PlaybackDeadline) -> PlaybackDeadline
     PlaybackDeadline::at(now + (remaining / 3).min(Duration::from_secs(6)))
 }
 
+const MAX_EDITION_FALLBACKS: usize = 3;
+
+/// Sibling-edition Bandcamp tracks attached by the album UI as
+/// `provenance.editionFallbacks`. Honors the user's Bandcamp playback and
+/// streaming-fallback settings; never applies to local files.
+fn edition_fallback_tracks(
+    track: &Track,
+    settings: &Settings,
+    bandcamp_enabled: bool,
+) -> Vec<Track> {
+    if !bandcamp_enabled
+        || !settings.streaming_fallback_enabled
+        || !settings.bandcamp_fallback_enabled
+        || !settings
+            .streaming_fallback_sources
+            .iter()
+            .any(|provider| provider == "bandcamp")
+        || track.local_path.is_some()
+    {
+        return Vec::new();
+    }
+    track.provenance["editionFallbacks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|value| serde_json::from_value::<Track>(value.clone()).ok())
+        .filter(|sibling| {
+            sibling.provider == "bandcamp"
+                && sibling.id != track.id
+                && sibling.local_path.is_none()
+                && crate::bandcamp::validate_track_page_url(&sibling.source_url).is_ok()
+        })
+        .take(MAX_EDITION_FALLBACKS)
+        .collect()
+}
+
 fn recorded_acquisition_candidate(
     track: &Track,
     failed: &[FailedPlaybackCandidate],
@@ -13616,6 +13673,52 @@ pub(crate) fn linked_candidate_from_url(
 #[cfg(test)]
 mod tests {
     include!("explicit_preview_transport_tests.rs");
+
+    #[test]
+    fn edition_fallbacks_honor_bandcamp_settings_and_validate_sibling_pages() {
+        let sibling = |id: &str, url: &str| {
+            json!({
+                "id": id, "provider": "bandcamp", "providerId": "1", "sourceUrl": url,
+                "artist": "Javier Ruibal", "title": "Amor en la red", "favorite": false,
+                "provenance": {}
+            })
+        };
+        let track = Track {
+            id: "spotify:1".into(),
+            provider: "spotify".into(),
+            provider_id: "1".into(),
+            title: "Amor en la Red".into(),
+            artist: "Javier Ruibal".into(),
+            provenance: json!({"editionFallbacks": [
+                sibling("bandcamp:1", "https://ruibal.bandcamp.com/track/amor-en-la-red"),
+                sibling("bandcamp:2", "https://example.com/track/not-bandcamp"),
+                sibling("spotify:1", "https://ruibal.bandcamp.com/track/self"),
+                {"provider": "bandcamp"},
+            ]}),
+            ..Track::default()
+        };
+        let mut settings = Settings::default();
+        settings.streaming_fallback_enabled = true;
+        settings.bandcamp_fallback_enabled = true;
+        settings.streaming_fallback_sources = vec!["youtube".into(), "bandcamp".into()];
+        let found = edition_fallback_tracks(&track, &settings, true);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "bandcamp:1");
+        assert!(edition_fallback_tracks(&track, &settings, false).is_empty());
+        settings.streaming_fallback_sources = vec!["youtube".into()];
+        assert!(edition_fallback_tracks(&track, &settings, true).is_empty());
+        settings.streaming_fallback_sources = vec!["bandcamp".into()];
+        settings.bandcamp_fallback_enabled = false;
+        assert!(edition_fallback_tracks(&track, &settings, true).is_empty());
+        settings.bandcamp_fallback_enabled = true;
+        settings.streaming_fallback_enabled = false;
+        assert!(edition_fallback_tracks(&track, &settings, true).is_empty());
+        settings.streaming_fallback_enabled = true;
+        let mut local = track.clone();
+        local.local_path = Some("/music/a.flac".into());
+        assert!(edition_fallback_tracks(&local, &settings, true).is_empty());
+        assert!(edition_fallback_tracks(&Track::default(), &settings, true).is_empty());
+    }
 
     #[test]
     fn direct_source_requires_provider_binding_and_preserves_manual_source_policy() {

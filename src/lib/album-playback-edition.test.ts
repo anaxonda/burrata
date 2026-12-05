@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { albumPlaybackProviderRank, fillAlbumTrackDurations, matchingAlbumTrackIndex } from "./album-playback-edition";
+import { albumPlaybackProviderRank, attachEditionFallbacks, fillAlbumTrackDurations, matchingAlbumTrackIndex } from "./album-playback-edition";
 import type { Track } from "./types";
 
 it("fills only unambiguous medium, position, and folded title matches without replacing identity", () => {
@@ -42,4 +42,26 @@ it("puts the user's mapped streaming order first and MusicBrainz and Discogs las
   const providers = ["musicbrainz", "spotify", "discogs", "youtube-music", "bandcamp"];
   expect(providers.sort((a, b) => albumPlaybackProviderRank(a, preferred) - albumPlaybackProviderRank(b, preferred)))
     .toEqual(["bandcamp", "youtube-music", "spotify", "musicbrainz", "discogs"]);
+});
+
+it("attaches the sibling Bandcamp track to the matching Spotify track despite punctuation and accents", () => {
+  const titles = ["Amor en la Red", "Física Cuántica", "Astronomía"];
+  const spotify = titles.map((title, index): Track => ({
+    id: `spotify:${index}`, provider: "spotify", providerId: String(index), sourceUrl: `https://open.spotify.com/track/${index}`,
+    artist: "Javier Ruibal", title, trackNumber: index + 1, discNumber: 1, durationSeconds: 200 + index,
+    favorite: false, provenance: { position: index + 1 },
+  }));
+  const bandcamp = ["Amor en la red!", "Fisica cuantica", "Otra cosa"].map((title, index): Track => ({
+    id: `bandcamp:${index}`, provider: "bandcamp", providerId: String(index),
+    sourceUrl: `https://ruibal.bandcamp.com/track/t-${index}`, artist: "Javier Ruibal", title,
+    trackNumber: index + 1, discNumber: 1, favorite: false, provenance: { bandcampArtistRelease: { trackId: String(index) } },
+  }));
+  const result = attachEditionFallbacks(spotify, [{ provider: "bandcamp", tracks: bandcamp }, { provider: "musicbrainz", tracks: spotify }]);
+  const fallbacks = (track: Track) => (track.provenance as { editionFallbacks?: Track[] }).editionFallbacks?.map(item => item.id);
+  expect(fallbacks(result[0])).toEqual(["bandcamp:0"]);
+  expect(fallbacks(result[1])).toEqual(["bandcamp:1"]);
+  expect(result[2]).toBe(spotify[2]);
+  expect((result[0].provenance as { position: number }).position).toBe(1);
+  expect(spotify[0].provenance).toEqual({ position: 1 });
+  expect(attachEditionFallbacks(spotify, [{ provider: "musicbrainz", tracks: bandcamp }])).toEqual(spotify);
 });
