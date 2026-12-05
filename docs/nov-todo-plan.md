@@ -11,22 +11,11 @@ Plan hygiene: navigation is folded into the matching-contract item (#2); archive
 
 ## Current state (2026-12-04)
 
-Main is at crate split Step E, `36d0981e`. Step E passed its full matrix (`47296243531`) and Linux installer checks (`47305476851`). The installed AppImage is still `f58bf0b`.
+Burrata 0.1.67 is the current release. See the [0.1.67 release notes](releases/0.1.67.md) for playback, artist pages, downloads, performance and automation changes.
 
-### Work before the final build
+The library uses schema 17. The 16 → 17 migration and same-schema data preservation were qualified on isolated copies of the user's profile. The final matrix, installer, and live qualification are recorded with the release evidence.
 
-- Land crate split F–J together on `crate-f-j`. Require one full CI matrix and a playback-matching corpus check with zero unexplained changes.
-- Finish the cached startup layout and use navigation timings to fix the slowest artist, album, search and library views. Review and land each speed fix with one CI gate.
-- Clean up merged branches. Send unmerged held branches older than 24 hours to Claude for a deletion decision.
-
-### Release checks
-
-1. Pass the full CI matrix on the exact final commit.
-2. Pass Linux installer smoke tests for DEB, AppImage and RPM on that same commit.
-3. Run one AppImage upgrade against an isolated copy of the real profile backup. Verify migration, library and playlist access, and preservation of the copied data.
-4. Claude checks the user's installed app. Play *Bel ami*, *Mi Gente* and *De Tu Casa*, check Javier Ruibal’s merged discography and the library file features, and time startup on the user’s machine.
-
-After these pass, publish the release, update the local install, verify both and stop. Recovery and portable backup resume after release with Recovery rollout off. The Weston, stock and paired startup probes, hosted backup proofs and other old qualification lanes are retired from the release gate. The sections below retain the working checklist and historical context.
+Recovery and portable backup work resume after this release with the Recovery rollout off. Older startup probes and hosted backup proofs remain archived with the release evidence.
 
 ## Agent rules & CI workflow
 
