@@ -1357,16 +1357,13 @@ fn parse_mix_entries(
         let duration = entry["duration"].as_f64().filter(|seconds| {
             seconds.is_finite() && *seconds > 0.0 && *seconds <= 24.0 * 60.0 * 60.0
         });
-        let artwork_url = entry["thumbnail"]
-            .as_str()
-            .filter(|url| {
-                url::Url::parse(url).is_ok_and(|parsed| {
-                    parsed.scheme() == "https"
-                        && parsed.username().is_empty()
-                        && parsed.password().is_none()
-                })
-            })
-            .map(str::to_owned);
+        let artwork_url = Some(
+            crate::youtube_autoplay_metadata::best_https_thumbnail(
+                &entry["thumbnail"],
+                &entry["thumbnails"],
+            )
+            .unwrap_or_else(|| crate::youtube_autoplay_metadata::fallback_thumbnail(id)),
+        );
         let uploader = entry["uploader"].as_str().map(str::to_owned);
         let candidate = Candidate {
             id: format!("youtube:{id}"),
@@ -1504,6 +1501,28 @@ mod tests {
             "unknown"
         );
         assert_eq!(tracks[0].provenance["uploader"], "Channel A");
+    }
+
+    #[test]
+    fn mix_entries_get_artwork_from_thumbnails_or_the_video_frame() {
+        let entries = vec![
+            json!({"id":"EaSdMWyQwF8","title":"Bullumba Landestoy: El vals de Santo Domingo","thumbnails":[
+                {"url":"https://i.ytimg.com/vi/EaSdMWyQwF8/hqdefault.jpg?sqp=a"},
+                {"url":"https://i.ytimg.com/vi/EaSdMWyQwF8/hq720.jpg?sqp=b"}]}),
+            json!({"id":"recommend02","title":"Second song","thumbnails":[{"url":"http://i.ytimg.com/vi/x/a.jpg"}]}),
+            json!({"id":"recommend03","title":"Third song","thumbnail":"https://i.ytimg.com/vi/recommend03/mq.jpg"}),
+            json!({"id":"recommend04","title":"Fourth song"}),
+        ];
+        let tracks = parse_mix_entries("catalog:seed", "Seed", "seedVideo01", &entries, 4);
+        let art = |i: usize| tracks[i].artwork_url.as_deref().unwrap();
+        assert_eq!(art(0), "https://i.ytimg.com/vi/EaSdMWyQwF8/hq720.jpg?sqp=b");
+        assert_eq!(art(1), "https://i.ytimg.com/vi/recommend02/hqdefault.jpg");
+        assert_eq!(art(2), "https://i.ytimg.com/vi/recommend03/mq.jpg");
+        assert_eq!(art(3), "https://i.ytimg.com/vi/recommend04/hqdefault.jpg");
+        assert_eq!(
+            tracks[0].provenance["audioCandidate"]["artworkUrl"],
+            tracks[0].artwork_url.as_deref().unwrap()
+        );
     }
 
     #[test]
