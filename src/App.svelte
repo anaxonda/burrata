@@ -6333,10 +6333,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     return browseArtistProvider(composer, "spotify");
   }
   setContext<(artist: ArtistRef) => void>(OPEN_CREDIT_ARTIST, artist => void discoverArtistRef(artist));
-  async function discoverArtistRef(artist: ArtistRef, initialSection: "overview" | "releases" | "tracks" = "overview", linked: readonly ArtistRef[] = [], name = "", providerOnly = false, artworkUrl?: string | null) {
+  async function discoverArtistRef(artist: ArtistRef, initialSection: "overview" | "releases" | "tracks" = "overview", linked: readonly ArtistRef[] = [], name = "", providerOnly = false, artworkUrl?: string | null, force = false) {
     // A proven-linked identity of the page already open is the same page: no new history entry.
     if (view === "artist" && !providerOnly && !artistProviderOnly && !spotifyArtistId && !spotifyAlbumId
-      && sameArtistPage(activeArtistRef, linkedArtistRefs, artist) && artistSection === initialSection) return;
+      && !force && sameArtistPage(activeArtistRef, linkedArtistRefs, artist) && artistSection === initialSection) return;
     rememberRoute();
     spotifyNavigationSnapshotKey = null;
     spotifyArtistId = providerOnly && artist.provider === "spotify" ? artist.id : "";
@@ -6360,13 +6360,22 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     }
     await navigate("artist", false);
   }
+  /** The open page is the requested catalog artist, or the canonical page it was proven linked to. */
+  function automationArtistPageMatches(target: ArtistRef | undefined): boolean {
+    return Boolean(target) && sameArtistPage(activeArtistRef, linkedArtistRefs, target!);
+  }
   $effect(() => {
     const artist = activeArtistRef;
-    const name = activeArtistName.trim();
-    if (!desktop() || view !== "artist" || artistProviderOnly || !artist || artist.provider === "bandcamp" || !name) return;
+    // The URL-relation lookup needs only the identity; the name merely feeds the verified fallback.
+    const name = untrack(() => activeArtistName.trim());
+    if (!desktop() || view !== "artist" || artistProviderOnly || !artist || artist.provider === "bandcamp") return;
     let current = true;
-    void call<ArtistRef[]>("catalog_artist_crosswalk", { artist, name }).then(links => {
-      if (!current || !Array.isArray(links) || !links.length) return;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const lookup = (retryOnEmpty: boolean) => call<ArtistRef[]>("catalog_artist_crosswalk", { artist, name: name || untrack(() => activeArtistName.trim()) }).then(links => {
+      if (!current) return;
+      // A transient provider error also yields an empty answer; ask once more shortly (proven misses are cached).
+      if ((!Array.isArray(links) || !links.length) && retryOnEmpty && artist.provider !== "musicbrainz") { retry = setTimeout(() => void lookup(false), 6000); return; }
+      if (!Array.isArray(links) || !links.length) return;
       const merged = new Map(linkedArtistRefs.map(ref => [`${ref.provider}:${ref.id}`, ref]));
       for (const ref of links) merged.set(`${ref.provider}:${ref.id}`, ref);
       // Proven links (MusicBrainz relations / verified crosswalk) resolve to one canonical page.
@@ -6379,7 +6388,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       }
       linkedArtistRefs = [...merged.values()];
     }).catch(() => {});
-    return () => { current = false; };
+    void lookup(true);
+    return () => { current = false; if (retry) clearTimeout(retry); };
   });
   async function prepareReleaseLoudnessAnalysis(tracks: Track[], gapSeconds: number, localOnly = false): Promise<{ jobId: string; playbackTracks: Track[] }> {
     if (gapSeconds !== 0) throw new Error("Album analysis currently matches gapless queue playback only.");
@@ -9300,7 +9310,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
                    (libraryBrowser.workKey ?? null) !== (classicalTarget.work?.key ?? null))) return;
               break;
             case "catalog_artist":
-              if (activeArtistRef?.provider !== target.catalogArtist?.provider || activeArtistRef?.id !== target.catalogArtist?.id ||
+              if (!automationArtistPageMatches(target.catalogArtist) ||
                   artistSection !== (target.catalogArtistSection ?? "overview") || spotifyArtistId || spotifyAlbumId) return;
               break;
             case "catalog_release":
@@ -9393,7 +9403,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
                 artist.provider === "bandcamp" ? nativeBandcampArtist(artist.id)?.id === artist.id :
                 artist.provider === "monochrome" && /^[A-Za-z0-9_-]{1,80}$/.test(artist.id));
               if (!validArtist || !["overview","releases","tracks"].includes(section)) throw new Error("invalid catalog artist target");
-              await discoverArtistRef(artist, section);
+              await discoverArtistRef(artist, section, [], "", false, null, true);
             } else if (target.kind === "catalog_release") {
               const {catalogArtist: artist,catalogRelease: releaseRef}=target;
               const valid=(identity:ArtistRef)=>identity && Object.keys(identity).length===2 && typeof identity.id==="string" && (identity.provider==="musicbrainz" ? /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(identity.id) : identity.provider==="discogs" ? /^[1-9][0-9]{0,19}$/.test(identity.id) : identity.provider==="monochrome" && /^[A-Za-z0-9_-]{1,80}$/.test(identity.id));
@@ -9470,7 +9480,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             if (target.kind === "view" && target.settingsCategory !== undefined && settingsCategory !== target.settingsCategory) throw new Error("Settings category changed");
             if (target.kind === "view" && target.libraryTab !== undefined && (libraryBrowser.tab !== target.libraryTab || libraryBrowser.entity)) throw new Error("Library tab changed");
             if (classicalTarget && ((libraryBrowser.composerKey ?? null) !== classicalTarget.composer.key || (libraryBrowser.workKey ?? null) !== (classicalTarget.work?.key ?? null))) throw new Error("Composer page changed");
-            if (target.kind === "catalog_artist" && (activeArtistRef?.provider !== target.catalogArtist.provider || activeArtistRef?.id !== target.catalogArtist.id || artistSection !== (target.catalogArtistSection ?? "overview") || spotifyArtistId || spotifyAlbumId)) throw new Error("Catalog artist changed");
+            if (target.kind === "catalog_artist" && (!automationArtistPageMatches(target.catalogArtist) || artistSection !== (target.catalogArtistSection ?? "overview") || spotifyArtistId || spotifyAlbumId)) throw new Error("Catalog artist changed");
             if (target.kind === "catalog_release" && (searchRelease?.release.provider!==target.catalogRelease.provider||searchRelease.release.id!==target.catalogRelease.id||searchReleaseBusy||!searchReleaseTracks.length)) throw new Error("Catalog release changed");
             if (target.kind === "local_playlist" && (view!=="collections"||collectionId!==target.collectionId||activeBrowserImport||!loadedLocalPlaylistSnapshot)) throw new Error("Local playlist changed");
             if (target.kind === "spotify_playlist" && (provider !== "spotify" || remotePlaylistUrl !== `https://open.spotify.com/playlist/${target.spotifyPlaylistId}`)) throw new Error("Spotify playlist changed");

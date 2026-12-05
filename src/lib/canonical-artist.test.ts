@@ -54,3 +54,11 @@ describe("history dedupe", () => {
     expect(dropDuplicateArtistRoute([{ view: "library", artistRef: mb }], mb, "overview")).toHaveLength(1);
   });
 });
+
+describe("automation catalog-artist target", () => {
+  it("treats the canonical page as the requested entry when the entry is in its proven linked set", () => {
+    const { artist, linked } = canonicalArtist(discogs, [mb]);
+    expect(sameArtistPage(artist, linked, discogs)).toBe(true);
+    expect(sameArtistPage(artist, linked, discogs2)).toBe(false);
+  });
+});

@@ -1,3 +1,4 @@
+import { biographySegments } from "./artist-biography";
 import { describe, expect, it } from "vitest";
 import { biographyResolutionId, hasUnresolvedDiscogsRefs, mergeBiographyEntities, resolveBiographyEntities } from "./artist-biography-entities";
 
@@ -33,5 +34,17 @@ describe("biography entity resolution", () => {
     const stale = resolveBiographyEntities("10", async () => { current = false; return { r2: "Two" }; }, () => current);
     expect(await stale).toBeNull();
     expect(await resolveBiographyEntities("10", async () => { throw new Error("no"); }, () => true)).toBeNull();
+  });
+  it("requests names for the live Herb Alpert shape and maps them back with the same keys", () => {
+    const text = "Married to [a104680], father of [a10092640]. Co-founder of [l=A&M Records].";
+    const overrides = { biography: text, biographySource: "Discogs", artist: { artist: { provider: "discogs", id: "35022" }, name: "Herb Alpert" } };
+    const shown = profile(overrides);
+    expect(biographyResolutionId(shown)).toBe("35022");
+    const names = { a104680: "Lani Hall", a10092640: "Eden Alpert-DeVries" };
+    expect(biographyResolutionId(profile({ ...overrides, biographyEntities: names }))).toBeNull();
+    const text2 = biographySegments(text, "Discogs", mergeBiographyEntities(null, names)).map(segment => segment.text).join("");
+    expect(text2).toContain("Lani Hall");
+    expect(text2).toContain("Eden Alpert-DeVries");
+    expect(text2).not.toContain("Artist on Discogs");
   });
 });

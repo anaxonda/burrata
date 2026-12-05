@@ -778,13 +778,14 @@ impl ArtistService {
         {
             return Err("Invalid Discogs artist identity".into());
         }
+        // Discogs serves these reads without a token at a lower rate limit;
+        // the shared rate limiter and caches apply either way.
         let token = credentials
             .discogs_token
             .as_deref()
-            .filter(|value| !value.trim().is_empty())
-            .ok_or("Connect a Discogs token to resolve biography names")?;
+            .filter(|value| !value.trim().is_empty());
         let data = self
-            .discogs_json(
+            .discogs_json_optional_token(
                 &format!("artists/{discogs_artist_id}"),
                 &[],
                 "artists.profile.discogs",
@@ -799,7 +800,7 @@ impl ArtistService {
             for (kind, id) in &pending {
                 let (path, namespace, field) = discogs_entity_lookup(*kind);
                 match self
-                    .discogs_json(
+                    .discogs_json_optional_token(
                         &format!("{path}/{id}"),
                         &[],
                         namespace,
@@ -846,13 +847,25 @@ impl ArtistService {
         ttl: u64,
         token: &str,
     ) -> Result<Value, String> {
+        self.discogs_json_optional_token(path, query, namespace, cache_key, ttl, Some(token))
+            .await
+    }
+
+    async fn discogs_json_optional_token(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        namespace: &str,
+        cache_key: &str,
+        ttl: u64,
+        token: Option<&str>,
+    ) -> Result<Value, String> {
         let mut url = Url::parse(&format!("{}/{path}", self.endpoints.discogs))
             .map_err(|error| error.to_string())?;
         for (key, value) in query {
             url.query_pairs_mut().append_pair(key, value);
         }
-        self.get_json(namespace, cache_key, url, ttl, Some(token))
-            .await
+        self.get_json(namespace, cache_key, url, ttl, token).await
     }
 
     /// Fetch raw Discogs release JSON for one playback proof. This deliberately
@@ -2313,16 +2326,12 @@ impl ArtistService {
         let mut biography_entities = BTreeMap::new();
         // Names are filled for the Discogs text whichever source is shown, so the
         // user's source order can pick it without another load.
-        if let (Some(text), Some(data), Some(_token)) = (
+        if let (Some(text), Some(data)) = (
             biography_options
                 .iter()
                 .find(|option| option.source == "discogs")
                 .map(|option| option.text.as_str()),
             discogs_profile_data.as_ref(),
-            credentials
-                .discogs_token
-                .as_deref()
-                .filter(|value| !value.trim().is_empty()),
         ) {
             biography_entities = self.cached_discogs_biography_entities(text, data).0;
         }
@@ -8577,6 +8586,34 @@ mod tests {
         );
         assert_eq!(resolved.len(), 3);
         assert_eq!(pending, vec![('l', "7".to_owned()), ('m', "8".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn biography_entity_resolution_works_without_a_discogs_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&dir.path().join("library.sqlite")).unwrap());
+        let service = ArtistService::new(store.clone()).unwrap();
+        store
+            .set_provider_cache(
+                "artists.profile.discogs",
+                "35022",
+                &json!({"id": 35022, "name": "Fixture", "profile": "Married to [a104680]."}),
+                60,
+            )
+            .unwrap();
+        store
+            .set_provider_cache(
+                "artists.entity.discogs.artist",
+                "104680",
+                &json!({"name": "Lani Hall"}),
+                60,
+            )
+            .unwrap();
+        let names = service
+            .resolve_artist_biography_entities("35022", &ArtistCredentials::default())
+            .await
+            .unwrap();
+        assert_eq!(names.get("a104680").map(String::as_str), Some("Lani Hall"));
     }
 
     #[tokio::test]
