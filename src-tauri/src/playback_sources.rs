@@ -5751,8 +5751,6 @@ fn own_provider_candidate(track: &Track, bandcamp_enabled: bool) -> Option<Candi
             candidate.id = track.id.clone();
             Some(candidate)
         }
-        "monochrome" => linked_candidate_from_url(track, &track.source_url, bandcamp_enabled)
-            .filter(|candidate| candidate.provider == track.provider && candidate.id == track.id),
         _ => None,
     }
 }
@@ -5763,14 +5761,12 @@ fn linked_candidate_for_resolution(
     settings: &Settings,
     pinned: bool,
 ) -> Option<Candidate> {
-    let own = own_provider_candidate(track, crate::bandcamp::playback_enabled());
-    let own_source = own.is_some();
-    let candidate = own.or_else(|| linked_candidate(track))?;
+    let candidate = own_provider_candidate(track, crate::bandcamp::playback_enabled())
+        .or_else(|| linked_candidate(track))?;
     // Preserve explicitly chosen uploads. An automatic Monochrome link only
     // gets priority when Monochrome is the preferred streaming provider.
     if candidate.provider == "monochrome"
         && !pinned
-        && !own_source
         && settings.preferred_streaming_source != "monochrome"
     {
         return None;
@@ -20001,7 +19997,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_monochrome_link_respects_streaming_order_unless_explicitly_selected() {
+    fn direct_source_saved_monochrome_link_respects_streaming_order_unless_explicitly_selected() {
         let mut settings = Settings::default();
         let track = Track {
             id: "monochrome:12345678901234567".into(),
@@ -20013,6 +20009,7 @@ mod tests {
             provenance: json!({"catalog":{"provider":"monochrome","providerId":"12345678901234567"},"sourceKind":"audioSearch","audioCandidate":{"provider":"monochrome","id":"monochrome:12345678901234567","url":"https://tracks.monochrome.st/track/12345678901234567"}}),
             ..Track::default()
         };
+        assert!(own_provider_candidate(&track, false).is_none());
         assert!(!source_resolution_is_pinned(&track, false, &settings, true));
         assert!(implicit_first_candidate(&track, false, &settings, &[]).is_none());
         assert!(linked_candidate_for_resolution(&track, &[], &settings, false).is_none());
