@@ -7138,6 +7138,11 @@ fn ordered_candidate_diagnostic_rows(
             if let Some(url) = crate::playback_diagnostics::public_source_page(&entry.candidate.url) {
                 row["sourcePageUrl"] = json!(url);
             }
+            if entry.gate.path == CandidateGatePath::PolicyInspect
+                && policy_matching::truncated_title_lead_shape(track, &entry.candidate)
+            {
+                row["truncatedTitleLead"] = json!(true);
+            }
             row
         })
         .collect()
@@ -10257,6 +10262,11 @@ impl CandidateGateEvidence {
                 crate::playback_diagnostics::sanitize_candidate_title(&candidate.title)
             {
                 row["sanitizedCandidateTitle"] = json!(sanitized_title);
+            }
+            if path == CandidateGatePath::PolicyInspect
+                && policy_matching::truncated_title_lead_shape(track, candidate)
+            {
+                row["truncatedTitleLead"] = json!(true);
             }
             if let Some(shared) = shared_diagnostic {
                 row["sharedAction"] = json!(shared.action);
