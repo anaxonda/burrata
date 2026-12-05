@@ -76,7 +76,7 @@ describe("ArtistPage", () => {
     const getReleaseTracks = vi.fn(async (_release: ArtistReleaseRef, _artist: ArtistRef, _signal: AbortSignal) => []);
     const target = render({
       initialArtistRef: ref.artist, linkedArtistRefs: [youtube, spotify], initialSection: "releases",
-      albumPlaybackSourceOrder: ["spotify"], getReleaseTracks, onPlayTrack: vi.fn(),
+      getReleaseTracks, onPlayTrack: vi.fn(),
       getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [primary])),
       getArtistReleases: async (source: ArtistRef) => ({ ...emptyReleasePage(source.id,
         source.provider === "spotify" ? [spotifyEdition, remote(spotify, "sur-old", primary.title, 39, 2021)]
@@ -100,6 +100,98 @@ describe("ArtistPage", () => {
     shared.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click();
     await settle();
     expect(getReleaseTracks).toHaveBeenCalledWith(primary, ref.artist, expect.any(AbortSignal));
+  });
+
+  it("uses the complete Spotify Ruibal edition for album actions and playback from displayed tracks", async () => {
+    const ref = artist("ruibal", "Javier Ruibal");
+    const spotify = { provider: "spotify", id: "0123456789012345678901" } as const;
+    const mb = { ...release("ruibal-mb", "Ruibal", "https://musicbrainz.org/release-group/ruibal", "Album"), year: 2020 };
+    const remote = { ...mb, release: { provider: "spotify" as const, id: "ruibal-sp" }, sourceUrl: "https://open.spotify.com/album/ruibal" };
+    const mbTracks: Track[] = ["Amor en la red", "Física cuántica", "Astronomía"].map((title, index) => ({
+      id: `mb-${index}`, provider: "musicbrainz", providerId: `mb-${index}`, title, artist: ref.name,
+      sourceUrl: "", discNumber: 1, trackNumber: index + 1, durationSeconds: null, favorite: false, provenance: {},
+    }));
+    const spotifyTracks = mbTracks.map((track, index) => ({
+      ...track, provider: "spotify", id: `spotify-${index}`, providerId: `spotify-${index}`, durationSeconds: 230 + index,
+      discNumber: null, trackNumber: null, provenance: { position: index + 1, positionScope: "album" },
+    }));
+    const getReleaseTracks = vi.fn(async (edition: ArtistReleaseRef) => edition.release.provider === "spotify" ? spotifyTracks : mbTracks);
+    const onPlayTrack = vi.fn(), onQueueTracks = vi.fn(), onDownloadAlbum = vi.fn();
+    const target = render({
+      initialArtistRef: ref.artist, linkedArtistRefs: [spotify], initialSection: "releases",
+      getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [mb])),
+      getArtistReleases: async (source: ArtistRef) => ({ ...emptyReleasePage(source.id, [remote]), artist: source }),
+      getReleaseTracks, onPlayTrack, onQueueTracks, onDownloadAlbum,
+    });
+    await settle();
+    const card = target.querySelector(".release-card")!;
+    expect(target.querySelectorAll(".release-card")).toHaveLength(1);
+    expect(card.querySelector("[data-release-editions]")?.textContent).toContain("MusicBrainz");
+    card.querySelector<HTMLButtonElement>('button[aria-label="Play album Ruibal"]')!.click();
+    await settle();
+    expect(onPlayTrack).toHaveBeenLastCalledWith(spotifyTracks[0], spotifyTracks, 0);
+    expect(getReleaseTracks.mock.calls.map(([edition]) => edition.release.provider)).toEqual(["spotify"]);
+    for (const [label, mode] of [["Play album Ruibal next", "next"], ["Queue album Ruibal", "append"]]) {
+      card.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click();
+      await settle();
+      expect(onQueueTracks).toHaveBeenLastCalledWith(spotifyTracks, mode);
+    }
+    card.querySelector<HTMLButtonElement>('button[aria-label="Download album Ruibal"]')!.click();
+    await settle();
+    expect(onDownloadAlbum).toHaveBeenCalledWith(spotifyTracks, remote);
+    card.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click();
+    await settle();
+    card.querySelector<HTMLButtonElement>('.expanded-tracks button[aria-label="Play Física cuántica"]')!.click();
+    await settle();
+    expect(onPlayTrack).toHaveBeenLastCalledWith(spotifyTracks[1], spotifyTracks, 1);
+  });
+
+  it("honors a Bandcamp preference ahead of an equally complete Spotify album", async () => {
+    const ref = artist("ruibal-preferences", "Javier Ruibal");
+    const spotify = { provider: "spotify", id: "0123456789012345678901" } as const;
+    const bandcamp = { provider: "bandcamp", id: "https://fixture.bandcamp.com" } as const;
+    const mb = { ...release("pref-mb", "Ruibal", "https://musicbrainz.org/release-group/prefs", "Album"), year: 2020,
+      credits: [{ name: ref.name, role: "artist", sourceUrl: ref.sourceUrl }] };
+    const remote = (source: ArtistRef, sourceUrl: string) => ({
+      ...mb, release: { provider: source.provider, id: `${source.provider}-album` }, sourceUrl,
+    });
+    const onPlayTrack = vi.fn();
+    const getReleaseTracks = vi.fn(async (edition: ArtistReleaseRef): Promise<Track[]> => [{
+      id: edition.release.id, providerId: edition.release.id, provider: edition.release.provider,
+      title: "Amor en la red", artist: ref.name, sourceUrl: edition.sourceUrl,
+      durationSeconds: 230, favorite: false, provenance: {},
+    }]);
+    const target = render({
+      initialArtistRef: ref.artist, linkedArtistRefs: [spotify, bandcamp], initialSection: "releases",
+      albumPlaybackSourceOrder: ["bandcamp"], onPlayTrack, getReleaseTracks,
+      getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [mb])),
+      getArtistReleases: async (source: ArtistRef) => ({ ...emptyReleasePage(source.id, [remote(source, source.provider === "spotify"
+        ? "https://open.spotify.com/album/prefs" : "https://fixture.bandcamp.com/album/prefs")]), artist: source }),
+    });
+    await settle();
+    expect(target.querySelectorAll('[aria-label="Album sources"] [role="img"]')).toHaveLength(3);
+    target.querySelector<HTMLButtonElement>('button[aria-label="Play album Ruibal"]')!.click();
+    await settle();
+    const song = expect.objectContaining({ provider: "bandcamp" });
+    expect(onPlayTrack).toHaveBeenCalledWith(song, [song], 0);
+    expect(getReleaseTracks.mock.calls.map(([edition]) => edition.release.provider)).toEqual(["bandcamp"]);
+  });
+
+  it("still plays the only MusicBrainz edition when it lacks duration metadata", async () => {
+    const ref = artist("only-mb", "Only MusicBrainz");
+    const album = release("only", "Only album", "https://musicbrainz.org/release-group/only", "Album");
+    const track: Track = { id: "only-track", provider: "musicbrainz", providerId: "only-track",
+      title: "Only track", artist: ref.name, sourceUrl: "", durationSeconds: null, favorite: false, provenance: {} };
+    const onPlayTrack = vi.fn();
+    const target = render({
+      initialArtistRef: ref.artist, initialSection: "releases", onPlayTrack,
+      getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [album])),
+      getReleaseTracks: async () => [track],
+    });
+    await settle();
+    target.querySelector<HTMLButtonElement>('button[aria-label="Play album Only album"]')!.click();
+    await settle();
+    expect(onPlayTrack).toHaveBeenCalledWith(track, [track], 0);
   });
 
   it("merges the composer-first Tchaikovsky edition across three providers", async () => {

@@ -19,6 +19,7 @@
   import TrackList from "./TrackList.svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
   import ArtistBanner from "./ArtistBanner.svelte";
+  import { albumPlaybackProviderRank, fillAlbumTrackDurations, hasAlbumTrackDuration, matchingAlbumTrackIndex } from "./lib/album-playback-edition";
   import { linkedAlbumEditionProofs, sharedAlbumArtwork, splitAlbumEdition } from "./lib/shared-discography";
   import { artistDisplayName, DISPLAY_LINKED_ARTIST_CREDIT } from "./lib/artist-display-name";
   import ProviderLogo from "./ProviderLogo.svelte";
@@ -1207,14 +1208,27 @@
     return editions.find(isReleaseGroup) ?? editions.find(edition => edition.release.provider === "musicbrainz");
   }
 
-  function albumPlayEdition(editions: ArtistReleaseRef[], selected: ArtistReleaseRef) {
-    if (!sharedDiscography || editions.length < 2) return selected;
-    for (const source of albumPlaybackSourceOrder) {
-      const provider = source === "youtube" ? "youtube-music" : source;
-      const edition = editions.find(item => item.release.provider === provider && canUseReleasePlayback(item));
-      if (edition) return edition;
+  function albumPlaybackEditions(group: { editions: ArtistReleaseRef[] }, selected: ArtistReleaseRef) {
+    const editions = sharedDiscography ? group.editions : [selected];
+    return editions.filter(canUseReleasePlayback).sort((a, b) =>
+      albumPlaybackProviderRank(a.release.provider, albumPlaybackSourceOrder)
+      - albumPlaybackProviderRank(b.release.provider, albumPlaybackSourceOrder));
+  }
+
+  async function loadAlbumPlayback(editions: ArtistReleaseRef[], generation: number) {
+    const loaded: { release: ArtistReleaseRef; tracks: Track[] }[] = [];
+    for (const release of editions) {
+      const tracks = releaseTrackCache[release.sourceUrl] ?? await loadReleaseTracks(release);
+      if (generation !== requestGeneration) return;
+      if (!tracks.length) continue;
+      if (tracks.every(hasAlbumTrackDuration) && (release.trackCount == null || tracks.length >= release.trackCount)) {
+        return { release, tracks };
+      }
+      loaded.push({ release, tracks });
     }
-    return selected;
+    const preferred = loaded[0];
+    if (!preferred || loaded.length === 1) return preferred;
+    return { release: preferred.release, tracks: fillAlbumTrackDurations(preferred.tracks, loaded.slice(1).map(item => item.tracks)) };
   }
 
   function isReleaseGroup(release: ArtistReleaseRef): boolean {
@@ -1371,11 +1385,10 @@
     }
   }
 
-  async function playRelease(release: ArtistReleaseRef, index = 0) {
-    if (!canUseReleasePlayback(release)) return;
+  async function playRelease(editions: ArtistReleaseRef[]) {
     const generation = requestGeneration;
-    const list = releaseTrackCache[release.sourceUrl] ?? await loadReleaseTracks(release);
-    if (generation === requestGeneration && list.length && onPlayTrack) await onPlayTrack(list[index], list, index);
+    const target = await loadAlbumPlayback(editions, generation);
+    if (target && generation === requestGeneration) await onPlayTrack?.(target.tracks[0], target.tracks, 0);
   }
 
   function filteredReleaseOccurrences(source: Track[]): { track: Track; sourceIndex: number }[] {
@@ -1395,34 +1408,40 @@
     });
   }
 
-  async function playReleaseOccurrence(release: ArtistReleaseRef, sourceIndex: number) {
-    if (!canUseReleasePlayback(release)) return;
+  async function playReleaseOccurrence(release: ArtistReleaseRef, sourceIndex: number, editions: ArtistReleaseRef[]) {
     const source = releaseTrackCache[release.sourceUrl] ?? [];
-    if (sourceIndex >= 0 && sourceIndex < source.length && onPlayTrack) await onPlayTrack(source[sourceIndex], source, sourceIndex);
+    const track = source[sourceIndex];
+    if (!track || !onPlayTrack || !editions.length) return;
+    const generation = requestGeneration;
+    const target = await loadAlbumPlayback(editions, generation);
+    if (generation !== requestGeneration || !target) return;
+    const index = target.release.sourceUrl === release.sourceUrl ? sourceIndex
+      : matchingAlbumTrackIndex(source, sourceIndex, target.tracks);
+    if (index >= 0) await onPlayTrack(target.tracks[index], target.tracks, index);
+    else if (canUseReleasePlayback(release)) await onPlayTrack(track, source, sourceIndex);
   }
 
-  async function queueRelease(release: ArtistReleaseRef, mode: "append" | "next") {
-    if (!canUseReleasePlayback(release)) return;
+  async function queueRelease(release: ArtistReleaseRef, editions: ArtistReleaseRef[], mode: "append" | "next") {
     const generation = requestGeneration;
-    const list = releaseTrackCache[release.sourceUrl] ?? await loadReleaseTracks(release);
+    const target = await loadAlbumPlayback(editions, generation);
     if (generation !== requestGeneration) return;
-    if (list.length) {
-      await onQueueTracks?.(list, mode);
-    } else if (!releaseLoadErrors[release.sourceUrl]) {
+    if (target) {
+      await onQueueTracks?.(target.tracks, mode);
+    } else if (!editions.some(edition => releaseLoadErrors[edition.sourceUrl])) {
       albumActionState = { ...albumActionState, [release.sourceUrl]: { busy: false, message: "This edition has no tracks to queue." } };
     }
   }
 
-  async function downloadRelease(release: ArtistReleaseRef) {
-    if (!onDownloadAlbum || !canUseReleasePlayback(release)) return;
+  async function downloadRelease(release: ArtistReleaseRef, editions: ArtistReleaseRef[]) {
+    if (!onDownloadAlbum || !editions.length) return;
     const generation = requestGeneration;
     albumActionState = { ...albumActionState, [release.sourceUrl]: { busy: true, message: "Loading album tracks…" } };
     try {
-      const list = releaseTrackCache[release.sourceUrl] ?? await loadReleaseTracks(release);
+      const target = await loadAlbumPlayback(editions, generation);
       if (generation !== requestGeneration) return;
-      if (!list.length) throw new Error(releaseLoadErrors[release.sourceUrl] || "No album tracks were returned for this release.");
+      if (!target) throw new Error("No album tracks were returned for this release.");
       albumActionState = { ...albumActionState, [release.sourceUrl]: { busy: true, message: "Starting album download…" } };
-      const receipt = await onDownloadAlbum(list, release);
+      const receipt = await onDownloadAlbum(target.tracks, target.release);
       if (generation !== requestGeneration) return;
       const result = receipt && typeof receipt === "object" ? receipt as { status?: string; queuedJobs?: unknown[]; skipped?: unknown[]; failed?: Array<{reason?:string}> } : null;
       if (result?.status === "failed" || result?.status === "busy" || result?.status === "empty") {
@@ -2067,7 +2086,8 @@
         {@const sharedRow = sharedDiscography && editionProviders.length > 1}
         {@const displayEdition = sharedRow ? preferredDisplayEdition(group.editions) ?? release : release}
         {@const displayTitle = sharedRow ? splitAlbumEdition(displayEdition.title).title : displayEdition.title}
-        {@const playEdition = albumPlayEdition(group.editions, release)}
+        {@const playbackEditions = albumPlaybackEditions(group, release)}
+        {@const albumLoading = playbackEditions.some(edition => loadingRelease[edition.sourceUrl])}
         {@const loadedReleaseTracks = releaseTrackCache[release.sourceUrl] ?? []}
         {@const artworkTrack = loadedReleaseTracks.find(track => track.artworkUrl)}
         {@const releaseDate = release.release.provider === "bandcamp"
@@ -2079,8 +2099,8 @@
         ]) : artworkSources}
         <CompactAlbumCard class="release-card" ownershipVisibility={{ key: release.sourceUrl, observe: ownershipVisibility.observe }} layout={discographyLayout} title={displayTitle}
           artist={release.credits.map((credit, index) => displayLinkedCredit(credit.name, credit.artist) + (index < release.credits.length - 1 ? credit.joinPhrase || ", " : "")).join("") || displayLinkedCredit(selectedArtist.name, selectedArtist.artist)}
-          artwork={rowArtwork} expanded={expandedRelease === group.key} loading={Boolean(loadingRelease[release.sourceUrl])}
-          playDisabled={!getReleaseTracks || !onPlayTrack || !canUseReleasePlayback(playEdition)} onPlay={() => void playRelease(playEdition)}
+          artwork={rowArtwork} expanded={expandedRelease === group.key} loading={Boolean(loadingRelease[release.sourceUrl] || albumLoading)}
+          playDisabled={!getReleaseTracks || !onPlayTrack || !playbackEditions.length} onPlay={() => void playRelease(playbackEditions)}
           onTracks={() => void toggleRelease(group)}>
           {#snippet metadata()}
             {#if sharedRow}
@@ -2125,10 +2145,10 @@
               <button class="secondary" type="button" disabled={loadingRelease[release.sourceUrl]} onclick={() => { ownershipVisibility.mark(release.sourceUrl); void loadReleaseTracks(release); }}>Check ownership</button>
             {/if}
             {#if onQueueTracks}
-              <button class="secondary" aria-label={`Play album ${release.title} next`} onclick={() => void queueRelease(release, "next")} disabled={!getReleaseTracks || loadingRelease[release.sourceUrl] || !canUseReleasePlayback(release)}>Play next</button>
-              <button class="secondary" aria-label={`Queue album ${release.title}`} onclick={() => void queueRelease(release, "append")} disabled={!getReleaseTracks || loadingRelease[release.sourceUrl] || !canUseReleasePlayback(release)}>Queue album</button>
+              <button class="secondary" aria-label={`Play album ${release.title} next`} onclick={() => void queueRelease(release, playbackEditions, "next")} disabled={!getReleaseTracks || albumLoading || !playbackEditions.length}>Play next</button>
+              <button class="secondary" aria-label={`Queue album ${release.title}`} onclick={() => void queueRelease(release, playbackEditions, "append")} disabled={!getReleaseTracks || albumLoading || !playbackEditions.length}>Queue album</button>
             {/if}
-            {#if onDownloadAlbum}<button class="secondary" aria-label={`Download album ${release.title}`} onclick={() => void downloadRelease(release)} disabled={!getReleaseTracks || loadingRelease[release.sourceUrl] || albumActionState[release.sourceUrl]?.busy || !canUseReleasePlayback(release)}>Download album</button>{/if}
+            {#if onDownloadAlbum}<button class="secondary" aria-label={`Download album ${release.title}`} onclick={() => void downloadRelease(release, playbackEditions)} disabled={!getReleaseTracks || albumLoading || albumActionState[release.sourceUrl]?.busy || !playbackEditions.length}>Download album</button>{/if}
             {#if onSearchAlbumYouTube}<button class="secondary" onclick={() => onSearchAlbumYouTube?.(release)}>Search YouTube</button>{/if}
             {#if onSearchAlbumSoulseek && soulseekSearchAvailable}<button class="secondary" aria-label={`Search album ${release.title} on Soulseek`} disabled={albumActionState[release.sourceUrl]?.busy} onclick={() => void searchReleaseSoulseek(release)}>Search album on Soulseek</button>{/if}
             {#if onAddAlbumToPlaylist || onSaveAlbumToLibrary}<button class="secondary" aria-label={onAddAlbumToPlaylist ? `Add album ${release.title} to playlist` : `Save album ${release.title} to library`} onclick={() => void saveAlbumToLibrary(release, group.key, Boolean(onAddAlbumToPlaylist))} disabled={!getReleaseTracks || loadingRelease[release.sourceUrl] || albumSaveState[release.sourceUrl]?.status === "saving"}>{albumSaveState[release.sourceUrl]?.status === "saving" ? (onAddAlbumToPlaylist ? "Loading…" : "Saving…") : onAddAlbumToPlaylist ? "Add to playlist" : albumSaveState[release.sourceUrl]?.status === "saved" ? "Saved" : "Save to library"}</button>{/if}
@@ -2172,7 +2192,7 @@
                 <span class="loaded-track-count">{visibleReleaseTracks.length} of {sourceTracks.length} loaded tracks</span>
               </div>
               {#if visibleReleaseTracks.length}
-                <TrackList {showProviderCounts} showLibraryStatus libraryMembership={ownership.ids(release.sourceUrl)} presentation="playlist" tracks={visibleReleaseTracks} selectionContext={`artist-release:${release.sourceUrl}`} selectionKeys={visibleReleaseOccurrences.map(row => String(row.sourceIndex))} selectionTracks={sourceTracks} selectionTrackKeys={sourceTracks.map((_, index) => String(index))} listLabel={`${release.title} tracks`} position={(_track, index) => (visibleReleaseOccurrences[index]?.sourceIndex ?? index) + 1} onPlay={canUseReleasePlayback(release) ? (_track, _list, index) => void playReleaseOccurrence(release, visibleReleaseOccurrences[index]?.sourceIndex ?? -1) : undefined} onDownload={canUseReleasePlayback(release) ? onDownloadTrack : undefined} onFavorite={onFavoriteTrack} onNext={canUseReleasePlayback(release) && onQueueTracks ? track => onQueueTracks([track], "next") : undefined} onQueue={canUseReleasePlayback(release) && onQueueTracks ? track => onQueueTracks([track], "append") : undefined} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={canUseReleasePlayback(release) && onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={canUseReleasePlayback(release) ? onTrackContext : undefined} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
+                <TrackList {showProviderCounts} showLibraryStatus libraryMembership={ownership.ids(release.sourceUrl)} presentation="playlist" tracks={visibleReleaseTracks} selectionContext={`artist-release:${release.sourceUrl}`} selectionKeys={visibleReleaseOccurrences.map(row => String(row.sourceIndex))} selectionTracks={sourceTracks} selectionTrackKeys={sourceTracks.map((_, index) => String(index))} listLabel={`${release.title} tracks`} position={(_track, index) => (visibleReleaseOccurrences[index]?.sourceIndex ?? index) + 1} onPlay={playbackEditions.length ? (_track, _list, index) => void playReleaseOccurrence(release, visibleReleaseOccurrences[index]?.sourceIndex ?? -1, playbackEditions) : undefined} onDownload={canUseReleasePlayback(release) ? onDownloadTrack : undefined} onFavorite={onFavoriteTrack} onNext={canUseReleasePlayback(release) && onQueueTracks ? track => onQueueTracks([track], "next") : undefined} onQueue={canUseReleasePlayback(release) && onQueueTracks ? track => onQueueTracks([track], "append") : undefined} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={canUseReleasePlayback(release) && onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={canUseReleasePlayback(release) ? onTrackContext : undefined} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
               {:else}<p class="muted">No loaded tracks match these filters.</p>{/if}
             {:else if !getReleaseTracks && release.tracks.length}
               <ol class="release-tracklist">{#each release.tracks as sourceTrack, trackIndex (trackIndex)}<li>{sourceTrack.position ? `${sourceTrack.position}. ` : ""}{sourceTrack.title}</li>{/each}</ol>
