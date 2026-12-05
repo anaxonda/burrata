@@ -289,7 +289,7 @@ async function openSpotifyProviderFromSharedArtist() {
   const menu = document.querySelector<HTMLDetailsElement>(".artist-provider-menu")!;
   expect(menu).not.toBeNull();
   menu.open = true;
-  const action = [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Open in Spotify");
+  const action = [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Spotify");
   expect(action).toBeDefined();
   action!.click();
   await settle();
@@ -8059,7 +8059,7 @@ describe("saved recording navigation", () => {
 
     const openSourceMenu = () => document.querySelector<HTMLButtonElement>('.artist-page [aria-label="More actions for Visible Artist"]')!.click();
     const sourceProfileLink = () => [...document.querySelectorAll<HTMLAnchorElement>(".artist-page a[target='_blank']")]
-      .find((anchor) => anchor.textContent?.includes("Open source profile"))!;
+      .find((anchor) => anchor.getAttribute("aria-label") === "Open MusicBrainz website")!;
     openSourceMenu();
     await settle();
     const sourceProfile = sourceProfileLink();
@@ -8122,7 +8122,7 @@ describe("saved recording navigation", () => {
     document.querySelector<HTMLButtonElement>('.artist-page [aria-label="More actions for Visible Artist"]')!.click();
     await settle();
     const link = [...document.querySelectorAll<HTMLAnchorElement>(".artist-page a[target='_blank']")]
-      .find((anchor) => anchor.textContent?.includes("Open source profile"))!;
+      .find((anchor) => anchor.getAttribute("aria-label") === "Open MusicBrainz website")!;
     mocks.isDesktop = false;
     const click = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
     link.dispatchEvent(click);

@@ -532,6 +532,15 @@
     const items = linkedReleasePages[artistCatalogKey(ref)]?.items;
     return Boolean(items?.length && items.every(item => !item.label));
   }
+  const providerMenuRows = $derived.by(() => {
+    if (!selectedArtist) return [];
+    const rows = [selectedArtist.artist, ...supplementalArtists].map(ref => ({
+      ref,
+      inApp: !bandcampLabel && Boolean(onOpenArtistProvider) && canOpenLinkedArtist(ref),
+      url: (artistCatalogKey(ref) === artistCatalogKey(selectedArtist!.artist) ? selectedArtist!.sourceUrl : "") || artistCatalogUrl(ref),
+    }));
+    return [...rows.filter(row => row.inApp), ...rows.filter(row => !row.inApp)];
+  });
   const releaseCoverage = $derived.by(() => {
     const coverageByProvider = new Map<string, ArtistSourceCoverage>();
     for (const coverage of releases?.sourceCoverage ?? []) coverageByProvider.set(coverage.provider, coverage);
@@ -1922,12 +1931,27 @@
           {/if}
           <details class="artist-provider-menu" use:dismissDetails><summary aria-label={`More actions for ${selectedArtist.name}`}>⋯</summary><div class="release-menu-content">
             {#if !bandcampLabel && artistProviderOnly && onShowMergedArtist}<button onclick={() => { releaseProvider = "All sources"; void onShowMergedArtist?.(); }}>Show merged artist</button>{/if}
-            {#each [selectedArtist.artist, ...supplementalArtists] as ref (artistCatalogKey(ref))}
-              {#if !bandcampLabel && onOpenArtistProvider && canOpenLinkedArtist(ref)}<button onclick={() => void onOpenArtistProvider?.(ref, selectedArtist!.name)}>Open in {providerLabel(ref.provider)}</button>{/if}
-              <a href={artistCatalogKey(ref) === artistCatalogKey(selectedArtist.artist) ? selectedArtist.sourceUrl : artistCatalogUrl(ref)} target="_blank" rel="noreferrer">{artistCatalogKey(ref) === artistCatalogKey(selectedArtist.artist) ? "Open source profile" : `Open ${providerLabel(ref.provider)} profile`} ↗</a>
-            {/each}
+            {#if providerMenuRows.length}
+              <p class="provider-menu-heading">Linked sources</p>
+              {#each providerMenuRows as { ref, inApp, url } (artistCatalogKey(ref))}
+                {@const name = providerLabel(ref.provider)}
+                <div class="provider-menu-row">
+                  {#if inApp}
+                    <button class="provider-menu-main" onclick={() => void onOpenArtistProvider?.(ref, selectedArtist!.name)}>
+                      <ProviderLogo provider={ref.provider === "youtube-music" ? "youtube" : ref.provider} size={16} /><span>{name}</span>
+                    </button>
+                  {:else}
+                    <a class="provider-menu-main" href={url} target="_blank" rel="noreferrer">
+                      <ProviderLogo provider={ref.provider === "youtube-music" ? "youtube" : ref.provider} size={16} /><span>{name}</span>
+                    </a>
+                  {/if}
+                  <a class="provider-menu-external" href={url} target="_blank" rel="noreferrer" aria-label={`Open ${name} website`} title={`Open ${name} website`}>↗</a>
+                </div>
+              {/each}
+            {/if}
             {#if !bandcampLabel && !artistProviderOnly}
-              <details class="artist-source-options"><summary>Sources</summary>
+              {#if providerMenuRows.length}<hr class="provider-menu-divider" />{/if}
+              <details class="artist-source-options"><summary>Manage linked sources…</summary>
                 {#each linkedArtistSources as { artist, evidence } (artistCatalogKey(artist))}
                   <ArtistIdentityChip label={evidenceTooltip(providerLabel(artist.provider), evidence)}
                     disabled={overrideBusy} action={setArtistOverride ? "Unlink" : undefined}
@@ -2319,7 +2343,7 @@
   .back{background:transparent;color:var(--text);border:1px solid var(--line);align-self:start}
   .results,.release-list{display:flex;flex-direction:column;gap:.5rem;min-width:0}.artist-result{width:100%;min-width:0;text-align:left;background:var(--input,#22262b);color:inherit;border:1px solid var(--border,#383d43);padding:.8rem;border-radius:8px;overflow-wrap:anywhere}.artist-result span{min-width:0;overflow-wrap:anywhere}.artist-result span:first-child{display:flex;flex-direction:column;gap:.2rem}.artist-result .source{text-align:right}
   .artist-provider-action{display:block;margin-top:.5rem}.notice{padding:.65rem .8rem;border-left:3px solid var(--accent,#67c3a5);background:var(--input,#22262b);border-radius:4px}.error{border-color:var(--danger)}.error-actions{display:flex;gap:.5rem;margin-top:.5rem;align-items:center}.artist-details{margin:1.25rem 0}.artist-details>summary{cursor:pointer;color:var(--muted);font-size:13px}.artist-details[open]>summary{margin-bottom:.75rem}.artist-details .links{margin-top:.75rem}.top-tracks h2{font-size:20px;margin:0 0 .5rem}.overview-grid{display:grid;align-items:start;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.75rem}.overview-grid article,.review{padding:.8rem;border:1px solid var(--border,#383d43);border-radius:8px}.bio{white-space:pre-wrap;max-height:20rem;overflow:auto;line-height:1.6;overflow-wrap:anywhere}.bio a{color:var(--accent)}.artist-biography{margin-bottom:1.25rem}.links{display:flex;gap:.75rem;flex-wrap:wrap}.review{display:flex;flex-direction:column;gap:.6rem}.field{display:flex;gap:.65rem;align-items:flex-start;padding:.5rem;border:1px solid var(--border,#383d43);border-radius:6px}.field>span{display:flex;flex-direction:column;gap:.2rem}.candidate{justify-content:space-between;padding:.5rem 0}
-  .artist-provider-menu{position:relative}.artist-provider-menu summary{box-sizing:border-box;display:grid;place-items:center;min-width:34px;min-height:34px;cursor:pointer;list-style:none;background:var(--surface,#202328);border:1px solid var(--border,#383d43);border-radius:6px;padding:0 .4rem;font-size:1.2rem}.artist-provider-menu summary::-webkit-details-marker{display:none}.release-menu-content{position:absolute;z-index:5;right:0;top:100%;display:flex;flex-direction:column;gap:.25rem;min-width:10rem;padding:.4rem;background:var(--input,#22262b);border:1px solid var(--border,#383d43);border-radius:6px;box-shadow:0 4px 12px #0008}.release-menu-content button,.release-menu-content a{text-align:left}.release-menu-content a{padding:.43rem .58rem;font-size:.8rem;border-radius:6px;color:inherit;text-decoration:none}.release-menu-content a:hover{background:var(--raised,#30363a)}.album-load-status{margin:0}
+  .artist-provider-menu{position:relative}.artist-provider-menu summary{box-sizing:border-box;display:grid;place-items:center;min-width:34px;min-height:34px;cursor:pointer;list-style:none;background:var(--surface,#202328);border:1px solid var(--border,#383d43);border-radius:6px;padding:0 .4rem;font-size:1.2rem}.artist-provider-menu summary::-webkit-details-marker{display:none}.release-menu-content{position:absolute;z-index:5;right:0;top:100%;display:flex;flex-direction:column;gap:.25rem;min-width:10rem;padding:.4rem;background:var(--input,#22262b);border:1px solid var(--border,#383d43);border-radius:6px;box-shadow:0 4px 12px #0008}.artist-provider-menu .release-menu-content{gap:.1rem;min-width:13rem}.artist-provider-menu .release-menu-content>button,.artist-provider-menu .artist-source-options>summary,.provider-menu-main,.provider-menu-external{box-sizing:border-box;display:flex;align-items:center;gap:.5rem;padding:.43rem .58rem;font:inherit;font-size:.8rem;line-height:1.2;text-align:left;color:inherit;text-decoration:none;background:transparent;border:0;border-radius:6px;cursor:pointer;list-style:none}.artist-source-options>summary::-webkit-details-marker{display:none}.provider-menu-heading{margin:.1rem .58rem .2rem;font-size:.7rem;color:var(--muted,inherit);opacity:.8}.provider-menu-row{display:flex;align-items:stretch;gap:.1rem}.provider-menu-main{flex:1;min-width:0}.provider-menu-external{justify-content:center;flex:none}.artist-provider-menu .release-menu-content>button:hover,.artist-source-options>summary:hover,.provider-menu-main:hover,.provider-menu-external:hover{background:var(--raised,#30363a)}.artist-provider-menu .release-menu-content>button:focus-visible,.artist-source-options>summary:focus-visible,.provider-menu-main:focus-visible,.provider-menu-external:focus-visible{outline:2px solid var(--accent,currentColor);outline-offset:-2px}.provider-menu-divider{width:100%;margin:.25rem 0;border:0;border-top:1px solid var(--border,#383d43)}.album-load-status{margin:0}
   .release-list.discography-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr)); align-items:start; }
   .edition-select { display:flex; flex-direction:column; align-items:stretch; gap:.2rem; }
   .edition-credit-note { color:var(--muted); font-size:.78rem; line-height:1.4; }

@@ -522,6 +522,42 @@ describe("ArtistPage", () => {
     expect(document.activeElement).toBe(control);
   });
 
+  it("lists linked providers as one-line rows with in-app open, external arrow and a manage row", async () => {
+    const ref = artist("menu-rows", "Menu Rows");
+    ref.sourceUrl = "https://musicbrainz.org/artist/menu-rows";
+    const spotify = { provider: "spotify", id: "0123456789012345678901" } as const;
+    const bandcamp = { provider: "bandcamp", id: "https://fixture.bandcamp.com" } as const;
+    const onOpenArtistProvider = vi.fn();
+    const target = render({ initialArtistRef: ref.artist, linkedArtistRefs: [bandcamp, spotify], onOpenArtistProvider,
+      getArtistProfile: async () => profile(ref) });
+    await settle();
+    const menu = target.querySelector<HTMLDetailsElement>(".artist-provider-menu")!;
+    const rows = [...menu.querySelectorAll<HTMLElement>(".provider-menu-row")];
+    expect(menu.querySelector(".provider-menu-heading")?.textContent).toBe("Linked sources");
+    // (a) rows carry provider names; in-app providers first, external-only (Bandcamp) last
+    expect(rows.map(row => row.querySelector(".provider-menu-main")?.textContent?.trim())).toEqual(["MusicBrainz", "Spotify", "Bandcamp"]);
+    expect(menu.textContent).not.toContain("Open source profile");
+    // (b) row click opens in app
+    rows[1]!.querySelector<HTMLButtonElement>("button.provider-menu-main")!.click();
+    expect(onOpenArtistProvider).toHaveBeenCalledWith(spotify, "Menu Rows");
+    // (c) arrow opens the external page for that provider
+    const arrow = menu.querySelector<HTMLAnchorElement>('a[aria-label="Open MusicBrainz website"]')!;
+    expect(arrow.getAttribute("href")).toBe("https://musicbrainz.org/artist/menu-rows");
+    expect(arrow.getAttribute("title")).toBe("Open MusicBrainz website");
+    expect(arrow.target).toBe("_blank");
+    // (d) Bandcamp row is external-only: row body and arrow both link to the website
+    const bandcampMain = rows[2]!.querySelector<HTMLAnchorElement>("a.provider-menu-main")!;
+    expect(bandcampMain.getAttribute("href")).toBe("https://fixture.bandcamp.com");
+    expect(rows[2]!.querySelector("button")).toBeNull();
+    expect(rows[2]!.querySelector('a[aria-label="Open Bandcamp website"]')).not.toBeNull();
+    // (e) Manage linked sources… toggles the old Sources section
+    const manage = menu.querySelector<HTMLElement>(".artist-source-options > summary")!;
+    expect(manage.textContent).toBe("Manage linked sources…");
+    expect(menu.querySelectorAll(".provider-menu-divider")).toHaveLength(1);
+    manage.click();
+    expect(menu.querySelector<HTMLDetailsElement>(".artist-source-options")!.open).toBe(true);
+  });
+
   it("keeps a confirmed Bandcamp label outside the shared artist discography", async () => {
     const ref = artist("fixture", "Hermanos Gutiérrez");
     const related = labelRelease("1", "Credited release", "Hermanos Gutierrez");
