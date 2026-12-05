@@ -18,7 +18,7 @@ use reqwest::{header, Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 const MUSICBRAINZ: &str = "https://musicbrainz.org/ws/2";
 const DISCOGS: &str = "https://api.discogs.com";
@@ -188,6 +188,10 @@ pub struct ArtistProfile {
     pub artist: ArtistSearchResult,
     pub biography: Option<String>,
     pub biography_source: Option<String>,
+    /// Names for ID-only Discogs references in the biography (`a104680` ->
+    /// artist name, `r`/`m` -> title, `l` -> label name). Absent when none resolved.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub biography_entities: BTreeMap<String, String>,
     pub image_url: Option<String>,
     pub genres: Vec<String>,
     pub tags: Vec<String>,
@@ -722,6 +726,76 @@ impl ArtistService {
                 .as_array()
                 .is_some_and(|rows| rows.len() == 1 && rows[0]["id"].as_str() == Some(recording_id))
         })
+    }
+
+    /// Resolve ID-only Discogs references in a biography to display names.
+    /// Embedded members/groups/aliases come first, then cached or rate-limited
+    /// lookups under a short total budget; unresolved IDs are simply omitted so
+    /// the page shows the generic label. Completed lookups are cached, so later
+    /// loads fill in whatever the budget cut off.
+    async fn resolve_discogs_biography_entities(
+        &self,
+        text: &str,
+        data: &Value,
+        token: &str,
+    ) -> BTreeMap<String, String> {
+        let embedded = embedded_discogs_names(data);
+        let mut resolved = BTreeMap::new();
+        let mut pending: Vec<(char, String)> = Vec::new();
+        for (kind, id) in discogs_profile_refs(text, DISCOGS_BIOGRAPHY_REFERENCE_CAP) {
+            let key = format!("{kind}{id}");
+            match embedded.get(&key) {
+                Some(name) => {
+                    resolved.insert(key, name.clone());
+                }
+                None => pending.push((kind, id)),
+            }
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            for (kind, id) in &pending {
+                let (path, namespace, field) = match *kind {
+                    'a' => ("artists", "artists.entity.discogs.artist", "name"),
+                    'r' => ("releases", "artists.entity.discogs.release", "title"),
+                    'm' => ("masters", "artists.entity.discogs.master", "title"),
+                    _ => ("labels", "artists.entity.discogs.label", "name"),
+                };
+                match self
+                    .discogs_json(
+                        &format!("{path}/{id}"),
+                        &[],
+                        namespace,
+                        id,
+                        PROFILE_TTL,
+                        token,
+                    )
+                    .await
+                {
+                    Ok(value) => {
+                        if let Some(name) = value[field]
+                            .as_str()
+                            .map(clean_discogs_display_name)
+                            .filter(|name| !name.is_empty())
+                        {
+                            resolved.insert(format!("{kind}{id}"), name);
+                        }
+                    }
+                    Err(error) => {
+                        // Remember definitive misses briefly so a dead reference does
+                        // not cost a request on every page load; keep transient errors retryable.
+                        if !error.contains("timed out") && !error.contains("connection") {
+                            let _ = self.store.set_provider_cache(
+                                namespace,
+                                id,
+                                &json!({"unresolved": true}),
+                                60 * 60,
+                            );
+                        }
+                    }
+                }
+            }
+        })
+        .await;
+        resolved
     }
 
     async fn discogs_json(
@@ -1813,6 +1887,7 @@ impl ArtistService {
         let mut top_tracks = Vec::new();
         let mut biography = None;
         let mut biography_source = None;
+        let mut discogs_profile_data: Option<Value> = None;
         let mut image_url = None;
         let mut lastfm_available = false;
         let mut discogs_crosslink = (artist.provider == "discogs").then(|| artist.id.clone());
@@ -1943,6 +2018,9 @@ impl ArtistService {
                     .map(str::to_owned)
                     .filter(|s| !s.trim().is_empty());
                 biography_source = biography.as_ref().map(|_| "Discogs".to_owned());
+                if biography.is_some() {
+                    discogs_profile_data = Some(data.clone());
+                }
                 image_url = data["images"].as_array().and_then(|items| {
                     items
                         .iter()
@@ -2011,6 +2089,9 @@ impl ArtistService {
                                     .map(str::to_owned)
                                     .filter(|value| !value.trim().is_empty());
                                 biography_source = biography.as_ref().map(|_| "Discogs".to_owned());
+                                if biography.is_some() {
+                                    discogs_profile_data = Some(data.clone());
+                                }
                             }
                             if image_url.is_none() {
                                 image_url = data["images"].as_array().and_then(|items| {
@@ -2150,6 +2231,21 @@ impl ArtistService {
                 );
             }
         }
+        let mut biography_entities = BTreeMap::new();
+        if let (Some(text), Some(data), Some(token)) = (
+            biography.as_deref(),
+            discogs_profile_data.as_ref(),
+            credentials
+                .discogs_token
+                .as_deref()
+                .filter(|value| !value.trim().is_empty()),
+        ) {
+            if biography_source.as_deref() == Some("Discogs") {
+                biography_entities = self
+                    .resolve_discogs_biography_entities(text, data, token)
+                    .await;
+            }
+        }
         let releases = self
             .get_artist_discography(artist, None, credentials)
             .await
@@ -2169,6 +2265,7 @@ impl ArtistService {
                 artist: base_artist,
                 biography,
                 biography_source,
+                biography_entities: BTreeMap::new(),
                 image_url,
                 genres: dedupe(genres),
                 tags: dedupe(tags),
@@ -2262,6 +2359,7 @@ impl ArtistService {
             artist: base_artist,
             biography,
             biography_source,
+            biography_entities,
             image_url,
             genres: dedupe(genres),
             tags: dedupe(tags),
@@ -7392,6 +7490,72 @@ fn musicbrainz_release_group_search_query(query: &str) -> String {
     clauses.join(" OR ")
 }
 
+const DISCOGS_BIOGRAPHY_REFERENCE_CAP: usize = 12;
+
+/// Strip Discogs' numeric same-name disambiguation suffix, e.g. "Herb Alpert (2)".
+fn clean_discogs_display_name(name: &str) -> String {
+    let trimmed = name.trim();
+    if let Some(open) = trimmed.rfind(" (") {
+        let digits = &trimmed[open + 2..];
+        if let Some(digits) = digits.strip_suffix(')') {
+            if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                return trimmed[..open].trim_end().to_owned();
+            }
+        }
+    }
+    trimmed.to_owned()
+}
+
+/// Collect unique ID-only references like `[a104680]`, `[r1]`, `[m2]`, `[l3]`
+/// in first-seen order, at most `cap` of them.
+fn discogs_profile_refs(text: &str, cap: usize) -> Vec<(char, String)> {
+    let bytes = text.as_bytes();
+    let mut refs: Vec<(char, String)> = Vec::new();
+    let mut index = 0;
+    while index + 2 < bytes.len() && refs.len() < cap {
+        if bytes[index] == b'[' {
+            let kind = bytes[index + 1].to_ascii_lowercase();
+            if matches!(kind, b'a' | b'r' | b'm' | b'l') {
+                let start = index + 2;
+                let mut end = start;
+                while end < bytes.len() && bytes[end].is_ascii_digit() {
+                    end += 1;
+                }
+                if end > start && end - start <= 12 && end < bytes.len() && bytes[end] == b']' {
+                    let reference = (kind as char, text[start..end].to_owned());
+                    if !refs.contains(&reference) {
+                        refs.push(reference);
+                    }
+                    index = end;
+                }
+            }
+        }
+        index += 1;
+    }
+    refs
+}
+
+/// Artist names already present in a Discogs artist response (itself, members,
+/// groups, aliases), keyed like `a104680`.
+fn embedded_discogs_names(data: &Value) -> BTreeMap<String, String> {
+    let mut names = BTreeMap::new();
+    let mut add = |item: &Value| {
+        if let (Some(id), Some(name)) = (item["id"].as_u64(), item["name"].as_str()) {
+            let name = clean_discogs_display_name(name);
+            if !name.is_empty() {
+                names.entry(format!("a{id}")).or_insert(name);
+            }
+        }
+    };
+    add(data);
+    for field in ["members", "groups", "aliases"] {
+        for item in data[field].as_array().into_iter().flatten() {
+            add(item);
+        }
+    }
+    names
+}
+
 fn string_array(value: &Value) -> Vec<String> {
     value
         .as_array()
@@ -8118,6 +8282,51 @@ mod tests {
         assert!(wikidata_portrait_urls("Q123", &raw).is_none());
     }
     use super::*;
+
+    #[test]
+    fn discogs_biography_refs_are_unique_ordered_and_capped() {
+        let text = "Married to [a104680] (1973), see [R5], [m7], [l9], [a104680] again, [url=x]y[/url], [a=Name], [a12x], [a].";
+        assert_eq!(
+            discogs_profile_refs(text, 12),
+            vec![
+                ('a', "104680".to_owned()),
+                ('r', "5".to_owned()),
+                ('m', "7".to_owned()),
+                ('l', "9".to_owned())
+            ]
+        );
+        let many = (1..=30).map(|n| format!("[a{n}]")).collect::<String>();
+        let capped = discogs_profile_refs(&many, DISCOGS_BIOGRAPHY_REFERENCE_CAP);
+        assert_eq!(capped.len(), 12);
+        assert_eq!(capped[11], ('a', "12".to_owned()));
+        assert!(discogs_profile_refs("[a", 12).is_empty());
+        assert!(discogs_profile_refs("[a1", 12).is_empty());
+        assert!(discogs_profile_refs("caf\u{e9} [a5] \u{2603}[", 12).len() == 1);
+    }
+
+    #[test]
+    fn discogs_display_names_drop_numeric_suffix_only() {
+        assert_eq!(clean_discogs_display_name("Herb Alpert (2)"), "Herb Alpert");
+        assert_eq!(clean_discogs_display_name("Boy (3) Band"), "Boy (3) Band");
+        assert_eq!(clean_discogs_display_name("Sade (live)"), "Sade (live)");
+        assert_eq!(clean_discogs_display_name(" Lani Hall "), "Lani Hall");
+    }
+
+    #[test]
+    fn embedded_discogs_names_cover_self_members_groups_and_aliases() {
+        let data = json!({
+            "id": 35022, "name": "Herb Alpert",
+            "members": [{"id": 1, "name": "Member One (2)", "active": true}],
+            "groups": [{"id": 2, "name": "Tijuana Brass"}],
+            "aliases": [{"id": 3, "name": "Dick Holler"}, {"name": "No id"}]
+        });
+        let names = embedded_discogs_names(&data);
+        assert_eq!(names.get("a35022").map(String::as_str), Some("Herb Alpert"));
+        assert_eq!(names.get("a1").map(String::as_str), Some("Member One"));
+        assert_eq!(names.get("a2").map(String::as_str), Some("Tijuana Brass"));
+        assert_eq!(names.get("a3").map(String::as_str), Some("Dick Holler"));
+        assert_eq!(names.len(), 4);
+    }
 
     #[tokio::test]
     async fn lidarr_release_group_reuses_validated_response_and_searches_in_parallel() {

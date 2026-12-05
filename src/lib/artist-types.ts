@@ -78,6 +78,8 @@ export interface ArtistProfile {
   artist: ArtistSearchResult;
   biography?: string | null;
   biographySource?: string | null;
+  /** Names for ID-only Discogs references in the biography, keyed like "a104680". */
+  biographyEntities?: Record<string, string> | null;
   imageUrl?: string | null;
   genres: string[];
   tags: string[];

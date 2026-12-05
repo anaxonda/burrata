@@ -42,4 +42,18 @@ describe("artist biographies", () => {
     ]);
   });
 
+  it("labels ID-only Discogs references with resolved names and falls back when unresolved", () => {
+    const text = "Married to [a104680] (1973), see [r5] and [l7] and [a9].";
+    expect(biographySegments(text, "Discogs", {a104680: "Lani Hall", r5: "Wrap Your Arms", l7: "A&M (2)"})).toEqual([
+      { text: "Married to " },
+      { text: "Lani Hall", url: "https://www.discogs.com/artist/104680", artist: { provider: "discogs", id: "104680" } },
+      { text: " (1973), see " }, { text: "Wrap Your Arms", url: "https://www.discogs.com/release/5" },
+      { text: " and " }, { text: "A&M", url: "https://www.discogs.com/label/7" },
+      { text: " and " }, { text: "Artist on Discogs", url: "https://www.discogs.com/artist/9" }, { text: "." }
+    ]);
+  });
+  it("strips Discogs numeric disambiguation suffixes", () => {
+    expect(biographySegments("[a35022]", "Discogs", {a35022: "Herb Alpert (2)"})[0]).toMatchObject({ text: "Herb Alpert" });
+    expect(biographySegments("[a1]", "Discogs", {a1: "Boy (3) Band"})[0]).toMatchObject({ text: "Boy (3) Band" });
+  });
 });
