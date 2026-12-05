@@ -1102,7 +1102,7 @@ async fn create_backup(
     let job_id =
         state
             .backup_manager
-            .start_create(app, destination, options.include_media, false)?;
+            .start_create(Arc::new(app_context::TauriEventSink::new(app)), destination, options.include_media, false)?;
     Ok(serde_json::json!({"jobId":job_id}))
 }
 
@@ -1154,7 +1154,7 @@ fn restore_backup(
 ) -> Result<serde_json::Value> {
     let job_id = state
         .backup_manager
-        .start_restore(app, preview_id, options)?;
+        .start_restore(Arc::new(app_context::TauriEventSink::new(app)), preview_id, options)?;
     Ok(serde_json::json!({"jobId":job_id}))
 }
 
@@ -1344,7 +1344,7 @@ async fn export_backup_settings(app: tauri::AppHandle, state: State<'_, AppState
         destination.set_extension("json");
     }
     let manager = state.backup_manager.clone();
-    let checkpoint_app = app.clone();
+    let checkpoint_app = app_context::TauriEventSink::new(app.clone());
     tauri::async_runtime::spawn_blocking(move || {
         manager.export_settings(&checkpoint_app, &destination)
     })
@@ -11268,7 +11268,7 @@ pub fn run() {
                 playback.clone(),
                 backup_staging,
             ));
-            backup_manager.start_scheduler(app.handle().clone());
+            backup_manager.start_scheduler(app_context::TauriAppContext::new(app.handle().clone()).events());
             automation.set_playback_service(playback.clone());
             startup_mark("playback.ready");
             let system_media = match system_media::SystemMediaService::start(app.handle().clone(), playback.clone()) { Ok(service)=>Some(service),Err(error)=>{diagnostics.push(format!("System media controls unavailable: {error}"));None} };

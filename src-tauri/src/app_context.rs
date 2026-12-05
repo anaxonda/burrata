@@ -13,6 +13,13 @@ use tauri::{Emitter, Manager};
 /// ignored, matching the previous `let _ = app.emit(..)` call sites.
 pub trait EventSink: Send + Sync + 'static {
     fn emit_json(&self, event: &str, payload: serde_json::Value);
+
+    /// Like [`EventSink::emit_json`] but reports delivery failure, for callers
+    /// that must react to an undeliverable event.
+    fn try_emit_json(&self, event: &str, payload: serde_json::Value) -> Result<(), String> {
+        self.emit_json(event, payload);
+        Ok(())
+    }
 }
 
 /// Typed helper over [`EventSink::emit_json`]. Serialization failures drop the event.
@@ -46,6 +53,10 @@ impl TauriEventSink {
 impl EventSink for TauriEventSink {
     fn emit_json(&self, event: &str, payload: serde_json::Value) {
         let _ = self.app.emit(event, payload);
+    }
+
+    fn try_emit_json(&self, event: &str, payload: serde_json::Value) -> Result<(), String> {
+        self.app.emit(event, payload).map_err(|e| e.to_string())
     }
 }
 

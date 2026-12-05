@@ -33,7 +33,7 @@ use std::{
         Arc, Mutex,
     },
 };
-use tauri::{AppHandle, Emitter};
+use crate::app_context::EventSink;
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
@@ -482,7 +482,7 @@ impl BackupManager {
 
     fn request_frontend_checkpoint(
         &self,
-        app: &AppHandle,
+        app: &dyn EventSink,
         include_webview_playback: bool,
         restore_purpose: bool,
         cancel: Option<&AtomicBool>,
@@ -499,7 +499,7 @@ impl BackupManager {
             }
             pending.insert(request_id.clone(), sender);
         }
-        if let Err(error) = app.emit(
+        if let Err(error) = app.try_emit_json(
             "backup-checkpoint-request",
             serde_json::json!({
                 "requestId":request_id,
@@ -580,7 +580,7 @@ impl BackupManager {
 
     fn capture_backup_checkpoint(
         &self,
-        app: &AppHandle,
+        app: &dyn EventSink,
         cancel: Option<&AtomicBool>,
         include_playback: bool,
         restore_purpose: bool,
@@ -971,7 +971,7 @@ impl BackupManager {
 
     /// Write the same versioned allowlisted settings projection used by full
     /// backups, omitting all asset path hints for portable settings exports.
-    pub fn export_settings(&self, app: &AppHandle, destination: &Path) -> Result<(), String> {
+    pub fn export_settings(&self, app: &dyn EventSink, destination: &Path) -> Result<(), String> {
         let (options, native_checkpoint) =
             self.capture_backup_checkpoint(app, None, false, false)?;
         let prepared =
@@ -1270,7 +1270,7 @@ impl BackupManager {
 
     pub fn start_create(
         self: &Arc<Self>,
-        app: AppHandle,
+        app: Arc<dyn EventSink>,
         destination: PathBuf,
         include_media: bool,
         automatic: bool,
@@ -1280,7 +1280,7 @@ impl BackupManager {
 
     fn start_create_inner(
         self: &Arc<Self>,
-        app: AppHandle,
+        app: Arc<dyn EventSink>,
         destination: PathBuf,
         include_media: bool,
         automatic: bool,
@@ -1318,7 +1318,7 @@ impl BackupManager {
 
     fn run_create(
         &self,
-        app: &AppHandle,
+        app: &dyn EventSink,
         job_id: &str,
         job: Arc<JobRecord>,
         destination: &Path,
@@ -1553,7 +1553,7 @@ impl BackupManager {
 
     fn update(
         &self,
-        app: &AppHandle,
+        app: &dyn EventSink,
         job: &JobRecord,
         state: &str,
         phase: &str,
@@ -1567,7 +1567,7 @@ impl BackupManager {
             status.completed = completed;
             status.total = total;
             status.message = message;
-            let _ = app.emit("backup-progress", status.clone());
+            crate::app_context::emit(app, "backup-progress", &*status);
         }
     }
 
@@ -1681,7 +1681,7 @@ impl BackupManager {
         Ok(schedule)
     }
 
-    pub fn start_scheduler(self: &Arc<Self>, app: AppHandle) {
+    pub fn start_scheduler(self: &Arc<Self>, app: Arc<dyn EventSink>) {
         let manager = self.clone();
         tauri::async_runtime::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -3118,7 +3118,7 @@ fn validate_installed_pair(data_dir: &Path) -> Result<(), String> {
 impl BackupManager {
     pub fn start_restore(
         self: &Arc<Self>,
-        app: AppHandle,
+        app: Arc<dyn EventSink>,
         preview_id: String,
         request: RestoreRequest,
     ) -> Result<String, String> {
@@ -3217,7 +3217,7 @@ impl BackupManager {
 
     fn run_restore(
         &self,
-        app: &AppHandle,
+        app: &dyn EventSink,
         job_id: &str,
         job: Arc<JobRecord>,
         preview_id: &str,
@@ -3269,7 +3269,7 @@ impl BackupManager {
 
     fn prepare_restore(
         &self,
-        app: &AppHandle,
+        app: &dyn EventSink,
         job: &JobRecord,
         preview_id: &str,
         request: &RestoreRequest,
@@ -4561,6 +4561,31 @@ mod tests {
             .unwrap(),
         );
         BackupManager::new(data_dir.to_path_buf(), store, history)
+    }
+
+    #[test]
+    fn update_emits_backup_progress_through_event_sink() {
+        let data = tempfile::tempdir().unwrap();
+        let manager = create_manager(data.path());
+        let sink = crate::app_context::RecordingEventSink::new();
+        let job = JobRecord {
+            cancel: Arc::new(AtomicBool::new(false)),
+            status: Mutex::new(BackupJobStatus::new("job-1".into(), false)),
+        };
+        manager.update(
+            sink.as_ref(),
+            &job,
+            "running",
+            "Preparing",
+            Some(1),
+            Some(5),
+            None,
+        );
+        let events = sink.events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, "backup-progress");
+        assert_eq!(events[0].1["state"], "running");
+        assert_eq!(events[0].1["phase"], "Preparing");
     }
 
     #[test]
