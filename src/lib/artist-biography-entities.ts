@@ -15,7 +15,7 @@ export function hasUnresolvedDiscogsRefs(text: string, entities?: BiographyEntit
 export function biographyResolutionId(profile: BiographyProfile | null | undefined): string | null {
   if (!profile?.biography || profile.biographySource?.trim().toLowerCase() !== "discogs") return null;
   if (!hasUnresolvedDiscogsRefs(profile.biography, profile.biographyEntities)) return null;
-  if (profile.artist.artist.provider === "discogs") return profile.artist.artist.id;
+  if (profile.artist?.artist?.provider === "discogs") return profile.artist.artist.id;
   const url = profile.sourceCoverage?.find(coverage => coverage.provider === "discogs")?.sourceUrl;
   return url?.match(/^https:\/\/www\.discogs\.com\/artist\/(\d+)$/)?.[1] ?? null;
 }
