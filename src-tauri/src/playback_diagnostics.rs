@@ -1660,6 +1660,7 @@ pub(crate) fn phase_is_allowed(value: &str) -> bool {
             | "library_root_self_check"
             | "library_soulseek_metadata_repair"
             | "resolved_recording_assessment"
+            | "truncated_title_resolved_from_track"
             | "dns_source_start"
             | "dns_source_end"
             | "dns_stream_start"
