@@ -2433,9 +2433,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   function nativeSkipMessage(failure: NativePlaybackFailure): string {
     const artist = safeNativeFailurePart(failure.artist, "");
     const title = safeNativeFailurePart(failure.title, "Unknown recording");
-    const reason = safeNativeFailurePart(failure.terminalMessage ?? failure.reason, "No playable audio source was found.")
-      .replace(/(?:[.;]\s*|\s+)choose another source\.?$/i, "")
-      .trim();
+    const reason = safePreviewError(failure.terminalMessage ?? failure.reason, "No playable audio source was found.");
     return plainSkipMessage(title, artist || null, reason);
   }
   function failedRecordingSearch(failure: NativePlaybackFailure | null | undefined) {
@@ -5314,7 +5312,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     pendingNativeHistorySummaryOwner = "";
     cancelRadioIdentification();
   });
-  function safePreviewError(reason: unknown): string {
+  function safePreviewError(reason: unknown, fallback = "No playable audio stream was returned."): string {
     const message = reason instanceof Error ? reason.message : String(reason ?? "");
     // These resolver outcomes are fixed safe contracts. Keep them whole even
     // when they are composed into a longer skipped-track notice.
@@ -5331,7 +5329,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if (message.startsWith("No playable audio match was found for ") && message.endsWith(nativeMissingDurationSuffix)) {
       return `No playable audio match was found. ${missingDurationExplanation}`;
     }
-    return safeNativeFailurePart(message, "No playable audio stream was returned.");
+    return safeNativeFailurePart(message, fallback);
   }
 
   function toggleWaveformSeek(): void {

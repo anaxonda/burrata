@@ -10664,6 +10664,27 @@ describe("native playback frontend", () => {
     expect(document.querySelector(".banner.notice")?.textContent).toContain("An unrelated provider notice");
   });
 
+  it("keeps the complete catalog-source suggestion in a native skip notice", async () => {
+    const reason = "No audio results were returned by the available providers. Open the catalog source or choose another source.";
+    mountNative(makeNativeSnapshot({
+      revision: 1,
+      queueRevision: 1,
+      generation: 2,
+      status: "playing",
+      trackId: secondTrack.id,
+      track: secondTrack,
+      queue: [savedTrack, secondTrack],
+      currentIndex: 1,
+      paused: false,
+      diagnostics: {
+        lastSourceFailure: null,
+        lastSkippedTrackFailure: {trackId: savedTrack.id, title: savedTrack.title, artist: "", reason},
+      },
+    }));
+    await settle();
+    expect(document.querySelector(".banner.notice")?.textContent).toContain(reason);
+  });
+
   it("shows a skipped recording failure without marking the next track failed and honors dismissal/new queue", async () => {
     const skipped = {
       trackId: savedTrack.id,

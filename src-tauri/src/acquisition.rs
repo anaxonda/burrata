@@ -8833,6 +8833,21 @@ impl AcquisitionManager {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) async fn seed_empty_playback_search_for_test(
+        &self,
+        track: &Track,
+        settings: &Settings,
+    ) {
+        let key = playback_candidate_search_cache_key(track, &["youtube".into()], settings, &[]);
+        let (_send, cancel) = idle_cancel();
+        self.inner
+            .search_cache
+            .get_or_search_cancelled(key, cancel, || async { Ok(vec![]) })
+            .await
+            .unwrap();
+    }
+
     pub(crate) fn bandcamp_playback_enabled(&self) -> bool {
         #[cfg(test)]
         if let Some(enabled) = self.bandcamp_playback_override {
