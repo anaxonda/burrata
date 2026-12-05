@@ -580,6 +580,34 @@ describe("ArtistPage", () => {
 
   });
 
+  it("shows Bandcamp collaboration credits and hints at singles hidden by the Albums filter", async () => {
+    const ref = artist("fixture", "Ry Cooder");
+    const item = (id: string, kind: "album" | "track", title: string, credit: string): ArtistReleaseRef => {
+      const sourceUrl = `${storefront.id}/${kind}/${id}`;
+      return { ...release(id, title, sourceUrl, kind === "track" ? "Single" : ""), primaryType: kind === "track" ? "Single" : null,
+        format: kind === "track" ? "Single" : "Album", release: { provider: "bandcamp", id: `${kind}:${id}` },
+        label: null, credits: [{ name: credit, role: "artist credit", sourceUrl }] };
+    };
+    const items = [item("1", "album", "GET ON BOARD", "Taj Mahal & Ry Cooder"), item("2", "track", "Under My Thumb", "Ry Cooder"),
+      item("3", "track", "Ten Commandments of Vietnam", "Ry Cooder"), item("4", "album", "Other Artist Album", "Someone Else")];
+    const getArtistReleases = vi.fn(async (source: ArtistRef) => source.provider === "bandcamp"
+      ? { ...emptyReleasePage(storefront.id, items), artist: storefront } : emptyReleasePage(source.id));
+    const target = render({
+      initialArtistRef: ref.artist, initialSection: "releases", getArtistReleases,
+      getArtistProfile: async () => ({ ...profile(ref), links: [{ label: "Bandcamp", url: `${storefront.id}/music` }] }),
+      onOpenArtistProvider: vi.fn(),
+    });
+    await settle();
+    const list = target.querySelector(".release-list")?.textContent ?? "";
+    expect(list).toContain("GET ON BOARD");
+    expect(list).not.toContain("Other Artist Album");
+    expect(list).not.toContain("Under My Thumb");
+    expect(target.querySelector(".singles-hint")?.textContent).toContain("2 singles not shown");
+    target.querySelector<HTMLButtonElement>(".singles-hint button")!.click();
+    await settle();
+    expect(target.querySelector(".release-list")?.textContent).toContain("Under My Thumb");
+  });
+
   it("opens a Bandcamp label directly without exposing artist actions", async () => {
     const label = { artist: storefront, name: "Fixture label", artistType: "Label", sourceUrl: storefront.id };
     const items = [labelRelease("1", "One release", "First Artist"), labelRelease("2", "Two releases", "Second Artist")];

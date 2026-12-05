@@ -402,6 +402,93 @@ mod tests {
     }
 
     #[test]
+    fn multiline_grid_with_override_tracks_and_client_overflow_is_fully_parsed() {
+        let html = r#"
+        <script data-band='{"id":2639093680,"name":"Ry Cooder","url_hints":{"subdomain":"rycooder"},"is_label":false}'></script>
+        <ol id="music-grid" class="editable-grid music-grid columns-4 public" data-client-items="[{&quot;art_id&quot;:1584746407,&quot;artist&quot;:&quot;Ry Cooder&quot;,&quot;band_id&quot;:2639093680,&quot;id&quot;:3921183348,&quot;page_url&quot;:&quot;/album/the-prodigal-son&quot;,&quot;title&quot;:&quot;The Prodigal Son&quot;,&quot;type&quot;:&quot;album&quot;},{&quot;art_id&quot;:1728092362,&quot;band_id&quot;:2639093680,&quot;id&quot;:3677669949,&quot;page_url&quot;:&quot;/track/under-my-thumb&quot;,&quot;title&quot;:&quot;Under My Thumb&quot;,&quot;type&quot;:&quot;track&quot;}]">
+          <li data-item-id="album-4261225792"
+              data-band-id="2639093680"
+              class="music-grid-item square first-four"
+              data-bind="css: {'featured': featured()}"
+          >
+            <a href="/album/get-on-board">
+              <div class="art"><img src="https://f4.bcbits.com/img/a0464276499_2.jpg" alt="" /></div>
+              <p class="title">
+                GET ON BOARD
+                <br><span class="artist-override">
+                Taj Mahal &amp; Ry Cooder
+                </span>
+              </p>
+            </a>
+          </li>
+          <li data-item-id="track-1304967261" data-band-id="2639093680" class="music-grid-item square first-four">
+            <a href="/track/ten-commandments-of-vietnam">
+              <div class="art"><img src="https://f4.bcbits.com/img/a3372242331_2.jpg" alt="" /></div>
+              <p class="title">
+                Ten Commandments of Vietnam
+              </p>
+            </a>
+          </li>
+          <li data-item-id="album-2458322812" data-band-id="2639093680" class="music-grid-item square">
+            <a href="/album/chavez-ravine-remastered-version">
+              <p class="title">
+                Chavez Ravine (Remastered Version)
+              </p>
+            </a>
+          </li>
+        </ol>"#;
+        let listing = parse_artist_listing(&page("rycooder.bandcamp.com"), html).unwrap();
+        assert!(!listing.incomplete);
+        let rows: Vec<_> = listing
+            .items
+            .iter()
+            .map(|item| {
+                (
+                    item.kind,
+                    item.id,
+                    item.title.as_str(),
+                    item.artist.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    BandcampItemKind::Album,
+                    4261225792,
+                    "GET ON BOARD",
+                    "Taj Mahal & Ry Cooder"
+                ),
+                (
+                    BandcampItemKind::Track,
+                    1304967261,
+                    "Ten Commandments of Vietnam",
+                    "Ry Cooder"
+                ),
+                (
+                    BandcampItemKind::Album,
+                    2458322812,
+                    "Chavez Ravine (Remastered Version)",
+                    "Ry Cooder"
+                ),
+                (
+                    BandcampItemKind::Album,
+                    3921183348,
+                    "The Prodigal Son",
+                    "Ry Cooder"
+                ),
+                (
+                    BandcampItemKind::Track,
+                    3677669949,
+                    "Under My Thumb",
+                    "Ry Cooder"
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn grid_preserves_distinct_credits_and_uses_explicit_label_flag() {
         let listing = parse_artist_listing(&page("intlanthem.bandcamp.com"), LABEL).unwrap();
         assert!(!listing.is_label);

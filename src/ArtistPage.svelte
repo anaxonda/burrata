@@ -535,6 +535,17 @@
       || /^various(?: artists)?$/i.test(credit.name));
   }
 
+  const agrees = (a: string, b: string | undefined) => {
+    const agreement = compareArtistNames(a, b);
+    return agreement === "canonical" || agreement === "accent-folded";
+  };
+  // Bandcamp storefronts credit collaborations as "A & B"; accept the release when the artist is one named party.
+  function creditNamesArtist(creditName: string, artistName: string | undefined): boolean {
+    if (agrees(creditName, artistName)) return true;
+    return creditName.split(/\s+(?:&|\+|x|and|with|feat\.?|ft\.?|featuring)\s+|\s*[,;/]\s*/iu)
+      .some(part => agrees(part, artistName));
+  }
+
   const combinedReleaseItems = $derived(dedupeReleases([
     ...(releases?.items ?? []).filter(item => {
       const provider = item.release.provider;
@@ -551,10 +562,7 @@
       const items = linkedReleasePages[artistCatalogKey(artist)]?.items ?? [];
       if (artist.provider !== "bandcamp") return items.filter(item => !discogsAppearance(item, artist));
       if (items.some(item => item.label)) return [];
-      return items.filter(item => item.credits.some(credit => {
-        const agreement = compareArtistNames(credit.name, selectedArtist?.name);
-        return agreement === "canonical" || agreement === "accent-folded";
-      }));
+      return items.filter(item => item.credits.some(credit => creditNamesArtist(credit.name, selectedArtist?.name)));
     }),
   ]));
 
@@ -1009,6 +1017,11 @@
     const expected = releaseFilter === "Albums" ? "album" : releaseFilter === "EPs" ? "ep" : "single";
     return type === expected || (!type && (format === expected || format.includes(expected)));
   }
+
+  const hiddenSingleCount = $derived(releaseFilter !== "Albums" ? 0 : new Set(combinedReleaseItems
+    .filter(item => (releaseProvider === "All sources" || item.release.provider === releaseProvider)
+      && (item.primaryType?.toLocaleLowerCase() === "single" || (!item.primaryType && item.format?.toLocaleLowerCase() === "single")))
+    .map(item => normalizeName(item.title))).size);
 
   const releaseGroups = $derived.by(() => {
     const query = normalizeName(releaseQuery);
@@ -2155,6 +2168,7 @@
       {:else if combinedReleaseItems.length}
         <p class="muted catalog-count">{`${releaseGroups.length} ${releaseNoun}${releaseGroups.length === 1 ? "" : "s"}${hasGroupIndex || loadedEditionCount <= releaseGroups.length ? " loaded" : ""}${loadedEditionCount > releaseGroups.length ? ` · ${loadedEditionCount} editions loaded` : ""}`}</p>
       {/if}
+      {#if hiddenSingleCount > 0}<p class="muted singles-hint">{hiddenSingleCount} {hiddenSingleCount === 1 ? "single" : "singles"} not shown · <button class="secondary" onclick={() => { releaseFilter = "Singles"; }}>Show singles</button></p>{/if}
       {#if loadingReleaseOrder}<p class="muted" role="status">Loading remaining releases to order albums…</p>{/if}
       <div class="release-list" class:discography-grid={discographyLayout === "grid"}>{#each releaseGroups as group (group.key)}
         {@const release = selectedEdition(group)}
