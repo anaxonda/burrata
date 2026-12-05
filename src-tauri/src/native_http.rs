@@ -1049,9 +1049,9 @@ mod tests {
             cancel.cancel();
             let _ = release.send(());
             let seek_finished =
-                tokio::time::timeout(Duration::from_secs(10), &mut seek_result).await;
+                tokio::time::timeout(Duration::from_secs(3), &mut seek_result).await;
             let seek_result = seek_finished
-                .expect("cancelled seek did not finish within 10 s after missing handshake")
+                .expect("cancelled seek did not finish within 3 s after missing handshake")
                 .expect("seek worker terminated before reporting its result");
             seek_worker.join().unwrap();
             assert!(
