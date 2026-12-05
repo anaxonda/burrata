@@ -3289,8 +3289,16 @@ async fn resolve_inner(
                 .then(|| start_deezer_release_nomination(
                     acquisition.clone(), effective_track.clone(), cancel.clone(), trace.clone(), deadline,
                 ));
+            // Keep time for a sibling-edition fallback when the album UI attached one.
+            let primary_deadline = if selected.is_none()
+                && !edition_fallback_tracks(&effective_track, &settings, crate::bandcamp::playback_enabled()).is_empty()
+            {
+                playlist_lookup_deadline(exact_deadline)
+            } else {
+                exact_deadline
+            };
             let mut result = resolve_inner_prepared(store, acquisition, &effective_track, selected.clone(), cancel.clone(),
-                settings.clone(), &effective_trace, failed, exact_deadline, attempt_limit).await;
+                settings.clone(), &effective_trace, failed, primary_deadline, attempt_limit).await;
             if exact_youtube_music {
                 if let Some(mut evidence) = trace.startup_evidence.as_ref().and_then(|item| item.lock().ok()) {
                     evidence.exact_failed |= result.is_err();
