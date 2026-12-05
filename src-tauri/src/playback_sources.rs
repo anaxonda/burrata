@@ -2206,13 +2206,15 @@ pub(crate) async fn resolve_candidate_fresh_until(
                 return Err("The stalled playback candidate identity is invalid".into());
             }
             let pinned = source_resolution_is_pinned(track, explicitly_pinned, &settings, true);
-            let mut aliases = if pinned {
+            let exact_own_source = candidate_is_own_provider_source(track, &candidate);
+            let mut aliases = if pinned || exact_own_source {
                 crate::artist_credit_aliases::VerifiedPlaybackArtistAliases::default()
             } else {
                 crate::artist_credit_aliases::cached_verified_playback_artist_aliases(store, track)
             };
             include_candidate_aliases(&mut aliases,track,&candidate,None);
             if !pinned
+                && !exact_own_source
                 && !policy_matching::evaluate_with_options(
                     track,
                     aliases.tracks(),
@@ -2259,7 +2261,7 @@ pub(crate) async fn resolve_candidate_fresh_until(
             }
             bind_linked_soundcloud_provider_id(&mut candidate, &audio);
             include_candidate_aliases(&mut aliases,track,&candidate,Some(&audio));
-            let requires_identity_check = !pinned || candidate.provider == "bandcamp";
+            let requires_identity_check = (!pinned && !exact_own_source) || candidate.provider == "bandcamp";
             if verify_with_playback_alias_context_traced(track, &aliases, &mut candidate, &audio, requires_identity_check, settings.matching_level, store, settings.flexible_matching, Some(&trace)).is_none() {
                 return Err("The refreshed audio source identity does not match this recording".into());
             }
@@ -5122,10 +5124,7 @@ async fn resolve_inner_prepared_ordinary(
     {
         // Give the provider's own source a bounded attempt before discovery.
         // Other saved links keep the existing delayed parallel fallback.
-        let own_source = own_provider_candidate(track, crate::bandcamp::playback_enabled())
-            .is_some_and(|own| {
-                own.provider == linked.provider && own.id == linked.id && own.url == linked.url
-            });
+        let own_source = candidate_is_own_provider_source(track, &linked);
         let linked_deadline = if own_source && deadline.remaining() > Duration::from_secs(4) {
             PlaybackDeadline::at(deadline.cap(deadline.remaining() / 2))
         } else {
@@ -5752,6 +5751,12 @@ fn own_provider_candidate(track: &Track, bandcamp_enabled: bool) -> Option<Candi
         }
         _ => None,
     }
+}
+
+fn candidate_is_own_provider_source(track: &Track, candidate: &Candidate) -> bool {
+    own_provider_candidate(track, crate::bandcamp::playback_enabled()).is_some_and(|own| {
+        own.provider == candidate.provider && own.id == candidate.id && own.url == candidate.url
+    })
 }
 
 fn linked_candidate_for_resolution(
@@ -12988,6 +12993,7 @@ async fn recover_inner(
                 .await
         });
     }
+    let exact_own_source = candidate_is_own_provider_source(track, candidate);
     let mut candidate = candidate.clone();
     // Use the same bounded, exact-video AAC resolver that starts explicit
     // YouTube playback. A stall must not force an otherwise working source
@@ -13032,14 +13038,15 @@ async fn recover_inner(
         );
     }
     bind_linked_soundcloud_provider_id(&mut candidate, &audio);
-    let mut aliases = if pinned {
+    let mut aliases = if pinned || exact_own_source {
         crate::artist_credit_aliases::VerifiedPlaybackArtistAliases::default()
     } else {
         crate::artist_credit_aliases::cached_verified_playback_artist_aliases(store, track)
     };
     include_candidate_aliases(&mut aliases, track, &candidate, Some(&audio));
     let _ = trace.await_spotify_track_role_context(track).await;
-    let requires_identity_check = !pinned || candidate.provider == "bandcamp";
+    let requires_identity_check =
+        (!pinned && !exact_own_source) || candidate.provider == "bandcamp";
     let proof = verify_with_playback_alias_context_traced(
         track,
         &aliases,
@@ -13384,6 +13391,8 @@ mod tests {
         const TITLE: &str = "Goran Bregović - Scena Đurđevdana na rijeci - (audio) - 1988";
         const LIVE_VIDEO: &str = "_yer-9MCQG0";
         const LIVE_WATCH: &str = "https://www.youtube.com/watch?v=_yer-9MCQG0";
+        const ORCHESTRA_VIDEO: &str = "5aSyaXdU-mk";
+        const ORCHESTRA_WATCH: &str = "https://www.youtube.com/watch?v=5aSyaXdU-mk";
         let playlist = Track {
             id: format!("youtube:{VIDEO}"),
             provider: "youtube".into(),
@@ -13419,11 +13428,25 @@ mod tests {
             }),
             ..Track::default()
         };
+        let saved_orchestra = Track {
+            id: format!("youtube:{ORCHESTRA_VIDEO}"),
+            provider_id: ORCHESTRA_VIDEO.into(),
+            title: "Ederlezi (LIVE Orchestra Version – 2007)".into(),
+            source_url: ORCHESTRA_WATCH.into(),
+            ..saved_live_search.clone()
+        };
         for (track, watch, resolved_id, resolved_title, succeeds) in [
             (playlist, WATCH, VIDEO, TITLE, true),
             (sparse_playlist.clone(), WATCH, VIDEO, TITLE, true),
             (sparse_playlist, WATCH, "AAAAAAAAAAA", TITLE, false),
             (saved_live_search, LIVE_WATCH, LIVE_VIDEO, "Ederlezi", true),
+            (
+                saved_orchestra,
+                ORCHESTRA_WATCH,
+                ORCHESTRA_VIDEO,
+                "Ederlezi",
+                true,
+            ),
         ] {
             assert!(
                 track.artist.is_empty() && track.album.as_deref().unwrap_or_default().is_empty()
@@ -13481,7 +13504,7 @@ mod tests {
                 &manager,
                 &track,
                 None,
-                cancel,
+                cancel.clone(),
                 settings,
                 &trace,
                 &[],
@@ -13491,7 +13514,7 @@ mod tests {
             ))
             .await;
             assert_eq!(fixture.extractions.load(Ordering::SeqCst), 1);
-            let events = events.lock().unwrap();
+            let events = events.lock().unwrap().clone();
             let extract = events
                 .iter()
                 .position(|event| event["phase"] == "extract_and_validate_start")
@@ -13502,9 +13525,36 @@ mod tests {
                 .position(|event| event["phase"] == "search_start");
             if succeeds {
                 let source = result.unwrap();
-                assert_eq!(source.candidate.unwrap().id, track.id);
+                let candidate = source.candidate.unwrap();
+                assert_eq!(candidate.id, track.id);
                 assert_eq!(fixture.validations.load(Ordering::SeqCst), 1);
                 assert!(search.is_none());
+                if resolved_id == ORCHESTRA_VIDEO {
+                    let recovered = recover_with_trace_context_until(
+                        &store,
+                        &manager,
+                        &track,
+                        &candidate,
+                        false,
+                        cancel.clone(),
+                        None,
+                        None,
+                        None,
+                        deadline,
+                        true,
+                    )
+                    .await
+                    .expect("native refresh must keep the exact saved video");
+                    assert_eq!(recovered.candidate.unwrap().id, track.id);
+                    let refreshed = resolve_candidate_fresh_until(
+                        &store, &manager, &track, candidate, false, cancel, 1, deadline, false,
+                    )
+                    .await
+                    .expect("WebView refresh must keep the exact saved video");
+                    assert_eq!(refreshed.candidate.unwrap().id, track.id);
+                    assert_eq!(fixture.extractions.load(Ordering::SeqCst), 3);
+                    assert_eq!(fixture.validations.load(Ordering::SeqCst), 3);
+                }
             } else {
                 assert!(result.is_err());
                 assert_eq!(fixture.validations.load(Ordering::SeqCst), 0);
