@@ -839,6 +839,7 @@ fn parse_artist_page(
     let profile = ArtistProfile {
         artist: artist_row.clone(),
         biography_source: biography.as_ref().map(|_| "YouTube Music".to_owned()),
+        biography_entities: Default::default(),
         biography,
         image_url,
         genres: Vec::new(),

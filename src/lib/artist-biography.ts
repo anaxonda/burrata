@@ -1,4 +1,11 @@
-export type BiographySegment = { text: string; url?: string };
+export type BiographySegment = { text: string; url?: string; artist?: { provider: "discogs"; id: string } };
+/** Resolved Discogs ID references keyed like "a104680" (kind letter + id). */
+export type BiographyEntities = Record<string, string>;
+
+/** Discogs disambiguates same-name artists with a numeric suffix, e.g. "Herb Alpert (2)". */
+export function cleanDiscogsName(name: string): string {
+  return name.replace(/\s+\(\d+\)\s*$/, "").trim();
+}
 
 function safeUrl(value: string): string | undefined {
   try {
@@ -7,23 +14,23 @@ function safeUrl(value: string): string | undefined {
   } catch { return undefined; }
 }
 
-function push(result: BiographySegment[], text: string, url?: string) {
+function push(result: BiographySegment[], text: string, url?: string, artist?: BiographySegment["artist"]) {
   if (!text) return;
   const last = result[result.length - 1];
-  if (last && last.url === url) last.text += text;
-  else result.push({text, ...(url ? {url} : {})});
+  if (last && last.url === url && !last.artist && !artist) last.text += text;
+  else result.push({text, ...(url ? {url} : {}), ...(artist ? {artist} : {})});
 }
 
 /** Render provider text as text and explicitly validated links, never HTML. */
-export function biographySegments(text: string, source?: string | null): BiographySegment[] {
+export function biographySegments(text: string, source?: string | null, entities?: BiographyEntities | null): BiographySegment[] {
   const normalized = text.replace(/\r\n?|\u240d\n?/g, "\n");
   const provider = source?.trim().toLowerCase();
-  if (provider === "discogs") return discogsSegments(normalized);
+  if (provider === "discogs") return discogsSegments(normalized, entities ?? undefined);
   if ((provider === "monochrome" || provider === "last.fm") && /<\/?(?:p|br|a|b|strong|i|em|div|span|ul|ol|li|h[1-6]|script|style)\b|&(?:amp|lt|gt|quot|apos|nbsp|#\d+|#x[\da-f]+);/i.test(normalized) && typeof document !== "undefined") return htmlSegments(normalized);
   return normalized ? [{text:normalized}] : [];
 }
 
-function discogsSegments(text: string): BiographySegment[] {
+function discogsSegments(text: string, resolved?: BiographyEntities): BiographySegment[] {
   const result: BiographySegment[] = [];
   const tokens = /\[url(?:=([^\]\r\n]+))?\]([\s\S]*?)\[\/url\]|\[([arml])(\d+)\]|\[([arml])=([^\]\r\n]+)\]|\[\/?(?:b|i|u|s|quote)\]/gi;
   const entities: Record<string, [string, string]> = {a:["artist","Artist on Discogs"],r:["release","Release on Discogs"],m:["master","Release on Discogs"],l:["label","Label on Discogs"]};
@@ -32,11 +39,13 @@ function discogsSegments(text: string): BiographySegment[] {
     push(result, text.slice(position, match.index));
     if (match[2] !== undefined) {
       // Nested formatting is rendered as text inside a single safe link.
-      const label = discogsSegments(match[2]).map(segment => segment.text).join("");
+      const label = discogsSegments(match[2], resolved).map(segment => segment.text).join("");
       push(result, label, safeUrl(match[1] ?? label));
     } else if (match[3]) {
-      const [path, label] = entities[match[3].toLowerCase()];
-      push(result, label, `https://www.discogs.com/${path}/${match[4]}`);
+      const kind = match[3].toLowerCase(), [path, fallback] = entities[kind];
+      const known = resolved?.[`${kind}${match[4]}`];
+      const name = typeof known === "string" ? cleanDiscogsName(known) : "";
+      push(result, name || fallback, `https://www.discogs.com/${path}/${match[4]}`, kind === "a" && name ? {provider: "discogs", id: match[4]} : undefined);
     } else if (match[5]) {
       const name = match[6].trim(), kind = entities[match[5].toLowerCase()][0];
       if (name) {

@@ -191,6 +191,7 @@ fn cache_listing(
         },
         biography: None,
         biography_source: None,
+        biography_entities: Default::default(),
         image_url: None,
         genres: Vec::new(),
         tags: Vec::new(),

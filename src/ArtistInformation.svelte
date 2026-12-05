@@ -17,7 +17,7 @@
   const identity = $derived(JSON.stringify([track.id, track.artist, track.title, track.isrc ?? "",
     (track.provenance as {radioMetadata?: {identifiers?: {isrc?: unknown}}} | null)?.radioMetadata?.identifiers?.isrc ?? ""]));
   const wikipediaSource = $derived(profile?.biographySource === "Wikipedia" ? profile.links.find(link => link.provider === "wikipedia" && link.label === "Wikipedia biography")?.url : undefined);
-  const biography = $derived(biographySegments(profile?.biography ?? "", profile?.biographySource));
+  const biography = $derived(biographySegments(profile?.biography ?? "", profile?.biographySource, profile?.biographyEntities));
   $effect(() => {
     identity;
     const current = untrack(() => track);
@@ -34,7 +34,7 @@
   <h2>About the artist</h2>
   {#if profile?.imageUrl}<div class="portrait"><ArtworkImage urls={[profile.imageUrl]} /></div>{/if}
   <button class="artist-name" onclick={browse}>{profile?.artist.name ?? (track.artist || featuredArtist || "Find artist")}</button>
-  {#if biography.length}<p class:clamped={!expanded}>{#each biography as segment}{#if segment.url}<button class="biography-link" onclick={() => void call("open_external_url", { url: segment.url })}>{segment.text}</button>{:else}{segment.text}{/if}{/each}</p><button class="subtle" onclick={() => expanded = !expanded}>{expanded ? "Show less" : "Read more"}</button>{#if profile?.biographySource}<small class="attribution">{#if wikipediaSource}<button class="source" onclick={() => void call("open_external_url", { url: wikipediaSource })}>Wikipedia ↗</button> · <button class="source" onclick={() => void call("open_external_url", { url: "https://creativecommons.org/licenses/by-sa/4.0/" })}>CC BY-SA ↗</button>{:else}{profile.biographySource}{/if}</small>{/if}
+  {#if biography.length}<p class:clamped={!expanded}>{#each biography as segment}{#if segment.artist && onArtistRef}<button class="biography-link" onclick={() => onArtistRef(segment.artist!)}>{segment.text}</button>{:else if segment.url}<button class="biography-link" onclick={() => void call("open_external_url", { url: segment.url })}>{segment.text}</button>{:else}{segment.text}{/if}{/each}</p><button class="subtle" onclick={() => expanded = !expanded}>{expanded ? "Show less" : "Read more"}</button>{#if profile?.biographySource}<small class="attribution">{#if wikipediaSource}<button class="source" onclick={() => void call("open_external_url", { url: wikipediaSource })}>Wikipedia ↗</button> · <button class="source" onclick={() => void call("open_external_url", { url: "https://creativecommons.org/licenses/by-sa/4.0/" })}>CC BY-SA ↗</button>{:else}{profile.biographySource}{/if}</small>{/if}
   {:else if featuredArtist}<p>Featured artist from the video title.</p>
   {:else}<p>{loading ? "Loading artist information…" : "Artist information is not available for this recording."}</p>{/if}
   <button class="browse" onclick={browse}>Browse artist</button>
