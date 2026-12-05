@@ -2883,6 +2883,25 @@ async fn get_artist_profile(
         .map_err(|message| artist_profile_error(&artist.provider, message))
 }
 #[tauri::command]
+async fn resolve_artist_biography_entities(
+    state: State<'_, AppState>,
+    discogs_artist_id: String,
+    request_id: Option<String>,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    state
+        .provider_reads
+        .run(request_id, || async {
+            state
+                .artists
+                .resolve_artist_biography_entities(
+                    &discogs_artist_id,
+                    &artist_catalog_credentials(&state, "discogs").await?,
+                )
+                .await
+        })
+        .await
+}
+#[tauri::command]
 async fn get_artist_releases(
     state: State<'_, AppState>,
     artist: artists::ArtistRef,
@@ -11720,7 +11739,7 @@ pub fn run() {
             open_external_url
             ,get_connections, save_connections, test_connections, get_managed_slskd_download_settings, save_managed_slskd_download_settings, get_slskd_shares, rescan_slskd_shares, add_managed_slskd_share, remove_managed_slskd_share, translate_current_track_lyrics, lookup_media_context,
             start_slskd_search, get_slskd_search, cancel_slskd_search,
-            search_artists, search_albums, resolve_track_album, get_cached_track_album, remember_track_album_choice, verify_spotify_album_membership, get_artist_artwork, get_lastfm_top_track_artwork, cached_spotify_artist_ref, resolve_bandcamp_artist_alias, get_artist_profile, get_artist_releases, get_artist_discography, get_release_editions, get_release_tracks, save_library_tracks,
+            search_artists, search_albums, resolve_track_album, get_cached_track_album, remember_track_album_choice, verify_spotify_album_membership, get_artist_artwork, get_lastfm_top_track_artwork, cached_spotify_artist_ref, resolve_bandcamp_artist_alias, get_artist_profile, resolve_artist_biography_entities, get_artist_releases, get_artist_discography, get_release_editions, get_release_tracks, save_library_tracks,
             get_artist_tracks, get_artist_top_tracks, set_now_playing_fullscreen, get_artist_collaborations, get_musicbrainz_recording_credits, resolve_classical_work_composer, resolve_recording_metadata,
             list_directory_browser_roots, list_directory_browser_children, choose_directory_browser_root, add_directory_browser_root, remove_directory_browser_root, browse_directory_browser, start_directory_browser_sort_availability, get_directory_browser_sort_availability, cancel_directory_browser_sort_availability, start_directory_browser_scan, get_directory_browser_scan, cancel_directory_browser_scan,
             import_onetagger_discogs, list_local_playlists, import_local_playlist,

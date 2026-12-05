@@ -2,7 +2,8 @@
   import { untrack } from "svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
   import { call } from "./lib/api";
-  import { biographySegments } from "./lib/artist-biography";
+  import { biographySegments, type BiographyEntities } from "./lib/artist-biography";
+  import { biographyResolutionId, mergeBiographyEntities, resolveBiographyEntities } from "./lib/artist-biography-entities";
   import type { ArtistProfile, ArtistRef } from "./lib/artist-types";
   import type { Track } from "./lib/types";
   import { youtubeFeaturedArtist } from "./lib/track-display";
@@ -17,7 +18,18 @@
   const identity = $derived(JSON.stringify([track.id, track.artist, track.title, track.isrc ?? "",
     (track.provenance as {radioMetadata?: {identifiers?: {isrc?: unknown}}} | null)?.radioMetadata?.identifiers?.isrc ?? ""]));
   const wikipediaSource = $derived(profile?.biographySource === "Wikipedia" ? profile.links.find(link => link.provider === "wikipedia" && link.label === "Wikipedia biography")?.url : undefined);
-  const biography = $derived(biographySegments(profile?.biography ?? "", profile?.biographySource, profile?.biographyEntities));
+  const resolutionId = $derived(biographyResolutionId(profile));
+  let resolved = $state<{id: string; names: BiographyEntities} | null>(null);
+  const biography = $derived(biographySegments(profile?.biography ?? "", profile?.biographySource,
+    mergeBiographyEntities(profile?.biographyEntities, resolved && resolved.id === resolutionId ? resolved.names : null)));
+  $effect(() => {
+    const id = resolutionId;
+    if (!id) return;
+    let current = true;
+    void resolveBiographyEntities(id, discogsArtistId => call<BiographyEntities>("resolve_artist_biography_entities", {discogsArtistId}), () => current)
+      .then(names => {if (names && current) resolved = {id, names};});
+    return () => {current = false;};
+  });
   $effect(() => {
     identity;
     const current = untrack(() => track);

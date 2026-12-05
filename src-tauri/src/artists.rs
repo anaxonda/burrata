@@ -728,37 +728,53 @@ impl ArtistService {
         })
     }
 
-    /// Resolve ID-only Discogs references in a biography to display names.
-    /// Embedded members/groups/aliases come first, then cached or rate-limited
-    /// lookups under a short total budget; unresolved IDs are simply omitted so
-    /// the page shows the generic label. Completed lookups are cached, so later
-    /// loads fill in whatever the budget cut off.
-    async fn resolve_discogs_biography_entities(
+    /// Names for ID-only Discogs references that are available without any
+    /// network request: embedded members/groups/aliases plus cached lookups.
+    /// Returns the resolved map and the references still needing a lookup.
+    fn cached_discogs_biography_entities(
         &self,
         text: &str,
         data: &Value,
-        token: &str,
-    ) -> BTreeMap<String, String> {
-        let embedded = embedded_discogs_names(data);
-        let mut resolved = BTreeMap::new();
-        let mut pending: Vec<(char, String)> = Vec::new();
-        for (kind, id) in discogs_profile_refs(text, DISCOGS_BIOGRAPHY_REFERENCE_CAP) {
-            let key = format!("{kind}{id}");
-            match embedded.get(&key) {
-                Some(name) => {
-                    resolved.insert(key, name.clone());
-                }
-                None => pending.push((kind, id)),
-            }
+    ) -> (BTreeMap<String, String>, Vec<(char, String)>) {
+        fill_discogs_biography_entities(text, data, |namespace, id| {
+            self.store.get_provider_cache(namespace, id).ok().flatten()
+        })
+    }
+
+    /// Resolve the remaining ID-only Discogs references of an artist's
+    /// biography over the network (rate limited, capped, cached) under a
+    /// bounded total budget. Runs off the profile load path.
+    pub async fn resolve_artist_biography_entities(
+        &self,
+        discogs_artist_id: &str,
+        credentials: &ArtistCredentials,
+    ) -> Result<BTreeMap<String, String>, String> {
+        if discogs_artist_id.is_empty()
+            || discogs_artist_id.len() > 20
+            || !discogs_artist_id.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return Err("Invalid Discogs artist identity".into());
         }
-        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        let token = credentials
+            .discogs_token
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or("Connect a Discogs token to resolve biography names")?;
+        let data = self
+            .discogs_json(
+                &format!("artists/{discogs_artist_id}"),
+                &[],
+                "artists.profile.discogs",
+                discogs_artist_id,
+                PROFILE_TTL,
+                token,
+            )
+            .await?;
+        let text = data["profile"].as_str().unwrap_or_default();
+        let (mut resolved, pending) = self.cached_discogs_biography_entities(text, &data);
+        let _ = tokio::time::timeout(Duration::from_secs(8), async {
             for (kind, id) in &pending {
-                let (path, namespace, field) = match *kind {
-                    'a' => ("artists", "artists.entity.discogs.artist", "name"),
-                    'r' => ("releases", "artists.entity.discogs.release", "title"),
-                    'm' => ("masters", "artists.entity.discogs.master", "title"),
-                    _ => ("labels", "artists.entity.discogs.label", "name"),
-                };
+                let (path, namespace, field) = discogs_entity_lookup(*kind);
                 match self
                     .discogs_json(
                         &format!("{path}/{id}"),
@@ -795,7 +811,7 @@ impl ArtistService {
             }
         })
         .await;
-        resolved
+        Ok(resolved)
     }
 
     async fn discogs_json(
@@ -2246,9 +2262,7 @@ impl ArtistService {
                 .filter(|value| !value.trim().is_empty()),
         ) {
             if biography_source.as_deref() == Some("Discogs") {
-                biography_entities = self
-                    .resolve_discogs_biography_entities(text, data, token)
-                    .await;
+                biography_entities = self.cached_discogs_biography_entities(text, data).0;
             }
         }
         let releases = self
@@ -7511,6 +7525,46 @@ fn clean_discogs_display_name(name: &str) -> String {
     trimmed.to_owned()
 }
 
+/// Discogs lookup path, provider-cache namespace and display field per reference kind.
+fn discogs_entity_lookup(kind: char) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        'a' => ("artists", "artists.entity.discogs.artist", "name"),
+        'r' => ("releases", "artists.entity.discogs.release", "title"),
+        'm' => ("masters", "artists.entity.discogs.master", "title"),
+        _ => ("labels", "artists.entity.discogs.label", "name"),
+    }
+}
+
+/// Split a biography's ID references into names known without the network
+/// (embedded relations, then `cache(namespace, id)`) and those still pending.
+fn fill_discogs_biography_entities(
+    text: &str,
+    data: &Value,
+    cache: impl Fn(&str, &str) -> Option<Value>,
+) -> (BTreeMap<String, String>, Vec<(char, String)>) {
+    let embedded = embedded_discogs_names(data);
+    let mut resolved = BTreeMap::new();
+    let mut pending = Vec::new();
+    for (kind, id) in discogs_profile_refs(text, DISCOGS_BIOGRAPHY_REFERENCE_CAP) {
+        let key = format!("{kind}{id}");
+        if let Some(name) = embedded.get(&key) {
+            resolved.insert(key, name.clone());
+            continue;
+        }
+        let (_, namespace, field) = discogs_entity_lookup(kind);
+        match cache(namespace, &id)
+            .and_then(|value| value[field].as_str().map(clean_discogs_display_name))
+            .filter(|name| !name.is_empty())
+        {
+            Some(name) => {
+                resolved.insert(key, name);
+            }
+            None => pending.push((kind, id)),
+        }
+    }
+    (resolved, pending)
+}
+
 /// Collect unique ID-only references like `[a104680]`, `[r1]`, `[m2]`, `[l3]`
 /// in first-seen order, at most `cap` of them.
 fn discogs_profile_refs(text: &str, cap: usize) -> Vec<(char, String)> {
@@ -8373,6 +8427,32 @@ mod tests {
         assert_eq!(names.get("a2").map(String::as_str), Some("Tijuana Brass"));
         assert_eq!(names.get("a3").map(String::as_str), Some("Dick Holler"));
         assert_eq!(names.len(), 4);
+    }
+
+    #[test]
+    fn cache_only_biography_fill_uses_embedded_and_cached_names_without_network() {
+        let data = json!({"id": 1, "name": "Self", "groups": [{"id": 2, "name": "Group (2)"}]});
+        let text = "[a2] with [a9], [r5], [l7] and [m8].";
+        let (resolved, pending) =
+            fill_discogs_biography_entities(text, &data, |namespace, id| match (namespace, id) {
+                ("artists.entity.discogs.artist", "9") => {
+                    Some(json!({"name": "Cached Artist (3)"}))
+                }
+                ("artists.entity.discogs.release", "5") => Some(json!({"title": "Cached Release"})),
+                ("artists.entity.discogs.label", "7") => Some(json!({"unresolved": true})),
+                _ => None,
+            });
+        assert_eq!(resolved.get("a2").map(String::as_str), Some("Group"));
+        assert_eq!(
+            resolved.get("a9").map(String::as_str),
+            Some("Cached Artist")
+        );
+        assert_eq!(
+            resolved.get("r5").map(String::as_str),
+            Some("Cached Release")
+        );
+        assert_eq!(resolved.len(), 3);
+        assert_eq!(pending, vec![('l', "7".to_owned()), ('m', "8".to_owned())]);
     }
 
     #[tokio::test]
