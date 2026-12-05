@@ -3317,7 +3317,7 @@ async fn resolve_inner(
                     // user policy; the failed video is no longer a pinned link.
                     trace.event("youtube_music_policy_alternative_start", "youtube", json!({}));
                     let alternate = Box::pin(resolve_inner_prepared(store, acquisition, &request, None,
-                        cancel.clone(), settings.clone(), &effective_trace, failed, deadline, attempt_limit)).await;
+                        cancel.clone(), settings.clone(), &effective_trace, &exclusions, deadline, attempt_limit)).await;
                     let accepted = alternate.as_ref().is_ok_and(|source| youtube_music_verified_policy_alternative(source, &settings));
                     trace.event("youtube_music_policy_alternative_end", "youtube", json!({"accepted":accepted}));
                     if accepted {
@@ -5120,27 +5120,38 @@ async fn resolve_inner_prepared_ordinary(
     if let Some(linked) =
         implicit_link.or_else(|| catalog_video.as_ref().map(|link| link.candidate(track)))
     {
-        // A saved link gets the first half of the operation to resolve. At that
-        // boundary, start ordinary source resolution but leave the linked
-        // attempt alive against the same overall deadline.
+        // Give the provider's own source a bounded attempt before discovery.
+        // Other saved links keep the existing delayed parallel fallback.
+        let own_source = own_provider_candidate(track, crate::bandcamp::playback_enabled())
+            .is_some_and(|own| {
+                own.provider == linked.provider && own.id == linked.id && own.url == linked.url
+            });
+        let linked_deadline = if own_source && deadline.remaining() > Duration::from_secs(4) {
+            PlaybackDeadline::at(deadline.cap(deadline.remaining() / 2))
+        } else {
+            deadline
+        };
         let fallback_failed = failed_with_excluded_candidate(failed, &linked);
         let linked_provider = linked.provider.clone();
         let linked_id = linked.id.clone();
         let (branch_stop, branch_cancel) = watch::channel(false);
         let linked_primary = async {
-            let result = Box::pin(resolve_serial(
-                store,
-                acquisition,
-                track,
-                Some(linked),
-                branch_cancel.clone(),
-                settings.clone(),
-                trace,
-                failed,
-                deadline,
-                attempt_limit,
-                alias_pass,
-            ))
+            let result = within_shared_deadline(
+                linked_deadline,
+                Box::pin(resolve_serial(
+                    store,
+                    acquisition,
+                    track,
+                    Some(linked),
+                    branch_cancel.clone(),
+                    settings.clone(),
+                    trace,
+                    failed,
+                    linked_deadline,
+                    attempt_limit,
+                    alias_pass,
+                )),
+            )
             .await;
             let result = result.and_then(|source| {
                 if let Some(link) = &catalog_video {
@@ -5172,9 +5183,8 @@ async fn resolve_inner_prepared_ordinary(
             }
             result
         };
-        let start_after = settings
-            .streaming_fallback_enabled
-            .then(|| deadline.remaining() / 2);
+        let start_after =
+            (!own_source && settings.streaming_fallback_enabled).then(|| deadline.remaining() / 2);
         let linked_result = tokio::select! {
             biased;
             _ = wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
@@ -5699,17 +5709,68 @@ fn catalog_source_replaceable(track: &Track) -> bool {
         && track.provenance["sourceKind"].as_str() != Some("youtubeRadio")
 }
 
+// Provider-native rows have a stronger locator than an optional saved page.
+// Never promote a catalog/import ID or a manually overridden URL to this path.
+fn own_provider_candidate(track: &Track, bandcamp_enabled: bool) -> Option<Candidate> {
+    if track.playback_range.is_some()
+        || track.provenance["browserImport"] == true
+        || track.provenance["available"] == false
+        || track.provenance["manualFields"]["sourceUrl"] == true
+        || track.provenance["playbackMode"] == "lookup"
+            && (track.provenance["manualFields"]["playbackMode"] == true
+                || track.provenance["sourceKind"] == "audioSearch")
+        || track.id.split_once(':') != Some((track.provider.as_str(), track.provider_id.as_str()))
+    {
+        return None;
+    }
+    match track.provider.as_str() {
+        "youtube" => {
+            // Ordinary YouTube playlist rows may have no usable watch URL.
+            // Leave typed YouTube Music album selections and their alternate
+            // passes on their existing route.
+            let raw_id = acquisition::youtube_video_id(&track.source_url);
+            let url = if raw_id.as_deref() == Some(track.provider_id.as_str()) {
+                track.source_url.clone()
+            } else if track.provenance["remotePlaylist"] == true
+                && track.provenance["catalogProvider"].is_null()
+                && track.provenance["albumBrowseId"].is_null()
+            {
+                format!("https://www.youtube.com/watch?v={}", track.provider_id)
+            } else {
+                return None;
+            };
+            linked_candidate_from_url(track, &url, bandcamp_enabled)
+                .filter(|candidate| candidate.id == track.id)
+        }
+        "soundcloud" if valid_soundcloud_provider_id(&track.provider_id) => {
+            let mut candidate =
+                linked_candidate_from_url(track, &track.source_url, bandcamp_enabled)?;
+            if candidate.provider != "soundcloud" {
+                return None;
+            }
+            candidate.id = track.id.clone();
+            Some(candidate)
+        }
+        "monochrome" => linked_candidate_from_url(track, &track.source_url, bandcamp_enabled)
+            .filter(|candidate| candidate.provider == track.provider && candidate.id == track.id),
+        _ => None,
+    }
+}
+
 fn linked_candidate_for_resolution(
     track: &Track,
     failed: &[FailedPlaybackCandidate],
     settings: &Settings,
     pinned: bool,
 ) -> Option<Candidate> {
-    let candidate = linked_candidate(track)?;
+    let own = own_provider_candidate(track, crate::bandcamp::playback_enabled());
+    let own_source = own.is_some();
+    let candidate = own.or_else(|| linked_candidate(track))?;
     // Preserve explicitly chosen uploads. An automatic Monochrome link only
     // gets priority when Monochrome is the preferred streaming provider.
     if candidate.provider == "monochrome"
         && !pinned
+        && !own_source
         && settings.preferred_streaming_source != "monochrome"
     {
         return None;
@@ -5726,9 +5787,13 @@ fn implicit_first_candidate(
     settings: &Settings,
     failed: &[FailedPlaybackCandidate],
 ) -> Option<Candidate> {
-    if source_resolution_is_pinned(track, selected, settings, true)
-        || overrides_import_url(track, settings)
-    {
+    if source_resolution_is_pinned(track, selected, settings, true) {
+        return None;
+    }
+    if let Some(own) = own_provider_candidate(track, crate::bandcamp::playback_enabled()) {
+        return (!candidate_failed(&own, failed)).then_some(own);
+    }
+    if overrides_import_url(track, settings) {
         return None;
     }
     linked_candidate_for_resolution(track, failed, settings, false)
@@ -13295,6 +13360,144 @@ pub(crate) fn linked_candidate_from_url(
 #[cfg(test)]
 mod tests {
     include!("explicit_preview_transport_tests.rs");
+
+    #[test]
+    fn direct_source_requires_provider_binding_and_preserves_manual_source_policy() {
+        let mut track = Track {
+            id: "soundcloud:12345".into(),
+            provider: "soundcloud".into(),
+            provider_id: "12345".into(),
+            source_url: "https://soundcloud.com/artist/track".into(),
+            ..Track::default()
+        };
+        let candidate = own_provider_candidate(&track, false).unwrap();
+        assert_eq!(candidate.id, track.id);
+        assert_eq!(candidate.url, track.source_url);
+        track.provenance = json!({"playbackMode":"lookup","manualFields":{"playbackMode":true}});
+        assert!(own_provider_candidate(&track, false).is_none());
+        track.provenance = json!({});
+        track.id = "import:12345".into();
+        assert!(own_provider_candidate(&track, false).is_none());
+    }
+
+    #[tokio::test]
+    async fn direct_source_sparse_youtube_playlist_resolves_before_empty_search_cache() {
+        use std::sync::atomic::Ordering;
+
+        const VIDEO: &str = "cJYHlpxz-l8";
+        const WATCH: &str = "https://www.youtube.com/watch?v=cJYHlpxz-l8";
+        const TITLE: &str = "Goran Bregović - Scena Đurđevdana na rijeci - (audio) - 1988";
+        for (source_url, resolved_id, succeeds) in [
+            (WATCH, VIDEO, true),
+            ("", VIDEO, true),
+            ("", "AAAAAAAAAAA", false),
+        ] {
+            let track = Track {
+                id: format!("youtube:{VIDEO}"),
+                provider: "youtube".into(),
+                provider_id: VIDEO.into(),
+                title: TITLE.into(),
+                album: Some(String::new()),
+                source_url: source_url.into(),
+                duration_seconds: Some(296.0),
+                provenance: json!({
+                    "channelName": "Goran Bregovic",
+                    "remotePlaylist": true,
+                    "available": true,
+                    "position": 1
+                }),
+                ..Track::default()
+            };
+            assert!(
+                track.artist.is_empty() && track.album.as_deref().unwrap_or_default().is_empty()
+            );
+            let directory = tempfile::tempdir().unwrap();
+            let store =
+                Arc::new(Store::open(&directory.path().join("direct-source.sqlite")).unwrap());
+            let mut settings = store.settings().unwrap();
+            settings.preferred_streaming_source = "youtube".into();
+            settings.streaming_fallback_enabled = false;
+            // Keep the fixture on the injected extractor, even if experiments are enabled.
+            settings.yt_dlp_path = "/unused-direct-source-fixture".into();
+            store.save_settings(&settings).unwrap();
+            let deadline = PlaybackDeadline::after(Duration::from_secs(20));
+            let fixture = Arc::new(acquisition::RecoveryAcquisitionFixture {
+                audio: acquisition::PreviewAudio {
+                    url: "https://fixture.invalid/goran.webm".into(),
+                    mime_type: "audio/webm".into(),
+                    codec: None,
+                    bitrate_kbps: None,
+                    duration_seconds: Some(296.0),
+                    source_metadata: None,
+                    resolved_title: Some(TITLE.into()),
+                    resolved_provider_id: Some(resolved_id.into()),
+                    chapters: None,
+                    selected_format_id: None,
+                    selected_format_has_video: false,
+                    expected_content_length: None,
+                    provider_session: None,
+                    headers: vec![],
+                },
+                roles: None,
+                request: track.clone(),
+                deadline: deadline.instant(),
+                allow_earlier_deadline: true,
+                role_reads: Default::default(),
+                extractions: Default::default(),
+                validations: Default::default(),
+                hold_extraction: false,
+                extraction_started: Default::default(),
+            });
+            let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
+            let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
+                .with_recovery_fixture_for_test(fixture.clone());
+            manager
+                .seed_empty_playback_search_for_test(&track, &settings)
+                .await;
+            let events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+            let sink = events.clone();
+            let trace = SourceTrace::new(None, None, None)
+                .with_test_sink(Arc::new(move |event| sink.lock().unwrap().push(event)));
+            let (_tx, cancel) = watch::channel(false);
+            let result = Box::pin(resolve_inner_prepared_ordinary(
+                &store,
+                &manager,
+                &track,
+                None,
+                cancel,
+                settings,
+                &trace,
+                &[],
+                deadline,
+                2,
+                &AliasResolutionPass::default(),
+            ))
+            .await;
+            assert_eq!(fixture.extractions.load(Ordering::SeqCst), 1);
+            let events = events.lock().unwrap();
+            let extract = events
+                .iter()
+                .position(|event| event["phase"] == "extract_and_validate_start")
+                .unwrap();
+            assert_eq!(events[extract]["details"]["sourcePageUrl"], WATCH);
+            let search = events
+                .iter()
+                .position(|event| event["phase"] == "search_start");
+            if succeeds {
+                let source = result.unwrap();
+                assert_eq!(source.candidate.unwrap().id, track.id);
+                assert_eq!(fixture.validations.load(Ordering::SeqCst), 1);
+                assert!(search.is_none());
+            } else {
+                assert!(result.is_err());
+                assert_eq!(fixture.validations.load(Ordering::SeqCst), 0);
+                assert!(search.unwrap() > extract);
+                assert!(events.iter().any(|event| event["phase"]
+                    == "playback_candidate_search_cache_hit"
+                    && event["details"]["resultCount"] == 0));
+            }
+        }
+    }
 
     #[test]
     fn catalog_placeholders_require_evidence_but_unknown_can_name_a_song() {
