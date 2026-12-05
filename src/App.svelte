@@ -169,6 +169,7 @@
   import { visibleLyricsTrack as makeVisibleLyricsTrack, lyricsTrackWithPlaybackDuration } from "./lib/lyrics-request";
   import { autoplayTrackWithLibraryMetadata, createAutoplayMetadataLookup } from "./lib/autoplay-track-metadata";
   import { ALBUM_LOOKUP_PENDING, albumHint, albumLookupArtist, directCatalogAlbumTarget, freshSpotifyAlbumContext, normalizeArtistLookup, trackAlbumTarget, youtubeMusicArtist, exactYouTubeMusicTrack, type TrackAlbumTarget } from "./lib/album-navigation";
+  import { canonicalArtist, dropDuplicateArtistRoute, sameArtistPage } from "./lib/canonical-artist";
   import { canBrowseArtistCredit as canBrowseArtistCreditForSources, completeSpotifyTrackCredits, composerArtistNameMatches, exactSpotifyArtistCandidates, isSpotifyTrackId, resolveSpotifyTrackCredits, savedAlbumArtistRef, singleCatalogCreditedArtist, type SpotifyTrackArtistRef } from "./lib/artist-navigation";
   import { playbackOperationTrace, type PlaybackOperationTrace } from "./lib/native-playback";
 import { isCurrentLiveBpmEstimate, isCurrentLiveKeyEstimate } from "./lib/live-bpm";
@@ -6292,6 +6293,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
   setContext<(artist: ArtistRef) => void>(OPEN_CREDIT_ARTIST, artist => void discoverArtistRef(artist));
   async function discoverArtistRef(artist: ArtistRef, initialSection: "overview" | "releases" | "tracks" = "overview", linked: readonly ArtistRef[] = [], name = "", providerOnly = false, artworkUrl?: string | null) {
+    // A proven-linked identity of the page already open is the same page: no new history entry.
+    if (view === "artist" && !providerOnly && !artistProviderOnly && !spotifyArtistId && !spotifyAlbumId
+      && sameArtistPage(activeArtistRef, linkedArtistRefs, artist) && artistSection === initialSection) return;
     rememberRoute();
     spotifyNavigationSnapshotKey = null;
     spotifyArtistId = providerOnly && artist.provider === "spotify" ? artist.id : "";
@@ -6324,6 +6328,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       if (!current || !Array.isArray(links) || !links.length) return;
       const merged = new Map(linkedArtistRefs.map(ref => [`${ref.provider}:${ref.id}`, ref]));
       for (const ref of links) merged.set(`${ref.provider}:${ref.id}`, ref);
+      // Proven links (MusicBrainz relations / verified crosswalk) resolve to one canonical page.
+      const canonical = canonicalArtist(artist, [...merged.values()]);
+      if (canonical.artist.provider === "musicbrainz" && artist.provider !== "musicbrainz" && !artistProviderOnly && !spotifyArtistId && !spotifyAlbumId) {
+        backRoutes = dropDuplicateArtistRoute(backRoutes, canonical.artist, artistSection);
+        linkedArtistRefs = canonical.linked;
+        activeArtistRef = canonical.artist;
+        return;
+      }
       linkedArtistRefs = [...merged.values()];
     }).catch(() => {});
     return () => { current = false; };
