@@ -5773,6 +5773,16 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     infoTrack = panel === "info" ? track ?? null : null;
     showPlayingInfo = panel === "info"; showQueue = panel === "queue"; showDownloads = panel === "downloads";
   }
+  /** A live station track has no song identity of its own; scope its Plays to the song now airing. */
+  const visibleSummarySongKey = $derived.by(() => {
+    if (infoTrack || !playingTrack || !currentRadioSong || !isStationPlaybackTrack(playingTrack)) return null;
+    return JSON.stringify([currentRadioSong.artist, currentRadioSong.title]);
+  });
+  function trackLibrarySummaryArgs(trackId: string, songKey: string | null) {
+    if (!songKey) return { trackId };
+    const [songArtist, songTitle] = JSON.parse(songKey) as [string, string];
+    return { trackId, songArtist, songTitle };
+  }
   async function refreshTrackLibrarySummaryFor(trackId: string, ownerStillCurrent: () => boolean = () => true) {
     const visibleTrackId = () => showPlayingInfo ? (infoTrack ?? playingTrack)?.id ?? null : null;
     if (!desktop() || visibleTrackId() !== trackId || !ownerStillCurrent()) return;
@@ -5780,7 +5790,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     trackLibrarySummaryTrackId = trackId;
     trackLibrarySummaryLoading = true;
     try {
-      const summary = await call<TrackLibrarySummary>("get_track_library_summary", { trackId });
+      const summary = await call<TrackLibrarySummary>("get_track_library_summary", trackLibrarySummaryArgs(trackId, visibleSummarySongKey));
       if (request === trackLibrarySummaryRequest && visibleTrackId() === trackId && ownerStillCurrent() && summary.trackId === trackId) {
         trackLibrarySummary = summary;
       }
@@ -6000,6 +6010,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   $effect(() => {
     const request = ++trackLibrarySummaryRequest;
     const trackId = visibleSummaryTrackId;
+    const songKey = visibleSummarySongKey;
     if (!desktop() || !trackId) {
       trackLibrarySummary = null;
       trackLibrarySummaryTrackId = null;
@@ -6010,7 +6021,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     trackLibrarySummary = null;
     trackLibrarySummaryTrackId = trackId;
     trackLibrarySummaryLoading = true;
-    void call<TrackLibrarySummary>("get_track_library_summary", { trackId })
+    void call<TrackLibrarySummary>("get_track_library_summary", trackLibrarySummaryArgs(trackId, songKey))
       .then(summary => {
         if (!cancelled && request === trackLibrarySummaryRequest && summary.trackId === trackId) trackLibrarySummary = summary;
       })

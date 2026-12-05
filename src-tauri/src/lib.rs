@@ -1994,13 +1994,22 @@ async fn search_playback_history(
 async fn get_track_library_summary(
     state: State<'_, AppState>,
     track_id: String,
+    song_artist: Option<String>,
+    song_title: Option<String>,
 ) -> Result<playback_history::TrackLibrarySummary> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
     let history = state.history.clone();
-    tokio::task::spawn_blocking(move || history.track_library_summary(&store, &track_id))
-        .await
-        .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || {
+        history.track_library_summary_for_song(
+            &store,
+            &track_id,
+            song_artist.as_deref(),
+            song_title.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 fn clear_playback_history(state: State<'_, AppState>) -> Result<()> {

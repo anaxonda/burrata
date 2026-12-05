@@ -375,13 +375,52 @@ impl PlaybackHistory {
                 .as_bytes()
             )
         );
-        self.record_at(
-            &format!("radio:{occurrence_hash}"),
-            "radio",
-            &track,
-            None,
-            &listened_at,
-        )
+        let session_id = format!("radio:{occurrence_hash}");
+        let track_json = serde_json::to_string(&track).map_err(|e| e.to_string())?;
+        let connection = self.lock_connection()?;
+        let already_recorded: Option<i64> = connection
+            .query_row(
+                "SELECT 1 FROM playback_history WHERE session_id=?1",
+                [session_id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if already_recorded.is_some() {
+            return Ok(false);
+        }
+        // Re-tunes, metadata flips and manual identification may describe an
+        // airing that is already the station's latest row; that row stands for it.
+        if radio_airing_already_recorded(&connection, &station.id, metadata, &listened_at)? {
+            return Ok(true);
+        }
+        let changed = connection
+            .execute(
+                "INSERT OR IGNORE INTO playback_history(session_id, played_at, provider, track_json, chapter_json) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![session_id, listened_at, "radio", track_json, Option::<String>::None],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(changed == 1)
+    }
+
+    /// Deterministic key for a manual identification of one airing, so repeating
+    /// the action cannot create a second occurrence.
+    pub fn manual_radio_occurrence_key(
+        station_id: &str,
+        metadata: &RadioTrackMetadata,
+        airing: Option<&str>,
+    ) -> String {
+        let digest = Sha256::digest(
+            format!(
+                "{}\n{}\n{}\n{}",
+                station_id,
+                fold_song_text(&metadata.artist),
+                fold_song_text(&metadata.title),
+                airing.unwrap_or("")
+            )
+            .as_bytes(),
+        );
+        format!("manual:{digest:x}")
     }
 
     pub fn list(&self, limit: u32, offset: u32) -> Result<Vec<PlaybackHistoryEntry>, String> {
@@ -425,42 +464,55 @@ impl PlaybackHistory {
         store: &Store,
         track_id: &str,
     ) -> Result<TrackLibrarySummary, String> {
+        self.track_library_summary_for_song(store, track_id, None, None)
+    }
+
+    /// Like `track_library_summary`, but radio identities never collide: a live
+    /// station track (`radio:<station>`) is scoped to the supplied song, and
+    /// radio songs also match legacy rows by normalized artist and title.
+    pub fn track_library_summary_for_song(
+        &self,
+        store: &Store,
+        track_id: &str,
+        song_artist: Option<&str>,
+        song_title: Option<&str>,
+    ) -> Result<TrackLibrarySummary, String> {
         if track_id.trim().is_empty() || track_id.len() > 1024 {
             return Err("Track identity is invalid".into());
         }
         let connection = self.lock_connection()?;
-        let play_count: i64 = connection
-            .query_row(
-                "SELECT COUNT(*) FROM playback_history WHERE json_extract(track_json,'$.id')=?1",
-                [track_id],
-                |row| row.get(0),
-            )
-            .map_err(|error| error.to_string())?;
-        let mut statement = connection
-            .prepare(
-                "SELECT session_id, played_at FROM playback_history
-                 WHERE json_extract(track_json,'$.id')=?1
-                 ORDER BY julianday(played_at) IS NULL ASC,julianday(played_at) DESC,rowid DESC",
-            )
-            .map_err(|error| error.to_string())?;
-        let mut played_occurrences = statement
-            .query_map([track_id], |row| {
-                Ok(TrackPlaybackOccurrence {
-                    session_id: row.get(0)?,
-                    played_at: row.get(1)?,
+        let mut played_occurrences: Vec<TrackPlaybackOccurrence> = if track_id.starts_with("radio:")
+            || track_id.starts_with("radio_song:")
+        {
+            radio_song_occurrences(&connection, track_id, song_artist, song_title)?
+        } else {
+            let mut statement = connection
+                    .prepare(
+                        "SELECT session_id, played_at FROM playback_history
+                         WHERE json_extract(track_json,'$.id')=?1
+                         ORDER BY julianday(played_at) IS NULL ASC,julianday(played_at) DESC,rowid DESC",
+                    )
+                    .map_err(|error| error.to_string())?;
+            let rows = statement
+                .query_map([track_id], |row| {
+                    Ok(TrackPlaybackOccurrence {
+                        session_id: row.get(0)?,
+                        played_at: row.get(1)?,
+                    })
                 })
-            })
-            .map_err(|error| error.to_string())?
-            .take(101)
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?;
+                .map_err(|error| error.to_string())?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?;
+            rows
+        };
+        let play_count = played_occurrences.len();
+        played_occurrences.truncate(101);
         let played_at_has_more = played_occurrences.len() > 100;
         played_occurrences.truncate(100);
         let played_at = played_occurrences
             .iter()
             .map(|occurrence| occurrence.played_at.clone())
             .collect();
-        drop(statement);
         drop(connection);
 
         let playlists = store
@@ -480,7 +532,7 @@ impl PlaybackHistory {
             .any(|asset| Path::new(&asset.path).is_file());
         Ok(TrackLibrarySummary {
             track_id: track_id.to_owned(),
-            play_count: usize::try_from(play_count.max(0)).unwrap_or(usize::MAX),
+            play_count,
             played_at,
             played_occurrences,
             played_at_has_more,
@@ -840,6 +892,170 @@ fn history_order_sql(options: &PlaybackHistorySearchOptions) -> String {
 }
 
 type RawHistoryEntry = (String, String, String, String, Option<String>);
+
+/// Minimum window in which the same song on the same station is one airing.
+const RADIO_AIRING_WINDOW_SECONDS: i64 = 8 * 60;
+
+const CREDIT_STOP_WORDS: [&str; 7] = ["and", "feat", "ft", "featuring", "with", "the", "x"];
+
+fn credit_tokens(folded_artist: &str) -> Vec<&str> {
+    folded_artist
+        .split(' ')
+        .filter(|token| !token.is_empty() && !CREDIT_STOP_WORDS.iter().any(|word| word == token))
+        .collect()
+}
+
+/// Same song when the folded titles match and the folded artists are equal or
+/// share a credit (alternate-credit swaps such as "A feat. B" versus "A").
+fn same_radio_song_identity(
+    left_artist: &str,
+    left_title: &str,
+    right_artist: &str,
+    right_title: &str,
+) -> bool {
+    let (left_title, right_title) = (fold_song_text(left_title), fold_song_text(right_title));
+    if left_title.is_empty() || left_title != right_title {
+        return false;
+    }
+    let (left_artist, right_artist) = (fold_song_text(left_artist), fold_song_text(right_artist));
+    if left_artist == right_artist {
+        return true;
+    }
+    let right_tokens = credit_tokens(&right_artist);
+    credit_tokens(&left_artist)
+        .iter()
+        .any(|token| right_tokens.contains(token))
+}
+
+/// True when the station's most recent radio row is the same song and was
+/// recorded within the airing window of `listened_at`.
+fn radio_airing_already_recorded(
+    connection: &Connection,
+    station_id: &str,
+    metadata: &RadioTrackMetadata,
+    listened_at: &str,
+) -> Result<bool, String> {
+    let latest: Option<(String, Option<String>, Option<String>)> = connection
+        .query_row(
+            "SELECT played_at, json_extract(track_json,'$.artist'), json_extract(track_json,'$.title')
+             FROM playback_history
+             WHERE provider='radio'
+               AND COALESCE(json_extract(track_json,'$.provenance.radioStationId'),
+                            json_extract(track_json,'$.provenance.stationId'))=?1
+             ORDER BY julianday(played_at) IS NULL ASC,julianday(played_at) DESC,rowid DESC
+             LIMIT 1",
+            [station_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((played_at, artist, title)) = latest else {
+        return Ok(false);
+    };
+    let (Ok(previous), Ok(now)) = (
+        DateTime::parse_from_rfc3339(&played_at),
+        DateTime::parse_from_rfc3339(listened_at),
+    ) else {
+        return Ok(false);
+    };
+    let within_window =
+        now.signed_duration_since(previous).num_seconds().abs() < RADIO_AIRING_WINDOW_SECONDS;
+    Ok(within_window
+        && same_radio_song_identity(
+            artist.as_deref().unwrap_or(""),
+            title.as_deref().unwrap_or(""),
+            &metadata.artist,
+            &metadata.title,
+        ))
+}
+
+/// Lowercase and drop punctuation so credits that differ only in case, spacing
+/// or punctuation compare as the same song text.
+fn fold_song_text(value: &str) -> String {
+    value
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Plays for a radio identity. Station tracks (`radio:<station>`) carry no song
+/// identity, so they only count plays of the supplied song; they never match
+/// rows by the shared station id. Radio songs match their own id plus legacy
+/// radio rows with the same folded artist and title.
+fn radio_song_occurrences(
+    connection: &Connection,
+    track_id: &str,
+    song_artist: Option<&str>,
+    song_title: Option<&str>,
+) -> Result<Vec<TrackPlaybackOccurrence>, String> {
+    let is_song_id = track_id.starts_with("radio_song:");
+    let mut statement = connection
+        .prepare(
+            "SELECT session_id, played_at, provider, json_extract(track_json,'$.id'),
+                    json_extract(track_json,'$.artist'), json_extract(track_json,'$.title')
+             FROM playback_history
+             WHERE provider='radio' OR json_extract(track_json,'$.id')=?1
+             ORDER BY julianday(played_at) IS NULL ASC,julianday(played_at) DESC,rowid DESC",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map([track_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+            ))
+        })
+        .map_err(|error| error.to_string())?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    let mut key: Option<(String, String)> = None;
+    if is_song_id {
+        key = rows
+            .iter()
+            .find(|row| row.3.as_deref() == Some(track_id))
+            .map(|row| {
+                (
+                    fold_song_text(row.4.as_deref().unwrap_or("")),
+                    fold_song_text(row.5.as_deref().unwrap_or("")),
+                )
+            });
+    }
+    if key.is_none() {
+        key = match (song_artist, song_title) {
+            (Some(artist), Some(title)) => Some((fold_song_text(artist), fold_song_text(title))),
+            _ => None,
+        };
+    }
+    // An empty folded title would match every untitled row.
+    let key = key.filter(|(_, title)| !title.is_empty());
+    Ok(rows
+        .into_iter()
+        .filter(|(_, _, provider, id, artist, title)| {
+            (is_song_id && id.as_deref() == Some(track_id))
+                || key.as_ref().is_some_and(|(key_artist, key_title)| {
+                    provider == "radio"
+                        && fold_song_text(artist.as_deref().unwrap_or("")) == *key_artist
+                        && fold_song_text(title.as_deref().unwrap_or("")) == *key_title
+                })
+        })
+        .map(|(session_id, played_at, ..)| TrackPlaybackOccurrence {
+            session_id,
+            played_at,
+        })
+        .collect())
+}
 
 fn raw_history_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawHistoryEntry> {
     Ok((
@@ -1692,7 +1908,7 @@ mod tests {
                 &store,
                 "listen-session",
                 "transition-2",
-                "2026-10-14T10:07:00Z",
+                "2026-10-14T10:20:00Z",
                 &station,
                 &metadata,
             )
@@ -1701,7 +1917,7 @@ mod tests {
         let items = history.list(10, 0).unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].provider, "radio");
-        assert_eq!(items[0].played_at, "2026-10-14T10:07:00+00:00");
+        assert_eq!(items[0].played_at, "2026-10-14T10:20:00+00:00");
         assert_eq!(items[0].track.id, items[1].track.id);
         assert_eq!(items[0].track.source_url, "");
         assert_eq!(items[0].track.artwork_url, metadata.artwork_url);
@@ -1734,5 +1950,319 @@ mod tests {
             )
             .unwrap();
         assert_eq!(non_radio_page.total, 0);
+    }
+
+    fn dedupe_station(id: &str) -> RadioStation {
+        RadioStation {
+            id: id.into(),
+            name: format!("Station {id}"),
+            stream_url: format!("https://radio.example/{id}"),
+            source_url: "https://radio.example/about".into(),
+            provider: Some("internet_radio".into()),
+            country: None,
+            tags: None,
+            homepage_url: None,
+            favicon_url: None,
+            bitrate_kbps: None,
+            codec: None,
+            language: None,
+            is_custom: true,
+        }
+    }
+
+    fn dedupe_metadata(station: &RadioStation, artist: &str, title: &str) -> RadioTrackMetadata {
+        RadioTrackMetadata {
+            identifiers: None,
+            station_id: station.id.clone(),
+            artist: artist.into(),
+            title: title.into(),
+            album: None,
+            year: None,
+            artwork_url: None,
+            source_url: station.stream_url.clone(),
+            observed_at: None,
+            metadata_confidence: "station-reported metadata".into(),
+        }
+    }
+
+    fn dedupe_fixture() -> (tempfile::TempDir, PlaybackHistory, Store) {
+        let dir = tempdir().unwrap();
+        let history = PlaybackHistory::open(&dir.path().join("history.sqlite")).unwrap();
+        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        (dir, history, store)
+    }
+
+    fn record_radio(
+        history: &PlaybackHistory,
+        store: &Store,
+        key: &str,
+        at: &str,
+        station: &RadioStation,
+        artist: &str,
+        title: &str,
+    ) {
+        history
+            .record_radio_occurrence(
+                store,
+                "listen",
+                key,
+                at,
+                station,
+                &dedupe_metadata(station, artist, title),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn radio_airing_written_twice_within_window_is_one_row() {
+        let (_dir, history, store) = dedupe_fixture();
+        let station = dedupe_station("s1");
+        record_radio(
+            &history,
+            &store,
+            "1:1",
+            "2026-12-05T10:00:00Z",
+            &station,
+            "Teodor Wolgers",
+            "Abandoned Places",
+        );
+        // Generation bump with a new occurrence key and different casing.
+        record_radio(
+            &history,
+            &store,
+            "2:1",
+            "2026-12-05T10:00:30Z",
+            &station,
+            "teodor  wolgers",
+            "ABANDONED PLACES",
+        );
+        assert_eq!(history.list(10, 0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn radio_song_heard_again_after_the_window_is_a_new_row() {
+        let (_dir, history, store) = dedupe_fixture();
+        let station = dedupe_station("s1");
+        record_radio(
+            &history,
+            &store,
+            "1:1",
+            "2026-12-05T10:00:00Z",
+            &station,
+            "Artist",
+            "Song",
+        );
+        record_radio(
+            &history,
+            &store,
+            "1:2",
+            "2026-12-05T10:20:00Z",
+            &station,
+            "Artist",
+            "Song",
+        );
+        assert_eq!(history.list(10, 0).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn radio_a_b_a_within_window_stays_three_rows() {
+        let (_dir, history, store) = dedupe_fixture();
+        let station = dedupe_station("s1");
+        record_radio(
+            &history,
+            &store,
+            "1:1",
+            "2026-12-05T10:00:00Z",
+            &station,
+            "Artist A",
+            "Song A",
+        );
+        record_radio(
+            &history,
+            &store,
+            "1:2",
+            "2026-12-05T10:01:00Z",
+            &station,
+            "Artist B",
+            "Song B",
+        );
+        record_radio(
+            &history,
+            &store,
+            "1:3",
+            "2026-12-05T10:02:00Z",
+            &station,
+            "Artist A",
+            "Song A",
+        );
+        assert_eq!(history.list(10, 0).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn radio_same_song_on_different_stations_is_separate() {
+        let (_dir, history, store) = dedupe_fixture();
+        let first = dedupe_station("s1");
+        let second = dedupe_station("s2");
+        record_radio(
+            &history,
+            &store,
+            "1:1",
+            "2026-12-05T10:00:00Z",
+            &first,
+            "Artist",
+            "Song",
+        );
+        record_radio(
+            &history,
+            &store,
+            "1:1",
+            "2026-12-05T10:00:10Z",
+            &second,
+            "Artist",
+            "Song",
+        );
+        assert_eq!(history.list(10, 0).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn radio_alternate_credit_swap_is_the_same_airing() {
+        let (_dir, history, store) = dedupe_fixture();
+        let station = dedupe_station("s1");
+        record_radio(
+            &history,
+            &store,
+            "1:1",
+            "2026-12-05T10:00:00Z",
+            &station,
+            "Main Artist",
+            "Song",
+        );
+        record_radio(
+            &history,
+            &store,
+            "1:2",
+            "2026-12-05T10:01:30Z",
+            &station,
+            "Main Artist feat. Guest",
+            "Song",
+        );
+        record_radio(
+            &history,
+            &store,
+            "1:3",
+            "2026-12-05T10:02:30Z",
+            &station,
+            "Unrelated Band",
+            "Song",
+        );
+        assert_eq!(history.list(10, 0).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn manual_identify_of_the_current_airing_adds_no_row() {
+        let (_dir, history, store) = dedupe_fixture();
+        let station = dedupe_station("s1");
+        let metadata = dedupe_metadata(&station, "Artist", "Song");
+        record_radio(
+            &history,
+            &store,
+            "1:1",
+            "2026-12-05T10:00:00Z",
+            &station,
+            "Artist",
+            "Song",
+        );
+        let key =
+            PlaybackHistory::manual_radio_occurrence_key(&station.id, &metadata, Some("airing-1"));
+        assert_eq!(
+            key,
+            PlaybackHistory::manual_radio_occurrence_key(&station.id, &metadata, Some("airing-1"))
+        );
+        history
+            .record_radio_occurrence(
+                &store,
+                "listen",
+                &key,
+                "2026-12-05T10:02:00Z",
+                &station,
+                &metadata,
+            )
+            .unwrap();
+        assert_eq!(history.list(10, 0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn plays_for_a_station_track_never_collide_across_songs() {
+        let (_dir, history, store) = dedupe_fixture();
+        let station = dedupe_station("global");
+        // Legacy rows shared the station track id for every song.
+        for (session, at, artist, title) in [
+            (
+                "legacy-a",
+                "2026-10-13T23:08:14Z",
+                "Yta Jourias",
+                "Adome Nyueto",
+            ),
+            (
+                "legacy-b",
+                "2026-11-17T10:00:00Z",
+                "Teodor Wolgers",
+                "Abandoned Places",
+            ),
+        ] {
+            let mut track = radio_song_track(&station, &dedupe_metadata(&station, artist, title));
+            track.id = "radio:global".into();
+            track.provider = "radio".into();
+            track.provider_id = "global".into();
+            history
+                .record_at(session, "radio", &track, None, at)
+                .unwrap();
+        }
+        record_radio(
+            &history,
+            &store,
+            "1:1",
+            "2026-12-05T10:00:00Z",
+            &station,
+            "Teodor Wolgers",
+            "Abandoned Places",
+        );
+
+        let for_station = history
+            .track_library_summary_for_song(
+                &store,
+                "radio:global",
+                Some("Teodor Wolgers"),
+                Some("Abandoned Places"),
+            )
+            .unwrap();
+        assert_eq!(for_station.track_id, "radio:global");
+        assert_eq!(for_station.play_count, 2);
+        assert!(for_station
+            .played_at
+            .iter()
+            .all(|at| !at.starts_with("2026-10-13")));
+
+        // Without a song, a station track has no plays of its own.
+        assert_eq!(
+            history
+                .track_library_summary(&store, "radio:global")
+                .unwrap()
+                .play_count,
+            0
+        );
+
+        // The canonical song id also finds its legacy rows by artist and title.
+        let song = radio_song_track(
+            &station,
+            &dedupe_metadata(&station, "Teodor Wolgers", "Abandoned Places"),
+        );
+        assert_eq!(
+            history
+                .track_library_summary(&store, &song.id)
+                .unwrap()
+                .play_count,
+            2
+        );
     }
 }

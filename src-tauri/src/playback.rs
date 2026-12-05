@@ -7739,10 +7739,21 @@ impl PlaybackService {
         };
         if let Some(metadata) = metadata.as_ref().filter(|_| !already_current) {
             let now = chrono::Utc::now().to_rfc3339();
+            let airing = self
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .radio_occurrence_id
+                .clone();
             let _ = self.inner.history.record_radio_occurrence(
                 &self.inner.store,
                 &session,
-                &format!("manual:{}", uuid::Uuid::new_v4()),
+                &crate::playback_history::PlaybackHistory::manual_radio_occurrence_key(
+                    &station.id,
+                    metadata,
+                    airing.as_deref(),
+                ),
                 &now,
                 &station,
                 metadata,
