@@ -5891,29 +5891,32 @@ impl Store {
         if candidates.is_empty() {
             return Ok(candidates);
         }
-        let satisfied = {
+        let mut satisfied = std::collections::HashSet::new();
+        {
             let conn = self.lock_connection()?;
-            let placeholders = (2..=candidates.len() + 1)
-                .map(|index| format!("?{index}"))
-                .collect::<Vec<_>>()
-                .join(",");
-            let sql = format!(
-                "SELECT l.id FROM catalog_listings l
-                 JOIN collection_members m ON m.recording_id=l.recording_id AND m.collection_id=?1
-                 WHERE l.in_library=1 AND l.id IN ({placeholders})"
-            );
-            let mut values = vec![DOWNLOADS_COLLECTION_ID.to_owned()];
-            values.extend(candidates.iter().map(|(_, track)| track.id.clone()));
-            let mut stmt = conn.prepare(&sql).map_err(err)?;
-            let rows = stmt
-                .query_map(rusqlite::params_from_iter(values.iter()), |row| {
-                    row.get::<_, String>(0)
-                })
-                .map_err(err)?
-                .collect::<std::result::Result<std::collections::HashSet<String>, _>>()
-                .map_err(err)?;
-            rows
-        };
+            for chunk in candidates.chunks(500) {
+                let placeholders = (2..=chunk.len() + 1)
+                    .map(|index| format!("?{index}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let sql = format!(
+                    "SELECT l.id FROM catalog_listings l
+                     JOIN collection_members m ON m.recording_id=l.recording_id AND m.collection_id=?1
+                     WHERE l.in_library=1 AND l.id IN ({placeholders})"
+                );
+                let mut values = vec![DOWNLOADS_COLLECTION_ID.to_owned()];
+                values.extend(chunk.iter().map(|(_, track)| track.id.clone()));
+                let mut stmt = conn.prepare(&sql).map_err(err)?;
+                let rows = stmt
+                    .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .map_err(err)?;
+                for row in rows {
+                    satisfied.insert(row.map_err(err)?);
+                }
+            }
+        }
         Ok(candidates
             .into_iter()
             .filter(|(_, track)| !satisfied.contains(&track.id))
@@ -6723,7 +6726,7 @@ impl Store {
         let mut stmt = conn
             .prepare(
                 "SELECT payload FROM download_jobs
-                 WHERE state NOT IN ('completed','failed','cancelled','interrupted')
+                 WHERE state IS NULL OR state NOT IN ('completed','failed','cancelled','interrupted')
                  ORDER BY rowid DESC",
             )
             .map_err(err)?;
