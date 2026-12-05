@@ -199,6 +199,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { runPeriodicPlaylistSyncFallback } from "./lib/playlist-sync-fallback";
   import type { RadioStation, RadioTrackMetadata } from "./RadioView.svelte";
   import PlaybackQuality from "./PlaybackQuality.svelte";
+  import PlayerOverflowMenu, { type OverflowItem } from "./PlayerOverflowMenu.svelte";
+  import { playbarTier, playbarInline, playbarInOverflow } from "./lib/playbar-layout";
   import LoudnessSettings from "./LoudnessSettings.svelte";
   import FlexibleMatchingSettings from "./FlexibleMatchingSettings.svelte";
   import CrossfadeSettings from "./CrossfadeSettings.svelte";
@@ -1006,6 +1008,24 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let persistedMusicDirectory = $state("");
   let automationPermissions = $state({ control: true, manage: false });
   let playerHeight = $state(96);
+  let playerWidth = $state(0);
+  const playbarLayout = $derived(playbarTier(playerWidth));
+  const barShows = (control: Parameters<typeof playbarInline>[1]) => playbarInline(playbarLayout, control);
+  const playbarOverflowItems = $derived.by<OverflowItem[]>(() => {
+    const t = playbarLayout, items: OverflowItem[] = [];
+    const add = (control: Parameters<typeof playbarInline>[1], item: OverflowItem) => { if (playbarInOverflow(t, control)) items.push(item); };
+    add("shuffle", { id: "shuffle", icon: "⤨", label: shuffleEnabled ? "Shuffle: on" : "Shuffle: off", pressed: shuffleEnabled, keepOpen: true, onSelect: toggleShuffle });
+    add("autoplayRadio", { id: "autoplayRadio", icon: "∞", label: "Autoplay radio after queue", pressed: autoQueueRadio, keepOpen: true, onSelect: () => { autoQueueRadio = !autoQueueRadio; } });
+    add("previous", { id: "previous", icon: "⏮", label: "Previous recording", onSelect: () => { void advanceQueue(-1); } });
+    add("repeat", { id: "repeat", icon: "↻", label: `Repeat: ${repeatMode}`, pressed: repeatMode !== "off", keepOpen: true, onSelect: cycleRepeat });
+    if (!liveRadioPlayback) add("waveform", { id: "waveform", icon: "〰", label: "Waveform seek bar", pressed: waveformEnabled, disabled: !playingTrack, keepOpen: true, onSelect: toggleWaveformSeek });
+    add("fullscreen", { id: "fullscreen", icon: "⤢", label: "Full-screen Now Playing", pressed: showFullNowPlaying, disabled: !playingTrack, onSelect: () => { const open = !showFullNowPlaying; openPlayerPanel(null); showFullNowPlaying = open; } });
+    add("heart", { id: "heart", icon: "♡", label: playbackActionTrack?.favorite ? "Remove playing track from favorites" : "Add playing track to favorites", pressed: playbackActionTrack?.favorite ?? false, disabled: !playbackActionTrack || Boolean(liveRadioPlayback && !currentRadioSong), keepOpen: true, onSelect: () => { const track = playbackActionTrack; if (track) void favorite(track); } });
+    add("queue", { id: "queue", icon: "☰", label: "Queue and chapters", pressed: showQueue, onSelect: () => openPlayerPanel(showQueue ? null : "queue") });
+    add("lyrics", { id: "lyrics", icon: "🎤", label: "Fullscreen lyrics", disabled: !playingTrack, onSelect: () => { showFullscreenLyrics = true; } });
+    add("info", { id: "info", icon: "ⓘ", label: "Track details", disabled: !playingTrack, onSelect: () => openPlayerPanel("info") });
+    return items;
+  });
   function readLayoutWidth(kind: "sidebar" | "info", fallback: number) {
     try {
       const width = Number(backupStartupReadStorage.getItem(`burrata.layout.${kind}.v1`));
@@ -11318,7 +11338,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()})} chooseLyrics={(scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId})} saveLyrics={async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;}} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={changeLyricsTranslationLanguage}
       translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={translateCurrentTrackLyrics} />
   {/if}
-  <footer id="burrata-playback-controls" class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:compact={settings.compactPlaybackBar === true} class:radio-live={liveRadioPlayback} bind:offsetHeight={playerHeight}>
+  <footer id="burrata-playback-controls" class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:compact={settings.compactPlaybackBar === true} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
     <div class="now-playing">
       <button class="now-playing-open click-info" aria-label="Show playing track information" disabled={!playingTrack} oncontextmenu={openPlaybarDisplay} onclick={() => { infoTrack = null; openPlayerPanel("info"); }}>
       <div class="mini-art">
@@ -11334,7 +11354,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         {#if musicVideoVersion}<small class="player-source">{musicVideoVersion}</small>{/if}
         <AlternativeSourceNotice matching={activeRecordingMatch} requestedTitle={activeRecordingMatch?.requestedRecording?.title ?? playingTrack?.title} requestedArtist={activeRecordingMatch?.requestedRecording?.artist ?? playingTrack?.artist} />
         <small class="player-status" role={liveRadioPlayback ? undefined : "status"} title={previewStatus}>
-          {#if liveRadioPlayback}
+          {#if liveRadioPlayback && playbarLayout === "medium"}
+            <span class="radio-status-copy sr-only">{playingRadioStationName}</span>
+          {:else if liveRadioPlayback}
             <span class="radio-live-meta"><span class="time">{time(playerPosition)}</span><span class="radio-live-label">Live radio</span></span>
             <span class="radio-status-copy" title={playingRadioStationName} aria-label={`Station: ${playingRadioStationName}. ${playerStatusMessage}`}>{playingRadioStationName}</span>
           {:else}{playerStatusMessage}{/if}
@@ -11348,9 +11370,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
 
     <div class="player-center">
       <div class="player-transport">
-        <button class="transport-mode" class:active={shuffleEnabled} title={shuffleEnabled ? "Shuffle: on. Turn off shuffle." : "Shuffle: off. Turn on shuffle."} aria-label="Shuffle" aria-pressed={shuffleEnabled} onclick={toggleShuffle}>⤨</button>
-        <button class="transport-mode" aria-label="Autoplay radio after queue" title={autoQueueRadio ? "Autoplay radio: on. Turn off related tracks after the queue." : "Autoplay radio: off. Turn on related tracks after the queue."} aria-pressed={autoQueueRadio} class:active={autoQueueRadio} onclick={()=>autoQueueRadio=!autoQueueRadio}>∞ Radio</button>
-        <button title="Previous recording" aria-label="Previous recording" onclick={() => { void advanceQueue(-1); }}>⏮</button>
+        {#if barShows("shuffle")}<button class="transport-mode" class:active={shuffleEnabled} title={shuffleEnabled ? "Shuffle: on. Turn off shuffle." : "Shuffle: off. Turn on shuffle."} aria-label="Shuffle" aria-pressed={shuffleEnabled} onclick={toggleShuffle}>⤨</button>{/if}
+        {#if barShows("autoplayRadio")}<button class="transport-mode" aria-label="Autoplay radio after queue" title={autoQueueRadio ? "Autoplay radio: on. Turn off related tracks after the queue." : "Autoplay radio: off. Turn on related tracks after the queue."} aria-pressed={autoQueueRadio} class:active={autoQueueRadio} onclick={()=>autoQueueRadio=!autoQueueRadio}>∞ Radio</button>{/if}
+        {#if barShows("previous")}<button title="Previous recording" aria-label="Previous recording" onclick={() => { void advanceQueue(-1); }}>⏮</button>{/if}
         <button class="play-button" class:buffering={playbackLoading} aria-busy={playbackLoading} aria-label={playbackLoading ? "Pause loading playback" : paused ? "Play" : "Pause"} title={playbackLoading ? `${playbackLoadingLabel} · click to pause` : paused ? "Play" : "Pause"} onclick={toggleCurrentPlayback}>
           <span class="play-button-icon" aria-hidden="true">{playbackLoading ? "Ⅱ" : paused ? "▶" : "Ⅱ"}</span>
           {#if playbackLoading}
@@ -11359,13 +11381,16 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             </svg>
           {/if}
         </button>
-        <button title="Next recording" aria-label="Next recording" onclick={() => { void advanceQueue(1); }}>⏭</button>
-        <button class="transport-mode" class:active={repeatMode !== "off"} title={repeatMode === "off" ? "Repeat: off. Repeat the queue." : repeatMode === "all" ? "Repeat: queue. Switch to repeat one." : "Repeat: one. Turn off repeat."} aria-label={`Repeat: ${repeatMode}`} aria-pressed={repeatMode !== "off"} onclick={cycleRepeat}><span aria-hidden="true">↻</span>{#if repeatMode === "one"}<span class="repeat-one-badge" aria-hidden="true">1</span>{/if}</button>
+        {#if barShows("next")}<button title="Next recording" aria-label="Next recording" onclick={() => { void advanceQueue(1); }}>⏭</button>{/if}
+        {#if barShows("repeat")}<button class="transport-mode" class:active={repeatMode !== "off"} title={repeatMode === "off" ? "Repeat: off. Repeat the queue." : repeatMode === "all" ? "Repeat: queue. Switch to repeat one." : "Repeat: one. Turn off repeat."} aria-label={`Repeat: ${repeatMode}`} aria-pressed={repeatMode !== "off"} onclick={cycleRepeat}><span aria-hidden="true">↻</span>{#if repeatMode === "one"}<span class="repeat-one-badge" aria-hidden="true">1</span>{/if}</button>{/if}
       </div>
 
+      {#if liveRadioPlayback && playbarLayout === "medium"}<div class="player-live-pill" role="status" aria-label={`Live radio. Station: ${playingRadioStationName}. Elapsed ${time(playerPosition)}`}>
+        <span class="live-dot" aria-hidden="true"></span><span class="radio-live-label">LIVE</span><span class="pill-sep" aria-hidden="true">·</span><span class="radio-status-copy" title={playingRadioStationName}>{playingRadioStationName}</span><span class="time">{time(playerPosition)}</span>
+      </div>{/if}
       {#if !liveRadioPlayback}<div class="player-scrubber">
         <span class="time">{time(playerPosition)}</span>
-        {#if waveformEnabled}
+        {#if waveformEnabled && playbarLayout !== "narrow"}
           <WaveformSeek position={playerPosition} duration={playerDuration} playing={!paused && !bufferingAudio} playbackIdentity={`${seekIdentity}:${nativeSnapshot?.generation}:${seekSerial}`} {seekIdentity}
             disabled={!nativeSnapshot?.canSeek}
             generation={waveformGeneration} trackId={waveformTrackId} waveform={playbackWaveformForDisplay}
@@ -11384,7 +11409,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     </div>
 
     <div class="player-right">
-      {#if showSetTitleChoice || segmentDisplayArtwork}
+      {#if (showSetTitleChoice || segmentDisplayArtwork) && barShows("display")}
         <details class="player-artwork-menu" use:dismissDetails bind:this={playbackDisplayMenu}>
           <summary class="dropdown-trigger" aria-label="Playbar display options" title="Title and artwork display" onclick={() => playbackDisplayAnchor = null}>▧</summary>
           <div class="player-artwork-options dropdown-menu" class:cover-context={playbackDisplayAnchor !== null}
@@ -11397,11 +11422,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           </div>
         </details>
       {/if}
-      {#if !liveRadioPlayback}<button aria-label={completeStreamWaveformVisible ? "Waveform seek bar, full verified stream waveform" : "Waveform seek bar"} title={`${waveformEnabled ? "Disable" : "Enable"} waveform seek bar${waveformRouteUpgradeStatus ? ` · ${waveformRouteUpgradeStatus}` : playbackWaveformReason ? ` · ${playbackWaveformReason}` : ""}`} aria-pressed={waveformEnabled} disabled={!playingTrack} onclick={toggleWaveformSeek}>〰</button>{/if}
-      <button aria-label="Full-screen Now Playing" title={showFullNowPlaying ? "Exit full-screen Now Playing (Escape)" : "Full-screen Now Playing"} aria-pressed={showFullNowPlaying} disabled={!playingTrack} onclick={() => { const open = !showFullNowPlaying; openPlayerPanel(null); showFullNowPlaying = open; }}>⤢</button>
-      <button class="player-heart" aria-label={playbackActionTrack?.favorite?"Remove playing track from favorites":"Add playing track to favorites"} aria-pressed={playbackActionTrack?.favorite??false} disabled={!playbackActionTrack || Boolean(liveRadioPlayback&&!currentRadioSong)} title={playbackActionTrack?.favorite ? "Remove playing track from favorites" : "Add playing track to favorites"} onclick={()=>{const track=playbackActionTrack;if(track)void favorite(track);}}><HeartIcon filled={playbackActionTrack?.favorite ?? false} /></button>
-      <button class="queue-toggle" aria-label="Show playback queue and chapters" title="Queue and chapters" aria-pressed={showQueue} onclick={() => openPlayerPanel(showQueue ? null : "queue")}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 5h16M3 10h16M3 15h8"/><path d="m16 14 5 4-5 4z"/></svg><span>Queue</span></button>
-      <label class="player-volume-control" title="Volume">
+      {#if barShows("waveform")}{#if !liveRadioPlayback}<button aria-label={completeStreamWaveformVisible ? "Waveform seek bar, full verified stream waveform" : "Waveform seek bar"} title={`${waveformEnabled ? "Disable" : "Enable"} waveform seek bar${waveformRouteUpgradeStatus ? ` · ${waveformRouteUpgradeStatus}` : playbackWaveformReason ? ` · ${playbackWaveformReason}` : ""}`} aria-pressed={waveformEnabled} disabled={!playingTrack} onclick={toggleWaveformSeek}>〰</button>{/if}{/if}
+      {#if barShows("fullscreen")}<button aria-label="Full-screen Now Playing" title={showFullNowPlaying ? "Exit full-screen Now Playing (Escape)" : "Full-screen Now Playing"} aria-pressed={showFullNowPlaying} disabled={!playingTrack} onclick={() => { const open = !showFullNowPlaying; openPlayerPanel(null); showFullNowPlaying = open; }}>⤢</button>{/if}
+      {#if barShows("heart")}<button class="player-heart" aria-label={playbackActionTrack?.favorite?"Remove playing track from favorites":"Add playing track to favorites"} aria-pressed={playbackActionTrack?.favorite??false} disabled={!playbackActionTrack || Boolean(liveRadioPlayback&&!currentRadioSong)} title={playbackActionTrack?.favorite ? "Remove playing track from favorites" : "Add playing track to favorites"} onclick={()=>{const track=playbackActionTrack;if(track)void favorite(track);}}><HeartIcon filled={playbackActionTrack?.favorite ?? false} /></button>{/if}
+      {#if barShows("queue")}<button class="queue-toggle" aria-label="Show playback queue and chapters" title="Queue and chapters" aria-pressed={showQueue} onclick={() => openPlayerPanel(showQueue ? null : "queue")}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 5h16M3 10h16M3 15h8"/><path d="m16 14 5 4-5 4z"/></svg><span>Queue</span></button>{/if}
+      {#if barShows("volume")}<label class="player-volume-control" title="Volume">
         <span aria-hidden="true">◖))</span>
         <input
           class="volume"
@@ -11418,9 +11443,19 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
 
           }}
         />
-      </label>
-      <button bind:this={lyricsButton} title="Fullscreen lyrics" aria-label="Open fullscreen lyrics" disabled={!playingTrack} onclick={()=>showFullscreenLyrics=true}><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg></button>
-      <button title="Track details" aria-label="Show track details" onclick={() => openPlayerPanel("info")} disabled={!playingTrack}>ⓘ</button>
+      </label>{/if}
+      {#if barShows("lyrics")}<button bind:this={lyricsButton} title="Fullscreen lyrics" aria-label="Open fullscreen lyrics" disabled={!playingTrack} onclick={()=>showFullscreenLyrics=true}><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg></button>{/if}
+      {#if barShows("info")}<button title="Track details" aria-label="Show track details" onclick={() => openPlayerPanel("info")} disabled={!playingTrack}>ⓘ</button>{/if}
+      {#if playbarLayout !== "wide"}
+        <PlayerOverflowMenu items={playbarOverflowItems}
+          volume={{ value: volume, disabled: !nativeSnapshot?.canVolume, onInput: (value) => { volume = value; void nativeCommand({action:"volume",volume:value}); } }}>
+          {#snippet extra()}{#if showSetTitleChoice || segmentDisplayArtwork}
+            <PlaybackDisplayChoices titleMode={playbackDisplay.title} artworkMode={playbackDisplay.artwork === "both" ? "detected" : playbackDisplay.artwork}
+              onTitleModeChange={showSetTitleChoice ? title => selectPlaybarDisplay({ title }) : undefined}
+              onArtworkModeChange={segmentDisplayArtwork ? artwork => selectPlaybarDisplay({ artwork }) : undefined} />
+          {/if}{/snippet}
+        </PlayerOverflowMenu>
+      {/if}
     </div>
   </footer>
   <LibraryCleanup open={showLibraryCleanup} {call} onClose={() => showLibraryCleanup=false} onRemoved={() => requestLocalPrefixRefresh(undefined,true)} />

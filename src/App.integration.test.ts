@@ -4125,6 +4125,41 @@ describe("saved recording navigation", () => {
     expect(menuSpace.defaultPrevented).toBe(false);
   });
 
+  for (const [width, tier] of [[0, "wide"], [1100, "wide"], [630, "medium"], [320, "narrow"]] as const) {
+    it(`lays out the playbar for the ${tier} tier at ${width}px and keeps every control reachable`, async () => {
+      const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+      Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get() { return (this as HTMLElement).matches("footer.player") ? width : 0; } });
+      try {
+        const instance = mount(App, { target: document.body });
+        unmountApp = () => { void unmount(instance); };
+        await settle();
+        const footer = document.querySelector<HTMLElement>("footer.player")!;
+        expect(footer.dataset.tier).toBe(tier);
+        const inline = (label: string) => footer.querySelector(`.player-transport [aria-label="${label}"], .player-right > [aria-label="${label}"]`) !== null;
+        const trigger = footer.querySelector<HTMLButtonElement>(".player-overflow-trigger");
+        expect(inline("Play") || inline("Pause") || inline("Pause loading playback")).toBe(true);
+        expect(inline("Next recording")).toBe(true);
+        expect(inline("Previous recording")).toBe(tier !== "narrow");
+        expect(inline("Shuffle")).toBe(tier === "wide");
+        expect(footer.querySelector('input[aria-label="Volume"]') !== null).toBe(tier === "wide");
+        expect(footer.querySelector('[aria-label="Show playback queue and chapters"]') !== null).toBe(tier !== "narrow");
+        if (tier === "wide") { expect(trigger).toBeNull(); return; }
+        expect(trigger).not.toBeNull();
+        trigger!.click(); await settle();
+        const menu = [...footer.querySelectorAll<HTMLElement>(".player-overflow-item")].map(item => item.dataset.control);
+        expect(menu).toContain("shuffle");
+        expect(menu).toContain("repeat");
+        expect(menu).toContain("lyrics");
+        expect(menu).toContain("info");
+        expect(menu.includes("previous")).toBe(tier === "narrow");
+        expect(menu.includes("queue")).toBe(tier === "narrow");
+        expect(footer.querySelector('.player-overflow-menu input[aria-label="Volume"]')).not.toBeNull();
+      } finally {
+        if (original) Object.defineProperty(HTMLElement.prototype, "clientWidth", original); else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+      }
+    });
+  }
+
   it("keeps analysis controls and status out of the player footer while exposing the setting in Playback settings", async () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
