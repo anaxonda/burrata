@@ -135,6 +135,8 @@
   let searchHistory = $state<SearchHistoryEntry[]>([]);
   let searchHistoryOpen = $state(false);
   let searchHistoryIndex = $state(-1);
+  import { groupArtistResults, type ArtistResultEntry, type ArtistResultInput } from "./lib/artist-result-grouping";
+  import ProviderLogo from "./ProviderLogo.svelte";
   import { mergeArtistSuggestions, type FederatedArtistSuggestion } from "./lib/federated-artist-suggestions";
   let artistSuggestions = $state<FederatedArtistSuggestion[]>([]);
   let artistSuggestionController: AbortController | undefined;
@@ -1299,7 +1301,7 @@
   let mergedAnchors = new Map<string, number>();
   let mergedRowKeysByMember = new Map<string, string>();
   let nextMergedAnchor = 0;
-  const mergedRows = $derived.by(() => {
+  const rankedMergedRows = $derived.by(() => {
     const representatives = new Map<string, SearchRow>();
     const claimedKeys = new Set<string>();
     const orderedGroups = mergedGroups.map(group => {
@@ -1396,6 +1398,42 @@
   });
   const mergedGroupByRow = $derived.by(() => new Map(mergedGroups.flatMap(group =>
     group.items.map(row => [identity(row), group] as const))));
+  // Unproven same-name artist cards sit together under a label; they are never merged.
+  const artistGrouping = $derived.by(() => {
+    const ranked = rankedMergedRows;
+    const rowByMember = new Map<string, SearchRow>();
+    const inputs: ArtistResultInput[] = [];
+    const proof: [string, string][] = [];
+    for (const row of ranked) {
+      if (row.kind !== "artist") continue;
+      const items = mergedGroupByRow.get(identity(row))?.items ?? [row];
+      items.forEach((item, position) => {
+        const id = identity(item);
+        rowByMember.set(id, row);
+        inputs.push({ id, name: item.title, sourceId: item.sourceId });
+        if (position) proof.push([identity(items[0]!), id]);
+      });
+    }
+    const entries = groupArtistResults(inputs, proof);
+    const entryByMember = new Map(entries.flatMap(entry => entry.ids.map(id => [id, entry] as const)));
+    const rowOf = (entry: ArtistResultEntry) => rowByMember.get(entry.ids[0]!)!;
+    const ordered: SearchRow[] = [];
+    const emitted = new Set<number>();
+    const leads = new Set<string>();
+    for (const row of ranked) {
+      if (row.kind !== "artist") { ordered.push(row); continue; }
+      const entry = entryByMember.get(identity(row))!;
+      if (entry.possibleGroup === null) { ordered.push(rowOf(entry)); continue; }
+      if (emitted.has(entry.possibleGroup)) continue;
+      emitted.add(entry.possibleGroup);
+      for (const member of entries.filter(item => item.possibleGroup === entry.possibleGroup)) {
+        ordered.push(rowOf(member));
+        if (member.leadsPossibleGroup) leads.add(identity(rowOf(member)));
+      }
+    }
+    return { ordered, leads };
+  });
+  const mergedRows = $derived(artistGrouping.ordered);
   function isSearchTrackSelected(row: SearchRow) {
     if (selectedTrackRows.includes(row)) return true;
     if (!mergedMode) return false;
@@ -2206,11 +2244,12 @@
             {@const ownershipRelease = row.kind === "album" ? rowAlbum(row) : null}
             <article class="result-row" use:observeOwnershipCard={ownershipRelease ? { key: ownershipRelease.sourceUrl, observe: ownershipVisibility.observe } : undefined} data-merged-row-key={mergedMode ? resultKey(row) : undefined} onfocusin={() => noteMergedFocus(row)} use:observeMusicBrainzArtwork={row} class:expanded={expanded[identity(row)]} oncontextmenu={track && onContext ? (event) => { event.preventDefault(); openResultActions(track, row, event); } : (event) => openAlbumSourceMenu(row, event)}>
               <div class="result-main">
+                {#if mergedMode && artistGrouping.leads.has(identity(row))}<p class="possible-artist-label">Possibly the same artist</p>{/if}
                 {#if !track}<div class="result-title">{#if artwork.length}<span class="search-result-art" class:portrait={["artist", "profile", "channel"].includes(row.kind)} aria-hidden="true"><ArtworkImage urls={artwork} /></span>{/if}<span class="kind-badge">{row.kind === "video" || row.kind === "set" ? "Video / set" : row.kind}</span>{#if nonTrackAction(row)}<button class="open-result" aria-label={`${nonTrackAction(row)}: ${row.title}`} title={row.title} aria-keyshortcuts={hasSourceMenu(row) ? "Shift+F10" : undefined} onkeydown={(event) => {
                   if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) openAlbumSourceMenu(row, event);
                 }} onclick={() => openNonTrackResult(row)}><strong>{row.title}</strong><span>{nonTrackAction(row)} →</span></button>{:else}<strong class="result-row-title" title={row.title}>{row.title}</strong>{/if}{#if hasSourceMenu(row)}<button type="button" aria-label={`More actions for ${row.title}`} onclick={(event) => openAlbumSourceMenu(row, event)}>…</button>{/if}</div>{/if}
                 {#if row.kind === "album"}{@const release = rowAlbum(row)}{#if release && albumOwnership.label(release.sourceUrl)}<small>{albumOwnership.label(release.sourceUrl)}</small>{/if}{/if}
-                {#if !track && (row.subtitle || mergedMode)}<p class="subtitle">{#if row.kind === "album" && rowAlbum(row)?.credits.length}{#each rowAlbum(row)!.credits as credit, index}{#if index}, {/if}{#if credit.artist}<button class="artist-credit" onclick={() => onArtist(credit.artist!, credit.name)}>{credit.name}</button>{:else}<button class="artist-credit" onclick={() => void openArtistByName(credit.name)}>{credit.name}</button>{/if}{/each}{mergedMode ? ` · ${providerName}` : ""}{:else if row.kind === "album" && row.subtitle}<button class="artist-credit" onclick={() => void openArtistByName(row.subtitle!)}>{row.subtitle}</button>{mergedMode ? ` · ${providerName}` : ""}{:else}{[row.subtitle, mergedMode ? providerName : null].filter(Boolean).join(" · ")}{/if}</p>{/if}
+                {#if !track && (row.subtitle || mergedMode)}<p class="subtitle">{#if row.kind === "album" && rowAlbum(row)?.credits.length}{#each rowAlbum(row)!.credits as credit, index}{#if index}, {/if}{#if credit.artist}<button class="artist-credit" onclick={() => onArtist(credit.artist!, credit.name)}>{credit.name}</button>{:else}<button class="artist-credit" onclick={() => void openArtistByName(credit.name)}>{credit.name}</button>{/if}{/each}{mergedMode ? ` · ${providerName}` : ""}{:else if row.kind === "album" && row.subtitle}<button class="artist-credit" onclick={() => void openArtistByName(row.subtitle!)}>{row.subtitle}</button>{mergedMode ? ` · ${providerName}` : ""}{:else}{#if mergedMode && row.kind === "artist" && alternatives.length > 1}{@const providers = [...new Set(alternatives.map(item => item.sourceId))]}{row.subtitle ? `${row.subtitle} · ` : ""}<span class="artist-source-icons">{#each providers as provider (provider)}<span title={sourceName(provider)}><ProviderLogo provider={provider === "youtube-music" ? "youtube" : provider} size={14} /></span>{/each}</span> {alternatives.length} sources{:else}{[row.subtitle, mergedMode ? providerName : null].filter(Boolean).join(" · ")}{/if}{/if}</p>{/if}
                 {#if bandcampAliasUrl(row)}<a href={bandcampAliasUrl(row)} target="_blank" rel="noreferrer">Open Bandcamp source ↗</a>{/if}
                 {#if track}
                   {#if onPlaylistTracks && searchSelectionMode}<label class="search-track-select"><input type="checkbox" aria-label={`Select ${track.title} for playlist`} checked={isSearchTrackSelected(row)} onchange={() => toggleSelectedSearchTrack(row)} />Select</label>{/if}
@@ -2338,6 +2377,8 @@
   .search-content > .search-form > button { flex:none; white-space:nowrap; }
   .source-field{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;justify-self:start}
   .source-field-label{color:var(--muted);font-size:.76rem}
+  .possible-artist-label{margin:0 0 .2rem;font-size:.7rem;color:var(--muted)}
+  .artist-source-icons{display:inline-flex;gap:.25rem;vertical-align:middle}
   .sources-toggle{
     display:inline-flex;
     align-items:center;

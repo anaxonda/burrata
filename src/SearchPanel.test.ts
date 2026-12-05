@@ -119,7 +119,7 @@ describe("SearchPanel", () => {
     await settle();
     const rows = target.querySelectorAll('[aria-label="Merged catalogs results"] article');
     expect(rows).toHaveLength(3);
-    expect(rows[0]!.textContent).toContain("YouTube Music");
+    expect(rows[0]!.textContent).toContain("2 sources");
     expect(rows[0]!.querySelector<HTMLButtonElement>('[aria-label^="More actions"]')).not.toBeNull();
     expect(rows[1]!.textContent).toContain("MusicBrainz");
   });
@@ -649,6 +649,33 @@ describe("SearchPanel", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]?.textContent).toContain("The Strokes");
     expect(rows[1]?.textContent).toContain("Strokes");
+  });
+
+  it("groups unproven same-name artists under a muted label without merging them", async () => {
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify({
+      mode: "online", sourceId: "custom", sourceIds: ["bandcamp", "musicbrainz"], merged: true,
+    }));
+    apiCall.mockResolvedValue({});
+    const target = render({
+      initialSources: undefined, query: "Duende Libre",
+      availableSources: [
+        { id: "bandcamp", name: "Bandcamp", kinds: ["artist"] },
+        { id: "musicbrainz", name: "MusicBrainz", kinds: ["artist"] },
+      ],
+      searchSource: async ({ sourceIds }: { sourceIds: string[] }) => ({
+        complete: true, results: sourceIds[0] === "bandcamp"
+          ? [{ id: "bc", kind: "artist", sourceId: "bandcamp", title: "DUENDE LIBRE" }]
+          : [{ id: "mb", kind: "artist", sourceId: "musicbrainz", title: "Duende Libre", data: { artist: { provider: "musicbrainz", id: "mb" } } }],
+      }),
+    });
+    await settle();
+    const rows = target.querySelectorAll('[aria-label="Merged catalogs results"] article');
+    expect(rows).toHaveLength(2);
+    expect(target.querySelectorAll(".possible-artist-label")).toHaveLength(1);
+    expect(rows[0]!.textContent).toContain("Possibly the same artist");
+    expect(rows[0]!.textContent).toContain("MusicBrainz");
+    expect(rows[1]!.textContent).not.toContain("Possibly the same artist");
+    expect(rows[1]!.textContent).toContain("Bandcamp");
   });
 
   it("ranks a verified artist by the best name across its sources while keeping exact namesakes separate", async () => {
