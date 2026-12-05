@@ -5987,6 +5987,13 @@ fn explicit_youtube_direct_opportunity(
     if direct_youtube_foreground_context(trace) {
         return direct_youtube_opportunity_deadline(deadline);
     }
+    // Scheduled next-track preparation resolves the same exact own-source
+    // video the live start would, so give it the same bounded direct attempt
+    // before it falls back to the slower extractor/search path. Its deadline
+    // is already the predicted handoff, and the extractor reserve still holds.
+    if trace.preparation_handoff.is_some() {
+        return direct_youtube_opportunity_deadline(deadline);
+    }
     let soft_deadline = trace.manual_selection_soft_deadline.filter(|_| pinned)?;
     // Leave time for the output to make the preloaded track ready before
     // manual selection falls back. The extractor reserve uses the original
@@ -14762,15 +14769,25 @@ mod tests {
         assert!(!direct_youtube_foreground_context(&manual_selection));
         assert!(explicit_youtube_direct_opportunity(&manual_selection, deadline, false).is_none());
 
-        for mode in [
-            PreloadResolution::Scheduled {
-                handoff: soft_deadline,
-            },
-            PreloadResolution::ManualNext { startup_deadline },
-        ] {
-            let trace = preparation.clone().with_preload_resolution(mode);
-            assert!(explicit_youtube_direct_opportunity(&trace, deadline, true).is_none());
+        let trace = preparation
+            .clone()
+            .with_preload_resolution(PreloadResolution::ManualNext { startup_deadline });
+        assert!(explicit_youtube_direct_opportunity(&trace, deadline, true).is_none());
+        // Scheduled next-track preparation takes the same bounded direct
+        // attempt as a live start, pinned or not, within its handoff deadline.
+        let handoff = started + Duration::from_secs(40);
+        let scheduled = preparation
+            .clone()
+            .with_preload_resolution(PreloadResolution::Scheduled { handoff });
+        let scheduled_deadline = PlaybackDeadline::at(handoff);
+        for pinned in [false, true] {
+            let opportunity =
+                explicit_youtube_direct_opportunity(&scheduled, scheduled_deadline, pinned)
+                    .unwrap();
+            assert!(opportunity.instant() <= handoff - Duration::from_secs(8));
         }
+        let near_handoff = PlaybackDeadline::at(started + Duration::from_secs(5));
+        assert!(explicit_youtube_direct_opportunity(&scheduled, near_handoff, false).is_none());
         let short_deadline = PlaybackDeadline::at(started + Duration::from_millis(10_500));
         assert_eq!(
             explicit_youtube_direct_opportunity(&manual_selection, short_deadline, true)
