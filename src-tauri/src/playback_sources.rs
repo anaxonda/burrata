@@ -5016,8 +5016,17 @@ async fn resolve_inner_prepared_ordinary(
     .flatten();
     let Some(own) = own else {
         return resolve_inner_prepared_ordinary_primary(
-            store, acquisition, track, selected, cancel, settings, trace, failed, deadline,
-            attempt_limit, alias_pass,
+            store,
+            acquisition,
+            track,
+            selected,
+            cancel,
+            settings,
+            trace,
+            failed,
+            deadline,
+            attempt_limit,
+            alias_pass,
         )
         .await;
     };
@@ -13710,9 +13719,11 @@ mod tests {
     async fn browser_capture_with_override_falls_back_to_own_video_after_empty_search() {
         use std::sync::atomic::Ordering;
         const VIDEO: &str = "gS5AmhYLMEs";
-        for (override_on, pinned, own_video_tried) in
-            [(true, false, true), (false, false, true), (true, true, false)]
-        {
+        for (override_on, pinned, own_video_tried) in [
+            (true, false, true),
+            (false, false, true),
+            (true, true, false),
+        ] {
             let mut provenance = json!({"sourceKind":"playlist","browserImport":true,"captureProvider":"youtube","playbackMode":"source","identity":"unverified browser capture"});
             if pinned {
                 provenance["userSelectedSource"] = json!(true);
