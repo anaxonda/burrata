@@ -15,6 +15,7 @@ pub mod profile_name_evidence;
 pub mod recording_filename;
 pub mod recording_identity;
 pub mod recording_match;
+pub mod recording_match_aliases;
 pub mod search_plan;
 pub mod spotify_catalog_identity;
 pub mod spotify_role_context;
