@@ -124,3 +124,27 @@ it("skips a 120px placeholder to the next candidate only when rejectPlaceholder 
   await load(120);
   expect(document.querySelector("img")?.src).toContain("maxresdefault");
 });
+
+it("fills the frame instead of shrinking a small source when fillFrame is set", async () => {
+  const instance = mount(ArtworkImage, {target:document.body,props:{urls:["https://cdn-images.dzcdn.net/images/cover/x/250x250-000000-80-0-0.jpg"],fillFrame:true}});
+  cleanup = () => unmount(instance); await tick();
+  const img = document.querySelector<HTMLImageElement>("img:not(.artwork-ambient)")!;
+  Object.defineProperty(img, "naturalWidth", { configurable: true, value: 250 });
+  Object.defineProperty(img, "naturalHeight", { configurable: true, value: 250 });
+  Object.defineProperty(img.parentElement!, "clientWidth", { configurable: true, value: 870 });
+  img.dispatchEvent(new Event("load")); await tick();
+  expect(img.classList.contains("fill-frame")).toBe(true);
+  expect(img.classList.contains("small-source")).toBe(false);
+  expect(img.getAttribute("style")).toBeNull();
+});
+
+it("still shrinks small sources without fillFrame", async () => {
+  const instance = mount(ArtworkImage, {target:document.body,props:{urls:["https://x.test/fav.png"]}});
+  cleanup = () => unmount(instance); await tick();
+  const img = document.querySelector<HTMLImageElement>("img")!;
+  Object.defineProperty(img, "naturalWidth", { configurable: true, value: 64 });
+  Object.defineProperty(img, "naturalHeight", { configurable: true, value: 64 });
+  Object.defineProperty(img.parentElement!, "clientWidth", { configurable: true, value: 870 });
+  img.dispatchEvent(new Event("load")); await tick();
+  expect(img.classList.contains("small-source")).toBe(true);
+});

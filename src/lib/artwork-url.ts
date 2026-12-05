@@ -39,6 +39,18 @@ export function highResArtworkUrl(url: string): string {
   if (youtube) return `${youtube[1]}maxresdefault${youtube[2]}`;
   const caa = url.match(/^(https:\/\/coverartarchive\.org\/[^?#]*\/front)-(?:250|500)$/i);
   if (caa) return `${caa[1]}-1200`;
+  const deezer = url.match(/^(https:\/\/[\w-]+\.dzcdn\.net\/images\/cover\/(?:[0-9a-f]+\/)?)\d+x\d+(-\d+-\d+-\d+-\d+\.(?:jpg|png))$/i);
+  if (deezer) return `${deezer[1]}1000x1000${deezer[2]}`;
+  const tidal = url.match(/^(https:\/\/resources\.tidal\.com\/images\/[^?#]+\/)\d+x\d+(\.jpg)$/i);
+  if (tidal) return `${tidal[1]}1280x1280${tidal[2]}`;
+  const apple = url.match(/^(https:\/\/[^/]*mzstatic\.com\/.+\/)\d+x\d+(?:bb|cc|sr)?(?:-\d+)?(\.(?:jpg|png|webp))$/i);
+  if (apple) return `${apple[1]}1200x1200bb${apple[2]}`;
+  const bandcamp = url.match(/^(https:\/\/f\d+\.bcbits\.com\/img\/a\d+)_(?:2|3|5|7|9|16|23|42|43|65)(\.jpg)$/i);
+  if (bandcamp) return `${bandcamp[1]}_10${bandcamp[2]}`;
+  const soundcloud = url.match(/^(https:\/\/i1?\.sndcdn\.com\/[^?#]*?-)(?:large|t\d+x\d+|crop|badge|small|tiny)(\.jpg)$/i);
+  if (soundcloud) return `${soundcloud[1]}t500x500${soundcloud[2]}`;
+  const lastfm = url.match(/^(https:\/\/[^/]*(?:lastfm\.freetls\.fastly\.net|last\.fm)\/i\/u\/)(?:\d+s|\d+x\d+|avatar\d+s|ar0)\/([0-9a-f]+(?:\.\w+)?)$/i);
+  if (lastfm) return `${lastfm[1]}770x0/${lastfm[2]}`;
   return url;
 }
 

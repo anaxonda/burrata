@@ -1,7 +1,7 @@
 <script lang="ts">
   import { observeArtwork, type ArtworkLookup } from "./lib/visible-artwork";
   import type { ArtworkUpgradeCandidate } from "./lib/fullscreen-artwork";
-  let { urls = [], upgradeCandidates = [], ambient = false, fit = "cover", rejectPlaceholder = false, artworkLookup }: { artworkLookup?: ArtworkLookup; urls?: (string | null | undefined)[]; upgradeCandidates?: ArtworkUpgradeCandidate[]; ambient?: boolean; fit?: "cover" | "contain"; rejectPlaceholder?: boolean } = $props();
+  let { urls = [], upgradeCandidates = [], ambient = false, fit = "cover", rejectPlaceholder = false, fillFrame = false, artworkLookup }: { artworkLookup?: ArtworkLookup; urls?: (string | null | undefined)[]; upgradeCandidates?: ArtworkUpgradeCandidate[]; ambient?: boolean; fit?: "cover" | "contain"; rejectPlaceholder?: boolean; fillFrame?: boolean } = $props();
   let loadedArtwork = $state<{ key: string; url: string } | null>(null);
   const sources = $derived([...new Set([...urls, loadedArtwork?.key === artworkLookup?.key ? loadedArtwork?.url : null].filter((url): url is string => Boolean(url)))]);
   const signature = $derived(`${sources.join("\n")}\n--upgrade--\n${upgradeCandidates.map(candidate => candidate.url).join("\n")}`);
@@ -76,7 +76,7 @@
     }
     const natural = shortSide(node.naturalWidth, node.naturalHeight);
     const frame = node.parentElement?.clientWidth ?? 0;
-    smallSourceSize = natural > 0 && frame > natural * 2.5 ? Math.round(Math.min(natural * 2, frame * 0.45)) : null;
+    smallSourceSize = !fillFrame && natural > 0 && frame > natural * 2.5 ? Math.round(Math.min(natural * 2, frame * 0.45)) : null;
     tryUpgrade(node, natural);
   }
 
@@ -96,7 +96,7 @@
     {@const lookup = artworkLookup}
     {#key lookup.key}<span class="artwork-sentinel" use:observeArtwork={{ ...lookup, apply: url => loadedArtwork = { key: lookup.key, url } }}></span>{/key}
   {/if}
-  {#if source}<img src={source} alt="" loading="lazy" class:small-source={smallSourceSize !== null} class:contain-image={fit === "contain"} style={smallSourceSize ? `width:${smallSourceSize}px;height:${smallSourceSize}px` : undefined} onload={onImageLoad} onerror={onImageError} />
+  {#if source}<img src={source} alt="" loading="lazy" class:small-source={smallSourceSize !== null} class:contain-image={fit === "contain"} class:fill-frame={fillFrame} style={smallSourceSize ? `width:${smallSourceSize}px;height:${smallSourceSize}px` : undefined} onload={onImageLoad} onerror={onImageError} />
     {#if ambient}<img class="artwork-ambient" src={source} alt="" loading="lazy" decoding="async" />{/if}
   {:else}<span class="placeholder">♫</span>{/if}
 </span>
@@ -107,5 +107,6 @@
   .contain-frame{grid-template:minmax(0,1fr)/minmax(0,1fr);min-width:0;min-height:0}
   img:not(.artwork-ambient){width:100%;height:100%;object-fit:cover}
   img.contain-image:not(.artwork-ambient){object-fit:contain}
+  img.fill-frame:not(.artwork-ambient){width:100%;height:100%}
   img.small-source{object-fit:contain;border-radius:12%}.placeholder{color:var(--muted)}
 </style>

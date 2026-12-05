@@ -20,6 +20,21 @@ describe("highResArtworkUrl", () => {
     expect(highResArtworkUrl("https://coverartarchive.org/release-group/abc/front-250")).toBe("https://coverartarchive.org/release-group/abc/front-1200");
     expect(highResArtworkUrl("https://coverartarchive.org/release/abc/front-500")).toBe("https://coverartarchive.org/release/abc/front-1200");
   });
+  it("upgrades other providers", () => {
+    expect(highResArtworkUrl("https://cdn-images.dzcdn.net/images/cover/28040b3a34c53eac62636bf297c2e2cd/250x250-000000-80-0-0.jpg")).toBe("https://cdn-images.dzcdn.net/images/cover/28040b3a34c53eac62636bf297c2e2cd/1000x1000-000000-80-0-0.jpg");
+    expect(highResArtworkUrl("https://e-cdns-images.dzcdn.net/images/cover/abc123/56x56-000000-80-0-0.jpg")).toBe("https://e-cdns-images.dzcdn.net/images/cover/abc123/1000x1000-000000-80-0-0.jpg");
+    expect(highResArtworkUrl("https://resources.tidal.com/images/aa/bb/cc/dd/320x320.jpg")).toBe("https://resources.tidal.com/images/aa/bb/cc/dd/1280x1280.jpg");
+    expect(highResArtworkUrl("https://is1-ssl.mzstatic.com/image/thumb/Music1/v4/ab/cd/source/100x100bb.jpg")).toBe("https://is1-ssl.mzstatic.com/image/thumb/Music1/v4/ab/cd/source/1200x1200bb.jpg");
+    expect(highResArtworkUrl("https://f4.bcbits.com/img/a1234567_16.jpg")).toBe("https://f4.bcbits.com/img/a1234567_10.jpg");
+    expect(highResArtworkUrl("https://i1.sndcdn.com/artworks-abc-def-large.jpg")).toBe("https://i1.sndcdn.com/artworks-abc-def-t500x500.jpg");
+    expect(highResArtworkUrl("https://lastfm.freetls.fastly.net/i/u/300x300/0123abcd.jpg")).toBe("https://lastfm.freetls.fastly.net/i/u/770x0/0123abcd.jpg");
+  });
+  it("keeps the original as a fallback after an upgraded provider URL", () => {
+    const original = "https://cdn-images.dzcdn.net/images/cover/28040b3a34c53eac62636bf297c2e2cd/250x250-000000-80-0-0.jpg";
+    expect(highResArtworkSources([original])).toEqual([original.replace("250x250", "1000x1000"), original]);
+    const tidal = "https://resources.tidal.com/images/aa/bb/320x320.jpg";
+    expect(highResArtworkSources([tidal])).toEqual(["https://resources.tidal.com/images/aa/bb/1280x1280.jpg", tidal]);
+  });
   it("leaves unknown URLs alone", () => {
     expect(highResArtworkUrl("https://example.com/cover.jpg")).toBe("https://example.com/cover.jpg");
   });
