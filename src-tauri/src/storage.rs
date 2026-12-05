@@ -1220,7 +1220,7 @@ impl Store {
         )
         .map_err(err)?;
         conn.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;",
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA journal_size_limit=67108864;",
         )
         .map_err(err)?;
         mark(crate::startup_phases::Phase::StorageOpen);
@@ -1718,7 +1718,7 @@ impl Store {
             connection_metrics_enabled: db_wait_metrics_enabled(),
             connection_wait_metrics: ConnectionWaitMetrics::default(),
         };
-        for mut job in store.list_jobs()? {
+        for mut job in store.list_unfinished_jobs()? {
             if !matches!(
                 job.state.as_str(),
                 "completed" | "failed" | "cancelled" | "interrupted"
@@ -5870,11 +5870,67 @@ impl Store {
     /// Backfill only existing on-disk assets carrying the managed-publication
     /// marker. Imported local files and guessed paths are deliberately excluded.
     pub fn backfill_managed_downloads(&self) -> Result<usize> {
+        self.backfill_managed_downloads_with(false)
+    }
+
+    /// Startup repair. Same repair as `backfill_managed_downloads`, but listings
+    /// that are already in the Library and already members of Downloads are
+    /// skipped before any file stat or write. For those rows the repair is a
+    /// no-op, so a healthy profile pays one read per page instead of a stat and
+    /// a catalog row rewrite for every managed download. Returns the number of
+    /// memberships it had to repair.
+    pub fn repair_managed_downloads_membership(&self) -> Result<usize> {
+        self.backfill_managed_downloads_with(true)
+    }
+
+    /// Keep candidates whose listing is not yet a Library member of Downloads.
+    fn unsatisfied_download_candidates(
+        &self,
+        candidates: Vec<(String, Track)>,
+    ) -> Result<Vec<(String, Track)>> {
+        if candidates.is_empty() {
+            return Ok(candidates);
+        }
+        let satisfied = {
+            let conn = self.lock_connection()?;
+            let placeholders = (2..=candidates.len() + 1)
+                .map(|index| format!("?{index}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT l.id FROM catalog_listings l
+                 JOIN collection_members m ON m.recording_id=l.recording_id AND m.collection_id=?1
+                 WHERE l.in_library=1 AND l.id IN ({placeholders})"
+            );
+            let mut values = vec![DOWNLOADS_COLLECTION_ID.to_owned()];
+            values.extend(candidates.iter().map(|(_, track)| track.id.clone()));
+            let mut stmt = conn.prepare(&sql).map_err(err)?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+                    row.get::<_, String>(0)
+                })
+                .map_err(err)?
+                .collect::<std::result::Result<std::collections::HashSet<String>, _>>()
+                .map_err(err)?;
+            rows
+        };
+        Ok(candidates
+            .into_iter()
+            .filter(|(_, track)| !satisfied.contains(&track.id))
+            .collect())
+    }
+
+    fn backfill_managed_downloads_with(&self, skip_satisfied: bool) -> Result<usize> {
         let mut added = 0;
         let mut before_rowid = None;
         loop {
             let (candidates, next_before_rowid) =
                 self.managed_download_candidates_page(before_rowid, 500)?;
+            let candidates = if skip_satisfied {
+                self.unsatisfied_download_candidates(candidates)?
+            } else {
+                candidates
+            };
             let present = candidates
                 .into_iter()
                 .filter(|(path, _)| Path::new(path).is_file())
@@ -6659,6 +6715,20 @@ impl Store {
             .optional()
             .map_err(err)?;
         raw.map(decode).transpose()
+    }
+    /// Jobs whose state is not terminal. Startup only needs these, and decoding
+    /// the whole download history there delayed every launch.
+    pub(crate) fn list_unfinished_jobs(&self) -> Result<Vec<DownloadJob>> {
+        let conn = self.lock_connection()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT payload FROM download_jobs
+                 WHERE state NOT IN ('completed','failed','cancelled','interrupted')
+                 ORDER BY rowid DESC",
+            )
+            .map_err(err)?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(err)?;
+        rows.map(|r| decode(r.map_err(err)?)).collect()
     }
     pub fn list_jobs(&self) -> Result<Vec<DownloadJob>> {
         let conn = self.lock_connection()?;
@@ -20503,6 +20573,102 @@ mod tests {
             .unwrap();
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].id, "fixture:backfill-acquired");
+    }
+
+    #[test]
+    fn startup_download_repair_skips_satisfied_rows_and_repairs_missing() {
+        let (directory, store) = db();
+        let path = directory.path().join("downloaded.flac");
+        std::fs::write(&path, b"managed fixture").unwrap();
+        let mut managed = track("repair-managed", "Original Mix");
+        managed.provenance = serde_json::json!({"publicationJobId":"job-1"});
+        store
+            .save_asset(&LocalAsset {
+                id: "repair-asset".into(),
+                recording_id: managed.id.clone(),
+                path: path.to_string_lossy().into_owned(),
+                hash: "repair-hash".into(),
+                source_codec: "flac".into(),
+                final_codec: "flac".into(),
+                source_bitrate: None,
+                final_bitrate: None,
+                sample_rate: None,
+                channels: None,
+                bit_depth: None,
+                duration_seconds: None,
+                size_bytes: None,
+                bitrate_origin: None,
+                processing: "managed".into(),
+                track: managed,
+            })
+            .unwrap();
+        // Missing membership is repaired exactly like the full backfill.
+        assert_eq!(store.repair_managed_downloads_membership().unwrap(), 1);
+        let collection = store.ensure_downloads_collection().unwrap();
+        assert_eq!(
+            store
+                .list_tracks("collection", Some(&collection.id))
+                .unwrap()
+                .len(),
+            1
+        );
+        // Already satisfied: skipped without a write; the full backfill still counts it.
+        assert_eq!(store.repair_managed_downloads_membership().unwrap(), 0);
+        assert_eq!(store.backfill_managed_downloads().unwrap(), 1);
+        assert_eq!(
+            store
+                .list_tracks("collection", Some(&collection.id))
+                .unwrap()
+                .len(),
+            1
+        );
+        // A removed membership is repaired again.
+        {
+            let conn = store.connection.lock().unwrap();
+            conn.execute(
+                "DELETE FROM collection_members WHERE collection_id=?1",
+                [DOWNLOADS_COLLECTION_ID],
+            )
+            .unwrap();
+        }
+        assert_eq!(store.repair_managed_downloads_membership().unwrap(), 1);
+        assert_eq!(
+            store
+                .list_tracks("collection", Some(&collection.id))
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn list_unfinished_jobs_excludes_terminal_states() {
+        let (_directory, store) = db();
+        for (id, state) in [
+            ("job-done", "completed"),
+            ("job-failed", "failed"),
+            ("job-cancelled", "cancelled"),
+            ("job-interrupted", "interrupted"),
+            ("job-queued", "queued"),
+            ("job-running", "downloading"),
+        ] {
+            let job: crate::models::DownloadJob = serde_json::from_value(serde_json::json!({
+                "id": id, "track": track(id, "Original Mix"), "candidate": Candidate::default(),
+                "state": state, "progress": 0.0, "error": null, "outputPath": null,
+                "createdAt": "", "outputProfile": "source",
+            }))
+            .unwrap();
+            store.save_job(&job).unwrap();
+        }
+        let mut ids = store
+            .list_unfinished_jobs()
+            .unwrap()
+            .into_iter()
+            .map(|job| job.id)
+            .collect::<Vec<_>>();
+        ids.sort();
+        assert_eq!(ids, ["job-queued", "job-running"]);
+        assert_eq!(store.list_jobs().unwrap().len(), 6);
     }
 
     #[test]

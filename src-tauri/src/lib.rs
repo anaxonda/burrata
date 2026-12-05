@@ -11100,8 +11100,10 @@ pub fn run() {
             let directory_browser = directory_browser::DirectoryBrowser::new(store.clone());
             startup_mark("store.downloads_backfill.begin");
             store.ensure_downloads_collection().map_err(std::io::Error::other)?;
-            store.backfill_managed_downloads().map_err(std::io::Error::other)?;
+            // The membership repair scans every local asset (decode, file stat and
+            // possibly a catalog row rewrite each), so it runs after the UI is up.
             startup_mark("store.downloads_backfill.end");
+            startup_mark("store.settings.begin");
             let settings = store.settings().map_err(std::io::Error::other)?;
             playback_diagnostics::set_enabled(settings.playback_diagnostics_enabled);
             let history = Arc::new(playback_history::PlaybackHistory::open_with_barrier(
@@ -11206,6 +11208,7 @@ pub fn run() {
                     asset_grant_count, classification_pages, allow_file_calls, initial_scope_allowed_count,
                     asset_grants_started.elapsed().as_millis(), startup_started.elapsed().as_millis());
             }
+            startup_mark("services.begin");
             let connections = Arc::new(connections::ConnectionManager::new(store.clone()));
             let acquisition =
                 Arc::new(AcquisitionManager::new(app.handle().clone(), store.clone(), connections.clone()));
@@ -11236,6 +11239,7 @@ pub fn run() {
             ));
             backup_manager.start_scheduler(app.handle().clone());
             automation.set_playback_service(playback.clone());
+            startup_mark("playback.ready");
             let system_media = match system_media::SystemMediaService::start(app.handle().clone(), playback.clone()) { Ok(service)=>Some(service),Err(error)=>{diagnostics.push(format!("System media controls unavailable: {error}"));None} };
             let local_audio = local_audio::LocalAudioManager::new(store.clone());
             let subsonic = subsonic::Service::new(store.clone(), &dir);
@@ -11249,6 +11253,7 @@ pub fn run() {
                 Ok(service) => Some(service),
                 Err(error) => { diagnostics.push(format!("Desktop media controls unavailable: {error}")); None }
             };
+            startup_mark("mpris.ready");
             // Publish the endpoint only after any existing registered host is
             // refreshed, while overlapping its filesystem work with setup.
             startup_mark("browser_host.refresh.join");
@@ -11359,6 +11364,22 @@ pub fn run() {
             jellyfin.set_base_url(browser.base_url());
             webview_audio_transport.set_base_url(browser.base_url());
             webview_audio_transcoder.set_base_url(browser.base_url());
+            {
+                let store = store.clone();
+                let readiness = startup_readiness.clone();
+                let app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    wait_for_startup_readiness(&readiness).await;
+                    let repaired = tokio::task::spawn_blocking(move || store.repair_managed_downloads_membership()).await;
+                    match repaired {
+                        Ok(Ok(added)) if added > 0 => {
+                            let _ = app.emit("automation-library-changed", serde_json::json!({"at":chrono::Utc::now().to_rfc3339()}));
+                        }
+                        Ok(Err(error)) => eprintln!("Managed Downloads repair failed: {error}"),
+                        _ => {}
+                    }
+                });
+            }
             let playlist_watcher = Arc::new(std::sync::Mutex::new(StartupPlaylistWatcher::default()));
             // Opening the app must not enqueue a bulk file-retag pass. Current
             // playback analysis uses resource-bound caches; explicit tagging
