@@ -4977,7 +4977,112 @@ async fn resolve_inner_prepared(
     })
 }
 
+// An unmodified YouTube browser capture whose saved page is exactly its own
+// 11-character video has a provider-native locator whatever its (often empty)
+// artist. With the playlist-URL override on, search still goes first, but this
+// video is the last resort before a no-match failure.
+fn exact_browser_youtube_capture(track: &Track) -> bool {
+    automatic_browser_source_mode(track)
+        && track.provider == "youtube"
+        && track.provider_id.len() == 11
+        && track.id == format!("youtube:{}", track.provider_id)
+        && track.playback_range.is_none()
+        && track.provenance["available"] != false
+        && track.provenance["manualFields"]["sourceUrl"] != true
+        && acquisition::youtube_video_id(&track.source_url).as_deref()
+            == Some(track.provider_id.as_str())
+}
+
 async fn resolve_inner_prepared_ordinary(
+    store: &Store,
+    acquisition: &AcquisitionManager,
+    track: &Track,
+    selected: Option<Candidate>,
+    cancel: watch::Receiver<bool>,
+    settings: Settings,
+    trace: &SourceTrace,
+    failed: &[FailedPlaybackCandidate],
+    deadline: PlaybackDeadline,
+    attempt_limit: usize,
+    alias_pass: &AliasResolutionPass,
+) -> Result<ResolvedSource, String> {
+    let own = (selected.is_none()
+        && exact_browser_youtube_capture(track)
+        && !source_resolution_is_pinned(track, false, &settings, true))
+    .then(|| {
+        let url = format!("https://www.youtube.com/watch?v={}", track.provider_id);
+        linked_candidate_from_url(track, &url, false).filter(|c| c.id == track.id)
+    })
+    .flatten();
+    let Some(own) = own else {
+        return resolve_inner_prepared_ordinary_primary(
+            store, acquisition, track, selected, cancel, settings, trace, failed, deadline,
+            attempt_limit, alias_pass,
+        )
+        .await;
+    };
+    let primary_deadline = playlist_lookup_deadline(deadline);
+    let error = match within_shared_deadline(
+        primary_deadline,
+        Box::pin(resolve_inner_prepared_ordinary_primary(
+            store,
+            acquisition,
+            track,
+            None,
+            cancel.clone(),
+            settings.clone(),
+            trace,
+            failed,
+            primary_deadline,
+            attempt_limit,
+            alias_pass,
+        )),
+    )
+    .await
+    {
+        Ok(source) => return Ok(source),
+        Err(error) => error,
+    };
+    let already_tried = candidate_failed(&own, failed)
+        || alias_pass
+            .implicit_failed
+            .lock()
+            .is_ok_and(|rows| candidate_failed(&own, &rows))
+        || trace
+            .other_failed_sources
+            .lock()
+            .is_ok_and(|rows| candidate_failed(&own, &rows));
+    if *cancel.borrow()
+        || already_tried
+        || !playlist_lookup_can_try_link(&error, deadline)
+        || !trace.can_spend_extraction_for("youtube")
+    {
+        return Err(error);
+    }
+    Box::pin(resolve_serial(
+        store,
+        acquisition,
+        track,
+        Some(own),
+        cancel,
+        settings,
+        trace,
+        failed,
+        deadline,
+        attempt_limit,
+        alias_pass,
+    ))
+    .await
+    .map_err(|link_error| {
+        if error == PLAYBACK_DEADLINE_MESSAGE {
+            link_error
+        } else {
+            merge_resolution_errors(error, link_error)
+        }
+    })
+}
+
+async fn resolve_inner_prepared_ordinary_primary(
     store: &Store,
     acquisition: &AcquisitionManager,
     track: &Track,
@@ -13569,6 +13674,126 @@ mod tests {
                 assert!(events.iter().any(|event| event["phase"]
                     == "playback_candidate_search_cache_hit"
                     && event["details"]["resultCount"] == 0));
+            }
+        }
+    }
+
+    #[test]
+    fn exact_browser_youtube_capture_requires_exact_unpinned_capture() {
+        let track = Track {
+            id: "youtube:abcdefghijk".into(),
+            provider: "youtube".into(),
+            provider_id: "abcdefghijk".into(),
+            source_url: "https://music.youtube.com/watch?v=abcdefghijk".into(),
+            provenance: json!({"sourceKind":"playlist","browserImport":true,"captureProvider":"youtube","playbackMode":"source","identity":"unverified browser capture"}),
+            ..Track::default()
+        };
+        assert!(track.artist.is_empty() && exact_browser_youtube_capture(&track));
+        let mut settings = Settings::default();
+        settings.override_playlist_track_urls = true;
+        // Search stays first when the override is on; the own video is a fallback only.
+        assert!(implicit_first_candidate(&track, false, &settings, &[]).is_none());
+        let mut mismatched = track.clone();
+        mismatched.source_url = "https://music.youtube.com/watch?v=zzzzzzzzzzz".into();
+        let mut manual = track.clone();
+        manual.provenance["manualFields"] = json!({"playbackMode":true});
+        let mut ranged = track.clone();
+        ranged.playback_range = Some(Default::default());
+        let mut other = track.clone();
+        other.provenance["captureProvider"] = json!("spotify");
+        for rejected in [mismatched, manual, ranged, other] {
+            assert!(!exact_browser_youtube_capture(&rejected));
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_capture_with_override_falls_back_to_own_video_after_empty_search() {
+        use std::sync::atomic::Ordering;
+        const VIDEO: &str = "gS5AmhYLMEs";
+        for (override_on, pinned, own_video_tried) in
+            [(true, false, true), (false, false, true), (true, true, false)]
+        {
+            let mut provenance = json!({"sourceKind":"playlist","browserImport":true,"captureProvider":"youtube","playbackMode":"source","identity":"unverified browser capture"});
+            if pinned {
+                provenance["userSelectedSource"] = json!(true);
+            }
+            let track = Track {
+                id: format!("youtube:{VIDEO}"),
+                provider: "youtube".into(),
+                provider_id: VIDEO.into(),
+                title: "Goran Bregović - Kustino oro - (audio) - 1988".into(),
+                source_url: format!("https://music.youtube.com/watch?v={VIDEO}"),
+                duration_seconds: Some(198.0),
+                provenance,
+                ..Track::default()
+            };
+            assert!(track.artist.is_empty());
+            let directory = tempfile::tempdir().unwrap();
+            let store =
+                Arc::new(Store::open(&directory.path().join("browser-capture.sqlite")).unwrap());
+            let mut settings = store.settings().unwrap();
+            settings.preferred_streaming_source = "youtube".into();
+            settings.streaming_fallback_enabled = false;
+            settings.override_playlist_track_urls = override_on;
+            settings.yt_dlp_path = "/unused-direct-source-fixture".into();
+            store.save_settings(&settings).unwrap();
+            let deadline = PlaybackDeadline::after(Duration::from_secs(20));
+            let fixture = Arc::new(acquisition::RecoveryAcquisitionFixture {
+                audio: acquisition::PreviewAudio {
+                    url: "https://fixture.invalid/kustino.webm".into(),
+                    mime_type: "audio/webm".into(),
+                    codec: None,
+                    bitrate_kbps: None,
+                    duration_seconds: Some(198.0),
+                    source_metadata: None,
+                    resolved_title: Some(track.title.clone()),
+                    resolved_provider_id: Some(VIDEO.into()),
+                    chapters: None,
+                    selected_format_id: None,
+                    selected_format_has_video: false,
+                    expected_content_length: None,
+                    provider_session: None,
+                    headers: vec![],
+                },
+                roles: None,
+                request: track.clone(),
+                deadline: deadline.instant(),
+                allow_earlier_deadline: true,
+                role_reads: Default::default(),
+                extractions: Default::default(),
+                validations: Default::default(),
+                hold_extraction: false,
+                extraction_started: Default::default(),
+            });
+            let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
+            let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
+                .with_recovery_fixture_for_test(fixture.clone());
+            manager
+                .seed_empty_playback_search_for_test(&track, &settings)
+                .await;
+            let trace = SourceTrace::new(None, None, None);
+            let (_tx, cancel) = watch::channel(false);
+            let result = Box::pin(resolve_inner_prepared_ordinary(
+                &store,
+                &manager,
+                &track,
+                None,
+                cancel,
+                settings,
+                &trace,
+                &[],
+                deadline,
+                2,
+                &AliasResolutionPass::default(),
+            ))
+            .await;
+            if own_video_tried {
+                assert_eq!(result.unwrap().candidate.unwrap().id, track.id);
+                assert_eq!(fixture.extractions.load(Ordering::SeqCst), 1);
+            } else {
+                // A user-pinned source keeps its existing pinned handling.
+                assert_eq!(fixture.extractions.load(Ordering::SeqCst), 1);
+                assert!(result.is_ok());
             }
         }
     }
