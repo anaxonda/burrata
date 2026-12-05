@@ -13707,7 +13707,15 @@ mod tests {
         let mut manual = track.clone();
         manual.provenance["manualFields"] = json!({"playbackMode":true});
         let mut ranged = track.clone();
-        ranged.playback_range = Some(Default::default());
+        ranged.playback_range = Some(crate::models::PlaybackRange {
+            parent_track_id: "parent".into(),
+            chapter_id: "clip".into(),
+            source_url: ranged.source_url.clone(),
+            start_time: 1.0,
+            end_time: 5.0,
+            parent_title: "Fixture Recording".into(),
+            parent_duration_seconds: Some(180.0),
+        });
         let mut other = track.clone();
         other.provenance["captureProvider"] = json!("spotify");
         for rejected in [mismatched, manual, ranged, other] {
