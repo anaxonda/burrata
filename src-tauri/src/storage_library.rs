@@ -105,11 +105,7 @@ pub struct LibraryTrackPage {
     pub snapshot_id: Option<String>,
 }
 
-pub(super) fn initialize(conn: &Connection) -> Result<()> {
-    let had_artist_albums:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='library_artist_albums')",[],|row|row.get(0)).map_err(err)?;
-    let had_local_bindings:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='library_local_album_tracks')",[],|row|row.get(0)).map_err(err)?;
-    conn.execute_batch("BEGIN IMMEDIATE;
-        CREATE TABLE IF NOT EXISTS library_entity_saves(id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('artist','album')),payload TEXT NOT NULL,explicit_saved INTEGER NOT NULL DEFAULT 1 CHECK(explicit_saved IN (0,1)));
+const LIBRARY_INIT_SQL: &str = "        CREATE TABLE IF NOT EXISTS library_entity_saves(id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('artist','album')),payload TEXT NOT NULL,explicit_saved INTEGER NOT NULL DEFAULT 1 CHECK(explicit_saved IN (0,1)));
         CREATE TABLE IF NOT EXISTS library_entities(id TEXT PRIMARY KEY,kind TEXT NOT NULL,payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS library_entity_tracks(entity_id TEXT NOT NULL REFERENCES library_entities(id) ON DELETE CASCADE,listing_id TEXT NOT NULL REFERENCES catalog_listings(id) ON DELETE CASCADE,position INTEGER NOT NULL,PRIMARY KEY(entity_id,position,listing_id));
         CREATE INDEX IF NOT EXISTS library_entity_tracks_listing ON library_entity_tracks(listing_id,entity_id);
@@ -146,8 +142,59 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
         CREATE TRIGGER IF NOT EXISTS library_entities_reconcile_insert AFTER INSERT ON library_album_reconciliation BEGIN UPDATE library_entity_state SET dirty=1; END;
         CREATE TRIGGER IF NOT EXISTS library_entities_reconcile_update AFTER UPDATE ON library_album_reconciliation BEGIN UPDATE library_entity_state SET dirty=1; END;
         CREATE TRIGGER IF NOT EXISTS library_entities_reconcile_delete AFTER DELETE ON library_album_reconciliation BEGIN UPDATE library_entity_state SET dirty=1; END;
-        COMMIT;").map_err(err)?;
+";
+pub(super) const LIBRARY_INIT_MARKER: &str = "schema.libraryInit.hash";
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static INIT_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn library_object_count(conn: &Connection) -> Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE name GLOB 'library_*'",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(err)
+}
+
+pub(super) fn initialize(conn: &Connection) -> Result<()> {
+    // Fast path: the definitions are unchanged (hash), none of the library
+    // objects were dropped (count recorded after the last full run), and the
+    // projection revision is current. No write transaction is taken.
+    let hash = format!("{:016x}", fnv1a_64(LIBRARY_INIT_SQL));
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            [LIBRARY_INIT_MARKER],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+    if let Some((stored_hash, stored_count)) = stored.as_deref().and_then(|v| v.split_once(':')) {
+        if stored_hash == hash
+            && stored_count.parse::<i64>().ok() == Some(library_object_count(conn)?)
+        {
+            let revision: Option<i64> = conn
+                .query_row(
+                    "SELECT revision FROM library_entity_projection_revision WHERE id=1",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(err)?;
+            if revision == Some(LIBRARY_PROJECTION_REVISION) {
+                return Ok(());
+            }
+        }
+    }
+    #[cfg(test)]
+    INIT_WRITES.with(|c| c.set(c.get() + 1));
+    let had_artist_albums:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='library_artist_albums')",[],|row|row.get(0)).map_err(err)?;
+    let had_local_bindings:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='library_local_album_tracks')",[],|row|row.get(0)).map_err(err)?;
     conn.execute_batch("BEGIN IMMEDIATE;").map_err(err)?;
+    conn.execute_batch(LIBRARY_INIT_SQL).map_err(err)?;
     let projection_revision: i64 = conn
         .query_row(
             "SELECT revision FROM library_entity_projection_revision WHERE id=1",
@@ -169,6 +216,11 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
         )
         .map_err(err)?;
     }
+    conn.execute(
+        "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [LIBRARY_INIT_MARKER, &format!("{hash}:{}", library_object_count(conn)?)],
+    )
+    .map_err(err)?;
     conn.execute_batch("COMMIT;").map_err(err)?;
     Ok(())
 }
