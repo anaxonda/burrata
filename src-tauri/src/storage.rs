@@ -1647,81 +1647,7 @@ impl Store {
              CREATE INDEX IF NOT EXISTS catalog_listings_dup_key ON catalog_listings(dup_key,dup_pref) WHERE dup_key IS NOT NULL AND dup_key<>'';",
         )
         .map_err(err)?;
-        // Version 9 has not shipped yet. Recreate these triggers on every open so
-        // stores created by earlier v9 builds receive the no-op guards as well.
-        conn.execute_batch(
-            "BEGIN IMMEDIATE; DROP TRIGGER IF EXISTS sort_availability_listing_insert; DROP TRIGGER IF EXISTS sort_availability_listing_update; DROP TRIGGER IF EXISTS sort_availability_manual_update; DROP TRIGGER IF EXISTS sort_availability_asset_insert; DROP TRIGGER IF EXISTS sort_availability_asset_update; DROP TRIGGER IF EXISTS sort_availability_asset_delete; DROP TRIGGER IF EXISTS sort_availability_analysis_insert; DROP TRIGGER IF EXISTS sort_availability_analysis_update; DROP TRIGGER IF EXISTS sort_availability_analysis_delete; DROP TRIGGER IF EXISTS sort_availability_autotag_insert; DROP TRIGGER IF EXISTS sort_availability_autotag_update; DROP TRIGGER IF EXISTS sort_availability_autotag_delete; DROP TRIGGER IF EXISTS sort_availability_preferred_asset_insert; DROP TRIGGER IF EXISTS sort_availability_preferred_asset_update; DROP TRIGGER IF EXISTS sort_availability_preferred_asset_delete; CREATE TRIGGER sort_availability_listing_insert
-                AFTER INSERT ON catalog_listings BEGIN
-                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE id=NEW.id;
-             END;
-             CREATE TRIGGER sort_availability_listing_update
-                AFTER UPDATE OF metadata,recording_id ON catalog_listings
-                WHEN OLD.metadata IS NOT NEW.metadata OR OLD.recording_id IS NOT NEW.recording_id BEGIN
-                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE id=NEW.id;
-             END;
-             CREATE TRIGGER sort_availability_manual_update
-                AFTER UPDATE OF manual_metadata ON recordings
-                WHEN OLD.manual_metadata IS NOT NEW.manual_metadata BEGIN
-                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id=NEW.id;
-             END;
-             CREATE TRIGGER sort_availability_asset_insert
-                AFTER INSERT ON local_assets BEGIN
-                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id=NEW.recording_id;
-             END;
-             CREATE TRIGGER sort_availability_asset_update
-                AFTER UPDATE OF recording_id,path,hash,payload ON local_assets
-                WHEN OLD.recording_id IS NOT NEW.recording_id OR OLD.path IS NOT NEW.path
-                  OR OLD.hash IS NOT NEW.hash OR OLD.payload IS NOT NEW.payload BEGIN
-                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id IN (OLD.recording_id,NEW.recording_id);
-             END;
-             CREATE TRIGGER sort_availability_asset_delete
-                AFTER DELETE ON local_assets BEGIN
-                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id=OLD.recording_id;
-             END;
-             CREATE TRIGGER sort_availability_analysis_insert
-                AFTER INSERT ON asset_analyses BEGIN
-                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id=(SELECT recording_id FROM local_assets WHERE id=NEW.asset_id);
-             END;
-             CREATE TRIGGER sort_availability_analysis_update
-                AFTER UPDATE ON asset_analyses
-                WHEN OLD.asset_id IS NOT NEW.asset_id OR OLD.file_hash IS NOT NEW.file_hash
-                  OR OLD.version IS NOT NEW.version OR OLD.status IS NOT NEW.status
-                  OR OLD.payload IS NOT NEW.payload OR OLD.updated_at IS NOT NEW.updated_at BEGIN
-                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id IN (SELECT recording_id FROM local_assets WHERE id IN (OLD.asset_id,NEW.asset_id));
-             END;
-             CREATE TRIGGER sort_availability_analysis_delete
-                AFTER DELETE ON asset_analyses BEGIN
-                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id=(SELECT recording_id FROM local_assets WHERE id=OLD.asset_id);
-             END;
-             CREATE TRIGGER sort_availability_autotag_insert
-                AFTER INSERT ON asset_autotags BEGIN
-                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id=(SELECT recording_id FROM local_assets WHERE id=NEW.asset_id);
-             END;
-             CREATE TRIGGER sort_availability_autotag_update
-                AFTER UPDATE ON asset_autotags
-                WHEN OLD.asset_id IS NOT NEW.asset_id OR OLD.file_hash IS NOT NEW.file_hash
-                  OR OLD.version IS NOT NEW.version OR OLD.status IS NOT NEW.status
-                  OR OLD.payload IS NOT NEW.payload OR OLD.updated_at IS NOT NEW.updated_at BEGIN
-                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id IN (SELECT recording_id FROM local_assets WHERE id IN (OLD.asset_id,NEW.asset_id));
-             END;
-             CREATE TRIGGER sort_availability_autotag_delete
-                AFTER DELETE ON asset_autotags BEGIN
-                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id=(SELECT recording_id FROM local_assets WHERE id=OLD.asset_id);
-             END;
-             CREATE TRIGGER sort_availability_preferred_asset_insert
-                AFTER INSERT ON settings WHEN NEW.key GLOB 'preferredAsset.*' BEGIN
-                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id=substr(NEW.key,16);
-             END;
-             CREATE TRIGGER sort_availability_preferred_asset_update
-                AFTER UPDATE OF value ON settings
-                WHEN NEW.key GLOB 'preferredAsset.*' AND OLD.value IS NOT NEW.value BEGIN
-                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id=substr(NEW.key,16);
-             END;
-             CREATE TRIGGER sort_availability_preferred_asset_delete
-                AFTER DELETE ON settings WHEN OLD.key GLOB 'preferredAsset.*' BEGIN
-                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id=substr(OLD.key,16);
-             END; COMMIT;",
-        ).map_err(err)?;
+        ensure_sort_availability_triggers(&conn)?;
         // Hydration and paged effective-value lookups are keyed by recording.
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS local_assets_recording ON local_assets(recording_id);
@@ -10022,6 +9948,153 @@ pub(crate) fn local_asset_matches_request(
     local_matches::accepts_with_aliases(request, asset, settings, &aliases)
 }
 
+/// Definition of the sort-availability invalidation triggers. Its hash is stored in
+/// `settings`; the triggers are only rebuilt when the hash or the trigger set differs.
+const SORT_AVAILABILITY_TRIGGERS_SQL: &str = "DROP TRIGGER IF EXISTS sort_availability_listing_insert; DROP TRIGGER IF EXISTS sort_availability_listing_update; DROP TRIGGER IF EXISTS sort_availability_manual_update; DROP TRIGGER IF EXISTS sort_availability_asset_insert; DROP TRIGGER IF EXISTS sort_availability_asset_update; DROP TRIGGER IF EXISTS sort_availability_asset_delete; DROP TRIGGER IF EXISTS sort_availability_analysis_insert; DROP TRIGGER IF EXISTS sort_availability_analysis_update; DROP TRIGGER IF EXISTS sort_availability_analysis_delete; DROP TRIGGER IF EXISTS sort_availability_autotag_insert; DROP TRIGGER IF EXISTS sort_availability_autotag_update; DROP TRIGGER IF EXISTS sort_availability_autotag_delete; DROP TRIGGER IF EXISTS sort_availability_preferred_asset_insert; DROP TRIGGER IF EXISTS sort_availability_preferred_asset_update; DROP TRIGGER IF EXISTS sort_availability_preferred_asset_delete; CREATE TRIGGER sort_availability_listing_insert
+                AFTER INSERT ON catalog_listings BEGIN
+                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE id=NEW.id;
+             END;
+             CREATE TRIGGER sort_availability_listing_update
+                AFTER UPDATE OF metadata,recording_id ON catalog_listings
+                WHEN OLD.metadata IS NOT NEW.metadata OR OLD.recording_id IS NOT NEW.recording_id BEGIN
+                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE id=NEW.id;
+             END;
+             CREATE TRIGGER sort_availability_manual_update
+                AFTER UPDATE OF manual_metadata ON recordings
+                WHEN OLD.manual_metadata IS NOT NEW.manual_metadata BEGIN
+                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id=NEW.id;
+             END;
+             CREATE TRIGGER sort_availability_asset_insert
+                AFTER INSERT ON local_assets BEGIN
+                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id=NEW.recording_id;
+             END;
+             CREATE TRIGGER sort_availability_asset_update
+                AFTER UPDATE OF recording_id,path,hash,payload ON local_assets
+                WHEN OLD.recording_id IS NOT NEW.recording_id OR OLD.path IS NOT NEW.path
+                  OR OLD.hash IS NOT NEW.hash OR OLD.payload IS NOT NEW.payload BEGIN
+                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id IN (OLD.recording_id,NEW.recording_id);
+             END;
+             CREATE TRIGGER sort_availability_asset_delete
+                AFTER DELETE ON local_assets BEGIN
+                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id=OLD.recording_id;
+             END;
+             CREATE TRIGGER sort_availability_analysis_insert
+                AFTER INSERT ON asset_analyses BEGIN
+                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id=(SELECT recording_id FROM local_assets WHERE id=NEW.asset_id);
+             END;
+             CREATE TRIGGER sort_availability_analysis_update
+                AFTER UPDATE ON asset_analyses
+                WHEN OLD.asset_id IS NOT NEW.asset_id OR OLD.file_hash IS NOT NEW.file_hash
+                  OR OLD.version IS NOT NEW.version OR OLD.status IS NOT NEW.status
+                  OR OLD.payload IS NOT NEW.payload OR OLD.updated_at IS NOT NEW.updated_at BEGIN
+                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id IN (SELECT recording_id FROM local_assets WHERE id IN (OLD.asset_id,NEW.asset_id));
+             END;
+             CREATE TRIGGER sort_availability_analysis_delete
+                AFTER DELETE ON asset_analyses BEGIN
+                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id=(SELECT recording_id FROM local_assets WHERE id=OLD.asset_id);
+             END;
+             CREATE TRIGGER sort_availability_autotag_insert
+                AFTER INSERT ON asset_autotags BEGIN
+                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id=(SELECT recording_id FROM local_assets WHERE id=NEW.asset_id);
+             END;
+             CREATE TRIGGER sort_availability_autotag_update
+                AFTER UPDATE ON asset_autotags
+                WHEN OLD.asset_id IS NOT NEW.asset_id OR OLD.file_hash IS NOT NEW.file_hash
+                  OR OLD.version IS NOT NEW.version OR OLD.status IS NOT NEW.status
+                  OR OLD.payload IS NOT NEW.payload OR OLD.updated_at IS NOT NEW.updated_at BEGIN
+                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id IN (SELECT recording_id FROM local_assets WHERE id IN (OLD.asset_id,NEW.asset_id));
+             END;
+             CREATE TRIGGER sort_availability_autotag_delete
+                AFTER DELETE ON asset_autotags BEGIN
+                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id=(SELECT recording_id FROM local_assets WHERE id=OLD.asset_id);
+             END;
+             CREATE TRIGGER sort_availability_preferred_asset_insert
+                AFTER INSERT ON settings WHEN NEW.key GLOB 'preferredAsset.*' BEGIN
+                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id=substr(NEW.key,16);
+             END;
+             CREATE TRIGGER sort_availability_preferred_asset_update
+                AFTER UPDATE OF value ON settings
+                WHEN NEW.key GLOB 'preferredAsset.*' AND OLD.value IS NOT NEW.value BEGIN
+                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id=substr(NEW.key,16);
+             END;
+             CREATE TRIGGER sort_availability_preferred_asset_delete
+                AFTER DELETE ON settings WHEN OLD.key GLOB 'preferredAsset.*' BEGIN
+                UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL WHERE recording_id=substr(OLD.key,16);
+             END;";
+
+const SORT_AVAILABILITY_TRIGGER_NAMES: [&str; 15] = [
+    "sort_availability_listing_insert",
+    "sort_availability_listing_update",
+    "sort_availability_manual_update",
+    "sort_availability_asset_insert",
+    "sort_availability_asset_update",
+    "sort_availability_asset_delete",
+    "sort_availability_analysis_insert",
+    "sort_availability_analysis_update",
+    "sort_availability_analysis_delete",
+    "sort_availability_autotag_insert",
+    "sort_availability_autotag_update",
+    "sort_availability_autotag_delete",
+    "sort_availability_preferred_asset_insert",
+    "sort_availability_preferred_asset_update",
+    "sort_availability_preferred_asset_delete",
+];
+const SORT_AVAILABILITY_TRIGGERS_MARKER: &str = "schema.sortAvailabilityTriggers.hash";
+
+const fn fnv1a_64(text: &str) -> u64 {
+    let bytes = text.as_bytes();
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut index = 0;
+    while index < bytes.len() {
+        hash ^= bytes[index] as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        index += 1;
+    }
+    hash
+}
+
+#[cfg(test)]
+thread_local! {
+    static SCHEMA_TRIGGER_REBUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Returns true when the triggers were (re)created.
+fn ensure_sort_availability_triggers(conn: &Connection) -> Result<bool> {
+    let expected = format!("{:016x}", fnv1a_64(SORT_AVAILABILITY_TRIGGERS_SQL));
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            [SORT_AVAILABILITY_TRIGGERS_MARKER],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+    if stored.as_deref() == Some(expected.as_str()) {
+        let present: usize = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name GLOB 'sort_availability_*'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        if present == SORT_AVAILABILITY_TRIGGER_NAMES.len() {
+            return Ok(false);
+        }
+    }
+    #[cfg(test)]
+    SCHEMA_TRIGGER_REBUILDS.with(|c| c.set(c.get() + 1));
+    let tx = conn.unchecked_transaction().map_err(err)?;
+    tx.execute_batch(SORT_AVAILABILITY_TRIGGERS_SQL)
+        .map_err(err)?;
+    tx.execute(
+        "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [SORT_AVAILABILITY_TRIGGERS_MARKER, expected.as_str()],
+    )
+    .map_err(err)?;
+    tx.commit().map_err(err)?;
+    Ok(true)
+}
+
 fn backfill_asset_durations(conn: &Connection) -> Result<()> {
     const MARKER: &str = "migration.libraryAssetDuration.v1";
     let applied: bool = conn
@@ -11224,6 +11297,87 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open(&d.path().join("library.sqlite")).unwrap();
         (d, s)
+    }
+
+    fn trigger_sql(conn: &Connection) -> Vec<(String, String)> {
+        let mut statement = conn
+            .prepare("SELECT name,sql FROM sqlite_master WHERE type='trigger' ORDER BY name")
+            .unwrap();
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(|row: rusqlite::Result<(String, String)>| row.unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn schema_triggers_are_gated_by_stored_definition_hash() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("library.sqlite");
+        let expected = format!("{:016x}", fnv1a_64(SORT_AVAILABILITY_TRIGGERS_SQL));
+        let marker = |conn: &Connection, key: &str| -> Option<String> {
+            conn.query_row("SELECT value FROM settings WHERE key=?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()
+            .unwrap()
+        };
+
+        // Fresh profile: triggers created and hash stored.
+        Store::open(&path).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(
+            marker(&conn, SORT_AVAILABILITY_TRIGGERS_MARKER).as_deref(),
+            Some(expected.as_str())
+        );
+        let baseline = trigger_sql(&conn);
+        for name in SORT_AVAILABILITY_TRIGGER_NAMES {
+            assert!(baseline.iter().any(|(n, _)| n == name), "{name}");
+        }
+        assert!(marker(&conn, library::LIBRARY_INIT_MARKER).is_some());
+
+        // Second open: no trigger DDL and no library initialize writes.
+        let rebuilds = SCHEMA_TRIGGER_REBUILDS.with(|c| c.get());
+        let init_writes = library::INIT_WRITES.with(|c| c.get());
+        Store::open(&path).unwrap();
+        assert_eq!(SCHEMA_TRIGGER_REBUILDS.with(|c| c.get()), rebuilds);
+        assert_eq!(library::INIT_WRITES.with(|c| c.get()), init_writes);
+        assert_eq!(trigger_sql(&conn), baseline);
+
+        // Changed (or downgraded) stored hash: recreated and re-stamped.
+        conn.execute(
+            "UPDATE settings SET value='other' WHERE key=?1",
+            [SORT_AVAILABILITY_TRIGGERS_MARKER],
+        )
+        .unwrap();
+        Store::open(&path).unwrap();
+        assert_eq!(SCHEMA_TRIGGER_REBUILDS.with(|c| c.get()), rebuilds + 1);
+        assert_eq!(
+            marker(&conn, SORT_AVAILABILITY_TRIGGERS_MARKER).as_deref(),
+            Some(expected.as_str())
+        );
+        assert_eq!(trigger_sql(&conn), baseline);
+
+        // A manually dropped trigger is recreated even with a matching hash.
+        conn.execute_batch("DROP TRIGGER sort_availability_asset_delete")
+            .unwrap();
+        Store::open(&path).unwrap();
+        assert_eq!(SCHEMA_TRIGGER_REBUILDS.with(|c| c.get()), rebuilds + 2);
+        assert_eq!(trigger_sql(&conn), baseline);
+
+        // Library initialize: a dropped library object or stale hash triggers a rewrite.
+        conn.execute_batch("DROP TRIGGER library_entities_asset_delete")
+            .unwrap();
+        Store::open(&path).unwrap();
+        assert_eq!(library::INIT_WRITES.with(|c| c.get()), init_writes + 1);
+        assert_eq!(trigger_sql(&conn), baseline);
+        conn.execute(
+            "UPDATE settings SET value='x:1' WHERE key=?1",
+            [library::LIBRARY_INIT_MARKER],
+        )
+        .unwrap();
+        Store::open(&path).unwrap();
+        assert_eq!(library::INIT_WRITES.with(|c| c.get()), init_writes + 2);
     }
 
     /// Opt-in profile of library page requests against a copy of a real library:
