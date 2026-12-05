@@ -1,0 +1,122 @@
+//! Tauri-free seams for non-UI services (headless step O).
+//!
+//! Services take `Arc<dyn EventSink>` / `Arc<dyn AppContext>` instead of
+//! `tauri::AppHandle`, so they can run and be tested without a Tauri runtime.
+//! Only the adapters in this file touch Tauri types.
+use serde::Serialize;
+#[cfg(test)]
+use std::sync::Mutex;
+use std::{path::PathBuf, sync::Arc};
+use tauri::{Emitter, Manager};
+
+/// Destination for UI/frontend events. Delivery is best-effort: errors are
+/// ignored, matching the previous `let _ = app.emit(..)` call sites.
+pub trait EventSink: Send + Sync + 'static {
+    fn emit_json(&self, event: &str, payload: serde_json::Value);
+}
+
+/// Typed helper over [`EventSink::emit_json`]. Serialization failures drop the event.
+#[allow(dead_code)]
+pub fn emit<T: Serialize>(sink: &dyn EventSink, event: &str, payload: &T) {
+    if let Ok(value) = serde_json::to_value(payload) {
+        sink.emit_json(event, value);
+    }
+}
+
+/// What non-UI services need from the application host.
+#[allow(dead_code)]
+pub trait AppContext: Send + Sync + 'static {
+    fn events(&self) -> Arc<dyn EventSink>;
+    /// The per-user application data directory.
+    fn app_data_dir(&self) -> Result<PathBuf, String>;
+}
+
+/// `EventSink` backed by a Tauri `AppHandle`.
+#[derive(Clone)]
+pub struct TauriEventSink {
+    app: tauri::AppHandle,
+}
+
+impl TauriEventSink {
+    pub fn new(app: tauri::AppHandle) -> Self {
+        Self { app }
+    }
+}
+
+impl EventSink for TauriEventSink {
+    fn emit_json(&self, event: &str, payload: serde_json::Value) {
+        let _ = self.app.emit(event, payload);
+    }
+}
+
+/// `AppContext` backed by a Tauri `AppHandle`.
+#[derive(Clone)]
+pub struct TauriAppContext {
+    app: tauri::AppHandle,
+    events: Arc<dyn EventSink>,
+}
+
+impl TauriAppContext {
+    pub fn new(app: tauri::AppHandle) -> Self {
+        let events: Arc<dyn EventSink> = Arc::new(TauriEventSink::new(app.clone()));
+        Self { app, events }
+    }
+}
+
+impl AppContext for TauriAppContext {
+    fn events(&self) -> Arc<dyn EventSink> {
+        self.events.clone()
+    }
+
+    fn app_data_dir(&self) -> Result<PathBuf, String> {
+        self.app.path().app_data_dir().map_err(|e| e.to_string())
+    }
+}
+
+/// Test sink that records every emitted event in order.
+#[cfg(test)]
+#[derive(Default)]
+pub struct RecordingEventSink {
+    events: Mutex<Vec<(String, serde_json::Value)>>,
+}
+
+#[cfg(test)]
+impl RecordingEventSink {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn events(&self) -> Vec<(String, serde_json::Value)> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+#[cfg(test)]
+impl EventSink for RecordingEventSink {
+    fn emit_json(&self, event: &str, payload: serde_json::Value) {
+        self.events
+            .lock()
+            .unwrap()
+            .push((event.to_owned(), payload));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn recording_sink_keeps_order_and_typed_emit_serializes() {
+        let sink = RecordingEventSink::new();
+        sink.emit_json("a", json!({"x": 1}));
+        emit(sink.as_ref(), "b", &vec![1, 2]);
+        assert_eq!(
+            sink.events(),
+            vec![
+                ("a".to_owned(), json!({"x": 1})),
+                ("b".to_owned(), json!([1, 2]))
+            ]
+        );
+    }
+}

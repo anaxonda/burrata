@@ -1,5 +1,6 @@
 //! Serial local analysis and recoverable tag refreshes for registered assets.
 use crate::{
+    app_context::EventSink,
     media,
     models::LocalAsset,
     restore_work_policy::{self, AutomaticWorkKind},
@@ -10,7 +11,6 @@ use std::{
     collections::HashSet,
     sync::{Arc, Mutex},
 };
-use tauri::Emitter;
 use tokio::sync::mpsc;
 
 pub const VERSION: &str = media::ANALYSIS_VERSION;
@@ -27,7 +27,7 @@ pub struct AnalysisManager {
 }
 
 impl AnalysisManager {
-    pub fn new(app: tauri::AppHandle, store: Arc<Store>) -> Self {
+    pub fn new(events: Arc<dyn EventSink>, store: Arc<Store>) -> Self {
         let (sender, mut receiver) = mpsc::unbounded_channel::<AnalysisWorkItem>();
         let pending = Arc::new(Mutex::new(HashSet::new()));
         let worker_store = store.clone();
@@ -53,10 +53,7 @@ impl AnalysisManager {
                     // The restore review controls this work category before
                     // any legacy queue item is allowed to run.
                     if !automatic_analysis_allowed(&worker_store) {
-                        let _ = app.emit(
-                            "analysis-progress",
-                            json!({"assetId":id,"status":"paused","message":"Automatic analysis is paused pending restore review."}),
-                        );
+                        emit_paused(events.as_ref(), &id);
                         if let Ok(mut pending) = worker_pending.lock() {
                             pending.remove(&id);
                         }
@@ -81,10 +78,7 @@ impl AnalysisManager {
                         "running",
                         &json!({}),
                     );
-                    let _ = app.emit(
-                        "analysis-progress",
-                        json!({"assetId":id,"status":"running"}),
-                    );
+                    emit_running(events.as_ref(), &id);
                     let result = async {
                         let settings = worker_store.settings()?;
                         let analysis_started = std::time::Instant::now();
@@ -119,8 +113,7 @@ impl AnalysisManager {
                     .await;
                     match result {
                         Ok(updated) => {
-                            let _ = app.emit("library-updated", updated.track.clone());
-                            let _ = app.emit("analysis-progress", json!({"assetId":id,"status":"completed","bpm":updated.track.bpm,"key":updated.track.key}));
+                            emit_completed(events.as_ref(), &id, &updated);
                         }
                         Err(error) => {
                             let _ = worker_store.save_analysis_record(
@@ -130,10 +123,7 @@ impl AnalysisManager {
                                 "failed",
                                 &json!({"error":error}),
                             );
-                            let _ = app.emit(
-                                "analysis-progress",
-                                json!({"assetId":id,"status":"failed","error":error}),
-                            );
+                            emit_failed(events.as_ref(), &id, &error);
                         }
                     }
                 }
@@ -257,6 +247,38 @@ impl AnalysisManager {
     }
 }
 
+fn emit_paused(events: &dyn EventSink, id: &str) {
+    events.emit_json(
+        "analysis-progress",
+        json!({"assetId":id,"status":"paused","message":"Automatic analysis is paused pending restore review."}),
+    );
+}
+
+fn emit_running(events: &dyn EventSink, id: &str) {
+    events.emit_json(
+        "analysis-progress",
+        json!({"assetId":id,"status":"running"}),
+    );
+}
+
+fn emit_completed(events: &dyn EventSink, id: &str, updated: &LocalAsset) {
+    events.emit_json(
+        "library-updated",
+        serde_json::to_value(&updated.track).unwrap_or(Value::Null),
+    );
+    events.emit_json(
+        "analysis-progress",
+        json!({"assetId":id,"status":"completed","bpm":updated.track.bpm,"key":updated.track.key}),
+    );
+}
+
+fn emit_failed(events: &dyn EventSink, id: &str, error: &str) {
+    events.emit_json(
+        "analysis-progress",
+        json!({"assetId":id,"status":"failed","error":error}),
+    );
+}
+
 fn analysis_payload(asset: &LocalAsset) -> Value {
     json!({"bpm":asset.track.bpm,"key":asset.track.key,"bpmAnalysis":asset.track.provenance.get("bpmAnalysis"),"keyAnalysis":asset.track.provenance.get("keyAnalysis")})
 }
@@ -286,5 +308,32 @@ mod restore_policy_tests {
         )
         .unwrap();
         assert!(automatic_analysis_allowed(&store));
+    }
+}
+
+#[cfg(test)]
+mod event_tests {
+    use super::*;
+    use crate::app_context::RecordingEventSink;
+
+    #[test]
+    fn progress_events_keep_names_and_payloads() {
+        let sink = RecordingEventSink::new();
+        emit_paused(sink.as_ref(), "a1");
+        emit_running(sink.as_ref(), "a1");
+        emit_failed(sink.as_ref(), "a1", "boom");
+        let events = sink.events();
+        assert_eq!(events.len(), 3);
+        assert!(events.iter().all(|(name, _)| name == "analysis-progress"));
+        assert_eq!(events[0].1["status"], "paused");
+        assert_eq!(
+            events[0].1["message"],
+            "Automatic analysis is paused pending restore review."
+        );
+        assert_eq!(events[1].1, json!({"assetId":"a1","status":"running"}));
+        assert_eq!(
+            events[2].1,
+            json!({"assetId":"a1","status":"failed","error":"boom"})
+        );
     }
 }

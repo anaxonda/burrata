@@ -3,7 +3,10 @@
 //! Filesystem events are only a prompt to rescan. A periodic sync remains enabled for
 //! network filesystems and platforms that do not report all changes reliably.
 
-use crate::{models::Settings, playback_history::PlaybackHistory, playlist_sync, storage::Store};
+use crate::{
+    app_context::EventSink, models::Settings, playback_history::PlaybackHistory, playlist_sync,
+    storage::Store,
+};
 use notify::{event::ModifyKind, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::{
@@ -17,7 +20,6 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter};
 
 const SETTINGS_REFRESH: Duration = Duration::from_secs(5);
 const FALLBACK_SYNC: Duration = Duration::from_secs(60);
@@ -52,7 +54,7 @@ impl PlaylistWatcher {
     }
 
     pub fn start(
-        app: AppHandle,
+        events: Arc<dyn EventSink>,
         store: Arc<Store>,
         history: Arc<PlaybackHistory>,
     ) -> Result<Self, String> {
@@ -77,7 +79,7 @@ impl PlaylistWatcher {
             .name("playlist-watcher".into())
             .spawn(move || {
                 worker_loop(
-                    app,
+                    events,
                     store,
                     history,
                     watcher,
@@ -108,7 +110,7 @@ impl Drop for PlaylistWatcher {
 }
 
 fn worker_loop(
-    app: AppHandle,
+    events: Arc<dyn EventSink>,
     store: Arc<Store>,
     history: Arc<PlaybackHistory>,
     mut watcher: RecommendedWatcher,
@@ -132,7 +134,7 @@ fn worker_loop(
     let mut last_sync_payload = None;
     if mirroring_enabled {
         emit_sync(
-            &app,
+            events.as_ref(),
             &store,
             &history,
             &watcher_warnings,
@@ -159,7 +161,7 @@ fn worker_loop(
                     pending_event = None;
                 } else if reenabled {
                     emit_sync(
-                        &app,
+                        events.as_ref(),
                         &store,
                         &history,
                         &watcher_warnings,
@@ -227,7 +229,7 @@ fn worker_loop(
             mirroring_enabled && now.duration_since(last_fallback_sync) >= FALLBACK_SYNC;
         if should_sync_for_event || should_fallback_sync {
             emit_sync(
-                &app,
+                events.as_ref(),
                 &store,
                 &history,
                 &watcher_warnings,
@@ -303,7 +305,7 @@ fn watch_roots(
 }
 
 fn emit_sync(
-    app: &AppHandle,
+    events: &dyn EventSink,
     store: &Store,
     history: &PlaybackHistory,
     watcher_warnings: &[String],
@@ -329,11 +331,19 @@ fn emit_sync(
     let Ok(value) = serde_json::to_value(payload) else {
         return;
     };
+    publish_sync_payload(events, value, previous_payload);
+}
+
+fn publish_sync_payload(
+    events: &dyn EventSink,
+    value: serde_json::Value,
+    previous_payload: &mut Option<serde_json::Value>,
+) {
     if !should_emit_sync_payload(previous_payload.as_ref(), &value) {
         return;
     }
     *previous_payload = Some(value.clone());
-    let _ = app.emit("playlist-sync", value);
+    events.emit_json("playlist-sync", value);
 }
 
 fn mirror_directories_for_settings(settings: &Settings) -> Vec<PathBuf> {
@@ -510,6 +520,24 @@ mod tests {
         ));
         assert_eq!(FALLBACK_SYNC, Duration::from_secs(60));
         assert_eq!(MAX_DRAINED_EVENTS, 512);
+    }
+
+    #[test]
+    fn sync_payload_is_emitted_once_per_change() {
+        let sink = crate::app_context::RecordingEventSink::new();
+        let mut previous = None;
+        let first = serde_json::json!({"ok":true,"status":{"scanned":2}});
+        let second = serde_json::json!({"ok":true,"status":{"scanned":3}});
+        publish_sync_payload(sink.as_ref(), first.clone(), &mut previous);
+        publish_sync_payload(sink.as_ref(), first.clone(), &mut previous);
+        publish_sync_payload(sink.as_ref(), second.clone(), &mut previous);
+        assert_eq!(
+            sink.events(),
+            vec![
+                ("playlist-sync".to_owned(), first),
+                ("playlist-sync".to_owned(), second)
+            ]
+        );
     }
 
     #[test]

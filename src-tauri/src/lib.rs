@@ -14,6 +14,7 @@ mod album_navigation;
 pub mod analysis;
 pub mod analysis_selection;
 pub mod analysis_stream_selection;
+mod app_context;
 mod artist_alias_discovery;
 mod artist_alias_lookup;
 mod artist_credit_aliases;
@@ -184,6 +185,7 @@ pub mod youtube_support;
 mod youtube_transcript;
 mod youtube_web_search;
 use acquisition::{AcquisitionManager, AcquisitionProvider};
+use app_context::AppContext as _;
 use models::*;
 use std::{
     path::{Path, PathBuf},
@@ -11242,7 +11244,7 @@ pub fn run() {
             let acquisition =
                 Arc::new(AcquisitionManager::new(app.handle().clone(), store.clone(), connections.clone()));
             let artists = Arc::new(artists::ArtistService::new(store.clone()).map_err(std::io::Error::other)?);
-            let analysis = Arc::new(analysis::AnalysisManager::new(app.handle().clone(), store.clone()));
+            let analysis = Arc::new(analysis::AnalysisManager::new(app_context::TauriAppContext::new(app.handle().clone()).events(), store.clone()));
             acquisition.set_analysis_manager(analysis.clone());
             let discovery = Arc::new(discovery::DiscoveryService::new(artists.clone(), acquisition.clone(), store.clone(), connections.clone()));
             let autotag = autotag::AutoTagger::new(app.handle().clone(), store.clone(), artists.clone(), connections.clone());
@@ -11462,7 +11464,7 @@ pub fn run() {
             }
 
             {
-                let app = app.handle().clone();
+                let app = app_context::TauriAppContext::new(app.handle().clone()).events();
                 let store = store.clone();
                 let history = history.clone();
                 let readiness = startup_readiness.clone();
