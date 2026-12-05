@@ -62,6 +62,27 @@ describe("linkedAlbumEditionProofs", () => {
     expect(merged([a, d], a, d)).toBe(false);
   });
 
+  it("merges a Bandcamp edition whose credit has a different Bandcamp ref but the same name", () => {
+    const otherRef: ArtistRef = { provider: "bandcamp", id: "https://label.bandcamp.com" };
+    const dl = [mb, bandcampArtist];
+    const mk = (provider: ArtistProvider, id: string, c: ArtistCredit) =>
+      rel(provider, id, "Drift", 2018, { credits: [c] });
+    const a = mk("musicbrainz", "a", credit("Duende Libre", mb));
+    const b = mk("spotify" as ArtistProvider, "b", credit("Duende Libre"));
+    const d = mk("bandcamp", "d", credit("DUENDE LIBRE", otherRef));
+    const proofs = linkedAlbumEditionProofs([a, b, d], dl, ["Duende Libre"]);
+    expect(proofs.get(d.sourceUrl)).toBeTruthy();
+    expect(proofs.get(d.sourceUrl)).toBe(proofs.get(a.sourceUrl));
+  });
+
+  it("does not merge a Bandcamp album by a different-named artist with the same title", () => {
+    const otherRef: ArtistRef = { provider: "bandcamp", id: "https://other.bandcamp.com" };
+    const a = rel("musicbrainz", "a", "Drift", 2018, { credits: [credit("Duende Libre", mb)] });
+    const d = rel("bandcamp", "d", "Drift", 2018, { credits: [credit("Someone Else", otherRef)] });
+    const proofs = linkedAlbumEditionProofs([a, d], [mb, bandcampArtist], ["Duende Libre"]);
+    expect(proofs.get(d.sourceUrl)).toBeUndefined();
+  });
+
   it.each([
     ["Sahara", "Sáhara", 2003],
     ["Pension Triana (En Directo)", "Pensión Triana (En Directo)", 1994],

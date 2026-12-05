@@ -110,8 +110,11 @@ export function linkedAlbumEditionProofs(
   for (const release of releases) {
     const referencedCredits = release.credits.flatMap(({ artist }) => artist ? [artist] : []);
     const linkedId = referencedCredits.some(artist => linked.has(artistKey(artist)));
-    const linkedCredit = linkedId || release.credits.some(credit => !credit.artist
-      && (linkedNames.has(foldedTitle(credit.name)) || creditNameParts(credit.name).some(part => linkedNames.has(part))));
+    // Bandcamp credits may carry a band/label page ref that differs from the linked
+    // ref, so only for Bandcamp an exact folded name match also counts as linked.
+    const bandcamp = release.release.provider === "bandcamp";
+    const linkedCredit = linkedId || release.credits.some(credit => (!credit.artist || bandcamp)
+      && (linkedNames.has(foldedTitle(credit.name)) || (!credit.artist && creditNameParts(credit.name).some(part => linkedNames.has(part)))));
     if (referencedCredits.length && !linkedCredit) continue;
     const dateYear = Number(release.releaseDate?.slice(0, 4)) || 0;
     const year = release.year || dateYear;

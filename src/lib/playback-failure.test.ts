@@ -102,3 +102,16 @@ describe("exhausted queue attempts", () => {
     }
   });
 });
+
+describe("truncateAtSentence", () => {
+  it("keeps the complete final sentence of a long failure reason", async () => {
+    const { truncateAtSentence } = await import("./playback-failure");
+    const reason = `${"Resolver detail that is long. ".repeat(7)}Open the catalog source or choose another source.`;
+    expect(reason.length).toBeGreaterThan(180);
+    expect(truncateAtSentence(reason, 400)).toBe(reason);
+    const cut = truncateAtSentence(reason, 230);
+    expect(cut.endsWith(".")).toBe(true);
+    expect(cut).not.toMatch(/source or\.?$/);
+    expect(truncateAtSentence("word ".repeat(100), 50).endsWith("…")).toBe(true);
+  });
+});

@@ -143,3 +143,14 @@ export function appendTrackFailure(history: readonly PlaybackTrackFailure[], tra
   };
   return [...history, record].slice(-MAX_RECENT_TRACK_FAILURES);
 }
+
+/** Limits text without cutting mid-sentence: keep whole sentences, else cut at a word and add an ellipsis. */
+export function truncateAtSentence(text: string, max = 260): string {
+  if (text.length <= max) return text;
+  const head = text.slice(0, max + 1);
+  let end = -1;
+  for (const match of head.matchAll(/[.!?](?=\s|$)/g)) if (match.index <= max - 1) end = match.index + 1;
+  if (end >= 40) return head.slice(0, end).trim();
+  const space = head.slice(0, max).lastIndexOf(" ");
+  return `${head.slice(0, space > 0 ? space : max).trimEnd()}…`;
+}

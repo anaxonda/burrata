@@ -148,7 +148,7 @@
 
   import {dispatchQueueUi,queueUiMoves,type QueueUiAction,type QueueUiResult} from './lib/queue-ui-automation';
 
-  import { classifyPlaybackFailure, FIXED_RESOLVER_FAILURES } from "./lib/playback-failure";
+  import { classifyPlaybackFailure, FIXED_RESOLVER_FAILURES, truncateAtSentence } from "./lib/playback-failure";
   import { allTrackSortFieldsAvailable, trackSortAvailability, trackSortOptionLabel, type TrackSortAvailability } from "./lib/track-sort-availability";
   import { onMount, onDestroy, tick, setContext, untrack } from "svelte";
   import { FAVORITE_MEMBERSHIP, type FavoriteMembership } from "./lib/favorite-membership";
@@ -2414,11 +2414,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let lastSkippedTrackFailureKey="";
   function safeNativeFailurePart(value: unknown, fallback: string): string {
     if (typeof value !== "string" || !value.trim()) return fallback;
-    return value.replace(/[\u0000-\u001f\u007f]/g, " ")
+    return truncateAtSentence(value.replace(/[\u0000-\u001f\u007f]/g, " ")
       .replace(/\b(?:https?|ftp):\/\/[^\s<>"']+/gi, "[source]")
       .replace(/\b(bearer|token|access[_-]?token|refresh[_-]?token|password|authorization|api[_-]?key)\b\s*[:=]?\s*[^\s,;]+/gi, "$1=[redacted]")
       .replace(/(?:[A-Za-z]:\\|\/(?:home|Users|tmp|var|private|Volumes)\/)[^\s<>"']+/g, "[path]")
-      .trim().slice(0, 180) || fallback;
+      .trim()) || fallback;
   }
   function nativeFailureMessage(failure: NativePlaybackFailure | null | undefined): string {
     if (!failure) return "";
