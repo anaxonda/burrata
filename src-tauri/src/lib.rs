@@ -25,7 +25,6 @@ mod artwork_display;
 mod artwork_protocol_trace;
 mod artwork_resource_probe;
 pub mod automation;
-mod automation_resolve;
 pub mod autotag;
 mod background_work_policy;
 pub mod backup;

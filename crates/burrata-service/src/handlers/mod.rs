@@ -12,12 +12,14 @@ mod enrichment;
 mod history;
 mod imports;
 mod library;
+mod misc;
 mod playback;
 mod playlists;
 mod provider_host;
 mod radio;
 mod remote;
 mod settings;
+mod ui;
 
 type Call =
     for<'a> fn(&'a ServiceCtx, &'a str, Value) -> BoxFuture<'a, Result<Value, CommandError>>;
@@ -37,6 +39,8 @@ const GROUPS: &[(&[&str], Call)] = &[
     (diagnostics::NAMES, diagnostics::call),
     (enrichment::NAMES, enrichment::call),
     (imports::NAMES, imports::call),
+    (misc::NAMES, misc::call),
+    (ui::NAMES, ui::call),
 ];
 
 /// Whether `name` has been migrated to a service handler.
@@ -60,35 +64,24 @@ pub async fn call(ctx: &ServiceCtx, name: &str, arguments: Value) -> Result<Valu
     }
 }
 
-/// Tools still implemented by the app's `AutomationService::execute`. Shrinks
-/// as groups migrate; the test below keeps it equal to registry minus migrated.
+/// Tools still implemented by the app's `AutomationService::execute`. The test
+/// below keeps it equal to registry minus migrated. What is left is the core
+/// of the automation service itself, which needs its internal state rather than
+/// a service seam:
+/// - `get_automation_audit`: reads the service's own audit ring (the same one
+///   `Registry::dispatch` writes through `AuditGuard`).
+/// - `wait_for`: observes the service's playback update channel, download jobs
+///   and analysis state and holds the call open until a condition holds.
+/// - `get_capabilities`: describes the service's own scope, user permissions,
+///   frontend readiness and discovery state.
+/// - `get_app_status`: summarises app/frontend readiness, playback and active
+///   work from the same internals.
+/// They move with the HTTP/dispatch glue (S4/S6), not into a host trait.
 pub const APP_SIDE_NAMES: &[&str] = &[
-    "search_ui",
-    "inspect_search_ui",
-    "inspect_search_cards",
-    "open_search_card",
-    "set_search_continuation",
-    "play_search_result",
-    "interact_queue_ui",
-    "set_player_panel",
-    "navigate_ui",
-    "download_loaded_catalog_release_album",
-    "get_catalog_release_download_status",
-    "download_loaded_local_playlist",
-    "get_local_playlist_download_status",
     "get_automation_audit",
     "wait_for",
     "get_capabilities",
     "get_app_status",
-    "capture_main_ui",
-    "inspect_playback_layout",
-    "resize_app_window",
-    "get_song_radio",
-    "resolve_any",
-    "preview_artist_links",
-    "identify_playing_track",
-    "cancel_playing_track_identification",
-    "export_mixxx_playlist",
 ];
 
 #[cfg(test)]

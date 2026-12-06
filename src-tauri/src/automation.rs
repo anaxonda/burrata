@@ -1486,6 +1486,174 @@ impl From<burrata_service::CommandError> for ToolError {
     }
 }
 
+type HostFuture<'a> = burrata_service::BoxFuture<'a, Result<Value, burrata_service::CommandError>>;
+
+impl burrata_service::ArtistLinkHost for AutomationService {
+    fn preview_artist_links<'a>(&'a self, a: &'a Value) -> HostFuture<'a> {
+        Box::pin(async move {
+            let artist = serde_json::from_value::<ArtistRef>(a["artist"].clone())
+                .map_err(|error| ToolError::bad(error.to_string()))?;
+            let settings = a
+                .get("settings")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|error| ToolError::bad(error.to_string()))?;
+            let (remote_playlists, discovery) = self
+                .state_with(|state| (state.remote_playlists.clone(), state.discovery.clone()))
+                .ok_or_else(|| ToolError::failed("Artist link preview is unavailable"))?;
+            Ok(serde_json::to_value(
+                crate::catalog_artist_navigation::preview_artist_links_with(
+                    &self.store,
+                    &self.artists,
+                    &self.connections,
+                    &remote_playlists,
+                    &discovery,
+                    artist,
+                    settings,
+                )
+                .await
+                .map_err(ToolError::failed)?,
+            )
+            .map_err(|error| ToolError::failed(error.to_string()))?)
+        })
+    }
+}
+
+pub(crate) struct MixxxExport;
+impl burrata_service::PlaylistExportHost for MixxxExport {
+    fn export_mixxx_playlist(
+        &self,
+        store: &Store,
+        settings: &crate::models::Settings,
+        playlist_id: &str,
+    ) -> Result<Value, String> {
+        let result = crate::playlist_sync::export_mixxx_playlist(store, settings, playlist_id)?;
+        Ok(
+            json!({"path":result.path,"exported":result.exported,"missing":result.missing,"total":result.total}),
+        )
+    }
+}
+
+impl burrata_service::ReleaseDownloadHost for AutomationService {
+    fn start_release_download(&self, a: &Value) -> Result<Value, burrata_service::CommandError> {
+        AutomationService::start_release_download(self, a).map_err(Into::into)
+    }
+    fn start_local_playlist_download(
+        &self,
+        a: &Value,
+    ) -> Result<Value, burrata_service::CommandError> {
+        AutomationService::start_local_playlist_download(self, a).map_err(Into::into)
+    }
+    fn download_status(&self, a: &Value) -> Result<Value, burrata_service::CommandError> {
+        let id = parse_release_download_operation_id(a)?;
+        Ok(self
+            .release_download_operations
+            .lock()
+            .map_err(|_| ToolError::failed("Download operation registry unavailable"))?
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| ToolError::bad("Download operation was not found"))?)
+    }
+}
+
+impl burrata_service::UiBridge for AutomationService {
+    fn capture_main_ui<'a>(&'a self, a: &'a Value) -> HostFuture<'a> {
+        Box::pin(async move {
+            require_no_arguments(a, "capture_main_ui")?;
+            Ok(self
+                .window
+                .capture_main_ui()
+                .await
+                .map_err(ToolError::failed)?)
+        })
+    }
+    fn inspect_playback_layout(&self) -> HostFuture<'_> {
+        Box::pin(async move {
+            AutomationService::inspect_playback_layout(self)
+                .await
+                .map_err(Into::into)
+        })
+    }
+    fn resize_app_window<'a>(&'a self, a: &'a Value) -> HostFuture<'a> {
+        Box::pin(async move {
+            AutomationService::resize_app_window(self, a)
+                .await
+                .map_err(Into::into)
+        })
+    }
+    fn interact_queue_ui<'a>(&'a self, a: &'a Value) -> HostFuture<'a> {
+        Box::pin(async move {
+            AutomationService::interact_queue_ui(self, a)
+                .await
+                .map_err(Into::into)
+        })
+    }
+    fn set_player_panel<'a>(&'a self, a: &'a Value) -> HostFuture<'a> {
+        Box::pin(async move {
+            Ok(AutomationService::set_player_panel(self, parse_player_panel_request(a)?).await?)
+        })
+    }
+    fn search_ui<'a>(&'a self, a: &'a Value) -> HostFuture<'a> {
+        Box::pin(async move {
+            Ok(AutomationService::search_ui(self, parse_search_ui_request(a)?).await?)
+        })
+    }
+    fn search_control<'a>(&'a self, kind: &'a str, a: &'a Value) -> HostFuture<'a> {
+        Box::pin(async move {
+            AutomationService::search_control(self, kind, a)
+                .await
+                .map_err(Into::into)
+        })
+    }
+    fn navigate_ui<'a>(&'a self, a: &'a Value) -> HostFuture<'a> {
+        Box::pin(async move {
+            Ok(AutomationService::navigate_ui(self, parse_ui_navigation_request(a)?).await?)
+        })
+    }
+    fn identify_playing_track<'a>(&'a self, a: &'a Value) -> HostFuture<'a> {
+        Box::pin(async move {
+            let capture_id = parse_identification_capture_id(a, false)?;
+            let playback = self
+                .state_with(|state| state.playback.clone())
+                .ok_or_else(|| ToolError::failed("Playback identification is unavailable"))?;
+            if playback.native_enabled() {
+                Ok(serde_json::to_value(
+                    playback
+                        .identify_playing_track_for(capture_id)
+                        .await
+                        .map_err(ToolError::failed)?,
+                )
+                .map_err(|error| ToolError::failed(error.to_string()))?)
+            } else {
+                Ok(self.identify_playing_track_via_ui(capture_id).await?)
+            }
+        })
+    }
+    fn cancel_playing_track_identification<'a>(&'a self, a: &'a Value) -> HostFuture<'a> {
+        Box::pin(async move {
+            let capture_id = parse_identification_capture_id(a, true)?
+                .ok_or_else(|| ToolError::bad("captureId is required"))?;
+            // These are explicit ID-scoped calls to the native and
+            // WebView registries plus the owned WebView UI request. Calling
+            // both registries records a bounded pre-cancel tombstone if
+            // identify has not reached its backend yet. No arbitrary
+            // command name or invoke payload is accepted.
+            let backend_cancelled = self
+                .state_with(|state| {
+                    cancel_identification_registries(
+                        &capture_id,
+                        |id| state.playback.cancel_playing_track_identification(id),
+                        |id| state.webview_identification.cancel_pcm_capture(id),
+                    )
+                })
+                .ok_or_else(|| ToolError::failed("Playback identification is unavailable"))?;
+            let ui_cancelled = self.cancel_identify_request(&capture_id);
+            Ok(json!({"cancelled":backend_cancelled || ui_cancelled}))
+        })
+    }
+}
+
 impl burrata_service::PlaybackFrontend for AutomationService {
     fn playback(
         &self,
@@ -4434,6 +4602,19 @@ impl AutomationService {
                 .state_with(|state| state.browser.clone() as Arc<dyn burrata_service::BrowserHost>),
             playlist_enrichment: Some(Arc::new(crate::playlist_enrichment::ServiceHost)),
             collection_imports: Some(Arc::new(crate::collection_imports::ServiceHost)),
+            artist_links: self
+                .this
+                .upgrade()
+                .map(|service| service as Arc<dyn burrata_service::ArtistLinkHost>),
+            playlist_export: Some(Arc::new(MixxxExport)),
+            release_downloads: self
+                .this
+                .upgrade()
+                .map(|service| service as Arc<dyn burrata_service::ReleaseDownloadHost>),
+            ui_bridge: self
+                .this
+                .upgrade()
+                .map(|service| service as Arc<dyn burrata_service::UiBridge>),
             youtube_support: crate::youtube_support::global().map(|_| {
                 Arc::new(crate::youtube_support::GlobalYouTubeSupport)
                     as Arc<dyn burrata_service::YouTubeSupportHost>
@@ -6293,56 +6474,6 @@ impl AutomationService {
                 }
                 json!({"items":self.audit.latest(limit)?})
             }
-            "resolve_any" => {
-                let object = a
-                    .as_object()
-                    .filter(|object| object.len() == 1)
-                    .ok_or_else(|| ToolError::bad("Supply exactly one of text or url"))?;
-                let key = if object.contains_key("url") {
-                    "url"
-                } else {
-                    "text"
-                };
-                let input = str_arg(&a, key, 2048)?;
-                if key == "url" && !input.contains("://") {
-                    return Err(ToolError::bad("url must contain a supported provider URL"));
-                }
-                let entity = crate::automation_resolve::resolve(&input)
-                    .await
-                    .map_err(|error| match error {
-                        crate::automation_resolve::ResolveError::Unsupported => ToolError::bad(
-                            "Use a supported provider URL or an unambiguous provider:kind:id reference",
-                        ),
-                        crate::automation_resolve::ResolveError::LookupFailed => ToolError::failed(
-                            "The public Bandcamp page did not resolve to the requested entity",
-                        ),
-                    })?;
-                json!({"entity":entity})
-            }
-            "get_song_radio" => {
-                let track = required_track(&self.store, &str_arg(&a, "trackId", 300)?)?;
-                let candidate: Candidate = serde_json::from_value(
-                    a.get("candidate")
-                        .cloned()
-                        .ok_or_else(|| ToolError::bad("A YouTube seed candidate is required"))?,
-                )
-                .map_err(|e| ToolError::bad(e.to_string()))?;
-                let mut result = crate::radio::start_song_radio(
-                    &track,
-                    &candidate,
-                    &self.store.settings().map_err(ToolError::failed)?,
-                    usize_arg(&a, "limit", 50)?.unwrap_or(25),
-                    &crate::acquisition::YtDlpMixSource,
-                )
-                .await
-                .map_err(ToolError::failed)?;
-                result.tracks = result
-                    .tracks
-                    .iter()
-                    .map(|item| self.store.cache_track(item).map_err(ToolError::failed))
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
-                json!(result)
-            }
             "wait_for" => {
                 let request = parse_wait_request(a)?;
                 wait_for_observation(request.timeout_ms, || {
@@ -6360,121 +6491,6 @@ impl AutomationService {
                 } else {
                     self.status()
                 }
-            }
-            "resize_app_window" => self.resize_app_window(&a).await?,
-            "preview_artist_links" => {
-                let artist = serde_json::from_value::<ArtistRef>(a["artist"].clone())
-                    .map_err(|error| ToolError::bad(error.to_string()))?;
-                let settings = a
-                    .get("settings")
-                    .cloned()
-                    .map(serde_json::from_value)
-                    .transpose()
-                    .map_err(|error| ToolError::bad(error.to_string()))?;
-                let (remote_playlists, discovery) = self
-                    .state_with(|state| (state.remote_playlists.clone(), state.discovery.clone()))
-                    .ok_or_else(|| ToolError::failed("Artist link preview is unavailable"))?;
-                serde_json::to_value(
-                    crate::catalog_artist_navigation::preview_artist_links_with(
-                        &self.store,
-                        &self.artists,
-                        &self.connections,
-                        &remote_playlists,
-                        &discovery,
-                        artist,
-                        settings,
-                    )
-                    .await
-                    .map_err(ToolError::failed)?,
-                )
-                .map_err(|error| ToolError::failed(error.to_string()))?
-            }
-            "identify_playing_track" => {
-                let capture_id = parse_identification_capture_id(&a, false)?;
-                let playback = self
-                    .state_with(|state| state.playback.clone())
-                    .ok_or_else(|| ToolError::failed("Playback identification is unavailable"))?;
-                if playback.native_enabled() {
-                    serde_json::to_value(
-                        playback
-                            .identify_playing_track_for(capture_id)
-                            .await
-                            .map_err(ToolError::failed)?,
-                    )
-                    .map_err(|error| ToolError::failed(error.to_string()))?
-                } else {
-                    self.identify_playing_track_via_ui(capture_id).await?
-                }
-            }
-            "cancel_playing_track_identification" => {
-                let capture_id = parse_identification_capture_id(&a, true)?
-                    .ok_or_else(|| ToolError::bad("captureId is required"))?;
-                // These are explicit ID-scoped calls to the native and
-                // WebView registries plus the owned WebView UI request. Calling
-                // both registries records a bounded pre-cancel tombstone if
-                // identify has not reached its backend yet. No arbitrary
-                // command name or invoke payload is accepted.
-                let backend_cancelled = self
-                    .state_with(|state| {
-                        cancel_identification_registries(
-                            &capture_id,
-                            |id| state.playback.cancel_playing_track_identification(id),
-                            |id| state.webview_identification.cancel_pcm_capture(id),
-                        )
-                    })
-                    .ok_or_else(|| ToolError::failed("Playback identification is unavailable"))?;
-                let ui_cancelled = self.cancel_identify_request(&capture_id);
-                json!({"cancelled":backend_cancelled || ui_cancelled})
-            }
-            "capture_main_ui" => {
-                require_no_arguments(&a, name)?;
-                self.window
-                    .capture_main_ui()
-                    .await
-                    .map_err(ToolError::failed)?
-            }
-            "inspect_playback_layout" => self.inspect_playback_layout().await?,
-            "interact_queue_ui" => self.interact_queue_ui(&a).await?,
-            "set_player_panel" => {
-                self.set_player_panel(parse_player_panel_request(&a)?)
-                    .await?
-            }
-            "search_ui" => self.search_ui(parse_search_ui_request(&a)?).await?,
-            "inspect_search_ui" => self.search_control("inspect", &a).await?,
-            "inspect_search_cards" => self.search_control("inspect_cards", &a).await?,
-            "open_search_card" => self.search_control("open_card", &a).await?,
-            "set_search_continuation" => self.search_control("set_continue", &a).await?,
-            "play_search_result" => self.search_control("play", &a).await?,
-            "navigate_ui" => self.navigate_ui(parse_ui_navigation_request(&a)?).await?,
-            "download_loaded_catalog_release_album" => self.start_release_download(&a)?,
-            "download_loaded_local_playlist" => self.start_local_playlist_download(&a)?,
-            "get_catalog_release_download_status" => {
-                let id = parse_release_download_operation_id(&a)?;
-                self.release_download_operations
-                    .lock()
-                    .map_err(|_| ToolError::failed("Download operation registry unavailable"))?
-                    .get(&id)
-                    .cloned()
-                    .ok_or_else(|| ToolError::bad("Download operation was not found"))?
-            }
-            "get_local_playlist_download_status" => {
-                let id = parse_release_download_operation_id(&a)?;
-                self.release_download_operations
-                    .lock()
-                    .map_err(|_| ToolError::failed("Download operation registry unavailable"))?
-                    .get(&id)
-                    .cloned()
-                    .ok_or_else(|| ToolError::bad("Download operation was not found"))?
-            }
-            "export_mixxx_playlist" => {
-                let collection_id = str_arg(&a, "playlistId", 300)?;
-                let result = crate::playlist_sync::export_mixxx_playlist(
-                    &self.store,
-                    &self.store.settings().map_err(ToolError::failed)?,
-                    &collection_id,
-                )
-                .map_err(ToolError::failed)?;
-                json!({"path":result.path,"exported":result.exported,"missing":result.missing,"total":result.total})
             }
             _ => {
                 return Err(ToolError {

@@ -33,6 +33,11 @@ pub struct ServiceCtx {
     pub browser: Option<Arc<dyn crate::BrowserHost>>,
     pub playlist_enrichment: Option<Arc<dyn crate::PlaylistEnrichmentHost>>,
     pub collection_imports: Option<Arc<dyn crate::CollectionImportHost>>,
+    pub artist_links: Option<Arc<dyn crate::ArtistLinkHost>>,
+    pub playlist_export: Option<Arc<dyn crate::PlaylistExportHost>>,
+    pub release_downloads: Option<Arc<dyn crate::ReleaseDownloadHost>>,
+    /// Live webview bridge; absent on a headless host.
+    pub ui_bridge: Option<Arc<dyn crate::UiBridge>>,
     pub youtube_support: Option<Arc<dyn crate::YouTubeSupportHost>>,
     /// Native playback engine, once the host has started it.
     pub playback: Option<Arc<burrata_engine::playback::PlaybackService>>,

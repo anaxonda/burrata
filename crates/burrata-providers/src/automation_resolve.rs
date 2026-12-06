@@ -14,7 +14,7 @@ enum EntityKind {
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct EntityReference {
+pub struct EntityReference {
     kind: EntityKind,
     #[serde(flatten)]
     identity: ArtistRef,
@@ -207,12 +207,12 @@ fn from_url(input: &str) -> Option<Target> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ResolveError {
+pub enum ResolveError {
     Unsupported,
     LookupFailed,
 }
 
-pub(crate) async fn resolve(input: &str) -> Result<EntityReference, ResolveError> {
+pub async fn resolve(input: &str) -> Result<EntityReference, ResolveError> {
     let input = input.trim();
     let target = if input.contains("://") {
         from_url(input)

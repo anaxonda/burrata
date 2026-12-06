@@ -71,6 +71,7 @@ pub mod acquisition;
 pub mod acquisition_host;
 pub mod album_excerpt_audio;
 pub mod audio_recognition;
+pub mod automation_resolve;
 pub mod bandcamp_fallback;
 pub mod catalog_artist_corroboration;
 pub mod chapter_hydration;

@@ -108,3 +108,79 @@ pub trait CollectionImportHost: Send + Sync {
         track_id: &'a str,
     ) -> BoxFuture<'a, Result<Value, String>>;
 }
+
+/// Artist link preview (needs the app's discovery and remote-playlist state).
+pub trait ArtistLinkHost: Send + Sync {
+    fn preview_artist_links<'a>(
+        &'a self,
+        arguments: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, crate::CommandError>>;
+}
+
+/// Mixxx playlist export (the app's playlist sync owns the file layout).
+pub trait PlaylistExportHost: Send + Sync {
+    /// `{path, exported, missing, total}`.
+    fn export_mixxx_playlist(
+        &self,
+        store: &burrata_store::storage::Store,
+        settings: &burrata_core::models::Settings,
+        playlist_id: &str,
+    ) -> Result<Value, String>;
+}
+
+/// Loaded-release / loaded-playlist download requests: the app registers the
+/// operation, hands the request to the webview and reports its receipt.
+pub trait ReleaseDownloadHost: Send + Sync {
+    fn start_release_download(&self, arguments: &Value) -> Result<Value, crate::CommandError>;
+    fn start_local_playlist_download(
+        &self,
+        arguments: &Value,
+    ) -> Result<Value, crate::CommandError>;
+    /// Status of an operation by `operationId` (both download kinds).
+    fn download_status(&self, arguments: &Value) -> Result<Value, crate::CommandError>;
+}
+
+/// Tools that act on the live webview UI or its pending requests. A headless
+/// host leaves this out and the tools answer UNSUPPORTED. Arguments are the
+/// raw tool arguments; the app validates them exactly as before.
+pub trait UiBridge: Send + Sync {
+    fn capture_main_ui<'a>(
+        &'a self,
+        arguments: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, crate::CommandError>>;
+    fn inspect_playback_layout(&self) -> BoxFuture<'_, Result<Value, crate::CommandError>>;
+    fn resize_app_window<'a>(
+        &'a self,
+        arguments: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, crate::CommandError>>;
+    fn interact_queue_ui<'a>(
+        &'a self,
+        arguments: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, crate::CommandError>>;
+    fn set_player_panel<'a>(
+        &'a self,
+        arguments: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, crate::CommandError>>;
+    fn search_ui<'a>(
+        &'a self,
+        arguments: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, crate::CommandError>>;
+    /// `kind` is inspect, inspect_cards, open_card, set_continue or play.
+    fn search_control<'a>(
+        &'a self,
+        kind: &'a str,
+        arguments: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, crate::CommandError>>;
+    fn navigate_ui<'a>(
+        &'a self,
+        arguments: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, crate::CommandError>>;
+    fn identify_playing_track<'a>(
+        &'a self,
+        arguments: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, crate::CommandError>>;
+    fn cancel_playing_track_identification<'a>(
+        &'a self,
+        arguments: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, crate::CommandError>>;
+}
