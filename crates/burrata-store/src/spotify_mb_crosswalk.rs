@@ -472,10 +472,12 @@ mod tests {
 
     fn read_fixture(path: &str) -> Value {
         let text = match path {
-            "album" => include_str!("../fixtures/spotify-album.json"),
-            "relations" => include_str!("../fixtures/mb-url-relations.json"),
-            "release" => include_str!("../fixtures/mb-release-public.json"),
-            "wrong_target" => include_str!("../fixtures/spotify-unrelated-target.json"),
+            "album" => include_str!("../../../src-tauri/fixtures/spotify-album.json"),
+            "relations" => include_str!("../../../src-tauri/fixtures/mb-url-relations.json"),
+            "release" => include_str!("../../../src-tauri/fixtures/mb-release-public.json"),
+            "wrong_target" => {
+                include_str!("../../../src-tauri/fixtures/spotify-unrelated-target.json")
+            }
             _ => panic!("unknown fixture"),
         };
         let value: Value = serde_json::from_str(text).unwrap();
@@ -488,8 +490,10 @@ mod tests {
 
     #[test]
     fn incomplete_or_oversized_artist_credit_fails_closed() {
-        let raw: Value =
-            serde_json::from_str(include_str!("../fixtures/mb-release-public.json")).unwrap();
+        let raw: Value = serde_json::from_str(include_str!(
+            "../../../src-tauri/fixtures/mb-release-public.json"
+        ))
+        .unwrap();
         let mut invalid = raw.clone();
         invalid["media"][0]["tracks"][0]["recording"]["artist-credit"][0]["artist"]["id"] =
             json!("invalid");

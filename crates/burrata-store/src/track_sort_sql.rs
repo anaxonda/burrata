@@ -231,7 +231,7 @@ pub fn extend_available_fields(metadata: &Value, found: &mut [bool]) {
             coalesce_non_null(metadata.get("releaseDate"), metadata.get("recordingDate"));
         found[4] = release_date
             .and_then(Value::as_str)
-            .and_then(crate::track_sort_text::parse_sort_date)
+            .and_then(burrata_core::track_sort_text::parse_sort_date)
             .is_some();
     }
     if !found[5] {
@@ -255,7 +255,7 @@ pub fn extend_available_fields(metadata: &Value, found: &mut [bool]) {
         .flatten();
         found[5] = date_added
             .and_then(Value::as_str)
-            .and_then(crate::track_sort_text::parse_sort_date)
+            .and_then(burrata_core::track_sort_text::parse_sort_date)
             .is_some();
     }
     if !found[6] {
@@ -286,9 +286,9 @@ fn sqlite_text_nonempty(value: &Value) -> bool {
 
 fn key_is_available(value: &Value) -> bool {
     match value {
-        Value::String(value) => crate::track_sort_text::parse_sort_key(value).is_some(),
+        Value::String(value) => burrata_core::track_sort_text::parse_sort_key(value).is_some(),
         other => sqlite_json_text(other)
-            .and_then(|text| crate::track_sort_text::parse_sort_key(&text))
+            .and_then(|text| burrata_core::track_sort_text::parse_sort_key(&text))
             .is_some(),
     }
 }
@@ -307,12 +307,12 @@ fn count_is_available(provenance: &Value, names: &[&str]) -> bool {
             .find(|value| !value.is_null())
     }
     first_non_null(provenance, names)
-        .and_then(|value| crate::track_sort_text::parse_sort_count(value))
+        .and_then(|value| burrata_core::track_sort_text::parse_sort_count(value))
         .or_else(|| {
             provenance
                 .get("remoteCatalog")
                 .and_then(|container| first_non_null(container, names))
-                .and_then(|value| crate::track_sort_text::parse_sort_count(value))
+                .and_then(|value| burrata_core::track_sort_text::parse_sort_count(value))
         })
         .is_some()
 }
@@ -771,7 +771,7 @@ mod tests {
         let connection = rusqlite::Connection::open_in_memory().unwrap();
         crate::track_sort_text::register_sqlite(&connection).unwrap();
         let fixtures: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/track-sort-conformance.json"
+            "../../../tests/fixtures/track-sort-conformance.json"
         ))
         .unwrap();
         let cases = &fixtures["sortNormalizationCases"];
@@ -806,7 +806,7 @@ mod tests {
                 .unwrap();
             assert_eq!(actual.is_some(), case["valid"].as_bool().unwrap(), "{case}");
             assert_eq!(
-                crate::track_sort_text::parse_sort_key(value).is_some(),
+                burrata_core::track_sort_text::parse_sort_key(value).is_some(),
                 case["valid"].as_bool().unwrap(),
                 "{case}"
             );
@@ -818,7 +818,7 @@ mod tests {
         }
         for case in cases["dates"].as_array().unwrap() {
             let value = case["value"].as_str().unwrap();
-            let actual = crate::track_sort_text::parse_sort_date(value);
+            let actual = burrata_core::track_sort_text::parse_sort_date(value);
             assert_eq!(actual.is_some(), case["valid"].as_bool().unwrap(), "{case}");
             let sql: Option<i64> = connection
                 .query_row(

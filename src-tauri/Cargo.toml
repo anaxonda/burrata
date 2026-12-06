@@ -29,6 +29,7 @@ cmake = "0.1"
 
 [dependencies]
 burrata-core.workspace = true
+burrata-store.workspace = true
 tauri = { version = "2", features = ["protocol-asset"] }
 log = "=0.4.34"
 tauri-plugin-dialog = "2"

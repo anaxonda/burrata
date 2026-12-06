@@ -477,6 +477,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "burrata-core",
+ "burrata-store",
  "cairo-rs",
  "cc",
  "chrono",
@@ -549,6 +550,11 @@ name = "burrata-store"
 version = "0.1.0"
 dependencies = [
  "burrata-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]

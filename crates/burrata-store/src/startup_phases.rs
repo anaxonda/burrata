@@ -20,7 +20,7 @@ static PHASES: Mutex<Phases> = Mutex::new(Phases {
 });
 
 #[derive(Clone, Copy)]
-pub(crate) enum Phase {
+pub enum Phase {
     StorageOpen,
     Migrations,
     WindowCreated,
@@ -30,7 +30,7 @@ pub(crate) enum Phase {
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Phases {
+pub struct Phases {
     process_start: u64,
     storage_open: Option<u64>,
     migrations: Option<u64>,
@@ -39,11 +39,11 @@ pub(crate) struct Phases {
     deferred_work_started: Option<u64>,
 }
 
-pub(crate) fn begin() {
+pub fn begin() {
     PROCESS_START.get_or_init(Instant::now);
 }
 
-pub(crate) fn mark(phase: Phase) {
+pub fn mark(phase: Phase) {
     let Some(start) = PROCESS_START.get() else {
         return;
     };
@@ -61,13 +61,13 @@ pub(crate) fn mark(phase: Phase) {
     slot.get_or_insert(elapsed);
 }
 
-pub(crate) fn mark_ipc_served() {
+pub fn mark_ipc_served() {
     if !FIRST_IPC.load(Ordering::Relaxed) && !FIRST_IPC.swap(true, Ordering::Relaxed) {
         mark(Phase::FirstIpcServed);
     }
 }
 
-pub(crate) fn snapshot() -> Option<Phases> {
+pub fn snapshot() -> Option<Phases> {
     PROCESS_START.get()?;
     PHASES.lock().ok().map(|phases| *phases)
 }

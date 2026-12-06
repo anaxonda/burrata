@@ -12,7 +12,7 @@ use std::{
 };
 
 const CAPACITY: usize = 1_000;
-pub(crate) const MAX_PAGE: usize = 500;
+pub const MAX_PAGE: usize = 500;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -32,7 +32,7 @@ struct Event {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Page {
+pub struct Page {
     events: Vec<Event>,
     current_revision: u64,
     next_revision: u64,
@@ -41,12 +41,12 @@ pub(crate) struct Page {
 }
 
 #[derive(Default)]
-pub(crate) struct Ring {
+pub struct Ring {
     latest: u64,
     events: VecDeque<Event>,
 }
 
-pub(crate) fn install(conn: &Connection) -> rusqlite::Result<()> {
+pub fn install(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS automation_change_feed(
             slot INTEGER PRIMARY KEY,
@@ -154,10 +154,7 @@ fn trigger_sql(
 
 /// The library import already knows its complete input. Avoid writing journal
 /// entries that would be evicted before the enclosing transaction commits.
-pub(crate) fn mute_for_bulk_library(
-    conn: &Connection,
-    track_ids_json: &str,
-) -> rusqlite::Result<bool> {
+pub fn mute_for_bulk_library(conn: &Connection, track_ids_json: &str) -> rusqlite::Result<bool> {
     let needs_triggers: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM json_each(?1) ids CROSS JOIN catalog_listings l ON l.id=ids.value) OR EXISTS(SELECT 1 FROM json_each(?1) WHERE length(value) NOT BETWEEN 1 AND 512)",
         [track_ids_json],
@@ -177,11 +174,11 @@ pub(crate) fn mute_for_bulk_library(
     Ok(true)
 }
 
-pub(crate) fn worth_bulk_library(count: usize) -> bool {
+pub fn worth_bulk_library(count: usize) -> bool {
     count > CAPACITY
 }
 
-pub(crate) fn record_bulk_library(conn: &Connection, track_ids_json: &str) -> rusqlite::Result<()> {
+pub fn record_bulk_library(conn: &Connection, track_ids_json: &str) -> rusqlite::Result<()> {
     conn.execute(
         "WITH baseline AS MATERIALIZED (
             SELECT coalesce(max(revision),0) AS revision FROM automation_change_feed
@@ -202,12 +199,7 @@ pub(crate) fn record_bulk_library(conn: &Connection, track_ids_json: &str) -> ru
 }
 
 impl Ring {
-    pub(crate) fn page(
-        &mut self,
-        conn: &Connection,
-        since: u64,
-        limit: usize,
-    ) -> rusqlite::Result<Page> {
+    pub fn page(&mut self, conn: &Connection, since: u64, limit: usize) -> rusqlite::Result<Page> {
         let latest: u64 = conn.query_row(
             "SELECT coalesce(max(revision),0) FROM automation_change_feed",
             [],
@@ -266,7 +258,8 @@ mod tests {
     use super::*;
 
     fn init(conn: &Connection) {
-        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        conn.execute_batch(include_str!("../../../src-tauri/src/schema.sql"))
+            .unwrap();
         conn.execute_batch("ALTER TABLE catalog_listings ADD COLUMN in_library INTEGER NOT NULL DEFAULT 0;
             CREATE TABLE playlist_ordered_entries(collection_id TEXT, position INTEGER, listing_id TEXT);
             PRAGMA foreign_keys=ON;").unwrap();

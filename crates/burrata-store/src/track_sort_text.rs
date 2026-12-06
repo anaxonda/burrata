@@ -66,7 +66,7 @@ mod tests {
 
     fn fixtures() -> Value {
         serde_json::from_str(include_str!(
-            "../../tests/fixtures/track-sort-conformance.json"
+            "../../../tests/fixtures/track-sort-conformance.json"
         ))
         .unwrap()
     }
