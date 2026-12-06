@@ -62,3 +62,14 @@ pub trait YouTubeSupportHost: Send + Sync {
     fn check_update<'a>(&'a self, channel: &'a str) -> BoxFuture<'a, Result<Value, String>>;
     fn update<'a>(&'a self, channel: &'a str) -> BoxFuture<'a, Result<Value, String>>;
 }
+
+/// Automatic playlist enrichment (app-owned worker and sources). Both calls
+/// are blocking; callers run them on the blocking pool.
+pub trait PlaylistEnrichmentHost: Send + Sync {
+    fn status(&self, store: &burrata_store::storage::Store) -> Value;
+    fn set_enabled(
+        &self,
+        store: &burrata_store::storage::Store,
+        enabled: bool,
+    ) -> Result<Value, String>;
+}

@@ -8,6 +8,7 @@ mod artists;
 mod diagnostics;
 mod discovery;
 mod downloads;
+mod enrichment;
 mod history;
 mod library;
 mod playback;
@@ -33,6 +34,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (remote::NAMES, remote::call),
     (provider_host::NAMES, provider_host::call),
     (diagnostics::NAMES, diagnostics::call),
+    (enrichment::NAMES, enrichment::call),
 ];
 
 /// Whether `name` has been migrated to a service handler.
@@ -87,8 +89,6 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "get_song_radio",
     "resolve_any",
     "preview_artist_links",
-    "get_playlist_enrichment_status",
-    "set_playlist_enrichment_enabled",
     "identify_playing_track",
     "cancel_playing_track_identification",
     "export_mixxx_playlist",

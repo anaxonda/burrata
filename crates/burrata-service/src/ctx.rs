@@ -31,6 +31,7 @@ pub struct ServiceCtx {
     pub provider_session: Option<Arc<dyn crate::ProviderSessionHost>>,
     pub autotag: Option<Arc<dyn crate::AutoTagHost>>,
     pub browser: Option<Arc<dyn crate::BrowserHost>>,
+    pub playlist_enrichment: Option<Arc<dyn crate::PlaylistEnrichmentHost>>,
     pub youtube_support: Option<Arc<dyn crate::YouTubeSupportHost>>,
     /// Native playback engine, once the host has started it.
     pub playback: Option<Arc<burrata_engine::playback::PlaybackService>>,

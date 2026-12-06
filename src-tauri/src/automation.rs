@@ -4432,6 +4432,7 @@ impl AutomationService {
             }),
             browser: self
                 .state_with(|state| state.browser.clone() as Arc<dyn burrata_service::BrowserHost>),
+            playlist_enrichment: Some(Arc::new(crate::playlist_enrichment::ServiceHost)),
             youtube_support: crate::youtube_support::global().map(|_| {
                 Arc::new(crate::youtube_support::GlobalYouTubeSupport)
                     as Arc<dyn burrata_service::YouTubeSupportHost>
@@ -6342,28 +6343,6 @@ impl AutomationService {
                 result
             }
 
-            "get_playlist_enrichment_status" => {
-                let store = self.store.clone();
-                json!(
-                    tokio::task::spawn_blocking(move || crate::playlist_enrichment::status(&store))
-                        .await
-                        .map_err(|e| ToolError::failed(e.to_string()))?
-                )
-            }
-            "set_playlist_enrichment_enabled" => {
-                let enabled = a
-                    .get("enabled")
-                    .and_then(Value::as_bool)
-                    .ok_or_else(|| ToolError::bad("enabled must be a boolean"))?;
-                let store = self.store.clone();
-                json!(tokio::task::spawn_blocking(move || {
-                    crate::playlist_enrichment::set_enabled(&store, enabled)
-                        .map(|()| crate::playlist_enrichment::status(&store))
-                })
-                .await
-                .map_err(|e| ToolError::failed(e.to_string()))?
-                .map_err(ToolError::failed)?)
-            }
             "get_automation_audit" => {
                 let limit = usize_arg(&a, "limit", AUTOMATION_AUDIT_CAPACITY)?.unwrap_or(100);
                 if limit == 0 {

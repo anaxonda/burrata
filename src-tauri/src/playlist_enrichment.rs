@@ -470,6 +470,17 @@ fn notify() -> &'static tokio::sync::Notify {
 }
 
 /// Re-check settings and the queue now (setting toggled, review saved).
+/// Service-layer view of the status and toggle (automation tools).
+pub(crate) struct ServiceHost;
+impl burrata_service::PlaylistEnrichmentHost for ServiceHost {
+    fn status(&self, store: &Store) -> Value {
+        json!(status(store))
+    }
+    fn set_enabled(&self, store: &Store, enabled: bool) -> Result<Value, String> {
+        set_enabled(store, enabled).map(|()| json!(status(store)))
+    }
+}
+
 pub(crate) fn wake() {
     notify().notify_one();
 }
