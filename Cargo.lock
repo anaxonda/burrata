@@ -477,6 +477,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "burrata-core",
+ "burrata-providers",
  "burrata-store",
  "cairo-rs",
  "cc",
@@ -544,6 +545,13 @@ dependencies = [
  "sha2",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "burrata-providers"
+version = "0.1.0"
+dependencies = [
+ "burrata-core",
 ]
 
 [[package]]
