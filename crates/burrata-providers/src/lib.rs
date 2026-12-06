@@ -16,6 +16,8 @@ pub mod jellyfin_client;
 pub mod lidarr_metadata;
 pub mod monochrome_resolver;
 pub mod net_safety;
+pub mod playback_diagnostics;
+pub mod playback_diagnostics_context;
 pub mod playback_util;
 pub mod preview_audio;
 pub mod provider_read_requests;

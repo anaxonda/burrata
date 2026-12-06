@@ -16,7 +16,7 @@ pub mod async_runtime {
 mod output_progress;
 #[path = "../../../src-tauri/src/pcm_tap.rs"]
 mod pcm_tap;
-#[path = "../../../src-tauri/src/playback_diagnostics_context.rs"]
+#[path = "../../../crates/burrata-providers/src/playback_diagnostics_context.rs"]
 mod playback_diagnostics_context;
 use burrata_core::playback_failure;
 use burrata_core::playback_policy;

@@ -7,7 +7,7 @@ const MAX_COUNTER: u64 = 1_000_000;
 /// Project only bounded Native facts. Text, paths, headers, queue contents and
 /// raw audio are never copied. Recording/source IDs become one-way fingerprints;
 /// occurrence and operation correlations accept only UUIDs.
-pub(crate) fn project(snapshot: &Value, target_triple: &str) -> Value {
+pub fn project(snapshot: &Value, target_triple: &str) -> Value {
     use sha2::{Digest, Sha256};
     let diagnostics = snapshot.get("diagnostics").and_then(Value::as_object);
     let mut context = Map::new();
@@ -305,7 +305,7 @@ pub(crate) fn project(snapshot: &Value, target_triple: &str) -> Value {
                 .take(4)
                 .filter_map(|value| {
                     let mut failure = serde_json::from_value::<
-                        crate::playback_failure::PlaybackFailure,
+                        burrata_core::playback_failure::PlaybackFailure,
                     >(value.clone())
                     .ok()?;
                     failure.provider_attempts.clear();
@@ -319,7 +319,7 @@ pub(crate) fn project(snapshot: &Value, target_triple: &str) -> Value {
         }
     }
     if let Some(mut failure) = snapshot.get("failure").and_then(|v| {
-        serde_json::from_value::<crate::playback_failure::PlaybackFailure>(v.clone()).ok()
+        serde_json::from_value::<burrata_core::playback_failure::PlaybackFailure>(v.clone()).ok()
     }) {
         failure.provider_attempts.truncate(32);
         for attempt in &mut failure.provider_attempts {
@@ -356,7 +356,7 @@ pub(crate) fn project(snapshot: &Value, target_triple: &str) -> Value {
                 .and_then(Value::as_str)
                 .filter(|s| s.len() <= 4096)
             {
-                context.insert(key.into(), json!(crate::playback_failure::classify(reason)));
+                context.insert(key.into(), json!(burrata_core::playback_failure::classify(reason)));
             }
         }
     }
@@ -418,7 +418,7 @@ fn bounded_facts(
 /// time. All values are categorical or tightly bounded numbers; caller data
 /// such as URLs, media messages, queue identities, and track metadata is never
 /// copied into the report.
-pub(crate) fn project_webview(input: Option<&Value>) -> Option<Value> {
+pub fn project_webview(input: Option<&Value>) -> Option<Value> {
     let input = input?.as_object()?;
     let mut out = Map::new();
     out.insert("engine".into(), json!("webview"));
@@ -771,7 +771,7 @@ fn safe_target(value: &str) -> &str {
     }
 }
 
-pub(crate) fn safe_os_version(value: &str) -> Option<String> {
+pub fn safe_os_version(value: &str) -> Option<String> {
     let value = value.trim();
     let parts = value.split('.').collect::<Vec<_>>();
     (value.len() <= 24

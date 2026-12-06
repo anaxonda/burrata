@@ -85,7 +85,7 @@ static NATIVE_EVENTS: OnceLock<Mutex<NativeEventRing>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum NativeDiagnosticMoment {
+pub enum NativeDiagnosticMoment {
     Snapshot,
     Progress,
     CleanEof,
@@ -216,7 +216,7 @@ fn native_publish(
     native_append(ring, event);
     true
 }
-pub(crate) fn record_native_snapshot(snapshot: &Value, moment: NativeDiagnosticMoment) {
+pub fn record_native_snapshot(snapshot: &Value, moment: NativeDiagnosticMoment) {
     if !is_enabled() {
         return;
     }
@@ -269,7 +269,7 @@ fn native_export() -> (Vec<NativePlaybackDiagnosticEvent>, Value) {
 /// Executed only on explicit export, in a blocking worker. Never include the
 /// executable path or arbitrary OS errors. This identifies the on-disk image at
 /// export time; reinstalling while the app runs should be avoided by the tester.
-pub(crate) fn current_executable_fingerprint() -> Value {
+pub fn current_executable_fingerprint() -> Value {
     let Ok(path) = std::env::current_exe() else {
         return serde_json::json!({"status":"unavailable","reason":"not_readable"});
     };
@@ -314,7 +314,7 @@ fn fingerprint_reader(
 }
 
 /// Keep only the numeric version, never arbitrary helper stdout suffixes.
-pub(crate) fn numeric_helper_version(line: &str) -> Option<String> {
+pub fn numeric_helper_version(line: &str) -> Option<String> {
     line.split_whitespace().find_map(|word| {
         let raw = word.strip_prefix('v').unwrap_or(word);
         let numeric = raw
@@ -483,7 +483,7 @@ fn record_into(events: &mut EventRing, enabled: bool, payload: Value) {
 
 /// Sanitize details at the SourceTrace boundary so environment trace output
 /// and test sinks receive exactly the same safe shape as exported diagnostics.
-pub(crate) fn sanitize_details(details: Value) -> Map<String, Value> {
+pub fn sanitize_details(details: Value) -> Map<String, Value> {
     let Some(details) = details.as_object() else {
         return Map::new();
     };
@@ -505,7 +505,7 @@ pub(crate) fn sanitize_details(details: Value) -> Map<String, Value> {
 }
 
 /// Export only reproducible public page identities, never stream URLs or queries.
-pub(crate) fn public_source_page(raw: &str) -> Option<String> {
+pub fn public_source_page(raw: &str) -> Option<String> {
     let url = url::Url::parse(raw).ok()?;
     if url.scheme() != "https"
         || !url.username().is_empty()
@@ -553,7 +553,7 @@ pub(crate) fn public_source_page(raw: &str) -> Option<String> {
 
 /// Closed vocabulary preserves diagnostic sentences and exception types while
 /// removing arbitrary source text, URLs, paths, credentials and quoted values.
-pub(crate) fn extractor_error_summary(raw: &str) -> String {
+pub fn extractor_error_summary(raw: &str) -> String {
     const WORDS: &str = "error warning unable failed failure download downloading extract extraction extractor client id json api response request requested format available unavailable found not no invalid unsupported expected unexpected missing required key value type object string integer list dictionary none attribute index certificate verify verification ssl tls expired issuer local self signed connection connect timeout timed out reset refused remote host server name resolution temporary forbidden unauthorized authentication authorization login sign in bot confirm country region restricted subscription premium soundcloud youtube http https status code traceback most recent call last exception caused by during handling another occurred retry retries exhausted permission denied file directory module import runtime javascript challenge signature decipher token provider po gvs nsig cookie cookies account ffmpeg ffprobe keyerror typeerror valueerror indexerror attributeerror httperror urlerror sslerror certificateerror sslcertverificationerror extractorerror downloaderror runtimeerror importerror modulenotfounderror connectionerror timeouterror os system exit returned process terminated signal metadata audio video stream formats parsing parse result data empty malformed decode decoding too many requests rate limit geo restricted soundcloudgo urn policy transcodings protocol transcoding url progressive hls client_id";
     raw.split_whitespace()
         .take(512)
@@ -586,7 +586,7 @@ pub(crate) fn extractor_error_summary(raw: &str) -> String {
 /// Sanitize a provisional candidate title for diagnostic gate rows so future
 /// diagnoses can inspect title mismatches without live lookups, while stripping
 /// URLs, file paths, emails, query tokens, and control characters.
-pub(crate) fn sanitize_candidate_title(raw: &str) -> Option<String> {
+pub fn sanitize_candidate_title(raw: &str) -> Option<String> {
     const MAX_CHARS: usize = 160;
     let mut words: Vec<String> = Vec::new();
     for word in raw
@@ -1526,7 +1526,7 @@ fn safe_token(value: &str) -> bool {
 }
 
 /// The background job behind a `preparation:` operation ID.
-pub(crate) fn preparation_kind(operation_id: &str) -> Option<&'static str> {
+pub fn preparation_kind(operation_id: &str) -> Option<&'static str> {
     let id = operation_id.strip_prefix("preparation:")?;
     Some(if id.starts_with("search-result:") {
         "searchResult"
@@ -1539,7 +1539,7 @@ pub(crate) fn preparation_kind(operation_id: &str) -> Option<&'static str> {
     })
 }
 
-pub(crate) fn phase_is_allowed(value: &str) -> bool {
+pub fn phase_is_allowed(value: &str) -> bool {
     matches!(
         value,
         "resolution_start"
