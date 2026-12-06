@@ -93,7 +93,7 @@ mod tests {
     use super::*;
     #[test]
     fn section_changes_preserve_playlists_and_persist() {
-        let store = crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap();
+        let store = crate::test_support::open_store(std::path::Path::new(":memory:")).unwrap();
         let playlist = store.create_collection("Afternoon").unwrap();
         let layout = SidebarLayout {
             sections: vec![PlaylistSection {
@@ -127,7 +127,7 @@ mod tests {
 
     #[test]
     fn older_layout_defaults_account_playlist_sections_off_and_flags_persist() {
-        let store = crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap();
+        let store = crate::test_support::open_store(std::path::Path::new(":memory:")).unwrap();
         store
             .set_json_preference(
                 KEY,

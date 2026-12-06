@@ -135,6 +135,9 @@ mod playback_policy;
 pub use burrata_engine::playback_radio;
 pub use burrata_providers::playback_sources;
 pub use burrata_providers::playing_track_detections;
+use playing_track_detections::{
+    detection_resource_key, saved_track_detection_key, track_bookmark_source_key,
+};
 #[cfg(test)]
 mod acquisition_split_tests;
 pub(crate) use burrata_engine::playing_track_identification;
@@ -143,7 +146,7 @@ pub mod playlist_files;
 pub mod playlist_hierarchy;
 mod playlist_incremental;
 pub mod playlist_mirror_options;
-pub mod playlist_preferences;
+pub use burrata_providers::playlist_preferences;
 pub mod playlist_sync;
 pub mod playlist_watch;
 #[cfg(test)]
@@ -166,7 +169,7 @@ pub mod restore_work_policy;
 pub(crate) mod search_plan;
 pub(crate) use burrata_providers::search_result_preparation;
 mod shutdown_signal;
-pub mod sidebar_layout;
+pub use burrata_providers::sidebar_layout;
 pub use burrata_providers::slskd;
 pub use burrata_providers::source_fallback;
 pub(crate) use burrata_providers::source_preparation;
@@ -6979,70 +6982,6 @@ async fn identify_webview_track_for(
     Ok(result)
 }
 
-fn detection_resource_key(
-    store: &Store,
-    track: &models::Track,
-    source_identity: Option<&playing_track_detections::SourceIdentity>,
-    active_asset_id: Option<&str>,
-) -> Option<playing_track_detections::DetectionResourceKey> {
-    let local_hash = playing_track_detections::requires_verified_local_hash(
-        track,
-        source_identity,
-        active_asset_id.is_some(),
-    )
-    .then(|| {
-        playing_track_detections::local_asset_id_for_source(track, source_identity, active_asset_id)
-            .and_then(|asset_id| {
-                playing_track_detections::verified_local_asset_hash(store, asset_id)
-            })
-    })
-    .flatten();
-    playing_track_detections::DetectionResourceKey::for_playback_source(
-        track,
-        source_identity,
-        local_hash.as_deref(),
-    )
-}
-
-fn saved_track_detection_key(
-    store: &Store,
-    track: &models::Track,
-) -> Option<playing_track_detections::DetectionResourceKey> {
-    let provenance = track.provenance.as_object();
-    let candidate = provenance
-        .and_then(|value| value.get("audioCandidate"))
-        .and_then(serde_json::Value::as_object);
-    let candidate_identity = candidate.and_then(|candidate| {
-        let provider = candidate.get("provider")?.as_str()?;
-        let id = candidate.get("id")?.as_str()?;
-        playing_track_detections::SourceIdentity::new(provider, id).map(|identity| {
-            identity.with_duration_seconds(
-                candidate
-                    .get("durationSeconds")
-                    .and_then(serde_json::Value::as_f64),
-            )
-        })
-    });
-    let source_identity = candidate_identity
-        .or_else(|| {
-            track.asset_id.as_deref().and_then(|asset_id| {
-                playing_track_detections::SourceIdentity::new("local", asset_id)
-                    .map(|identity| identity.with_duration_seconds(track.duration_seconds))
-            })
-        })
-        .or_else(|| {
-            playing_track_detections::SourceIdentity::new(&track.provider, &track.provider_id)
-                .map(|identity| identity.with_duration_seconds(track.duration_seconds))
-        });
-    let asset_id = track.asset_id.as_deref().or_else(|| {
-        source_identity
-            .as_ref()
-            .filter(|source| source.provider_source_id().0 == "local")
-            .map(|source| source.provider_source_id().1)
-    });
-    detection_resource_key(store, track, source_identity.as_ref(), asset_id)
-}
-
 /// Construct only the track fields required for a resource key from the
 /// playback owner and a source identity registered by the server. WebView
 /// playback snapshots intentionally expose a thin track DTO, not a full
@@ -7116,46 +7055,6 @@ fn playback_snapshot_is_live_radio(snapshot: &serde_json::Value) -> bool {
 #[cfg(test)]
 mod detection_snapshot_tests {
     use super::*;
-
-    #[test]
-    fn saved_detection_identity_prefers_persisted_audio_candidate() {
-        let dir = tempfile::tempdir().unwrap();
-        let store =
-            crate::storage_open::open_store(&dir.path().join("saved-detection.sqlite")).unwrap();
-        let track = models::Track {
-            id: "library:mix".into(),
-            provider: "bandcamp".into(),
-            provider_id: "mix-track".into(),
-            duration_seconds: Some(900.0),
-            provenance: serde_json::json!({"audioCandidate": {
-                "provider":"youtube", "id":"abcdefghijk", "durationSeconds":901.0
-            }}),
-            ..models::Track::default()
-        };
-        let saved_key = saved_track_detection_key(&store, &track).unwrap();
-        let candidate_track = models::Track {
-            provider: "youtube".into(),
-            provider_id: "abcdefghijk".into(),
-            duration_seconds: Some(901.0),
-            ..track.clone()
-        };
-        let candidate_key = saved_track_detection_key(&store, &candidate_track).unwrap();
-        assert_eq!(saved_key, candidate_key);
-    }
-
-    #[test]
-    fn saved_detection_identity_rejects_unstable_catalog_identity() {
-        let dir = tempfile::tempdir().unwrap();
-        let store =
-            crate::storage_open::open_store(&dir.path().join("saved-detection.sqlite")).unwrap();
-        let track = models::Track {
-            id: "catalog:unresolved".into(),
-            provider: "catalog".into(),
-            provider_id: "recording-id".into(),
-            ..models::Track::default()
-        };
-        assert!(saved_track_detection_key(&store, &track).is_none());
-    }
 
     #[test]
     fn thin_webview_track_uses_registered_local_or_remote_resource_identity() {
@@ -7486,52 +7385,6 @@ async fn get_saved_track_detections(
     })
     .await
     .map_err(|error| error.to_string())?
-}
-
-#[cfg(test)]
-mod track_bookmark_key_tests {
-    #[test]
-    fn tracks_without_a_detection_source_are_bookmarked_by_recording() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
-        // An imported row without a provider ID has no detection source.
-        let track = crate::models::Track {
-            id: "import:partita-no-1".into(),
-            provider: "import".into(),
-            provider_id: String::new(),
-            title: "Partita No. 1".into(),
-            ..Default::default()
-        };
-        let key = super::track_bookmark_source_key(&store, &track).unwrap();
-        assert!(key.starts_with("recording:"), "{key}");
-        assert_eq!(
-            key,
-            super::track_bookmark_source_key(&store, &track).unwrap()
-        );
-        let empty = crate::models::Track::default();
-        assert!(super::track_bookmark_source_key(&store, &empty).is_err());
-    }
-}
-
-fn track_bookmark_source_key(store: &Store, track: &models::Track) -> Result<String> {
-    // Prefer the exact source identity used for track detections; tracks without
-    // one (Spotify, catalog, imports) are bookmarked by their recording ID.
-    if let Some(key) = saved_track_detection_key(store, track) {
-        return Ok(key.as_str().to_owned());
-    }
-    let recording = track.id.trim();
-    if recording.is_empty() {
-        return Err("This track has no identity to attach bookmarks to".to_owned());
-    }
-    use sha2::Digest;
-    let digest = sha2::Sha256::digest(recording.as_bytes());
-    Ok(format!(
-        "recording:{}",
-        digest
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    ))
 }
 
 /// Bookmarks for one playable source. Keys come from the same persisted

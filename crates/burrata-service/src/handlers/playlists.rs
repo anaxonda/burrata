@@ -1,0 +1,261 @@
+//! Playlist creation, track additions and bookmarks.
+use crate::{
+    args::str_arg,
+    args::string_array,
+    support::{dry_run_requested, idempotent_id, planned_change, IDEMPOTENCY_KEY},
+    BoxFuture, CommandError, ErrorCode, ServiceCtx,
+};
+use burrata_providers::playlist_dry_run::playlist_dry_run_additions;
+use serde_json::{json, Value};
+
+pub(super) const NAMES: &[&str] = &[
+    "create_playlist",
+    "add_tracks_to_playlist",
+    "create_track_bookmark",
+];
+
+pub(super) fn call<'a>(
+    ctx: &'a ServiceCtx,
+    name: &'a str,
+    a: Value,
+) -> BoxFuture<'a, Result<Value, CommandError>> {
+    Box::pin(async move {
+        let result = match name {
+            "create_playlist" => {
+                let _guard = ctx.mutations.lock().await;
+                let dry_run = dry_run_requested(&a)?;
+                let name = str_arg(&a, "name", 120)?;
+                let key = a
+                    .get("idempotencyKey")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let signature = json!({"name":name});
+                let mut idempotency = None;
+                if !key.is_empty() {
+                    if key.len() > 200 {
+                        return Err(CommandError::invalid_argument("idempotencyKey too long"));
+                    }
+                    let mut db = ctx
+                        .store
+                        .get_json_preference(IDEMPOTENCY_KEY)
+                        .map_err(CommandError::failed)?
+                        .unwrap_or_else(|| json!({}));
+                    if !db.is_object() {
+                        db = json!({});
+                    }
+                    if let Some(id) = idempotent_id(&db, key, "create_playlist", &signature)? {
+                        return Ok(if dry_run {
+                            planned_change(
+                                "create_playlist",
+                                json!({"name":name,"playlistId":id,"reused":true}),
+                            )
+                        } else {
+                            json!({"playlistId":id,"reused":true})
+                        });
+                    }
+                    idempotency = Some(db);
+                }
+                if dry_run {
+                    return Ok(planned_change(
+                        "create_playlist",
+                        json!({"name":name,"reused":false}),
+                    ));
+                }
+                let playlist = ctx
+                    .store
+                    .create_collection(&name)
+                    .map_err(CommandError::failed)?;
+                if let Some(mut db) = idempotency {
+                    db[key] = json!({"operation":"create_playlist","signature":signature,"id":playlist.id});
+                    ctx.store
+                        .set_json_preference(IDEMPOTENCY_KEY, &db)
+                        .map_err(CommandError::failed)?;
+                }
+                ctx.notify_library();
+                json!({"playlistId":playlist.id,"reused":false})
+            }
+            "add_tracks_to_playlist" => {
+                let _guard = ctx.mutations.lock().await;
+                let dry_run = dry_run_requested(&a)?;
+                let id = str_arg(&a, "playlistId", 300)?;
+                let mut ids = string_array(&a, "trackIds", 500)?;
+                let mut seen = std::collections::HashSet::new();
+                ids.retain(|v| seen.insert(v.clone()));
+                let key = a
+                    .get("idempotencyKey")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let signature = json!({"playlistId":id,"trackIds":ids});
+                let mut db = ctx
+                    .store
+                    .get_json_preference(IDEMPOTENCY_KEY)
+                    .map_err(CommandError::failed)?
+                    .unwrap_or_else(|| json!({}));
+                if !db.is_object() {
+                    db = json!({});
+                }
+                if !key.is_empty() {
+                    if key.len() > 200 {
+                        return Err(CommandError::invalid_argument("idempotencyKey too long"));
+                    }
+                    if let Some(playlist_id) =
+                        idempotent_id(&db, key, "add_tracks_to_playlist", &signature)?
+                    {
+                        return Ok(if dry_run {
+                            planned_change(
+                                "add_tracks_to_playlist",
+                                json!({"playlistId":playlist_id,"reused":true,"trackIdsToAdd":[]}),
+                            )
+                        } else {
+                            json!({"playlistId":playlist_id,"reused":true})
+                        });
+                    }
+                }
+                let original = ctx
+                    .store
+                    .list_collections()
+                    .map_err(CommandError::failed)?
+                    .into_iter()
+                    .find(|p| p.id == id)
+                    .ok_or_else(|| {
+                        CommandError::new(ErrorCode::NotFound, "Playlist was not found")
+                    })?;
+                let mut ts = Vec::new();
+                for tid in ids {
+                    ts.push(
+                        ctx.store
+                            .get_track(&tid)
+                            .map_err(CommandError::failed)?
+                            .ok_or_else(|| {
+                                CommandError::new(
+                                    ErrorCode::NotFound,
+                                    format!("Track was not found: {tid}"),
+                                )
+                            })?,
+                    );
+                }
+                let browser_snapshot = if ctx
+                    .store
+                    .is_browser_source_collection(&id)
+                    .map_err(CommandError::failed)?
+                {
+                    let copy_name = format!("{} (Copy)", original.name);
+                    if copy_name.chars().count() > 120 {
+                        return Err(CommandError::failed(
+                            "Collection name must contain 1–120 characters",
+                        ));
+                    }
+                    let snapshot = ctx
+                        .store
+                        .list_browser_imports()
+                        .map_err(CommandError::failed)?
+                        .into_iter()
+                        .find(|import| import.collection_id == id)
+                        .ok_or_else(|| {
+                            CommandError::new(
+                                ErrorCode::NotFound,
+                                "No saved browser playlist snapshot was found",
+                            )
+                        })?;
+                    let existing = ctx
+                        .store
+                        .load_browser_import(&snapshot.id)
+                        .map_err(CommandError::failed)?
+                        .tracks;
+                    Some((copy_name, existing))
+                } else {
+                    None
+                };
+                if dry_run {
+                    let copy_name = browser_snapshot.as_ref().map(|(name, _)| name);
+                    let snapshot = browser_snapshot
+                        .as_ref()
+                        .map(|(_, tracks)| tracks.as_slice());
+                    let additions = playlist_dry_run_additions(&ctx.store, &id, &ts, snapshot)
+                        .map_err(CommandError::failed)?;
+                    return Ok(planned_change(
+                        "add_tracks_to_playlist",
+                        json!({
+                            "playlistId":id, "copyName":copy_name, "trackIdsToAdd":additions, "reused":false
+                        }),
+                    ));
+                }
+                let target_id = if let Some((copy_name, existing)) = browser_snapshot {
+                    let copied = ctx
+                        .store
+                        .create_collection(&copy_name)
+                        .map_err(CommandError::failed)?;
+                    ctx.store
+                        .replace_playlist_entries(&copied.id, &existing)
+                        .map_err(CommandError::failed)?;
+                    copied.id
+                } else {
+                    id.clone()
+                };
+                let before = ctx
+                    .store
+                    .list_tracks("collection", Some(&target_id))
+                    .map_err(CommandError::failed)?
+                    .len();
+                ctx.store
+                    .add_to_collection(&target_id, &ts)
+                    .map_err(CommandError::failed)?;
+                burrata_providers::playlist_preferences::resync_favorite_flags_after_collection_change(
+                    &ctx.store,
+                    &target_id,
+                )
+                .map_err(CommandError::failed)?;
+                let added = ctx
+                    .store
+                    .list_tracks("collection", Some(&target_id))
+                    .map_err(CommandError::failed)?
+                    .len()
+                    .saturating_sub(before);
+                if !key.is_empty() {
+                    db[key] = json!({"operation":"add_tracks_to_playlist","signature":signature,"id":target_id});
+                    ctx.store
+                        .set_json_preference(IDEMPOTENCY_KEY, &db)
+                        .map_err(CommandError::failed)?;
+                }
+                ctx.notify_library();
+                json!({"added":added,"playlistId":target_id,"copied":target_id!=id,"reused":false})
+            }
+            "create_track_bookmark" => {
+                // Same keying as the seek-bar context menu, for automated checks.
+                let track_id = a
+                    .get("trackId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| CommandError::invalid_argument("trackId is required"))?;
+                let position = a
+                    .get("positionSeconds")
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| CommandError::invalid_argument("positionSeconds is required"))?;
+                let name = a.get("name").and_then(Value::as_str);
+                let track = ctx
+                    .store
+                    .get_track(track_id)
+                    .map_err(CommandError::failed)?
+                    .ok_or_else(|| CommandError::invalid_argument("Track not found"))?;
+                let key = burrata_providers::playing_track_detections::track_bookmark_source_key(
+                    &ctx.store, &track,
+                )
+                .map_err(CommandError::failed)?;
+                let bookmark = ctx
+                    .store
+                    .create_track_bookmark(&key, Some(track.id.as_str()), &track, position, name)
+                    .map_err(CommandError::failed)?;
+                serde_json::to_value(bookmark)
+                    .map_err(|error| CommandError::failed(error.to_string()))?
+            }
+            _ => {
+                return Err(CommandError::new(
+                    ErrorCode::UnknownTool,
+                    format!("Unknown tool: {name}"),
+                ));
+            }
+        };
+        Ok(result)
+    })
+}

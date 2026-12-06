@@ -960,6 +960,85 @@ pub fn active_detection_matches(
         })
 }
 
+pub fn detection_resource_key(
+    store: &Store,
+    track: &crate::models::Track,
+    source_identity: Option<&SourceIdentity>,
+    active_asset_id: Option<&str>,
+) -> Option<DetectionResourceKey> {
+    let local_hash =
+        requires_verified_local_hash(track, source_identity, active_asset_id.is_some())
+            .then(|| {
+                local_asset_id_for_source(track, source_identity, active_asset_id)
+                    .and_then(|asset_id| verified_local_asset_hash(store, asset_id))
+            })
+            .flatten();
+    DetectionResourceKey::for_playback_source(track, source_identity, local_hash.as_deref())
+}
+
+pub fn saved_track_detection_key(
+    store: &Store,
+    track: &crate::models::Track,
+) -> Option<DetectionResourceKey> {
+    let provenance = track.provenance.as_object();
+    let candidate = provenance
+        .and_then(|value| value.get("audioCandidate"))
+        .and_then(serde_json::Value::as_object);
+    let candidate_identity = candidate.and_then(|candidate| {
+        let provider = candidate.get("provider")?.as_str()?;
+        let id = candidate.get("id")?.as_str()?;
+        SourceIdentity::new(provider, id).map(|identity| {
+            identity.with_duration_seconds(
+                candidate
+                    .get("durationSeconds")
+                    .and_then(serde_json::Value::as_f64),
+            )
+        })
+    });
+    let source_identity = candidate_identity
+        .or_else(|| {
+            track.asset_id.as_deref().and_then(|asset_id| {
+                SourceIdentity::new("local", asset_id)
+                    .map(|identity| identity.with_duration_seconds(track.duration_seconds))
+            })
+        })
+        .or_else(|| {
+            SourceIdentity::new(&track.provider, &track.provider_id)
+                .map(|identity| identity.with_duration_seconds(track.duration_seconds))
+        });
+    let asset_id = track.asset_id.as_deref().or_else(|| {
+        source_identity
+            .as_ref()
+            .filter(|source| source.provider_source_id().0 == "local")
+            .map(|source| source.provider_source_id().1)
+    });
+    detection_resource_key(store, track, source_identity.as_ref(), asset_id)
+}
+
+pub fn track_bookmark_source_key(
+    store: &Store,
+    track: &crate::models::Track,
+) -> Result<String, String> {
+    // Prefer the exact source identity used for track detections; tracks without
+    // one (Spotify, catalog, imports) are bookmarked by their recording ID.
+    if let Some(key) = saved_track_detection_key(store, track) {
+        return Ok(key.as_str().to_owned());
+    }
+    let recording = track.id.trim();
+    if recording.is_empty() {
+        return Err("This track has no identity to attach bookmarks to".to_owned());
+    }
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(recording.as_bytes());
+    Ok(format!(
+        "recording:{}",
+        digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1563,5 +1642,64 @@ mod tests {
             "Artist",
             40.
         ));
+    }
+
+    #[test]
+    fn saved_detection_identity_prefers_persisted_audio_candidate() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            crate::test_support::open_store(&dir.path().join("saved-detection.sqlite")).unwrap();
+        let track = crate::models::Track {
+            id: "library:mix".into(),
+            provider: "bandcamp".into(),
+            provider_id: "mix-track".into(),
+            duration_seconds: Some(900.0),
+            provenance: serde_json::json!({"audioCandidate": {
+                "provider":"youtube", "id":"abcdefghijk", "durationSeconds":901.0
+            }}),
+            ..crate::models::Track::default()
+        };
+        let saved_key = saved_track_detection_key(&store, &track).unwrap();
+        let candidate_track = crate::models::Track {
+            provider: "youtube".into(),
+            provider_id: "abcdefghijk".into(),
+            duration_seconds: Some(901.0),
+            ..track.clone()
+        };
+        let candidate_key = saved_track_detection_key(&store, &candidate_track).unwrap();
+        assert_eq!(saved_key, candidate_key);
+    }
+
+    #[test]
+    fn saved_detection_identity_rejects_unstable_catalog_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            crate::test_support::open_store(&dir.path().join("saved-detection.sqlite")).unwrap();
+        let track = crate::models::Track {
+            id: "catalog:unresolved".into(),
+            provider: "catalog".into(),
+            provider_id: "recording-id".into(),
+            ..crate::models::Track::default()
+        };
+        assert!(saved_track_detection_key(&store, &track).is_none());
+    }
+
+    #[test]
+    fn tracks_without_a_detection_source_are_bookmarked_by_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap();
+        // An imported row without a provider ID has no detection source.
+        let track = crate::models::Track {
+            id: "import:partita-no-1".into(),
+            provider: "import".into(),
+            provider_id: String::new(),
+            title: "Partita No. 1".into(),
+            ..Default::default()
+        };
+        let key = track_bookmark_source_key(&store, &track).unwrap();
+        assert!(key.starts_with("recording:"), "{key}");
+        assert_eq!(key, track_bookmark_source_key(&store, &track).unwrap());
+        let empty = crate::models::Track::default();
+        assert!(track_bookmark_source_key(&store, &empty).is_err());
     }
 }

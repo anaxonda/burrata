@@ -9,6 +9,7 @@ mod discovery;
 mod downloads;
 mod history;
 mod library;
+mod playlists;
 mod radio;
 mod settings;
 
@@ -21,6 +22,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (artists::NAMES, artists::call),
     (downloads::NAMES, downloads::call),
     (discovery::NAMES, discovery::call),
+    (playlists::NAMES, playlists::call),
     (radio::NAMES, radio::call),
     (settings::NAMES, settings::call),
 ];
@@ -143,8 +145,6 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "restore_queue_snapshot",
     "seek_playback",
     "set_volume",
-    "create_playlist",
-    "add_tracks_to_playlist",
     "get_playback_diagnostics_status",
     "explain_playback_failure",
     "list_recent_failures",
@@ -152,7 +152,6 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "get_youtube_support_status",
     "check_youtube_support_update",
     "update_youtube_support",
-    "create_track_bookmark",
     "clear_playback_diagnostics",
     "export_mixxx_playlist",
 ];
