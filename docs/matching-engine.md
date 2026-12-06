@@ -357,7 +357,7 @@ After the ladder:
 - **Where Probable is accepted:** only in `assess_prepared_inner`'s action ladder, which differs by mode (§3.5). The pipeline accepts nothing that is not `Accept` at Resolved.
 - **Other assessment callers with different policies:**
   - `download_verification.rs:190` downgrades Flexible to Balanced for verification.
-  - `monochrome_resolver.rs:362` calls `recording_match::assess` with default options and **no alias context**.
+  - `crates/burrata-providers/src/monochrome_resolver.rs:362` calls `recording_match::assess` with default options and **no alias context**.
 
 ---
 
@@ -472,7 +472,7 @@ After the ladder:
    - Traxsource-only accent and extended-label rules (4403-4435).
    - Balanced-only distributor collaboration (5330).
    - MusicBrainz-only BWV equality (3689).
-   - `monochrome_resolver.rs:362` assesses with default options and no alias context. Flexible settings and aliases do not apply to the lossless path.
+   - `crates/burrata-providers/src/monochrome_resolver.rs:362` assesses with default options and no alias context. Flexible settings and aliases do not apply to the lossless path.
 
 9. **Fragile version and annotation vocabulary.**
    - The suffix catch-all (recording_identity.rs:1062-1064).

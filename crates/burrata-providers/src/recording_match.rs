@@ -1,15 +1,19 @@
-//! App compatibility exports for the core matcher.
+//! Core matcher exports plus the observer-instrumented assessment wrappers.
 
 use burrata_core::match_observation::{with_match_observer, MatchObserver, MatchPhase};
 
-use crate::models::{Candidate, Track};
-use crate::MATCH_OBSERVER;
+use crate::diagnostic_metrics::MatchObserverAdapter;
+use burrata_core::models::{Candidate, Track};
+
+/// Stateless adapter over the process-wide diagnostic metrics; the one
+/// observer implementation, shared by the app through `recording_match`.
+const MATCH_OBSERVER: MatchObserverAdapter = MatchObserverAdapter;
 
 fn observe(phase: MatchPhase, action: &mut dyn FnMut()) {
     MATCH_OBSERVER.observe(phase, action);
 }
 
-pub(crate) use burrata_core::recording_match::{
+pub use burrata_core::recording_match::{
     alternative_rank, candidate_has_version_marker, candidate_is_official_or_verified_artist,
     native_catalog_annotation_source, request_has_version_marker, runtime_close,
     same_retrieval_title, search_plausibility_penalty, semantic_version,
@@ -76,7 +80,7 @@ pub fn assess_with_options(
     })
 }
 
-pub(crate) fn assess_with_primary_credit_override(
+pub fn assess_with_primary_credit_override(
     track: &Track,
     candidate: &Candidate,
     level: MatchLevel,
@@ -94,7 +98,7 @@ pub(crate) fn assess_with_primary_credit_override(
     })
 }
 
-pub(crate) fn assess_with_primary_credit_override_and_options(
+pub fn assess_with_primary_credit_override_and_options(
     track: &Track,
     candidate: &Candidate,
     level: MatchLevel,
@@ -114,7 +118,7 @@ pub(crate) fn assess_with_primary_credit_override_and_options(
     })
 }
 
-pub(crate) fn assess_with_lexical_credit_override_and_options(
+pub fn assess_with_lexical_credit_override_and_options(
     track: &Track,
     candidate: &Candidate,
     level: MatchLevel,
@@ -134,7 +138,7 @@ pub(crate) fn assess_with_lexical_credit_override_and_options(
     })
 }
 
-pub(crate) fn assess_with_scoped_occurrence_title_and_credit(
+pub fn assess_with_scoped_occurrence_title_and_credit(
     track: &Track,
     candidate: &Candidate,
     level: MatchLevel,
@@ -152,7 +156,7 @@ pub(crate) fn assess_with_scoped_occurrence_title_and_credit(
     })
 }
 
-pub(crate) fn assess_with_scoped_occurrence_title_and_credit_and_options(
+pub fn assess_with_scoped_occurrence_title_and_credit_and_options(
     track: &Track,
     candidate: &Candidate,
     level: MatchLevel,
@@ -172,7 +176,7 @@ pub(crate) fn assess_with_scoped_occurrence_title_and_credit_and_options(
     })
 }
 
-pub(crate) fn assess_with_scoped_artist_name_alias(
+pub fn assess_with_scoped_artist_name_alias(
     track: &Track,
     candidate: &Candidate,
     level: MatchLevel,
@@ -192,7 +196,7 @@ pub(crate) fn assess_with_scoped_artist_name_alias(
     })
 }
 
-pub(crate) fn assess_with_scoped_artist_name_alias_and_options(
+pub fn assess_with_scoped_artist_name_alias_and_options(
     track: &Track,
     candidate: &Candidate,
     level: MatchLevel,
@@ -214,12 +218,12 @@ pub(crate) fn assess_with_scoped_artist_name_alias_and_options(
     })
 }
 
-pub(crate) fn assess_with_scoped_artist_credit_set_variant(
+pub fn assess_with_scoped_artist_credit_set_variant(
     track: &Track,
     candidate: &Candidate,
     level: MatchLevel,
     stage: MatchStage,
-    variant: &crate::recording_identity::VerifiedArtistCreditSetVariant,
+    variant: &burrata_core::recording_identity::VerifiedArtistCreditSetVariant,
 ) -> MatchAssessment {
     with_match_observer(observe, || {
         burrata_core::recording_match::assess_with_scoped_artist_credit_set_variant(
@@ -228,12 +232,12 @@ pub(crate) fn assess_with_scoped_artist_credit_set_variant(
     })
 }
 
-pub(crate) fn assess_with_scoped_artist_credit_set_variant_and_options(
+pub fn assess_with_scoped_artist_credit_set_variant_and_options(
     track: &Track,
     candidate: &Candidate,
     level: MatchLevel,
     stage: MatchStage,
-    variant: &crate::recording_identity::VerifiedArtistCreditSetVariant,
+    variant: &burrata_core::recording_identity::VerifiedArtistCreditSetVariant,
     options: &FlexibleMatchingOptions,
 ) -> MatchAssessment {
     with_match_observer(observe, || {

@@ -262,6 +262,12 @@ impl RegisteredNativeAudioLease {
     }
 }
 
+impl burrata_core::audio_source::NativeAudioLease for RegisteredNativeAudioLease {
+    fn matches_input(&self, input: &str) -> bool {
+        RegisteredNativeAudioLease::matches_input(self, input)
+    }
+}
+
 impl std::fmt::Debug for RegisteredNativeAudioLease {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("RegisteredNativeAudioLease([REDACTED])")

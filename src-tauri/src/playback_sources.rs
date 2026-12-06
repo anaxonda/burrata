@@ -266,33 +266,7 @@ fn provider_opportunity_budget(remaining: Duration, providers_left: usize) -> Du
     remaining.saturating_sub(rescue * (count - 1))
 }
 
-/// Absolute monotonic deadline shared by every phase of one playback lookup.
-/// Clones preserve the same instant; they never restart the startup budget.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct PlaybackDeadline(tokio::time::Instant);
-
-impl PlaybackDeadline {
-    pub(crate) fn after(budget: Duration) -> Self {
-        Self(tokio::time::Instant::now() + budget)
-    }
-
-    pub(crate) fn at(instant: tokio::time::Instant) -> Self {
-        Self(instant)
-    }
-
-    pub(crate) fn instant(self) -> tokio::time::Instant {
-        self.0
-    }
-
-    pub(crate) fn remaining(self) -> Duration {
-        self.0
-            .saturating_duration_since(tokio::time::Instant::now())
-    }
-
-    pub(crate) fn cap(self, operation_limit: Duration) -> tokio::time::Instant {
-        (tokio::time::Instant::now() + operation_limit).min(self.0)
-    }
-}
+pub(crate) use burrata_providers::playback_util::PlaybackDeadline;
 
 #[derive(Clone, Copy)]
 pub(crate) enum PreloadResolution {
@@ -1336,22 +1310,7 @@ impl Drop for TraceSpan {
     }
 }
 
-/// Only an explicit true value cancels. A closed false channel has no more
-/// updates, so keep this branch pending rather than turning closure into a
-/// source failure or spinning on repeated receive errors.
-pub(crate) async fn wait_for_cancellation(mut cancel: watch::Receiver<bool>) {
-    loop {
-        if *cancel.borrow() {
-            return;
-        }
-        if cancel.changed().await.is_err() {
-            if *cancel.borrow() {
-                return;
-            }
-            std::future::pending::<()>().await;
-        }
-    }
-}
+pub(crate) use burrata_providers::playback_util::wait_for_cancellation;
 
 async fn within_deadline<T>(
     duration: Duration,

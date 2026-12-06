@@ -83,7 +83,7 @@ pub fn public_url(raw: &str) -> Result<String, String> {
 }
 
 pub fn field_sources(
-    entry: &crate::browser_bridge::BrowserEntry,
+    entry: &burrata_core::browser_import::BrowserEntry,
     provider: &str,
     captured_at: &str,
     page_source: &str,
@@ -220,11 +220,11 @@ pub fn bandcamp_page(data: &Value, html: &str, page: &url::Url) -> Value {
 }
 
 pub fn fill_bandcamp(
-    store: &crate::storage::Store,
-    track: &crate::models::Track,
+    store: &burrata_store::storage::Store,
+    track: &burrata_core::models::Track,
     details: &Value,
     source: &str,
-) -> Result<crate::models::Track, String> {
+) -> Result<burrata_core::models::Track, String> {
     validate(&details["metadata"])?;
     let mut updated = store
         .get_track(&track.id)?

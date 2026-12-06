@@ -3,10 +3,10 @@
 //! This is deliberately separate from `monochrome::Client`, which speaks the
 //! numeric Tracks catalog protocol. Resolver resources are short lived and must
 //! not be written into track metadata or caches.
-use crate::{
+use crate::recording_match::{self, MatchAction, MatchAssessment, MatchLevel, MatchStage};
+use burrata_core::{
     models::{Candidate, Track},
     recording_identity::normalize_isrc,
-    recording_match::{self, MatchAction, MatchAssessment, MatchLevel, MatchStage},
 };
 use serde_json::Value;
 use std::fmt;

@@ -1334,31 +1334,7 @@ fn preserved_source_reuse_track(
     Ok(track)
 }
 
-pub(crate) fn is_public_ip(ip: std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(v) => {
-            !v.is_private()
-                && !v.is_loopback()
-                && !v.is_link_local()
-                && !v.is_unspecified()
-                && !v.is_multicast()
-                && !v.is_broadcast()
-                && v.octets()[0] != 0
-                && v.octets()[0] < 224
-                && !(v.octets()[0] == 100 && (64..=127).contains(&v.octets()[1]))
-        }
-        std::net::IpAddr::V6(v) => {
-            !v.is_loopback()
-                && !v.is_unspecified()
-                && !v.is_multicast()
-                && (v.segments()[0] & 0xfe00) != 0xfc00
-                && (v.segments()[0] & 0xffc0) != 0xfe80
-                && v.to_ipv4_mapped()
-                    .map(|x| is_public_ip(x.into()))
-                    .unwrap_or(true)
-        }
-    }
-}
+pub(crate) use burrata_providers::net_safety::is_public_ip;
 
 #[cfg(test)]
 #[path = "playback_test_transport.rs"]
@@ -1395,19 +1371,7 @@ pub(crate) async fn public_addresses(url: &url::Url) -> Result<Vec<std::net::Soc
     {
         return Ok(vec![std::net::SocketAddr::from(([8, 8, 8, 8], 443))]);
     }
-    let host = url.host_str().ok_or("Missing hostname")?;
-    let addresses = tokio::time::timeout(
-        Duration::from_secs(10),
-        tokio::net::lookup_host((host, 443)),
-    )
-    .await
-    .map_err(|_| "DNS lookup timed out")?
-    .map_err(|e| format!("DNS lookup failed: {e}"))?
-    .collect::<Vec<_>>();
-    if addresses.is_empty() || addresses.iter().any(|a| !is_public_ip(a.ip())) {
-        return Err("Source resolves to a nonpublic address".into());
-    }
-    Ok(addresses)
+    burrata_providers::net_safety::resolve_public_addresses(url).await
 }
 
 async fn run_playback_stage<T, Fut>(
