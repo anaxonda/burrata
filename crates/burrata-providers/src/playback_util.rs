@@ -48,3 +48,16 @@ impl PlaybackDeadline {
         (tokio::time::Instant::now() + operation_limit).min(self.0)
     }
 }
+
+pub fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
+    let value = value.strip_prefix("bytes ")?;
+    let (range, total) = value.split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    let decimal = |text: &str| {
+        text.bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| text.parse().ok())
+            .flatten()
+    };
+    Some((decimal(start)?, decimal(end)?, decimal(total)?))
+}

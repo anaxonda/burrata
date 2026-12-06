@@ -1,6 +1,6 @@
 //! Closed-vocabulary role lookup diagnostics. Never stores provider error text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RoleLookupFailure {
+pub enum RoleLookupFailure {
     ServiceUnavailable,
     RequestRejected,
     AccountStatus,
@@ -15,7 +15,7 @@ pub(crate) enum RoleLookupFailure {
     AccountChanged,
 }
 impl RoleLookupFailure {
-    pub(crate) fn stage(self) -> &'static str {
+    pub fn stage(self) -> &'static str {
         match self {
             Self::ServiceUnavailable => "service",
             Self::RequestRejected => "request",
@@ -29,7 +29,7 @@ impl RoleLookupFailure {
             Self::AccountRecheck | Self::AccountChanged => "account_recheck",
         }
     }
-    pub(crate) fn outcome(self) -> &'static str {
+    pub fn outcome(self) -> &'static str {
         match self {
             Self::ServiceUnavailable => "service_unavailable",
             Self::RequestRejected => "request_rejected",

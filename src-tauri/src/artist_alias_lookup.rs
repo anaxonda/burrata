@@ -154,7 +154,7 @@ pub(crate) async fn lookup(
                     // request. A provider failure leaves the established exact
                     // hydration route available under the same outer deadline.
                     let _lexical_report = crate::artist_alias_discovery::discover_request_scoped_discogs_lexical_aliases_traced(
-                        &store, &track, worker_trace.clone(),
+                        &store, &track, std::sync::Arc::new(worker_trace.clone()),
                     ).await;
                     if crate::artist_alias_discovery::has_cached_request_scoped_discogs_lexical_alias(&store, &track) {
                         return Ok(());
@@ -191,7 +191,7 @@ pub(crate) async fn lookup(
                         return Ok(());
                     }
                 }
-                let report=crate::artist_alias_discovery::discover_verified_artist_aliases_traced(&store,&hydrated,worker_trace.clone()).await;
+                let report=crate::artist_alias_discovery::discover_verified_artist_aliases_traced(&store,&hydrated,std::sync::Arc::new(worker_trace.clone())).await;
                 report.result?;
                 let has_fresh_exact = worker_trace.fresh_exact_alias_track(&track).is_some();
                 let has_saved_row = store.get_library_track(&track.id).ok().flatten().is_some();

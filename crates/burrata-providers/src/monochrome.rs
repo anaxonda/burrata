@@ -12,8 +12,8 @@ const SEARCH_PATH: &str = "/search/tracks";
 const CATALOG_SEARCH_LIMIT: usize = 25;
 const SEARCH_CACHE_SCHEMA: &str = "monochrome-track-search-v2";
 const AUDIO_PROBE_BYTES: usize = 64;
-pub(crate) const CANDIDATE_SEARCH_LIMIT: usize = 12;
-pub(crate) const INTERACTIVE_SEARCH_LIMIT: usize = 30;
+pub const CANDIDATE_SEARCH_LIMIT: usize = 12;
+pub const INTERACTIVE_SEARCH_LIMIT: usize = 30;
 static DEFAULT_HTTP_CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
     std::sync::OnceLock::new();
 
@@ -53,10 +53,10 @@ fn transport_error_summary(error: &reqwest::Error) -> &'static str {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct SearchPageDiagnostics {
-    pub(crate) raw_rows: usize,
-    pub(crate) parsed_rows: usize,
-    pub(crate) rejected_rows: usize,
+pub struct SearchPageDiagnostics {
+    pub raw_rows: usize,
+    pub parsed_rows: usize,
+    pub rejected_rows: usize,
 }
 
 fn parse_search_page(
@@ -118,8 +118,8 @@ impl Client {
             cooldown: DEFAULT_COOLDOWN.get_or_init(Default::default).clone(),
         })
     }
-    #[cfg(test)]
-    pub(crate) fn at(base: &str) -> Result<Self, String> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn at(base: &str) -> Result<Self, String> {
         Ok(Self {
             base: base.trim_end_matches('/').into(),
             http: build_http_client()?,
@@ -134,7 +134,7 @@ impl Client {
             cooldown: Arc::new(Mutex::new(None)),
         })
     }
-    pub(crate) fn check_cooldown(&self) -> Result<(), String> {
+    pub fn check_cooldown(&self) -> Result<(), String> {
         if self
             .cooldown
             .lock()
@@ -149,7 +149,7 @@ impl Client {
     /// Search the public artist/release catalog. The Tracks API accepts a
     /// result limit but exposes no offset or total count, so callers must not
     /// manufacture continuation pages.
-    pub(crate) async fn search_catalog(
+    pub async fn search_catalog(
         &self,
         kind: &str,
         query: &str,
@@ -196,7 +196,7 @@ impl Client {
 
     /// Fetch one provider identity detail page. IDs are treated as opaque
     /// path segments and are restricted to the provider's public ID alphabet.
-    pub(crate) async fn catalog_detail(&self, kind: &str, id: &str) -> Result<Value, String> {
+    pub async fn catalog_detail(&self, kind: &str, id: &str) -> Result<Value, String> {
         if id.is_empty()
             || id.len() > 80
             || !id
@@ -279,7 +279,7 @@ impl Client {
     /// A stable cache profile for raw search rows. The endpoint and adapter
     /// schema are included so a future API or parser change cannot reuse stale
     /// rows. Plain HTTP is accepted only for loopback test clients.
-    pub(crate) fn search_cache_profile(&self) -> Result<String, String> {
+    pub fn search_cache_profile(&self) -> Result<String, String> {
         let base = url::Url::parse(&self.base).map_err(|_| "Invalid Monochrome server")?;
         let loopback_test = cfg!(test)
             && base.scheme() == "http"
@@ -310,7 +310,7 @@ impl Client {
     /// Search one exact provider query and retain provider rows before applying
     /// request-specific score/confidence calculations. These rows can be reused
     /// across matching levels and canonical/alias request variants.
-    pub(crate) async fn search_candidates_raw_with_limit(
+    pub async fn search_candidates_raw_with_limit(
         &self,
         query: &str,
         requested_limit: usize,
@@ -321,7 +321,7 @@ impl Client {
         Ok((candidates, diagnostics.raw_rows))
     }
 
-    pub(crate) async fn search_candidates_raw_with_diagnostics(
+    pub async fn search_candidates_raw_with_diagnostics(
         &self,
         query: &str,
         requested_limit: usize,
@@ -333,7 +333,7 @@ impl Client {
         ))
     }
 
-    pub(crate) async fn search_candidates_raw(
+    pub async fn search_candidates_raw(
         &self,
         query: &str,
     ) -> Result<(Vec<Candidate>, usize), String> {
@@ -345,7 +345,7 @@ impl Client {
 
     /// Fetch one public Tracks API result batch, with the endpoint's documented
     /// `limit` parameter. The endpoint has no offset/cursor or total-count field.
-    pub(crate) async fn search_with_limit(
+    pub async fn search_with_limit(
         &self,
         query: &str,
         requested_limit: usize,
@@ -420,7 +420,7 @@ impl Client {
     /// Search a caller-bounded sequence with one cancellation receiver and one
     /// absolute deadline shared by all queries. Playback supplies at most the
     /// canonical track and one verified alias.
-    pub(crate) async fn candidates_for_tracks_until(
+    pub async fn candidates_for_tracks_until(
         &self,
         tracks: &[Track],
         cancel: tokio::sync::watch::Receiver<bool>,
@@ -438,7 +438,7 @@ impl Client {
             }
             let result = tokio::select! {
                 biased;
-                _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => {
+                _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => {
                     return (Vec::new(), vec!["Cancelled".into()]);
                 }
                 result = tokio::time::timeout_at(deadline, self.candidates(track)) => {
@@ -462,7 +462,7 @@ impl Client {
             .map(|(inspected, _)| inspected)
     }
 
-    pub(crate) async fn inspect_with_content_length(
+    pub async fn inspect_with_content_length(
         &self,
         candidate: &Candidate,
     ) -> Result<(Candidate, Option<u64>), String> {
@@ -547,7 +547,7 @@ fn probe_content_length(response: &reqwest::Response) -> Option<(u64, usize)> {
     }
     let mut ranges = headers.get_all(header::CONTENT_RANGE).iter();
     let (start, end, total) =
-        crate::acquisition::parse_content_range(ranges.next()?.to_str().ok()?)?;
+        crate::playback_util::parse_content_range(ranges.next()?.to_str().ok()?)?;
     if ranges.next().is_some()
         || start != 0
         || end != total.checked_sub(1)?.min(AUDIO_PROBE_BYTES as u64 - 1)
@@ -569,7 +569,7 @@ fn valid_path(path: &str) -> bool {
         .is_some_and(|id| (17..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()))
 }
 pub fn validate_url(raw: &str) -> Result<(), String> {
-    let url = crate::acquisition::validate_source_url(raw, "monochrome")?;
+    let url = burrata_core::source_url::validate_source_url(raw, "monochrome")?;
     if !valid_path(url.path()) || url.query().is_some() || url.fragment().is_some() {
         return Err("Invalid Monochrome track URL".into());
     }
@@ -701,11 +701,11 @@ fn recording_title(raw: &str) -> String {
     }
     title
 }
-pub(crate) fn search_query_for_track(track: &Track) -> String {
+pub fn search_query_for_track(track: &Track) -> String {
     format!("{} {}", track.artist, recording_title(&track.title))
 }
 
-pub(crate) fn score_candidate_for_track(track: &Track, candidate: &mut Candidate) {
+pub fn score_candidate_for_track(track: &Track, candidate: &mut Candidate) {
     let mut matching_track = track.clone();
     matching_track.title = recording_title(&track.title);
     if matching_track.duration_seconds.is_none() {

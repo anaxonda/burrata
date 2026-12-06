@@ -8,13 +8,13 @@ const MAX_ITEMS: usize = 500;
 const MAX_HTML_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) enum BandcampItemKind {
+pub enum BandcampItemKind {
     Album,
     Track,
 }
 
 impl BandcampItemKind {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Album => "album",
             Self::Track => "track",
@@ -31,7 +31,7 @@ impl BandcampItemKind {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct BandcampListingItem {
+pub struct BandcampListingItem {
     pub id: u64,
     pub kind: BandcampItemKind,
     pub title: String,
@@ -41,7 +41,7 @@ pub(crate) struct BandcampListingItem {
 }
 
 #[derive(Debug)]
-pub(crate) struct BandcampArtistListing {
+pub struct BandcampArtistListing {
     pub band_id: u64,
     pub name: String,
     /// Page metadata claims this origin. Custom hosts still require independent
@@ -233,10 +233,7 @@ fn single_release_item(
 /// destination. Long grids have two parts on the same page, rather than a
 /// second fetch: the rendered items and an embedded array for client rendering.
 /// Single-release Bandcamp artists redirect `/music` to `/album/...` or `/track/...`.
-pub(crate) fn parse_artist_listing(
-    page: &Url,
-    html: &str,
-) -> Result<BandcampArtistListing, String> {
+pub fn parse_artist_listing(page: &Url, html: &str) -> Result<BandcampArtistListing, String> {
     let single_kind = if safe_https(page) && matches!(page.path(), "/" | "/music" | "/music/") {
         None
     } else if safe_https(page) {

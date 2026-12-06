@@ -28,7 +28,7 @@ const RELEASE_SEARCH_CACHE: &str = "artists.alias-discovery.spotify-album-releas
 const LEXICAL_BINDING_CACHE: &str = "artists.alias-discovery.discogs-release-lexical.v1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SpotifyRequest {
+pub struct SpotifyRequest {
     pub request_key: String,
     pub spotify_track_id: String,
     pub spotify_album_id: String,
@@ -41,7 +41,7 @@ pub(crate) struct SpotifyRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct VerifiedLexicalCredits {
+pub struct VerifiedLexicalCredits {
     pub release_id: String,
     pub track_position: String,
     pub names: Vec<Vec<String>>,
@@ -50,10 +50,7 @@ pub(crate) struct VerifiedLexicalCredits {
 
 /// Warm cache reads rederive every artist mapping from the retained raw MB
 /// provider binding/profile and reparse the exact MB/Discogs release payloads.
-pub(crate) fn cached_lexical_credits(
-    store: &Store,
-    track: &Track,
-) -> Option<VerifiedLexicalCredits> {
+pub fn cached_lexical_credits(store: &Store, track: &Track) -> Option<VerifiedLexicalCredits> {
     let request = spotify_request(track)?;
     let binding = store
         .get_provider_cache(LEXICAL_BINDING_CACHE, &request.request_key)
@@ -106,7 +103,7 @@ pub(crate) fn cached_lexical_credits(
     )
 }
 
-pub(crate) fn has_cached_lexical_alias(store: &Store, track: &Track) -> bool {
+pub fn has_cached_lexical_alias(store: &Store, track: &Track) -> bool {
     cached_lexical_credits(store, track).is_some_and(|verified| {
         verified.names.iter().any(|names| {
             names
@@ -167,7 +164,7 @@ fn cached_discogs_artist_id(
         .flatten()
 }
 
-pub(crate) fn musicbrainz_profile_owns_name(profile: &Value, requested_name: &str) -> bool {
+pub fn musicbrainz_profile_owns_name(profile: &Value, requested_name: &str) -> bool {
     let Some(requested) = bounded_name(requested_name) else {
         return false;
     };
@@ -603,7 +600,7 @@ fn timestamp_fresh(fetched_at: i64) -> bool {
 /// Cold request-scoped discovery. Locator results are never authority: each
 /// selected MB release is fetched and must link one exact Discogs release and
 /// contain the source-bound track occurrence before Discogs is fetched.
-pub(crate) async fn discover_lexical_alias(store: &Store, track: &Track) -> Result<bool, String> {
+pub async fn discover_lexical_alias(store: &Store, track: &Track) -> Result<bool, String> {
     let Some(request) = spotify_request(track) else {
         return Ok(false);
     };
@@ -763,7 +760,7 @@ pub(crate) async fn discover_lexical_alias(store: &Store, track: &Track) -> Resu
 
 /// Parse original provider-structured request credits without requiring an
 /// exact track hydration. This authorizes lexical evidence only.
-pub(crate) fn spotify_request(track: &Track) -> Option<SpotifyRequest> {
+pub fn spotify_request(track: &Track) -> Option<SpotifyRequest> {
     if track.provider != "spotify"
         || !valid_spotify_id(&track.provider_id)
         || track.id != format!("spotify:{}", track.provider_id)
@@ -838,7 +835,7 @@ pub(crate) fn spotify_request(track: &Track) -> Option<SpotifyRequest> {
 /// Verify one exact Discogs edition and return lexical choices per requested
 /// credit. `mapped_discogs_ids` must already be derived from each exact raw
 /// Spotify URL -> MusicBrainz artist -> Discogs URL relation.
-pub(crate) fn verify_release_track(
+pub fn verify_release_track(
     request: &SpotifyRequest,
     raw_musicbrainz_release: &Value,
     raw_release: &Value,
@@ -1307,6 +1304,7 @@ fn valid_discogs_id(value: &str) -> bool {
         && value != "0"
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "discogs_release_lexical_aliases_tests.rs"]
-mod tests;
+#[allow(dead_code, unused_imports)]
+pub mod tests;

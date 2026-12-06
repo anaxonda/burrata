@@ -1,7 +1,7 @@
 //! Recording-scoped independent catalog evidence; never library tag updates.
 use super::*;
 #[path = "discogs_apple_duration_crosswalk.rs"]
-pub(crate) mod discogs_apple_duration_crosswalk;
+pub mod discogs_apple_duration_crosswalk;
 const CACHE: &str = "playback.catalog-duration.v1";
 fn trace_stage(stage: &str, started: std::time::Instant, details: Value) {
     if std::env::var("BURRATA_PLAYBACK_TRACE").is_ok_and(|value| value == "1") {
@@ -12,7 +12,7 @@ fn trace_stage(stage: &str, started: std::time::Instant, details: Value) {
     }
 }
 #[derive(Debug, Clone)]
-pub(crate) struct PreparedCatalogDuration {
+pub struct PreparedCatalogDuration {
     pub track: Track,
     pub original_fingerprint: Value,
     pub verified_artist_variants: Vec<String>,
@@ -21,7 +21,7 @@ fn identity(track: &Track) -> Value {
     alias_hydration_identity(track)
 }
 fn matches_normalized_traxsource_request(saved: &Track, requested_identity: &Value) -> bool {
-    crate::traxsource_duration_proof::is_eligible(saved)
+    crate::traxsource_clock::is_eligible(saved)
         && identity(crate::matching::chart_playback_identity(saved).as_ref()) == *requested_identity
 }
 fn key(track: &Track) -> String {
@@ -671,7 +671,7 @@ where
     };
     tokio::select! {
         biased;
-        _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
+        _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
         result = tokio::time::timeout_at(deadline, work) => result.map_err(|_| "Exact recognition catalog lookup exceeded its opportunity".to_owned())?,
     }
 }
@@ -690,7 +690,7 @@ impl RemotePlaylistService {
         self.optional_result_account("spotify", &status)?
             .ok_or("Spotify is not connected".into())
     }
-    pub(crate) async fn prepare_catalog_duration_track(
+    pub async fn prepare_catalog_duration_track(
         &self,
         original: &Track,
         cancel: tokio::sync::watch::Receiver<bool>,
@@ -944,7 +944,7 @@ mod tests {
     async fn exact_recognition_orchestration_uses_only_two_typed_ids_and_preserves_original() {
         let (original, shazam, apple) = recognized_fixture();
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("test.sqlite")).unwrap();
+        let store = crate::test_support::open_store(&dir.path().join("test.sqlite")).unwrap();
         store.save_track(&original).unwrap();
         let saved = store.get_track(&original.id).unwrap();
         let calls = std::sync::Mutex::new(Vec::new());
@@ -1158,7 +1158,7 @@ mod tests {
             (2, "identity"),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let store = crate::storage_open::open_store(&dir.path().join("test.sqlite")).unwrap();
+            let store = crate::test_support::open_store(&dir.path().join("test.sqlite")).unwrap();
             store.save_track(&original).unwrap();
             let saved = store.get_track(&original.id).unwrap();
             let calls = std::sync::atomic::AtomicUsize::new(0);
@@ -1739,7 +1739,7 @@ mod tests {
     async fn complete_sole_recording_without_optional_isrc_needs_no_rest_hydration() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("test.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&dir.path().join("test.sqlite")).unwrap());
         let original = track();
         store.save_track(&original).unwrap();
         let bridge = Arc::new(Fixture {
@@ -1767,7 +1767,7 @@ mod tests {
     async fn recognized_isrc_locale_bridge_uses_exact_filter_and_empty_control() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("test.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&dir.path().join("test.sqlite")).unwrap());
         let mut original = track();
         original.artist = "ฌอน".into();
         original.title = "velib'bleu".into();
@@ -1836,7 +1836,7 @@ mod tests {
     async fn recognized_isrc_bridge_rejects_control_query_account_switch() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("test.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&dir.path().join("test.sqlite")).unwrap());
         let mut original = track();
         original.artist = "ฌอน".into();
         original.title = "velib'bleu".into();
@@ -1874,7 +1874,7 @@ mod tests {
     async fn service_retains_proof_and_never_updates_saved_tags() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("test.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&dir.path().join("test.sqlite")).unwrap());
         let original = track();
         store.save_track(&original).unwrap();
         let bridge = Arc::new(Fixture {
@@ -1927,7 +1927,7 @@ mod tests {
         for mode in ["switch", "wait", "cancel"] {
             let dir = tempfile::tempdir().unwrap();
             let store =
-                Arc::new(crate::storage_open::open_store(&dir.path().join("test.sqlite")).unwrap());
+                Arc::new(crate::test_support::open_store(&dir.path().join("test.sqlite")).unwrap());
             let original = track();
             let bridge = Arc::new(Fixture {
                 searches: std::sync::atomic::AtomicUsize::new(0),

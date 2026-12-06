@@ -99,14 +99,11 @@ fn matches_artist_link(artist: &ArtistRef, value: &str) -> bool {
 /// Reuse only mappings previously verified by an exact MusicBrainz URL
 /// relationship. The cache is provider-scoped and expires so changed catalog
 /// relations can be picked up without retaining user query text.
-pub(crate) fn cached_musicbrainz(
-    store: &crate::storage::Store,
-    artist: &ArtistRef,
-) -> Option<ArtistRef> {
+pub fn cached_musicbrainz(store: &crate::storage::Store, artist: &ArtistRef) -> Option<ArtistRef> {
     cached_musicbrainz_relation(store, artist).map(|(musicbrainz, _)| musicbrainz)
 }
 
-pub(crate) fn cached_musicbrainz_relation(
+pub fn cached_musicbrainz_relation(
     store: &crate::storage::Store,
     artist: &ArtistRef,
 ) -> Option<(ArtistRef, String)> {
@@ -133,7 +130,7 @@ pub(crate) fn cached_musicbrainz_relation(
 }
 
 /// Save only the exact URL relation that proved a unique MusicBrainz artist.
-pub(crate) fn cache_verified_musicbrainz(
+pub fn cache_verified_musicbrainz(
     store: &crate::storage::Store,
     artist: &ArtistRef,
     musicbrainz_id: &str,
@@ -173,7 +170,7 @@ fn cache_verified_musicbrainz_with_evidence(
     let _ = store.set_provider_cache(CROSSWALK_CACHE, &key, &payload, CROSSWALK_CACHE_TTL_SECONDS);
 }
 
-pub(crate) fn verified_relation_url(artist: &ArtistRef, links: &[String]) -> Option<String> {
+pub fn verified_relation_url(artist: &ArtistRef, links: &[String]) -> Option<String> {
     let matches = links
         .iter()
         .filter(|link| matches_artist_link(artist, link.as_str()))
@@ -193,18 +190,14 @@ enum FallbackLookupOutcome {
 /// `expand_youtube_links` for YouTube Music) -> none (24 h negative cache only
 /// when `/ws/2/url` returned 404 and the fallback cleanly found nothing).
 /// A URL response rejected by the relation verifier ends the lookup.
-pub(crate) async fn lookup(
-    service: &ArtistService,
-    artist: &ArtistRef,
-    name: &str,
-) -> Vec<ArtistRef> {
+pub async fn lookup(service: &ArtistService, artist: &ArtistRef, name: &str) -> Vec<ArtistRef> {
     lookup_with_youtube_expander(service, artist, name, |links| async move {
         expand_youtube_links(&links).await
     })
     .await
 }
 
-pub(crate) async fn lookup_with_youtube_expander<F, Fut>(
+pub async fn lookup_with_youtube_expander<F, Fut>(
     service: &ArtistService,
     artist: &ArtistRef,
     name: &str,
@@ -359,7 +352,7 @@ where
 }
 
 /// Typed, browseable provider identities from exact MusicBrainz relations.
-pub(crate) fn linked_artist_refs(links: &[String]) -> Vec<ArtistRef> {
+pub fn linked_artist_refs(links: &[String]) -> Vec<ArtistRef> {
     let mut refs = Vec::new();
     for value in links {
         if let Some(origin) = crate::bandcamp_artist_http::native_artist_origin(value) {
@@ -462,7 +455,7 @@ async fn resolve_youtube_handle_or_user_channel(url: &str) -> Option<String> {
 
 /// Expand only explicit, typed MusicBrainz YouTube channel, @handle, or /user/
 /// relations through the provider's own artist header. Other URLs and names are never probes.
-pub(crate) async fn expand_youtube_links(links: &[String]) -> Vec<String> {
+pub async fn expand_youtube_links(links: &[String]) -> Vec<String> {
     let mut channels = std::collections::BTreeSet::new();
     let mut handle_urls = std::collections::BTreeSet::new();
     for link in links {
@@ -626,7 +619,7 @@ mod tests {
 
     #[test]
     fn provider_mbid_cache_is_bound_to_exact_provider_identity_and_url_proof() {
-        let store = crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap();
+        let store = crate::test_support::open_store(std::path::Path::new(":memory:")).unwrap();
         let spotify = ArtistRef {
             provider: "spotify".into(),
             id: "0123456789012345678901".into(),
@@ -653,7 +646,7 @@ mod tests {
 
     #[test]
     fn expanded_youtube_music_identity_can_be_cached_after_channel_verification() {
-        let store = crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap();
+        let store = crate::test_support::open_store(std::path::Path::new(":memory:")).unwrap();
         let youtube_music = ArtistRef {
             provider: "youtube-music".into(),
             id: "UC_x5XG1OV2P6uZZ5FSM9Ttw".into(),
@@ -832,7 +825,7 @@ mod tests {
 
         let (endpoint, hits, server) = spawn_mock_mb_url_server(queue).await;
         let store = std::sync::Arc::new(
-            crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap(),
+            crate::test_support::open_store(std::path::Path::new(":memory:")).unwrap(),
         );
         let mut service = ArtistService::new(store.clone()).unwrap();
         service.set_musicbrainz_endpoint_for_test(endpoint);
@@ -1027,7 +1020,7 @@ fn youtube_music_header_identity(body: &serde_json::Value, channel: &str) -> Opt
 
 /// Resolve an official channel through YouTube Music's own artist header.
 /// Errors are not cached, so transient failures remain retryable.
-pub(crate) async fn youtube_music_from_channel(channel: &str) -> Option<ArtistRef> {
+pub async fn youtube_music_from_channel(channel: &str) -> Option<ArtistRef> {
     if !crate::youtube_music::catalog::valid_artist_id(channel) {
         return None;
     }

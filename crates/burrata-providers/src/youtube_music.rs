@@ -8,7 +8,7 @@ use std::{process::Stdio, time::Duration};
 use tokio::process::Command;
 use tokio::sync::watch;
 
-pub(crate) mod catalog;
+pub mod catalog;
 
 const PLAYBACK_SEARCH_ENDPOINT: &str = "https://music.youtube.com/youtubei/v1/search";
 const PLAYBACK_NEXT_ENDPOINT: &str = "https://music.youtube.com/youtubei/v1/next";
@@ -416,11 +416,11 @@ pub fn parse_search_response(body: &Value, limit: usize) -> Vec<YouTubeMusicItem
 
 /// Find candidates for foreground playback through the native YouTube Music
 /// endpoint only. This deliberately has no yt-dlp or subprocess fallback.
-pub(crate) async fn search_playback_candidates(
+pub async fn search_playback_candidates(
     query: &str,
     limit: usize,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
 ) -> Result<Vec<YouTubeMusicItem>, String> {
     search_playback_candidates_at(PLAYBACK_SEARCH_ENDPOINT, query, limit, cancel, deadline).await
 }
@@ -430,7 +430,7 @@ async fn search_playback_candidates_at(
     query: &str,
     limit: usize,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
 ) -> Result<Vec<YouTubeMusicItem>, String> {
     if !(1..=30).contains(&limit) {
         return Err("YouTube Music playback search limit must be between 1 and 30".into());
@@ -451,7 +451,7 @@ async fn playback_search_json(
     query: &str,
     params: Option<&str>,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
 ) -> Result<Value, String> {
     let query = query.trim();
     if query.is_empty()
@@ -471,7 +471,7 @@ async fn playback_metadata_json(
     endpoint: &str,
     mut payload: Value,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
 ) -> Result<Value, String> {
     if *cancel.borrow() {
         return Err("YouTube Music playback search cancelled".into());
@@ -573,11 +573,11 @@ async fn playback_metadata_json(
 
 /// Resolve only an exact, uniquely identified album with the complete linked
 /// roster. The album's tracks are still locators for fresh audio verification.
-pub(crate) async fn numbered_movement_album_tracks(
+pub async fn numbered_movement_album_tracks(
     title: &str,
     fingerprint: &crate::spotify_catalog_identity::SpotifyArtistCreditFingerprint,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
 ) -> Result<Vec<YouTubeMusicItem>, String> {
     let lead = album_search_lead(title, fingerprint).unwrap_or(&fingerprint.artist);
     let query_title = title
@@ -756,14 +756,14 @@ fn collect_search_rows<'a>(value: &'a Value, rows: &mut Vec<&'a Value>) {
 
 /// Search for one independently identified release, then read its ordered
 /// tracklist. An album-shaped search hit alone supplies no playback proof.
-pub(crate) async fn exact_release_tracks(
+pub async fn exact_release_tracks(
     album: &str,
     artist: &str,
     titles: [&str; 2],
     position: u32,
     duration: f64,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
 ) -> Result<Option<(Vec<YouTubeMusicItem>, String)>, String> {
     exact_release_tracks_with_query(
         album, artist, titles, position, duration, cancel, deadline, None,
@@ -789,7 +789,7 @@ async fn exact_release_tracks_with_query(
     position: u32,
     duration: f64,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
     query: Option<&str>,
 ) -> Result<Option<(Vec<YouTubeMusicItem>, String)>, String> {
     if *cancel.borrow() || deadline.remaining().is_zero() {
@@ -980,7 +980,7 @@ async fn song_linked_release(
     song: String,
     artist_id: String,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
 ) -> Option<(String, String, Vec<YouTubeMusicItem>)> {
     let queue = playback_metadata_json(
         PLAYBACK_NEXT_ENDPOINT,
@@ -1062,7 +1062,7 @@ fn linked_release_shelf(
     if !titles
         .iter()
         .any(|title| crate::recording_match::same_retrieval_title(title, &item.title))
-        || !crate::playback_sources::album_position_matches(&tracks, song, position, Some(duration))
+        || !album_position_matches(&tracks, song, position, Some(duration))
     {
         return None;
     }
@@ -1385,6 +1385,31 @@ pub async fn inspect_url_with_runtime(
     })
 }
 
+/// Exact-position check of one candidate against its bounded YouTube Music
+/// album page (`youtube_music::album_tracks`, one complete shelf). The fresh
+/// metadata gains `youtubeMusicAlbumPosition` only when the video sits at
+/// the requested position of the requested album with the same runtime;
+/// `recording_match::fresh_same_release_evidence` reads it as album evidence.
+pub fn album_position_matches(
+    items: &[YouTubeMusicItem],
+    video_id: &str,
+    position: u32,
+    duration: Option<f64>,
+) -> bool {
+    let Some(item) = position
+        .checked_sub(1)
+        .and_then(|index| items.get(index as usize))
+    else {
+        return false;
+    };
+    item.id == video_id
+        && items.iter().filter(|row| row.id == video_id).count() == 1
+        && match (item.duration_seconds, duration) {
+            (Some(listed), Some(actual)) => (listed - actual).abs() <= 2.,
+            _ => false,
+        }
+}
+
 #[cfg(test)]
 mod tests {
     /// Explicit opt-in network experiment; never used by normal playback.
@@ -1408,7 +1433,7 @@ mod tests {
                 6,
                 201.0,
                 cancel,
-                crate::playback_sources::PlaybackDeadline::after(std::time::Duration::from_secs(8)),
+                crate::playback_util::PlaybackDeadline::after(std::time::Duration::from_secs(8)),
                 Some(&query),
             )
             .await;
@@ -1440,7 +1465,7 @@ mod tests {
 
     #[test]
     fn numbered_movement_album_search_requires_one_exact_linked_edition() {
-        let track = crate::spotify_catalog_identity::test_fixtures::two_performer_track();
+        let track = crate::spotify_catalog_identity_test_fixtures::two_performer_track();
         let fingerprint =
             crate::spotify_catalog_identity::spotify_artist_credit_fingerprint(&track).unwrap();
         let link = |id: &str, page_type: &str| {
@@ -1631,8 +1656,8 @@ mod tests {
         [head.as_bytes(), body, b"\r\n0\r\n\r\n"].concat()
     }
 
-    fn fixture_deadline() -> crate::playback_sources::PlaybackDeadline {
-        crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(3))
+    fn fixture_deadline() -> crate::playback_util::PlaybackDeadline {
+        crate::playback_util::PlaybackDeadline::after(Duration::from_secs(3))
     }
 
     fn valid_search_body() -> Value {
@@ -1696,7 +1721,7 @@ mod tests {
     #[test]
     fn captured_playback_search_retains_official_album_and_distinct_live_version() {
         let f: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/macha-official-source-selection.json"
+            "../../../src-tauri/tests/fixtures/macha-official-source-selection.json"
         ))
         .unwrap();
         let items = parse_search_response(&f["nativeSearch"], 20);
@@ -1841,7 +1866,7 @@ mod tests {
                 "Fixture Song",
                 30,
                 cancel,
-                crate::playback_sources::PlaybackDeadline::after(Duration::from_millis(75)),
+                crate::playback_util::PlaybackDeadline::after(Duration::from_millis(75)),
             )
             .await
         });
@@ -1878,7 +1903,7 @@ mod tests {
     #[test]
     fn public_music_collaboration_retains_every_semantic_artist_run() {
         let raw: Value = serde_json::from_str(include_str!(
-            "../fixtures/youtube-music-reckless-performer-runs.json"
+            "../../../src-tauri/fixtures/youtube-music-reckless-performer-runs.json"
         ))
         .unwrap();
         let items = parse_search_response(&raw, 10);
@@ -1959,7 +1984,7 @@ mod tests {
     #[test]
     fn retained_public_continuation_shape_parses_both_pages() {
         let fixture: Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/discovery/youtube-music-continuation-shape.json"
+            "../../../tests/fixtures/discovery/youtube-music-continuation-shape.json"
         ))
         .unwrap();
         for page in ["initial", "continuation"] {
@@ -2092,7 +2117,7 @@ mod tests {
 
 /// Read one complete, bounded album shelf. Recommendations and continuation
 /// pages cannot establish an album timeline.
-pub(crate) async fn album_tracks(browse_id: &str) -> Result<Vec<YouTubeMusicItem>, String> {
+pub async fn album_tracks(browse_id: &str) -> Result<Vec<YouTubeMusicItem>, String> {
     read_album_tracks(browse_id, 2).await
 }
 
@@ -2129,7 +2154,7 @@ async fn read_album_tracks(
         .ok_or_else(|| "YouTube did not return one complete album tracklist".into())
 }
 
-pub(crate) fn valid_playback_album_id(id: &str) -> bool {
+pub fn valid_playback_album_id(id: &str) -> bool {
     id.starts_with("MPREb_")
         && id.len() > "MPREb_".len()
         && id.len() <= 128

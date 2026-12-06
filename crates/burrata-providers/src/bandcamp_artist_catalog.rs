@@ -8,14 +8,14 @@ use crate::{
     storage::Store,
 };
 
-pub(crate) const PROVIDER: &str = "bandcamp";
+pub const PROVIDER: &str = "bandcamp";
 const ALIAS_CACHE: &str = "artists.bandcamp.alias.v1";
 const PROFILE_CACHE: &str = "artists.bandcamp.catalog.v2";
 const NOMINATED_ALIAS_CACHE: &str = "artists.bandcamp.nominated-alias.v1";
 const VERIFIED_ALIAS_CACHE: &str = "artists.bandcamp.verified-alias.v1";
 const TTL: u64 = 30 * 60;
 
-pub(crate) fn nominate_search_alias(store: &Store, input: &str, band_id: u64) {
+pub fn nominate_search_alias(store: &Store, input: &str, band_id: u64) {
     if let Some(origin) = custom_artist_origin(input).filter(|_| band_id > 0) {
         let _ = store.set_provider_cache(
             NOMINATED_ALIAS_CACHE,
@@ -26,7 +26,7 @@ pub(crate) fn nominate_search_alias(store: &Store, input: &str, band_id: u64) {
     }
 }
 
-pub(crate) async fn resolve_search_alias(store: &Store, input: &str) -> Result<ArtistRef, String> {
+pub async fn resolve_search_alias(store: &Store, input: &str) -> Result<ArtistRef, String> {
     let alias = custom_artist_origin(input).ok_or("Invalid Bandcamp artist alias")?;
     let alias_key = alias.origin().ascii_serialization();
     let expected = store
@@ -81,7 +81,7 @@ async fn read_listing(origin: &url::Url) -> Result<BandcampArtistListing, String
     parse_artist_listing(&page, &html)
 }
 
-pub(crate) async fn profile(store: &Store, artist: &ArtistRef) -> Result<ArtistProfile, String> {
+pub async fn profile(store: &Store, artist: &ArtistRef) -> Result<ArtistProfile, String> {
     let origin = native_artist_origin(&artist.id).ok_or("Invalid Bandcamp artist identity")?;
     let origin_id = origin.origin().ascii_serialization();
     if let Some(band_id) = store
@@ -239,7 +239,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("bandcamp.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("bandcamp.sqlite")).unwrap();
         let origin = url::Url::parse("https://artist.bandcamp.com/").unwrap();
         let items = [BandcampItemKind::Album, BandcampItemKind::Track]
             .into_iter()

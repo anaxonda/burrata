@@ -2,12 +2,10 @@
 //!
 //! Source pages only provide an ordered tracklist. They do not trigger media
 //! acquisition; imported metadata remains tied to its original page.
-use crate::{
-    browser_bridge::{BrowserArtistCredit, BrowserEntry, BrowserSnapshot},
-    connections::ConnectionManager,
-};
+use crate::connections::ConnectionManager;
 use burrata_core::bandcamp_url::valid_slug;
-pub(crate) use burrata_core::bandcamp_url::validate_bandcamp_album_url;
+pub use burrata_core::bandcamp_url::validate_bandcamp_album_url;
+use burrata_core::browser_import::{BrowserArtistCredit, BrowserEntry, BrowserSnapshot};
 use futures_util::{stream, StreamExt};
 use reqwest::{redirect::Policy, Client, Url};
 use serde_json::Value;
@@ -1038,11 +1036,11 @@ async fn import_bandcamp_playlist(input: &str) -> Result<BrowserSnapshot, String
     ))
 }
 
-pub(crate) async fn import_bandcamp(input: &str) -> Result<BrowserSnapshot, String> {
+pub async fn import_bandcamp(input: &str) -> Result<BrowserSnapshot, String> {
     read_bandcamp_album(input, None).await
 }
 
-pub(crate) async fn get_bandcamp_release_tracks(
+pub async fn get_bandcamp_release_tracks(
     input: &str,
     id: &str,
 ) -> Result<Vec<crate::models::Track>, String> {
@@ -1141,8 +1139,8 @@ fn typed_bandcamp_release_tracks(
 }
 
 fn bandcamp_album_tracks(snapshot: &BrowserSnapshot) -> Result<Vec<crate::models::Track>, String> {
-    let chart = crate::browser_bridge::validate_snapshot(snapshot)?;
-    let mut tracks = crate::browser_bridge::expand_playlist_occurrences(chart.tracks);
+    let chart = crate::browser_snapshot::validate_snapshot(snapshot)?;
+    let mut tracks = burrata_core::browser_import::expand_playlist_occurrences(chart.tracks);
     for track in &mut tracks {
         track.provenance["browserImport"] = Value::Bool(false);
         track.provenance["captureMethod"] = Value::String("direct".into());
@@ -1550,7 +1548,7 @@ impl RawPageTitle for BrowserSnapshot {
     }
 }
 
-pub(crate) fn extract_tralbum_data(html: &str) -> Option<Value> {
+pub fn extract_tralbum_data(html: &str) -> Option<Value> {
     // Bandcamp currently embeds a JSON object in its public page script. Keep
     // extraction bracket-aware so braces inside strings do not truncate it.
     let anchors = ["TralbumData =", "TralbumData=", "data-tralbum="];
@@ -1771,7 +1769,7 @@ mod tests {
         assert!(snapshot.entries.len() > 50);
         assert!(snapshot.complete, "{:?}", snapshot.warnings);
         assert_eq!(snapshot.expected_total, Some(snapshot.entries.len()));
-        crate::browser_bridge::validate_snapshot(&snapshot).unwrap();
+        crate::browser_snapshot::validate_snapshot(&snapshot).unwrap();
     }
 
     #[test]
@@ -1899,10 +1897,10 @@ mod tests {
     }
 
     async fn validate_and_persist(source_url: &str) -> (BrowserSnapshot, usize) {
-        let store = Arc::new(crate::storage_open::open_store(Path::new(":memory:")).unwrap());
+        let store = Arc::new(crate::test_support::open_store(Path::new(":memory:")).unwrap());
         let connections = ConnectionManager::new(Arc::clone(&store));
         let snapshot = import_source(source_url, &connections).await.unwrap();
-        let chart = crate::browser_bridge::validate_snapshot(&snapshot).unwrap();
+        let chart = crate::browser_snapshot::validate_snapshot(&snapshot).unwrap();
         let result = store.import_browser_chart(&chart, &snapshot).unwrap();
         assert_eq!(result.provider, snapshot.provider);
         assert_eq!(result.captured_count, snapshot.entries.len());
@@ -1926,13 +1924,13 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires public Last.fm chart access"]
     async fn live_lastfm_public_chart_import_or_browser_fallback_is_truthful() {
-        let store = Arc::new(crate::storage_open::open_store(Path::new(":memory:")).unwrap());
+        let store = Arc::new(crate::test_support::open_store(Path::new(":memory:")).unwrap());
         let connections = ConnectionManager::new(Arc::clone(&store));
         match import_source("https://www.last.fm/music/charts", &connections).await {
             Ok(snapshot) => {
                 assert_eq!(snapshot.provider, "lastfm");
                 assert!(!snapshot.entries.is_empty());
-                let chart = crate::browser_bridge::validate_snapshot(&snapshot).unwrap();
+                let chart = crate::browser_snapshot::validate_snapshot(&snapshot).unwrap();
                 let result = store.import_browser_chart(&chart, &snapshot).unwrap();
                 let loaded = store.load_browser_import(&result.id).unwrap();
                 assert_eq!(loaded.tracks.len(), snapshot.entries.len());
@@ -1959,7 +1957,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires public Bandcamp album access"]
     async fn live_bandcamp_discover_collection_imports_one_explicit_album_tracklist() {
-        let store = Arc::new(crate::storage_open::open_store(Path::new(":memory:")).unwrap());
+        let store = Arc::new(crate::test_support::open_store(Path::new(":memory:")).unwrap());
         let snapshot = import_bandcamp_album_collection(
             "https://bandcamp.com/discover/hip-hop-rap",
             "Bandcamp Discover test",
@@ -1975,7 +1973,7 @@ mod tests {
                 .as_deref()
                 .is_some_and(|url| url.contains("/track/"))
         }));
-        let chart = crate::browser_bridge::validate_snapshot(&snapshot).unwrap();
+        let chart = crate::browser_snapshot::validate_snapshot(&snapshot).unwrap();
         let imported = store.import_browser_chart(&chart, &snapshot).unwrap();
         assert_eq!(
             store

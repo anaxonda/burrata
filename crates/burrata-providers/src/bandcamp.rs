@@ -14,7 +14,7 @@ fn has_explicit_port(raw: &str) -> bool {
 }
 
 #[derive(Debug)]
-pub(crate) struct TrackAudio {
+pub struct TrackAudio {
     pub provider_id: String,
     pub page_metadata: Value,
     pub title: String,
@@ -27,21 +27,21 @@ pub(crate) struct TrackAudio {
     pub stream_addresses: Vec<SocketAddr>,
 }
 
-pub(crate) fn playback_enabled() -> bool {
+pub fn playback_enabled() -> bool {
     std::env::var("BURRATA_BANDCAMP_PLAYBACK")
         .ok()
         .or_else(|| std::env::var("BURRATA_EXPERIMENTAL_BANDCAMP_PLAYBACK").ok())
         .is_none_or(|value| value == "1")
 }
 
-pub(crate) fn validate_track_page_url(raw: &str) -> Result<Url, String> {
+pub fn validate_track_page_url(raw: &str) -> Result<Url, String> {
     validate_page_url(raw, "track")
 }
-pub(crate) fn validate_album_page_url(raw: &str) -> Result<Url, String> {
+pub fn validate_album_page_url(raw: &str) -> Result<Url, String> {
     validate_page_url(raw, "album")
 }
 
-pub(crate) fn is_original_browser_track_link(track: &Track) -> bool {
+pub fn is_original_browser_track_link(track: &Track) -> bool {
     let provenance = &track.provenance;
     if track.provider != "bandcamp"
         || provenance["browserImport"] != true
@@ -75,7 +75,7 @@ pub(crate) fn is_original_browser_track_link(track: &Track) -> bool {
 /// Whether this request has enough saved, exact Bandcamp identity to justify a
 /// fresh page fetch for direct-source playback. This deliberately ignores
 /// candidate source metadata; it is only a request-side gate.
-pub(crate) fn is_exact_direct_source_request(track: &Track, candidate: &Candidate) -> bool {
+pub fn is_exact_direct_source_request(track: &Track, candidate: &Candidate) -> bool {
     track.duration_seconds.is_none()
         && has_explicit_source_intent(track)
         && exact_source_request_fields_match(track, candidate)
@@ -157,12 +157,12 @@ fn artist_release_source(track: &Track, candidate: &Candidate) -> Option<ArtistR
     (source.track_id == track.provider_id && release_matches).then_some(source)
 }
 
-pub(crate) fn needs_fresh_exact_source(track: &Track, candidate: &Candidate) -> bool {
+pub fn needs_fresh_exact_source(track: &Track, candidate: &Candidate) -> bool {
     is_exact_direct_source_request(track, candidate)
         || artist_release_source(track, candidate).is_some()
 }
 
-pub(crate) fn requires_exact_download_proof(track: &Track, candidate: &Candidate) -> bool {
+pub fn requires_exact_download_proof(track: &Track, candidate: &Candidate) -> bool {
     needs_fresh_exact_source(track, candidate)
         || track.provider == "bandcamp"
             && candidate.provider == "bandcamp"
@@ -170,16 +170,16 @@ pub(crate) fn requires_exact_download_proof(track: &Track, candidate: &Candidate
             && track.provenance.get("bandcampArtistRelease").is_some()
 }
 
-pub(crate) fn requires_artist_release_proof(track: &Track, candidate: &Candidate) -> bool {
+pub fn requires_artist_release_proof(track: &Track, candidate: &Candidate) -> bool {
     artist_release_source(track, candidate).is_some()
 }
 
 /// Direct-source proof from one fresh Bandcamp track-page extraction. No
 /// caller or cached candidate metadata participates in this identity check.
-pub(crate) fn exact_direct_source_identity_matches(
+pub fn exact_direct_source_identity_matches(
     track: &Track,
     candidate: &Candidate,
-    audio: &crate::acquisition::PreviewAudio,
+    audio: &crate::preview_audio::PreviewAudio,
 ) -> bool {
     if candidate.id != track.id {
         return false;
@@ -249,7 +249,7 @@ fn canonical_numeric_id(value: &str) -> Option<u64> {
     (numeric.to_string() == value).then_some(numeric)
 }
 
-pub(crate) fn page_band_id(html: &str) -> Option<u64> {
+pub fn page_band_id(html: &str) -> Option<u64> {
     let document = scraper::Html::parse_document(html);
     let selector = scraper::Selector::parse("script[data-band]").ok()?;
     let mut markers = document.select(&selector);
@@ -428,7 +428,7 @@ fn validate_page_url(raw: &str, kind: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-pub(crate) fn validate_stream_url(raw: &str, track_id: &str) -> Result<Url, String> {
+pub fn validate_stream_url(raw: &str, track_id: &str) -> Result<Url, String> {
     let url = Url::parse(raw).map_err(|_| "Bandcamp did not provide a usable audio stream")?;
     let host = url.host_str().unwrap_or_default();
     let cdn_host = host
@@ -555,7 +555,7 @@ async fn bounded<T>(
     }
 }
 
-pub(crate) async fn resolve_track_page_audio(
+pub async fn resolve_track_page_audio(
     raw_url: &str,
     cancel: watch::Receiver<bool>,
     deadline: Instant,
@@ -584,7 +584,7 @@ pub(crate) async fn resolve_track_page_audio(
     let stream_addresses = bounded(
         deadline,
         cancel,
-        crate::acquisition::public_addresses(&stream_url),
+        crate::net_safety::resolve_public_addresses(&stream_url),
     )
     .await?;
     Ok(TrackAudio {
@@ -653,7 +653,7 @@ mod tests {
     fn redacted_static_metadata_requires_full_track_identity_and_mp3_stream() {
         let (id, title, artist, duration, stream) = parse_track_page(REDACTED_TRACK_PAGE).unwrap();
         let fixture: Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/playback/ergo-bandcamp-source.json"
+            "../../../tests/fixtures/playback/ergo-bandcamp-source.json"
         ))
         .unwrap();
         assert_eq!(id, fixture["providerTrackId"].as_u64().unwrap().to_string());
@@ -677,7 +677,7 @@ mod tests {
         assert!(parse_track_page(&no_stream).is_err());
     }
 
-    fn exact_source_fixture() -> (Track, Candidate, crate::acquisition::PreviewAudio) {
+    fn exact_source_fixture() -> (Track, Candidate, crate::preview_audio::PreviewAudio) {
         let page = "https://lucassanttana.bandcamp.com/track/night-time-in-the-backyard";
         let track = Track {
             id: "bandcamp:2065435071".into(),
@@ -701,7 +701,7 @@ mod tests {
             source_metadata: Some(serde_json::json!({"provider":"wrong","artist":"wrong"})),
             ..Candidate::default()
         };
-        let audio = crate::acquisition::PreviewAudio {
+        let audio = crate::preview_audio::PreviewAudio {
             url: "https://t4.bcbits.com/stream/0123456789abcdef0123456789abcdef/mp3-128/2065435071?token=fixture".into(),
             mime_type: "audio/mpeg".into(),
             codec: Some("mp3".into()),

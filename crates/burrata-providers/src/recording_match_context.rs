@@ -14,7 +14,7 @@ use std::{collections::HashMap, sync::Arc};
 /// inferred aliases or assessment decisions; the Store lookup still applies
 /// the persisted profile expiry when each distinct name is first requested.
 #[derive(Default)]
-pub(crate) struct AssessmentContext {
+pub struct AssessmentContext {
     flexible_options: recording_match::FlexibleMatchingOptions,
     primary_credit_override: Option<Vec<String>>,
     artist_profiles: ArtistProfileLookupMemo,
@@ -205,13 +205,13 @@ fn fresh_artist_scalar_conflicts_with_array(
 }
 
 impl AssessmentContext {
-    pub(crate) fn with_flexible_options(options: recording_match::FlexibleMatchingOptions) -> Self {
+    pub fn with_flexible_options(options: recording_match::FlexibleMatchingOptions) -> Self {
         Self {
             flexible_options: options,
             ..Self::default()
         }
     }
-    pub(crate) fn with_primary_credit_override(mut self, credits: Vec<String>) -> Self {
+    pub fn with_primary_credit_override(mut self, credits: Vec<String>) -> Self {
         self.primary_credit_override = Some(credits);
         self
     }
@@ -354,7 +354,7 @@ mod tests {
     fn verified_artist_credit_alias_cache_is_scoped_to_full_track_input() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("credit-alias-context.sqlite"))
+            crate::test_support::open_store(&directory.path().join("credit-alias-context.sqlite"))
                 .unwrap();
         let artist_id = "80fb9c75-af15-4a6b-9528-715f9ef4ebea";
         let release_id = "1f602996-f661-3611-b25a-93c3337fd76e";
@@ -418,7 +418,7 @@ mod tests {
         use crate::{models::CandidateSource, recording_match::MatchStage};
 
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(
+        let store = crate::test_support::open_store(
             &directory.path().join("folder-credit-fast-path.sqlite"),
         )
         .unwrap();
@@ -642,7 +642,7 @@ mod tests {
     fn exact_isrc_and_runtime_allow_scoped_alias_check_under_unknown_title_gloss() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("alias-gloss.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("alias-gloss.sqlite")).unwrap();
         let artist_id = "612d1573-bdea-4657-bfc9-f78593c9ab09";
         store
             .set_retained_provider_cache(
@@ -724,7 +724,7 @@ mod tests {
     fn verified_alias_covers_requested_credit_while_open_ensemble_credit_stays_uncertain() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("open-credit-alias.sqlite"))
+            crate::test_support::open_store(&directory.path().join("open-credit-alias.sqlite"))
                 .unwrap();
         let artist_id = "612d1573-bdea-4657-bfc9-f78593c9ab09";
         store
@@ -909,7 +909,7 @@ mod tests {
     fn soulseek_caption_uses_cached_mb_artist_id_name_variant_without_article_heuristic() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("mb-folder-credit.sqlite"))
+            crate::test_support::open_store(&directory.path().join("mb-folder-credit.sqlite"))
                 .unwrap();
         let release_id = "4f7f6950-29cc-448d-a25b-445e383612f1";
         let artist_id = "80fb9c75-af15-4a6b-9528-715f9ef4ebea";
@@ -1072,7 +1072,7 @@ mod tests {
     fn exact_recording_release_runtime_is_probable_and_keeps_original_durations() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("release-runtime.sqlite"))
+            crate::test_support::open_store(&directory.path().join("release-runtime.sqlite"))
                 .unwrap();
         let requested = Track {
             provider: "spotify".into(),
@@ -1194,7 +1194,7 @@ mod tests {
     fn exact_occurrence_scopes_transliterated_title_and_unclassified_gloss() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("occurrence-title.sqlite"))
+            crate::test_support::open_store(&directory.path().join("occurrence-title.sqlite"))
                 .unwrap();
         let requested = Track {
             provider: "catalog".into(),
@@ -1339,7 +1339,7 @@ mod tests {
     fn recording_scoped_credit_variant_resolves_without_runtime_change() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("release-credit.sqlite"))
+            crate::test_support::open_store(&directory.path().join("release-credit.sqlite"))
                 .unwrap();
         let requested = Track {
             provider: "musicbrainz".into(),
@@ -1414,7 +1414,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("mb-credit-set-context.sqlite"))
+            crate::test_support::open_store(&directory.path().join("mb-credit-set-context.sqlite"))
                 .unwrap();
         let django_id = "650bf385-6f6d-4992-a3b9-779d144920a4";
         let grappelli_id = "bfc03211-a3a2-4700-8fa3-00968c02c5d0";
@@ -1886,7 +1886,7 @@ mod tests {
     }
 }
 
-pub(crate) fn priority(a: &MatchAssessment) -> (u8, u8) {
+pub fn priority(a: &MatchAssessment) -> (u8, u8) {
     let relationship = match a.relationship {
         MatchRelationship::Exact => 0,
         MatchRelationship::Probable => 1,
@@ -1908,7 +1908,7 @@ pub(crate) fn priority(a: &MatchAssessment) -> (u8, u8) {
         action,
     )
 }
-pub(crate) fn assess(
+pub fn assess(
     store: &Store,
     track: &Track,
     candidate: &Candidate,
@@ -1928,7 +1928,7 @@ pub(crate) fn assess(
 /// Assess a candidate using a caller-owned operation context. Batch callers
 /// should reuse one context across candidate retrieval, sorting and policy
 /// checks to avoid repeated identical profile database reads.
-pub(crate) fn assess_with_context(
+pub fn assess_with_context(
     store: &Store,
     track: &Track,
     candidate: &Candidate,
@@ -1951,7 +1951,7 @@ pub(crate) fn assess_with_context(
         context,
     )
 }
-pub(crate) fn assess_with_aliases(
+pub fn assess_with_aliases(
     store: &Store,
     track: &Track,
     candidate: &Candidate,
@@ -1975,7 +1975,7 @@ pub(crate) fn assess_with_aliases(
     )
 }
 
-pub(crate) fn assess_with_aliases_and_context(
+pub fn assess_with_aliases_and_context(
     store: &Store,
     track: &Track,
     candidate: &Candidate,
@@ -2640,7 +2640,7 @@ fn candidate_has_recording_identifier(candidate: &Candidate) -> bool {
         .is_some_and(|identifiers| !identifiers.is_empty())
 }
 
-pub(crate) fn assess_with_artist_credit_set_variant(
+pub fn assess_with_artist_credit_set_variant(
     store: &Store,
     track: &Track,
     candidate: &Candidate,
@@ -2665,7 +2665,7 @@ pub(crate) fn assess_with_artist_credit_set_variant(
     )
 }
 
-pub(crate) fn assess_with_artist_credit_set_variant_and_options(
+pub fn assess_with_artist_credit_set_variant_and_options(
     store: &Store,
     track: &Track,
     candidate: &Candidate,

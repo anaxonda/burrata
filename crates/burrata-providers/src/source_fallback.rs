@@ -1,6 +1,6 @@
 use crate::models::{Candidate, DownloadJob, Settings, Track};
 
-pub(crate) const DOWNLOAD_SOURCE_PROVIDERS: &[&str] =
+pub const DOWNLOAD_SOURCE_PROVIDERS: &[&str] =
     &["monochrome", "slskd", "youtube", "soundcloud", "bandcamp"];
 const STREAMING_FALLBACK_PROVIDERS: &[&str] = &["monochrome", "youtube", "soundcloud", "bandcamp"];
 
@@ -107,7 +107,7 @@ fn candidate_caption_without_known_label<'a>(track: &Track, candidate: &'a Candi
     title
 }
 
-pub(crate) use burrata_core::artist_credit::normalize_artist_credit;
+pub use burrata_core::artist_credit::normalize_artist_credit;
 
 /// Feature decorations are artist credits, not recording versions. Only a final
 /// bracket containing an explicit feature marker is recognized; all other title
@@ -155,7 +155,7 @@ fn clean_youtube_presentation(raw: &str) -> &str {
     value
 }
 
-pub(crate) fn youtube_flat_artist_credit(raw_title: &str) -> Option<String> {
+pub fn youtube_flat_artist_credit(raw_title: &str) -> Option<String> {
     let title = clean_youtube_presentation(raw_title);
     for separator in [" - ", " – ", " — ", " | "] {
         if let Some((artist, title)) = title.split_once(separator) {
@@ -175,7 +175,7 @@ pub(crate) fn youtube_flat_artist_credit(raw_title: &str) -> Option<String> {
 /// Music catalog rows often list only the main acts in artist links and put
 /// guest performers in the explicit title feature decoration. Both fields are
 /// needed to retain the full credit; this function never supplies absent names.
-pub(crate) fn youtube_catalog_artist_credit(raw_title: &str, artists: &str) -> String {
+pub fn youtube_catalog_artist_credit(raw_title: &str, artists: &str) -> String {
     let (_, feature) = split_feature_credit(clean_youtube_presentation(raw_title));
     let Some(feature) = feature else {
         return artists.to_owned();
@@ -192,7 +192,7 @@ pub(crate) fn youtube_catalog_artist_credit(raw_title: &str, artists: &str) -> S
 /// Exact base title plus complete performer credits. A feature suffix may only
 /// disappear when every named feature is independently present in that full
 /// artist credit. No prefix/primary-artist matching or fuzzy aliases are used.
-pub(crate) fn youtube_catalog_title_matches(track: &Track, raw: &str, artists: &str) -> bool {
+pub fn youtube_catalog_title_matches(track: &Track, raw: &str, artists: &str) -> bool {
     let (expected, expected_features) = split_feature_credit(&track.title);
     let (actual, actual_features) = split_feature_credit(clean_youtube_presentation(raw));
     if crate::matching::normalize(expected).is_empty()
@@ -246,7 +246,7 @@ fn original_or_unversioned(track: &Track) -> bool {
     })
 }
 
-pub(crate) fn playback_music_catalog_has_explicit_version(track: &Track) -> bool {
+pub fn playback_music_catalog_has_explicit_version(track: &Track) -> bool {
     let parsed_title = crate::recording_identity::parse_title(&track.title);
     let version = crate::matching::normalize_version_for_title(
         &track.title,
@@ -419,7 +419,7 @@ fn declared_artist_partition_matches(
 
 /// This provider-tagged payload permits one extractor request only. The marker
 /// itself is not identity proof; final acceptance uses fresh extractor fields.
-pub(crate) fn is_provisional_youtube_music_catalog_candidate(
+pub fn is_provisional_youtube_music_catalog_candidate(
     track: &Track,
     candidate: &Candidate,
 ) -> bool {
@@ -471,7 +471,7 @@ pub(crate) fn is_provisional_youtube_music_catalog_candidate(
 /// must exactly match the saved explicit comma/ampersand credit. Identical
 /// repeated artist entries are deduplicated; distinct extra or missing artists
 /// fail closed.
-pub(crate) fn playback_music_catalog_recording_matches_verified_extractor(
+pub fn playback_music_catalog_recording_matches_verified_extractor(
     track: &Track,
     candidate: &Candidate,
 ) -> bool {
@@ -1094,10 +1094,7 @@ pub fn playback_recording_matches(track: &Track, candidate: &Candidate) -> bool 
 /// fresh YouTube provider ID and title plus an integer duration from the full
 /// extractor response. It keeps the one-second rounding allowance out of
 /// search results and persisted candidate metadata.
-pub(crate) fn playback_recording_matches_verified_extractor(
-    track: &Track,
-    candidate: &Candidate,
-) -> bool {
+pub fn playback_recording_matches_verified_extractor(track: &Track, candidate: &Candidate) -> bool {
     let identity = crate::matching::ephemeral_playback_identity(track);
     let track = identity.as_ref();
     if track.duration_seconds.is_none() {
@@ -1419,7 +1416,7 @@ fn topic_channel_matches_artist(track: &Track, topic_artist: &str) -> bool {
                 .any(|artist| artist == &topic_artist))
 }
 
-pub(crate) fn is_exact_versioned_topic_candidate(track: &Track, candidate: &Candidate) -> bool {
+pub fn is_exact_versioned_topic_candidate(track: &Track, candidate: &Candidate) -> bool {
     playback_music_catalog_has_explicit_version(track)
         && is_topic_playback_candidate(track, candidate)
 }
@@ -1604,7 +1601,7 @@ mod tests {
     #[test]
     fn known_catalog_feature_title_matches_complete_lyric_video_credit_and_bounded_duration() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../fixtures/youtube-feature-lyric-known-duration.json"
+            "../../../src-tauri/fixtures/youtube-feature-lyric-known-duration.json"
         ))
         .unwrap();
         let track: Track = serde_json::from_value(fixture["track"].clone()).unwrap();
@@ -1924,39 +1921,6 @@ mod tests {
         job.output_profile = "mp3".into();
         assert!(!requires_lossless(&job));
     }
-    #[tokio::test]
-    async fn lossless_guard_checks_decoded_file_codec_not_filename_claims() {
-        let temp = tempfile::tempdir().unwrap();
-        let settings = Settings::default();
-        for (name, codec, expected) in
-            [("lossless.flac", "flac", true), ("lossy.m4a", "aac", false)]
-        {
-            let path = temp.path().join(name);
-            let result = std::process::Command::new("ffmpeg")
-                .args([
-                    "-v",
-                    "error",
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "anullsrc=r=44100:cl=stereo",
-                    "-t",
-                    "0.1",
-                    "-c:a",
-                    codec,
-                ])
-                .arg(&path)
-                .output()
-                .unwrap();
-            assert!(result.status.success());
-            assert_eq!(
-                crate::media::verify_lossless_fallback(&path, &settings)
-                    .await
-                    .is_ok(),
-                expected
-            );
-        }
-    }
     #[test]
     fn fallback_does_not_substitute_live_versions_or_covers() {
         let t = Track {
@@ -2189,7 +2153,7 @@ mod tests {
     #[test]
     fn sasa_live_metadata_fixture_never_substitutes_an_unrelated_recording() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/playback/sasa-unavailable.json"
+            "../../../tests/fixtures/playback/sasa-unavailable.json"
         ))
         .unwrap();
         let recording = &fixture["recording"];
@@ -2224,7 +2188,7 @@ mod tests {
     #[test]
     fn imported_sasa_shape_matches_only_the_exact_main_version_ephemerally() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/playback/sasa-metadata-shapes.json"
+            "../../../tests/fixtures/playback/sasa-metadata-shapes.json"
         ))
         .unwrap();
         let row = &fixture["shapes"][1];

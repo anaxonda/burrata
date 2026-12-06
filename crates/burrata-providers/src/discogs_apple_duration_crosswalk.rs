@@ -38,7 +38,7 @@ fn apple_program_has_no_clean_edit(apple_album: &Value, apple_rows: &[&Value]) -
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct DiscogsAppleDurationProof {
+pub struct DiscogsAppleDurationProof {
     pub duration_seconds: f64,
     /// A stable, bounded description of the evidence. This is explanatory
     /// metadata only; callers must keep the original request fingerprint.
@@ -341,7 +341,7 @@ fn titles_align_for_program(discogs: &str, apple: &str) -> bool {
         && non_feature_annotations(&discogs) == non_feature_annotations(&apple)
 }
 
-pub(crate) fn apple_search_collection_ids(track: &Track, search: &Value) -> Option<Vec<u64>> {
+pub fn apple_search_collection_ids(track: &Track, search: &Value) -> Option<Vec<u64>> {
     let rows = apple_search_target_rows(track, search)?;
     let mut ids = HashSet::new();
     for row in rows {
@@ -390,7 +390,7 @@ fn apple_search_target_rows<'a>(track: &Track, search: &'a Value) -> Option<Vec<
     Some(targets)
 }
 
-pub(crate) fn apple_search_artist_id(track: &Track, search: &Value) -> Option<u64> {
+pub fn apple_search_artist_id(track: &Track, search: &Value) -> Option<u64> {
     let rows = apple_search_target_rows(track, search)?;
     let mut artist_ids = HashSet::new();
     for row in rows {
@@ -402,7 +402,7 @@ pub(crate) fn apple_search_artist_id(track: &Track, search: &Value) -> Option<u6
 /// Treat the Apple artist album response as an ID locator only. Its pagination
 /// and completeness are never identity evidence; every returned ID still has
 /// to pass a fresh complete-album crosswalk independently.
-pub(crate) fn apple_artist_album_collection_ids(
+pub fn apple_artist_album_collection_ids(
     track: &Track,
     artist_id: u64,
     locator: &Value,
@@ -889,7 +889,7 @@ fn complete_apple_program<'a>(
 
 // A barcode query can identify a multi-CD release whose digital edition is
 // flattened into one disc. Require a valid GTIN and contiguous source positions.
-pub(crate) fn physical_release_barcode(track: &Track, release: &Value) -> Option<String> {
+pub fn physical_release_barcode(track: &Track, release: &Value) -> Option<String> {
     let release_id = source_release_identity(track)?;
     let position = track.provenance["trackPosition"].as_str()?;
     let (disc, number) = discogs_cd_position(position)?;
@@ -1049,11 +1049,7 @@ fn explicit_composer(target: &Value) -> Option<&str> {
 /// Compare only titles bound to the exact physical release. A provider may
 /// render the same work with the documented composer's prefix and a different
 /// spelling of the transcription and act. The arranger must remain equal.
-pub(crate) fn same_barcode_recording_caption(
-    apple: &str,
-    observed: &str,
-    composer: Option<&str>,
-) -> bool {
+pub fn same_barcode_recording_caption(apple: &str, observed: &str, composer: Option<&str>) -> bool {
     if observed.len() > MAX_TITLE {
         return false;
     }
@@ -1073,7 +1069,7 @@ pub(crate) fn same_barcode_recording_caption(
 /// The Apple response must be from a fresh lookup by the source release's UPC.
 /// An exact barcode anchors the edition, even if Apple omits it from the
 /// response. Retain the target title/credit guards to reject shifted positions.
-pub(crate) fn verify_physical_barcode_lookup(
+pub fn verify_physical_barcode_lookup(
     track: &Track,
     release: &Value,
     barcode: &str,
@@ -1305,7 +1301,7 @@ fn verify_with_release_date_policy(
 
 /// Strict proof: the provider release dates must identify the same calendar day.
 /// Kept as the default verifier for all existing callers and policy levels.
-pub(crate) fn verify(
+pub fn verify(
     track: &Track,
     raw_discogs_release: &Value,
     apple_lookup: &Value,
@@ -1317,7 +1313,7 @@ pub(crate) fn verify(
 /// identity/programme/rights/identifier guard remains shared with `verify`;
 /// only a valid release day in the same year may differ. The result explicitly
 /// disclaims an exact-edition claim.
-pub(crate) fn verify_same_year_other_release(
+pub fn verify_same_year_other_release(
     track: &Track,
     raw_discogs_release: &Value,
     apple_lookup: &Value,
@@ -1339,14 +1335,15 @@ mod tests {
 
     fn actual() -> (Track, Value, Value) {
         let track: Track = serde_json::from_str(include_str!(
-            "../tests/fixtures/bacc-discogs-request-track.json"
+            "../../../src-tauri/tests/fixtures/bacc-discogs-request-track.json"
         ))
         .unwrap();
-        let release: Value =
-            serde_json::from_str(include_str!("../tests/fixtures/bacc-discogs-release.json"))
-                .unwrap();
+        let release: Value = serde_json::from_str(include_str!(
+            "../../../src-tauri/tests/fixtures/bacc-discogs-release.json"
+        ))
+        .unwrap();
         let apple: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/bacc-apple-album-lookup.json"
+            "../../../src-tauri/tests/fixtures/bacc-apple-album-lookup.json"
         ))
         .unwrap();
         (track, release, apple)
@@ -1354,14 +1351,14 @@ mod tests {
 
     fn current_apple() -> Value {
         serde_json::from_str(include_str!(
-            "../tests/fixtures/bacc-apple-current-album-lookup.json"
+            "../../../src-tauri/tests/fixtures/bacc-apple-current-album-lookup.json"
         ))
         .unwrap()
     }
 
     fn apple_artist_albums() -> Value {
         serde_json::from_str(include_str!(
-            "../tests/fixtures/bacc-apple-artist-albums.json"
+            "../../../src-tauri/tests/fixtures/bacc-apple-artist-albums.json"
         ))
         .unwrap()
     }

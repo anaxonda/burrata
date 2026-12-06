@@ -7,7 +7,7 @@ use sha2::Digest;
 use std::{collections::BTreeSet, sync::OnceLock, time::Duration};
 const TTL: u64 = 30 * 24 * 60 * 60;
 #[derive(Debug, Clone, Default)]
-pub(crate) struct DiscoveryStats {
+pub struct DiscoveryStats {
     pub requests: u32,
     pub bytes: u64,
     pub queue_ms: u64,
@@ -15,16 +15,16 @@ pub(crate) struct DiscoveryStats {
     pub last_status: Option<u16>,
 }
 #[derive(Debug)]
-pub(crate) struct DiscoveryReport {
+pub struct DiscoveryReport {
     pub stats: DiscoveryStats,
     pub result: Result<(), String>,
 }
 static COOLDOWN: tokio::sync::Mutex<Option<tokio::time::Instant>> =
     tokio::sync::Mutex::const_new(None);
 tokio::task_local! { static STATS: std::cell::RefCell<DiscoveryStats>; }
-tokio::task_local! { static TRACE: crate::playback_sources::SourceTrace; }
+tokio::task_local! { static TRACE: std::sync::Arc<dyn crate::trace_sink::SourceTraceSink>; }
 struct RequestTrace {
-    trace: Option<crate::playback_sources::SourceTrace>,
+    trace: Option<std::sync::Arc<dyn crate::trace_sink::SourceTraceSink>>,
     started: std::time::Instant,
     authority: &'static str,
     status: Option<u16>,
@@ -71,7 +71,7 @@ fn client() -> Result<&'static Client, String> {
     let _ = CLIENT.set(value);
     Ok(CLIENT.get().expect("client initialized"))
 }
-pub(crate) async fn fetch(url: &str, query: &[(&str, String)]) -> Result<Value, String> {
+pub async fn fetch(url: &str, query: &[(&str, String)]) -> Result<Value, String> {
     if COOLDOWN
         .lock()
         .await
@@ -168,7 +168,7 @@ pub(crate) async fn fetch(url: &str, query: &[(&str, String)]) -> Result<Value, 
     };
     result
 }
-pub(crate) async fn mb(
+pub async fn mb(
     store: &Store,
     namespace: &str,
     id: &str,
@@ -207,19 +207,16 @@ pub(crate) async fn mb(
 
 /// The caller owns the overall playback deadline and cancellation. Dropping this
 /// future cancels its in-flight HTTP; no library metadata or provider is edited.
-pub(crate) async fn discover_verified_artist_aliases_traced(
+pub async fn discover_verified_artist_aliases_traced(
     store: &Store,
     track: &Track,
-    trace: crate::playback_sources::SourceTrace,
+    trace: std::sync::Arc<dyn crate::trace_sink::SourceTraceSink>,
 ) -> DiscoveryReport {
     TRACE
         .scope(trace, discover_verified_artist_aliases(store, track))
         .await
 }
-pub(crate) async fn discover_verified_artist_aliases(
-    store: &Store,
-    track: &Track,
-) -> DiscoveryReport {
+pub async fn discover_verified_artist_aliases(store: &Store, track: &Track) -> DiscoveryReport {
     if STATS.try_with(|_| ()).is_ok() {
         let result = discover_inner(store, track).await;
         let stats = STATS.with(|stats| stats.borrow().clone());
@@ -232,7 +229,7 @@ pub(crate) async fn discover_verified_artist_aliases(
 
 /// Share one request-count/bytes/deadline diagnostic scope across lexical
 /// preflight and legacy hydration fallback in the playback alias worker.
-pub(crate) async fn with_discovery_budget<T, F>(future: F) -> (T, DiscoveryStats)
+pub async fn with_discovery_budget<T, F>(future: F) -> (T, DiscoveryStats)
 where
     F: std::future::Future<Output = T>,
 {
@@ -266,17 +263,14 @@ fn charge_request_budget() -> Result<(), String> {
     }
 }
 
-pub(crate) fn has_cached_request_scoped_discogs_lexical_alias(
-    store: &Store,
-    track: &Track,
-) -> bool {
+pub fn has_cached_request_scoped_discogs_lexical_alias(store: &Store, track: &Track) -> bool {
     crate::discogs_release_lexical_aliases::has_cached_lexical_alias(store, track)
 }
 
-pub(crate) async fn discover_request_scoped_discogs_lexical_aliases_traced(
+pub async fn discover_request_scoped_discogs_lexical_aliases_traced(
     store: &Store,
     original: &Track,
-    trace: crate::playback_sources::SourceTrace,
+    trace: std::sync::Arc<dyn crate::trace_sink::SourceTraceSink>,
 ) -> DiscoveryReport {
     TRACE
         .scope(trace, async {
@@ -395,10 +389,10 @@ mod requested_artist_profile_tests {
     #[test]
     fn occurrence_enrichment_excludes_unrelated_release_artists_and_edited_tracks() {
         let temp = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&temp.path().join("occurrence-artists.sqlite"))
+        let store = crate::test_support::open_store(&temp.path().join("occurrence-artists.sqlite"))
             .unwrap();
         let mut release: Value = serde_json::from_str(include_str!(
-            "../fixtures/musicbrainz-release-4f7f6950.json"
+            "../../../src-tauri/fixtures/musicbrainz-release-4f7f6950.json"
         ))
         .unwrap();
         let unrelated = "00000000-0000-4000-8000-000000000001";
@@ -842,7 +836,7 @@ async fn discover_scoped_name_profile(store: &Store, track: &Track) -> Result<()
 
 /// Names from a cached, uniquely-owned MusicBrainz profile that explicitly
 /// owns the request spelling. This is lexical metadata only.
-pub(crate) fn cached_scoped_name_aliases(store: &Store, track: &Track) -> Vec<String> {
+pub fn cached_scoped_name_aliases(store: &Store, track: &Track) -> Vec<String> {
     let name = track.artist.trim();
     if name.is_empty()
         || name.len() > 256
@@ -976,7 +970,7 @@ mod scoped_name_profile_tests {
     async fn cached_exact_alias_repairs_a_previous_search_no_hit() {
         let dir = tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&dir.path().join("scoped-alias.sqlite")).unwrap();
+            crate::test_support::open_store(&dir.path().join("scoped-alias.sqlite")).unwrap();
         let name = "Lakis Chalkias";
         let id = "612d1573-bdea-4657-bfc9-f78593c9ab09";
         let key = scoped_name_cache_key(name);
@@ -1020,7 +1014,7 @@ mod scoped_name_profile_tests {
     async fn cached_homonymous_name_profiles_do_not_expand_aliases() {
         let dir = tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&dir.path().join("scoped-homonyms.sqlite")).unwrap();
+            crate::test_support::open_store(&dir.path().join("scoped-homonyms.sqlite")).unwrap();
         let name = "Lakis Chalkias";
         let key = scoped_name_cache_key(name);
         store
@@ -1064,7 +1058,7 @@ mod scoped_name_profile_tests {
     #[test]
     fn cache_only_alias_lookup_uses_newly_cached_owned_profile_after_old_negative() {
         let dir = tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("scoped-late-profile.sqlite"))
+        let store = crate::test_support::open_store(&dir.path().join("scoped-late-profile.sqlite"))
             .unwrap();
         let name = "Lakis Chalkias";
         let id = "612d1573-bdea-4657-bfc9-f78593c9ab09";
@@ -1099,7 +1093,7 @@ mod scoped_name_profile_tests {
     fn cache_only_alias_lookup_respects_ambiguous_profile_owners_and_searches() {
         let dir = tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&dir.path().join("scoped-late-homonyms.sqlite"))
+            crate::test_support::open_store(&dir.path().join("scoped-late-homonyms.sqlite"))
                 .unwrap();
         let name = "Lakis Chalkias";
         let key = scoped_name_cache_key(name);
@@ -1271,7 +1265,7 @@ fn corroborated(profile: &Value, entity: &Value, id: &str) -> bool {
 }
 /// Retained raw evidence is revalidated at read time; caller must independently
 /// prove the recording's credit is attached to this exact MusicBrainz artist ID.
-pub(crate) fn verified_wikidata_alias_names<R: crate::storage::CachedProviderRead + ?Sized>(
+pub fn verified_wikidata_alias_names<R: crate::storage::CachedProviderRead + ?Sized>(
     store: &R,
     id: &str,
     profile: &Value,
@@ -1361,7 +1355,7 @@ const MB_OCCURRENCE_RUNTIME_TTL: u64 = 24 * 60 * 60;
 const MB_OCCURRENCE_MAX_ISRCS: usize = 16;
 
 #[derive(Debug, Clone)]
-pub(crate) struct VerifiedReleaseRuntimeVariant {
+pub struct VerifiedReleaseRuntimeVariant {
     pub recording_id: String,
     pub release_id: String,
     pub isrc: String,
@@ -1476,7 +1470,7 @@ fn mb_occurrence_query_isrc(
     occurrence.isrcs.first().cloned()
 }
 
-pub(crate) fn same_recording_release_title(expected: &str, actual: &str) -> bool {
+pub fn same_recording_release_title(expected: &str, actual: &str) -> bool {
     let expected = crate::recording_identity::parse_recording_text(expected);
     let actual = crate::recording_identity::parse_recording_text(actual);
     let has_conflicting_annotation = |parsed: &crate::recording_identity::ParsedRecordingText| {
@@ -1501,7 +1495,7 @@ pub(crate) fn same_recording_release_title(expected: &str, actual: &str) -> bool
 /// caller has independently bound both strings to one exact recording and
 /// release occurrence. Semantic version, presentation, guest and soundtrack
 /// annotations remain hard exclusions.
-pub(crate) fn recording_title_variant_compatible(expected: &str, actual: &str) -> bool {
+pub fn recording_title_variant_compatible(expected: &str, actual: &str) -> bool {
     let expected = crate::recording_identity::parse_recording_text(expected);
     let actual = crate::recording_identity::parse_recording_text(actual);
     let safe = |parsed: &crate::recording_identity::ParsedRecordingText| {
@@ -1532,7 +1526,7 @@ pub(crate) fn recording_title_variant_compatible(expected: &str, actual: &str) -
 /// provider's rendering while still rejecting semantic-version, presentation,
 /// guest, and soundtrack annotations. Callers must independently validate
 /// recording/ISRC, ordered credits, and runtime before using this result.
-pub(crate) fn occurrence_bound_title_rendering_compatible(expected: &str, actual: &str) -> bool {
+pub fn occurrence_bound_title_rendering_compatible(expected: &str, actual: &str) -> bool {
     let expected = crate::recording_identity::parse_recording_text(expected);
     let actual = crate::recording_identity::parse_recording_text(actual);
     let safe = |parsed: &crate::recording_identity::ParsedRecordingText| {
@@ -1706,7 +1700,7 @@ fn mb_occurrence_runtime_variants_from_search(
     variants
 }
 
-pub(crate) fn cached_musicbrainz_occurrence_runtime_variants(
+pub fn cached_musicbrainz_occurrence_runtime_variants(
     store: &Store,
     track: &Track,
 ) -> Vec<VerifiedReleaseRuntimeVariant> {
@@ -1803,7 +1797,7 @@ async fn discover_musicbrainz_occurrence_runtime_variants(
 /// A release occurrence may document a distinct physical/digital runtime for
 /// the same exact recording. Return only a uniquely bound recording and a
 /// release occurrence whose full ordered MB artist IDs match that recording.
-pub(crate) fn cached_isrc_authority_runtime_variants(
+pub fn cached_isrc_authority_runtime_variants(
     store: &Store,
     track: &Track,
 ) -> Vec<VerifiedReleaseRuntimeVariant> {
@@ -2356,7 +2350,7 @@ fn isrc_authority_variants(
 }
 /// This fallback is scoped to an exact source ISRC plus a unique independently
 /// supported recording and complete ordered authority aliases for every member.
-pub(crate) fn cached_isrc_authority_alias_tracks(store: &Store, track: &Track) -> Vec<Track> {
+pub fn cached_isrc_authority_alias_tracks(store: &Store, track: &Track) -> Vec<Track> {
     let hydrated = crate::remote_playlists::read_alias_hydrated_track(store, track)
         .unwrap_or_else(|| track.clone());
     let Some(source) = aliases::spotify_artist_credit_fingerprint(&hydrated) else {
@@ -2419,7 +2413,7 @@ mod recording_proof_tests {
     #[test]
     fn captured_public_kalimankou_gloss_hit_allows_only_same_recording_base_title() {
         let fixture: Value = serde_json::from_str(include_str!(
-            "../../docs/fixtures/musicbrainz-kalimankou-gloss-search-v1.json"
+            "../../../docs/fixtures/musicbrainz-kalimankou-gloss-search-v1.json"
         ))
         .unwrap();
         let source = &fixture["sourceOccurrence"];
@@ -2476,7 +2470,7 @@ mod recording_proof_tests {
     fn musicbrainz_catalog_occurrence_uses_same_release_credit_and_runtime_variant() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("mb-runtime.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("mb-runtime.sqlite")).unwrap();
         let release_id = "1f602996-f661-3611-b25a-93c3337fd76e";
         let recording_id = "32f1893e-8c1b-4640-a001-54cf66971988";
         let source_artist_id = "80fb9c75-af15-4a6b-9528-715f9ef4ebea";
@@ -2722,7 +2716,7 @@ mod recording_proof_tests {
     fn independent_isrc_alias_proof_requires_every_identity_field() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("evidence.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("evidence.sqlite")).unwrap();
         let track_id = "bbbbbbbbbbbbbbbbbbbbbb";
         let artists =
             json!([{"provider":"spotify","id":"aaaaaaaaaaaaaaaaaaaaaa","name":"Provider Name"}]);
@@ -2830,7 +2824,7 @@ mod recording_proof_tests {
 }
 
 /// Complete ordered credit choices for the proof-checked retained binding.
-pub(crate) fn cached_isrc_authority_credit_choices(
+pub fn cached_isrc_authority_credit_choices(
     store: &Store,
     track: &Track,
 ) -> Option<Vec<(Vec<String>, String)>> {
@@ -2866,7 +2860,7 @@ mod live_qualification {
     async fn public_artist_authority_aliases_are_independently_corroborated() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("isolated.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("isolated.sqlite")).unwrap();
         let id = "612d1573-bdea-4657-bfc9-f78593c9ab09";
         hydrate_artist(
             &store,
@@ -2893,7 +2887,7 @@ mod live_qualification {
 }
 
 const PROVIDER_ARTIST: &str = "artists.alias-discovery.provider-artist.v1";
-pub(crate) fn cached_spotify_musicbrainz_artist(store: &Store, artist_id: &str) -> Option<String> {
+pub fn cached_spotify_musicbrainz_artist(store: &Store, artist_id: &str) -> Option<String> {
     if artist_id.len() != 22 || !artist_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return None;
     }
@@ -2948,7 +2942,7 @@ fn url_resources_match(actual: &str, expected: &str) -> bool {
         && left.path().trim_end_matches('/') == right.path().trim_end_matches('/')
 }
 
-pub(crate) fn url_artist_relation_matches(
+pub fn url_artist_relation_matches(
     lookup: &Value,
     resource: &str,
     allowed_types: Option<&[&str]>,
@@ -2990,11 +2984,7 @@ fn exact_url_artist_ids(lookup: &Value, resource: &str) -> Option<BTreeSet<Strin
             .collect(),
     )
 }
-pub(crate) fn exact_url_artist_name<'a>(
-    lookup: &'a Value,
-    resource: &str,
-    id: &str,
-) -> Option<&'a str> {
+pub fn exact_url_artist_name<'a>(lookup: &'a Value, resource: &str, id: &str) -> Option<&'a str> {
     let ids = exact_url_artist_ids(lookup, resource)?;
     if ids.len() != 1 || !ids.contains(id) {
         return None;
@@ -3015,10 +3005,7 @@ pub(crate) fn exact_url_artist_name<'a>(
     }
     Some(name)
 }
-pub(crate) async fn discover_spotify_artist(
-    store: &Store,
-    artist_id: &str,
-) -> Result<bool, String> {
+pub async fn discover_spotify_artist(store: &Store, artist_id: &str) -> Result<bool, String> {
     discover_spotify_artist_mode(store, artist_id, false).await
 }
 async fn discover_spotify_artist_mode(
@@ -3192,10 +3179,10 @@ async fn discover_spotify_artist_inner(
     Ok(true)
 }
 
-pub(crate) async fn discover_spotify_canonical_credits_traced(
+pub async fn discover_spotify_canonical_credits_traced(
     store: &Store,
     track: &Track,
-    trace: crate::playback_sources::SourceTrace,
+    trace: std::sync::Arc<dyn crate::trace_sink::SourceTraceSink>,
 ) -> DiscoveryReport {
     TRACE
         .scope(
@@ -3227,7 +3214,7 @@ mod provider_identity_tests {
     fn cached_spotify_artist_requires_consistent_verified_evidence() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("artist.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("artist.sqlite")).unwrap();
         let spotify = "aaaaaaaaaaaaaaaaaaaaaa";
         let id = "00000000-0000-4000-8000-000000000002";
         assert!(cached_spotify_musicbrainz_artist(&store, spotify).is_none());
@@ -3304,7 +3291,7 @@ mod provider_identity_tests {
     async fn canonical_pass_reuses_valid_cache_without_overwriting_profile() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("cache.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("cache.sqlite")).unwrap();
         let spotify = "aaaaaaaaaaaaaaaaaaaaaa";
         let id = "00000000-0000-4000-8000-000000000002";
         let resource = format!("https://open.spotify.com/artist/{spotify}");
@@ -3334,10 +3321,11 @@ mod shared_budget_tests {
     async fn lexical_and_fallback_stages_share_one_request_cap() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("discovery-budget.sqlite"))
+            crate::test_support::open_store(&directory.path().join("discovery-budget.sqlite"))
                 .unwrap();
         let unsupported = Track::default();
-        let trace = crate::playback_sources::SourceTrace::new(None, None, None);
+        let trace: std::sync::Arc<dyn crate::trace_sink::SourceTraceSink> =
+            std::sync::Arc::new(crate::test_support::NoopTrace);
         let (result, stats) = with_discovery_budget(async {
             // Simulate a failed lexical stage consuming most of the cap, then
             // the unchanged hydration/recording fallback sharing the remainder.
@@ -3629,7 +3617,7 @@ fn generic_supported_recording(store: &Store, track: &Track, search: &Value) -> 
     }
     (supported.len() == 1).then(|| supported.into_iter().next().expect("one recording"))
 }
-pub(crate) fn cached_generic_isrc_authority_credit_choices(
+pub fn cached_generic_isrc_authority_credit_choices(
     store: &Store,
     track: &Track,
 ) -> Option<Vec<(Vec<String>, String)>> {
@@ -3648,7 +3636,7 @@ pub(crate) fn cached_generic_isrc_authority_credit_choices(
 }
 /// Revalidate retained identifier evidence against the unchanged saved recording.
 /// This enriches only the playback copy, never user tags or history.
-pub(crate) fn cached_identifier_track(store: &Store, track: &Track) -> Option<Track> {
+pub fn cached_identifier_track(store: &Store, track: &Track) -> Option<Track> {
     cached_generic_isrc_authority_credit_choices(store, track)?;
     let binding = store
         .get_provider_cache(GENERIC_ISRC_BINDING, &track.id)
@@ -3799,7 +3787,7 @@ mod generic_isrc_tests {
     fn radio_isrc_can_establish_missing_duration_without_modifying_saved_tags() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("radio-isrc.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("radio-isrc.sqlite")).unwrap();
         let mut track = fixture(&store, "radio_song");
         track.duration_seconds = None;
         store.save_track(&track).unwrap();
@@ -3823,7 +3811,7 @@ mod generic_isrc_tests {
     fn imports_share_recording_scoped_alias_proof_without_spotify_ids() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("generic.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("generic.sqlite")).unwrap();
         for provider in ["beatport", "traxsource", "local"] {
             let track = fixture(&store, provider);
             let choices = cached_generic_isrc_authority_credit_choices(&store, &track).unwrap();
@@ -3880,7 +3868,7 @@ mod generic_isrc_tests {
     #[test]
     fn initial_generic_isrc_check_can_use_exact_release_credit_rendering() {
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(
+        let store = crate::test_support::open_store(
             &directory.path().join("generic-release-credit.sqlite"),
         )
         .unwrap();
@@ -3917,7 +3905,7 @@ mod generic_isrc_tests {
     async fn cached_generic_discovery_reuses_proof_without_http() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("cached.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("cached.sqlite")).unwrap();
         let track = fixture(&store, "traxsource");
         let report = discover_verified_artist_aliases(&store, &track).await;
         assert!(report.result.is_ok());
@@ -3936,7 +3924,7 @@ mod generic_isrc_tests {
     fn complete_search_uniqueness_and_provider_boundaries_are_required() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("ambiguous.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("ambiguous.sqlite")).unwrap();
         let mut track = fixture(&store, "beatport");
         let second = "00000000-0000-4000-8000-000000000004";
         let mut raw = store

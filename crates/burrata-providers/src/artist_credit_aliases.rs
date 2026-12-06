@@ -4,7 +4,7 @@
 //! accepted only after its exact occurrence and full artist credits match raw
 //! cached MusicBrainz recording/release data and exact provider-ID relations.
 use crate::spotify_catalog_identity::valid_spotify_id;
-pub(crate) use crate::spotify_catalog_identity::{
+pub use crate::spotify_catalog_identity::{
     spotify_artist_credit_fingerprint, SpotifyArtistCreditFingerprint, SpotifyArtistCreditRef,
 };
 use crate::{models::Track, Store};
@@ -21,14 +21,14 @@ const SPOTIFY_RECORDING_CREDIT_PROFILE_CACHE: &str =
 const MAX_CREDIT_ARTISTS: usize = 16;
 // Keep the existing production-module paths as exact reexports while allowing
 // pure matching modules to depend only on this small, Store-free module.
-pub(crate) use crate::legacy_discogs_credit::{
+pub use crate::legacy_discogs_credit::{
     is_legacy_discogs_roleless_primary_credit, legacy_discogs_roleless_primary_performer_names,
     recovered_discogs_performer_artist,
 };
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct SpotifyArtistCreditCrosswalkStatus {
+pub struct SpotifyArtistCreditCrosswalkStatus {
     pub status: String,
     pub spotify_track_id: String,
     pub musicbrainz_recording_id: String,
@@ -37,22 +37,22 @@ pub(crate) struct SpotifyArtistCreditCrosswalkStatus {
     pub album_link_verified: bool,
 }
 
-pub(crate) fn spotify_recording_credit_raw_cache_namespace() -> &'static str {
+pub fn spotify_recording_credit_raw_cache_namespace() -> &'static str {
     SPOTIFY_RECORDING_CREDIT_RAW_CACHE
 }
 
-pub(crate) fn spotify_recording_credit_profile_cache_namespace() -> &'static str {
+pub fn spotify_recording_credit_profile_cache_namespace() -> &'static str {
     SPOTIFY_RECORDING_CREDIT_PROFILE_CACHE
 }
 
-pub(crate) fn valid_musicbrainz_recording_id(value: &str) -> bool {
+pub fn valid_musicbrainz_recording_id(value: &str) -> bool {
     valid_mbid(value)
 }
 
 /// MusicBrainz omits the empty join phrase on a final artist-credit element.
 /// Missing/null is accepted only in that position; malformed non-string joins
 /// and missing joins between credits remain incomplete evidence.
-pub(crate) fn verified_musicbrainz_joinphrase(credit: &Value, is_final: bool) -> Option<&str> {
+pub fn verified_musicbrainz_joinphrase(credit: &Value, is_final: bool) -> Option<&str> {
     match credit.get("joinphrase") {
         Some(Value::String(join)) => Some(join),
         None | Some(Value::Null) if is_final => Some(""),
@@ -61,15 +61,12 @@ pub(crate) fn verified_musicbrainz_joinphrase(credit: &Value, is_final: bool) ->
 }
 
 /// Shared cache-only alias context for ordinary resolution and same-source recovery.
-pub(crate) fn cached_verified_playback_artist_alias_tracks(
-    store: &Store,
-    track: &Track,
-) -> Vec<Track> {
+pub fn cached_verified_playback_artist_alias_tracks(store: &Store, track: &Track) -> Vec<Track> {
     cached_verified_playback_artist_aliases(store, track).tracks
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct VerifiedPlaybackArtistAliases {
+pub struct VerifiedPlaybackArtistAliases {
     tracks: Vec<Track>,
     /// Exact aliases whose only identity-field addition is an independently
     /// verified recording ISRC. This subset is generated from the private
@@ -138,7 +135,7 @@ impl VerifiedMusicBrainzCreditSet {
     }
 }
 
-pub(crate) use crate::recording_identity::VerifiedArtistCreditSetVariant;
+pub use crate::recording_identity::VerifiedArtistCreditSetVariant;
 
 impl VerifiedCreditSet {
     fn matches(&self, candidate: &str) -> bool {
@@ -373,7 +370,7 @@ impl VerifiedCreditSet {
 impl VerifiedPlaybackArtistAliases {
     /// These variants come only from the private, account-fenced catalog
     /// verification result, never from a saved provenance sidecar or uploader.
-    pub(crate) fn from_catalog_recording_variants(source: &Track, artists: &[String]) -> Self {
+    pub fn from_catalog_recording_variants(source: &Track, artists: &[String]) -> Self {
         let mut result = Self {
             source: Some(source.clone()),
             ..Default::default()
@@ -394,13 +391,13 @@ impl VerifiedPlaybackArtistAliases {
         }
         result
     }
-    pub(crate) fn has_verified_credit_sets(&self) -> bool {
+    pub fn has_verified_credit_sets(&self) -> bool {
         !self.credit_sets.is_empty() || !self.musicbrainz_credit_sets.is_empty()
     }
 
     /// Complete search renderings, excluding the unchanged source spelling.
     /// Per-credit canonical choices precede the compatibility variant list.
-    pub(crate) fn search_artist_candidates(&self) -> Vec<String> {
+    pub fn search_artist_candidates(&self) -> Vec<String> {
         let Some(source) = self.source.as_ref() else {
             return Vec::new();
         };
@@ -436,7 +433,7 @@ impl VerifiedPlaybackArtistAliases {
         candidates
     }
 
-    pub(crate) fn include_candidate_artist(&mut self, source: &Track, artist: &str) -> bool {
+    pub fn include_candidate_artist(&mut self, source: &Track, artist: &str) -> bool {
         let Some(variant) = self.matching_track(source, artist) else {
             return false;
         };
@@ -450,7 +447,7 @@ impl VerifiedPlaybackArtistAliases {
     }
 
     /// Materialize only the complete artist rendering actually being assessed.
-    pub(crate) fn matching_track(&self, source: &Track, candidate_artist: &str) -> Option<Track> {
+    pub fn matching_track(&self, source: &Track, candidate_artist: &str) -> Option<Track> {
         if self.source.as_ref() != Some(source) {
             return None;
         }
@@ -477,7 +474,7 @@ impl VerifiedPlaybackArtistAliases {
         Some(variant)
     }
 
-    pub(crate) fn matching_credit_names(
+    pub fn matching_credit_names(
         &self,
         source: &Track,
         candidate_artist: &str,
@@ -488,7 +485,7 @@ impl VerifiedPlaybackArtistAliases {
 
     /// Retain the existing verified-credit assessment route independently of
     /// the release-scoped spelling-only route below.
-    pub(crate) fn matching_verified_credit_names(
+    pub fn matching_verified_credit_names(
         &self,
         source: &Track,
         candidate_artist: &str,
@@ -509,7 +506,7 @@ impl VerifiedPlaybackArtistAliases {
 
     /// These names authorize lexical equivalence only. Callers must keep
     /// caption-derived performer completeness open-world for this route.
-    pub(crate) fn matching_lexical_credit_names(
+    pub fn matching_lexical_credit_names(
         &self,
         source: &Track,
         candidate_artist: &str,
@@ -522,7 +519,7 @@ impl VerifiedPlaybackArtistAliases {
             .find_map(|credits| credits.matching_names(candidate_artist))
     }
 
-    pub(crate) fn discogs_credit_variant(
+    pub fn discogs_credit_variant(
         &self,
         source: &Track,
         candidate_artist: &str,
@@ -551,25 +548,25 @@ impl VerifiedPlaybackArtistAliases {
         })
     }
 
-    pub(crate) fn tracks(&self) -> &[Track] {
+    pub fn tracks(&self) -> &[Track] {
         &self.tracks
     }
 
-    pub(crate) fn isrc_enriched(&self) -> &[Track] {
+    pub fn isrc_enriched(&self) -> &[Track] {
         &self.isrc_enriched
     }
 
-    pub(crate) fn verified_recording_isrc(&self) -> Option<&str> {
+    pub fn verified_recording_isrc(&self) -> Option<&str> {
         self.verified_recording_isrc.as_deref()
     }
 
-    pub(crate) fn release_runtime_variants(
+    pub fn release_runtime_variants(
         &self,
     ) -> &[crate::artist_alias_discovery::VerifiedReleaseRuntimeVariant] {
         &self.release_runtime_variants
     }
 
-    pub(crate) fn musicbrainz_credit_variant(
+    pub fn musicbrainz_credit_variant(
         &self,
         source: &Track,
         candidate_artist: &str,
@@ -601,11 +598,7 @@ impl VerifiedPlaybackArtistAliases {
     /// Whether a single fresh artist name belongs unambiguously to exactly one
     /// requested MusicBrainz credit, using only the validated credit-set names.
     /// Search hints have already been excluded while those names are built.
-    pub(crate) fn musicbrainz_credit_name_member(
-        &self,
-        source: &Track,
-        candidate_artist: &str,
-    ) -> bool {
+    pub fn musicbrainz_credit_name_member(&self, source: &Track, candidate_artist: &str) -> bool {
         if self.source.as_ref() != Some(source) {
             return false;
         }
@@ -642,7 +635,7 @@ impl VerifiedPlaybackArtistAliases {
     }
 }
 
-pub(crate) fn cached_verified_playback_artist_aliases(
+pub fn cached_verified_playback_artist_aliases(
     store: &Store,
     track: &Track,
 ) -> VerifiedPlaybackArtistAliases {
@@ -652,7 +645,7 @@ pub(crate) fn cached_verified_playback_artist_aliases(
 /// Build the same fail-closed alias context, allowing only a successful,
 /// request-scoped exact provider read to stand in for a missing library row.
 /// `fresh_exact` is supplied by SourceTrace after exact-ID/account validation.
-pub(crate) fn cached_verified_playback_artist_aliases_with_fresh_exact_track(
+pub fn cached_verified_playback_artist_aliases_with_fresh_exact_track(
     store: &Store,
     track: &Track,
     fresh_exact: Option<&Track>,
@@ -853,15 +846,12 @@ pub(crate) fn cached_verified_playback_artist_aliases_with_fresh_exact_track(
     }
 }
 
-pub(crate) const DISCOGS_ALIAS_RELEASE_CACHE: &str = "artists.alias-discovery.discogs-release.v1";
-pub(crate) const DISCOGS_ALIAS_PROFILE_CACHE: &str = "artists.alias-discovery.discogs-artist.v1";
+pub const DISCOGS_ALIAS_RELEASE_CACHE: &str = "artists.alias-discovery.discogs-release.v1";
+pub const DISCOGS_ALIAS_PROFILE_CACHE: &str = "artists.alias-discovery.discogs-artist.v1";
 
 /// Bind every artist ID to the exact provider occurrence by reparsing public raw
 /// release metadata. Caller provenance alone cannot authorize alias expansion.
-pub(crate) fn verified_discogs_credit_refs(
-    store: &Store,
-    track: &Track,
-) -> Option<Vec<(String, String)>> {
+pub fn verified_discogs_credit_refs(store: &Store, track: &Track) -> Option<Vec<(String, String)>> {
     if track.provider != "catalog"
         || track.provenance["catalogProvider"] != "discogs"
         || track.version.is_some()
@@ -1108,10 +1098,7 @@ fn cached_musicbrainz_credit_set(
 /// The request's own structured credits must match provider IDs and display
 /// names in order; the merged side must independently pass the full catalog
 /// fingerprint validation above.
-pub(crate) fn exact_spotify_request_matches_hydrated_credits(
-    request: &Track,
-    hydrated: &Track,
-) -> bool {
+pub fn exact_spotify_request_matches_hydrated_credits(request: &Track, hydrated: &Track) -> bool {
     if request.provider != "spotify"
         || hydrated.provider != "spotify"
         || request.id != hydrated.id
@@ -1166,7 +1153,7 @@ pub(crate) fn exact_spotify_request_matches_hydrated_credits(
     }
 }
 
-pub(crate) fn has_verified_spotify_request_credits(track: &Track) -> bool {
+pub fn has_verified_spotify_request_credits(track: &Track) -> bool {
     if let Some(fingerprint) = spotify_artist_credit_fingerprint(track) {
         if !has_spotify_request_credit_claim(track) {
             return true;
@@ -1192,9 +1179,7 @@ fn has_spotify_request_credit_claim(track: &Track) -> bool {
     }
 }
 
-pub(crate) fn verified_spotify_request_credit_refs(
-    track: &Track,
-) -> Option<Vec<SpotifyArtistCreditRef>> {
+pub fn verified_spotify_request_credit_refs(track: &Track) -> Option<Vec<SpotifyArtistCreditRef>> {
     if track.provider != "spotify"
         || track.version.is_some()
         || track.playback_range.is_some()
@@ -1246,9 +1231,7 @@ pub(crate) fn verified_spotify_request_credit_refs(
 /// Validate that a raw MusicBrainz recording and every artist profile link the
 /// exact saved Spotify credits in order. This is used by both prewarming and
 /// playback-time cache reads so a stale/forged sidecar cannot authorize aliases.
-pub(crate) fn verify_spotify_artist_credit_recording<
-    R: crate::storage::CachedProviderRead + ?Sized,
->(
+pub fn verify_spotify_artist_credit_recording<R: crate::storage::CachedProviderRead + ?Sized>(
     store: &R,
     track: &Track,
     recording_id: &str,
@@ -1333,7 +1316,7 @@ pub(crate) fn verify_spotify_artist_credit_recording<
 /// Revalidate the existing cached Spotify↔MusicBrainz recording-credit
 /// crosswalk on an already-locked connection and return only source-scoped
 /// performer spelling variants. No provider requests or global aliases.
-pub(crate) fn cached_local_playback_artist_aliases(
+pub fn cached_local_playback_artist_aliases(
     conn: &rusqlite::Connection,
     track: &Track,
 ) -> VerifiedPlaybackArtistAliases {
@@ -1356,7 +1339,7 @@ pub(crate) fn cached_local_playback_artist_aliases(
     }
 }
 
-pub(crate) fn invalidate_spotify_artist_credit_recording(
+pub fn invalidate_spotify_artist_credit_recording(
     store: &Store,
     provider_id: &str,
 ) -> Result<(), String> {
@@ -1367,7 +1350,7 @@ pub(crate) fn invalidate_spotify_artist_credit_recording(
     )
 }
 
-pub(crate) fn write_verified_spotify_artist_credit_recording(
+pub fn write_verified_spotify_artist_credit_recording(
     store: &Store,
     track: &Track,
     recording_id: &str,
@@ -1672,16 +1655,13 @@ fn cached_verified_spotify_recording_artist_id_alias_tracks_with_context<
     aliases
 }
 
-pub(crate) fn cached_verified_spotify_recording_alias_tracks(
-    store: &Store,
-    track: &Track,
-) -> Vec<Track> {
+pub fn cached_verified_spotify_recording_alias_tracks(store: &Store, track: &Track) -> Vec<Track> {
     cached_verified_spotify_recording_alias_tracks_with_context(store, track, &mut Vec::new())
 }
 
 /// A cache-backed recording binding for the unchanged exact Spotify row.
 /// Embedded provenance never supplies a MusicBrainz identity by itself.
-pub(crate) fn cached_verified_spotify_recording_occurrence(
+pub fn cached_verified_spotify_recording_occurrence(
     store: &Store,
     track: &Track,
 ) -> Option<crate::artists::ReleaseOccurrence> {
@@ -1689,7 +1669,7 @@ pub(crate) fn cached_verified_spotify_recording_occurrence(
 }
 
 /// The rejection codes describe the local proof gate without exposing provider data.
-pub(crate) fn check_cached_spotify_recording_occurrence(
+pub fn check_cached_spotify_recording_occurrence(
     store: &Store,
     track: &Track,
 ) -> Result<crate::artists::ReleaseOccurrence, &'static str> {
@@ -1955,7 +1935,7 @@ fn cached_verified_provider_artist_credit_set_with_fresh_exact(
     })
 }
 
-pub(crate) fn cached_verified_artist_alias_tracks(store: &Store, track: &Track) -> Vec<Track> {
+pub fn cached_verified_artist_alias_tracks(store: &Store, track: &Track) -> Vec<Track> {
     cached_verified_artist_alias_tracks_with_context(store, track, &mut Vec::new())
 }
 
@@ -2087,7 +2067,7 @@ fn valid_mbid(value: &str) -> bool {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct VerifiedMusicBrainzOccurrence {
+pub struct VerifiedMusicBrainzOccurrence {
     pub release_id: String,
     pub recording_id: String,
     pub track_guid: String,
@@ -2100,7 +2080,7 @@ pub(crate) struct VerifiedMusicBrainzOccurrence {
 /// Revalidate a saved MusicBrainz release row against its exact cached raw
 /// release before using its recording ID, ISRCs, credits, or runtime as a
 /// locator for independent recording metadata.
-pub(crate) fn verified_musicbrainz_occurrence(
+pub fn verified_musicbrainz_occurrence(
     store: &Store,
     track: &Track,
 ) -> Option<VerifiedMusicBrainzOccurrence> {
@@ -2147,7 +2127,7 @@ pub(crate) fn verified_musicbrainz_occurrence(
 }
 
 /// Recording-specific ISRC linkage; release-wide ISRC lists are insufficient.
-pub(crate) fn verified_musicbrainz_recording_isrc_membership(
+pub fn verified_musicbrainz_recording_isrc_membership(
     store: &Store,
     track: &Track,
     isrc: &str,
@@ -2172,7 +2152,7 @@ pub(crate) fn verified_musicbrainz_recording_isrc_membership(
         .then_some(occurrence.recording_id)
 }
 
-pub(crate) fn verified_occurrence_ids(track: &Track) -> Option<(&str, &str, &str)> {
+pub fn verified_occurrence_ids(track: &Track) -> Option<(&str, &str, &str)> {
     if track.provider != "catalog"
         || track.provenance["sourceKind"].as_str() != Some("catalog")
         || track.provenance["catalogProvider"].as_str() != Some("musicbrainz")
@@ -2369,8 +2349,57 @@ fn track_matches_cached_occurrence(
     track.artist == rendered
 }
 
+impl burrata_store::hooks::ArtistAliasContext for VerifiedPlaybackArtistAliases {
+    fn tracks(&self) -> &[Track] {
+        Self::tracks(self)
+    }
+    fn matching_verified_credit_names(
+        &self,
+        source: &Track,
+        candidate_artist: &str,
+    ) -> Option<Vec<String>> {
+        Self::matching_verified_credit_names(self, source, candidate_artist)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_helpers {
+    use super::*;
+    use serde_json::json;
+    use tempfile::tempdir;
+
+    pub fn release_fixture() -> Value {
+        json!({"id":"4f7f6950-29cc-448d-a25b-445e383612f1","title":"A Portrait of Nikolai Kaufman","artist-credit":[{"name":"Le Mystère Des Voix Bulgares","joinphrase":"","artist":{"id":"80fb9c75-af15-4a6b-9528-715f9ef4ebea","name":"Bulgarian State Radio & Television Female Vocal Choir"}}],"media":[{"position":1,"tracks":[{"id":"dc536c4a-0300-407f-b89f-50b6da98045d","number":"2","position":2,"title":"Duda E Bolna Legnada (Duda Lays Sick)","artist-credit":[{"name":"Le Mystère Des Voix Bulgares","joinphrase":"","artist":{"id":"80fb9c75-af15-4a6b-9528-715f9ef4ebea","name":"Bulgarian State Radio & Television Female Vocal Choir"}}],"recording":{"id":"d0b8d1b1-05c3-4422-ae75-a5aae859d8dd","title":"Duda E Bolna Legnada (Duda Lays Sick)","length":162320,"artist-credit":[{"name":"Le Mystère Des Voix Bulgares","joinphrase":"","artist":{"id":"80fb9c75-af15-4a6b-9528-715f9ef4ebea","name":"Bulgarian State Radio & Television Female Vocal Choir"}}]}}]}]})
+    }
+    pub fn cached_store(release: &Value, profile: Option<&Value>) -> (tempfile::TempDir, Store) {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("cache.sqlite");
+        let store = crate::test_support::open_store(&path).unwrap();
+        store
+            .set_provider_cache(
+                RELEASE_CACHE,
+                "4f7f6950-29cc-448d-a25b-445e383612f1",
+                release,
+                3600,
+            )
+            .unwrap();
+        if let Some(profile) = profile {
+            store
+                .set_provider_cache(
+                    ARTIST_PROFILE_CACHE,
+                    "80fb9c75-af15-4a6b-9528-715f9ef4ebea",
+                    profile,
+                    3600,
+                )
+                .unwrap();
+        }
+        (dir, store)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::test_helpers::{cached_store, release_fixture};
     use super::*;
     use serde_json::json;
     use tempfile::tempdir;
@@ -2448,7 +2477,7 @@ mod tests {
 
         let directory = tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("flat-credit-alias.sqlite"))
+            crate::test_support::open_store(&directory.path().join("flat-credit-alias.sqlite"))
                 .unwrap();
         let django_id = "650bf385-6f6d-4992-a3b9-779d144920a4";
         let grappelli_id = "bfc03211-a3a2-4700-8fa3-00968c02c5d0";
@@ -2883,7 +2912,7 @@ mod tests {
     #[test]
     fn discogs_exact_occurrence_binds_each_performer_alias_without_inventing_names() {
         let fixture: Value = serde_json::from_str(include_str!(
-            "../fixtures/discogs-prolific-credit-identity.json"
+            "../../../src-tauri/fixtures/discogs-prolific-credit-identity.json"
         ))
         .unwrap();
         let raw = &fixture["release"];
@@ -2896,7 +2925,7 @@ mod tests {
         )
         .remove(0);
         let dir = tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("discogs.sqlite")).unwrap();
+        let store = crate::test_support::open_store(&dir.path().join("discogs.sqlite")).unwrap();
         store
             .set_retained_provider_cache(DISCOGS_ALIAS_RELEASE_CACHE, "38549214", raw)
             .unwrap();
@@ -2974,7 +3003,7 @@ mod tests {
     #[test]
     fn discogs_placeholder_artist_zero_is_not_an_identity_proof() {
         let fixture: Value = serde_json::from_str(include_str!(
-            "../fixtures/discogs-prolific-credit-identity.json"
+            "../../../src-tauri/fixtures/discogs-prolific-credit-identity.json"
         ))
         .unwrap();
         let mut raw = fixture["release"].clone();
@@ -2988,7 +3017,7 @@ mod tests {
         )
         .remove(0);
         let dir = tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("discogs-placeholder.sqlite"))
+        let store = crate::test_support::open_store(&dir.path().join("discogs-placeholder.sqlite"))
             .unwrap();
         store
             .set_retained_provider_cache(DISCOGS_ALIAS_RELEASE_CACHE, "38549214", &raw)
@@ -3016,7 +3045,7 @@ mod tests {
     fn unique_scoped_name_profile_adds_lexical_alias_without_credit_set() {
         let dir = tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&dir.path().join("scoped-name.sqlite")).unwrap();
+            crate::test_support::open_store(&dir.path().join("scoped-name.sqlite")).unwrap();
         let mut track = Track::default();
         track.provider = "spotify".into();
         track.artist = "Lakis Chalkias".into();
@@ -3049,33 +3078,6 @@ mod tests {
             .any(|variant| variant.artist == "Lakis Halkias"));
     }
 
-    fn release_fixture() -> Value {
-        json!({"id":"4f7f6950-29cc-448d-a25b-445e383612f1","title":"A Portrait of Nikolai Kaufman","artist-credit":[{"name":"Le Mystère Des Voix Bulgares","joinphrase":"","artist":{"id":"80fb9c75-af15-4a6b-9528-715f9ef4ebea","name":"Bulgarian State Radio & Television Female Vocal Choir"}}],"media":[{"position":1,"tracks":[{"id":"dc536c4a-0300-407f-b89f-50b6da98045d","number":"2","position":2,"title":"Duda E Bolna Legnada (Duda Lays Sick)","artist-credit":[{"name":"Le Mystère Des Voix Bulgares","joinphrase":"","artist":{"id":"80fb9c75-af15-4a6b-9528-715f9ef4ebea","name":"Bulgarian State Radio & Television Female Vocal Choir"}}],"recording":{"id":"d0b8d1b1-05c3-4422-ae75-a5aae859d8dd","title":"Duda E Bolna Legnada (Duda Lays Sick)","length":162320,"artist-credit":[{"name":"Le Mystère Des Voix Bulgares","joinphrase":"","artist":{"id":"80fb9c75-af15-4a6b-9528-715f9ef4ebea","name":"Bulgarian State Radio & Television Female Vocal Choir"}}]}}]}]})
-    }
-    fn cached_store(release: &Value, profile: Option<&Value>) -> (tempfile::TempDir, Store) {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("cache.sqlite");
-        let store = crate::storage_open::open_store(&path).unwrap();
-        store
-            .set_provider_cache(
-                RELEASE_CACHE,
-                "4f7f6950-29cc-448d-a25b-445e383612f1",
-                release,
-                3600,
-            )
-            .unwrap();
-        if let Some(profile) = profile {
-            store
-                .set_provider_cache(
-                    ARTIST_PROFILE_CACHE,
-                    "80fb9c75-af15-4a6b-9528-715f9ef4ebea",
-                    profile,
-                    3600,
-                )
-                .unwrap();
-        }
-        (dir, store)
-    }
     fn profile() -> Value {
         json!({"id":"80fb9c75-af15-4a6b-9528-715f9ef4ebea","name":"Bulgarian State Radio & Television Female Vocal Choir","aliases":[{"name":"Le Mystère Des Voix Bulgares"},{"name":"The Bulgarian State Television and Radio Female Choir"}]})
     }
@@ -3234,33 +3236,12 @@ mod tests {
             verified_musicbrainz_recording_isrc_membership(&store, &edited, code),
             None
         );
-        let mut recognition = crate::autotag::AudioRecognition {
-            provider: "songrec".into(),
-            title: track.title.clone(),
-            artist: track.artist.clone(),
-            isrc: Some(code.into()),
-            shazam_id: None,
-            excerpt_count: 2,
-            agreeing_identifiers: crate::recording_identity::RecognitionIdentifiers {
-                isrc: Some(code.into()),
-                ..Default::default()
-            },
-        };
-        assert!(matches!(
-            crate::download_verification::recognized_identifier_link(&store, &track, &recognition),
-            Some(crate::download_verification::IdentifierLink::VerifiedCatalogRecording { .. })
-        ));
-        recognition.agreeing_identifiers.isrc = None;
-        assert_eq!(
-            crate::download_verification::recognized_identifier_link(&store, &track, &recognition),
-            None
-        );
     }
 
     #[test]
     fn actual_cached_release_parser_round_trips_exact_occurrence_and_rejects_forged_coordinates() {
         let release: Value = serde_json::from_str(include_str!(
-            "../fixtures/musicbrainz-release-4f7f6950.json"
+            "../../../src-tauri/fixtures/musicbrainz-release-4f7f6950.json"
         ))
         .unwrap();
         let mut parsed = crate::artists::parse_musicbrainz_release_tracks(
@@ -3380,7 +3361,7 @@ mod tests {
         let (_directory, store) = cached_store(&release, None);
         assert!(cached_verified_artist_alias_tracks(&store, &fixture_track()).is_empty());
         let dir = tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("empty.sqlite")).unwrap();
+        let store = crate::test_support::open_store(&dir.path().join("empty.sqlite")).unwrap();
         assert!(cached_verified_artist_alias_tracks(&store, &fixture_track()).is_empty());
     }
     fn spotify_context_fixture_track() -> Track {
@@ -3444,7 +3425,7 @@ mod tests {
     fn exact_recording_and_ordered_artist_url_relations_enable_scoped_alias() {
         let directory = tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("cache.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("cache.sqlite")).unwrap();
         let mut track = spotify_artist_credit_track();
         // The recording's trusted ISRC may enrich a row that did not contain
         // one, without mutating the saved row itself.
@@ -3517,7 +3498,7 @@ mod tests {
     fn provider_artist_mappings_are_reusable_and_require_every_unique_credit() {
         let directory = tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("artists.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("artists.sqlite")).unwrap();
         let source = spotify_artist_credit_track();
         store.save_track(&source).unwrap();
         let (_, profile_a, profile_b) = recording_credit_fixture();
@@ -3559,7 +3540,7 @@ mod tests {
     fn exact_request_scoped_provider_credits_work_without_a_saved_row() {
         let directory = tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("artists.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("artists.sqlite")).unwrap();
         let fresh_exact = spotify_artist_credit_track();
         let mut source = fresh_exact.clone();
         source.provenance = json!({"artistCredits":[
@@ -3717,7 +3698,7 @@ mod tests {
     fn url_only_canonical_names_require_complete_ordered_credit_set() {
         let directory = tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("artists.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("artists.sqlite")).unwrap();
         let source = spotify_artist_credit_track();
         store.save_track(&source).unwrap();
         let namespace = "artists.alias-discovery.provider-artist.v1";
@@ -3755,7 +3736,7 @@ mod tests {
         use crate::recording_match::{MatchAction, MatchLevel, MatchStage};
         let directory = tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("aliases.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("aliases.sqlite")).unwrap();
         let mut track = spotify_artist_credit_track();
         track.artist = "Quantic, Nidia Gongora".into();
         track.title = "Amor en Francia".into();
@@ -3838,7 +3819,7 @@ mod tests {
     fn independent_isrc_fallback_retains_conflict_guard_without_enriching_track() {
         let directory = tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("fallback.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("fallback.sqlite")).unwrap();
         let mut source = spotify_artist_credit_track();
         source.isrc = None;
         store.save_track(&source).unwrap();
@@ -3869,7 +3850,7 @@ mod tests {
     #[test]
     fn generic_isrc_proof_retains_conflict_guard_and_all_source_fields() {
         let directory = tempdir().unwrap();
-        let store = crate::storage_open::open_store(&directory.path().join("generic-guard.sqlite"))
+        let store = crate::test_support::open_store(&directory.path().join("generic-guard.sqlite"))
             .unwrap();
         let source = Track {
             id: "beatport:123".into(),
@@ -3915,7 +3896,7 @@ mod tests {
     fn retained_hydration_preserves_original_fields_and_enrichment_proof() {
         let directory = tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("hydration.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("hydration.sqlite")).unwrap();
         let mut hydrated = spotify_artist_credit_track();
         hydrated.isrc = None;
         let mut original = hydrated.clone();
@@ -3986,7 +3967,7 @@ mod tests {
     fn recording_credit_crosswalk_rejects_incomplete_or_conflicting_source_identity() {
         let directory = tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("cache.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("cache.sqlite")).unwrap();
         let track = spotify_artist_credit_track();
         store.save_track(&track).unwrap();
         let (recording, profile_a, profile_b) = recording_credit_fixture();
@@ -4088,7 +4069,7 @@ mod tests {
     fn recording_credit_crosswalk_rejects_forged_or_stale_cache_context() {
         let directory = tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("cache.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("cache.sqlite")).unwrap();
         let track = spotify_artist_credit_track();
         store.save_track(&track).unwrap();
         let (recording, profile_a, profile_b) = recording_credit_fixture();

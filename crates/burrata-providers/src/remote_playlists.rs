@@ -3,14 +3,13 @@
 //! Provider credentials remain in the browser tab. This module only sends operations from the
 //! fixed `BrowserBridge` allowlist and stores playlist snapshots plus app owned working copies.
 use crate::{
-    browser_bridge::{
-        expand_playlist_occurrences, validate_snapshot, BrowserEntry, BrowserSnapshot,
-        ProviderTransport,
-    },
+    browser_snapshot::validate_snapshot,
     models::{Chart, Track},
+    provider_transport::ProviderTransport,
     storage::Store,
 };
 use base64::Engine;
+use burrata_core::browser_import::{expand_playlist_occurrences, BrowserEntry, BrowserSnapshot};
 use futures_util::StreamExt;
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
@@ -26,7 +25,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, String>;
 
-pub(crate) const SPOTIFY_RATE_LIMITED_MESSAGE: &str =
+pub const SPOTIFY_RATE_LIMITED_MESSAGE: &str =
     "Spotify is rate limiting requests; try again shortly";
 const SPOTIFY_RATE_LIMIT_DEFAULT_SECS: u64 = 30;
 const SPOTIFY_RATE_LIMIT_MAX_SECS: u64 = 3600;
@@ -65,7 +64,7 @@ fn note_spotify_catalog_rate_limit(error: String) -> String {
 }
 
 /// Time left before exact Spotify catalog lookups may be sent again.
-pub(crate) fn spotify_catalog_rate_limit_remaining() -> Option<std::time::Duration> {
+pub fn spotify_catalog_rate_limit_remaining() -> Option<std::time::Duration> {
     let mut current = SPOTIFY_CATALOG_RATE_LIMIT_UNTIL.lock().ok()?;
     let remaining = (*current)?.saturating_duration_since(std::time::Instant::now());
     if remaining.is_zero() {
@@ -76,7 +75,7 @@ pub(crate) fn spotify_catalog_rate_limit_remaining() -> Option<std::time::Durati
 }
 
 /// User-facing reason when a Spotify track could not be read while rate limited.
-pub(crate) fn spotify_rate_limited_reason() -> Option<String> {
+pub fn spotify_rate_limited_reason() -> Option<String> {
     spotify_catalog_rate_limit_remaining().map(|remaining| {
         format!(
             "{SPOTIFY_RATE_LIMITED_MESSAGE} (about {} seconds)",
@@ -86,19 +85,19 @@ pub(crate) fn spotify_rate_limited_reason() -> Option<String> {
 }
 
 const ALIAS_HYDRATION_CACHE: &str = "artists.spotify-alias-hydration.v1";
-pub(crate) fn alias_hydration_identity(track: &Track) -> Value {
+pub fn alias_hydration_identity(track: &Track) -> Value {
     json!({"id":track.id,"provider":track.provider,"providerId":track.provider_id,"sourceUrl":track.source_url,
         "title":track.title,"artist":track.artist,"album":track.album,"albumArtist":track.album_artist,
         "duration":track.duration_seconds,"isrc":track.isrc,"version":track.version,"range":track.playback_range})
 }
-pub(crate) fn alias_hydration_key(track: &Track) -> Result<String> {
+pub fn alias_hydration_key(track: &Track) -> Result<String> {
     let bytes = serde_json::to_vec(&alias_hydration_identity(track)).map_err(|e| e.to_string())?;
     Ok(Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect())
 }
-pub(crate) fn spotify_navigation_catalog<'a>(
+pub fn spotify_navigation_catalog<'a>(
     catalog: &'a Value,
     track_id: &str,
     artist_name: &str,
@@ -296,7 +295,7 @@ fn alias_hydration_cache_is_fresh(payload: &Value, now: i64) -> bool {
 
 /// Hydrated evidence is usable only during its 30-day freshness window.
 /// Retained cache rows stay on disk after expiry but cannot authorize reads.
-pub(crate) fn read_alias_hydrated_track<R: crate::storage::CachedProviderRead + ?Sized>(
+pub fn read_alias_hydrated_track<R: crate::storage::CachedProviderRead + ?Sized>(
     reader: &R,
     original: &Track,
 ) -> Option<Track> {
@@ -318,14 +317,14 @@ const VERIFIED_SPOTIFY_TRACK_CONTEXT_TTL_SECS: u64 = 6 * 60 * 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct VerifiedSpotifyTrackContext {
+pub struct VerifiedSpotifyTrackContext {
     version: u8,
     status: String,
-    pub(crate) track_id: String,
-    pub(crate) album_id: String,
-    pub(crate) title: String,
-    pub(crate) artist: String,
-    pub(crate) duration_ms: Option<u64>,
+    pub track_id: String,
+    pub album_id: String,
+    pub title: String,
+    pub artist: String,
+    pub duration_ms: Option<u64>,
     account_id_hash: String,
 }
 
@@ -350,7 +349,7 @@ fn valid_cached_spotify_context(value: &VerifiedSpotifyTrackContext, track_id: &
 
 /// Read an exact, recently prepared provider track→album context. This cache is
 /// written only after exact getTrack, complete album, and MusicBrainz verification.
-pub(crate) fn read_verified_spotify_track_context(
+pub fn read_verified_spotify_track_context(
     store: &Store,
     track_id: &str,
 ) -> Option<VerifiedSpotifyTrackContext> {
@@ -436,7 +435,7 @@ where
     }
     tokio::select! {
         biased;
-        _ = crate::playback_sources::wait_for_cancellation(cancel) => {
+        _ = crate::playback_util::wait_for_cancellation(cancel) => {
             Err("Spotify recording verification was canceled".into())
         }
         result = tokio::time::timeout_at(deadline, future) => {
@@ -711,7 +710,14 @@ pub struct RemotePlaylistService {
     track_match_candidates: Arc<Mutex<HashMap<String, CachedTrackMatch>>>,
     preview_apply_claims: Arc<Mutex<HashSet<String>>>,
     change_notifier: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
+    /// Runs import jobs on the host runtime; falls back to the ambient tokio runtime.
+    task_spawner: Arc<Mutex<Option<TaskSpawner>>>,
 }
+
+/// Starts a detached background task on the host's async runtime.
+pub type TaskSpawner = Arc<
+    dyn Fn(std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>) + Send + Sync,
+>;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -825,7 +831,7 @@ struct RemoteEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     channel_name: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    artist_credits: Vec<crate::browser_bridge::BrowserArtistCredit>,
+    artist_credits: Vec<burrata_core::browser_import::BrowserArtistCredit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     album_browse_id: Option<String>,
     album: Option<String>,
@@ -929,7 +935,7 @@ pub struct SpotifyProfileResponseShape {
 }
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum SpotifyProfileResponseMode {
+pub enum SpotifyProfileResponseMode {
     Paged,
     Summary,
 }
@@ -971,7 +977,7 @@ struct SpotifyProfileWireField {
 }
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct SpotifyProfileInspectionRequest {
+pub struct SpotifyProfileInspectionRequest {
     pub owner_id: String,
     pub offset: Option<u32>,
     pub limit: Option<u8>,
@@ -979,10 +985,10 @@ pub(crate) struct SpotifyProfileInspectionRequest {
     pub playlist_limit: Option<u16>,
 }
 impl SpotifyProfileInspectionRequest {
-    pub(crate) fn summary_mode(&self) -> bool {
+    pub fn summary_mode(&self) -> bool {
         self.mode == Some(SpotifyProfileResponseMode::Summary)
     }
-    pub(crate) fn summary_limit(&self) -> Result<u16> {
+    pub fn summary_limit(&self) -> Result<u16> {
         if !self.summary_mode() || self.offset.is_some() || self.limit.is_some() {
             return Err("Spotify profile summary bounds are invalid".into());
         }
@@ -992,7 +998,7 @@ impl SpotifyProfileInspectionRequest {
         }
         Ok(limit)
     }
-    pub(crate) fn page_bounds(&self) -> Result<(u32, u8)> {
+    pub fn page_bounds(&self) -> Result<(u32, u8)> {
         if self.summary_mode() || self.playlist_limit.is_some() {
             return Err("Spotify profile inspection page bounds are invalid".into());
         }
@@ -1003,7 +1009,7 @@ impl SpotifyProfileInspectionRequest {
         }
         Ok((offset, limit))
     }
-    pub(crate) fn normalized_owner_id(&self) -> Result<String> {
+    pub fn normalized_owner_id(&self) -> Result<String> {
         let invalid = || "Spotify profile inspection owner is invalid".to_owned();
         if self.owner_id.is_empty()
             || self.owner_id.len() > 2048
@@ -1159,12 +1165,12 @@ struct SpotifyArtistRowChecks {
 }
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct SpotifyArtistInspectionRequest {
+pub struct SpotifyArtistInspectionRequest {
     pub artist_id: String,
     pub cursor: Option<String>,
 }
 impl SpotifyArtistInspectionRequest {
-    pub(crate) fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if !valid_spotify_id(&self.artist_id) {
             return Err("Spotify artist inspection request is invalid".into());
         }
@@ -1462,13 +1468,13 @@ struct YouTubeAppendTargets {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct YouTubePlaylistInspectionRequest {
+pub struct YouTubePlaylistInspectionRequest {
     pub playlist_id: String,
     pub cursor: Option<String>,
 }
 
 impl YouTubePlaylistInspectionRequest {
-    pub(crate) fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         let normalized = normalize_playlist_reference("youtube", &self.playlist_id)
             .map_err(|_| "YouTube inspection playlist ID is invalid".to_owned())?;
         if normalized != self.playlist_id
@@ -1682,7 +1688,7 @@ pub struct RemoteArtistTracksPage {
     pub total: Option<usize>,
 }
 
-pub(crate) fn parse_spotify_recording_context(value: &Value) -> Result<Option<Value>> {
+pub fn parse_spotify_recording_context(value: &Value) -> Result<Option<Value>> {
     let Some(context) = value.get("recordingContext") else {
         return Ok(None);
     };
@@ -2097,6 +2103,7 @@ impl RemotePlaylistService {
             track_match_candidates: Arc::new(Mutex::new(HashMap::new())),
             preview_apply_claims: Arc::new(Mutex::new(HashSet::new())),
             change_notifier: Arc::new(Mutex::new(None)),
+            task_spawner: Arc::new(Mutex::new(None)),
         }
     }
     fn claim_preview_apply(&self, binding_id: &str) -> Result<PreviewApplyClaim> {
@@ -2115,6 +2122,12 @@ impl RemotePlaylistService {
             claims: self.preview_apply_claims.clone(),
         })
     }
+    pub fn set_task_spawner(&self, spawner: TaskSpawner) {
+        if let Ok(mut current) = self.task_spawner.lock() {
+            *current = Some(spawner);
+        }
+    }
+
     pub fn set_change_notifier(&self, notifier: Arc<dyn Fn() + Send + Sync>) {
         if let Ok(mut current) = self.change_notifier.lock() {
             *current = Some(notifier);
@@ -2287,7 +2300,7 @@ impl RemotePlaylistService {
             },
         })
     }
-    pub(crate) fn restore_connection(&self, provider: &str) -> Result<()> {
+    pub fn restore_connection(&self, provider: &str) -> Result<()> {
         validate_provider(provider)?;
         let mut state = self.load_state()?;
         if state.forgotten_providers.remove(provider) {
@@ -2634,10 +2647,7 @@ impl RemotePlaylistService {
         })
     }
 
-    pub(crate) async fn navigation_artist_search(
-        &self,
-        query: &str,
-    ) -> Result<Vec<RemoteSpotifyArtist>> {
+    pub async fn navigation_artist_search(&self, query: &str) -> Result<Vec<RemoteSpotifyArtist>> {
         if let Some(error) = spotify_catalog_rate_limit_remaining().map(spotify_rate_limited_error)
         {
             return Err(error);
@@ -2662,10 +2672,7 @@ impl RemotePlaylistService {
             .collect()
     }
 
-    pub(crate) async fn navigation_artist_releases(
-        &self,
-        id: &str,
-    ) -> Result<Vec<RemoteSpotifyAlbum>> {
+    pub async fn navigation_artist_releases(&self, id: &str) -> Result<Vec<RemoteSpotifyAlbum>> {
         if !valid_spotify_id(id) {
             return Err("Spotify artist ID is invalid".into());
         }
@@ -3229,7 +3236,7 @@ impl RemotePlaylistService {
     }
 
     /// Hydrate provider identity into a retained sidecar, preserving every saved tag.
-    pub(crate) async fn prepare_alias_track(
+    pub async fn prepare_alias_track(
         &self,
         original: &Track,
         cancel: tokio::sync::watch::Receiver<bool>,
@@ -3239,12 +3246,12 @@ impl RemotePlaylistService {
             .await
     }
 
-    pub(crate) async fn prepare_alias_track_traced(
+    pub async fn prepare_alias_track_traced(
         &self,
         original: &Track,
         cancel: tokio::sync::watch::Receiver<bool>,
         deadline: tokio::time::Instant,
-        trace: &crate::playback_sources::SourceTrace,
+        trace: &dyn crate::trace_sink::SourceTraceSink,
     ) -> Result<Track> {
         self.prepare_alias_track_inner(original, cancel, deadline, Some(trace))
             .await
@@ -3255,7 +3262,7 @@ impl RemotePlaylistService {
         original: &Track,
         cancel: tokio::sync::watch::Receiver<bool>,
         deadline: tokio::time::Instant,
-        trace: Option<&crate::playback_sources::SourceTrace>,
+        trace: Option<&dyn crate::trace_sink::SourceTraceSink>,
     ) -> Result<Track> {
         let cached_hydration = read_alias_hydrated_track(&self.store, original);
         // Cached hydration is sufficient for ordinary saved-track alias
@@ -3449,19 +3456,17 @@ impl RemotePlaylistService {
     /// writing catalog metadata back to the user's library. Legacy rows may
     /// first receive an ephemeral exact-ID catalog sidecar, but every saved
     /// identity field must agree before the role operation is issued.
-    pub(crate) async fn read_spotify_track_role_context(
+    pub async fn read_spotify_track_role_context(
         &self,
         request: &Track,
         deadline: tokio::time::Instant,
         cancel: tokio::sync::watch::Receiver<bool>,
     ) -> std::result::Result<
-        crate::playback_sources::spotify_role_context::SpotifyTrackRoleContext,
-        crate::playback_sources::spotify_role_diagnostics::RoleLookupFailure,
+        burrata_core::spotify_role_context::SpotifyTrackRoleContext,
+        crate::spotify_role_diagnostics::RoleLookupFailure,
     > {
-        use crate::playback_sources::spotify_role_diagnostics::RoleLookupFailure as Failure;
-        if !crate::playback_sources::spotify_role_context::request_is_unmodified_exact_spotify_track(
-            request,
-        ) {
+        use crate::spotify_role_diagnostics::RoleLookupFailure as Failure;
+        if !burrata_core::spotify_role_context::request_is_unmodified_exact_spotify_track(request) {
             return Err(Failure::RequestRejected);
         }
         let account =
@@ -3511,18 +3516,18 @@ impl RemotePlaylistService {
                     .and_then(Value::as_f64)
                     .ok_or(Failure::SearchResult)?;
                 let saved_duration = request.duration_seconds.ok_or(Failure::RequestRejected)?;
-                if !crate::playback_sources::spotify_role_context::saved_duration_agrees_with_precise_catalog(
-                saved_duration,
-                provider_duration,
-            ) {
-                return Err(Failure::CatalogIdentity);
-            }
+                if !burrata_core::spotify_role_context::saved_duration_agrees_with_precise_catalog(
+                    saved_duration,
+                    provider_duration,
+                ) {
+                    return Err(Failure::CatalogIdentity);
+                }
                 let mut provider_duration_lookup = request.clone();
                 provider_duration_lookup.duration_seconds = Some(provider_duration);
                 exact_alias_search_track(&provider_duration_lookup, &response, &account.id)
                     .map_err(|_| Failure::CatalogIdentity)?
             };
-        if !crate::playback_sources::spotify_role_context::request_matches_catalog(
+        if !burrata_core::spotify_role_context::request_matches_catalog(
             request,
             &verified_catalog_track,
         ) {
@@ -3561,7 +3566,7 @@ impl RemotePlaylistService {
         if current.id != account.id {
             return Err(Failure::AccountChanged);
         }
-        crate::playback_sources::spotify_role_context::SpotifyTrackRoleContext::from_operation_for_request(
+        burrata_core::spotify_role_context::SpotifyTrackRoleContext::from_operation_for_request(
             request,
             &verified_catalog_track,
             &response,
@@ -3886,7 +3891,12 @@ impl RemotePlaylistService {
         let service = self.clone();
         let id = job_id.clone();
         let provider = provider.to_owned();
-        tauri::async_runtime::spawn(async move {
+        let spawner = self
+            .task_spawner
+            .lock()
+            .ok()
+            .and_then(|current| current.clone());
+        let task = async move {
             service.set_job_state(&id, "running");
             for playlist_id in playlist_ids {
                 if cancel.load(Ordering::SeqCst) {
@@ -3926,7 +3936,13 @@ impl RemotePlaylistService {
             if let Ok(mut cancel_map) = service.cancel.lock() {
                 cancel_map.remove(&id);
             }
-        });
+        };
+        match spawner {
+            Some(spawn) => spawn(Box::pin(task)),
+            None => {
+                tokio::spawn(task);
+            }
+        }
         Ok(status)
     }
     pub fn import_job_status(&self, job_id: &str) -> Result<RemotePlaylistJobStatus> {
@@ -6540,7 +6556,7 @@ fn supported_search_kind(provider: &str, kind: &str) -> bool {
         _ => false,
     }
 }
-pub(crate) fn normalize_catalog_item(row: &Value, provider: &str, kind: &str) -> Result<Value> {
+pub fn normalize_catalog_item(row: &Value, provider: &str, kind: &str) -> Result<Value> {
     let id_max = if provider == "spotify" && kind == "profile" {
         256
     } else {
@@ -7256,7 +7272,7 @@ fn parse_browse_tracks(entries: &[Value], provider: &str, page_key: &str) -> Res
 fn explicit_remote_artist_credits(
     value: &Value,
     provider: &str,
-) -> Option<Vec<crate::browser_bridge::BrowserArtistCredit>> {
+) -> Option<Vec<burrata_core::browser_import::BrowserArtistCredit>> {
     let rows = value
         .get("artistCredits")
         .or_else(|| value.get("artistRefs"))?
@@ -7284,7 +7300,7 @@ fn explicit_remote_artist_credits(
                 (id, None) => id,
                 (None, Some(_)) => None,
             };
-            Some(crate::browser_bridge::BrowserArtistCredit {
+            Some(burrata_core::browser_import::BrowserArtistCredit {
                 name: name.to_owned(),
                 role: row.get("role").and_then(Value::as_str).map(str::to_owned),
                 provider_id,
@@ -8296,7 +8312,7 @@ mod tests {
     async fn playlist_browse_uses_thirty_and_preserves_cursor_and_occurrences() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap());
         let transport = Arc::new(BrowseFixtureTransport {
             calls: Mutex::new(Vec::new()),
             gapped_album_page: false,
@@ -8336,7 +8352,7 @@ mod tests {
     async fn album_browse_keeps_duplicate_recordings_as_distinct_global_occurrences() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap());
         let transport = Arc::new(BrowseFixtureTransport {
             calls: Mutex::new(Vec::new()),
             gapped_album_page: false,
@@ -8416,7 +8432,7 @@ mod tests {
     async fn album_browse_preserves_raw_positions_across_filtered_duplicate_pages() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap());
         let transport = Arc::new(BrowseFixtureTransport {
             calls: Mutex::new(Vec::new()),
             gapped_album_page: true,
@@ -8453,7 +8469,7 @@ mod tests {
     async fn album_browse_rejects_invalid_explicit_source_positions() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap());
         let transport = Arc::new(BrowseFixtureTransport {
             calls: Mutex::new(Vec::new()),
             gapped_album_page: false,
@@ -8578,7 +8594,7 @@ mod tests {
     ) {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap());
         let transport = Arc::new(DurationFixtureTransport {
             status_account: Mutex::new(account.into()),
             search_account: Mutex::new(account.into()),
@@ -8884,7 +8900,7 @@ mod tests {
     ) {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap());
         let collection = store
             .create_collection("YouTube fixture working copy")
             .unwrap();
@@ -9249,7 +9265,7 @@ mod tests {
     async fn concurrent_youtube_apply_entrypoint_dispatches_exactly_one_mutation() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap());
         let collection = store.create_collection("Concurrent fixture").unwrap();
         let transport = Arc::new(BlockingYouTubeApplyTransport {
             get_playlist_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -9613,7 +9629,7 @@ mod tests {
     async fn explicit_public_duration_repair_runs_without_account_and_uses_guarded_store_fill() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap());
         let found_id = "0Kvqc2zK0UKPTK6pAgyv1v";
         let absent_id = "1234567890123456789012";
         for id in [found_id, absent_id] {
@@ -9681,7 +9697,7 @@ mod tests {
     async fn verified_unavailable_track_is_terminal_and_advances_public_cursor() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap());
         let id = "0Kvqc2zK0UKPTK6pAgyv1v";
         store
             .save_track(&Track {
@@ -9739,7 +9755,7 @@ mod tests {
     async fn changed_embed_schema_stops_without_advancing_public_cursor() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap());
         let id = "0Kvqc2zK0UKPTK6pAgyv1v";
         store
             .save_track(&Track {
@@ -9789,7 +9805,7 @@ mod tests {
     async fn explicit_public_duration_repair_stops_a_rate_limited_chunk_without_cursor_advance() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap());
         let ids = (0..10)
             .map(|index| format!("{index:022}"))
             .collect::<Vec<_>>();
@@ -9847,7 +9863,7 @@ mod tests {
     async fn dropping_public_repair_future_releases_its_generation() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap());
         let id = "0Kvqc2zK0UKPTK6pAgyv1v";
         store
             .save_track(&Track {
@@ -9955,7 +9971,7 @@ mod tests {
     async fn explicit_public_duration_repair_cancels_inflight_read_and_does_not_commit() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap());
         let id = "0Kvqc2zK0UKPTK6pAgyv1v";
         store
             .save_track(&Track {
@@ -10705,7 +10721,7 @@ mod tests {
     async fn existing_duration_backfill_cancellation_drops_an_in_flight_provider_read() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap());
         let id = "1234567890123456789012";
         store
             .save_track(&Track {
@@ -12617,9 +12633,10 @@ mod spotify_album_hint_crosswalk_tests {
                     }
                 })),
                 "getAlbumTracks" => {
-                    let source: Value =
-                        serde_json::from_str(include_str!("../fixtures/spotify-album.json"))
-                            .map_err(|_| "fixture invalid".to_owned())?;
+                    let source: Value = serde_json::from_str(include_str!(
+                        "../../../src-tauri/fixtures/spotify-album.json"
+                    ))
+                    .map_err(|_| "fixture invalid".to_owned())?;
                     let include_target = *self.include_target.lock().unwrap();
                     let mut items = source["tracks"]
                         .as_array()
@@ -12672,10 +12689,14 @@ mod spotify_album_hint_crosswalk_tests {
     }
 
     fn preseed_musicbrainz(store: &Store) {
-        let relations: Value =
-            serde_json::from_str(include_str!("../fixtures/mb-url-relations.json")).unwrap();
-        let release: Value =
-            serde_json::from_str(include_str!("../fixtures/mb-release-public.json")).unwrap();
+        let relations: Value = serde_json::from_str(include_str!(
+            "../../../src-tauri/fixtures/mb-url-relations.json"
+        ))
+        .unwrap();
+        let release: Value = serde_json::from_str(include_str!(
+            "../../../src-tauri/fixtures/mb-release-public.json"
+        ))
+        .unwrap();
         store
             .set_provider_cache(
                 "artists.spotify-album-crosswalk.musicbrainz-url",
@@ -12709,7 +12730,7 @@ mod spotify_album_hint_crosswalk_tests {
     async fn album_hint_is_only_a_locator_and_missing_target_invalidation_is_album_scoped() {
         let temp = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&temp.path().join("hint-crosswalk.sqlite")).unwrap(),
+            crate::test_support::open_store(&temp.path().join("hint-crosswalk.sqlite")).unwrap(),
         );
         preseed_musicbrainz(&store);
         let transport = Arc::new(HintCrosswalkTransport {
@@ -12799,7 +12820,7 @@ mod spotify_album_hint_crosswalk_tests {
 #[cfg(test)]
 mod alias_hydration_tests {
     use super::*;
-    use crate::browser_bridge::ProviderTransport;
+    use crate::provider_transport::ProviderTransport;
 
     struct AliasHydrationFixtureTransport {
         calls: Mutex<Vec<String>>,
@@ -12905,7 +12926,7 @@ mod alias_hydration_tests {
     fn retained_expired_alias_hydration_is_not_returned_or_deleted() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("expired-alias-cache.sqlite"))
+            crate::test_support::open_store(&directory.path().join("expired-alias-cache.sqlite"))
                 .unwrap();
         let original = provider_track();
         let payload = json!({
@@ -13016,7 +13037,7 @@ mod alias_hydration_tests {
     async fn cached_alias_hydration_does_not_fill_fresh_exact_refresh_slot() {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("alias-cache.sqlite")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("alias-cache.sqlite")).unwrap(),
         );
         let original = provider_track();
         let hydrated = original.clone();
@@ -13038,7 +13059,7 @@ mod alias_hydration_tests {
             exact_lookup_succeeds: false,
         });
         let service = RemotePlaylistService::new(store, transport.clone());
-        let trace = crate::playback_sources::SourceTrace::new(None, None, None);
+        let trace = crate::test_support::RecordingTrace::default();
         let (_stop, cancel) = tokio::sync::watch::channel(false);
         let result = service
             .prepare_alias_track_traced(
@@ -13063,7 +13084,7 @@ mod alias_hydration_tests {
     ) {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("alias-cache.sqlite")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("alias-cache.sqlite")).unwrap(),
         );
         let original = unsaved_structured_request();
         let hydrated = provider_track();
@@ -13086,7 +13107,7 @@ mod alias_hydration_tests {
         let service = RemotePlaylistService::new(store.clone(), transport.clone());
         let mut traces = Vec::new();
         for _ in 0..2 {
-            let trace = crate::playback_sources::SourceTrace::new(None, None, None);
+            let trace = crate::test_support::RecordingTrace::default();
             let (_stop, cancel) = tokio::sync::watch::channel(false);
             let result = service
                 .prepare_alias_track_traced(
@@ -13128,7 +13149,7 @@ mod alias_hydration_tests {
     async fn exact_id_search_fallback_does_not_fill_fresh_exact_refresh_slot() {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("alias-search.sqlite")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("alias-search.sqlite")).unwrap(),
         );
         let original = unsaved_structured_request();
         let transport = Arc::new(AliasHydrationFixtureTransport {
@@ -13136,7 +13157,7 @@ mod alias_hydration_tests {
             exact_lookup_succeeds: false,
         });
         let service = RemotePlaylistService::new(store, transport.clone());
-        let trace = crate::playback_sources::SourceTrace::new(None, None, None);
+        let trace = crate::test_support::RecordingTrace::default();
         let (_stop, cancel) = tokio::sync::watch::channel(false);
         let result = service
             .prepare_alias_track_traced(
@@ -13165,11 +13186,11 @@ mod alias_hydration_tests {
 }
 
 #[path = "catalog_duration_proof.rs"]
-pub(crate) mod catalog_duration_proof;
-pub(crate) use catalog_duration_proof::PreparedCatalogDuration;
+pub mod catalog_duration_proof;
+pub use catalog_duration_proof::PreparedCatalogDuration;
 
 #[path = "spotify_release_evidence.rs"]
-pub(crate) mod spotify_release_evidence;
+pub mod spotify_release_evidence;
 
 #[cfg(test)]
 mod spotify_rate_limit_tests {

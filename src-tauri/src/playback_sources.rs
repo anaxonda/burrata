@@ -23,8 +23,7 @@ mod musicbrainz_video_link;
 mod policy_matching;
 #[path = "providers/identity/spotify_role_context.rs"]
 pub(crate) mod spotify_role_context;
-#[path = "spotify_role_diagnostics.rs"]
-pub(crate) mod spotify_role_diagnostics;
+pub(crate) use burrata_providers::spotify_role_diagnostics;
 
 pub(crate) const SOURCE_NO_RESULTS: &str = "No audio results were returned by the available providers. Open the catalog source or choose another source.";
 pub(crate) const SOURCE_IDENTITY_REJECTED: &str = "Audio results were found, but none could be verified as the requested recording and version. Open the catalog source or choose another source.";
@@ -425,6 +424,18 @@ pub(crate) struct ResolvedRejection {
 }
 
 const MAX_RESOLVED_REJECTIONS: usize = 8;
+impl burrata_providers::trace_sink::SourceTraceSink for SourceTrace {
+    fn event(&self, phase: &'static str, provider: &str, details: Value) {
+        SourceTrace::event(self, phase, provider, details)
+    }
+    fn remember_fresh_exact_catalog_track(&self, original: &Track, fresh: Track) -> bool {
+        SourceTrace::remember_fresh_exact_catalog_track(self, original, fresh)
+    }
+    fn remember_fresh_exact_alias_track(&self, original: &Track, hydrated: Track) -> bool {
+        SourceTrace::remember_fresh_exact_alias_track(self, original, hydrated)
+    }
+}
+
 impl SourceTrace {
     pub(crate) fn new(
         native_operation_id: Option<String>,
@@ -8950,7 +8961,7 @@ async fn resolve_serial(
                                 biased;
                                 _ = wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
                                 result = tokio::time::timeout(alias_budget,
-                                    crate::artist_alias_discovery::discover_spotify_canonical_credits_traced(store, track, trace.clone())) => result.ok(),
+                                    crate::artist_alias_discovery::discover_spotify_canonical_credits_traced(store, track, std::sync::Arc::new(trace.clone()))) => result.ok(),
                             };
                             trace.event("alias_canonical_lookup_end", &track.provider, json!({"durationMs":canonical_started.elapsed().as_millis(),"metadataRequests":canonical.as_ref().map(|r|r.stats.requests),"ok":canonical.as_ref().is_some_and(|r|r.result.is_ok())}));
                             if *cancel.borrow() { return Err("Cancelled".into()); }
@@ -12424,30 +12435,7 @@ fn requested_album_position(
     .then_some((album.to_owned(), crosswalk.track_position?))
 }
 
-/// Exact-position check of one candidate against its bounded YouTube Music
-/// album page (`youtube_music::album_tracks`, one complete shelf). The fresh
-/// metadata gains `youtubeMusicAlbumPosition` only when the video sits at
-/// the requested position of the requested album with the same runtime;
-/// `recording_match::fresh_same_release_evidence` reads it as album evidence.
-pub(crate) fn album_position_matches(
-    items: &[crate::youtube_music::YouTubeMusicItem],
-    video_id: &str,
-    position: u32,
-    duration: Option<f64>,
-) -> bool {
-    let Some(item) = position
-        .checked_sub(1)
-        .and_then(|index| items.get(index as usize))
-    else {
-        return false;
-    };
-    item.id == video_id
-        && items.iter().filter(|row| row.id == video_id).count() == 1
-        && match (item.duration_seconds, duration) {
-            (Some(listed), Some(actual)) => (listed - actual).abs() <= 2.,
-            _ => false,
-        }
-}
+pub(crate) use burrata_providers::youtube_music::album_position_matches;
 
 fn musicbrainz_release_request<'a>(track: &'a Track, album: &str) -> Option<(&'a str, &'a str)> {
     if crate::isrc_crosswalk::request_isrc(track).is_some()

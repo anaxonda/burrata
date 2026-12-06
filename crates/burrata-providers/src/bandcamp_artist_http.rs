@@ -1,4 +1,4 @@
-pub(crate) use burrata_core::bandcamp_url::native_artist_origin;
+pub use burrata_core::bandcamp_url::native_artist_origin;
 use reqwest::{header, redirect::Policy, Client, StatusCode};
 use std::{
     collections::HashSet,
@@ -67,7 +67,7 @@ fn allowed_destination(url: &Url, origins: &[Url]) -> bool {
 /// Fetch one public HTML page. The caller supplies an approved origin, and may
 /// add a second origin only after corroborating that both belong to one band.
 /// Run inside ProviderReadRequests so navigation can cancel the whole future.
-pub(crate) async fn fetch_public_html(url: Url, origins: &[Url]) -> Result<(Url, String), String> {
+pub async fn fetch_public_html(url: Url, origins: &[Url]) -> Result<(Url, String), String> {
     // Keep one shared slot available for playback during catalog bursts.
     let _catalog_permit = BANDCAMP_CATALOG_READS
         .acquire()
@@ -76,7 +76,7 @@ pub(crate) async fn fetch_public_html(url: Url, origins: &[Url]) -> Result<(Url,
     fetch_public_html_checked(url, origins, MAX_HTML_BYTES, |_| true).await
 }
 
-pub(crate) async fn fetch_public_track_html(url: Url) -> Result<(Url, String), String> {
+pub async fn fetch_public_track_html(url: Url) -> Result<(Url, String), String> {
     let origin = url.clone();
     fetch_public_html_checked(url, &[origin], 2 * 1024 * 1024, |page| {
         crate::bandcamp::validate_track_page_url(page.as_str()).is_ok()
@@ -106,7 +106,7 @@ async fn fetch_public_html_checked(
         if is_backing_off(&BACKOFF_UNTIL) {
             return Err("Bandcamp asked Burrata to wait before requesting another page".into());
         }
-        let addresses = crate::acquisition::public_addresses(&url).await?;
+        let addresses = crate::net_safety::resolve_public_addresses(&url).await?;
         let host = url.host_str().ok_or("Bandcamp page has no hostname")?;
         let client = Client::builder()
             .no_proxy()
@@ -187,7 +187,7 @@ async fn fetch_public_html_checked(
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) enum BandcampStreamDownloadError {
+pub enum BandcampStreamDownloadError {
     Expired,
     Failed(String),
 }
@@ -217,7 +217,7 @@ fn validate_stream_addresses(addresses: &[SocketAddr]) -> Result<(), BandcampStr
     if addresses.is_empty()
         || addresses
             .iter()
-            .any(|address| address.port() != 443 || !crate::acquisition::is_public_ip(address.ip()))
+            .any(|address| address.port() != 443 || !crate::net_safety::is_public_ip(address.ip()))
     {
         return Err("Bandcamp stream resolves to a nonpublic address".into());
     }
@@ -325,7 +325,7 @@ where
 
 /// Transfer only an immediately resolved, track-bound Bandcamp stream.
 /// The signed URL is never returned, logged, or included in an error.
-pub(crate) async fn download_stream(
+pub async fn download_stream(
     audio: &crate::bandcamp::TrackAudio,
     staging: &Path,
     cancel: watch::Receiver<bool>,
@@ -372,7 +372,7 @@ pub(crate) async fn download_stream(
                     return Err("Bandcamp stream exceeded the redirect limit".into());
                 }
                 url = stream_redirect(&url, response.headers(), &audio.provider_id)?;
-                addresses = crate::acquisition::public_addresses(&url)
+                addresses = crate::net_safety::resolve_public_addresses(&url)
                     .await
                     .map_err(|_| "Could not validate the Bandcamp stream destination")?;
                 continue;
@@ -390,7 +390,7 @@ pub(crate) async fn download_stream(
     };
     tokio::select! {
         biased;
-        _ = crate::playback_sources::wait_for_cancellation(cancel) => Err("Cancelled".into()),
+        _ = crate::playback_util::wait_for_cancellation(cancel) => Err("Cancelled".into()),
         result = tokio::time::timeout(timeout, transfer) => {
             result.unwrap_or_else(|_| Err("Bandcamp stream download timed out".into()))
         }
@@ -399,7 +399,7 @@ pub(crate) async fn download_stream(
 
 /// Shape check for a provider-supplied alias. Public DNS validation and
 /// agreement with the native Bandcamp origin are still required.
-pub(crate) fn custom_artist_origin(input: &str) -> Option<Url> {
+pub fn custom_artist_origin(input: &str) -> Option<Url> {
     if input.len() > 512 {
         return None;
     }

@@ -9,7 +9,7 @@ const TRACK_PAGE_SIZE: usize = 50;
 const MAX_ALBUM_TRACKS: usize = TRACK_PAGE_SIZE * 2;
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct IndependentAlbumEvidence {
+pub struct IndependentAlbumEvidence {
     pub id: String,
     pub title: String,
     pub label: String,
@@ -19,7 +19,7 @@ pub(crate) struct IndependentAlbumEvidence {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct IndependentAlbumTrackEvidence {
+pub struct IndependentAlbumTrackEvidence {
     pub id: String,
     pub title: String,
     pub version: Option<String>,
@@ -79,7 +79,7 @@ impl ConnectedRead<'_> {
 impl RemotePlaylistService {
     /// A successful result includes every eligible release, with every track in
     /// source order. The caller must independently establish release equivalence.
-    pub(crate) async fn find_spotify_release_candidates(
+    pub async fn find_spotify_release_candidates(
         &self,
         title: &str,
         release_date: &str,
@@ -651,7 +651,7 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let store = Arc::new(
-                crate::storage_open::open_store(&dir.path().join("release-evidence.sqlite"))
+                crate::test_support::open_store(&dir.path().join("release-evidence.sqlite"))
                     .unwrap(),
             );
             let transport = Arc::new(FixtureTransport {
@@ -690,7 +690,7 @@ mod tests {
     async fn spotify_album_evidence_stops_at_the_original_deadline_or_cancellation() {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&dir.path().join("release-evidence.sqlite")).unwrap(),
+            crate::test_support::open_store(&dir.path().join("release-evidence.sqlite")).unwrap(),
         );
         let transport = Arc::new(FixtureTransport {
             mode: "blocked",

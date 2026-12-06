@@ -19,14 +19,14 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, sync::OnceLock, time::Duration};
 
-pub(crate) const PROVIDER: &str = "youtube-music";
+pub const PROVIDER: &str = "youtube-music";
 const HOST: &str = "https://music.youtube.com";
 const ARTIST_TYPE: &str = "MUSIC_PAGE_TYPE_ARTIST";
 const ALBUM_TYPE: &str = "MUSIC_PAGE_TYPE_ALBUM";
 const DISCOGRAPHY_TYPE: &str = "MUSIC_PAGE_TYPE_ARTIST_DISCOGRAPHY";
 const SEARCH_TRACK_PARAMS: &str = "EgWKAQIIAWoKEAkQChADEAQQBQ%3D%3D";
 const SEARCH_ARTIST_PARAMS: &str = "EgWKAQIgAWoMEA4QChADEAQQCRAF";
-pub(crate) const SEARCH_ALBUM_PARAMS: &str = "EgWKAQIYAWoMEA4QChADEAQQCRAF";
+pub const SEARCH_ALBUM_PARAMS: &str = "EgWKAQIYAWoMEA4QChADEAQQCRAF";
 const SEARCH_CACHE: &str = "youtube-music.catalog-search.v1";
 const PROFILE_CACHE: &str = "youtube-music.artist-profile.v2";
 const DISCOGRAPHY_CACHE: &str = "youtube-music.discography-seed.v1";
@@ -42,11 +42,11 @@ const MAX_TRACKS: usize = 500;
 
 static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
 
-pub(crate) fn valid_artist_id(id: &str) -> bool {
+pub fn valid_artist_id(id: &str) -> bool {
     channel_id(id)
 }
 
-pub(crate) fn artist_url(id: &str) -> String {
+pub fn artist_url(id: &str) -> String {
     format!("{HOST}/channel/{id}")
 }
 
@@ -369,7 +369,7 @@ struct SearchSeed<T> {
     continuation: Option<YouTubeMusicContinuation>,
 }
 
-pub(crate) async fn search_artists(
+pub async fn search_artists(
     store: &Store,
     query: &str,
     page: u32,
@@ -387,7 +387,7 @@ pub(crate) async fn search_artists(
     .await
 }
 
-pub(crate) async fn search_albums(
+pub async fn search_albums(
     store: &Store,
     query: &str,
     page: u32,
@@ -405,7 +405,7 @@ pub(crate) async fn search_albums(
     .await
 }
 
-pub(crate) async fn search_tracks(
+pub async fn search_tracks(
     store: &Store,
     query: &str,
     page: u32,
@@ -628,7 +628,7 @@ fn top_track_cursor(store: &Store, previous: &str, seed: &TopTrackSeed) -> Optio
     Some(cursor)
 }
 
-pub(crate) async fn artist_top_tracks(
+pub async fn artist_top_tracks(
     store: &Store,
     artist: &ArtistRef,
     cursor: Option<&str>,
@@ -748,10 +748,7 @@ pub(crate) async fn artist_top_tracks(
     Ok(page)
 }
 
-pub(crate) async fn artist_profile(
-    store: &Store,
-    artist: &ArtistRef,
-) -> Result<ArtistProfile, String> {
+pub async fn artist_profile(store: &Store, artist: &ArtistRef) -> Result<ArtistProfile, String> {
     if !valid_artist_id(&artist.id) {
         return Err("Invalid YouTube Music artist identity".into());
     }
@@ -884,7 +881,7 @@ fn parse_artist_page(
     Ok((profile, seed))
 }
 
-pub(crate) async fn discography(
+pub async fn discography(
     store: &Store,
     artist: &ArtistRef,
     cursor: Option<&str>,
@@ -1110,13 +1107,13 @@ fn append_tracks(
     rows.next().is_some()
 }
 
-pub(crate) fn cached_release_tracks(store: &Store, id: &str) -> Option<Vec<Track>> {
+pub fn cached_release_tracks(store: &Store, id: &str) -> Option<Vec<Track>> {
     valid_playback_album_id(id)
         .then(|| load(store, RELEASE_CACHE, id))
         .flatten()
 }
 
-pub(crate) async fn release_tracks(
+pub async fn release_tracks(
     store: &Store,
     release: &ArtistReleaseRef,
 ) -> Result<Vec<Track>, String> {

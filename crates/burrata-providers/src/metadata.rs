@@ -823,7 +823,7 @@ mod tests {
     async fn selected_discogs_edition_keeps_edition_date_and_shows_tracklist() {
         let temp = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            crate::storage_open::open_store(&temp.path().join("metadata.sqlite")).unwrap(),
+            crate::test_support::open_store(&temp.path().join("metadata.sqlite")).unwrap(),
         );
         let service = ArtistService::new(store).unwrap();
         let track = source_track();

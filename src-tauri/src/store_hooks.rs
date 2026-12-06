@@ -10,19 +10,6 @@ use std::path::Path;
 
 pub(crate) struct AppStoreHooks;
 
-impl ArtistAliasContext for crate::artist_credit_aliases::VerifiedPlaybackArtistAliases {
-    fn tracks(&self) -> &[Track] {
-        Self::tracks(self)
-    }
-    fn matching_verified_credit_names(
-        &self,
-        source: &Track,
-        candidate_artist: &str,
-    ) -> Option<Vec<String>> {
-        Self::matching_verified_credit_names(self, source, candidate_artist)
-    }
-}
-
 impl StoreHooks for AppStoreHooks {
     fn latest_library_schema(&self) -> i64 {
         crate::backup_state::latest_library_schema()

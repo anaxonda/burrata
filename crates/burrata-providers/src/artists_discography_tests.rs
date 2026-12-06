@@ -76,7 +76,7 @@ async fn fixture_service() -> (
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(
-        crate::storage_open::open_store(&directory.path().join("artist-discography.sqlite"))
+        crate::test_support::open_store(&directory.path().join("artist-discography.sqlite"))
             .unwrap(),
     );
     let mut service = ArtistService::new(store).unwrap();
@@ -258,7 +258,7 @@ async fn canceling_cache_fill_releases_gate_for_a_fresh_retry() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(
-        crate::storage_open::open_store(&directory.path().join("artist-canceled-cache.sqlite"))
+        crate::test_support::open_store(&directory.path().join("artist-canceled-cache.sqlite"))
             .unwrap(),
     );
     let service = ArtistService::new(store).unwrap();
@@ -303,7 +303,7 @@ async fn transient_transport_timeout_retries_once_without_discarding_the_index()
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(
-        crate::storage_open::open_store(&directory.path().join("artist-timeout-retry.sqlite"))
+        crate::test_support::open_store(&directory.path().join("artist-timeout-retry.sqlite"))
             .unwrap(),
     );
     let mut service = ArtistService::new(store).unwrap();
@@ -343,7 +343,7 @@ async fn transient_transport_timeout_retries_once_without_discarding_the_index()
 async fn unavailable_new_index_keeps_fresh_cached_editions_and_a_retry_cursor() {
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(
-        crate::storage_open::open_store(&directory.path().join("cached-discography.sqlite"))
+        crate::test_support::open_store(&directory.path().join("cached-discography.sqlite"))
             .unwrap(),
     );
     store.set_provider_cache("artists.releases.musicbrainz.v2", &format!("{ARTIST_ID}:0"), &json!({

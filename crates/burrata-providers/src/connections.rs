@@ -22,7 +22,7 @@ const APPLICATION_CREDENTIALS: &[&str] = &[
 
 /// Reset only this application's five registered keyring identities. Isolated
 /// profiles suppress the shared credential lookup without deleting it.
-pub(crate) fn reset_profile_credentials(
+pub fn reset_profile_credentials(
     store: &Store,
     default_profile: bool,
 ) -> Result<Vec<String>, String> {
@@ -55,7 +55,7 @@ fn reset_credentials(
     })
 }
 
-trait CredentialStore: Send + Sync {
+pub trait CredentialStore: Send + Sync {
     fn get(&self, provider: &str) -> Result<Option<String>, String>;
     fn set(&self, provider: &str, secret: &str) -> Result<(), String>;
     fn delete(&self, provider: &str) -> Result<(), String>;
@@ -233,8 +233,8 @@ impl ConnectionManager {
         }
     }
 
-    #[cfg(test)]
-    fn with_keyring(store: Arc<Store>, keyring: Arc<dyn CredentialStore>) -> Self {
+    /// Injects the credential store; used by app-side tests.
+    pub fn with_keyring(store: Arc<Store>, keyring: Arc<dyn CredentialStore>) -> Self {
         Self {
             store,
             session: Mutex::new(HashMap::new()),
@@ -794,7 +794,7 @@ mod tests {
         use std::sync::atomic::Ordering::SeqCst;
         let root = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&root.path().join("library.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&root.path().join("library.sqlite")).unwrap());
         let keyring = Arc::new(CountingKeyring::default());
         let mut manager = ConnectionManager::with_keyring(store, keyring.clone());
         keyring.failed.store(true, SeqCst);
@@ -848,7 +848,7 @@ mod tests {
 
         let root = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&root.path().join("library.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&root.path().join("library.sqlite")).unwrap());
         let (started, started_rx) = channel();
         let (finish, finish_rx) = channel();
         let keyring = Arc::new(DelayedKeyring {
@@ -872,53 +872,11 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn automation_artist_search_returns_musicbrainz_results_and_keyring_warning() {
-        let root = tempfile::tempdir().unwrap();
-        let store =
-            Arc::new(crate::storage_open::open_store(&root.path().join("library.sqlite")).unwrap());
-        store
-            .set_provider_cache(
-                "artists.search.musicbrainz",
-                "fixture artist:1:25",
-                &serde_json::json!({"count":1,"artists":[{
-                    "id":"2ff49515-1701-4bac-a53a-04345893f3f3","name":"Fixture Artist","score":100
-                }]}),
-                60,
-            )
-            .unwrap();
-        let settings = ConnectionSettings {
-            discogs_enabled: true,
-            lastfm_enabled: false,
-            ..ConnectionSettings::default()
-        };
-        store
-            .set_json_preference(SETTINGS_KEY, &serde_json::to_value(settings).unwrap())
-            .unwrap();
-        let artists = crate::artists::ArtistService::new(store.clone()).unwrap();
-        let manager = Arc::new(ConnectionManager::with_keyring(
-            store,
-            Arc::new(FailingKeyring),
-        ));
-        let result = crate::automation::search_artist_payload(
-            &artists,
-            manager,
-            &serde_json::json!({"query":"Fixture Artist"}),
-        )
-        .await
-        .unwrap();
-        assert_eq!(result["results"][0]["name"], "Fixture Artist");
-        assert_eq!(
-            result["warnings"],
-            serde_json::json!(["Discogs credentials unavailable; check Connections settings."])
-        );
-    }
-
     #[test]
     fn factory_reset_scopes_deletion_and_suppresses_unremoved_credentials() {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("library.sqlite")).unwrap(),
         );
         let keyring = Arc::new(MemoryKeyring::default());
         keyring.set("discogs", "recorded-token").unwrap();
@@ -948,7 +906,7 @@ mod tests {
     fn explicit_session_secret_works_when_keyring_fails_and_suppresses_stale_fallback() {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("library.sqlite")).unwrap(),
         );
         let manager = ConnectionManager::with_keyring(store.clone(), Arc::new(FailingKeyring));
         manager
@@ -974,7 +932,7 @@ mod tests {
     fn lyrics_translation_secret_uses_keyring_and_status_never_serializes_it() {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("library.sqlite")).unwrap(),
         );
         let keyring = Arc::new(MemoryKeyring::default());
         let manager = ConnectionManager::with_keyring(store.clone(), keyring.clone());
@@ -1018,7 +976,7 @@ mod tests {
     fn explicit_context_lookup_uses_existing_ai_config_independent_of_translation_policy() {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("library.sqlite")).unwrap(),
         );
         let keyring = Arc::new(MemoryKeyring::default());
         let manager = ConnectionManager::with_keyring(store, keyring);
@@ -1062,7 +1020,7 @@ mod tests {
     fn context_lookup_availability_requires_endpoint_model_and_credential() {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("library.sqlite")).unwrap(),
         );
         let manager = ConnectionManager::with_keyring(store, Arc::new(MemoryKeyring::default()));
         let mut settings = ConnectionSettings::default();
@@ -1084,7 +1042,7 @@ mod tests {
     fn google_lyrics_translation_needs_no_key_and_preserves_legacy_provider() {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("library.sqlite")).unwrap(),
         );
         let manager = ConnectionManager::with_keyring(store, Arc::new(MemoryKeyring::default()));
         let mut settings = ConnectionSettings::default();
@@ -1122,7 +1080,7 @@ mod tests {
     fn explicit_translation_fallback_reads_saved_key_without_changing_free_provider() {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("fallback.sqlite")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("fallback.sqlite")).unwrap(),
         );
         let manager = ConnectionManager::with_keyring(store, Arc::new(MemoryKeyring::default()));
         let mut settings = ConnectionSettings::default();

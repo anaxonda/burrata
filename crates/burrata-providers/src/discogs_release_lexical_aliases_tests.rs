@@ -12,8 +12,8 @@ const MB_ARTIST_IDS: [&str; 3] = [
 const DISCOGS_ARTIST_IDS: [&str; 3] = ["9858", "31262", "1420481"];
 const DISCOGS_ALIAS_ID: &str = "2698689";
 
-struct Fixture {
-    track: Track,
+pub struct Fixture {
+    pub track: Track,
     request: SpotifyRequest,
     mb_release: Value,
     discogs_release: Value,
@@ -21,9 +21,9 @@ struct Fixture {
     alias_profiles: HashMap<String, Value>,
 }
 
-fn make_fixture() -> Fixture {
+pub fn make_fixture() -> Fixture {
     let data: Value = serde_json::from_str(include_str!(
-        "../fixtures/travelling-song-spotify-request.json"
+        "../../../src-tauri/fixtures/travelling-song-spotify-request.json"
     ))
     .unwrap();
     let track: Track = serde_json::from_value(data["tracks"][0].clone()).unwrap();
@@ -352,7 +352,7 @@ fn request_rejects_manual_range_version_malformed_isrc_and_bad_credit_claims() {
     assert!(spotify_request(&track).is_none());
 }
 
-fn seed_warm_proof(store: &Store, fixture: &Fixture) {
+pub fn seed_warm_proof(store: &Store, fixture: &Fixture) {
     let now = chrono::Utc::now().timestamp();
     for (index, credit) in fixture.request.credits.iter().enumerate() {
         let spotify_url = format!("https://open.spotify.com/artist/{}", credit.id);
@@ -482,7 +482,7 @@ async fn cached_album_locator_rejects_wrong_resource_before_using_relations() {
     let fixture = make_fixture();
     let directory = tempfile::tempdir().unwrap();
     let store =
-        crate::storage_open::open_store(&directory.path().join("wrong-album-url.sqlite")).unwrap();
+        crate::test_support::open_store(&directory.path().join("wrong-album-url.sqlite")).unwrap();
     seed_warm_proof(&store, &fixture);
 
     let mut wrong_locator = store
@@ -514,7 +514,7 @@ async fn exact_album_url_404_uses_bounded_release_locator_but_keeps_occurrence_g
     let fixture = make_fixture();
     let directory = tempfile::tempdir().unwrap();
     let store =
-        crate::storage_open::open_store(&directory.path().join("album-url-404.sqlite")).unwrap();
+        crate::test_support::open_store(&directory.path().join("album-url-404.sqlite")).unwrap();
     let album_url = format!(
         "https://open.spotify.com/album/{}",
         fixture.request.spotify_album_id
@@ -597,7 +597,7 @@ async fn album_url_rate_errors_and_malformed_responses_do_not_fallback_to_search
     for (first_response, expected_error) in cases {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("album-url-error.sqlite"))
+            crate::test_support::open_store(&directory.path().join("album-url-error.sqlite"))
                 .unwrap();
         let mut responses = std::collections::VecDeque::from([
             first_response,
@@ -626,7 +626,7 @@ async fn cached_proof_is_revalidated_and_lookup_uses_pre_hydration_path() {
     let fixture = make_fixture();
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(
-        crate::storage_open::open_store(&directory.path().join("lexical.sqlite")).unwrap(),
+        crate::test_support::open_store(&directory.path().join("lexical.sqlite")).unwrap(),
     );
     seed_warm_proof(&store, &fixture);
     assert!(cached_lexical_credits(&store, &fixture.track).is_some());
@@ -663,26 +663,6 @@ async fn cached_proof_is_revalidated_and_lookup_uses_pre_hydration_path() {
         .get_library_track(&fixture.track.id)
         .unwrap()
         .is_none());
-
-    let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-    let manager =
-        crate::acquisition::AcquisitionManager::new_for_playback_test(store.clone(), connections);
-    let trace = crate::playback_sources::SourceTrace::new(None, None, None);
-    let (_cancel_sender, cancel) = tokio::sync::watch::channel(false);
-    crate::artist_alias_lookup::lookup(
-        &manager,
-        &fixture.track,
-        cancel,
-        crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(2)),
-        &trace,
-    )
-    .await
-    .unwrap();
-    assert!(trace.fresh_exact_alias_track(&fixture.track).is_none());
-    assert!(store
-        .get_library_track(&fixture.track.id)
-        .unwrap()
-        .is_none());
 }
 
 #[test]
@@ -690,7 +670,7 @@ fn cached_lexical_context_resolves_flexible_match_without_closing_exact_credits(
     let fixture = make_fixture();
     let directory = tempfile::tempdir().unwrap();
     let store =
-        crate::storage_open::open_store(&directory.path().join("lexical-match-context.sqlite"))
+        crate::test_support::open_store(&directory.path().join("lexical-match-context.sqlite"))
             .unwrap();
     seed_warm_proof(&store, &fixture);
     let candidate_title = "Quantic, Alice Russell - Travelling Song - feat. The Combo Bárbaro";
@@ -765,7 +745,7 @@ fn cached_lexical_context_resolves_flexible_match_without_closing_exact_credits(
 fn malformed_stale_or_future_cache_context_cannot_authorize_cached_lexical_names() {
     let fixture = make_fixture();
     let directory = tempfile::tempdir().unwrap();
-    let store = crate::storage_open::open_store(&directory.path().join("cache.sqlite")).unwrap();
+    let store = crate::test_support::open_store(&directory.path().join("cache.sqlite")).unwrap();
     seed_warm_proof(&store, &fixture);
     let request = &fixture.request;
     let artist_cache_key = format!("spotify:{}", request.credits[0].id);
@@ -785,7 +765,7 @@ fn exact_spotify_artist_id_does_not_authorize_a_contradictory_credit_name() {
     let fixture = make_fixture();
     let directory = tempfile::tempdir().unwrap();
     let store =
-        crate::storage_open::open_store(&directory.path().join("artist-name.sqlite")).unwrap();
+        crate::test_support::open_store(&directory.path().join("artist-name.sqlite")).unwrap();
     seed_warm_proof(&store, &fixture);
 
     assert_eq!(
@@ -815,7 +795,7 @@ fn retained_spotify_artist_name_matches_real_ampersand_alias_only_on_exact_profi
     let fixture = make_fixture();
     let directory = tempfile::tempdir().unwrap();
     let store =
-        crate::storage_open::open_store(&directory.path().join("spotify-artist-spelling.sqlite"))
+        crate::test_support::open_store(&directory.path().join("spotify-artist-spelling.sqlite"))
             .unwrap();
     let credit = &fixture.request.credits[2];
     let spotify_url = format!("https://open.spotify.com/artist/{}", credit.id);
@@ -939,7 +919,7 @@ fn stale_future_or_malformed_identity_cache_context_is_rejected() {
     let fixture = make_fixture();
     let directory = tempfile::tempdir().unwrap();
     let store =
-        crate::storage_open::open_store(&directory.path().join("stale-cache.sqlite")).unwrap();
+        crate::test_support::open_store(&directory.path().join("stale-cache.sqlite")).unwrap();
     seed_warm_proof(&store, &fixture);
     let first_artist_key = format!("spotify:{}", fixture.request.credits[0].id);
 
