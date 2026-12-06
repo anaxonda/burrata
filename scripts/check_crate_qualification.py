@@ -22,9 +22,11 @@ REQUIRED_FIXTURES = {
         "playback_failure::tests::frontend_and_native_policy_share_contract",
         "track_sort_text::tests::shared_text_fixtures_match_unicode_lowercase_and_collation",
     ),
+    "store-tests.log": (
+        "track_sort_text::tests::shared_text_fixtures_match_sql_unicode_lowercase_and_collation",
+    ),
     "app-tests.log": (
         "native_output::tests::decodes_generated_wav_without_audio_device",
-        "track_sort_text::tests::shared_text_fixtures_match_sql_unicode_lowercase_and_collation",
     ),
 }
 
@@ -62,6 +64,7 @@ AUDIT_SUMMARIES = {
 
 COMMANDS = {
     "core-tests.log": ["cargo", "test", "--locked", "-p", "burrata-core"],
+    "store-tests.log": ["cargo", "test", "--locked", "-p", "burrata-store"],
     "app-tests.log": ["cargo", "test", "--locked", "-p", "burrata"],
     "matching-tests.log": [
         "cargo", "test", "--locked", "--manifest-path", "scripts/matching-audit/Cargo.toml",
