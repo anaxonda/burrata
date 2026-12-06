@@ -195,7 +195,7 @@ def seed(profile: Path, count: int, fixture_mode: str = 'catalog', grant_layout:
 
 
 def sort_projection_revision():
-    source = (ROOT / 'src-tauri/src/track_sort_sql.rs').read_text(encoding='utf-8')
+    source = (ROOT / 'crates/burrata-store/src/track_sort_sql.rs').read_text(encoding='utf-8')
     match = re.search(r'pub const AVAILABILITY_MASK_REVISION: i64 = (\d+);', source)
     if not match:
         raise RuntimeError('could not read AVAILABILITY_MASK_REVISION from track_sort_sql.rs')
