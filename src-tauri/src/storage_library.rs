@@ -951,7 +951,9 @@ impl Store {
             if albums[album].iter().any(|item| {
                 crate::recording_identity::search_fold(&item.artist)
                     == crate::recording_identity::search_fold(&track.artist)
-                    && crate::album_navigation::recording_member(track, std::slice::from_ref(item))
+                    && self
+                        .hooks
+                        .recording_member(track, std::slice::from_ref(item))
             }) {
                 saved.push(track.id.clone());
             }

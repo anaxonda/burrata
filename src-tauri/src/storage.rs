@@ -263,6 +263,7 @@ pub struct Store {
     /// briefly so back-to-back lock loops cannot starve it.
     checkpoint_pending: std::sync::atomic::AtomicBool,
     wal_path: Option<PathBuf>,
+    pub(crate) hooks: Arc<dyn burrata_store::hooks::StoreHooks>,
 }
 
 /// WAL size above which a startup checkpoint is worth running. SQLite must scan
@@ -1413,9 +1414,24 @@ impl Store {
         Self::open_observed(path, |_| {})
     }
 
+    pub fn open_with_hooks(
+        path: &Path,
+        hooks: Arc<dyn burrata_store::hooks::StoreHooks>,
+    ) -> Result<Self> {
+        Self::open_observed_with_hooks(path, |_| {}, hooks)
+    }
+
     pub(crate) fn open_observed(
         path: &Path,
+        mark: impl FnMut(crate::startup_phases::Phase),
+    ) -> Result<Self> {
+        Self::open_observed_with_hooks(path, mark, Arc::new(crate::store_hooks::AppStoreHooks))
+    }
+
+    pub(crate) fn open_observed_with_hooks(
+        path: &Path,
         mut mark: impl FnMut(crate::startup_phases::Phase),
+        hooks: Arc<dyn burrata_store::hooks::StoreHooks>,
     ) -> Result<Self> {
         let mut conn = Connection::open(path).map_err(err)?;
         crate::track_sort_text::register_sqlite(&conn)?;
@@ -1441,7 +1457,7 @@ impl Store {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(err)?;
-        if version > crate::backup_state::latest_library_schema() {
+        if version > hooks.latest_library_schema() {
             return Err("Database was created by a newer Burrata version".into());
         }
         if version == 0 {
@@ -1868,6 +1884,7 @@ impl Store {
             connection_metrics_enabled: db_wait_metrics_enabled(),
             connection_wait_metrics: ConnectionWaitMetrics::default(),
             checkpoint_pending: std::sync::atomic::AtomicBool::new(false),
+            hooks,
         };
         for mut job in store.list_unfinished_jobs()? {
             if !matches!(
@@ -2154,7 +2171,7 @@ impl Store {
     }
     pub(crate) fn minimum_profile_reader(&self) -> Result<Option<&'static str>> {
         let conn = self.lock_connection()?;
-        crate::backup_state::profile_minimum_reader(&conn)
+        self.hooks.profile_minimum_reader(&conn)
     }
 
     /// Read an exact settings key from committed state without holding the
@@ -7080,7 +7097,7 @@ impl Store {
             ) != request_fingerprint
             || asset.track.provenance["automaticExcerpt"]["requestFingerprint"].as_str()
                 != Some(request_fingerprint)
-            || !crate::compilation_excerpt::asset_proof_is_eligible_with_options(
+            || !self.hooks.asset_proof_is_eligible_with_options(
                 &asset.track,
                 &asset.track.provenance,
                 crate::recording_match::MatchLevel::Flexible,
@@ -10375,7 +10392,7 @@ impl Store {
         let mut listing_track: Track = decode(metadata_raw)?;
         let manual_value: serde_json::Value = decode(manual_raw).unwrap_or_default();
         let manual_map = manual_value.as_object();
-        if !crate::media::merge_missing_track_fields_with_overrides(
+        if !self.hooks.merge_missing_track_fields_with_overrides(
             &mut listing_track,
             merged,
             manual_map,
@@ -10405,7 +10422,7 @@ impl Store {
             SOULSEEK_REPAIR_TIME_BUDGET,
             || started.elapsed(),
         )?;
-        record_soulseek_repair_diagnostics(&report);
+        record_soulseek_repair_diagnostics(self.hooks.as_ref(), &report);
         Ok(report)
     }
 
@@ -10457,7 +10474,7 @@ impl Store {
                             provider_id: row.listing_track.provider_id.clone(),
                             ..Track::default()
                         };
-                        crate::media::merge_embedded_tags_from_path(
+                        self.hooks.merge_embedded_tags_from_path(
                             &probe_seed,
                             Path::new(&asset.path),
                             asset.duration_seconds,
@@ -10470,7 +10487,7 @@ impl Store {
                 let mut updated_assets = Vec::new();
 
                 if let Some(ref file_tags) = present_file_tags {
-                    if crate::media::merge_missing_track_fields_with_overrides(
+                    if self.hooks.merge_missing_track_fields_with_overrides(
                         &mut row.listing_track,
                         file_tags,
                         manual_map,
@@ -10479,7 +10496,7 @@ impl Store {
                         used_file_tags = true;
                     }
                     for asset in &mut row.assets {
-                        if crate::media::merge_missing_track_fields_with_overrides(
+                        if self.hooks.merge_missing_track_fields_with_overrides(
                             &mut asset.track,
                             file_tags,
                             manual_map,
@@ -10494,7 +10511,7 @@ impl Store {
                     if stored_source.duration_seconds.is_none() {
                         stored_source.duration_seconds = asset.duration_seconds;
                     }
-                    if crate::media::merge_missing_track_fields_with_overrides(
+                    if self.hooks.merge_missing_track_fields_with_overrides(
                         &mut row.listing_track,
                         &stored_source,
                         manual_map,
@@ -10693,7 +10710,7 @@ impl Store {
                     if let Ok(mut current_listing) = decode::<Track>(current_meta_raw) {
                         let manual_value: serde_json::Value =
                             decode(manual_raw).unwrap_or_default();
-                        if crate::media::merge_missing_track_fields_with_overrides(
+                        if self.hooks.merge_missing_track_fields_with_overrides(
                             &mut current_listing,
                             merged_source,
                             manual_value.as_object(),
@@ -10724,7 +10741,7 @@ impl Store {
                     if let Ok(mut current_asset) = decode::<LocalAsset>(current_asset_raw) {
                         let manual_value: serde_json::Value =
                             decode(manual_raw).unwrap_or_default();
-                        if crate::media::merge_missing_track_fields_with_overrides(
+                        if self.hooks.merge_missing_track_fields_with_overrides(
                             &mut current_asset.track,
                             &merged_asset.track,
                             manual_value.as_object(),
@@ -10776,11 +10793,14 @@ impl Store {
     }
 }
 
-fn record_soulseek_repair_diagnostics(report: &SoulseekMetadataRepairReport) {
-    if !crate::playback_diagnostics::is_enabled() {
+fn record_soulseek_repair_diagnostics(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
+    report: &SoulseekMetadataRepairReport,
+) {
+    if !hooks.diagnostics_enabled() {
         return;
     }
-    crate::playback_diagnostics::record_safe_event(serde_json::json!({
+    hooks.record_safe_event(serde_json::json!({
         "phase": "library_soulseek_metadata_repair",
         "details": {
             "scannedCount": report.scanned_count,
@@ -11121,6 +11141,27 @@ fn copy_provenance_value(target: &mut Track, key: &str, value: serde_json::Value
 mod tests {
     use super::*;
     use crate::models::Candidate;
+    #[test]
+    fn store_opens_with_noop_hooks_and_saves_and_lists_a_track() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open_with_hooks(
+            &directory.path().join("library.sqlite"),
+            Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        store
+            .save_track(&Track {
+                id: "fixture:noop".into(),
+                provider: "fixture".into(),
+                provider_id: "noop".into(),
+                artist: "Artist".into(),
+                title: "Song".into(),
+                ..Track::default()
+            })
+            .unwrap();
+        let tracks = store.list_tracks("library", None).unwrap();
+        assert!(tracks.iter().any(|track| track.id == "fixture:noop"));
+    }
     #[test]
     fn playback_settings_are_available_while_sqlite_is_busy_and_follow_committed_saves() {
         let directory = tempfile::tempdir().unwrap();

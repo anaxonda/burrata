@@ -157,6 +157,7 @@ pub(crate) use burrata_store::spotify_mb_crosswalk;
 mod staged_recognition;
 pub(crate) use burrata_store::startup_phases;
 pub mod storage;
+mod store_hooks;
 pub mod stream_analysis;
 mod subsonic;
 mod subsonic_cache;
