@@ -939,6 +939,27 @@ fn lock() -> &'static Mutex<()> {
     WRITE_LOCK.get_or_init(|| Mutex::new(()))
 }
 
+pub(crate) fn active_detection_matches(
+    observations: &[DetectedTrackObservation],
+    position: f64,
+    title: &str,
+    artist: &str,
+    detected_at_seconds: f64,
+) -> bool {
+    if !position.is_finite() || !detected_at_seconds.is_finite() {
+        return false;
+    }
+    observations
+        .iter()
+        .filter(|observation| observation.detected_at_seconds <= position)
+        .max_by(|a, b| a.detected_at_seconds.total_cmp(&b.detected_at_seconds))
+        .is_some_and(|observation| {
+            observation.title == title
+                && observation.artist == artist
+                && observation.detected_at_seconds == detected_at_seconds
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1498,5 +1519,49 @@ mod tests {
         );
         assert_eq!(policy["resources"][0]["enabled"], false);
         assert_eq!(cache["resources"][0]["key"], policy["resources"][0]["key"]);
+    }
+
+    #[test]
+    fn detected_lyrics_must_match_latest_observation_active_at_playback_position() {
+        let observation = |title: &str, at: f64| DetectedTrackObservation {
+            title: title.into(),
+            artist: "Artist".into(),
+            detected_at_seconds: at,
+            last_confirmed_at_seconds: at,
+            captured_start_seconds: at - 5.,
+            captured_end_seconds: at + 5.,
+            observed_at: "2026-10-28T00:00:00Z".into(),
+            artwork_url: None,
+            identifiers: None,
+        };
+        let observations = vec![observation("First", 10.), observation("Second", 40.)];
+        assert!(super::active_detection_matches(
+            &observations,
+            45.,
+            "Second",
+            "Artist",
+            40.
+        ));
+        assert!(!super::active_detection_matches(
+            &observations,
+            45.,
+            "First",
+            "Artist",
+            10.
+        ));
+        assert!(!super::active_detection_matches(
+            &observations,
+            35.,
+            "Second",
+            "Artist",
+            40.
+        ));
+        assert!(!super::active_detection_matches(
+            &observations,
+            f64::NAN,
+            "Second",
+            "Artist",
+            40.
+        ));
     }
 }

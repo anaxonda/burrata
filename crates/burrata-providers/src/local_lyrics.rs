@@ -4,7 +4,7 @@ use lofty::{file::TaggedFileExt, probe::Probe, tag::ItemKey};
 use std::{io::Read, path::Path};
 const MAX_BYTES: usize = 64 * 1024;
 
-pub(crate) struct LocalLyrics {
+pub struct LocalLyrics {
     pub text: String,
     pub sidecar: bool,
 }
@@ -37,7 +37,7 @@ fn sidecar(audio: &Path) -> Option<String> {
     (!text.trim().is_empty() && !text.contains('\0')).then(|| text.to_owned())
 }
 
-pub(crate) async fn read(asset: &LocalAsset) -> Option<LocalLyrics> {
+pub async fn read(asset: &LocalAsset) -> Option<LocalLyrics> {
     if !regular_canonical(Path::new(&asset.path)) {
         return None;
     }
@@ -102,7 +102,7 @@ mod tests {
         );
         let assets = root.join("assets");
         std::fs::create_dir_all(&assets).unwrap();
-        let store = crate::storage_open::open_store(&data.join("burrata.sqlite")).unwrap();
+        let store = crate::test_support::open_store(&data.join("burrata.sqlite")).unwrap();
         let mut settings = Settings::default();
         settings.music_directory = assets.to_string_lossy().into_owned();
         store.save_settings(&settings).unwrap();

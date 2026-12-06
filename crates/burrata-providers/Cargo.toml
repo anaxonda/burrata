@@ -16,7 +16,9 @@ futures-util = "0.3"
 keyring = { version = "=3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 log = "=0.4.34"
 libc = "0.2"
+lofty = "0.22"
 regex = "=1.13.1"
+same-file = "1"
 reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }
 rusqlite = { version = "0.32", features = ["bundled", "collation", "functions", "backup", "hooks"] }
 scraper = "0.22"
@@ -36,7 +38,6 @@ zbus = { version = "4.4", default-features = false, features = ["tokio"] }
 [dev-dependencies]
 # Test-only local HTTP servers; never a normal dependency.
 axum = "0.8"
-lofty = "0.22"
 tokio = { version = "1", features = ["full", "test-util"] }
 
 [features]

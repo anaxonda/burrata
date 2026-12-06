@@ -11926,6 +11926,7 @@ impl AcquisitionManager {
                     job.download_layout,
                     job.playlist_context.as_ref(),
                     &self.inner.store,
+                    &crate::key_analyzer::native(),
                 )
                 .await?;
                 let _ = crate::directory_browser::stamp_registered_asset_fingerprint(
@@ -12569,6 +12570,7 @@ impl AcquisitionManager {
                     job.download_layout,
                     job.playlist_context.as_ref(),
                     &self.inner.store,
+                    &crate::key_analyzer::native(),
                 )
                 .await?;
                 let _ = crate::directory_browser::stamp_registered_asset_fingerprint(
@@ -12662,6 +12664,7 @@ impl AcquisitionManager {
             job.download_layout,
             job.playlist_context.as_ref(),
             &self.inner.store,
+            &crate::key_analyzer::native(),
         )
         .await?;
         if matches!(job.disposition, crate::models::ReplacementDisposition::Keep) {
@@ -20828,6 +20831,7 @@ Remixer: Bugz in the Attic"
             &settings,
             "source",
             "verified-source-reuse-test",
+            &crate::key_analyzer::native(),
         )
         .await
         .unwrap();

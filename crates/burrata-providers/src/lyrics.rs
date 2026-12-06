@@ -62,7 +62,7 @@ pub struct DetectedLyricsContext {
     pub detected_at_seconds: f64,
 }
 
-pub(crate) fn detected_request(input: Option<&LyricsRequestInput>) -> Option<LyricsRequest> {
+pub fn detected_request(input: Option<&LyricsRequestInput>) -> Option<LyricsRequest> {
     let input = input.filter(|input| input.detected_track_verified)?;
     Some(LyricsRequest {
         track_name: input.track_name.clone(),
@@ -73,31 +73,10 @@ pub(crate) fn detected_request(input: Option<&LyricsRequestInput>) -> Option<Lyr
     })
 }
 
-pub(crate) fn active_detection_matches(
-    observations: &[crate::playing_track_detections::DetectedTrackObservation],
-    position: f64,
-    title: &str,
-    artist: &str,
-    detected_at_seconds: f64,
-) -> bool {
-    if !position.is_finite() || !detected_at_seconds.is_finite() {
-        return false;
-    }
-    observations
-        .iter()
-        .filter(|observation| observation.detected_at_seconds <= position)
-        .max_by(|a, b| a.detected_at_seconds.total_cmp(&b.detected_at_seconds))
-        .is_some_and(|observation| {
-            observation.title == title
-                && observation.artist == artist
-                && observation.detected_at_seconds == detected_at_seconds
-        })
-}
-
 /// Detection observations use source-absolute time. Native explicit-range
 /// snapshots expose a range-relative position; WebView publishes the source
 /// position separately from its ordinary relative player position.
-pub(crate) fn detection_playback_position(snapshot: &Value) -> Option<f64> {
+pub fn detection_playback_position(snapshot: &Value) -> Option<f64> {
     if snapshot["engine"].as_str() == Some("native") {
         let position = snapshot["position"].as_f64()?;
         let range_start = snapshot["track"]["playbackRange"]["startTime"]
@@ -161,16 +140,16 @@ pub struct LyricsResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ApiRecord {
+pub struct ApiRecord {
     // LRCLIB sends both `name` and `trackName`. `name` must remain an
     // ignored extra field, not an alias that makes serde reject duplicates.
-    pub(crate) track_name: String,
-    pub(crate) artist_name: String,
-    pub(crate) album_name: Option<String>,
-    pub(crate) duration: f64,
-    pub(crate) instrumental: bool,
-    pub(crate) synced_lyrics: Option<String>,
-    pub(crate) plain_lyrics: Option<String>,
+    pub track_name: String,
+    pub artist_name: String,
+    pub album_name: Option<String>,
+    pub duration: f64,
+    pub instrumental: bool,
+    pub synced_lyrics: Option<String>,
+    pub plain_lyrics: Option<String>,
 }
 
 #[derive(Clone)]
@@ -193,7 +172,7 @@ fn valid_text(value: &str) -> bool {
     !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
 
-pub(crate) fn request_key(request: &LyricsRequest) -> String {
+pub fn request_key(request: &LyricsRequest) -> String {
     format!(
         "{}\0{}\0{}\0{:.3}",
         normalized(&request.track_name),
@@ -207,7 +186,7 @@ pub(crate) fn request_key(request: &LyricsRequest) -> String {
     )
 }
 
-pub(crate) fn response(status: &str) -> LyricsResponse {
+pub fn response(status: &str) -> LyricsResponse {
     LyricsResponse {
         status: status.into(),
         provider: "lrclib",
@@ -221,7 +200,7 @@ pub(crate) fn response(status: &str) -> LyricsResponse {
 
 /// Encode source lyrics as UTF-8 text in the format-native lyrics tag. Timed
 /// sources retain LRC timestamps and offset; related choices remain plain text.
-pub(crate) fn embedding_text(document: &LyricsResponse) -> Option<String> {
+pub fn embedding_text(document: &LyricsResponse) -> Option<String> {
     if !matches!(document.status.as_str(), "synced" | "unsynced") {
         return None;
     }
@@ -273,7 +252,7 @@ fn shazam_pair(title: &str, artist: &str) -> String {
         crate::matching::normalize(artist)
     )
 }
-pub(crate) fn retain_shazam_lyrics(track: &Value) {
+pub fn retain_shazam_lyrics(track: &Value) {
     let Some(title) = track["title"].as_str().filter(|text| valid_text(text)) else {
         return;
     };
@@ -362,7 +341,7 @@ fn shazam_fallback(request: &LyricsRequest, primary: LyricsResponse) -> LyricsRe
         .unwrap_or(primary)
 }
 
-pub(crate) fn valid_request(request: &LyricsRequest) -> bool {
+pub fn valid_request(request: &LyricsRequest) -> bool {
     valid_text(&request.track_name)
         && valid_text(&request.artist_name)
         && request.album_name.as_deref().is_none_or(valid_text)
@@ -421,7 +400,7 @@ pub async fn get_current_track_lyrics(request: LyricsRequest) -> LyricsResponse 
 
 /// Radio identity is the identified song, never the station name or elapsed
 /// stream position. Zero runtime is deliberately confined to this plain-text path.
-pub(crate) fn radio_request(
+pub fn radio_request(
     snapshot: &Value,
     visible: Option<&LyricsRequestInput>,
 ) -> Option<LyricsRequest> {
@@ -477,7 +456,7 @@ async fn get_radio_track_lyrics(request: LyricsRequest) -> LyricsResponse {
             .timeout(Duration::from_secs(5))
             .connect_timeout(Duration::from_secs(3))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("Burrata/", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!("Burrata/{}", crate::tools::app_version()))
             .build()
             .map_err(|_| ())?;
         Ok::<_, ()>(search_fallback(&client, &Url::parse(SEARCH_ENDPOINT).unwrap(), &request).await)
@@ -526,7 +505,7 @@ fn radio_record_matches(request: &LyricsRequest, record: &ApiRecord) -> bool {
 
 /// Build a request only from the authoritative currently loaded playback item.
 /// Chapter playback is skipped because its local time axis may be an excerpt.
-pub(crate) fn request_from_snapshot(snapshot: &Value) -> Option<LyricsRequest> {
+pub fn request_from_snapshot(snapshot: &Value) -> Option<LyricsRequest> {
     if !matches!(
         snapshot.get("status")?.as_str()?,
         "playing" | "paused" | "buffering" | "ended"
@@ -828,7 +807,7 @@ async fn search_verified_variants(requests: &[LyricsRequest]) -> LyricsResponse 
         .connect_timeout(Duration::from_secs(3))
         .timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!("Burrata/", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("Burrata/{}", crate::tools::app_version()))
         .build()
     else {
         return response("providerUnavailable");
@@ -884,7 +863,7 @@ async fn search_verified_variants(requests: &[LyricsRequest]) -> LyricsResponse 
     response("notFound")
 }
 
-pub(crate) fn request_for_current_track(
+pub fn request_for_current_track(
     snapshot: &Value,
     visible_track: Option<LyricsRequestInput>,
 ) -> Option<LyricsRequest> {
@@ -948,7 +927,7 @@ async fn lookup_with_search(
         .connect_timeout(Duration::from_secs(3))
         .timeout(Duration::from_secs(8))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!("Burrata/", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("Burrata/{}", crate::tools::app_version()))
         .build()
     {
         Ok(client) => client,
@@ -1171,7 +1150,7 @@ fn artist_matches(request_artist: &str, record_artist: &str) -> bool {
             .is_some_and(|component| normalized(component) == returned)
 }
 
-pub(crate) fn record_matches(request: &LyricsRequest, record: &ApiRecord) -> bool {
+pub fn record_matches(request: &LyricsRequest, record: &ApiRecord) -> bool {
     record.duration.is_finite()
         && (record.duration - request.duration_seconds).abs() <= 2.0
         && normalized(&record.track_name) == normalized(&request.track_name)
@@ -1187,7 +1166,7 @@ pub(crate) fn record_matches(request: &LyricsRequest, record: &ApiRecord) -> boo
 
 /// Same song and full performer credit can supply text when a nearby version
 /// has a slightly different runtime. This never authorizes lyric timestamps.
-pub(crate) fn plain_text_record_matches(request: &LyricsRequest, record: &ApiRecord) -> bool {
+pub fn plain_text_record_matches(request: &LyricsRequest, record: &ApiRecord) -> bool {
     request.duration_seconds >= 60.
         && record.duration.is_finite()
         && (record.duration - request.duration_seconds).abs() <= 8.
@@ -1199,7 +1178,7 @@ pub(crate) fn plain_text_record_matches(request: &LyricsRequest, record: &ApiRec
 
 /// Caller either verified a text-only same-performer match or obtained an
 /// explicit choice. Source timestamps never cross into another performance.
-pub(crate) fn untimed_record(request: &LyricsRequest, mut record: ApiRecord) -> LyricsResponse {
+pub fn untimed_record(request: &LyricsRequest, mut record: ApiRecord) -> LyricsResponse {
     record.plain_lyrics = record
         .plain_lyrics
         .clone()
@@ -1248,7 +1227,7 @@ fn record_score(request: &LyricsRequest, record: &ApiRecord) -> f64 {
     album_penalty + artist_penalty + (record.duration - request.duration_seconds).abs()
 }
 
-pub(crate) fn classify_record(request: &LyricsRequest, record: ApiRecord) -> LyricsResponse {
+pub fn classify_record(request: &LyricsRequest, record: ApiRecord) -> LyricsResponse {
     if !record_matches(request, &record) {
         return response("unmatched");
     }
@@ -1336,7 +1315,7 @@ fn lrc_offset(raw: &str) -> Result<Option<f64>, ()> {
     Ok(offset.map(|milliseconds| milliseconds as f64 / 1000.0))
 }
 
-pub(crate) fn parse_lrc(raw: &str) -> Vec<LyricsLine> {
+pub fn parse_lrc(raw: &str) -> Vec<LyricsLine> {
     if raw.len() > MAX_LYRICS_BYTES {
         return Vec::new();
     }
@@ -1411,11 +1390,7 @@ fn digest_hex(bytes: impl AsRef<[u8]>) -> String {
         .collect()
 }
 
-pub(crate) fn stable_line_id(
-    time_seconds: Option<f64>,
-    text: &str,
-    duplicate_ordinal: usize,
-) -> String {
+pub fn stable_line_id(time_seconds: Option<f64>, text: &str, duplicate_ordinal: usize) -> String {
     let mut hash = Sha256::new();
     hash.update(b"burrata-lyrics-line-v2\0");
     match time_seconds {
@@ -1430,7 +1405,7 @@ pub(crate) fn stable_line_id(
     format!("line-{}", &digest_hex(hash.finalize())[..20])
 }
 
-pub(crate) fn source_hash_for_lines(lines: &[LyricsLine]) -> String {
+pub fn source_hash_for_lines(lines: &[LyricsLine]) -> String {
     let mut hash = Sha256::new();
     hash.update(b"burrata-lyrics-document-v2\0");
     for line in lines {
@@ -1452,7 +1427,7 @@ pub(crate) fn source_hash_for_lines(lines: &[LyricsLine]) -> String {
 /// UI JSON transports can round a binary float by a few ulps. Accept only
 /// that timestamp noise, while binding the displayed text to the authoritative
 /// source hash, stable line identities, exact text, and exact ordering.
-pub(crate) fn displayed_document_matches(
+pub fn displayed_document_matches(
     current: &LyricsResponse,
     source_hash: &str,
     received: &[LyricsLine],
@@ -1478,7 +1453,7 @@ pub(crate) fn displayed_document_matches(
         })
 }
 
-pub(crate) fn validate_source_document(source_hash: &str, lines: &[LyricsLine]) -> bool {
+pub fn validate_source_document(source_hash: &str, lines: &[LyricsLine]) -> bool {
     if lines.is_empty() || lines.len() > MAX_LINES || source_hash.len() != 64 {
         return false;
     }
@@ -2188,7 +2163,7 @@ mod tests {
         let audio = dir.join("selected.flac");
         std::fs::write(&audio, b"synthetic audio identity fixture").unwrap();
         std::fs::write(audio.with_extension("lrc"), "[00:01] Synthetic lyric line").unwrap();
-        let store = crate::storage_open::open_store(&dir.join("test.sqlite")).unwrap();
+        let store = crate::test_support::open_store(&dir.join("test.sqlite")).unwrap();
         let req = request();
         let track = Track {
             id: "local:fixture".into(),
@@ -2356,51 +2331,6 @@ mod tests {
         let input: LyricsRequestInput = serde_json::from_value(value).unwrap();
         assert!(!input.detected_track_verified);
         assert!(detected_request(Some(&input)).is_none());
-    }
-
-    #[test]
-    fn detected_lyrics_must_match_latest_observation_active_at_playback_position() {
-        let observation =
-            |title: &str, at: f64| crate::playing_track_detections::DetectedTrackObservation {
-                title: title.into(),
-                artist: "Artist".into(),
-                detected_at_seconds: at,
-                last_confirmed_at_seconds: at,
-                captured_start_seconds: at - 5.,
-                captured_end_seconds: at + 5.,
-                observed_at: "2026-10-28T00:00:00Z".into(),
-                artwork_url: None,
-                identifiers: None,
-            };
-        let observations = vec![observation("First", 10.), observation("Second", 40.)];
-        assert!(active_detection_matches(
-            &observations,
-            45.,
-            "Second",
-            "Artist",
-            40.
-        ));
-        assert!(!active_detection_matches(
-            &observations,
-            45.,
-            "First",
-            "Artist",
-            10.
-        ));
-        assert!(!active_detection_matches(
-            &observations,
-            35.,
-            "Second",
-            "Artist",
-            40.
-        ));
-        assert!(!active_detection_matches(
-            &observations,
-            f64::NAN,
-            "Second",
-            "Artist",
-            40.
-        ));
     }
 
     #[test]

@@ -38,7 +38,7 @@ GRANT_LAYOUTS = ('external', 'configured-root')
 
 
 def current_analysis_version():
-    media_source = (ROOT / 'src-tauri/src/media.rs').read_text(encoding='utf-8')
+    media_source = (ROOT / 'crates/burrata-providers/src/media.rs').read_text(encoding='utf-8')
     match = re.search(r'pub const ANALYSIS_VERSION: &str = "([^"]+)";', media_source)
     if not match:
         raise RuntimeError('could not read pinned ANALYSIS_VERSION from media.rs')

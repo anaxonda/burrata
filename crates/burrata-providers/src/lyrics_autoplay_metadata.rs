@@ -28,7 +28,7 @@ fn same_video_identity(provider: &str, id: &str, provider_id: &str, source_url: 
     }
 }
 
-pub(crate) fn lookup_id(snapshot: &Value) -> Option<&str> {
+pub fn lookup_id(snapshot: &Value) -> Option<&str> {
     let track = &snapshot["track"];
     if snapshot["engine"] != "native"
         || !matches!(
@@ -53,7 +53,7 @@ pub(crate) fn lookup_id(snapshot: &Value) -> Option<&str> {
     .then_some(id)
 }
 
-pub(crate) fn with_saved_metadata(mut snapshot: Value, saved: Option<&Track>) -> Value {
+pub fn with_saved_metadata(mut snapshot: Value, saved: Option<&Track>) -> Value {
     let Some(id) = lookup_id(&snapshot) else {
         return snapshot;
     };

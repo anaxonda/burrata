@@ -467,6 +467,7 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
         &settings,
         "source",
         "slskd-test-job",
+        &crate::key_analyzer::native(),
     )
     .await
     .unwrap();

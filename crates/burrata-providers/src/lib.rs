@@ -50,13 +50,22 @@ pub mod slskd;
 pub mod source_fallback;
 pub mod youtube_music;
 
+pub mod local_lyrics;
+pub mod lyrics;
+pub mod lyrics_aliases;
+pub mod lyrics_autoplay_metadata;
+pub mod lyrics_discovery;
+pub mod lyrics_translation;
+pub mod media;
+pub mod media_context_lookup;
+
 // Facade paths used by modules moved from the app crate.
 #[cfg(test)]
 pub(crate) use burrata_core::playback_failure;
 pub(crate) use burrata_core::recording_filename;
 pub(crate) use burrata_core::{
-    legacy_discogs_credit, matching, models, recording_identity, recording_match_aliases,
-    spotify_catalog_identity, youtube_recording_metadata,
+    legacy_discogs_credit, matching, metadata_normalization, models, recording_identity,
+    recording_match_aliases, spotify_catalog_identity, youtube_recording_metadata,
 };
 pub(crate) use burrata_store::{spotify_mb_crosswalk, storage, storage::Store};
 
@@ -68,6 +77,28 @@ pub mod test_support {
 
     pub fn open_store(path: &Path) -> Result<Store, String> {
         Store::open(path, Arc::new(NoopStoreHooks)).map_err(|error| error.to_string())
+    }
+
+    /// Key analyzer stand-in for tests that never link LibKeyFinder: reports
+    /// LibKeyFinder's SILENCE value, so no key is ever assigned.
+    pub struct StubKeyAnalyzer;
+    impl crate::media::KeyAnalyzer for StubKeyAnalyzer {
+        fn analyze(&self, _: &[f32], _: u32) -> (i32, f64, f64) {
+            (24, 0.0, 0.0)
+        }
+    }
+
+    /// Reports one fixed classification for every window (LibKeyFinder enum value,
+    /// profile fit, margin) so the consensus and retag paths can be exercised.
+    pub struct FixedKeyAnalyzer(pub i32, pub f64, pub f64);
+    impl crate::media::KeyAnalyzer for FixedKeyAnalyzer {
+        fn analyze(&self, _: &[f32], _: u32) -> (i32, f64, f64) {
+            (self.0, self.1, self.2)
+        }
+    }
+
+    pub fn stub_key_analyzer() -> std::sync::Arc<dyn crate::media::KeyAnalyzer> {
+        std::sync::Arc::new(StubKeyAnalyzer)
     }
 
     /// Trace sink for tests that only need a pass-through handle.

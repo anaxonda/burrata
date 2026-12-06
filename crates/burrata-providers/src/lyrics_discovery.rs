@@ -14,7 +14,7 @@ use std::{
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Candidate {
+pub struct Candidate {
     pub id: String,
     pub track_name: String,
     pub artist_name: String,
@@ -29,14 +29,14 @@ pub(crate) struct Candidate {
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Page {
+pub struct Page {
     pub scope_id: String,
     pub status: String,
     pub candidates: Vec<Candidate>,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Document {
+pub struct Document {
     #[serde(flatten)]
     pub document: LyricsResponse,
     pub scope_id: String,
@@ -66,7 +66,7 @@ fn prune_entries(entries: &mut HashMap<String, Entry>, incoming: &str) {
         }
     }
 }
-pub(crate) fn context(
+pub fn context(
     snapshot: &Value,
     visible: Option<LyricsRequestInput>,
 ) -> Option<(String, LyricsRequest, Option<String>)> {
@@ -94,7 +94,7 @@ pub(crate) fn context(
     );
     Some((format!("{:x}", Sha256::digest(key.as_bytes())), request, id))
 }
-pub(crate) fn selected(snapshot: &Value, visible: Option<LyricsRequestInput>) -> Option<Document> {
+pub fn selected(snapshot: &Value, visible: Option<LyricsRequestInput>) -> Option<Document> {
     let (key, _, _) = context(snapshot, visible)?;
     cache()
         .lock()
@@ -105,7 +105,7 @@ pub(crate) fn selected(snapshot: &Value, visible: Option<LyricsRequestInput>) ->
         .clone()
 }
 /// Persist only an explicit choice, bound to the same recording metadata scope.
-pub(crate) fn remember(store: &Store, scope: &str, id: &str) -> Result<(), String> {
+pub fn remember(store: &Store, scope: &str, id: &str) -> Result<(), String> {
     let entries = cache().lock().map_err(|_| "Lyrics unavailable")?;
     let entry = entries.get(scope).ok_or("Lyrics choice expired")?;
     let candidate = entry
@@ -120,7 +120,7 @@ pub(crate) fn remember(store: &Store, scope: &str, id: &str) -> Result<(), Strin
         &serde_json::json!({"candidate":candidate,"record":record}),
     )
 }
-pub(crate) fn remembered(
+pub fn remembered(
     store: &Store,
     snapshot: &Value,
     visible: Option<LyricsRequestInput>,
@@ -287,7 +287,7 @@ async fn discover_artist_names(
         .flatten()
         .unwrap_or_default()
 }
-pub(crate) async fn search(
+pub async fn search(
     snapshot: &Value,
     visible: Option<LyricsRequestInput>,
     store: &Store,
@@ -334,7 +334,7 @@ pub(crate) async fn search(
             .timeout(Duration::from_secs(3))
             .connect_timeout(Duration::from_secs(2))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("Burrata/", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!("Burrata/{}", crate::tools::app_version()))
             .build()
             .map_err(|_| ())?;
         for (field, query) in queries(&requests) {
@@ -488,7 +488,7 @@ pub(crate) async fn search(
     }
     page
 }
-pub(crate) fn choose(
+pub fn choose(
     snapshot: &Value,
     visible: Option<LyricsRequestInput>,
     scope: &str,
@@ -531,10 +531,7 @@ pub(crate) fn choose(
     entry.selected = Some(result.clone());
     Ok(result)
 }
-pub(crate) async fn for_download(
-    store: &Store,
-    track: &crate::models::Track,
-) -> Option<LyricsResponse> {
+pub async fn for_download(store: &Store, track: &crate::models::Track) -> Option<LyricsResponse> {
     if track.playback_range.is_some()
         || track.provenance["identity"] == "unverified chapter-derived recording"
     {
@@ -553,7 +550,7 @@ pub(crate) async fn for_download(
     .ok()?;
     matches!(document.status.as_str(), "synced" | "unsynced").then_some(document)
 }
-pub(crate) async fn current(
+pub async fn current(
     snapshot: &Value,
     visible: Option<LyricsRequestInput>,
     store: &Store,
@@ -743,12 +740,12 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("lyrics.sqlite");
         {
-            let store = crate::storage_open::open_store(&path).unwrap();
+            let store = crate::test_support::open_store(&path).unwrap();
             remember(&store, &scope, "1").unwrap();
         }
         cache().lock().unwrap().remove(&scope);
         assert!(selected(&snapshot, None).is_none());
-        let store = crate::storage_open::open_store(&path).unwrap();
+        let store = crate::test_support::open_store(&path).unwrap();
         let restored = remembered(&store, &snapshot, None).unwrap();
         assert_eq!(result.document, restored.document);
         assert_eq!(result.selection_notice, restored.selection_notice);
@@ -793,7 +790,7 @@ mod tests {
     async fn live_choir_discovery_returns_selectable_plain_lyrics() {
         let root = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            crate::storage_open::open_store(&root.path().join("lyrics.sqlite")).unwrap(),
+            crate::test_support::open_store(&root.path().join("lyrics.sqlite")).unwrap(),
         );
         let artists = crate::artists::ArtistService::new(store.clone()).unwrap();
         let snapshot = serde_json::json!({"engine":"native","status":"paused","track":{"id":"catalog:lyrics:live-choir","title":"Kalimankou Denkou (The Evening Gathering)","artist":"Bulgarian State Television Female Choir","durationSeconds":311.4666669}});
@@ -824,7 +821,7 @@ mod tests {
     async fn live_choir_selected_document_translates_with_luna() {
         let root = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            crate::storage_open::open_store(&root.path().join("lyrics.sqlite")).unwrap(),
+            crate::test_support::open_store(&root.path().join("lyrics.sqlite")).unwrap(),
         );
         let artists = crate::artists::ArtistService::new(store.clone()).unwrap();
         let snapshot = serde_json::json!({"engine":"native","status":"paused","track":{"id":"catalog:lyrics:live-translation-choir","title":"Kalimankou Denkou (The Evening Gathering)","artist":"Bulgarian State Television Female Choir","durationSeconds":311.4666669}});
@@ -902,7 +899,7 @@ mod tests {
         assert!(lyrics::displayed_document_matches(&doc, hash, &received));
         let root = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            crate::storage_open::open_store(&root.path().join("test.sqlite")).unwrap(),
+            crate::test_support::open_store(&root.path().join("test.sqlite")).unwrap(),
         );
         store.set_json_preference("connections",&serde_json::json!({"slskd":{"enabled":false,"baseUrl":"http://localhost:5030","downloadsPath":""},"discogsEnabled":false,"lastfmEnabled":false,"lyricsTranslation":{"provider":"auto","enabled":true,"baseUrl":"https://openrouter.ai/api/v1","model":"openai/gpt-6-luna","targetLanguage":"fr"}})).unwrap();
         let manager = crate::connections::ConnectionManager::new(store);
@@ -955,7 +952,7 @@ mod tests {
         assert!(lyrics::displayed_document_matches(&doc, hash, &received));
         let root = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            crate::storage_open::open_store(&root.path().join("test.sqlite")).unwrap(),
+            crate::test_support::open_store(&root.path().join("test.sqlite")).unwrap(),
         );
         store.set_json_preference("connections",&serde_json::json!({"slskd":{"enabled":false,"baseUrl":"http://localhost:5030","downloadsPath":""},"discogsEnabled":false,"lastfmEnabled":false,"lyricsTranslation":{"provider":"auto","enabled":true,"baseUrl":"https://openrouter.ai/api/v1","model":"openai/gpt-6-luna","targetLanguage":"fr"}})).unwrap();
         let manager = crate::connections::ConnectionManager::new(store);
@@ -1051,7 +1048,7 @@ mod tests {
         .unwrap();
         let root = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            crate::storage_open::open_store(&root.path().join("test.sqlite")).unwrap(),
+            crate::test_support::open_store(&root.path().join("test.sqlite")).unwrap(),
         );
         for choice in raw["choices"].as_array().unwrap() {
             store

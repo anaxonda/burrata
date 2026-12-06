@@ -81,7 +81,13 @@ pub async fn analyze_registered_asset(
     let key = if fields.contains(&AnalysisMetric::Key)
         && cached.as_ref().is_none_or(|record| record.key.is_none())
     {
-        Some(detect_with_cancel(cancel, crate::media::detect_key(&path, &settings)).await?)
+        Some(
+            detect_with_cancel(
+                cancel,
+                crate::media::detect_key(&path, &settings, crate::key_analyzer::native()),
+            )
+            .await?,
+        )
     } else {
         None
     };
@@ -649,7 +655,11 @@ impl WholeTrackCapture {
         } else {
             self.expected_duration
         };
-        let (bpm, key) = crate::media::analyze_resampled_mono_pcm(&bpm_pcm, &key_pcm.output);
+        let (bpm, key) = crate::media::analyze_resampled_mono_pcm(
+            crate::key_analyzer::native().as_ref(),
+            &bpm_pcm,
+            &key_pcm.output,
+        );
         let waveform = self
             .waveform_bins
             .map(|bins| -> Result<StreamWaveform, AnalysisError> {
@@ -988,7 +998,11 @@ mod tests {
                 }
             })
             .collect::<Vec<_>>();
-        let (bpm, _) = crate::media::analyze_resampled_mono_pcm(&pulse_samples, &[]);
+        let (bpm, _) = crate::media::analyze_resampled_mono_pcm(
+            crate::key_analyzer::native().as_ref(),
+            &pulse_samples,
+            &[],
+        );
         let bpm = bpm.expect("regular pulse PCM should produce a whole-track estimate");
         assert!((bpm.bpm - 120.0).abs() <= 1.0, "{bpm:?}");
         assert!(bpm.confidence >= 0.9, "{bpm:?}");

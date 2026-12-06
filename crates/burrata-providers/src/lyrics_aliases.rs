@@ -143,7 +143,7 @@ fn artist_renderings(raw: &Value, profiles: &[Value]) -> Vec<String> {
     result
 }
 
-pub(crate) async fn requests(
+pub async fn requests(
     store: &Store,
     service: &ArtistService,
     track: &Track,

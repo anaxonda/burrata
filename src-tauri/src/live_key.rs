@@ -47,7 +47,8 @@ pub fn estimate_interleaved_pcm(
     {
         return None;
     }
-    let (key, profile_fit, profile_margin) = crate::media::classify_live_key_window(output)?;
+    let (key, profile_fit, profile_margin) =
+        crate::media::classify_live_key_window(crate::key_analyzer::native().as_ref(), output)?;
     Some(LiveKeyEstimate {
         key,
         profile_fit,

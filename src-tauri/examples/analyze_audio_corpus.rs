@@ -204,7 +204,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(None) => report.error = Some("BPM analyzer returned no estimate".into()),
                 Err(error) => report.error = Some(format!("BPM analysis: {error}")),
             }
-            match media::detect_key(&item.audio_path, &settings).await {
+            match media::detect_key(
+                &item.audio_path,
+                &settings,
+                burrata_lib::key_analyzer::native(),
+            )
+            .await
+            {
                 Ok(Some(value)) => {
                     let pitch_class_and_mode_match = key_identity(&value.key)
                         .zip(key_identity(&report.expected_key))

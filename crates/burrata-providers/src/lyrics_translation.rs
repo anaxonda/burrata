@@ -2,7 +2,7 @@
 //! The adapter receives only lyric text and stable line IDs; credentials are
 //! supplied by ConnectionManager and never persisted with this module.
 
-use burrata_providers::google_lyrics as google;
+use crate::google_lyrics as google;
 
 use crate::{
     connections::{LyricsTranslationConnection, LyricsTranslationProvider},
@@ -80,21 +80,21 @@ fn endpoint(base_url: &str) -> Result<Url, String> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ChatTransportFailure {
+pub enum ChatTransportFailure {
     Network,
     Timeout,
     TooLarge,
     Incomplete,
 }
 
-pub(crate) struct ChatCompletionHttpResponse {
+pub struct ChatCompletionHttpResponse {
     pub status: u16,
     pub content_length: Option<u64>,
     pub body: Vec<u8>,
 }
 
 #[async_trait::async_trait]
-pub(crate) trait ChatCompletionTransport: Send + Sync {
+pub trait ChatCompletionTransport: Send + Sync {
     async fn post(
         &self,
         url: Url,
@@ -104,7 +104,7 @@ pub(crate) trait ChatCompletionTransport: Send + Sync {
     ) -> Result<ChatCompletionHttpResponse, ChatTransportFailure>;
 }
 
-pub(crate) struct ReqwestChatCompletionTransport;
+pub struct ReqwestChatCompletionTransport;
 
 #[async_trait::async_trait]
 impl ChatCompletionTransport for ReqwestChatCompletionTransport {
@@ -192,7 +192,7 @@ fn chat_endpoint(base_url: &str, service: &str) -> Result<Url, String> {
         .map_err(|_| format!("Invalid {service} URL"))
 }
 
-pub(crate) async fn post_chat_completion(
+pub async fn post_chat_completion(
     connection: &LyricsTranslationConnection,
     body: Value,
     max_request_bytes: usize,
@@ -210,7 +210,7 @@ pub(crate) async fn post_chat_completion(
     .await
 }
 
-pub(crate) async fn post_chat_completion_with_transport(
+pub async fn post_chat_completion_with_transport(
     connection: &LyricsTranslationConnection,
     body: Value,
     max_request_bytes: usize,
@@ -319,7 +319,7 @@ pub async fn translate_current_document(
     translate_validated_document(connection, source_hash, lines).await
 }
 
-pub(crate) async fn translate_current_chunk(
+pub async fn translate_current_chunk(
     connection: LyricsTranslationConnection,
     source_hash: String,
     lines: Vec<lyrics::LyricsLine>,
@@ -580,7 +580,7 @@ async fn translate_google(
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!("Burrata/", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("Burrata/{}", crate::tools::app_version()))
         .build()
         .map_err(|_| "Could not initialize Google Translate")?;
     let mut translations = HashMap::new();

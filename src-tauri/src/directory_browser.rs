@@ -1041,7 +1041,7 @@ impl DirectoryBrowser {
         self.inner.store.save_asset(&asset)
     }
 }
-// These names are created by media.rs; ordinary hidden audio remains visible.
+// These names are created by crates/burrata-providers/src/media.rs; ordinary hidden audio remains visible.
 fn burrata_working_artifact(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())

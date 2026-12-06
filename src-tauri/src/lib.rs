@@ -75,15 +75,16 @@ pub(crate) mod live_analysis_gate;
 pub mod live_bpm;
 pub mod live_key;
 pub mod local_audio;
-mod local_lyrics;
+pub use burrata_providers::local_lyrics;
 pub mod loudness;
 pub mod loudness_analysis;
 pub mod loudness_manager;
-pub mod lyrics;
-mod lyrics_aliases;
-pub(crate) mod lyrics_autoplay_metadata;
-mod lyrics_discovery;
-pub mod lyrics_translation;
+pub use burrata_providers::lyrics;
+pub use burrata_providers::lyrics_aliases;
+pub use burrata_providers::lyrics_autoplay_metadata;
+pub use burrata_providers::lyrics_discovery;
+pub use burrata_providers::lyrics_translation;
+pub mod key_analyzer;
 mod main_ui_capture;
 pub mod managed_provider_session;
 mod managed_slskd_settings;
@@ -91,7 +92,7 @@ mod managed_slskd_settings;
 mod match_observer_parity_tests;
 pub mod matching;
 pub mod media;
-mod media_context_lookup;
+pub use burrata_providers::media_context_lookup;
 pub use burrata_providers::metadata;
 pub mod metadata_normalization;
 pub mod models;
@@ -9097,7 +9098,7 @@ fn authorize_detected_lyrics_input(
     let position =
         lyrics::detection_playback_position(&state.automation.playback_tracking_snapshot())
             .ok_or("Current playback position is unavailable")?;
-    if !lyrics::active_detection_matches(
+    if !playing_track_detections::active_detection_matches(
         &view.observations,
         position,
         &input.track_name,

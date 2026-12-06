@@ -1,11 +1,13 @@
 //! Explicit AI context from public music metadata, with OpenRouter web citations.
 //! This returns unverified prose and never changes library metadata or playback.
 
+#[cfg(test)]
+use crate::lyrics_translation::{ChatCompletionHttpResponse, ChatTransportFailure};
 use crate::{
     connections::{LyricsTranslationConnection, LyricsTranslationProvider},
     lyrics_translation::{
-        post_chat_completion_with_transport, ChatCompletionHttpResponse, ChatCompletionTransport,
-        ChatTransportFailure, ReqwestChatCompletionTransport,
+        post_chat_completion_with_transport, ChatCompletionTransport,
+        ReqwestChatCompletionTransport,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -96,7 +98,7 @@ fn in_flight() -> &'static Arc<Semaphore> {
     LOOKUP.get_or_init(|| Arc::new(Semaphore::new(1)))
 }
 
-pub(crate) fn acquire_lookup_permit() -> Result<OwnedSemaphorePermit, String> {
+pub fn acquire_lookup_permit() -> Result<OwnedSemaphorePermit, String> {
     in_flight()
         .clone()
         .try_acquire_owned()
@@ -460,7 +462,7 @@ pub async fn lookup_media_context(
     lookup_media_context_with_permit(connection, request, permit).await
 }
 
-pub(crate) async fn lookup_media_context_with_permit(
+pub async fn lookup_media_context_with_permit(
     connection: LyricsTranslationConnection,
     request: MediaContextRequest,
     permit: OwnedSemaphorePermit,
@@ -472,7 +474,7 @@ pub(crate) async fn lookup_media_context_with_permit(
     result
 }
 
-pub(crate) async fn lookup_media_context_with_transport(
+pub async fn lookup_media_context_with_transport(
     mut connection: LyricsTranslationConnection,
     request: MediaContextRequest,
     transport: &dyn ChatCompletionTransport,
@@ -581,7 +583,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         let temp = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&temp.path().join("context-live.sqlite")).unwrap(),
+            crate::test_support::open_store(&temp.path().join("context-live.sqlite")).unwrap(),
         );
         let mut connections = crate::connections::ConnectionSettings::default();
         connections.lyrics_translation = settings;

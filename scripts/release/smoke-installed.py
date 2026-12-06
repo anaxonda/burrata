@@ -684,7 +684,7 @@ def bundled_media_checks(resource_root: pathlib.Path, target: str, env: dict[str
 
     decoding: dict[str, dict[str, int | float]] = {}
     # These are the same output formats and rates used by the app's BPM and key
-    # analysis subprocesses in src-tauri/src/media.rs.
+    # analysis subprocesses in crates/burrata-providers/src/media.rs.
     for path, label in ((mp3, "mp3"), (opus, "opus")):
         s16 = run([ffmpeg, "-nostdin", "-v", "error", "-i", path, "-map", "0:a:0",
                    "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"],

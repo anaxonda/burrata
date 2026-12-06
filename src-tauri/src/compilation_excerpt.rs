@@ -1364,6 +1364,7 @@ async fn verify_and_publish(
         "source",
         &job_id,
         failure_stage,
+        &crate::key_analyzer::native(),
     )
     .await;
     let _ = tokio::fs::remove_file(&extracted).await;

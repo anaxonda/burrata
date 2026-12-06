@@ -1,8 +1,20 @@
 //! Copy-based organization of managed downloads and recovery of interrupted moves.
 use super::*;
+use crate::models::{
+    AudioFacts, Candidate, Chapter, DownloadLayout, DownloadPlaylistContext, LocalAsset, Settings,
+    Track,
+};
 use crate::{storage::DownloadMoveCommitError, Store};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    collections::HashMap,
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex as StdMutex, OnceLock},
+};
 use uuid::Uuid;
 
 pub(crate) use burrata_core::download_organize::OrganizeEntry;

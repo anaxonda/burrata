@@ -83,7 +83,10 @@ impl AnalysisManager {
                         let settings = worker_store.settings()?;
                         let analysis_started = std::time::Instant::now();
                         let updated_result = media::analyze_and_retag_asset_with_force(
-                            &asset, &settings, item.force,
+                            &asset,
+                            &settings,
+                            item.force,
+                            &crate::key_analyzer::native(),
                         )
                         .await;
                         if perf_trace {
