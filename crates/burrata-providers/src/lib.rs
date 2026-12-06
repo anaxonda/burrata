@@ -79,14 +79,21 @@ pub mod managed_youtube;
 pub mod monochrome_playback;
 pub mod musicbrainz_apple_disc;
 pub mod musicbrainz_video_link;
+pub mod playback_sources;
 pub mod playback_sources_host;
 pub mod playing_track_detections;
 pub mod playlist_audio_candidate;
 pub mod recording_verification;
 pub mod resolved_source;
+pub mod search_result_preparation;
+pub mod source_preparation;
 pub mod traxsource_duration_proof;
 pub mod verification_staging;
 pub mod youtube_direct_experiment;
+
+#[cfg(test)]
+#[path = "../../burrata-core/src/spotify_catalog_identity_test_fixtures.rs"]
+pub(crate) mod spotify_catalog_identity_fixtures;
 
 // Facade paths used by modules moved from the app crate.
 pub(crate) use burrata_core::recording_filename;

@@ -6,29 +6,29 @@ use crate::recording_match::{
     ProofStrength,
 };
 use std::collections::HashSet;
-pub(super) const VERSION: &str = crate::recording_match::EVALUATOR_VERSION;
+pub const VERSION: &str = crate::recording_match::EVALUATOR_VERSION;
 
 #[derive(Debug, Clone)]
-pub(super) struct SharedGateDiagnostic {
-    pub(super) action: MatchAction,
-    pub(super) relationship: MatchRelationship,
-    pub(super) reasons: Vec<crate::recording_match::MatchReason>,
-    pub(super) dimensions: crate::recording_match::MatchDimensions,
+pub struct SharedGateDiagnostic {
+    pub action: MatchAction,
+    pub relationship: MatchRelationship,
+    pub reasons: Vec<crate::recording_match::MatchReason>,
+    pub dimensions: crate::recording_match::MatchDimensions,
 }
 
-pub(super) fn fingerprint(identity: &str, level: MatchLevel) -> String {
+pub fn fingerprint(identity: &str, level: MatchLevel) -> String {
     format!(
         "{:x}",
         Sha256::digest(format!("recording-match:{VERSION}:{level:?}:{identity}").as_bytes())
     )
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct SharedEvidenceRank {
-    pub(super) relationship: MatchRelationship,
-    pub(super) action: MatchAction,
-    pub(super) proof_strength: ProofStrength,
-    pub(super) ambiguity_count: u16,
-    pub(super) alternative_category: u8,
+pub struct SharedEvidenceRank {
+    pub relationship: MatchRelationship,
+    pub action: MatchAction,
+    pub proof_strength: ProofStrength,
+    pub ambiguity_count: u16,
+    pub alternative_category: u8,
 }
 
 impl SharedEvidenceRank {
@@ -143,7 +143,7 @@ fn assessment(
         known_isrc,
     )
 }
-pub(super) fn evaluate(
+pub fn evaluate(
     track: &Track,
     aliases: &[Track],
     isrc_aliases: &[Track],
@@ -165,7 +165,7 @@ pub(super) fn evaluate(
     candidate_gate_result(&a, track, candidate)
 }
 
-pub(super) fn evaluate_with_diagnostics(
+pub fn evaluate_with_diagnostics(
     track: &Track,
     aliases: &[Track],
     isrc_aliases: &[Track],
@@ -673,7 +673,7 @@ fn assessment_with_trace_and_options_inner(
     }
 }
 
-pub(super) fn evaluate_with_options(
+pub fn evaluate_with_options(
     track: &Track,
     aliases: &[Track],
     isrc_aliases: &[Track],
@@ -697,7 +697,7 @@ pub(super) fn evaluate_with_options(
     candidate_gate_result(&a, track, candidate)
 }
 
-pub(super) fn evaluate_with_trace_and_options(
+pub fn evaluate_with_trace_and_options(
     track: &Track,
     aliases: &[Track],
     isrc_aliases: &[Track],
@@ -723,7 +723,7 @@ pub(super) fn evaluate_with_trace_and_options(
     candidate_gate_result(&a, track, candidate)
 }
 
-pub(super) fn candidate_has_artist_alias_lookahead(
+pub fn candidate_has_artist_alias_lookahead(
     track: &Track,
     aliases: &[Track],
     isrc_aliases: &[Track],
@@ -746,7 +746,7 @@ pub(super) fn candidate_has_artist_alias_lookahead(
     .artist_alias_lookahead
 }
 
-pub(super) fn evaluate_with_diagnostics_and_options(
+pub fn evaluate_with_diagnostics_and_options(
     track: &Track,
     aliases: &[Track],
     isrc_aliases: &[Track],
@@ -776,7 +776,7 @@ pub(super) fn evaluate_with_diagnostics_and_options(
     (candidate_gate_result(&a, track, candidate), diagnostic)
 }
 
-pub(super) fn evaluate_with_diagnostics_trace_and_options(
+pub fn evaluate_with_diagnostics_trace_and_options(
     track: &Track,
     aliases: &[Track],
     isrc_aliases: &[Track],
@@ -853,7 +853,7 @@ fn candidate_gate_result(
 /// the requested title with its version. The unclosed parenthetical in such a
 /// title defeats annotation parsing, so the comparison reports a title conflict
 /// even for the official upload.
-pub(super) fn truncated_title_lead_shape(track: &Track, candidate: &Candidate) -> bool {
+pub fn truncated_title_lead_shape(track: &Track, candidate: &Candidate) -> bool {
     if candidate.provider != "youtube" {
         return false;
     }
@@ -1043,7 +1043,7 @@ fn candidate_unrequested_version_rank(track: &Track, candidate: &Candidate) -> u
     }
 }
 
-pub(super) fn candidate_order_reason(
+pub fn candidate_order_reason(
     track: &Track,
     candidate: &Candidate,
     result: CandidateGateResult,
@@ -1092,7 +1092,7 @@ pub(super) fn candidate_order_reason(
     }
 }
 
-pub(super) fn priority(
+pub fn priority(
     _track: &Track,
     candidate: &Candidate,
     result: CandidateGateResult,
@@ -1194,7 +1194,7 @@ fn shared_priority(
         topic_priority,
     )
 }
-pub(super) fn accept(
+pub fn accept(
     track: &Track,
     aliases: &[Track],
     isrc_aliases: &[Track],
@@ -1218,7 +1218,7 @@ pub(super) fn accept(
     )
     .is_some()
 }
-pub(super) fn verify(
+pub fn verify(
     track: &Track,
     aliases: &[Track],
     isrc_aliases: &[Track],
@@ -1243,7 +1243,7 @@ pub(super) fn verify(
     )
 }
 
-pub(super) fn verify_with_discogs_credit_variant(
+pub fn verify_with_discogs_credit_variant(
     track: &Track,
     aliases: &[Track],
     isrc_aliases: &[Track],
@@ -1412,7 +1412,7 @@ pub(super) fn verify_with_discogs_credit_variant(
     })
 }
 
-pub(super) fn verify_with_discogs_credit_variant_and_options(
+pub fn verify_with_discogs_credit_variant_and_options(
     track: &Track,
     aliases: &[Track],
     isrc_aliases: &[Track],
@@ -1441,7 +1441,7 @@ pub(super) fn verify_with_discogs_credit_variant_and_options(
     )
 }
 
-pub(super) fn verify_with_discogs_credit_variant_and_options_traced(
+pub fn verify_with_discogs_credit_variant_and_options_traced(
     track: &Track,
     aliases: &[Track],
     isrc_aliases: &[Track],
@@ -1667,7 +1667,7 @@ pub(super) fn verify_with_discogs_credit_variant_and_options_traced(
 /// Accept a candidate whose Resolved verdict was held back only by uncertain
 /// identity metadata, after AcoustID matched its extracted audio to the
 /// requested recording. The persisted assessment records the audio proof.
-pub(super) fn accept_with_audio_fingerprint(
+pub fn accept_with_audio_fingerprint(
     track: &Track,
     candidate: &mut Candidate,
     rejection: super::ResolvedRejection,
@@ -1808,7 +1808,7 @@ fn soundcloud_credit_details(
     })
 }
 
-pub(super) fn resolved_assessment_diagnostic_details(assessment: &MatchAssessment) -> Value {
+pub fn resolved_assessment_diagnostic_details(assessment: &MatchAssessment) -> Value {
     let evidence = assessment.evidence.as_ref();
     let count = |items: Option<usize>| items.map(|count| count.min(1_000_000));
     let incomplete_parsing_sources: &[String] = evidence
@@ -1828,13 +1828,13 @@ pub(super) fn resolved_assessment_diagnostic_details(assessment: &MatchAssessmen
     })
 }
 
-pub(super) fn request_fingerprint(track: &Track, level: MatchLevel) -> Option<String> {
+pub fn request_fingerprint(track: &Track, level: MatchLevel) -> Option<String> {
     let evidence = json!({"requestedId":track.id,"requestedProvider":track.provider,"requestedProviderId":track.provider_id,"legacy":recording_identity_fingerprint(track)?,"identity":crate::recording_identity::RecordingIdentity::from_track(track),"album":track.album,"label":track.label});
     Some(fingerprint(&evidence.to_string(), level))
 }
 /// Bind every flexible permission to the resolver snapshot, so mappings from a
 /// broader policy cannot be reused after the user narrows it.
-pub(super) fn request_fingerprint_with_options(
+pub fn request_fingerprint_with_options(
     track: &Track,
     level: MatchLevel,
     options: crate::recording_match::FlexibleMatchingOptions,
@@ -1848,7 +1848,7 @@ pub(super) fn request_fingerprint_with_options(
         level,
     ))
 }
-pub(super) fn restore_evidence(
+pub fn restore_evidence(
     store: &Store,
     track: &Track,
     candidate: &mut Candidate,
@@ -2031,7 +2031,7 @@ fn bounded_identity_metadata(metadata: &Value) -> Value {
     }
     Value::Object(result)
 }
-pub(super) fn cached_direct_allowed(
+pub fn cached_direct_allowed(
     store: &Store,
     track: &Track,
     candidate: &Candidate,
@@ -2125,7 +2125,7 @@ mod tests {
     #[test]
     fn cached_fingerprint_fast_path_requires_exact_recording_without_conflicting_evidence() {
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("library.db")).unwrap();
+        let store = crate::test_support::open_store(&dir.path().join("library.db")).unwrap();
         let recording_id = "00000000-0000-4000-8000-000000000001";
         let other_id = "00000000-0000-4000-8000-000000000002";
         let track = Track {
@@ -2256,7 +2256,7 @@ mod tests {
         let artist = format!("{composer}, {}", performers.join(", "));
         let channel = "UCmAe1tC-pWPfoed0eDMbD8w";
         let names = [composer, performers[0], performers[1]];
-        let mut track = crate::spotify_catalog_identity::test_fixtures::two_performer_track();
+        let mut track = crate::spotify_catalog_identity_fixtures::two_performer_track();
         let refs = names.iter().zip(['a', 'b', 'd']).map(|(name, id)| {
             json!({"provider":"spotify", "id":id.to_string().repeat(22), "name":name})
         }).collect::<Vec<_>>();
@@ -2299,7 +2299,7 @@ mod tests {
             "vcodec":"none", "ext":"m4a", "protocol":"https", "format_id":"140",
         });
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
+        let store = crate::test_support::open_store(&directory.path().join("library.db")).unwrap();
         let trace = super::super::SourceTrace::new(None, None, None);
         let settings = crate::recording_match::FlexibleMatchingOptions::default();
         assert!(crate::youtube_recording_metadata::preferred_album_locator(
@@ -2385,7 +2385,7 @@ mod tests {
             "Wiener Philharmoniker",
             "Carlos Kleiber",
         ];
-        let mut track = crate::spotify_catalog_identity::test_fixtures::two_performer_track();
+        let mut track = crate::spotify_catalog_identity_fixtures::two_performer_track();
         let refs = names.iter().zip(['a', 'b', 'd']).map(|(name, id)| {
             json!({"provider":"spotify", "id":id.to_string().repeat(22), "name":name})
         }).collect::<Vec<_>>();
@@ -2409,7 +2409,7 @@ mod tests {
             ..Candidate::default()
         };
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
+        let store = crate::test_support::open_store(&directory.path().join("library.db")).unwrap();
         let trace = super::super::SourceTrace::new(None, None, None);
         let settings = crate::recording_match::FlexibleMatchingOptions::default();
         assert!(evaluate_with_trace_and_options(
@@ -2511,9 +2511,10 @@ mod tests {
 
     #[test]
     fn verified_classical_caption_matches_only_with_the_fresh_album_and_performers() {
-        let fixtures: Value =
-            serde_json::from_str(include_str!("../tests/fixtures/labeque-55-duration.json"))
-                .unwrap();
+        let fixtures: Value = serde_json::from_str(include_str!(
+            "../../../src-tauri/tests/fixtures/labeque-55-duration.json"
+        ))
+        .unwrap();
         let mut track = crate::artists::parse_discogs_release_tracks(
             &fixtures["discogs"],
             "38026143",
@@ -2535,7 +2536,7 @@ mod tests {
             "evidence": proof.evidence,
         });
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
+        let store = crate::test_support::open_store(&directory.path().join("library.db")).unwrap();
         let mut trace = super::super::SourceTrace::new(None, None, None);
         trace.catalog_duration_enriched = true;
         let caption = "Falla: La vida breve - Transc. Samazeuilh / Act 2: Spanish Dance No. 1";
@@ -2743,7 +2744,7 @@ mod tests {
     #[test]
     fn official_album_locator_precedes_caption_only_recording_without_bypassing_verification() {
         let f: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/macha-official-source-selection.json"
+            "../../../src-tauri/tests/fixtures/macha-official-source-selection.json"
         ))
         .unwrap();
         let request: Track = serde_json::from_value(f["request"].clone()).unwrap();
@@ -2995,7 +2996,7 @@ mod tests {
     fn catalog_candidate_search_gap_is_reusable_for_ready_alias_context() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("lookahead.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("lookahead.sqlite")).unwrap();
         let track = Track {
             id: "catalog:musicbrainz:recording".into(),
             provider: "catalog".into(),
@@ -3133,14 +3134,14 @@ mod tests {
 
     fn store() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::storage_open::open_store(&dir.path().join("test.sqlite")).unwrap();
+        let s = crate::test_support::open_store(&dir.path().join("test.sqlite")).unwrap();
         (dir, s)
     }
 
     #[test]
     fn shared_verifier_uses_only_exact_discogs_credit_variation_for_caption() {
         let fixture: Value = serde_json::from_str(include_str!(
-            "../fixtures/discogs-prolific-credit-identity.json"
+            "../../../src-tauri/fixtures/discogs-prolific-credit-identity.json"
         ))
         .unwrap();
         let track = crate::artists::parse_discogs_release_tracks(
@@ -3795,7 +3796,7 @@ mod tests {
     fn remaster_verification_uses_fresh_audio_identity_instead_of_search_metadata() {
         let (_directory, store) = store();
         let fixture: Value = serde_json::from_str(include_str!(
-            "../fixtures/i-will-remastered-2009-candidate.json"
+            "../../../src-tauri/fixtures/i-will-remastered-2009-candidate.json"
         ))
         .unwrap();
         let track: Track = serde_json::from_value(fixture["request"].clone()).unwrap();
@@ -4079,7 +4080,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("fresh-restored-evidence.sqlite");
         let track = request();
-        let fresh_store = crate::storage_open::open_store(&path).unwrap();
+        let fresh_store = crate::test_support::open_store(&path).unwrap();
         let mut fresh = candidate();
         assert!(verify(
             &track,
@@ -4105,7 +4106,7 @@ mod tests {
         );
         drop(fresh_store);
 
-        let reopened = crate::storage_open::open_store(&path).unwrap();
+        let reopened = crate::test_support::open_store(&path).unwrap();
         let mut restored = candidate();
         restore_evidence(&reopened, &track, &mut restored, MatchLevel::Balanced);
         let restored_decision = assessment(
@@ -4346,7 +4347,7 @@ mod tests {
 }
 
 const LOCATORS: &str = crate::storage::PLAYBACK_LOCATOR_CACHE_NAMESPACE;
-pub(super) fn locator(
+pub fn locator(
     store: &Store,
     track: &Track,
     key: &str,
@@ -4374,7 +4375,7 @@ pub(super) fn locator(
     remembered_candidate(track, &source)?;
     Some(source)
 }
-pub(super) fn save_locator(
+pub fn save_locator(
     store: &Store,
     track: &Track,
     key: &str,
@@ -4407,7 +4408,7 @@ pub(super) fn save_locator(
             "provider":provider,"providerId":id,"permanentUrl":url,"proof":proof}),
     );
 }
-pub(super) fn locator_with_options(
+pub fn locator_with_options(
     store: &Store,
     track: &Track,
     key: &str,
@@ -4443,7 +4444,7 @@ pub(super) fn locator_with_options(
     remembered_candidate(track, &source)?;
     Some(source)
 }
-pub(super) fn save_locator_with_options(
+pub fn save_locator_with_options(
     store: &Store,
     track: &Track,
     key: &str,
@@ -4468,13 +4469,7 @@ pub(super) fn save_locator_with_options(
     }
     let _ = store.set_retained_playback_locator(&format!("{key}:{provider}"), &json!({"schemaVersion":3,"evaluatorVersion":VERSION,"matchingLevel":level,"flexibleOptions":options,"requestFingerprint":key,"provider":provider,"providerId":id,"permanentUrl":url,"proof":proof}));
 }
-pub(super) fn invalidate_locator(
-    store: &Store,
-    track: &Track,
-    key: &str,
-    provider: &str,
-    id: &str,
-) {
+pub fn invalidate_locator(store: &Store, track: &Track, key: &str, provider: &str, id: &str) {
     let _ = store.set_provider_cache(LOCATORS, &format!("{key}:{provider}"), &Value::Null, 0);
     if let Some(legacy) = recording_identity_fingerprint(track) {
         let _ = store.invalidate_verified_playback_source(&track.id, &legacy, provider, id);
@@ -4512,7 +4507,7 @@ mod retained_locator_tests {
     fn flexible_locator_is_bound_to_all_options() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("locator.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("locator.sqlite")).unwrap();
         let track = request();
         let options = crate::recording_match::FlexibleMatchingOptions::default();
         let key = request_fingerprint_with_options(&track, MatchLevel::Flexible, options).unwrap();
@@ -4565,7 +4560,7 @@ mod retained_locator_tests {
     fn locator_roundtrip_survives_restart_without_becoming_a_direct_acceptance() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("locator.sqlite");
-        let store = crate::storage_open::open_store(&path).unwrap();
+        let store = crate::test_support::open_store(&path).unwrap();
         let track = request();
         let key = write(&store, &track, MatchLevel::Balanced);
         let stored = store
@@ -4576,7 +4571,7 @@ mod retained_locator_tests {
         assert_eq!(stored["evaluatorVersion"], VERSION);
         assert_eq!(stored["matchingLevel"], json!(MatchLevel::Balanced));
         drop(store);
-        let reopened = crate::storage_open::open_store(&path).unwrap();
+        let reopened = crate::test_support::open_store(&path).unwrap();
         let source = locator(&reopened, &track, &key, "youtube").unwrap();
         assert_eq!(source.provider_id, "abcdefghijk");
         let mut candidate = remembered_candidate(&track, &source).unwrap();
@@ -4607,7 +4602,7 @@ mod retained_locator_tests {
     fn locator_policy_evaluator_and_request_binding_cannot_be_relabelled() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("locator.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("locator.sqlite")).unwrap();
         let track = request();
         let flexible = write(&store, &track, MatchLevel::Flexible);
         let exact = request_fingerprint(&track, MatchLevel::Exact).unwrap();
@@ -4654,7 +4649,7 @@ mod retained_locator_tests {
     fn locator_writer_rejects_invalid_source_and_stale_request_fingerprints() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("locator.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("locator.sqlite")).unwrap();
         let track = request();
         let key = request_fingerprint(&track, MatchLevel::Balanced).unwrap();
         let proof = json!({"version":1,"kind":"recording"});
@@ -4770,7 +4765,7 @@ mod retained_locator_tests {
     fn s2_topic_credit_superset_returns_proof_kind_and_records_incomplete_parsing_sources() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("superset.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("superset.sqlite")).unwrap();
         let track = Track {
             id: "spotify:bel-ami-proof-fixture".into(),
             provider: "spotify".into(),
@@ -4909,7 +4904,7 @@ mod retained_locator_tests {
     #[test]
     fn s8_orders_accepted_candidates_by_gate_uploader_runtime_and_version_deterministically() {
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("s8-order.sqlite")).unwrap();
+        let store = crate::test_support::open_store(&dir.path().join("s8-order.sqlite")).unwrap();
         let request = Track {
             id: "catalog:bel-ami".into(),
             provider: "musicbrainz".into(),
@@ -5223,7 +5218,7 @@ mod retained_locator_tests {
     #[test]
     fn truncated_title_lead_in_shared_evaluator_and_other_uploads() {
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
+        let store = crate::test_support::open_store(&directory.path().join("library.db")).unwrap();
         let request = marion_request();
         let path = |candidate: &Candidate| {
             evaluate(
@@ -5282,7 +5277,7 @@ mod retained_locator_tests {
     #[test]
     fn truncated_title_lead_needs_full_info_track_and_credits() {
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
+        let store = crate::test_support::open_store(&directory.path().join("library.db")).unwrap();
         let request = marion_request();
         let flat = marion_flat(MARION_FLAT_TITLE, 252.0);
         let options = crate::recording_match::FlexibleMatchingOptions::default();

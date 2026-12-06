@@ -2,10 +2,10 @@
 use crate::{
     acquisition::{self, AcquisitionManager},
     models::{Candidate, Settings, Track},
-    native_output::{AudioSource, AudioSourceDecoderHint},
     radio::get_radio_stations_saved,
     storage::Store,
 };
+use burrata_core::audio_source::{AudioSource, AudioSourceDecoderHint};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -17,16 +17,15 @@ use tokio::sync::watch;
 
 use crate::playback_failure::SOULSEEK_DOWNLOAD_REQUIRED;
 
-use burrata_providers::musicbrainz_video_link;
+use crate::musicbrainz_video_link;
 #[path = "playback_match.rs"]
 mod policy_matching;
-#[path = "providers/identity/spotify_role_context.rs"]
-pub(crate) mod spotify_role_context;
-pub(crate) use burrata_providers::spotify_role_diagnostics;
+pub use crate::spotify_role_diagnostics;
+pub use burrata_core::spotify_role_context;
 
-pub(crate) const SOURCE_NO_RESULTS: &str = "No audio results were returned by the available providers. Open the catalog source or choose another source.";
-pub(crate) const SOURCE_IDENTITY_REJECTED: &str = "Audio results were found, but none could be verified as the requested recording and version. Open the catalog source or choose another source.";
-pub(crate) const SOURCE_MISSING_DURATION: &str = "Audio results were found, but the saved recording has no duration and no source provided enough verified identity evidence. Open the catalog source or choose another source.";
+pub const SOURCE_NO_RESULTS: &str = "No audio results were returned by the available providers. Open the catalog source or choose another source.";
+pub const SOURCE_IDENTITY_REJECTED: &str = "Audio results were found, but none could be verified as the requested recording and version. Open the catalog source or choose another source.";
+pub const SOURCE_MISSING_DURATION: &str = "Audio results were found, but the saved recording has no duration and no source provided enough verified identity evidence. Open the catalog source or choose another source.";
 const SOURCE_COMPETING_VERSIONS: &str = "Several distinct versions match this recording, and the catalog does not identify which one was requested. Open the catalog source to specify the version or choose a source manually.";
 
 /// Store methods use a synchronous rusqlite connection. Resolver callers run on
@@ -70,7 +69,7 @@ fn run_store_on_blocking_worker<T>(operation: impl FnOnce() -> T) -> T {
     }
 }
 
-pub(crate) use burrata_providers::playback_util::EXTRACTION_ATTEMPTS_EXHAUSTED;
+pub use crate::playback_util::EXTRACTION_ATTEMPTS_EXHAUSTED;
 
 /// Preserve meaningful failure evidence across providers. Provider APIs still
 /// return strings; fixed resolver outcomes are classified before inspecting any
@@ -264,10 +263,10 @@ fn provider_opportunity_budget(remaining: Duration, providers_left: usize) -> Du
     remaining.saturating_sub(rescue * (count - 1))
 }
 
-pub(crate) use burrata_providers::playback_util::PlaybackDeadline;
+pub use crate::playback_util::PlaybackDeadline;
 
 #[derive(Clone, Copy)]
-pub(crate) enum PreloadResolution {
+pub enum PreloadResolution {
     Scheduled {
         handoff: tokio::time::Instant,
     },
@@ -281,7 +280,7 @@ pub(crate) enum PreloadResolution {
 }
 
 impl PreloadResolution {
-    pub(crate) fn deadline(self) -> tokio::time::Instant {
+    pub fn deadline(self) -> tokio::time::Instant {
         match self {
             Self::Scheduled { handoff } => handoff,
             Self::ManualNext { startup_deadline }
@@ -298,7 +297,7 @@ impl PreloadResolution {
 pub const PLAYBACK_RESOLUTION_DEADLINE: Duration = Duration::from_secs(20);
 /// Separate bounded idle lead time for stable next-track source discovery.
 /// Stream URLs and decoders are still prepared close to the queue handoff.
-pub(crate) const NEXT_SOURCE_DISCOVERY_BUDGET: Duration = Duration::from_secs(45);
+pub const NEXT_SOURCE_DISCOVERY_BUDGET: Duration = Duration::from_secs(45);
 /// Leave a small readiness window for output setup before the queue handoff.
 /// A fallback that is already ready can be chosen immediately inside this window.
 const PREPARATION_HANDOFF_RESERVE: Duration = Duration::from_secs(2);
@@ -351,7 +350,7 @@ impl OriginalPlaylistYoutubeLink {
 }
 
 #[derive(Clone)]
-pub(crate) struct SourceTrace {
+pub struct SourceTrace {
     id: uuid::Uuid,
     started: Instant,
     enabled: bool,
@@ -364,7 +363,7 @@ pub(crate) struct SourceTrace {
     shared_lookup_id: Option<uuid::Uuid>,
     event_provider: Option<&'static str>,
     bound_soundcloud_fallback_search: bool,
-    pub(crate) exact_release_projection: bool,
+    pub exact_release_projection: bool,
     extraction_attempts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     extraction_ceiling: usize,
     original_playlist_youtube_link: Option<OriginalPlaylistYoutubeLink>,
@@ -389,9 +388,9 @@ pub(crate) struct SourceTrace {
     spotify_track_role_started: std::sync::Arc<std::sync::atomic::AtomicBool>,
     spotify_track_role_finished: tokio::sync::watch::Sender<Option<bool>>,
     spotify_track_role_deadline: std::sync::Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
-    pub(crate) skip_youtube_forbidden_retry: bool,
+    pub skip_youtube_forbidden_retry: bool,
     /// Set only for the single fast retry of an explicit own source.
-    pub(crate) alternate_youtube_client: bool,
+    pub alternate_youtube_client: bool,
     recovery_attempts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     bandcamp_linked_album_started: std::sync::Arc<std::sync::atomic::AtomicBool>,
     catalog_duration_enriched: bool,
@@ -410,20 +409,20 @@ pub(crate) struct SourceTrace {
     /// The lookup used release metadata and supplied no authoritative request ISRC.
     release_recovery_nomination: bool,
     release_recovery_recording_id: Option<String>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     test_sink: Option<Arc<dyn Fn(Value) + Send + Sync>>,
 }
 
 /// The fresh extractor rendering and its Resolved verdict for one candidate
 /// that identity verification did not accept.
 #[derive(Clone, Debug)]
-pub(crate) struct ResolvedRejection {
-    pub(crate) resolved: Candidate,
-    pub(crate) assessment: crate::recording_match::MatchAssessment,
+pub struct ResolvedRejection {
+    pub resolved: Candidate,
+    pub assessment: crate::recording_match::MatchAssessment,
 }
 
 const MAX_RESOLVED_REJECTIONS: usize = 8;
-impl burrata_providers::trace_sink::SourceTraceSink for SourceTrace {
+impl crate::trace_sink::SourceTraceSink for SourceTrace {
     fn event(&self, phase: &'static str, provider: &str, details: Value) {
         SourceTrace::event(self, phase, provider, details)
     }
@@ -482,10 +481,10 @@ impl burrata_providers::trace_sink::SourceTraceSink for SourceTrace {
     ) {
         SourceTrace::record_resolved_assessment(self, provider, assessment)
     }
-    fn with_event_provider(&self, provider: &str) -> burrata_providers::trace_sink::TraceHandle {
+    fn with_event_provider(&self, provider: &str) -> crate::trace_sink::TraceHandle {
         Arc::new(self.clone().with_event_provider(provider))
     }
-    fn with_shared_lookup(&self, id: uuid::Uuid) -> burrata_providers::trace_sink::TraceHandle {
+    fn with_shared_lookup(&self, id: uuid::Uuid) -> crate::trace_sink::TraceHandle {
         Arc::new(self.clone().with_shared_lookup(id))
     }
     fn resolution_id(&self) -> uuid::Uuid {
@@ -494,13 +493,13 @@ impl burrata_providers::trace_sink::SourceTraceSink for SourceTrace {
     fn fresh_exact_alias_track(&self, original: &Track) -> Option<Track> {
         SourceTrace::fresh_exact_alias_track(self, original)
     }
-    fn to_handle(&self) -> burrata_providers::trace_sink::TraceHandle {
+    fn to_handle(&self) -> crate::trace_sink::TraceHandle {
         Arc::new(self.clone())
     }
 }
 
 impl SourceTrace {
-    pub(crate) fn new(
+    pub fn new(
         native_operation_id: Option<String>,
         native_seek_operation_id: Option<String>,
         webview_generation: Option<u64>,
@@ -563,12 +562,12 @@ impl SourceTrace {
             isrc_crosswalk: None,
             release_recovery_nomination: false,
             release_recovery_recording_id: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             test_sink: None,
         }
     }
 
-    pub(crate) fn remember_resolved_rejection(
+    pub fn remember_resolved_rejection(
         &self,
         resolved: &Candidate,
         assessment: &crate::recording_match::MatchAssessment,
@@ -585,7 +584,7 @@ impl SourceTrace {
         }
     }
 
-    pub(crate) fn resolved_rejection(&self, candidate_id: &str) -> Option<ResolvedRejection> {
+    pub fn resolved_rejection(&self, candidate_id: &str) -> Option<ResolvedRejection> {
         self.resolved_rejections
             .lock()
             .ok()?
@@ -597,7 +596,7 @@ impl SourceTrace {
 
     /// Remember a search-stage candidate whose only blockers were metadata
     /// differences. Hard conflicts are never remembered.
-    pub(crate) fn remember_search_near_miss(
+    pub fn remember_search_near_miss(
         &self,
         candidate: &Candidate,
         assessment: &crate::recording_match::MatchAssessment,
@@ -625,7 +624,7 @@ impl SourceTrace {
     /// Resolved verdict (or extraction failure) always supersedes its
     /// search-stage verdict. Providers extract concurrently, so a SoundCloud
     /// near-miss recorded first must not hide an offerable YouTube one.
-    pub(crate) fn play_anyway_candidate(&self) -> Option<ResolvedRejection> {
+    pub fn play_anyway_candidate(&self) -> Option<ResolvedRejection> {
         let resolved = self.resolved_rejections.lock().ok()?.clone();
         if let Some(row) = resolved
             .iter()
@@ -657,7 +656,7 @@ impl SourceTrace {
             .cloned()
     }
 
-    pub(crate) fn with_isrc_crosswalk(
+    pub fn with_isrc_crosswalk(
         mut self,
         recording: Option<crate::isrc_crosswalk::CrosswalkRecording>,
     ) -> Self {
@@ -669,12 +668,12 @@ impl SourceTrace {
 
     /// A retrieval-only query from the public ISRC crosswalk, when its
     /// canonical rendering differs from the request's own.
-    pub(crate) fn isrc_crosswalk_query(&self, track: &Track) -> Option<String> {
+    pub fn isrc_crosswalk_query(&self, track: &Track) -> Option<String> {
         self.isrc_crosswalk
             .as_ref()
             .and_then(|recording| recording.search_query(track))
     }
-    pub(crate) fn with_preparation_handoff(mut self, handoff: tokio::time::Instant) -> Self {
+    pub fn with_preparation_handoff(mut self, handoff: tokio::time::Instant) -> Self {
         self.preparation_handoff = Some(handoff);
         self
     }
@@ -688,10 +687,10 @@ impl SourceTrace {
             PreloadResolution::ManualNext { .. } => self,
         }
     }
-    pub(crate) fn resolution_id(&self) -> uuid::Uuid {
+    pub fn resolution_id(&self) -> uuid::Uuid {
         self.id
     }
-    pub(crate) fn verified_discogs_edition_query(&self, track: &Track) -> Option<String> {
+    pub fn verified_discogs_edition_query(&self, track: &Track) -> Option<String> {
         let proof = &track.provenance["playbackCatalogDurationProof"];
         if !self.catalog_duration_enriched
             || proof["provider"] != "discogsAppleCompleteAlbum"
@@ -711,16 +710,16 @@ impl SourceTrace {
         Some(query)
     }
 
-    pub(crate) fn lastfm_catalog_retrieval_query(&self) -> Option<&str> {
+    pub fn lastfm_catalog_retrieval_query(&self) -> Option<&str> {
         self.lastfm_catalog_query.as_deref()
     }
 
-    pub(crate) fn playback_release_retrieval_query(&self, track: &Track) -> Option<String> {
+    pub fn playback_release_retrieval_query(&self, track: &Track) -> Option<String> {
         self.verified_discogs_edition_query(track)
             .or_else(|| self.lastfm_catalog_retrieval_query().map(str::to_owned))
     }
 
-    pub(crate) fn verified_search_titles(&self) -> &[String] {
+    pub fn verified_search_titles(&self) -> &[String] {
         &self.verified_search_titles
     }
 
@@ -778,19 +777,19 @@ impl SourceTrace {
         self
     }
 
-    pub(crate) fn provider_search_timeout(&self, provider: &str) -> Option<Duration> {
+    pub fn provider_search_timeout(&self, provider: &str) -> Option<Duration> {
         (self.bound_soundcloud_fallback_search && provider == "soundcloud")
             .then_some(Duration::from_secs(8))
     }
 
-    pub(crate) fn with_shared_lookup(mut self, id: uuid::Uuid) -> Self {
+    pub fn with_shared_lookup(mut self, id: uuid::Uuid) -> Self {
         self.shared_lookup_id = Some(id);
         self
     }
 
     /// Retain an account-validated exact provider read for this playback request.
     /// Cache hits and search results never call this method.
-    pub(crate) fn remember_lastfm_catalog_leads(&self, track: &Track, candidates: &[Candidate]) {
+    pub fn remember_lastfm_catalog_leads(&self, track: &Track, candidates: &[Candidate]) {
         if !crate::artists::lastfm_top_track_metadata_available(track) {
             return;
         }
@@ -816,11 +815,7 @@ impl SourceTrace {
         }
     }
 
-    pub(crate) fn remember_fresh_exact_catalog_track(
-        &self,
-        original: &Track,
-        fresh: Track,
-    ) -> bool {
+    pub fn remember_fresh_exact_catalog_track(&self, original: &Track, fresh: Track) -> bool {
         if original.provider != "spotify"
             || fresh.provider != original.provider
             || original.provider_id.is_empty()
@@ -841,7 +836,7 @@ impl SourceTrace {
     }
 
     /// Consume the request-local exact result only for the same provider identity.
-    pub(crate) fn take_fresh_exact_catalog_track(&self, original: &Track) -> Option<Track> {
+    pub fn take_fresh_exact_catalog_track(&self, original: &Track) -> Option<Track> {
         let mut slot = self.fresh_exact_catalog_track.lock().ok()?;
         let fresh = slot.as_ref()?;
         if original.provider != "spotify"
@@ -860,11 +855,7 @@ impl SourceTrace {
     /// Retain verified artist-credit context from a successful exact Spotify
     /// getTrack read. This slot is independent of the consumable catalog refresh
     /// slot so refresh cannot erase alias evidence.
-    pub(crate) fn remember_fresh_exact_alias_track(
-        &self,
-        original: &Track,
-        hydrated: Track,
-    ) -> bool {
+    pub fn remember_fresh_exact_alias_track(&self, original: &Track, hydrated: Track) -> bool {
         if !crate::artist_credit_aliases::exact_spotify_request_matches_hydrated_credits(
             original, &hydrated,
         ) {
@@ -881,7 +872,7 @@ impl SourceTrace {
 
     /// Borrow the exact request-local artist-credit result only when its full
     /// provider recording identity still matches the current playback request.
-    pub(crate) fn fresh_exact_alias_track(&self, original: &Track) -> Option<Track> {
+    pub fn fresh_exact_alias_track(&self, original: &Track) -> Option<Track> {
         let slot = self.fresh_exact_alias_track.lock().ok()?;
         let (request, hydrated) = slot.as_ref()?;
         if request != original
@@ -896,7 +887,7 @@ impl SourceTrace {
 
     /// Request-local positive contributor roles are retained only for the
     /// exact unchanged Track that authorized their provider read.
-    pub(crate) fn remember_spotify_track_role_context(
+    pub fn remember_spotify_track_role_context(
         &self,
         original: &Track,
         context: spotify_role_context::SpotifyTrackRoleContext,
@@ -913,7 +904,7 @@ impl SourceTrace {
             .unwrap_or(false)
     }
 
-    pub(crate) fn spotify_track_role_context(
+    pub fn spotify_track_role_context(
         &self,
         original: &Track,
     ) -> Option<spotify_role_context::SpotifyTrackRoleContext> {
@@ -924,7 +915,7 @@ impl SourceTrace {
         context.is_for_track(original).then(|| context.clone())
     }
 
-    pub(crate) fn store_spotify_track_role_task(
+    pub fn store_spotify_track_role_task(
         &self,
         deadline: tokio::time::Instant,
         task: tokio::task::JoinHandle<()>,
@@ -945,7 +936,7 @@ impl SourceTrace {
     }
 
     /// True while this request's role read was started and has not finished.
-    pub(crate) fn spotify_track_role_pending(&self) -> bool {
+    pub fn spotify_track_role_pending(&self) -> bool {
         self.spotify_track_role_started
             .load(std::sync::atomic::Ordering::Acquire)
             && self.spotify_track_role_finished.borrow().is_none()
@@ -953,7 +944,7 @@ impl SourceTrace {
 
     /// Wait for the started role read to finish, independent of the Search
     /// gate's two-second window, but never past `until`.
-    pub(crate) async fn wait_for_spotify_track_role_completion(&self, until: tokio::time::Instant) {
+    pub async fn wait_for_spotify_track_role_completion(&self, until: tokio::time::Instant) {
         if !self.spotify_track_role_pending() {
             return;
         }
@@ -961,7 +952,7 @@ impl SourceTrace {
         let _ = tokio::time::timeout_at(until, completed.wait_for(Option::is_some)).await;
     }
 
-    pub(crate) async fn await_spotify_track_role_context(
+    pub async fn await_spotify_track_role_context(
         &self,
         original: &Track,
     ) -> Option<spotify_role_context::SpotifyTrackRoleContext> {
@@ -994,7 +985,7 @@ impl SourceTrace {
         self.spotify_track_role_context(original)
     }
 
-    pub(crate) fn with_event_provider(mut self, provider: &str) -> Self {
+    pub fn with_event_provider(mut self, provider: &str) -> Self {
         self.event_provider = match provider {
             "youtube" => Some("youtube"),
             "soundcloud" => Some("soundcloud"),
@@ -1012,7 +1003,7 @@ impl SourceTrace {
 
     /// Clones share one request-wide budget, including parallel providers and
     /// fresh retries. Reusing already extracted metadata does not spend it.
-    pub(crate) fn try_spend_extraction(&self) -> bool {
+    pub fn try_spend_extraction(&self) -> bool {
         self.extraction_attempts
             .fetch_update(
                 std::sync::atomic::Ordering::AcqRel,
@@ -1130,7 +1121,7 @@ impl SourceTrace {
     // The ordinary limit is two. After a source-specific failure, allow at
     // most one additional extraction, exclusively on a different provider.
     /// Advisory preflight only; the launch-time reservation remains atomic.
-    pub(crate) fn can_spend_extraction_for(&self, provider: &str) -> bool {
+    pub fn can_spend_extraction_for(&self, provider: &str) -> bool {
         self.extraction_attempts_used() < self.extraction_ceiling
             || (self.extraction_ceiling == ORDINARY_EXTRACTION_LIMIT
                 && self.source_rescue.lock().is_ok_and(|state| {
@@ -1138,7 +1129,7 @@ impl SourceTrace {
                 }))
     }
 
-    pub(crate) fn try_spend_extraction_for(&self, provider: &str) -> bool {
+    pub fn try_spend_extraction_for(&self, provider: &str) -> bool {
         if self.try_spend_extraction() {
             return true;
         }
@@ -1175,32 +1166,32 @@ impl SourceTrace {
         );
     }
 
-    pub(crate) fn extraction_attempts_used(&self) -> usize {
+    pub fn extraction_attempts_used(&self) -> usize {
         self.extraction_attempts
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    pub(crate) fn is_enabled(&self) -> bool {
-        #[cfg(test)]
+    pub fn is_enabled(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
         if self.test_sink.is_some() {
             return true;
         }
         self.enabled || crate::playback_diagnostics::is_enabled()
     }
 
-    pub(crate) fn elapsed_ms(&self) -> u128 {
+    pub fn elapsed_ms(&self) -> u128 {
         self.started.elapsed().as_millis()
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_test_sink(mut self, sink: Arc<dyn Fn(Value) + Send + Sync>) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_test_sink(mut self, sink: Arc<dyn Fn(Value) + Send + Sync>) -> Self {
         self.test_sink = Some(sink);
         self
     }
 
-    pub(crate) fn event(&self, phase: &'static str, provider: &str, details: Value) {
+    pub fn event(&self, phase: &'static str, provider: &str, details: Value) {
         if !self.is_enabled() {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             if let Some(sink) = &self.test_sink {
                 sink(self.payload(phase, provider, details));
             }
@@ -1213,7 +1204,7 @@ impl SourceTrace {
         if crate::playback_diagnostics::is_enabled() {
             crate::playback_diagnostics::record_safe_event(payload.clone());
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(sink) = &self.test_sink {
             sink(payload.clone());
         }
@@ -1222,7 +1213,7 @@ impl SourceTrace {
         }
     }
 
-    pub(crate) fn record_resolved_assessment(
+    pub fn record_resolved_assessment(
         &self,
         provider: &str,
         assessment: &crate::recording_match::MatchAssessment,
@@ -1234,10 +1225,10 @@ impl SourceTrace {
         );
     }
 
-    pub(crate) fn event_scoped(&self, phase: &'static str, details: Value) {
+    pub fn event_scoped(&self, phase: &'static str, details: Value) {
         self.event(phase, self.event_provider.unwrap_or("other"), details);
     }
-    pub(crate) fn payload(&self, phase: &'static str, provider: &str, details: Value) -> Value {
+    pub fn payload(&self, phase: &'static str, provider: &str, details: Value) -> Value {
         let provider = match provider {
             "youtube" | "soundcloud" | "monochrome" | "bandcamp" | "spotify" | "deezer" => provider,
             _ => "other",
@@ -1264,7 +1255,7 @@ impl SourceTrace {
 
 /// Completes a started resolution even when its caller drops the future.
 /// Retain the original trace so terminal correlation never invents a new ID.
-pub(crate) struct ResolutionTraceGuard {
+pub struct ResolutionTraceGuard {
     trace: SourceTrace,
     provider: &'static str,
     cancel: watch::Receiver<bool>,
@@ -1272,7 +1263,7 @@ pub(crate) struct ResolutionTraceGuard {
     finished: bool,
 }
 impl ResolutionTraceGuard {
-    pub(crate) fn begin(
+    pub fn begin(
         trace: SourceTrace,
         provider: &str,
         selected: bool,
@@ -1295,7 +1286,7 @@ impl ResolutionTraceGuard {
         }
     }
 
-    pub(crate) fn finish<T>(mut self, result: &Result<T, String>) {
+    pub fn finish<T>(mut self, result: &Result<T, String>) {
         self.finished = true;
         self.trace.event(
             "resolution_end",
@@ -1334,7 +1325,7 @@ impl Drop for ResolutionTraceGuard {
 /// Emits a matching end phase even when the outer startup deadline drops a
 /// provider future. The operation-level resolution_end event distinguishes a
 /// deadline from other future drops using the same operation ID.
-pub(crate) struct TraceSpan {
+pub struct TraceSpan {
     trace: SourceTrace,
     provider: &'static str,
     start_phase: &'static str,
@@ -1344,7 +1335,7 @@ pub(crate) struct TraceSpan {
 }
 
 impl TraceSpan {
-    pub(crate) fn begin(
+    pub fn begin(
         trace: SourceTrace,
         provider: &'static str,
         start_phase: &'static str,
@@ -1362,7 +1353,7 @@ impl TraceSpan {
         span
     }
 
-    pub(crate) fn finish(mut self, outcome: &'static str) {
+    pub fn finish(mut self, outcome: &'static str) {
         self.emit_end(outcome);
         self.finished = true;
     }
@@ -1384,7 +1375,7 @@ impl Drop for TraceSpan {
     }
 }
 
-pub(crate) use burrata_providers::playback_util::wait_for_cancellation;
+pub use crate::playback_util::wait_for_cancellation;
 
 async fn within_deadline<T>(
     duration: Duration,
@@ -1395,7 +1386,7 @@ async fn within_deadline<T>(
         .unwrap_or_else(|_| Err(PLAYBACK_DEADLINE_MESSAGE.into()))
 }
 
-async fn within_shared_deadline<T>(
+pub async fn within_shared_deadline<T>(
     deadline: PlaybackDeadline,
     future: std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, String>> + Send + '_>>,
 ) -> Result<T, String> {
@@ -1404,9 +1395,9 @@ async fn within_shared_deadline<T>(
         .unwrap_or_else(|_| Err(PLAYBACK_DEADLINE_MESSAGE.into()))
 }
 
-pub use burrata_providers::resolved_source::{ResolvedSource, ResolvedSourceOrigin};
+pub use crate::resolved_source::{ResolvedSource, ResolvedSourceOrigin};
 
-pub(crate) fn validate_candidate_attempt_limit(limit: Option<usize>) -> Result<usize, String> {
+pub fn validate_candidate_attempt_limit(limit: Option<usize>) -> Result<usize, String> {
     let limit = limit.unwrap_or(2);
     if (1..=2).contains(&limit) {
         Ok(limit)
@@ -1458,8 +1449,8 @@ pub async fn resolve(
     .await
 }
 
-pub(crate) use burrata_providers::resolved_source::FailedPlaybackCandidate;
-pub(crate) fn validate_failed_candidates(values: &[FailedPlaybackCandidate]) -> Result<(), String> {
+pub use crate::resolved_source::FailedPlaybackCandidate;
+pub fn validate_failed_candidates(values: &[FailedPlaybackCandidate]) -> Result<(), String> {
     if values.len() > 2
         || values.iter().any(|value| {
             value.provider.is_empty()
@@ -1503,11 +1494,7 @@ fn remembered_for_request(
     remembered_candidate(track, mapping).filter(|candidate| !candidate_failed(candidate, failed))
 }
 
-pub(crate) fn exact_search_mapping(
-    store: &Store,
-    track: &Track,
-    settings: &Settings,
-) -> Option<String> {
+pub fn exact_search_mapping(store: &Store, track: &Track, settings: &Settings) -> Option<String> {
     let level = settings.matching_level;
     let fingerprint = policy_matching::request_fingerprint_with_options(
         track,
@@ -1553,7 +1540,7 @@ pub async fn resolve_with_trace_context(
     .await
 }
 
-pub(crate) async fn resolve_with_trace_context_excluding(
+pub async fn resolve_with_trace_context_excluding(
     store: &Store,
     acquisition: &AcquisitionManager,
     track: &Track,
@@ -1584,7 +1571,7 @@ pub(crate) async fn resolve_with_trace_context_excluding(
     .await
 }
 
-pub(crate) async fn resolve_with_trace_context_excluding_until(
+pub async fn resolve_with_trace_context_excluding_until(
     store: &Store,
     acquisition: &AcquisitionManager,
     track: &Track,
@@ -1612,7 +1599,7 @@ pub(crate) async fn resolve_with_trace_context_excluding_until(
     .await
 }
 
-pub(crate) async fn resolve_with_trace_context_excluding_until_attempt_limit(
+pub async fn resolve_with_trace_context_excluding_until_attempt_limit(
     store: &Store,
     acquisition: &AcquisitionManager,
     track: &Track,
@@ -1644,7 +1631,7 @@ pub(crate) async fn resolve_with_trace_context_excluding_until_attempt_limit(
     .await
 }
 
-pub(crate) fn can_bypass_failed_local(track: &Track, explicit: bool, settings: &Settings) -> bool {
+pub fn can_bypass_failed_local(track: &Track, explicit: bool, settings: &Settings) -> bool {
     let url = track.source_url.trim();
     !matches!(
         track.provider.as_str(),
@@ -1658,7 +1645,7 @@ pub(crate) fn can_bypass_failed_local(track: &Track, explicit: bool, settings: &
 }
 
 /// Retry a failed registered file without selecting any local cached asset.
-pub(crate) async fn resolve_remote_after_local_failure(
+pub async fn resolve_remote_after_local_failure(
     store: &Store,
     acquisition: &AcquisitionManager,
     track: &Track,
@@ -1693,7 +1680,7 @@ pub(crate) async fn resolve_remote_after_local_failure(
 /// Resolve a queued source under the time remaining until its predicted
 /// handoff. The fallback can become ready early, but it does not displace a
 /// preferred source that becomes ready before the handoff.
-pub(crate) async fn resolve_for_preload_until(
+pub async fn resolve_for_preload_until(
     store: &Store,
     acquisition: &AcquisitionManager,
     track: &Track,
@@ -1728,7 +1715,7 @@ pub(crate) async fn resolve_for_preload_until(
 }
 
 #[derive(Clone)]
-pub(crate) struct NativeStartupResolution {
+pub struct NativeStartupResolution {
     pub generation: u64,
     pub rescue: bool,
     pub recorded_acquisition_attempted: Arc<std::sync::atomic::AtomicBool>,
@@ -1751,7 +1738,7 @@ impl NativeStartupResolution {
 /// failed in this pass (extraction/transport failures, not identity rejects).
 /// The player uses it for one bounded startup source rescue instead of
 /// skipping a recording while another source can still be tried.
-pub(crate) async fn resolve_excluding_with_failure_collectors(
+pub async fn resolve_excluding_with_failure_collectors(
     store: &Store,
     acquisition: &AcquisitionManager,
     track: &Track,
@@ -1994,14 +1981,14 @@ fn prepared_search_result_source(
 /// user override. It is never a verified source.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct PlayAnywayOffer {
-    pub(crate) provider: String,
-    pub(crate) candidate_id: String,
-    pub(crate) url: String,
-    pub(crate) title: String,
-    pub(crate) uploader: Option<String>,
-    pub(crate) duration_seconds: Option<f64>,
-    pub(crate) reasons: Vec<crate::recording_match::MatchReason>,
+pub struct PlayAnywayOffer {
+    pub provider: String,
+    pub candidate_id: String,
+    pub url: String,
+    pub title: String,
+    pub uploader: Option<String>,
+    pub duration_seconds: Option<f64>,
+    pub reasons: Vec<crate::recording_match::MatchReason>,
 }
 
 const MAX_PLAY_ANYWAY_OFFERS: usize = 64;
@@ -2019,7 +2006,7 @@ fn safe_offer_text(value: &str, limit: usize) -> Option<String> {
         .then(|| value.chars().take(limit).collect())
 }
 
-pub(crate) fn play_anyway_offer_from(rejection: &ResolvedRejection) -> Option<PlayAnywayOffer> {
+pub fn play_anyway_offer_from(rejection: &ResolvedRejection) -> Option<PlayAnywayOffer> {
     if !crate::acoustid_verification::metadata_only_blockers(&rejection.assessment) {
         return None;
     }
@@ -2119,7 +2106,7 @@ fn record_play_anyway_offer(
 }
 
 /// The current "Play anyway" offer for a failed request, if any.
-pub(crate) fn play_anyway_offer(track_id: &str) -> Option<PlayAnywayOffer> {
+pub fn play_anyway_offer(track_id: &str) -> Option<PlayAnywayOffer> {
     let offers = play_anyway_offers().lock().ok()?;
     offers
         .iter()
@@ -2131,7 +2118,7 @@ pub(crate) fn play_anyway_offer(track_id: &str) -> Option<PlayAnywayOffer> {
 /// Persist the user's explicit choice of an offered source for one recording.
 /// The choice is marked user-chosen and unverified; playback then plays that
 /// exact source for this recording instead of searching.
-pub(crate) fn choose_play_anyway_source(
+pub fn choose_play_anyway_source(
     store: &Store,
     track_id: &str,
     candidate_id: &str,
@@ -2204,7 +2191,7 @@ fn mark_user_chosen(source: &mut ResolvedSource) {
 /// Refresh the exact candidate that was already playing after a transport stall.
 /// This is intentionally separate from ordinary resolution: it bypasses only the
 /// cached signed URL for this candidate and never performs a broad search.
-pub(crate) async fn resolve_candidate_fresh_until(
+pub async fn resolve_candidate_fresh_until(
     store: &Store,
     acquisition: &AcquisitionManager,
     track: &Track,
@@ -2316,7 +2303,7 @@ pub(crate) async fn resolve_candidate_fresh_until(
                         duration_seconds: audio.duration_seconds,
                         content_length: audio.expected_content_length,
                         has_video: audio.selected_format_has_video,
-                        decode_policy: crate::native_output::AudioSourceDecodePolicy::Automatic,
+                        decode_policy: burrata_core::audio_source::AudioSourceDecodePolicy::Automatic,
                         decoder_fingerprint: None,
                     }),
 
@@ -2639,7 +2626,7 @@ async fn resolve_media_server(
     if service.fallback_track(track).is_none() {
         return Err("Online fallback for this media server is no longer available".into());
     }
-    if !burrata_providers::resolved_source::verified_alternate(&alternate) {
+    if !crate::resolved_source::verified_alternate(&alternate) {
         return Err(
             "The media server is unavailable and no verified alternate recording was found".into(),
         );
@@ -2792,7 +2779,7 @@ fn recently_observed_youtube_premiere(track: &Track, now: i64) -> bool {
             })
 }
 
-async fn resolve_inner(
+pub async fn resolve_inner(
     store: &Store,
     acquisition: &AcquisitionManager,
     track: &Track,
@@ -3351,7 +3338,7 @@ async fn resolve_inner(
                 } else { deadline };
                 let alternate = Box::pin(resolve_inner_prepared(store, acquisition, &request, None,
                     cancel.clone(), exact_settings, &effective_trace, &exclusions, exact_fallback_deadline, attempt_limit)).await;
-                let accepted = alternate.as_ref().is_ok_and(burrata_providers::resolved_source::verified_alternate);
+                let accepted = alternate.as_ref().is_ok_and(crate::resolved_source::verified_alternate);
                 trace.event("youtube_music_verified_fallback_end", "youtube", json!({"accepted":accepted}));
                 if accepted {
                     note_youtube_music_verified_alternate(trace, &effective_track, &alternate);
@@ -3843,7 +3830,7 @@ fn start_deezer_release_nomination(
 }
 
 fn deezer_recovery_fingerprint_confirmed(source: &ResolvedSource, recording_id: &str) -> bool {
-    burrata_providers::resolved_source::verified_alternate(source)
+    crate::resolved_source::verified_alternate(source)
         && source
             .candidate
             .as_ref()
@@ -4221,7 +4208,7 @@ fn validated_catalog_duration_track(
 
 /// A request-scoped source audition. The queued/library identity remains intact;
 /// only lookup-local asset hints and source bounds follow the reviewed candidate.
-pub(crate) fn selected_preview_track(track: &Track, candidate: &Candidate) -> Track {
+pub fn selected_preview_track(track: &Track, candidate: &Candidate) -> Track {
     let mut request = track.clone();
     request.local_path = None;
     request.asset_id = None;
@@ -4298,7 +4285,7 @@ where
     resolve(prepared_track).await
 }
 
-pub(crate) fn reconcile_stale_local_asset(
+pub fn reconcile_stale_local_asset(
     store: &Store,
     incoming: &Track,
     explicit_source: bool,
@@ -5599,7 +5586,7 @@ async fn resolve_ordinary_streaming_sources(
 
 /// Shown when an explicit YouTube source existed but its audio stream could not
 /// be accessed, instead of reporting that no audio results were found.
-pub(crate) const SOURCE_ACCESS_REFUSED: &str =
+pub const SOURCE_ACCESS_REFUSED: &str =
     "YouTube refused the audio stream; retry or choose another source";
 const OWN_SOURCE_RETRY_DELAY: Duration = Duration::from_secs(1);
 const OWN_SOURCE_RETRY_MAX: Duration = Duration::from_secs(5);
@@ -5764,7 +5751,7 @@ fn note_youtube_music_verified_alternate(
     }
 }
 
-pub(crate) use burrata_core::playback_selection::exact_youtube_music_selection;
+pub use burrata_core::playback_selection::exact_youtube_music_selection;
 
 const EXACT_ALBUM_LENGTH_TOLERANCE_SECONDS: f64 = 2.0;
 
@@ -5898,7 +5885,7 @@ fn exact_bandcamp_artist_release_selection(track: &Track) -> bool {
     crate::bandcamp::requires_artist_release_proof(track, &linked)
 }
 
-pub(crate) use burrata_core::playback_selection::source_resolution_is_pinned;
+pub use burrata_core::playback_selection::source_resolution_is_pinned;
 
 fn duration_prepass_needed(track: &Track, selected: bool, settings: &Settings) -> bool {
     track.duration_seconds.is_none()
@@ -5957,7 +5944,7 @@ fn failed_unlocked_audio_search_candidate(
             .any(|failed| failed.provider == candidate.provider && failed.id == candidate.id)
 }
 
-pub(crate) use burrata_core::playback_selection::automatic_browser_source_mode;
+pub use burrata_core::playback_selection::automatic_browser_source_mode;
 
 fn catalog_source_replaceable(track: &Track) -> bool {
     track.playback_range.is_none()
@@ -6117,7 +6104,7 @@ fn youtube_playlist_occurrence_has_no_duration(track: &Track) -> bool {
             .is_some_and(|id| !id.is_empty())
 }
 
-pub(crate) fn direct_youtube_explicit_id<'a>(
+pub fn direct_youtube_explicit_id<'a>(
     track: &Track,
     candidate: &'a Candidate,
     attempt_limit: usize,
@@ -7246,7 +7233,8 @@ async fn resolve_serial(
                         duration_seconds: duration,
                         content_length: None,
                         has_video: false,
-                        decode_policy: crate::native_output::AudioSourceDecodePolicy::Automatic,
+                        decode_policy:
+                            burrata_core::audio_source::AudioSourceDecodePolicy::Automatic,
                         decoder_fingerprint: None,
                     }
                 }),
@@ -7518,7 +7506,8 @@ async fn resolve_serial(
             && settings.preferred_streaming_source == "monochrome"
             && candidates.is_empty()
         {
-            if let Some(service) = crate::acquisition_host::monochrome_playback_service(acquisition)
+            if let Some(service) =
+                acquisition.app_service::<crate::monochrome_playback::MonochromePlaybackService>()
             {
                 let started = Instant::now();
                 let assess = |candidate: &Candidate| {
@@ -7852,7 +7841,7 @@ async fn resolve_serial(
                                                 duration_seconds: audio.duration_seconds,
                                                 content_length: audio.expected_content_length,
                                                 has_video: audio.selected_format_has_video,
-                                                decode_policy: crate::native_output::AudioSourceDecodePolicy::Automatic,
+                                                decode_policy: burrata_core::audio_source::AudioSourceDecodePolicy::Automatic,
                                                 decoder_fingerprint: None,
                                             }),
 
@@ -8561,7 +8550,7 @@ async fn resolve_serial(
                                 content_length: audio.expected_content_length,
                                 has_video: audio.selected_format_has_video,
                                 decode_policy:
-                                    crate::native_output::AudioSourceDecodePolicy::Automatic,
+                                    burrata_core::audio_source::AudioSourceDecodePolicy::Automatic,
                                 decoder_fingerprint: None,
                             }),
 
@@ -8758,7 +8747,7 @@ async fn resolve_serial(
                                 content_length: audio.expected_content_length,
                                 has_video: audio.selected_format_has_video,
                                 decode_policy:
-                                    crate::native_output::AudioSourceDecodePolicy::Automatic,
+                                    burrata_core::audio_source::AudioSourceDecodePolicy::Automatic,
                                 decoder_fingerprint: None,
                             }),
 
@@ -9183,7 +9172,7 @@ async fn resolve_serial(
                                 content_length: audio.expected_content_length,
                                 has_video: audio.selected_format_has_video,
                                 decode_policy:
-                                    crate::native_output::AudioSourceDecodePolicy::Automatic,
+                                    burrata_core::audio_source::AudioSourceDecodePolicy::Automatic,
                                 decoder_fingerprint: None,
                             }),
 
@@ -9385,7 +9374,7 @@ async fn resolve_serial(
                                         content_length: audio.expected_content_length,
                                         has_video: audio.selected_format_has_video,
                                         decode_policy:
-                                            crate::native_output::AudioSourceDecodePolicy::Automatic,
+                                            burrata_core::audio_source::AudioSourceDecodePolicy::Automatic,
                                         decoder_fingerprint: None,
                                     }),
 
@@ -10536,15 +10525,15 @@ struct VerifiedRecordingProof {
 /// Fresh YouTube source facts. ExplicitSource authority is operation-local
 /// provider selection, never a persisted recording crosswalk or artist proof.
 #[derive(Clone, PartialEq)]
-struct VerifiedYoutubeRecordingAnchors {
+pub struct VerifiedYoutubeRecordingAnchors {
     kind: RecordingProofKind,
-    video_id: String,
+    pub video_id: String,
     channel_id: String,
-    title: String,
-    duration_seconds: f64,
+    pub title: String,
+    pub duration_seconds: f64,
 }
 
-pub(crate) use burrata_providers::playback_util::same_candidate_search_row;
+pub use crate::playback_util::same_candidate_search_row;
 
 #[cfg(feature = "playback-early-candidate-experiment")]
 fn early_candidate_gate(path: CandidateGatePath) -> bool {
@@ -10628,14 +10617,14 @@ fn persisted_v2_youtube_recording_anchors(
         "durationSeconds":duration_seconds}))
 }
 
-fn valid_youtube_video_id(value: &str) -> bool {
+pub fn valid_youtube_video_id(value: &str) -> bool {
     value.len() == 11
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
-fn valid_youtube_channel_id(value: &str) -> bool {
+pub fn valid_youtube_channel_id(value: &str) -> bool {
     value.len() == 24
         && value.starts_with("UC")
         && value
@@ -10643,18 +10632,18 @@ fn valid_youtube_channel_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
-fn valid_anchor_title(value: &str) -> bool {
+pub fn valid_anchor_title(value: &str) -> bool {
     !value.trim().is_empty()
         && value.chars().count() <= 512
         && !value.chars().any(char::is_control)
         && !crate::matching::normalize(value).is_empty()
 }
 
-fn valid_anchor_duration(value: f64) -> bool {
+pub fn valid_anchor_duration(value: f64) -> bool {
     value.is_finite() && (5.0..=86_400.0).contains(&value)
 }
 
-fn parse_v2_youtube_recording_anchors(
+pub fn parse_v2_youtube_recording_anchors(
     value: &serde_json::Value,
     expected_video_id: &str,
 ) -> Option<VerifiedYoutubeRecordingAnchors> {
@@ -11581,14 +11570,14 @@ fn verify_resolved_identity(
 
 /// Reuse the exact retained matching scope for recognition input bindings.
 /// This computes identity only; it does not resolve or play a source.
-pub(crate) fn recognition_request_fingerprint(
+pub fn recognition_request_fingerprint(
     track: &Track,
     level: crate::recording_match::MatchLevel,
 ) -> Option<String> {
     policy_matching::request_fingerprint(track, level)
 }
 
-pub(crate) use burrata_core::track_fingerprint::recording_identity_fingerprint;
+pub use burrata_core::track_fingerprint::recording_identity_fingerprint;
 
 /// Correlate diagnostic events for one provider candidate without exporting its
 /// provider ID, title, URL, or other source metadata.
@@ -11966,7 +11955,7 @@ async fn try_verified_candidate(
                 duration_seconds: audio.duration_seconds,
                 content_length: audio.expected_content_length,
                 has_video: audio.selected_format_has_video,
-                decode_policy: crate::native_output::AudioSourceDecodePolicy::Automatic,
+                decode_policy: burrata_core::audio_source::AudioSourceDecodePolicy::Automatic,
                 decoder_fingerprint: None,
             }),
 
@@ -11991,7 +11980,7 @@ struct ExactYoutubeRelease {
     tracks: Vec<crate::youtube_music::YouTubeMusicItem>,
 }
 
-pub(crate) async fn warm_following_release_metadata(
+pub async fn warm_following_release_metadata(
     store: &Arc<Store>,
     track: &Track,
     cancel: watch::Receiver<bool>,
@@ -12495,7 +12484,7 @@ fn requested_album_position(
     .then_some((album.to_owned(), crosswalk.track_position?))
 }
 
-pub(crate) use burrata_providers::youtube_music::album_position_matches;
+pub use crate::youtube_music::album_position_matches;
 
 fn musicbrainz_release_request<'a>(track: &'a Track, album: &str) -> Option<(&'a str, &'a str)> {
     if crate::isrc_crosswalk::request_isrc(track).is_some()
@@ -12945,10 +12934,7 @@ fn legacy_playlist_link_candidate(track: &Track, settings: &Settings) -> Option<
     // Re-derive the public locator through the same parser as M3U import.
     // Only its exact saved binding can re-enter playback as a selected source.
     let mut parsed = Track::default();
-    if !burrata_providers::playlist_audio_candidate::attach_playlist_audio_candidate(
-        &mut parsed,
-        entry,
-    ) {
+    if !crate::playlist_audio_candidate::attach_playlist_audio_candidate(&mut parsed, entry) {
         return None;
     }
     let candidate = &parsed.provenance["audioCandidate"];
@@ -13094,7 +13080,7 @@ pub async fn recover(
     .await
 }
 
-pub(crate) async fn recover_with_trace_context(
+pub async fn recover_with_trace_context(
     store: &Store,
     acquisition: &AcquisitionManager,
     track: &Track,
@@ -13123,7 +13109,7 @@ pub(crate) async fn recover_with_trace_context(
     .await
 }
 
-pub(crate) async fn recover_with_trace_context_until(
+pub async fn recover_with_trace_context_until(
     store: &Store,
     acquisition: &AcquisitionManager,
     track: &Track,
@@ -13183,7 +13169,8 @@ async fn recover_inner(
             .and_then(Value::as_str)
             == Some("v2")
     {
-        let service = crate::acquisition_host::monochrome_playback_service(acquisition)
+        let service = acquisition
+            .app_service::<crate::monochrome_playback::MonochromePlaybackService>()
             .ok_or("Monochrome resolver authorization is unavailable")?;
         let assess =
             |fresh: &Candidate| monochrome_resolver_assessment(store, &settings, track, fresh);
@@ -13351,7 +13338,7 @@ async fn recover_inner(
                 duration_seconds: audio.duration_seconds,
                 content_length: audio.expected_content_length,
                 has_video: audio.selected_format_has_video,
-                decode_policy: crate::native_output::AudioSourceDecodePolicy::Automatic,
+                decode_policy: burrata_core::audio_source::AudioSourceDecodePolicy::Automatic,
                 decoder_fingerprint: None,
             }),
 
@@ -13390,8 +13377,8 @@ pub async fn enrich_candidate_chapters(
     Some(candidate)
 }
 
-#[cfg(test)]
-pub(crate) fn linked_candidate_for_tests(track: &Track) -> Option<Candidate> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn linked_candidate_for_tests(track: &Track) -> Option<Candidate> {
     linked_candidate(track)
 }
 
@@ -13536,7 +13523,7 @@ fn recorded_acquisition_candidate(
     (!candidate_failed(&candidate, failed)).then_some(candidate)
 }
 
-pub(crate) fn linked_candidate_from_url(
+pub fn linked_candidate_from_url(
     track: &Track,
     raw: &str,
     bandcamp_enabled: bool,
@@ -13785,7 +13772,7 @@ mod tests {
             );
             let directory = tempfile::tempdir().unwrap();
             let store = Arc::new(
-                crate::storage_open::open_store(&directory.path().join("direct-source.sqlite"))
+                crate::test_support::open_store(&directory.path().join("direct-source.sqlite"))
                     .unwrap(),
             );
             let mut settings = store.settings().unwrap();
@@ -13823,9 +13810,11 @@ mod tests {
                 extraction_started: Default::default(),
             });
             let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-            let manager =
-                crate::acquisition_host::playback_test_manager(store.clone(), connections)
-                    .with_recovery_fixture_for_test(fixture.clone());
+            let manager = crate::acquisition::AcquisitionManager::new_for_playback_test(
+                store.clone(),
+                connections,
+            )
+            .with_recovery_fixture_for_test(fixture.clone());
             manager
                 .seed_empty_playback_search_for_test(&track, &settings)
                 .await;
@@ -13963,7 +13952,7 @@ mod tests {
             assert!(track.artist.is_empty());
             let directory = tempfile::tempdir().unwrap();
             let store = Arc::new(
-                crate::storage_open::open_store(&directory.path().join("browser-capture.sqlite"))
+                crate::test_support::open_store(&directory.path().join("browser-capture.sqlite"))
                     .unwrap(),
             );
             let mut settings = store.settings().unwrap();
@@ -14001,9 +13990,11 @@ mod tests {
                 extraction_started: Default::default(),
             });
             let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-            let manager =
-                crate::acquisition_host::playback_test_manager(store.clone(), connections)
-                    .with_recovery_fixture_for_test(fixture.clone());
+            let manager = crate::acquisition::AcquisitionManager::new_for_playback_test(
+                store.clone(),
+                connections,
+            )
+            .with_recovery_fixture_for_test(fixture.clone());
             manager
                 .seed_empty_playback_search_for_test(&track, &settings)
                 .await;
@@ -14183,7 +14174,7 @@ mod tests {
 
     fn retained_travelling_song_request() -> Track {
         let fixture: Value = serde_json::from_str(include_str!(
-            "../fixtures/travelling-song-spotify-request.json"
+            "../../../src-tauri/fixtures/travelling-song-spotify-request.json"
         ))
         .unwrap();
         serde_json::from_value(fixture["tracks"][0].clone()).unwrap()
@@ -14207,7 +14198,7 @@ mod tests {
     fn spotify_request_lookahead_accepts_saved_and_unsaved_rows_and_keeps_guards() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("lookahead-saved.sqlite"))
+            crate::test_support::open_store(&directory.path().join("lookahead-saved.sqlite"))
                 .unwrap();
         let track = retained_travelling_song_request();
         assert!(crate::discogs_release_lexical_aliases::spotify_request(&track).is_some());
@@ -14755,14 +14746,15 @@ mod tests {
     #[test]
     fn discogs_other_release_duration_overlay_is_bound_to_original_flexible_policy() {
         let original: Track = serde_json::from_str(include_str!(
-            "../tests/fixtures/bacc-discogs-request-track.json"
+            "../../../src-tauri/tests/fixtures/bacc-discogs-request-track.json"
         ))
         .unwrap();
-        let release: serde_json::Value =
-            serde_json::from_str(include_str!("../tests/fixtures/bacc-discogs-release.json"))
-                .unwrap();
+        let release: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../src-tauri/tests/fixtures/bacc-discogs-release.json"
+        ))
+        .unwrap();
         let mut apple: serde_json::Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/bacc-apple-album-lookup.json"
+            "../../../src-tauri/tests/fixtures/bacc-apple-album-lookup.json"
         ))
         .unwrap();
         // Synthetic date-only variant of the explicit edition. The real
@@ -15153,7 +15145,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("exact-album.sqlite")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("exact-album.sqlite")).unwrap(),
         );
         let settings = Settings::default();
         let aliases = crate::artist_credit_aliases::VerifiedPlaybackArtistAliases::default();
@@ -15211,9 +15203,11 @@ mod tests {
                 extraction_started: Default::default(),
             });
             let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-            let manager =
-                crate::acquisition_host::playback_test_manager(store.clone(), connections)
-                    .with_recovery_fixture_for_test(fixture.clone());
+            let manager = crate::acquisition::AcquisitionManager::new_for_playback_test(
+                store.clone(),
+                connections,
+            )
+            .with_recovery_fixture_for_test(fixture.clone());
             let (_tx, cancel) = watch::channel(false);
             let mut trace = SourceTrace::new(None, None, None);
             let resolved = if expected_label.is_some() {
@@ -15575,11 +15569,12 @@ mod tests {
         };
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("playlist-transport.sqlite"))
+            crate::test_support::open_store(&directory.path().join("playlist-transport.sqlite"))
                 .unwrap(),
         );
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let manager = crate::acquisition_host::playback_test_manager(store, connections);
+        let manager =
+            crate::acquisition::AcquisitionManager::new_for_playback_test(store, connections);
         let audio = acquisition::PreviewAudio {
             url: "https://r1---fixture.googlevideo.com/videoplayback?sig=fixture".into(),
             mime_type: "audio/mp4".into(),
@@ -15686,10 +15681,10 @@ mod tests {
     fn original_playlist_transport_recovery_is_bound_to_the_pinned_m3u_link() {
         const ID: &str = "IkS6rgmwwLc";
         let entry = format!("https://www.youtube.com/watch?v={ID}");
-        let mut track = crate::playlist_files::unverified_url_track(&entry).unwrap();
-        assert!(crate::playlist_files::attach_playlist_audio_candidate(
-            &mut track, &entry
-        ));
+        let mut track = crate::playlist_audio_candidate::unverified_url_track(&entry).unwrap();
+        assert!(
+            crate::playlist_audio_candidate::attach_playlist_audio_candidate(&mut track, &entry)
+        );
         track.provenance["importFormat"] = json!("m3u");
         track.provenance["identity"] = json!("unverified playlist audio source");
         let settings = Settings {
@@ -15701,11 +15696,12 @@ mod tests {
         candidate.title = "Gillian Welch - Orphan Girl (Live at Newport)".into();
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("original-playlist.sqlite"))
+            crate::test_support::open_store(&directory.path().join("original-playlist.sqlite"))
                 .unwrap(),
         );
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let manager = crate::acquisition_host::playback_test_manager(store, connections);
+        let manager =
+            crate::acquisition::AcquisitionManager::new_for_playback_test(store, connections);
         let audio = acquisition::PreviewAudio {
             url: "https://r1---fixture.googlevideo.com/videoplayback?sig=fixture".into(),
             mime_type: "audio/mp4".into(),
@@ -15860,12 +15856,13 @@ mod tests {
         };
         let directory = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            crate::storage_open::open_store(&directory.path().join("mapped-direct.sqlite"))
+            crate::test_support::open_store(&directory.path().join("mapped-direct.sqlite"))
                 .unwrap(),
         );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition = crate::acquisition_host::playback_test_manager(store, connections);
+        let acquisition =
+            crate::acquisition::AcquisitionManager::new_for_playback_test(store, connections);
 
         for mismatch in ["channel", "id", "title", "duration"] {
             let mut audio = acquisition::PreviewAudio {
@@ -15980,14 +15977,15 @@ mod tests {
         };
         let directory = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            crate::storage_open::open_store(
+            crate::test_support::open_store(
                 &directory.path().join("mapped-direct-failures.sqlite"),
             )
             .unwrap(),
         );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition = crate::acquisition_host::playback_test_manager(store, connections);
+        let acquisition =
+            crate::acquisition::AcquisitionManager::new_for_playback_test(store, connections);
 
         let (_stop, cancel) = watch::channel(false);
         let access_calls = std::sync::atomic::AtomicUsize::new(0);
@@ -17001,7 +16999,7 @@ mod tests {
     #[test]
     fn exact_versioned_topic_is_kept_ahead_of_flat_matches_by_attempt_cap() {
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&directory.path().join("topic-ranking.sqlite"))
+        let store = crate::test_support::open_store(&directory.path().join("topic-ranking.sqlite"))
             .unwrap();
         let track = Track {
             artist: "Ralmm, Emil Lassaria".into(),
@@ -17545,7 +17543,7 @@ mod tests {
     fn diagnostic_gate_reports_title_version_and_safe_shared_rejection_reason() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("library.sqlite")).unwrap();
         let track = Track {
             id: "spotify:kylie-extended-fixture".into(),
             provider: "spotify".into(),
@@ -17820,7 +17818,7 @@ mod tests {
     fn s3_gate_rejects_missing_song_title_video_and_accepts_official_audio_track() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("library.sqlite")).unwrap();
         let track = Track {
             id: "spotify:de-tu-casa-s3-fixture".into(),
             provider: "spotify".into(),
@@ -18032,7 +18030,7 @@ mod tests {
     fn cached_crosswalk_proof_allows_only_its_artist_and_isrc_alias_in_the_resolver_gate() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("cached-crosswalk-gate.sqlite"))
+            crate::test_support::open_store(&directory.path().join("cached-crosswalk-gate.sqlite"))
                 .unwrap();
         let track_id = "bbbbbbbbbbbbbbbbbbbbbb";
         let spotify_a = "aaaaaaaaaaaaaaaaaaaaaa";
@@ -18322,14 +18320,14 @@ mod tests {
     #[test]
     fn captured_i_will_remaster_row_reaches_search_inspection_without_acceptance() {
         let fixture: Value = serde_json::from_str(include_str!(
-            "../fixtures/i-will-remastered-2009-candidate.json"
+            "../../../src-tauri/fixtures/i-will-remastered-2009-candidate.json"
         ))
         .unwrap();
         let track: Track = serde_json::from_value(fixture["request"].clone()).unwrap();
         let candidate: Candidate = serde_json::from_value(fixture["candidate"].clone()).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("i-will-search-gate.sqlite"))
+            crate::test_support::open_store(&directory.path().join("i-will-search-gate.sqlite"))
                 .unwrap();
         let gate = policy_matching::evaluate_with_options(
             &track,
@@ -18440,7 +18438,7 @@ mod tests {
         use crate::recording_match::MatchLevel;
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("playback-alias.sqlite"))
+            crate::test_support::open_store(&directory.path().join("playback-alias.sqlite"))
                 .unwrap();
         let track_id = "4tkd3bpIj6ff1PZT3nBCD2";
         let credits = [
@@ -18852,92 +18850,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn downloaded_portable_source_uses_local_asset_before_reviewed_online_binding() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("portable-local.sqlite"))
-                .unwrap(),
-        );
-        let mut settings = store.settings().unwrap();
-        settings.preferred_streaming_source = "youtube".into();
-        settings.streaming_fallback_enabled = false;
-        store.save_settings(&settings).unwrap();
-        let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition =
-            crate::acquisition_host::playback_test_manager(store.clone(), connections);
-        let path = directory.path().join("download.flac");
-        std::fs::write(&path, b"registered local audio").unwrap();
-        let track = Track {
-            id: "spotify:portable-local".into(),
-            provider: "spotify".into(),
-            provider_id: "portable-local".into(),
-            source_url: "https://open.spotify.com/track/portable-local".into(),
-            artist: "Artist".into(),
-            title: "Downloaded recording".into(),
-            local_path: Some(path.to_string_lossy().into_owned()),
-            provenance: json!({"portablePlaybackSource": {
-                "provider": "monochrome", "sourceId": "reviewed", "matchingLevel": "exact", "sourceHash": "a".repeat(64),
-            }}),
-            ..Track::default()
-        };
-        store.save_track(&track).unwrap();
-        store
-            .save_asset(&stored_asset("portable-local", &track, &path))
-            .unwrap();
-        let (_sender, cancel) = watch::channel(false);
-        let local = resolve(&store, &acquisition, &track, None, cancel.clone())
-            .await
-            .unwrap();
-        assert_eq!(local.source.input, path.to_string_lossy());
-        assert!(local.candidate.is_none());
-        let selected = Candidate {
-            provider: "youtube".into(),
-            id: "youtube:audition".into(),
-            url: "not a source URL".into(),
-            title: "Selected audition".into(),
-            ..Candidate::default()
-        };
-        let saved_before_audition = store.get_track(&track.id).unwrap().unwrap();
-        let request = selected_preview_track(&track, &selected);
-        assert_eq!(request.id, track.id);
-        assert_eq!(request.title, track.title);
-        assert_eq!(request.provenance, track.provenance);
-        assert!(request.local_path.is_none());
-        let audition = resolve(
-            &store,
-            &acquisition,
-            &request,
-            Some(selected),
-            cancel.clone(),
-        )
-        .await;
-        assert!(
-            audition.is_err(),
-            "An unavailable selected audition must not play the registered download"
-        );
-        let saved = store.get_track(&track.id).unwrap().unwrap();
-        assert_eq!(
-            serde_json::to_value(saved).unwrap(),
-            serde_json::to_value(saved_before_audition).unwrap()
-        );
-        // The reviewed provider is disabled. Local playback must still succeed,
-        // but losing that file must not authorize a different online recording.
-        std::fs::remove_file(&path).unwrap();
-        let failure = resolve(&store, &acquisition, &track, None, cancel)
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(
-            failure,
-            "The reviewed portable playback provider is no longer configured"
-        );
-    }
-
-    #[tokio::test]
     async fn mi_gente_uses_deleted_assets_duration_in_first_identity_check() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("mi-gente.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("mi-gente.sqlite")).unwrap();
         let track = Track {
             id: "import:mi-gente".into(),
             provider: "import".into(),
@@ -19021,7 +18937,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("lamomali.sqlite")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("lamomali.sqlite")).unwrap(),
         );
         let track = Track {
             id: "catalog:lamomali".into(),
@@ -19089,8 +19005,11 @@ mod tests {
             extraction_started: Default::default(),
         });
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let manager = crate::acquisition_host::playback_test_manager(store.clone(), connections)
-            .with_recovery_fixture_for_test(fixture.clone());
+        let manager = crate::acquisition::AcquisitionManager::new_for_playback_test(
+            store.clone(),
+            connections,
+        )
+        .with_recovery_fixture_for_test(fixture.clone());
         let (_tx, cancel) = watch::channel(false);
         let trace = SourceTrace::new(None, None, None);
         {
@@ -19124,8 +19043,11 @@ mod tests {
         drop(manager);
         Arc::get_mut(&mut fixture).unwrap().hold_extraction = false;
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let manager = crate::acquisition_host::playback_test_manager(store.clone(), connections)
-            .with_recovery_fixture_for_test(fixture.clone());
+        let manager = crate::acquisition::AcquisitionManager::new_for_playback_test(
+            store.clone(),
+            connections,
+        )
+        .with_recovery_fixture_for_test(fixture.clone());
         let mut trace = SourceTrace::new(None, None, None);
         trace.recorded_acquisition_attempt = true;
         let pass = AliasResolutionPass::default();
@@ -19152,7 +19074,7 @@ mod tests {
     async fn mi_gente_startup_partitions_one_deadline_and_tries_the_saved_locator_once() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("mi-gente.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("mi-gente.sqlite")).unwrap();
         let path = directory.path().join("deleted.flac");
         std::fs::write(&path, b"registered audio").unwrap();
         let track = Track {
@@ -19351,7 +19273,7 @@ mod tests {
     async fn hung_recorded_source_leaves_time_for_verified_fallback() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("s4-fallback.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("s4-fallback.sqlite")).unwrap();
         let track = Track {
             id: "import:mi-gente".into(),
             provider: "import".into(),
@@ -19435,7 +19357,7 @@ mod tests {
     #[test]
     fn stale_queued_path_rehydrates_existing_sibling_without_replacing_metadata() {
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&directory.path().join("stale-sibling.sqlite"))
+        let store = crate::test_support::open_store(&directory.path().join("stale-sibling.sqlite"))
             .unwrap();
         let canonical = Track {
             id: "fixture:stale-sibling".into(),
@@ -19488,7 +19410,7 @@ mod tests {
         for hydrate_after_removal in [false, true] {
             let directory = tempfile::tempdir().unwrap();
             let store =
-                crate::storage_open::open_store(&directory.path().join("local-source.sqlite"))
+                crate::test_support::open_store(&directory.path().join("local-source.sqlite"))
                     .unwrap();
             let track = Track {
                 id: "local:source-audit".into(),
@@ -19537,7 +19459,7 @@ mod tests {
         // when its local copy disappeared. Preserve that existing route.
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("remote-chapter.sqlite"))
+            crate::test_support::open_store(&directory.path().join("remote-chapter.sqlite"))
                 .unwrap();
         let chapter = Track {
             provider: "local".into(),
@@ -19565,12 +19487,14 @@ mod tests {
     async fn soulseek_search_result_requires_download_and_adopts_the_exact_local_asset() {
         let directory = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            crate::storage_open::open_store(&directory.path().join("soulseek.sqlite")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("soulseek.sqlite")).unwrap(),
         );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition =
-            crate::acquisition_host::playback_test_manager(store.clone(), connections);
+        let acquisition = crate::acquisition::AcquisitionManager::new_for_playback_test(
+            store.clone(),
+            connections,
+        );
         let track = Track {
             id: "slskd:peer-file".into(),
             provider: "slskd".into(),
@@ -19603,7 +19527,7 @@ mod tests {
         };
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("stale-no-assets.sqlite"))
+            crate::test_support::open_store(&directory.path().join("stale-no-assets.sqlite"))
                 .unwrap();
         let canonical = Track {
             id: "fixture:stale-no-assets".into(),
@@ -19659,7 +19583,7 @@ mod tests {
     fn stale_path_reconciliation_preserves_chapter_and_explicit_source_pins() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("stale-pinned.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("stale-pinned.sqlite")).unwrap();
         let stale_path = directory.path().join("chapter-removed.flac");
         std::fs::write(&stale_path, b"queued chapter source").unwrap();
         let chapter = Track {
@@ -19752,7 +19676,7 @@ mod tests {
     async fn bypassed_bad_existing_local_file_reaches_remote_preflight_without_deleting_it() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("bad-local.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("bad-local.sqlite")).unwrap();
         let path = directory.path().join("bad.wav");
         std::fs::write(&path, b"not an audio file").unwrap();
         let track = Track {
@@ -19783,7 +19707,7 @@ mod tests {
         };
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("unregistered-explicit.sqlite"))
+            crate::test_support::open_store(&directory.path().join("unregistered-explicit.sqlite"))
                 .unwrap();
         let path = directory.path().join("unregistered-removed.flac");
         std::fs::write(&path, b"queued source").unwrap();
@@ -19816,12 +19740,14 @@ mod tests {
     async fn closed_false_watch_does_not_cancel_the_actual_resolver() {
         let directory = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            crate::storage_open::open_store(&directory.path().join("closed-watch.sqlite")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("closed-watch.sqlite")).unwrap(),
         );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition =
-            crate::acquisition_host::playback_test_manager(store.clone(), connections);
+        let acquisition = crate::acquisition::AcquisitionManager::new_for_playback_test(
+            store.clone(),
+            connections,
+        );
         let track = Track {
             id: "closed-watch".into(),
             local_path: Some(
@@ -19849,13 +19775,15 @@ mod tests {
     async fn closed_watch_retaining_true_still_cancels_the_actual_resolver() {
         let directory = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            crate::storage_open::open_store(&directory.path().join("cancelled-watch.sqlite"))
+            crate::test_support::open_store(&directory.path().join("cancelled-watch.sqlite"))
                 .unwrap(),
         );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition =
-            crate::acquisition_host::playback_test_manager(store.clone(), connections);
+        let acquisition = crate::acquisition::AcquisitionManager::new_for_playback_test(
+            store.clone(),
+            connections,
+        );
         let track = Track {
             local_path: Some("unregistered.wav".into()),
             ..Track::default()
@@ -19917,13 +19845,15 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            crate::storage_open::open_store(&directory.path().join("resolver-small-stack.sqlite"))
+            crate::test_support::open_store(&directory.path().join("resolver-small-stack.sqlite"))
                 .unwrap(),
         );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition =
-            crate::acquisition_host::playback_test_manager(store.clone(), connections);
+        let acquisition = crate::acquisition::AcquisitionManager::new_for_playback_test(
+            store.clone(),
+            connections,
+        );
         let track = Track {
             id: "spotify:resolver-stack-test".into(),
             local_path: Some(
@@ -19980,7 +19910,7 @@ mod tests {
     #[test]
     fn resolved_sasa_identity_accepts_exact_main_version_and_rejects_radio_edit() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/playback/sasa-metadata-shapes.json"
+            "../../../tests/fixtures/playback/sasa-metadata-shapes.json"
         ))
         .unwrap();
         let row = &fixture["shapes"][1];
@@ -20250,7 +20180,7 @@ mod tests {
         fresh.provenance["playbackLastfmMusicBrainzProof"] = json!({"provider":"musicbrainz","verified":true,
             "artistMbid":artist,"recordingMbid":recording,"isrc":"USC4R2218190",
             "isrcAuthority":"musicbrainz-exact-recording", "album":"El Bueno Y El Malo", "durationSeconds":201.0});
-        let store = crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap();
+        let store = crate::test_support::open_store(std::path::Path::new(":memory:")).unwrap();
         crate::artists::cache_lastfm_recording_proof(
             &store,
             &original,
@@ -20308,7 +20238,7 @@ mod tests {
             "artistIdentity":{"artistRef":{"provider":"spotify","id":spotify_id},
                 "relationshipUrl":"https://open.spotify.com/artist/0123456789012345678901"}
         });
-        let store = crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap();
+        let store = crate::test_support::open_store(std::path::Path::new(":memory:")).unwrap();
         let proof = &fresh.provenance["playbackLastfmMusicBrainzProof"];
         let forged = refreshed_request_track(&original, &fresh, Some(&store)).unwrap();
         assert!(forged.isrc.is_none());
@@ -20611,7 +20541,7 @@ mod tests {
     #[test]
     fn bandcamp_browser_playlist_original_precedes_lookup_only_under_original_link_policy() {
         let url = "https://maddiemorrismusic.bandcamp.com/track/live-off-roses";
-        let snapshot: crate::browser_bridge::BrowserSnapshot = serde_json::from_value(json!({
+        let snapshot: burrata_core::browser_import::BrowserSnapshot = serde_json::from_value(json!({
             "schemaVersion": 1, "kind": "playlist", "provider": "bandcamp",
             "title": "Album capture", "sourceUrl": "https://maddiemorrismusic.bandcamp.com/album/skin",
             "capturedAt": "2026-11-23T18:00:00Z", "complete": true, "expectedTotal": 1, "entries": [{
@@ -20619,7 +20549,7 @@ mod tests {
                 "sourceUrl": url, "durationSeconds": 299.59,
             }],
         })).unwrap();
-        let capture = crate::browser_bridge::validate_snapshot(&snapshot).unwrap();
+        let capture = crate::browser_snapshot::validate_snapshot(&snapshot).unwrap();
         let track = &capture.tracks[0];
         assert!(crate::bandcamp::is_original_browser_track_link(track));
         let settings = Settings::default();
@@ -20841,10 +20771,10 @@ mod tests {
                 "unverified playlist audio source",
             ),
         ] {
-            let mut track = crate::playlist_files::unverified_url_track(entry).unwrap();
-            assert!(crate::playlist_files::attach_playlist_audio_candidate(
-                &mut track, entry
-            ));
+            let mut track = crate::playlist_audio_candidate::unverified_url_track(entry).unwrap();
+            assert!(
+                crate::playlist_audio_candidate::attach_playlist_audio_candidate(&mut track, entry)
+            );
             track.provenance["importFormat"] = json!(format);
             track.provenance["identity"] = json!(identity);
             let candidate = legacy_playlist_link_candidate(&track, &settings)
@@ -20954,7 +20884,7 @@ mod tests {
     #[test]
     fn linked_monochrome_search_retains_the_selected_canonical_recording() {
         let track: Track = serde_json::from_str(include_str!(
-            "../../tests/fixtures/playback/fruit-bats-monochrome-selection.json"
+            "../../../tests/fixtures/playback/fruit-bats-monochrome-selection.json"
         ))
         .unwrap();
         let candidate =
@@ -21108,7 +21038,7 @@ mod tests {
         ] {
             let directory = tempfile::tempdir().unwrap();
             let store = Arc::new(
-                crate::storage_open::open_store(&directory.path().join("qualification.sqlite"))
+                crate::test_support::open_store(&directory.path().join("qualification.sqlite"))
                     .unwrap(),
             );
             let mut settings = store.settings().unwrap();
@@ -21120,8 +21050,10 @@ mod tests {
             settings.matching_level = crate::recording_match::MatchLevel::Flexible;
             store.save_settings(&settings).unwrap();
             let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-            let acquisition =
-                crate::acquisition_host::playback_test_manager(store.clone(), connections);
+            let acquisition = crate::acquisition::AcquisitionManager::new_for_playback_test(
+                store.clone(),
+                connections,
+            );
             let track = Track {
                 id: format!("spotify:{id}"),
                 provider: "spotify".into(),
@@ -21149,7 +21081,7 @@ mod tests {
         crate::playback_diagnostics::clear();
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("qualification.sqlite"))
+            crate::test_support::open_store(&directory.path().join("qualification.sqlite"))
                 .unwrap(),
         );
         let mut settings = store.settings().unwrap();
@@ -21157,8 +21089,10 @@ mod tests {
         settings.streaming_fallback_enabled = false;
         store.save_settings(&settings).unwrap();
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition =
-            crate::acquisition_host::playback_test_manager(store.clone(), connections);
+        let acquisition = crate::acquisition::AcquisitionManager::new_for_playback_test(
+            store.clone(),
+            connections,
+        );
         let mut track = Track {
             id: "spotify:4tkd3bpIj6ff1PZT3nBCD2".into(),
             provider: "spotify".into(),
@@ -21203,15 +21137,17 @@ mod tests {
     async fn live_bandcamp_sketches_import_resolves_without_changing_identity() {
         let directory = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            crate::storage_open::open_store(
+            crate::test_support::open_store(
                 &directory.path().join("provider-qualification.sqlite"),
             )
             .unwrap(),
         );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition =
-            crate::acquisition_host::playback_test_manager(store.clone(), connections);
+        let acquisition = crate::acquisition::AcquisitionManager::new_for_playback_test(
+            store.clone(),
+            connections,
+        );
         let track = Track {
             id: "bandcamp:import-hash".into(),
             provider: "bandcamp".into(),
@@ -21279,7 +21215,7 @@ mod tests {
         ));
         let dir = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&dir.path().join("bandcamp-matching.sqlite")).unwrap();
+            crate::test_support::open_store(&dir.path().join("bandcamp-matching.sqlite")).unwrap();
         let mut fresh = linked_candidate_with_bandcamp(&track, true).unwrap();
         assert!(
             policy_matching::verify(
@@ -21520,7 +21456,7 @@ mod tests {
             headers: vec![],
         };
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(
+        let store = crate::test_support::open_store(
             &directory.path().join("exact-bandcamp-production.sqlite"),
         )
         .unwrap();
@@ -21933,7 +21869,7 @@ mod tests {
     #[test]
     fn discogs_feature_alias_requires_exact_cache_and_fresh_extractor_identity() {
         let fixture: Value = serde_json::from_str(include_str!(
-            "../fixtures/discogs-prolific-credit-identity.json"
+            "../../../src-tauri/fixtures/discogs-prolific-credit-identity.json"
         ))
         .unwrap();
         let track = crate::artists::parse_discogs_release_tracks(
@@ -21946,7 +21882,7 @@ mod tests {
         .remove(0);
         let dir = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&dir.path().join("discogs-playback.sqlite")).unwrap();
+            crate::test_support::open_store(&dir.path().join("discogs-playback.sqlite")).unwrap();
         store
             .set_retained_provider_cache(
                 crate::artist_credit_aliases::DISCOGS_ALIAS_RELEASE_CACHE,
@@ -22319,8 +22255,7 @@ mod tests {
         }
     }
 
-    pub(super) fn matthew_catalog_verification_fixture(
-    ) -> (Track, Candidate, acquisition::PreviewAudio) {
+    pub fn matthew_catalog_verification_fixture() -> (Track, Candidate, acquisition::PreviewAudio) {
         let track = Track {
             id: "spotify:matthew-verification".into(),
             provider: "spotify".into(),
@@ -22464,7 +22399,7 @@ mod tests {
     fn accepted_catalog_proof_is_saved_and_cache_hit_requires_fresh_full_identity() {
         let (track, mut candidate, audio) = matthew_catalog_verification_fixture();
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&directory.path().join("catalog-proof.sqlite"))
+        let store = crate::test_support::open_store(&directory.path().join("catalog-proof.sqlite"))
             .unwrap();
         store.save_track(&track).unwrap();
         let fingerprint = recording_identity_fingerprint(&track).unwrap();
@@ -22634,7 +22569,7 @@ mod tests {
         };
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("topic-cache.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("topic-cache.sqlite")).unwrap();
         store.save_track(&track).unwrap();
         let level = crate::recording_match::MatchLevel::Balanced;
         let proof = policy_matching::verify(
@@ -22917,12 +22852,14 @@ mod tests {
         let candidate = remembered_candidate(&track, &mapping).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("wrong-fresh-credit.sqlite"))
+            crate::test_support::open_store(&directory.path().join("wrong-fresh-credit.sqlite"))
                 .unwrap(),
         );
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition =
-            crate::acquisition_host::playback_test_manager(store.clone(), connections);
+        let acquisition = crate::acquisition::AcquisitionManager::new_for_playback_test(
+            store.clone(),
+            connections,
+        );
         let executable = directory.path().join("fake-yt-dlp");
         let output = json!({"id":"uZGRATckoBM","title":"Matthew","duration":228,
             "url":"https://rr1.googlevideo.com/videoplayback?fixture=wrong-guest",
@@ -23193,7 +23130,7 @@ mod tests {
             serde_json::from_value(value).unwrap()
         }
         let fixture: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/spotify-halka-role-context.json"
+            "../../../src-tauri/tests/fixtures/spotify-halka-role-context.json"
         ))
         .unwrap();
         let track: Track = overlay(&fixture["freshRequestProjection"]);
@@ -23230,7 +23167,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("spotify-role-gate.sqlite"))
+            crate::test_support::open_store(&directory.path().join("spotify-role-gate.sqlite"))
                 .unwrap();
         let (gate, diagnostic) = policy_matching::evaluate_with_diagnostics_trace_and_options(
             &track,
@@ -23267,7 +23204,7 @@ mod tests {
             serde_json::from_value(value).unwrap()
         }
         let fixture: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/spotify-halka-role-context.json"
+            "../../../src-tauri/tests/fixtures/spotify-halka-role-context.json"
         ))
         .unwrap();
         let track: Track = overlay(&fixture["freshRequestProjection"]);
@@ -23673,10 +23610,6 @@ mod failed_candidate_request_tests {
 #[path = "playback_direct_youtube_tests.rs"]
 mod direct_youtube_integration_tests;
 
-#[cfg(test)]
-#[path = "playback_mapped_direct_live_tests.rs"]
-mod mapped_direct_live_tests;
-
 #[cfg(all(test, unix))]
 #[path = "playback_saved_startup_tests.rs"]
 mod saved_startup_tests;
@@ -24065,7 +23998,7 @@ mod catalog_alias_priority_tests {
     #[test]
     fn explicit_source_and_non_catalog_rows_skip_optional_preparation() {
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("fixture.sqlite")).unwrap();
+        let store = crate::test_support::open_store(&dir.path().join("fixture.sqlite")).unwrap();
         let mut track = Track {
             provider: "catalog".into(),
             provenance: json!({"catalogProvider":"discogs"}),
@@ -24090,7 +24023,7 @@ mod catalog_alias_priority_tests {
     fn catalog_alias_preparation_skip_reasons_and_artist_field_flags_are_bounded() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&dir.path().join("catalog-prep-reasons.sqlite"))
+            crate::test_support::open_store(&dir.path().join("catalog-prep-reasons.sqlite"))
                 .unwrap();
         let mut track = Track {
             provider: "catalog".into(),
@@ -24179,7 +24112,7 @@ mod catalog_alias_priority_tests {
     fn verified_musicbrainz_credits_do_not_suppress_optional_alias_preparation() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&dir.path().join("musicbrainz-alias-prep.sqlite"))
+            crate::test_support::open_store(&dir.path().join("musicbrainz-alias-prep.sqlite"))
                 .unwrap();
         let release_id = "4d654402-6a53-46c5-bf68-26c19e4d0fa9";
         let source_url = format!("https://musicbrainz.org/release/{release_id}");
@@ -24683,7 +24616,7 @@ mod spotify_role_loader_budget_tests {
             serde_json::from_value(value).unwrap()
         }
         let value: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/spotify-halka-role-context.json"
+            "../../../src-tauri/tests/fixtures/spotify-halka-role-context.json"
         ))
         .unwrap();
         let track: Track = overlay(&value["freshRequestProjection"]);
@@ -24818,7 +24751,7 @@ mod spotify_role_recovery_regression_tests {
     #[tokio::test]
     async fn same_source_recovery_needs_fresh_roles_and_keeps_identity_guards() {
         let fixture: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/spotify-halka-role-context.json"
+            "../../../src-tauri/tests/fixtures/spotify-halka-role-context.json"
         ))
         .unwrap();
         let track: Track = overlay(&fixture["freshRequestProjection"]);
@@ -24831,7 +24764,7 @@ mod spotify_role_recovery_regression_tests {
         .unwrap();
         let audio = fixture_audio(&candidate);
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&directory.path().join("role-recovery.sqlite"))
+        let store = crate::test_support::open_store(&directory.path().join("role-recovery.sqlite"))
             .unwrap();
         let aliases = crate::artist_credit_aliases::VerifiedPlaybackArtistAliases::default();
         let verify = |request: &Track, audio: &acquisition::PreviewAudio, trace: &SourceTrace| {
@@ -24911,7 +24844,7 @@ mod spotify_role_recovery_regression_tests {
     impl RecoveryCase {
         fn new(roles: bool, wrong_id: bool, hold_extraction: bool, budget: Duration) -> Self {
             let fixture: Value = serde_json::from_str(include_str!(
-                "../tests/fixtures/spotify-halka-role-context.json"
+                "../../../src-tauri/tests/fixtures/spotify-halka-role-context.json"
             ))
             .unwrap();
             let track: Track = overlay(&fixture["freshRequestProjection"]);
@@ -24927,7 +24860,7 @@ mod spotify_role_recovery_regression_tests {
             }
             let directory = tempfile::tempdir().unwrap();
             let store = std::sync::Arc::new(
-                crate::storage_open::open_store(&directory.path().join("recovery-path.sqlite"))
+                crate::test_support::open_store(&directory.path().join("recovery-path.sqlite"))
                     .unwrap(),
             );
             let settings = Settings {
@@ -24950,9 +24883,11 @@ mod spotify_role_recovery_regression_tests {
             });
             let connections =
                 std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-            let manager =
-                crate::acquisition_host::playback_test_manager(store.clone(), connections)
-                    .with_recovery_fixture_for_test(io.clone());
+            let manager = crate::acquisition::AcquisitionManager::new_for_playback_test(
+                store.clone(),
+                connections,
+            )
+            .with_recovery_fixture_for_test(io.clone());
             Self {
                 _directory: directory,
                 store,
@@ -25516,7 +25451,7 @@ mod play_anyway_tests {
     #[test]
     fn identity_failure_publishes_offer_and_user_choice_becomes_an_explicit_source() {
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
+        let store = crate::test_support::open_store(&directory.path().join("library.db")).unwrap();
         let track = request();
         let trace = SourceTrace::new(None, None, None);
         trace.remember_resolved_rejection(
@@ -25782,7 +25717,7 @@ mod play_anyway_tests {
 
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("alternate-release.sqlite"))
+            crate::test_support::open_store(&directory.path().join("alternate-release.sqlite"))
                 .unwrap(),
         );
         store
@@ -25945,7 +25880,7 @@ mod play_anyway_tests {
 
     #[test]
     fn transient_fingerprint_acceptance_does_not_write_matching_evidence() {
-        let store = crate::storage_open::open_store(Path::new(":memory:")).unwrap();
+        let store = crate::test_support::open_store(Path::new(":memory:")).unwrap();
         let track = request();
         let level = crate::recording_match::MatchLevel::Exact;
         let source_id = "ELgXv4InYgE";
@@ -25985,7 +25920,7 @@ mod play_anyway_tests {
     #[test]
     fn fingerprint_acceptance_upgrades_only_the_same_uncertain_candidate() {
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
+        let store = crate::test_support::open_store(&directory.path().join("library.db")).unwrap();
         let track = request();
         let rejection = ResolvedRejection {
             resolved: resolved("ELgXv4InYgE"),
@@ -26086,7 +26021,7 @@ mod prepared_search_result_tests {
     #[test]
     fn click_on_a_prepared_search_result_reuses_its_source_once() {
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
+        let store = crate::test_support::open_store(&directory.path().join("library.db")).unwrap();
         let settings = store_settings_blocking(&store).unwrap();
         let track = search_row("b3dee0fe-7ba2-43ad-b8a4-4d8e3703c681");
         let events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
@@ -26263,7 +26198,7 @@ mod prepared_search_result_tests {
         ) {
             let directory = tempfile::tempdir().unwrap();
             let store = Arc::new(
-                crate::storage_open::open_store(&directory.path().join("s8-fixture.sqlite"))
+                crate::test_support::open_store(&directory.path().join("s8-fixture.sqlite"))
                     .unwrap(),
             );
             let mut settings = store.settings().unwrap();
@@ -26287,9 +26222,11 @@ mod prepared_search_result_tests {
                 extraction_started: Default::default(),
             });
             let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-            let manager =
-                crate::acquisition_host::playback_test_manager(store.clone(), connections)
-                    .with_recovery_fixture_for_test(fixture.clone());
+            let manager = crate::acquisition::AcquisitionManager::new_for_playback_test(
+                store.clone(),
+                connections,
+            )
+            .with_recovery_fixture_for_test(fixture.clone());
 
             let events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
             let sink_events = events.clone();
@@ -26729,7 +26666,7 @@ mod prepared_search_result_tests {
             // 1. Valid local asset wins before any stream discovery or extraction.
             let directory = tempfile::tempdir().unwrap();
             let store = Arc::new(
-                crate::storage_open::open_store(&directory.path().join("local-wins.sqlite"))
+                crate::test_support::open_store(&directory.path().join("local-wins.sqlite"))
                     .unwrap(),
             );
             let trace = SourceTrace::new(None, None, None);
@@ -26832,9 +26769,11 @@ mod prepared_search_result_tests {
                 extraction_started: Default::default(),
             });
             let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-            let manager =
-                crate::acquisition_host::playback_test_manager(store.clone(), connections)
-                    .with_recovery_fixture_for_test(local_fixture.clone());
+            let manager = crate::acquisition::AcquisitionManager::new_for_playback_test(
+                store.clone(),
+                connections,
+            )
+            .with_recovery_fixture_for_test(local_fixture.clone());
             let trace = SourceTrace::new(None, None, None);
             let (_tx, cancel) = watch::channel(false);
             let local_resolved = Box::pin(resolve_inner(
@@ -26861,7 +26800,7 @@ mod prepared_search_result_tests {
             // 2. Explicitly chosen weaker source wins over stronger Topic stream candidate.
             let chosen_dir = tempfile::tempdir().unwrap();
             let chosen_store = Arc::new(
-                crate::storage_open::open_store(&chosen_dir.path().join("chosen-wins.sqlite"))
+                crate::test_support::open_store(&chosen_dir.path().join("chosen-wins.sqlite"))
                     .unwrap(),
             );
             let mut chosen_settings = chosen_store.settings().unwrap();
@@ -26903,9 +26842,11 @@ mod prepared_search_result_tests {
             let chosen_conns = Arc::new(crate::connections::ConnectionManager::new(
                 chosen_store.clone(),
             ));
-            let chosen_manager =
-                crate::acquisition_host::playback_test_manager(chosen_store.clone(), chosen_conns)
-                    .with_recovery_fixture_for_test(chosen_fixture.clone());
+            let chosen_manager = crate::acquisition::AcquisitionManager::new_for_playback_test(
+                chosen_store.clone(),
+                chosen_conns,
+            )
+            .with_recovery_fixture_for_test(chosen_fixture.clone());
             let chosen_trace = SourceTrace::new(None, None, None);
             let chosen_resolved = Box::pin(resolve_inner(
                 &chosen_store,
@@ -26928,7 +26869,7 @@ mod prepared_search_result_tests {
     }
 }
 
-impl From<SourceTrace> for burrata_providers::trace_sink::TraceHandle {
+impl From<SourceTrace> for crate::trace_sink::TraceHandle {
     fn from(trace: SourceTrace) -> Self {
         Arc::new(trace)
     }

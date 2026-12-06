@@ -21,7 +21,7 @@
       ]
     },
     {
-      "path": "src-tauri/src/playback_sources.rs",
+      "path": "crates/burrata-providers/src/playback_sources.rs",
       "requiredSnippets": [
         "\"formatId\": audio.selected_format_id",
         "id: format!(\"youtube:{video_id}\")"

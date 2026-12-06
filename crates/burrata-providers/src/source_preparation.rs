@@ -3,7 +3,6 @@ use crate::{
     acquisition::AcquisitionManager,
     models::Track,
     playback_sources::{PlaybackDeadline, SourceTrace},
-    restore_work_policy::AutomaticWorkKind,
     storage::{LibraryWritePermit, Store},
 };
 use serde_json::json;
@@ -68,7 +67,7 @@ fn gate() -> &'static Mutex<PreparationGate> {
     static GATE: OnceLock<Mutex<PreparationGate>> = OnceLock::new();
     GATE.get_or_init(Default::default)
 }
-pub(crate) fn yield_to_playback() {
+pub fn yield_to_playback() {
     crate::recording_verification::foreground();
     crate::search_result_preparation::yield_to_playback();
     crate::compilation_excerpt::yield_to_playback();
@@ -77,7 +76,7 @@ pub(crate) fn yield_to_playback() {
     }
 }
 
-pub(crate) fn observe_playback_status(status: &str) {
+pub fn observe_playback_status(status: &str) {
     crate::recording_verification::observe_playback(status);
     crate::search_result_preparation::observe_playback_status(status);
     let now = Instant::now();
@@ -113,9 +112,11 @@ fn eligible(track: &Track) -> bool {
         && !crate::recording_identity::placeholder_title(&track.title)
 }
 
-fn acquire_worker_write(store: &Store) -> Option<LibraryWritePermit> {
-    if crate::restore_work_policy::is_paused(store, AutomaticWorkKind::BackgroundSourcePreparation)
-    {
+fn acquire_worker_write(
+    host: &dyn crate::playback_sources_host::PlaybackSourcesHost,
+    store: &Store,
+) -> Option<LibraryWritePermit> {
+    if host.background_source_preparation_paused(store) {
         return None;
     }
     store.try_library_write().ok()
@@ -123,9 +124,11 @@ fn acquire_worker_write(store: &Store) -> Option<LibraryWritePermit> {
 /// At most 100 queued jobs, one provider operation at a time. A play click
 /// cancels the active job. Queued work waits until playback has been inactive
 /// for 30 seconds; an interrupted job is retried rather than discarded.
-pub(crate) fn schedule(acquisition: Arc<AcquisitionManager>, tracks: Vec<Track>) {
+pub fn schedule(acquisition: Arc<AcquisitionManager>, tracks: Vec<Track>) {
     let store = acquisition.alias_store();
-    if crate::restore_work_policy::is_paused(&store, AutomaticWorkKind::BackgroundSourcePreparation)
+    if acquisition
+        .playback_host()
+        .background_source_preparation_paused(&store)
     {
         return;
     }
@@ -139,7 +142,7 @@ pub(crate) fn schedule(acquisition: Arc<AcquisitionManager>, tracks: Vec<Track>)
         };
         let acquisition = acquisition.clone();
         let slots = slots.clone();
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             let _queued = queued;
             // Keep launch/UI work ahead of background metadata reads.
             tokio::time::sleep(Duration::from_secs(15)).await;
@@ -157,7 +160,9 @@ pub(crate) fn schedule(acquisition: Arc<AcquisitionManager>, tracks: Vec<Track>)
                 // Restore staging must exclude the whole provider-backed worker,
                 // not just its final cache write. Acquire only after the foreground
                 // quiet wait so ordinary playback keeps restore responsive.
-                let Some(_library_write) = acquire_worker_write(&store) else {
+                let Some(_library_write) =
+                    acquire_worker_write(acquisition.playback_host().as_ref(), &store)
+                else {
                     if let Ok(mut state) = gate().lock() {
                         state.clear_active(active_id);
                     }
@@ -286,9 +291,11 @@ pub(crate) fn schedule(acquisition: Arc<AcquisitionManager>, tracks: Vec<Track>)
     }
 }
 
-pub(crate) fn schedule_saved(acquisition: Arc<AcquisitionManager>) {
+pub fn schedule_saved(acquisition: Arc<AcquisitionManager>) {
     let store = acquisition.alias_store();
-    if crate::restore_work_policy::is_paused(&store, AutomaticWorkKind::BackgroundSourcePreparation)
+    if acquisition
+        .playback_host()
+        .background_source_preparation_paused(&store)
         || !store
             .settings()
             .is_ok_and(|s| s.background_source_preparation)
@@ -329,7 +336,7 @@ pub(crate) fn schedule_saved(acquisition: Arc<AcquisitionManager>) {
 /// Number of saved radio recordings that can still be queued for source
 /// preparation. This follows the scheduler's settings, identity, eligibility,
 /// and cache checks so restore review reports actionable work only.
-pub(crate) fn pending_count(store: &Store) -> Result<usize, String> {
+pub fn pending_count(store: &Store) -> Result<usize, String> {
     let settings = store.settings().map_err(|error| error.to_string())?;
     if !settings.background_source_preparation || !settings.streaming_fallback_enabled {
         return Ok(0);
@@ -377,10 +384,12 @@ mod tests {
     #[test]
     fn source_preparation_worker_cannot_start_during_restore_staging() {
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::test_support::open_store(&dir.path().join("db.sqlite")).unwrap();
         let _restore = store.try_restore_permit().unwrap();
 
-        assert!(acquire_worker_write(&store).is_none());
+        assert!(
+            acquire_worker_write(&crate::test_support::StubPlaybackSourcesHost, &store).is_none()
+        );
     }
 
     #[test]

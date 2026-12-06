@@ -35,11 +35,12 @@ async fn resolve_fixture_track(index: usize) {
     settings.flexible_matching.max_shorter_by_seconds = 12;
     settings.flexible_matching.max_longer_by_seconds = 45;
     let store =
-        Arc::new(crate::storage_open::open_store(&temp.path().join("library.sqlite")).unwrap());
+        Arc::new(crate::test_support::open_store(&temp.path().join("library.sqlite")).unwrap());
     store.save_settings(&settings).unwrap();
     store.save_track(&track).unwrap();
     let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-    let acquisition = crate::acquisition_host::playback_test_manager(store.clone(), connections);
+    let acquisition =
+        crate::acquisition::AcquisitionManager::new_for_playback_test(store.clone(), connections);
     let (_cancel_tx, cancel) = watch::channel(false);
     crate::playback_diagnostics::set_enabled(true);
     crate::playback_diagnostics::clear();

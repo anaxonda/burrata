@@ -219,7 +219,7 @@ fn cases() -> Vec<(&'static str, Candidate, Value)> {
 #[test]
 fn split_identity_and_verdicts_equal_the_full_extractor_response_including_rejections() {
     let directory = tempfile::tempdir().unwrap();
-    let store = crate::storage_open::open_store(&directory.path().join("split.sqlite")).unwrap();
+    let store = crate::test_support::open_store(&directory.path().join("split.sqlite")).unwrap();
     let track = request();
     store.save_track(&track).unwrap();
     let aliases = crate::artist_credit_aliases::VerifiedPlaybackArtistAliases::default();

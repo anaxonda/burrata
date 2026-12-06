@@ -131,7 +131,7 @@ pub mod playback_failure;
 pub mod playback_history;
 mod playback_policy;
 pub mod playback_radio;
-pub mod playback_sources;
+pub use burrata_providers::playback_sources;
 pub use burrata_providers::playing_track_detections;
 #[cfg(test)]
 mod acquisition_split_tests;
@@ -162,12 +162,12 @@ pub use burrata_providers::recording_verification;
 pub use burrata_providers::remote_playlists;
 pub mod restore_work_policy;
 pub(crate) mod search_plan;
-mod search_result_preparation;
+pub(crate) use burrata_providers::search_result_preparation;
 mod shutdown_signal;
 pub mod sidebar_layout;
 pub use burrata_providers::slskd;
 pub use burrata_providers::source_fallback;
-mod source_preparation;
+pub(crate) use burrata_providers::source_preparation;
 #[path = "providers/identity/spotify_catalog_identity.rs"]
 mod spotify_catalog_identity;
 pub(crate) use burrata_store::spotify_mb_crosswalk;
@@ -211,6 +211,12 @@ pub mod youtube_channel;
 pub(crate) use burrata_providers::youtube_direct_experiment;
 #[cfg(test)]
 mod compilation_excerpt_split_tests;
+#[cfg(test)]
+mod playback_live_pcm_tests;
+#[cfg(test)]
+mod playback_mapped_direct_live_tests;
+#[cfg(test)]
+mod playback_sources_split_tests;
 #[cfg(all(test, not(feature = "experimental-opus")))]
 mod youtube_direct_pair_tests;
 #[cfg(test)]

@@ -912,30 +912,9 @@ fn filename_track(entry: &str) -> Option<Track> {
         .next()
 }
 
-fn is_uri_entry(entry: &str) -> bool {
-    url::Url::parse(entry)
-        .ok()
-        .is_some_and(|url| url.scheme() != "file")
-}
-
-pub(crate) fn unverified_url_track(entry: &str) -> Option<Track> {
-    if !is_uri_entry(entry) {
-        return None;
-    }
-    let hash = format!("{:x}", Sha256::digest(entry.as_bytes()));
-    Some(Track {
-        id: format!("import:{hash}"),
-        provider: "import".into(),
-        provider_id: hash,
-        source_url: entry.into(),
-        artist: "Unknown artist".into(),
-        title: entry.into(),
-        provenance: serde_json::json!({"identity":"unverified playlist URL", "importFormat":"m3u-url", "playlistEntry":entry}),
-        ..Track::default()
-    })
-}
-
 pub(crate) use burrata_providers::playlist_audio_candidate::attach_playlist_audio_candidate;
+use burrata_providers::playlist_audio_candidate::is_uri_entry;
+pub(crate) use burrata_providers::playlist_audio_candidate::unverified_url_track;
 
 fn resolve_entry(base: &Path, entry: &str) -> Option<PathBuf> {
     if entry.is_empty() || entry.contains('\0') {

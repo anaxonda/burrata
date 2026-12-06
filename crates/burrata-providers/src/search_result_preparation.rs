@@ -5,16 +5,13 @@
 //! playback resolver, so a verified source locator and a fresh stream are
 //! ready when the user clicks. A new search, a play request or active
 //! playback loading cancels the work. With the setting off nothing runs.
-use crate::{
-    acquisition::AcquisitionManager, models::Track, playback_sources::PlaybackDeadline,
-    restore_work_policy::AutomaticWorkKind,
-};
+use crate::{acquisition::AcquisitionManager, models::Track, playback_util::PlaybackDeadline};
 use serde_json::json;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::watch;
 
-pub(crate) const MAX_PREPARED_RESULTS: usize = 5;
+pub const MAX_PREPARED_RESULTS: usize = 5;
 const DEBOUNCE: Duration = Duration::from_millis(1500);
 const PER_TRACK_BUDGET: Duration = Duration::from_secs(20);
 const CACHE: &str = "playback.search-result-preparation.v1";
@@ -26,7 +23,7 @@ const PREPARED_SOURCE_TTL: Duration = Duration::from_secs(20 * 60);
 const MAX_PREPARED_SOURCES: usize = 2 * MAX_PREPARED_RESULTS;
 /// Diagnostic operation-ID prefix of these background resolutions; the
 /// diagnostics report labels them `preparationKind: "searchResult"`.
-pub(crate) const OPERATION_PREFIX: &str = "preparation:search-result:";
+pub const OPERATION_PREFIX: &str = "preparation:search-result:";
 
 struct PreparedSource {
     track_id: String,
@@ -41,7 +38,7 @@ fn prepared_sources() -> &'static Mutex<Vec<PreparedSource>> {
 }
 
 /// Keep a verified source resolved in the background for the click.
-pub(crate) fn remember_prepared_source(
+pub fn remember_prepared_source(
     track: &Track,
     settings: &crate::models::Settings,
     source: crate::playback_sources::ResolvedSource,
@@ -72,7 +69,7 @@ pub(crate) fn remember_prepared_source(
 /// The source prepared for exactly this request (same recording identity
 /// and matching level), consumed once. A later replay uses the ordinary
 /// verified locator and stream caches.
-pub(crate) fn take_prepared_source(
+pub fn take_prepared_source(
     track: &Track,
     settings: &crate::models::Settings,
 ) -> Option<(crate::playback_sources::ResolvedSource, Duration)> {
@@ -116,7 +113,7 @@ fn state() -> &'static Mutex<State> {
 }
 
 /// Only exact MusicBrainz recordings that playback would search for.
-pub(crate) fn eligible(track: &Track) -> bool {
+pub fn eligible(track: &Track) -> bool {
     track.provider == "musicbrainz"
         && track.id == format!("musicbrainz:{}", track.provider_id)
         && track.provider_id.len() == 36
@@ -128,7 +125,7 @@ pub(crate) fn eligible(track: &Track) -> bool {
 }
 
 /// The bounded, ordered subset of visible results to prepare.
-pub(crate) fn select(tracks: Vec<Track>) -> Vec<Track> {
+pub fn select(tracks: Vec<Track>) -> Vec<Track> {
     let mut seen = std::collections::HashSet::new();
     tracks
         .into_iter()
@@ -139,7 +136,7 @@ pub(crate) fn select(tracks: Vec<Track>) -> Vec<Track> {
 }
 
 /// A play request cancels any running pre-resolution immediately.
-pub(crate) fn yield_to_playback() {
+pub fn yield_to_playback() {
     if let Ok(mut state) = state().lock() {
         if let Some(stop) = state.stop.take() {
             stop.send_replace(true);
@@ -148,14 +145,14 @@ pub(crate) fn yield_to_playback() {
     }
 }
 
-pub(crate) fn observe_playback_status(status: &str) {
+pub fn observe_playback_status(status: &str) {
     if let Ok(mut state) = state().lock() {
         state.foreground_loading = matches!(status, "resolving" | "buffering");
     }
 }
 
 /// Foreground playback is resolving or buffering a source right now.
-pub(crate) fn foreground_loading() -> bool {
+pub fn foreground_loading() -> bool {
     state()
         .lock()
         .map_or(true, |state| state.foreground_loading)
@@ -168,14 +165,13 @@ fn cache_key(track: &Track, settings: &crate::models::Settings) -> Option<String
 
 /// Replace any earlier batch with `tracks` (empty cancels). Returns how many
 /// results were queued.
-pub(crate) fn schedule(acquisition: Arc<AcquisitionManager>, tracks: Vec<Track>) -> usize {
+pub fn schedule(acquisition: Arc<AcquisitionManager>, tracks: Vec<Track>) -> usize {
     let store = acquisition.alias_store();
     let enabled = store.settings().is_ok_and(|settings| {
         settings.background_source_preparation && settings.streaming_fallback_enabled
-    }) && !crate::restore_work_policy::is_paused(
-        &store,
-        AutomaticWorkKind::BackgroundSourcePreparation,
-    );
+    }) && !acquisition
+        .playback_host()
+        .background_source_preparation_paused(&store);
     let selected = if enabled { select(tracks) } else { Vec::new() };
     let (stop, cancel) = watch::channel(false);
     let generation = {
@@ -195,7 +191,7 @@ pub(crate) fn schedule(acquisition: Arc<AcquisitionManager>, tracks: Vec<Track>)
     if queued == 0 {
         return 0;
     }
-    tauri::async_runtime::spawn(async move {
+    burrata_core::rt::spawn(async move {
         run(acquisition, selected, cancel, generation).await;
     });
     queued
@@ -315,7 +311,7 @@ mod tests {
     #[test]
     fn a_successful_preparation_is_redone_when_its_stream_is_no_longer_held() {
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
+        let store = crate::test_support::open_store(&directory.path().join("library.db")).unwrap();
         let settings = store.settings().unwrap();
         let track = recording(901);
         assert!(
@@ -324,7 +320,7 @@ mod tests {
         );
         let source = crate::playback_sources::ResolvedSource {
             origin: crate::playback_sources::ResolvedSourceOrigin::Existing,
-            source: crate::native_output::AudioSource {
+            source: burrata_core::audio_source::AudioSource {
                 input: "https://example.invalid/a.mp3".into(),
                 ffmpeg: "ffmpeg".into(),
                 headers: vec![],

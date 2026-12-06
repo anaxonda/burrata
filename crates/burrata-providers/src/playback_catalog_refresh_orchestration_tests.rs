@@ -3,7 +3,7 @@
 #[cfg(unix)]
 mod exact_refresh_orchestration {
     use super::*;
-    use crate::browser_bridge::ProviderTransport;
+    use crate::provider_transport::ProviderTransport;
     use std::sync::{
         atomic::{AtomicBool, Ordering},
         Mutex,
@@ -121,7 +121,7 @@ mod exact_refresh_orchestration {
             use std::os::unix::fs::PermissionsExt;
             let directory = tempfile::tempdir().unwrap();
             let store = Arc::new(
-                crate::storage_open::open_store(&directory.path().join("orchestration.sqlite"))
+                crate::test_support::open_store(&directory.path().join("orchestration.sqlite"))
                     .unwrap(),
             );
             let helper = directory.path().join("fake-yt-dlp");
@@ -253,7 +253,7 @@ else:
                 dropped: Arc::new(AtomicBool::new(false)),
             });
             let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-            let acquisition = crate::acquisition_host::playback_test_manager(store.clone(), connections);
+            let acquisition = crate::acquisition::AcquisitionManager::new_for_playback_test(store.clone(), connections);
             acquisition.set_remote_playlist_service(Arc::new(
                 crate::remote_playlists::RemotePlaylistService::new(
                     store.clone(),

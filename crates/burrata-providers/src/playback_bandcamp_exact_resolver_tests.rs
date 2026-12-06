@@ -92,7 +92,7 @@ impl Fixture {
     ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("bandcamp-exact-route.sqlite"))
+            crate::test_support::open_store(&directory.path().join("bandcamp-exact-route.sqlite"))
                 .unwrap(),
         );
         store.save_settings(&settings).unwrap();
@@ -110,9 +110,12 @@ impl Fixture {
             extraction_started: Default::default(),
         });
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let manager = crate::acquisition_host::playback_test_manager(store.clone(), connections)
-            .with_recovery_fixture_for_test(io.clone())
-            .with_bandcamp_playback_for_test(playback_enabled);
+        let manager = crate::acquisition::AcquisitionManager::new_for_playback_test(
+            store.clone(),
+            connections,
+        )
+        .with_recovery_fixture_for_test(io.clone())
+        .with_bandcamp_playback_for_test(playback_enabled);
 
         let events = Arc::new(Mutex::new(vec![]));
         let captured = events.clone();

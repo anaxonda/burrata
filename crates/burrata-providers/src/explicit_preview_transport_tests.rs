@@ -10,10 +10,10 @@ fn explicit_preview_fixture() -> (
 ) {
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(
-        crate::storage_open::open_store(&directory.path().join("explicit-preview.sqlite")).unwrap(),
+        crate::test_support::open_store(&directory.path().join("explicit-preview.sqlite")).unwrap(),
     );
     let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-    let acquisition = crate::acquisition_host::playback_test_manager(store.clone(), connections);
+    let acquisition = crate::acquisition::AcquisitionManager::new_for_playback_test(store.clone(), connections);
     let track = Track {
         id: "catalog:preview".into(),
         provider: "catalog".into(),

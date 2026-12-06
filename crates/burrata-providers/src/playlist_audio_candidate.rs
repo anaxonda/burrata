@@ -1,6 +1,7 @@
 //! Parsing of explicit public audio URLs found in imported playlists.
 
 use crate::models::{Candidate, Track};
+use sha2::{Digest, Sha256};
 
 /// Attach an explicit but unverified player candidate only for supported public audio hosts.
 /// The original M3U URI remains in `source_url`; `candidateUrl` is normalized for playback.
@@ -90,4 +91,27 @@ pub fn attach_playlist_audio_candidate(track: &mut Track, raw: &str) -> bool {
         serde_json::to_value(candidate).unwrap_or(serde_json::Value::Null);
     track.provenance["candidateUrl"] = serde_json::json!(candidate_url);
     true
+}
+
+pub fn is_uri_entry(entry: &str) -> bool {
+    url::Url::parse(entry)
+        .ok()
+        .is_some_and(|url| url.scheme() != "file")
+}
+
+pub fn unverified_url_track(entry: &str) -> Option<Track> {
+    if !is_uri_entry(entry) {
+        return None;
+    }
+    let hash = format!("{:x}", Sha256::digest(entry.as_bytes()));
+    Some(Track {
+        id: format!("import:{hash}"),
+        provider: "import".into(),
+        provider_id: hash,
+        source_url: entry.into(),
+        artist: "Unknown artist".into(),
+        title: entry.into(),
+        provenance: serde_json::json!({"identity":"unverified playlist URL", "importFormat":"m3u-url", "playlistEntry":entry}),
+        ..Track::default()
+    })
 }

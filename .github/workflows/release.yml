@@ -395,7 +395,7 @@ jobs:
           BURRATA_BANDCAMP_PLAYBACK: '1'
           BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
           BURRATA_DIRECT_YOUTUBE: '0'
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib playback_sources::tests::live_bandcamp_sketches_import_resolves_without_changing_identity -- --ignored --exact --nocapture
+        run: cargo test --locked --manifest-path crates/burrata-providers/Cargo.toml --lib playback_sources::tests::live_bandcamp_sketches_import_resolves_without_changing_identity -- --ignored --exact --nocapture
       - name: Show sccache stats
         if: always()
         run: sccache --show-stats

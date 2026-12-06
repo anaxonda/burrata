@@ -2,13 +2,17 @@
 //! The first foreground resolve creates v2 proof through yt-dlp, the normal
 //! strong identity gate and uncached access. The second exercises mapped
 //! direct playback and verifies its access check leaves the original TTL intact.
-use super::*;
+use burrata_core::models::Track;
+use burrata_providers::{playback_sources::*, playback_util::PlaybackDeadline};
 use rusqlite::OptionalExtension;
+use serde_json::{json, Value};
 use std::{path::Path, time::Instant};
+use std::{sync::Arc, time::Duration};
+use tokio::sync::watch;
 
 fn safe_failure_code(error: &str) -> &'static str {
-    use crate::playback_failure::FailureCategory as C;
-    match crate::playback_failure::classify(error).category {
+    use burrata_core::playback_failure::FailureCategory as C;
+    match burrata_core::playback_failure::classify(error).category {
         C::Cancelled => "CANCELLED",
         C::Timeout => "TIMEOUT",
         C::Network => "NETWORK",
@@ -71,12 +75,22 @@ async fn live_mapped_direct_youtube_reuses_fresh_v2_catalog_mapping_without_refr
     // Reuse the existing catalog fixture, preserving its original 222.426s
     // duration. Live search may choose a different valid recording, so the
     // first fresh result below is the authority for the v2 anchors.
-    let (track, _, _) = super::tests::matthew_catalog_verification_fixture();
+    let track = Track {
+        id: "spotify:matthew-verification".into(),
+        provider: "spotify".into(),
+        provider_id: "matthew-verification".into(),
+        title: "Matthew".into(),
+        artist: "John Denver".into(),
+        duration_seconds: Some(222.426),
+        ..Track::default()
+    };
     let directory = tempfile::tempdir().unwrap();
     let database_path = directory.path().join("mapped-direct-live.sqlite");
     let store = Arc::new(crate::storage_open::open_store(&database_path).unwrap());
     store.save_track(&track).unwrap();
-    let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
+    let connections = Arc::new(burrata_providers::connections::ConnectionManager::new(
+        store.clone(),
+    ));
     let manager = crate::acquisition_host::playback_test_manager(store.clone(), connections);
     let fingerprint = recording_identity_fingerprint(&track).expect("track fingerprint");
     let (_stop, cancel) = watch::channel(false);
