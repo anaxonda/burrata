@@ -433,10 +433,9 @@ async fn fetch_station_description(url: &str) -> Result<Option<String>, String> 
         .connect_timeout(Duration::from_secs(3))
         .timeout(Duration::from_secs(7))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!(
-            "Burrata/",
-            env!("CARGO_PKG_VERSION"),
-            " (station details)"
+        .user_agent(format!(
+            "Burrata/{} (station details)",
+            crate::tools::app_version()
         ))
         .build()
         .map_err(|error| format!("Could not prepare station details request: {error}"))?;
@@ -524,10 +523,9 @@ async fn fetch_icy_track(station: &RadioStation) -> Result<Option<RadioTrackMeta
         .connect_timeout(Duration::from_secs(3))
         .timeout(Duration::from_secs(12))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!(
-            "Burrata/",
-            env!("CARGO_PKG_VERSION"),
-            " (ICY metadata)"
+        .user_agent(format!(
+            "Burrata/{} (ICY metadata)",
+            crate::tools::app_version()
         ))
         .build()
         .map_err(|error| format!("Could not prepare stream metadata request: {error}"))?;
@@ -851,7 +849,7 @@ async fn with_checked_songrec_gate<T>(
     operation.await
 }
 
-pub(crate) async fn recognize_captured_sample_guarded(
+pub async fn recognize_captured_sample_guarded(
     station: &RadioStation,
     wav_path: &Path,
     check: impl Fn() -> Result<(), String>,
@@ -1052,7 +1050,7 @@ where
     Fut: Future<Output = Result<std::path::PathBuf, String>>,
 {
     recognize_station_track_with(station, mode, || async move {
-        for (index, seconds) in crate::pcm_tap::RECOGNITION_CAPTURE_WINDOWS.into_iter().enumerate() {
+        for (index, seconds) in crate::radio::RECOGNITION_CAPTURE_WINDOWS.into_iter().enumerate() {
             if *cancel.borrow() { return Err("Audio identification was cancelled".into()); }
             // SongRec defaults to ten seconds between its live requests. Keep
             // retries similarly bounded rather than hammering the service.
@@ -1188,7 +1186,7 @@ fn finite_songrec_time_skew(skew: f64) -> Option<f64> {
 }
 
 /// Preserve only bounded network image URLs supplied by recognition itself.
-pub(crate) fn safe_recognition_artwork_url(value: Option<&str>) -> Option<String> {
+pub fn safe_recognition_artwork_url(value: Option<&str>) -> Option<String> {
     let value = value?;
     if value.is_empty()
         || value.len() > 4096
@@ -1431,7 +1429,7 @@ mod tests {
     fn test_store() -> (tempfile::TempDir, Store) {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("radio-metadata.sqlite"))
+            crate::test_support::open_store(&directory.path().join("radio-metadata.sqlite"))
                 .unwrap();
         let mut stations = vec![];
         stations.push(station());
@@ -1543,7 +1541,7 @@ mod tests {
             parse(serde_json::json!({"coverart":cover,"coverarthq":"https://cdn.example/hq.jpg"}));
         assert_eq!(recognized.artwork_url.as_deref(), Some(cover));
         assert_eq!(
-            crate::playback_history::radio_song_track(&station, &recognized)
+            crate::radio::radio_song_track(&station, &recognized)
                 .artwork_url
                 .as_deref(),
             Some(cover)
@@ -1803,7 +1801,7 @@ mod tests {
         let station = station();
         let parsed = parse_songrec_output(&station, br#"{"track":{"title":"Nighttime in the Backyard","artists":[{"name":"Lucas Santtana"},{"name":"Arto Lindsay"}],"key":"12345","isrc":"BR-L6M-09-00003","hub":{"options":[{"actions":[{"uri":"https://music.apple.com/fr/album/sem-nostalgia/1677838121?i=1677838124"}]}]}}}"#.to_vec()).unwrap().unwrap();
         assert_eq!(parsed.artist, "Lucas Santtana, Arto Lindsay");
-        let song = crate::playback_history::radio_song_track(&station, &parsed);
+        let song = crate::radio::radio_song_track(&station, &parsed);
         assert_eq!(song.isrc.as_deref(), Some("BRL6M0900003"));
         assert_eq!(
             song.provenance["recognitionIdentifiers"]["shazamId"],
@@ -2073,7 +2071,7 @@ mod tests {
     async fn live_the_north_songrec_fallback_uses_only_the_stream_excerpt() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("radio-recognition.sqlite"))
+            crate::test_support::open_store(&directory.path().join("radio-recognition.sqlite"))
                 .unwrap();
         let north = super::super::get_radio_stations()
             .into_iter()

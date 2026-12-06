@@ -17,7 +17,7 @@ use std::{
 use tokio::sync::mpsc;
 
 const WINDOW_SECONDS: usize = 12;
-pub const RECOGNITION_CAPTURE_WINDOWS: [f64; 3] = [3.0, 6.0, 12.0];
+pub use burrata_providers::radio::RECOGNITION_CAPTURE_WINDOWS;
 const MIN_CAPTURE_SECONDS: f64 = RECOGNITION_CAPTURE_WINDOWS[0];
 const CHUNK_SAMPLES: usize = 256;
 // One mixer callback may consume thousands of stereo frames before the async

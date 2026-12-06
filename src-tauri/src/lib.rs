@@ -134,7 +134,7 @@ pub use burrata_core::portable_playlist;
 pub use burrata_providers::provider_read_requests;
 pub mod providers;
 mod queued_playback;
-pub mod radio;
+pub use burrata_providers::radio;
 mod recognition_input;
 pub mod recording_filename;
 pub mod recording_identity;
@@ -189,7 +189,7 @@ mod webview_audio_transport;
 pub mod webview_identification;
 pub mod webview_live_bpm;
 pub mod webview_radio_pcm;
-pub(crate) mod youtube_autoplay_metadata;
+pub use burrata_providers::youtube_autoplay_metadata;
 pub mod youtube_channel;
 mod youtube_direct_experiment;
 use burrata_providers::youtube_download_recovery;
@@ -9635,6 +9635,7 @@ async fn get_song_radio(
         &candidate,
         &state.store.settings()?,
         limit.unwrap_or(25),
+        &acquisition::YtDlpMixSource,
     )
     .await?;
     if persist.unwrap_or(true) {

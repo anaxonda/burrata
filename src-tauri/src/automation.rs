@@ -7293,6 +7293,7 @@ impl AutomationService {
                     &candidate,
                     &self.store.settings().map_err(ToolError::failed)?,
                     usize_arg(&a, "limit", 50)?.unwrap_or(25),
+                    &crate::acquisition::YtDlpMixSource,
                 )
                 .await
                 .map_err(ToolError::failed)?;

@@ -401,7 +401,7 @@ async fn fetch_bounded(
         if !seen.insert(url.to_string()) {
             return Err("Station artwork redirect loop".into());
         }
-        let mut addresses = crate::acquisition::public_addresses(&url).await?;
+        let mut addresses = crate::net_safety::resolve_public_addresses(&url).await?;
         let port = url
             .port_or_known_default()
             .ok_or("Station artwork has no port")?;

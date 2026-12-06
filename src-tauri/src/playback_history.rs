@@ -25,43 +25,7 @@ pub fn set_include_radio_songs_in_history(store: &Store, enabled: bool) -> Resul
     store.set_json_preference(INCLUDE_RADIO_SONGS_KEY, &Value::Bool(enabled))
 }
 
-/// Build a reusable unverified song identity from station metadata. The station
-/// stream never becomes the song's `source_url`.
-pub fn radio_song_track(station: &RadioStation, metadata: &RadioTrackMetadata) -> Track {
-    let normalized_artist = metadata.artist.trim().to_lowercase();
-    let normalized_title = metadata.title.trim().to_lowercase();
-    let track_hash = format!(
-        "{:x}",
-        Sha256::digest(format!("{normalized_artist}\n{normalized_title}").as_bytes())
-    );
-    Track {
-        id: format!("radio_song:{track_hash}"),
-        provider: "radio_song".into(),
-        provider_id: track_hash,
-        artist: metadata.artist.trim().to_owned(),
-        title: metadata.title.trim().to_owned(),
-        album: metadata.album.clone(),
-        artwork_url: metadata.artwork_url.clone(),
-        isrc: metadata
-            .identifiers
-            .as_ref()
-            .and_then(|ids| ids.isrc.as_deref())
-            .and_then(crate::recording_identity::normalize_isrc),
-        source_url: String::new(),
-        provenance: serde_json::json!({
-            "sourceKind":"radioSong",
-            "identity":"unverified station metadata",
-            "catalogVerified":false,
-            "radioStationId":station.id,
-            "radioStationName":station.name,
-            "radioStationUrl":station.homepage_url.as_deref().unwrap_or(&station.source_url),
-            "radioMetadataConfidence":metadata.metadata_confidence,
-            "recognitionIdentifiers":metadata.identifiers,
-            "radioObservedAt":metadata.observed_at
-        }),
-        ..Track::default()
-    }
-}
+pub use burrata_providers::radio::radio_song_track;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

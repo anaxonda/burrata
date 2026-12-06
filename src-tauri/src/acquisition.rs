@@ -2070,6 +2070,21 @@ pub(crate) async fn fetch_youtube_mix_entries(
         .collect())
 }
 
+/// App-side yt-dlp implementation of the providers song-radio Mix reader.
+pub(crate) struct YtDlpMixSource;
+
+#[async_trait::async_trait]
+impl burrata_providers::radio::YoutubeMixSource for YtDlpMixSource {
+    async fn mix_entries(
+        &self,
+        seed_url: &str,
+        settings: &Settings,
+        recommendation_limit: usize,
+    ) -> Result<Vec<Value>, String> {
+        fetch_youtube_mix_entries(seed_url, settings, recommendation_limit).await
+    }
+}
+
 /// Run a bounded public metadata listing with the same isolated yt-dlp
 /// process, temporary directory, output cap, and drop-time process-group
 /// cleanup used by other acquisition reads. Dropping this future cancels the

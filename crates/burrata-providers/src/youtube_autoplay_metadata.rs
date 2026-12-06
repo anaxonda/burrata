@@ -6,7 +6,7 @@ use crate::models::{Candidate, Track};
 use serde_json::{json, Value};
 
 /// Key under the extraction's `source_metadata` that carries these fields.
-pub(crate) const FIELDS_KEY: &str = "youtubeMusicFields";
+pub const FIELDS_KEY: &str = "youtubeMusicFields";
 
 fn clean(value: &Value, limit: usize) -> Option<String> {
     let text = value.as_str()?.trim();
@@ -24,7 +24,7 @@ fn safe_https(url: &str) -> bool {
 }
 
 /// The `thumbnail` string, else the last (best-ranked) safe `thumbnails[].url`.
-pub(crate) fn best_https_thumbnail(thumbnail: &Value, thumbnails: &Value) -> Option<String> {
+pub fn best_https_thumbnail(thumbnail: &Value, thumbnails: &Value) -> Option<String> {
     thumbnail
         .as_str()
         .filter(|url| safe_https(url))
@@ -41,7 +41,7 @@ pub(crate) fn best_https_thumbnail(thumbnail: &Value, thumbnails: &Value) -> Opt
         })
 }
 
-pub(crate) fn fallback_thumbnail(video_id: &str) -> String {
+pub fn fallback_thumbnail(video_id: &str) -> String {
     format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
 }
 
@@ -58,7 +58,7 @@ fn topic_artist(info: &Value) -> Option<String> {
 /// optional `microformat.playerMicroformatRenderer`). YouTube gives no artist or
 /// album here, so only a Topic channel yields an artist; `channelName` feeds the
 /// caption fallback in `fill_track`.
-pub(crate) fn direct_music_fields(video_id: &str, details: &Value, microformat: &Value) -> Value {
+pub fn direct_music_fields(video_id: &str, details: &Value, microformat: &Value) -> Value {
     let mut fields = serde_json::Map::new();
     fields.insert("videoId".into(), json!(video_id));
     if let Some(author) = clean(&details["author"], 256) {
@@ -130,7 +130,7 @@ fn caption_channel_artist(track: &Track, fields: &Value) -> Option<String> {
 }
 
 /// Bounded music fields of one yt-dlp extraction response.
-pub(crate) fn extractor_music_fields(info: &Value) -> Option<Value> {
+pub fn extractor_music_fields(info: &Value) -> Option<Value> {
     let video_id = info["id"]
         .as_str()
         .filter(|id| !id.is_empty() && id.len() <= 64)?;
@@ -180,7 +180,7 @@ fn blank(value: &Option<String>) -> bool {
 
 /// Fill the empty, non-manual music fields of a YouTube video row from the
 /// extraction of the exact same video. Returns whether anything changed.
-pub(crate) fn fill_track(track: &mut Track, candidate: &Candidate, captured_at: &str) -> bool {
+pub fn fill_track(track: &mut Track, candidate: &Candidate, captured_at: &str) -> bool {
     if track.provider != "youtube"
         || track.playback_range.is_some()
         || candidate.provider != "youtube"
@@ -268,7 +268,7 @@ pub(crate) fn fill_track(track: &mut Track, candidate: &Candidate, captured_at: 
 
 /// Apply the same fill to the saved row of this track, if one exists. The row's
 /// own `manualFields` decide; the Store merge path keeps library membership.
-pub(crate) fn update_saved_row(store: &crate::storage::Store, candidate: &Candidate) {
+pub fn update_saved_row(store: &crate::storage::Store, candidate: &Candidate) {
     let Ok(Some(mut row)) = store.get_track(&candidate.id) else {
         return;
     };

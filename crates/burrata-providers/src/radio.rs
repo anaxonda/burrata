@@ -1,12 +1,13 @@
 //! Read-only YouTube autoplay Mix recommendations for a selected song source.
 use crate::{
-    acquisition::{fetch_youtube_mix_entries, youtube_video_id},
     models::{Candidate, Settings, Track},
     storage::Store,
 };
 pub use burrata_core::radio_types::{RadioStation, RadioTrackMetadata};
+use burrata_core::source_url::youtube_video_id;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
 use std::future::Future;
@@ -19,7 +20,7 @@ pub use radio_artwork::{resolve_station_artwork, resolve_station_artwork_large};
 
 #[path = "radio_metadata.rs"]
 mod radio_metadata;
-pub(crate) use radio_metadata::recognize_captured_sample_guarded;
+pub use radio_metadata::recognize_captured_sample_guarded;
 pub use radio_metadata::{
     get_station_details, identify_radio_station, poll_radio_station,
     recognize_captured_sample_cancellable, recognize_captured_sample_uncached,
@@ -29,7 +30,7 @@ pub use radio_metadata::{
     record_played_radio_identification, RadioStationDetails, SongRecRecognition,
 };
 
-pub(crate) use radio_metadata::safe_recognition_artwork_url;
+pub use radio_metadata::safe_recognition_artwork_url;
 
 const RADIO_PARADISE_SOURCE_URL: &str = "https://radioparadise.com/listen/stream-links";
 const RADIO_PARADISE_API_URL: &str = "https://api.radioparadise.com/api/now_playing";
@@ -899,7 +900,7 @@ async fn probe_station_transport(
             Some(addresses) if current.host_str() == Some("radio-fixture.test") => {
                 addresses.to_vec()
             }
-            _ => crate::acquisition::public_addresses(&current).await?,
+            _ => crate::net_safety::resolve_public_addresses(&current).await?,
         };
         let port = current
             .port_or_known_default()
@@ -1015,10 +1016,9 @@ fn radio_http_client(timeout: Duration) -> Result<reqwest::Client, String> {
         .connect_timeout(Duration::from_secs(3))
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!(
-            "Burrata/",
-            env!("CARGO_PKG_VERSION"),
-            " (internet radio directory)"
+        .user_agent(format!(
+            "Burrata/{} (internet radio directory)",
+            crate::tools::app_version()
         ))
         .build()
         .map_err(|error| format!("Could not prepare radio request: {error}"))
@@ -1235,6 +1235,59 @@ pub struct SongRadioResult {
     pub total: usize,
 }
 
+/// Build a reusable unverified song identity from station metadata. The station
+/// stream never becomes the song's `source_url`.
+pub fn radio_song_track(station: &RadioStation, metadata: &RadioTrackMetadata) -> Track {
+    let normalized_artist = metadata.artist.trim().to_lowercase();
+    let normalized_title = metadata.title.trim().to_lowercase();
+    let track_hash = format!(
+        "{:x}",
+        Sha256::digest(format!("{normalized_artist}\n{normalized_title}").as_bytes())
+    );
+    Track {
+        id: format!("radio_song:{track_hash}"),
+        provider: "radio_song".into(),
+        provider_id: track_hash,
+        artist: metadata.artist.trim().to_owned(),
+        title: metadata.title.trim().to_owned(),
+        album: metadata.album.clone(),
+        artwork_url: metadata.artwork_url.clone(),
+        isrc: metadata
+            .identifiers
+            .as_ref()
+            .and_then(|ids| ids.isrc.as_deref())
+            .and_then(crate::recording_identity::normalize_isrc),
+        source_url: String::new(),
+        provenance: serde_json::json!({
+            "sourceKind":"radioSong",
+            "identity":"unverified station metadata",
+            "catalogVerified":false,
+            "radioStationId":station.id,
+            "radioStationName":station.name,
+            "radioStationUrl":station.homepage_url.as_deref().unwrap_or(&station.source_url),
+            "radioMetadataConfidence":metadata.metadata_confidence,
+            "recognitionIdentifiers":metadata.identifiers,
+            "radioObservedAt":metadata.observed_at
+        }),
+        ..Track::default()
+    }
+}
+
+/// Capture lengths (seconds) the PCM tap offers to station recognition.
+pub const RECOGNITION_CAPTURE_WINDOWS: [f64; 3] = [3.0, 6.0, 12.0];
+
+/// Reads the bounded flat-playlist entries of YouTube's per-video autoplay
+/// Mix. The app implements this over its yt-dlp runner.
+#[async_trait::async_trait]
+pub trait YoutubeMixSource: Send + Sync {
+    async fn mix_entries(
+        &self,
+        seed_url: &str,
+        settings: &Settings,
+        recommendation_limit: usize,
+    ) -> Result<Vec<Value>, String>;
+}
+
 /// Build a bounded, ordered recommendation queue from YouTube's actual
 /// per-video autoplay Mix. This function only reads playlist metadata; it never
 /// downloads or queues audio automatically.
@@ -1243,10 +1296,11 @@ pub async fn start_song_radio(
     seed_candidate: &Candidate,
     settings: &Settings,
     limit: usize,
+    mix_source: &dyn YoutubeMixSource,
 ) -> Result<SongRadioResult, String> {
     within_song_radio_deadline(
         SONG_RADIO_DEADLINE,
-        start_song_radio_inner(seed_track, seed_candidate, settings, limit),
+        start_song_radio_inner(seed_track, seed_candidate, settings, limit, mix_source),
     )
     .await
 }
@@ -1256,6 +1310,7 @@ async fn start_song_radio_inner(
     seed_candidate: &Candidate,
     settings: &Settings,
     limit: usize,
+    mix_source: &dyn YoutubeMixSource,
 ) -> Result<SongRadioResult, String> {
     if seed_candidate.provider != "youtube" {
         return Err("Song radio currently requires a YouTube seed candidate".into());
@@ -1265,7 +1320,9 @@ async fn start_song_radio_inner(
     }
     let seed_video_id = youtube_video_id(&seed_candidate.url)
         .ok_or("Seed candidate is not a valid YouTube video URL")?;
-    let entries = fetch_youtube_mix_entries(&seed_candidate.url, settings, limit).await?;
+    let entries = mix_source
+        .mix_entries(&seed_candidate.url, settings, limit)
+        .await?;
     let tracks = parse_mix_entries(
         &seed_track.id,
         &seed_track.title,
@@ -1409,7 +1466,7 @@ mod tests {
     fn test_store() -> (tempfile::TempDir, Store) {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("radio.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("radio.sqlite")).unwrap();
         (directory, store)
     }
 
@@ -1649,7 +1706,7 @@ mod tests {
     async fn editing_built_in_stream_keeps_station_id_and_name_across_reopen() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("radio.sqlite");
-        let store = crate::storage_open::open_store(&path).unwrap();
+        let store = crate::test_support::open_store(&path).unwrap();
         rename_radio_station("main".into(), "My Main Mix".into(), &store).unwrap();
         let edited = edit_radio_station_url(
             "main".into(),
@@ -1664,7 +1721,7 @@ mod tests {
         assert_eq!(main.codec, None);
         assert_eq!(main.bitrate_kbps, None);
         drop(store);
-        let reopened = crate::storage_open::open_store(&path).unwrap();
+        let reopened = crate::test_support::open_store(&path).unwrap();
         let main = get_radio_stations_saved(&reopened)
             .unwrap()
             .into_iter()
@@ -1680,7 +1737,7 @@ mod tests {
     async fn editing_saved_custom_and_radio_browser_streams_preserves_ids_on_reopen() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("radio.sqlite");
-        let store = crate::storage_open::open_store(&path).unwrap();
+        let store = crate::test_support::open_store(&path).unwrap();
         let custom = add_custom_radio_station(
             "Custom station".into(),
             "https://radio.example/custom".into(),
@@ -1729,7 +1786,7 @@ mod tests {
         assert_eq!(saved_browser.codec, None);
         assert_eq!(saved_browser.bitrate_kbps, None);
         drop(store);
-        let reopened = crate::storage_open::open_store(&path).unwrap();
+        let reopened = crate::test_support::open_store(&path).unwrap();
         let stations = get_radio_stations_saved(&reopened).unwrap();
         let saved_browser = stations.iter().find(|item| item.id == browser.id).unwrap();
         assert_eq!(saved_browser.codec, None);
@@ -1782,14 +1839,14 @@ mod tests {
     fn removing_a_built_in_station_persists_across_store_reopen() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("radio.sqlite");
-        let store = crate::storage_open::open_store(&path).unwrap();
+        let store = crate::test_support::open_store(&path).unwrap();
         assert!(get_radio_stations_saved(&store)
             .unwrap()
             .iter()
             .any(|station| station.id == "the-north"));
         remove_radio_station("the-north".into(), &store).unwrap();
 
-        let reopened = crate::storage_open::open_store(&path).unwrap();
+        let reopened = crate::test_support::open_store(&path).unwrap();
         assert!(get_radio_stations()
             .iter()
             .any(|station| station.id == "the-north"));
@@ -2028,7 +2085,7 @@ mod secure_radio_transport_tests {
     async fn cancellation_and_deadline_do_not_rewrite_saved_station_or_trust_old_cache() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("radio.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("radio.sqlite")).unwrap();
         let stations = json!([{"id":"custom:transport","name":"Transport fixture","streamUrl":"http://127.0.0.1/private","sourceUrl":"https://radio.example","provider":"custom","isCustom":true}]);
         store
             .set_json_preference(SAVED_RADIO_STATIONS_KEY, &stations)

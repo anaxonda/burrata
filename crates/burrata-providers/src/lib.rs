@@ -58,6 +58,8 @@ pub mod lyrics_discovery;
 pub mod lyrics_translation;
 pub mod media;
 pub mod media_context_lookup;
+pub mod radio;
+pub mod youtube_autoplay_metadata;
 
 // Facade paths used by modules moved from the app crate.
 #[cfg(test)]

@@ -13,6 +13,7 @@ base64 = "0.22"
 chrono.workspace = true
 csv = "1"
 futures-util = "0.3"
+icu_normalizer = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
 keyring = { version = "=3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 log = "=0.4.34"
 libc = "0.2"
