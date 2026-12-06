@@ -53,3 +53,12 @@ pub trait BrowserHost: Send + Sync {
     fn request_import(&self, url: &str) -> Result<String, String>;
     fn status(&self) -> Value;
 }
+
+/// Managed YouTube support (yt-dlp updater). The app implements this over its
+/// process-wide manager; channel names are validated by the caller.
+pub trait YouTubeSupportHost: Send + Sync {
+    fn status(&self) -> BoxFuture<'_, Result<Value, String>>;
+    /// `channel` is `recommended`, `stable` or `nightly`.
+    fn check_update<'a>(&'a self, channel: &'a str) -> BoxFuture<'a, Result<Value, String>>;
+    fn update<'a>(&'a self, channel: &'a str) -> BoxFuture<'a, Result<Value, String>>;
+}

@@ -1309,6 +1309,49 @@ pub fn global() -> Option<&'static YouTubeSupportManager> {
         .as_any()
         .downcast_ref::<YouTubeSupportManager>()
 }
+/// Service-layer view of the process-wide manager (see [`global`]).
+pub(crate) struct GlobalYouTubeSupport;
+impl GlobalYouTubeSupport {
+    fn manager() -> Result<&'static YouTubeSupportManager, String> {
+        global().ok_or_else(|| "YouTube support is not initialized".to_string())
+    }
+}
+impl burrata_service::YouTubeSupportHost for GlobalYouTubeSupport {
+    fn status(&self) -> burrata_service::BoxFuture<'_, Result<Value, String>> {
+        Box::pin(async move {
+            let manager = Self::manager()?;
+            serde_json::to_value(manager.status().await).map_err(|error| error.to_string())
+        })
+    }
+    fn check_update<'a>(
+        &'a self,
+        channel: &'a str,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            let manager = Self::manager()?;
+            let check = match channel {
+                "recommended" => manager.check_recommended_update().await,
+                "stable" => manager.check_stable_update().await?,
+                _ => manager.check_advanced_update().await?,
+            };
+            serde_json::to_value(check).map_err(|error| error.to_string())
+        })
+    }
+    fn update<'a>(
+        &'a self,
+        channel: &'a str,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            let manager = Self::manager()?;
+            let status = match channel {
+                "recommended" => manager.update_recommended().await,
+                "stable" => manager.update_stable(|_| {}).await,
+                _ => manager.update_advanced(|_| {}).await,
+            }?;
+            serde_json::to_value(status).map_err(|error| error.to_string())
+        })
+    }
+}
 pub fn active_executable() -> PathBuf {
     burrata_providers::managed_youtube::active_executable()
 }

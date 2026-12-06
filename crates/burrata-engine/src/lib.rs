@@ -6,6 +6,7 @@ pub mod analysis;
 pub mod analysis_selection;
 pub mod analysis_stream_selection;
 pub mod decoder_worker;
+pub mod failure_log;
 pub mod failure_text;
 pub mod host;
 pub mod key_analyzer;

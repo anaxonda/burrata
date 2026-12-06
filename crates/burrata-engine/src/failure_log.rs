@@ -11,7 +11,7 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-pub(crate) const FILE_NAME: &str = "playback-failures.json";
+pub const FILE_NAME: &str = "playback-failures.json";
 const MAX_ENTRIES: usize = 200;
 const MAX_FILE_BYTES: u64 = 512 * 1024;
 const MAX_REASON_CHARS: usize = 160;
@@ -19,7 +19,7 @@ const MAX_TITLE_CHARS: usize = 120;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct FailureEntry {
+pub struct FailureEntry {
     pub track_id: String,
     pub title: String,
     pub operation_id: String,
@@ -44,7 +44,7 @@ fn log() -> &'static Mutex<FailureLog> {
 
 fn clean(raw: &str, max_chars: usize) -> String {
     let line = raw.lines().next().unwrap_or_default();
-    crate::playback::safe_failure_text(line, max_chars)
+    crate::failure_text::safe_failure_text(line, max_chars)
 }
 
 fn load_entries(path: &Path) -> VecDeque<FailureEntry> {
@@ -92,7 +92,7 @@ impl FailureLog {
 
 /// Load persisted entries from the profile directory. Entries recorded before
 /// this call stay in memory and are kept after the loaded history.
-pub(crate) fn initialize(dir: &Path) {
+pub fn initialize(dir: &Path) {
     let path = dir.join(FILE_NAME);
     let Ok(mut state) = log().lock() else {
         return;
@@ -107,14 +107,14 @@ pub(crate) fn initialize(dir: &Path) {
 }
 
 /// Record one terminal resolver failure. Cancellations are not failures.
-pub(crate) fn record(
+pub fn record(
     track_id: &str,
     title: &str,
     operation_id: &str,
-    category: crate::playback_failure::FailureCategory,
+    category: burrata_core::playback_failure::FailureCategory,
     reason: &str,
 ) {
-    if category == crate::playback_failure::FailureCategory::Cancelled {
+    if category == burrata_core::playback_failure::FailureCategory::Cancelled {
         return;
     }
     let category = serde_json::to_value(category)
@@ -145,7 +145,7 @@ pub(crate) fn record(
 }
 
 /// Newest-first failures for the `list_recent_failures` tool.
-pub(crate) fn list(limit: usize) -> Value {
+pub fn list(limit: usize) -> Value {
     let limit = limit.clamp(1, MAX_ENTRIES);
     let (rows, total) = log()
         .lock()

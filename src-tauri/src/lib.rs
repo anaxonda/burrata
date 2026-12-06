@@ -59,7 +59,7 @@ pub use burrata_providers::discovery;
 pub use burrata_providers::download_verification;
 pub mod external_player;
 mod factory_reset;
-mod failure_log;
+pub use burrata_engine::failure_log;
 mod import_drop;
 pub use burrata_providers::import_metadata;
 pub mod imports;

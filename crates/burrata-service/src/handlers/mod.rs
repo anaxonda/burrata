@@ -5,6 +5,7 @@ use crate::{BoxFuture, CommandError, ServiceCtx};
 use serde_json::Value;
 
 mod artists;
+mod diagnostics;
 mod discovery;
 mod downloads;
 mod history;
@@ -31,6 +32,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (playback::NAMES, playback::call),
     (remote::NAMES, remote::call),
     (provider_host::NAMES, provider_host::call),
+    (diagnostics::NAMES, diagnostics::call),
 ];
 
 /// Whether `name` has been migrated to a service handler.
@@ -89,14 +91,6 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "set_playlist_enrichment_enabled",
     "identify_playing_track",
     "cancel_playing_track_identification",
-    "get_playback_diagnostics_status",
-    "explain_playback_failure",
-    "list_recent_failures",
-    "get_playback_diagnostics_report",
-    "get_youtube_support_status",
-    "check_youtube_support_update",
-    "update_youtube_support",
-    "clear_playback_diagnostics",
     "export_mixxx_playlist",
 ];
 
