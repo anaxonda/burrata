@@ -7,11 +7,16 @@ publish = false
 description = "Tauri-free command registry: one description of every automation/service command"
 
 # Dependency order: core -> store -> providers -> engine -> service -> app.
-# S0/S1 only describe commands (metadata), so the crate needs neither the
-# lower crates nor any runtime; handlers join in later slices (S3).
+# S0-S2 only described commands; S3 moves the tool handlers in, so the crate
+# now depends on the Tauri-free lower crates (never on tauri/axum).
 [dependencies]
+burrata-core.workspace = true
+burrata-store.workspace = true
+burrata-providers.workspace = true
+burrata-engine.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+url = "2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros", "time", "test-util"] }

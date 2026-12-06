@@ -18,6 +18,17 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use burrata_service::{
+    args::{
+        optional_str_arg, optional_u32_arg, require_no_arguments, str_arg, string_array, usize_arg,
+    },
+    tracks::{
+        bounded_query_track_page, project_query_track, query_track_availability,
+        query_track_fields, required_track, safe_track, strip_file_fields,
+        DEFAULT_QUERY_TRACK_FIELDS, PRIVATE_QUERY_TRACK_FIELDS, QUERY_TRACK_FIELDS,
+        QUERY_TRACK_PAGE_BYTES,
+    },
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -4214,6 +4225,18 @@ impl AutomationService {
         crate::app_context::with_app_state(self.ctx.as_ref(), f)
     }
 
+    /// The Tauri-free services handed to migrated handlers.
+    fn service_ctx(&self) -> burrata_service::ServiceCtx {
+        burrata_service::ServiceCtx {
+            store: self.store.clone(),
+            acquisition: self.acquisition.clone(),
+            artists: self.artists.clone(),
+            connections: self.connections.clone(),
+            analysis: self.analysis.clone(),
+            history: self.history.clone(),
+        }
+    }
+
     pub fn new(
         window: Arc<dyn crate::app_context::WindowHost>,
         ctx: Arc<dyn crate::app_context::AppContext>,
@@ -6058,14 +6081,13 @@ impl AutomationService {
     async fn execute(&self, name: &str, a: Value) -> Result<Value, ToolError> {
         // Lookup, token scope and the user-permission gate run in
         // `Registry::dispatch` (see the `Handler` impl); this is only the
-        // tool body.
+        // tool body. Migrated groups live in `burrata_service::handlers`.
+        if burrata_service::handlers::handles(name) {
+            return burrata_service::handlers::call(&self.service_ctx(), name, a)
+                .await
+                .map_err(ToolError::from);
+        }
         let result = match name {
-            "list_browser_imports" => serde_json::to_value(
-                self.store
-                    .list_browser_imports()
-                    .map_err(ToolError::failed)?,
-            )
-            .map_err(|e| ToolError::failed(e.to_string()))?,
             "request_browser_import" => {
                 let url = str_arg(&a, "url", 4096)?;
                 let browser = self
@@ -7101,163 +7123,6 @@ impl AutomationService {
                 }
                 json!({"items":self.audit.latest(limit)?})
             }
-            "get_changes" => {
-                let since = a
-                    .get("sinceRevision")
-                    .and_then(Value::as_u64)
-                    .filter(|revision| *revision <= 9_007_199_254_740_991)
-                    .ok_or_else(|| {
-                        ToolError::bad("sinceRevision must be a nonnegative safe integer")
-                    })?;
-                let limit = usize_arg(&a, "limit", crate::change_feed::MAX_PAGE)?.unwrap_or(100);
-                if limit == 0 {
-                    return Err(ToolError::bad("limit must be at least 1"));
-                }
-                json!(self
-                    .store
-                    .automation_changes(since, limit)
-                    .map_err(ToolError::failed)?)
-            }
-            "search_library" => {
-                let q = str_arg(&a, "query", 500)?;
-                let offset = usize_arg(&a, "offset", 100000)?.unwrap_or(0);
-                let limit = usize_arg(&a, "limit", MAX_PAGE)?.unwrap_or(25).max(1);
-                let (rows, total) = self
-                    .store
-                    .search_library_tracks(&[q], limit, offset)
-                    .map_err(ToolError::failed)?;
-                json!({"items":rows.into_iter().map(safe_track).collect::<Vec<_>>(),"total":total,"offset":offset,"limit":limit,"hasMore":offset.saturating_add(limit)<total})
-            }
-            "list_tracks_page" | "query_tracks" => {
-                let projected = name == "query_tracks";
-                let view = if projected {
-                    optional_str_arg(&a, "view", 20)?.unwrap_or_else(|| "library".into())
-                } else {
-                    str_arg(&a, "view", 20)?
-                };
-                let store_view = match view.as_str() {
-                    "library" | "favorites" | "shortlist" => view.as_str(),
-                    "collection" | "collections" => "collection",
-                    _ => {
-                        return Err(ToolError::bad(
-                            "view must be library, favorites, shortlist, or collections",
-                        ));
-                    }
-                };
-                let collection_id = optional_str_arg(&a, "collectionId", 256)?;
-                if store_view == "collection" && collection_id.is_none() {
-                    return Err(ToolError::bad(
-                        "collectionId is required for the collections view",
-                    ));
-                }
-                if store_view != "collection" && collection_id.is_some() {
-                    return Err(ToolError::bad(
-                        "collectionId is only valid for the collections view",
-                    ));
-                }
-                let query = optional_str_arg(&a, "query", 500)?;
-                let sort_field = optional_str_arg(&a, "sortField", 32)?;
-                let sort_field = sort_field
-                    .map(|field| match field.as_str() {
-                        "rank" => Ok("sourceOrder".to_owned()),
-                        "durationSeconds" => Ok("duration".to_owned()),
-                        _ if matches!(
-                            field.as_str(),
-                            "sourceOrder"
-                                | "title"
-                                | "artist"
-                                | "album"
-                                | "duration"
-                                | "releaseDate"
-                                | "dateAdded"
-                                | "bpm"
-                                | "key"
-                                | "plays"
-                                | "views"
-                        ) =>
-                        {
-                            Ok(field)
-                        }
-                        _ => Err(ToolError::bad("Unsupported sortField")),
-                    })
-                    .transpose()?;
-                let direction = optional_str_arg(&a, "direction", 4)?;
-                if direction
-                    .as_deref()
-                    .is_some_and(|value| !matches!(value, "asc" | "desc"))
-                {
-                    return Err(ToolError::bad("direction must be asc or desc"));
-                }
-                let min_duration = optional_u32_arg(&a, "minDurationSeconds")?;
-                let max_duration = optional_u32_arg(&a, "maxDurationSeconds")?;
-                if min_duration
-                    .zip(max_duration)
-                    .is_some_and(|(min, max)| min > max)
-                {
-                    return Err(ToolError::bad(
-                        "minDurationSeconds cannot exceed maxDurationSeconds",
-                    ));
-                }
-                let availability = optional_str_arg(&a, "availability", 16)?;
-                if availability.as_deref().is_some_and(|value| {
-                    !matches!(value, "all" | "local" | "not-local" | "missing")
-                }) {
-                    return Err(ToolError::bad(
-                        "availability must be all, local, not-local, or missing",
-                    ));
-                }
-                let provider = optional_str_arg(&a, "provider", 80)?;
-                let offset = usize_arg(&a, "offset", 1_000_000)?;
-                let cursor = if projected {
-                    usize_arg(&a, "cursor", 1_000_000)?
-                } else {
-                    None
-                };
-                if cursor.is_some() && offset.is_some() {
-                    return Err(ToolError::bad("Use cursor or offset, not both"));
-                }
-                let offset = cursor.or(offset).unwrap_or(0);
-                let limit = usize_arg(&a, "limit", 200)?.unwrap_or(50).max(1);
-                let fields = projected.then(|| query_track_fields(&a)).transpose()?;
-                let owned = if projected {
-                    match a.get("owned") {
-                        None => None,
-                        Some(value) => Some(
-                            value
-                                .as_bool()
-                                .ok_or_else(|| ToolError::bad("owned must be a boolean"))?,
-                        ),
-                    }
-                } else {
-                    None
-                };
-                let (availability, no_matches) =
-                    query_track_availability(availability.as_deref(), owned);
-                let (rows, total) = if no_matches {
-                    (Vec::new(), 0)
-                } else {
-                    self.store
-                        .list_tracks_page_exact_cached(
-                            store_view,
-                            collection_id.as_deref(),
-                            limit,
-                            offset,
-                            query.as_deref(),
-                            sort_field.as_deref(),
-                            direction.as_deref(),
-                            min_duration,
-                            max_duration,
-                            availability,
-                            provider.as_deref(),
-                        )
-                        .map_err(ToolError::failed)?
-                };
-                if let Some(fields) = fields {
-                    bounded_query_track_page(rows, &fields, total, offset, limit)?
-                } else {
-                    json!({"items":rows.into_iter().map(safe_track).collect::<Vec<_>>(),"total":total,"offset":offset,"limit":limit,"hasMore":offset.saturating_add(limit)<total})
-                }
-            }
             name if playback_history_tool(name) == Some(PlaybackHistoryTool::Search) => {
                 let options = playback_history_search_options(&a)?;
                 let page = self
@@ -7304,11 +7169,6 @@ impl AutomationService {
                     })?;
                 json!({"entity":entity})
             }
-            "get_track" => {
-                let id = str_arg(&a, "trackId", 300)?;
-                let track = required_track(&self.store, &id)?;
-                json!({"track":safe_track(track)})
-            }
             "get_song_radio" => {
                 let track = required_track(&self.store, &str_arg(&a, "trackId", 300)?)?;
                 let candidate: Candidate = serde_json::from_value(
@@ -7352,100 +7212,6 @@ impl AutomationService {
                 }
             }
             "resize_app_window" => self.resize_app_window(&a).await?,
-            "library_stats" => {
-                let (tracks, assets, playlists) =
-                    self.store.library_counts().map_err(ToolError::failed)?;
-                json!({"tracks":tracks,"assets":assets,"playlists":playlists})
-            }
-            "list_playlists" => {
-                let offset = usize_arg(&a, "offset", 100000)?.unwrap_or(0);
-                let limit = usize_arg(&a, "limit", MAX_PAGE)?.unwrap_or(25).max(1);
-                let collections = self.store.list_collections().map_err(ToolError::failed)?;
-                let imports = self
-                    .store
-                    .list_browser_imports()
-                    .map_err(ToolError::failed)?;
-                let total = collections.len();
-                let page = collections
-                    .into_iter()
-                    .skip(offset)
-                    .take(limit)
-                    .collect::<Vec<_>>();
-                let mut v = Vec::new();
-                for c in page {
-                    let snaps = imports
-                        .iter()
-                        .filter(|s| s.collection_id == c.id)
-                        .collect::<Vec<_>>();
-                    v.push(json!({"playlist":c,"browserSource":self.store.is_browser_source_collection(&c.id).unwrap_or(false),"latestFetchedAt":snaps.first().map(|s|s.fetched_at.clone()),"sourceProvider":snaps.first().map(|s|s.provider.clone()),"sourceUrl":snaps.first().map(|s|s.source_url.clone()),"latestSnapshotId":snaps.first().map(|s|s.id.clone()),"entryCount":snaps.first().map(|s|s.captured_count),"versions":snaps.len()}));
-                }
-                json!({"items":v,"offset":offset,"limit":limit,"total":total,"hasMore":offset.saturating_add(limit)<total})
-            }
-            "get_playlist" => {
-                let id = str_arg(&a, "playlistId", 300)?;
-                let offset = usize_arg(&a, "offset", 100000)?.unwrap_or(0);
-                let limit = usize_arg(&a, "limit", MAX_PAGE)?.unwrap_or(25).max(1);
-                let collection = self
-                    .store
-                    .list_collections()
-                    .map_err(ToolError::failed)?
-                    .into_iter()
-                    .find(|p| p.id == id)
-                    .ok_or_else(|| ToolError {
-                        code: "NOT_FOUND",
-                        message: "Playlist was not found".into(),
-                    })?;
-                if self
-                    .store
-                    .is_browser_source_collection(&id)
-                    .map_err(ToolError::failed)?
-                {
-                    let imports = self
-                        .store
-                        .list_browser_imports()
-                        .map_err(ToolError::failed)?
-                        .into_iter()
-                        .filter(|s| s.collection_id == id)
-                        .collect::<Vec<_>>();
-                    let snapshot_id = a
-                        .get("snapshotId")
-                        .map(|v| {
-                            v.as_str()
-                                .ok_or_else(|| ToolError::bad("snapshotId must be a string"))
-                        })
-                        .transpose()?;
-                    let info = if let Some(snapshot_id) = snapshot_id {
-                        imports.iter().find(|s| s.id == snapshot_id)
-                    } else {
-                        imports.first()
-                    }
-                    .ok_or_else(|| ToolError {
-                        code: "NOT_FOUND",
-                        message: "Browser playlist snapshot was not found".into(),
-                    })?;
-                    let chart = self
-                        .store
-                        .load_browser_import(&info.id)
-                        .map_err(ToolError::failed)?;
-                    let total = chart.tracks.len();
-                    let tracks = chart
-                        .tracks
-                        .into_iter()
-                        .skip(offset)
-                        .take(limit)
-                        .collect::<Vec<_>>();
-                    let versions=imports.iter().map(|v|json!({"snapshotId":v.id,"fetchedAt":v.fetched_at,"title":v.title,"complete":v.complete})).collect::<Vec<_>>();
-                    json!({"playlist":collection,"snapshot":{"snapshotId":info.id,"fetchedAt":info.fetched_at,"title":info.title,"sourceUrl":info.source_url,"complete":info.complete},"versions":versions,"tracks":tracks.into_iter().map(safe_track).collect::<Vec<_>>(),"offset":offset,"limit":limit,"total":total,"hasMore":offset.saturating_add(limit)<total})
-                } else {
-                    let all = self
-                        .store
-                        .list_tracks("collection", Some(&id))
-                        .map_err(ToolError::failed)?;
-                    let total = all.len();
-                    let tracks = all.into_iter().skip(offset).take(limit).collect::<Vec<_>>();
-                    json!({"playlist":collection,"tracks":tracks.into_iter().map(safe_track).collect::<Vec<_>>(),"offset":offset,"limit":limit,"total":total,"hasMore":offset.saturating_add(limit)<total})
-                }
-            }
             "search_tracks" => {
                 let query = str_arg(&a, "query", 300)?;
                 let ids = if a.get("providers").is_some() {
@@ -9076,17 +8842,6 @@ async fn wait_for_observation(
     }
 }
 
-fn require_no_arguments(arguments: &Value, tool_name: &str) -> Result<(), ToolError> {
-    if arguments
-        .as_object()
-        .is_some_and(|object| object.is_empty())
-    {
-        Ok(())
-    } else {
-        Err(ToolError::bad(format!("{tool_name} takes no arguments")))
-    }
-}
-
 fn parse_identification_capture_id(
     arguments: &Value,
     required: bool,
@@ -9685,47 +9440,6 @@ fn parse_verification_intent_approval(
     Ok(r)
 }
 
-fn str_arg(a: &Value, k: &str, max: usize) -> Result<String, ToolError> {
-    let s = a
-        .get(k)
-        .and_then(Value::as_str)
-        .ok_or_else(|| ToolError::bad(format!("{k} is required")))?
-        .trim();
-    if s.is_empty() || s.chars().count() > max {
-        return Err(ToolError::bad(format!(
-            "{k} must contain 1–{max} characters"
-        )));
-    }
-    Ok(s.to_owned())
-}
-fn optional_u32_arg(a: &Value, k: &str) -> Result<Option<u32>, ToolError> {
-    a.get(k)
-        .map(|value| {
-            value
-                .as_u64()
-                .and_then(|number| u32::try_from(number).ok())
-                .ok_or_else(|| ToolError::bad(format!("{k} must be a non-negative 32-bit integer")))
-        })
-        .transpose()
-}
-fn optional_str_arg(a: &Value, k: &str, max: usize) -> Result<Option<String>, ToolError> {
-    let Some(value) = a.get(k) else {
-        return Ok(None);
-    };
-    let value = value
-        .as_str()
-        .ok_or_else(|| ToolError::bad(format!("{k} must be text")))?
-        .trim();
-    if value.is_empty() {
-        return Ok(None);
-    }
-    if value.chars().count() > max {
-        return Err(ToolError::bad(format!(
-            "{k} must be at most {max} characters"
-        )));
-    }
-    Ok(Some(value.to_owned()))
-}
 fn radio_station_track(station: &crate::radio::RadioStation) -> Track {
     let is_radio_paradise = station.provider.as_deref() == Some("radio_paradise");
     Track {
@@ -9878,33 +9592,6 @@ fn discovery_cursor_arg(a: &Value) -> Result<Option<String>, ToolError> {
         })
         .transpose()
 }
-fn usize_arg(a: &Value, k: &str, max: usize) -> Result<Option<usize>, ToolError> {
-    a.get(k)
-        .map(|v| {
-            v.as_u64()
-                .filter(|n| *n <= max as u64)
-                .map(|n| n as usize)
-                .ok_or_else(|| ToolError::bad(format!("{k} is out of range")))
-        })
-        .transpose()
-}
-fn string_array(a: &Value, k: &str, max: usize) -> Result<Vec<String>, ToolError> {
-    let v = a
-        .get(k)
-        .and_then(Value::as_array)
-        .ok_or_else(|| ToolError::bad(format!("{k} must be an array")))?;
-    if v.len() > max {
-        return Err(ToolError::bad(format!("{k} has too many items")));
-    }
-    v.iter()
-        .map(|x| {
-            x.as_str()
-                .filter(|s| !s.is_empty() && s.len() <= 500)
-                .map(str::to_owned)
-                .ok_or_else(|| ToolError::bad(format!("Invalid value in {k}")))
-        })
-        .collect()
-}
 
 fn download_playlist_context(
     arguments: &Value,
@@ -9971,7 +9658,7 @@ fn parse_catalog_identity_request(arguments: &Value) -> Result<String, ToolError
         .as_object()
         .filter(|object| object.len() == 1 && object.contains_key("trackId"))
         .ok_or_else(|| ToolError::bad("Catalog identity preparation accepts only trackId"))?;
-    str_arg(arguments, "trackId", 256)
+    Ok(str_arg(arguments, "trackId", 256)?)
 }
 
 fn catalog_identity_summary(prepared: Option<&Track>, elapsed_ms: u128) -> Value {
@@ -9987,16 +9674,6 @@ fn catalog_identity_summary(prepared: Option<&Track>, elapsed_ms: u128) -> Value
     })
 }
 
-fn required_track(store: &Store, id: &str) -> Result<Track, ToolError> {
-    store
-        .get_track(id)
-        .map_err(ToolError::failed)?
-        .ok_or_else(|| ToolError {
-            code: "NOT_FOUND",
-            message: "Track was not found".into(),
-        })
-}
-
 fn assess_download_source_with_saved_settings(
     store: &Store,
     track_id: &str,
@@ -10006,9 +9683,6 @@ fn assess_download_source_with_saved_settings(
     crate::download_verification::assess_with_saved_matching_settings(store, &track, candidate)
         .map_err(ToolError::failed)
 }
-
-const QUERY_TRACK_PAGE_BYTES: usize = 256 * 1024;
-const PRIVATE_QUERY_TRACK_FIELDS: &[&str] = &["localPath", "provenance"];
 
 fn query_track_scope(scope: AutomationCredentialScope, arguments: &Value) -> Result<(), ToolError> {
     let fields = query_track_fields(arguments)?;
@@ -10025,176 +9699,6 @@ fn query_track_scope(scope: AutomationCredentialScope, arguments: &Value) -> Res
     Ok(())
 }
 
-const QUERY_TRACK_FIELDS: &[&str] = &[
-    "id",
-    "title",
-    "artist",
-    "album",
-    "albumArtist",
-    "provider",
-    "providerId",
-    "durationSeconds",
-    "releaseDate",
-    "dateAdded",
-    "isrc",
-    "bpm",
-    "key",
-    "favorite",
-    "disposition",
-    "localAvailability",
-    "owned",
-    "localPath",
-    "provenance",
-];
-const DEFAULT_QUERY_TRACK_FIELDS: &[&str] = &[
-    "id",
-    "title",
-    "artist",
-    "album",
-    "provider",
-    "durationSeconds",
-    "localAvailability",
-    "owned",
-];
-
-fn query_track_fields(arguments: &Value) -> Result<Vec<&str>, ToolError> {
-    let Some(fields) = arguments.get("fields") else {
-        return Ok(DEFAULT_QUERY_TRACK_FIELDS.to_vec());
-    };
-    let Some(fields) = fields
-        .as_array()
-        .filter(|fields| !fields.is_empty() && fields.len() <= QUERY_TRACK_FIELDS.len())
-    else {
-        return Err(ToolError::bad(
-            "fields must be a nonempty list of supported track fields",
-        ));
-    };
-    let mut selected = Vec::with_capacity(fields.len());
-    for field in fields {
-        let name = field
-            .as_str()
-            .filter(|name| QUERY_TRACK_FIELDS.contains(name))
-            .ok_or_else(|| ToolError::bad("Unsupported track field"))?;
-        if selected.contains(&name) {
-            return Err(ToolError::bad("fields must be unique"));
-        }
-        selected.push(name);
-    }
-    Ok(selected)
-}
-
-fn query_track_availability(
-    availability: Option<&str>,
-    owned: Option<bool>,
-) -> (Option<&str>, bool) {
-    match (availability, owned) {
-        (Some("local"), Some(false)) | (Some("missing" | "not-local"), Some(true)) => {
-            (availability, true)
-        }
-        (None | Some("all"), Some(true)) => (Some("local"), false),
-        (None | Some("all"), Some(false)) => (Some("not-local"), false),
-        _ => (availability, false),
-    }
-}
-
-fn project_query_track(track: Track, fields: &[&str]) -> Value {
-    let values = fields
-        .iter()
-        .map(|&field| {
-            let value = match field {
-                "id" => json!(track.id),
-                "title" => json!(track.title),
-                "artist" => json!(track.artist),
-                "album" => json!(track.album),
-                "albumArtist" => json!(track.album_artist),
-                "provider" => json!(track.provider),
-                "providerId" => json!(track.provider_id),
-                "durationSeconds" => json!(track.duration_seconds),
-                "releaseDate" => json!(track.release_date),
-                "dateAdded" => json!(track.date_added.as_ref().and_then(Value::as_str)),
-                "isrc" => json!(track.isrc),
-                "bpm" => json!(track.bpm),
-                "key" => json!(track.key),
-                "favorite" => json!(track.favorite),
-                "disposition" => json!(track.disposition),
-                "localAvailability" => json!(track.local_availability),
-                "owned" => json!(track.local_availability == "available"),
-                "localPath" => json!(track.local_path),
-                "provenance" => query_track_provenance(&track),
-                _ => Value::Null,
-            };
-            (field.to_owned(), value)
-        })
-        .collect();
-    Value::Object(values)
-}
-
-fn query_track_provenance(track: &Track) -> Value {
-    fn bounded_text(value: &Value) -> Option<&str> {
-        value
-            .as_str()
-            .filter(|text| !text.is_empty() && text.len() <= 512)
-    }
-
-    let catalog = &track.provenance["catalog"];
-    let catalog_refs = [
-        "provider",
-        "providerId",
-        "trackId",
-        "recordingId",
-        "releaseId",
-        "releaseGroupId",
-        "artistId",
-    ]
-    .into_iter()
-    .filter_map(|key| bounded_text(&catalog[key]).map(|value| (key.to_owned(), json!(value))))
-    .collect::<serde_json::Map<_, _>>();
-    json!({
-        "sourceProvider": track.provider,
-        "sourceId": track.provider_id,
-        "acquisitionProvider": bounded_text(&track.provenance["acquisition"]["provider"]),
-        "catalogRefs": catalog_refs,
-    })
-}
-
-fn bounded_query_track_page(
-    rows: Vec<Track>,
-    fields: &[&str],
-    total: usize,
-    offset: usize,
-    limit: usize,
-) -> Result<Value, ToolError> {
-    let mut bytes = 256; // Envelope, bounded counters and array delimiters.
-    let mut items = Vec::new();
-    for track in rows {
-        let item = project_query_track(track, fields);
-        let item_bytes = serde_json::to_vec(&item)
-            .map_err(|error| ToolError::failed(error.to_string()))?
-            .len();
-        if bytes + item_bytes + 1 > QUERY_TRACK_PAGE_BYTES {
-            if items.is_empty() {
-                return Err(ToolError {
-                    code: "RESPONSE_TOO_LARGE",
-                    message: "One track exceeds the page budget. Request fewer fields.".into(),
-                });
-            }
-            break;
-        }
-        bytes += item_bytes + 1;
-        items.push(item);
-    }
-    let next = offset.saturating_add(items.len());
-    let has_more = !items.is_empty() && next < total;
-    Ok(
-        json!({"items":items,"total":total,"offset":offset,"limit":limit,"hasMore":has_more,"nextCursor":(has_more && next <= 1_000_000).then_some(next)}),
-    )
-}
-
-fn safe_track(track: Track) -> Value {
-    let mut value = serde_json::to_value(track).unwrap_or_else(|_| json!({}));
-    strip_file_fields(&mut value);
-    value
-}
 fn safe_playback_history_entry(entry: crate::playback_history::PlaybackHistoryEntry) -> Value {
     let mut value = serde_json::to_value(entry).unwrap_or_else(|_| json!({}));
     if let Some(object) = value.as_object_mut() {
@@ -10388,7 +9892,7 @@ fn playback_history_session_id(arguments: &Value) -> Result<String, ToolError> {
     if object.keys().any(|key| key != "sessionId") {
         return Err(ToolError::bad("Unsupported playback history argument"));
     }
-    str_arg(arguments, "sessionId", 300)
+    Ok(str_arg(arguments, "sessionId", 300)?)
 }
 fn safe_job(job: DownloadJob) -> Value {
     let mut value = serde_json::to_value(job).unwrap_or_else(|_| json!({}));
@@ -10404,29 +9908,6 @@ fn safe_job(job: DownloadJob) -> Value {
         }
     }
     value
-}
-fn strip_file_fields(value: &mut Value) {
-    match value {
-        Value::Object(object) => {
-            object.retain(|key, value| {
-                let k = key.to_ascii_lowercase();
-                !(k.contains("filename")
-                    || k.ends_with("path")
-                    || k.ends_with("directory")
-                    || k.ends_with("folder"))
-                    && !value.as_str().is_some_and(is_local_resource_url)
-            });
-            for child in object.values_mut() {
-                strip_file_fields(child);
-            }
-        }
-        Value::Array(items) => {
-            for child in items {
-                strip_file_fields(child)
-            }
-        }
-        _ => {}
-    }
 }
 fn strip_native_playback_fields(value: &mut Value) {
     strip_file_fields(value);
@@ -10557,11 +10038,6 @@ fn is_private_or_signed_url(value: &str) -> bool {
                 | "pot"
         )
     })
-}
-fn is_local_resource_url(value: &str) -> bool {
-    url::Url::parse(value)
-        .ok()
-        .is_some_and(|url| matches!(url.scheme(), "file" | "asset"))
 }
 fn origin_allowed(headers: &HeaderMap) -> bool {
     headers.get(axum::http::header::ORIGIN).is_none_or(|o| {
@@ -15279,20 +14755,24 @@ mod tests {
     #[test]
     fn malformed_arguments_are_rejected_and_missing_tracks_are_typed() {
         assert_eq!(
-            str_arg(&json!({}), "query", 50).unwrap_err().code,
+            str_arg(&json!({}), "query", 50).unwrap_err().code.as_str(),
             "INVALID_ARGUMENT"
         );
         assert_eq!(
             string_array(&json!({"ids":[4]}), "ids", 5)
                 .unwrap_err()
-                .code,
+                .code
+                .as_str(),
             "INVALID_ARGUMENT"
         );
         let dir = tempfile::tempdir().unwrap();
         let store =
             crate::storage_open::open_store(&dir.path().join("automation-test.sqlite")).unwrap();
         assert_eq!(
-            required_track(&store, "missing:id").unwrap_err().code,
+            required_track(&store, "missing:id")
+                .unwrap_err()
+                .code
+                .as_str(),
             "NOT_FOUND"
         );
     }

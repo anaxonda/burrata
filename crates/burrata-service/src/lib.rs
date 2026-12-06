@@ -8,13 +8,18 @@
 //! handlers themselves still live in the app's `AutomationService::execute`
 //! and are reached through the [`Handler`] trait.
 
+pub mod args;
 pub mod catalog;
+mod ctx;
 mod dispatch;
 mod effects;
 mod error;
+pub mod handlers;
 mod registry;
 mod spec;
+pub mod tracks;
 
+pub use ctx::ServiceCtx;
 pub use dispatch::{
     AuditGuard, BoxFuture, CallCtx, Handler, IdempotencyCache, Principal, Request,
     IDEMPOTENCY_KEY_MAX, IDEMPOTENCY_MAX_ENTRIES, IDEMPOTENCY_TTL,

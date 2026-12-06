@@ -623,9 +623,14 @@ dependencies = [
 name = "burrata-service"
 version = "0.1.0"
 dependencies = [
+ "burrata-core",
+ "burrata-engine",
+ "burrata-providers",
+ "burrata-store",
  "serde",
  "serde_json",
  "tokio",
+ "url",
 ]
 
 [[package]]
