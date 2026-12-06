@@ -10,56 +10,16 @@ use crate::{
         assess_playback_resource_with, AuthConfig, EphemeralMediaKey, RecordingRequest,
         ResolverClient, ResolverFailure, ResolverMatchFailure, TargetQuality,
     },
-    native_output::{AudioSource, CencDecryptionKey, EncryptedMp4Audio},
-    playback_sources::PlaybackDeadline,
+    playback_util::PlaybackDeadline,
     recording_match::{MatchAssessment, MatchLevel},
 };
+use burrata_core::audio_source::AudioSource;
 use serde_json::{json, Value};
 use std::{fmt, path::PathBuf, sync::Arc};
 use tokio::sync::watch;
 
-pub(crate) struct NativeRelayRegistrar {
-    transport: Arc<crate::webview_audio_transport::WebviewAudioTransport>,
-}
-
-impl NativeRelayRegistrar {
-    pub(crate) fn new(
-        transport: Arc<crate::webview_audio_transport::WebviewAudioTransport>,
-    ) -> Self {
-        Self { transport }
-    }
-}
-
-#[async_trait::async_trait]
-impl MonochromeResourceRegistrar for NativeRelayRegistrar {
-    async fn register_cenc(
-        &self,
-        generation: u64,
-        track_id: &str,
-        remote_url: &str,
-        media_key: EphemeralMediaKey,
-        ffmpeg: PathBuf,
-        deadline: PlaybackDeadline,
-        cancel: watch::Receiver<bool>,
-    ) -> Result<AudioSource, String> {
-        let key = CencDecryptionKey::from_hex(media_key.expose_for_transport())?;
-        let lease = self
-            .transport
-            .register_native_cenc_input(generation, track_id, remote_url, &[], deadline, cancel)
-            .await?;
-        let input = lease.loopback_url().to_owned();
-        Ok(AudioSource {
-            input,
-            ffmpeg,
-            headers: vec![],
-            decoder_hint: None,
-            cenc: Some(EncryptedMp4Audio::with_registered_lease(key, lease)),
-        })
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AuthSourceFailure {
+pub enum AuthSourceFailure {
     Unavailable,
     Failed,
 }
@@ -68,7 +28,7 @@ pub(crate) enum AuthSourceFailure {
 /// auth lease. Implementations must not scrape browser profiles or copy
 /// provider credentials implicitly.
 #[async_trait::async_trait]
-pub(crate) trait MonochromeAuthSource: Send + Sync {
+pub trait MonochromeAuthSource: Send + Sync {
     async fn current_auth(&self) -> Result<Option<AuthConfig>, AuthSourceFailure>;
 
     async fn fresh_auth(&self) -> Result<Option<AuthConfig>, AuthSourceFailure> {
@@ -80,7 +40,7 @@ pub(crate) trait MonochromeAuthSource: Send + Sync {
 /// concrete production adapter is expected to retain its registered lease in
 /// AudioSource so preload/adoption and disposal follow normal source ownership.
 #[async_trait::async_trait]
-pub(crate) trait MonochromeResourceRegistrar: Send + Sync {
+pub trait MonochromeResourceRegistrar: Send + Sync {
     async fn register_cenc(
         &self,
         generation: u64,
@@ -94,7 +54,7 @@ pub(crate) trait MonochromeResourceRegistrar: Send + Sync {
 }
 
 #[derive(Debug)]
-pub(crate) enum MonochromePlaybackFailure {
+pub enum MonochromePlaybackFailure {
     AuthUnavailable,
     AuthFailed,
     Resolver(ResolverFailure),
@@ -106,7 +66,7 @@ pub(crate) enum MonochromePlaybackFailure {
 }
 
 impl MonochromePlaybackFailure {
-    pub(crate) fn code(&self) -> &'static str {
+    pub fn code(&self) -> &'static str {
         match self {
             Self::AuthUnavailable => "auth_unavailable",
             Self::AuthFailed => "auth_failed",
@@ -153,7 +113,7 @@ impl fmt::Display for MonochromePlaybackFailure {
     }
 }
 
-pub(crate) struct MonochromePlaybackService {
+pub struct MonochromePlaybackService {
     client: ResolverClient,
     auth: Arc<dyn MonochromeAuthSource>,
     registrar: Arc<dyn MonochromeResourceRegistrar>,
@@ -169,14 +129,14 @@ impl fmt::Debug for MonochromePlaybackService {
     }
 }
 
-pub(crate) struct MonochromeResolvedPlayback {
-    pub(crate) candidate: Candidate,
-    pub(crate) source: AudioSource,
-    pub(crate) quality: Value,
-    pub(crate) duration: Option<f64>,
+pub struct MonochromeResolvedPlayback {
+    pub candidate: Candidate,
+    pub source: AudioSource,
+    pub quality: Value,
+    pub duration: Option<f64>,
 }
 
-pub(crate) fn same_resolver_identity(old: &Candidate, new: &Candidate) -> bool {
+pub fn same_resolver_identity(old: &Candidate, new: &Candidate) -> bool {
     let old_metadata = old.source_metadata.as_ref();
     let new_metadata = new.source_metadata.as_ref();
     old.provider == "monochrome"
@@ -197,7 +157,7 @@ pub(crate) fn same_resolver_identity(old: &Candidate, new: &Candidate) -> bool {
 }
 
 impl MonochromePlaybackService {
-    pub(crate) fn new(
+    pub fn new(
         endpoint: &str,
         auth: Arc<dyn MonochromeAuthSource>,
         registrar: Arc<dyn MonochromeResourceRegistrar>,
@@ -212,7 +172,7 @@ impl MonochromePlaybackService {
     /// Resolve one verified lossless CENC resource. `Ok(None)` means the
     /// resolver did not produce an eligible path; errors are stable and safe
     /// for logs. No auth or media data is persisted by this service.
-    pub(crate) async fn resolve(
+    pub async fn resolve(
         &self,
         requested: &Track,
         level: MatchLevel,
@@ -467,7 +427,7 @@ where
 {
     tokio::select! {
         biased;
-        _ = crate::playback_sources::wait_for_cancellation(cancel) => Err(MonochromePlaybackFailure::Cancelled),
+        _ = crate::playback_util::wait_for_cancellation(cancel) => Err(MonochromePlaybackFailure::Cancelled),
         _ = tokio::time::sleep_until(deadline.instant()) => Err(MonochromePlaybackFailure::Deadline),
         result = future => Ok(result),
     }

@@ -97,6 +97,9 @@ pub trait AcquisitionHost: Send + Sync {
         cancel: &watch::Receiver<bool>,
     ) -> Result<Box<dyn StagedVerification>, String>;
 
+    /// The playback resolver's app-side environment.
+    fn playback_sources(&self) -> Arc<dyn crate::playback_sources_host::PlaybackSourcesHost>;
+
     async fn resolve_explicit_aac(
         &self,
         video_id: &str,

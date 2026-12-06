@@ -33,3 +33,32 @@ pub struct FailedPlaybackCandidate {
     pub provider: String,
     pub id: String,
 }
+
+/// A media-server fallback is usable only when its alternate recording is an
+/// exact, accepted, non-metadata-only match.
+pub fn verified_alternate(source: &ResolvedSource) -> bool {
+    use crate::recording_match::{
+        Comparison, MatchAction, MatchAssessment, MatchRelationship, ProofStrength,
+    };
+    let Some(metadata) = source
+        .candidate
+        .as_ref()
+        .and_then(|candidate| candidate.source_metadata.as_ref())
+    else {
+        return false;
+    };
+    let Ok(assessment) =
+        serde_json::from_value::<MatchAssessment>(metadata["matching"]["assessment"].clone())
+    else {
+        return false;
+    };
+    assessment.relationship == MatchRelationship::Exact
+        && assessment.action == MatchAction::Accept
+        && assessment.proof_strength != ProofStrength::MetadataOnly
+        && assessment.dimensions.title == Comparison::Agree
+        && assessment.dimensions.artists == Comparison::Agree
+        && assessment.dimensions.version == Comparison::Agree
+        && assessment.dimensions.runtime == Comparison::Agree
+        && assessment.dimensions.guests != Comparison::Conflict
+        && assessment.dimensions.work != Comparison::Conflict
+}

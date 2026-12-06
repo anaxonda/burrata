@@ -10,10 +10,6 @@ use std::{collections::BTreeMap, future::Future, sync::OnceLock, time::Duration}
 use tokio::{sync::watch, time::Instant};
 use url::Url;
 
-#[cfg(all(test, not(feature = "experimental-opus")))]
-#[path = "youtube_direct_pair_tests.rs"]
-mod paired_tests;
-
 const MAX_BODY: usize = 4 * 1024 * 1024;
 const PLAYER: &str = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false";
 const PROFILE_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15";
@@ -24,14 +20,14 @@ const AAC: &str = "audio/mp4; codecs=\"mp4a.40.2\"";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct DirectFailure {
-    pub(crate) code: &'static str,
-    pub(crate) stage: &'static str,
+pub struct DirectFailure {
+    pub code: &'static str,
+    pub stage: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) http_status: Option<u16>,
+    pub http_status: Option<u16>,
 }
 type Result<T> = std::result::Result<T, DirectFailure>;
-fn fail(code: &'static str, stage: &'static str) -> DirectFailure {
+pub fn fail(code: &'static str, stage: &'static str) -> DirectFailure {
     DirectFailure {
         code,
         stage,
@@ -47,12 +43,12 @@ impl DirectFailure {
 
 /// The URL and fresh title are private playback inputs, not diagnostic output.
 /// The caller must still attach its session epoch and run identity/access gates.
-pub(crate) struct DirectResolved {
-    pub(crate) audio: crate::acquisition::PreviewAudio,
-    pub(crate) valid_until_unix_ms: f64,
+pub struct DirectResolved {
+    pub audio: crate::acquisition::PreviewAudio,
+    pub valid_until_unix_ms: f64,
     // An unverified response fact, usable only for equality with a previously
     // verified source anchor. It is not artist credit or channel verification.
-    pub(crate) source_channel_id: Option<String>,
+    pub source_channel_id: Option<String>,
 }
 impl std::fmt::Debug for DirectResolved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -69,7 +65,7 @@ static ANONYMOUS_CLIENT: OnceLock<std::result::Result<DirectExperiment, DirectFa
 /// Resolve only the caller's explicit provider ID. One cookie-free HTTP client
 /// is reused; anonymous visitor context is fetched afresh inside each resolve.
 /// This function neither caches media URLs nor creates recording/catalog proof.
-pub(crate) async fn resolve_explicit(
+pub async fn resolve_explicit(
     video_id: &str,
     budget_ms: u64,
     cancel: watch::Receiver<bool>,
@@ -79,7 +75,7 @@ pub(crate) async fn resolve_explicit(
 
 /// AAC-only alternate transport for an already verified source. Keep this
 /// fixed-format entry point separate from the opt-in Opus startup experiment.
-pub(crate) async fn resolve_explicit_aac(
+pub async fn resolve_explicit_aac(
     video_id: &str,
     budget_ms: u64,
     cancel: watch::Receiver<bool>,
@@ -134,8 +130,8 @@ enum VisitorMode {
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Request {
-    video_id: String,
+pub struct Request {
+    pub video_id: String,
     expected_video_id: String,
     hl: String,
     gl: String,
@@ -377,11 +373,11 @@ impl Budget {
     }
 }
 
-struct DirectExperiment {
+pub struct DirectExperiment {
     http: Client,
 }
 impl DirectExperiment {
-    fn new() -> Result<Self> {
+    pub fn new() -> Result<Self> {
         // No cookie feature/store, default authentication or environment proxy.
         let http = Client::builder()
             .no_proxy()
@@ -446,7 +442,7 @@ impl DirectExperiment {
             })
             .await
     }
-    async fn resolve(
+    pub async fn resolve(
         &self,
         request: &Request,
         deadline: Instant,
@@ -553,10 +549,10 @@ impl DirectExperiment {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SafeReport {
+pub struct SafeReport {
     profile: &'static str,
     video_id: String,
-    format_id: u64,
+    pub format_id: u64,
     codec: &'static str,
     duration_seconds: f64,
     approximate_duration_ms: f64,
@@ -567,7 +563,7 @@ struct SafeReport {
     stages: BTreeMap<String, f64>,
     qualification: bool,
 }
-struct Resolved {
+pub struct Resolved {
     url: Url,
     report: SafeReport,
     // Fresh response facts only: these are neither artist credit proof nor a
@@ -606,7 +602,7 @@ impl Resolved {
     }
     /// This is an explicit-source diagnostic, not a catalog identity proof.
     /// Unknown credits, verified-channel state and chapters remain absent.
-    fn into_preview_audio(self) -> (crate::acquisition::PreviewAudio, SafeReport) {
+    pub fn into_preview_audio(self) -> (crate::acquisition::PreviewAudio, SafeReport) {
         let audio = crate::acquisition::PreviewAudio {
             provider_session: None,
             url: self.url.into(),
@@ -1251,7 +1247,7 @@ mod tests {
     #[test]
     fn exact_profile_and_visitor_request_goldens() {
         let golden: Value = serde_json::from_str(include_str!(
-            "../../scripts/performance/innertube/fixtures/visionos-01-source-request.json"
+            "../../../scripts/performance/innertube/fixtures/visionos-01-source-request.json"
         ))
         .unwrap();
         let req: Request = serde_json::from_value(golden["request"].clone()).unwrap();
@@ -1261,7 +1257,7 @@ mod tests {
             golden["expected"]
         );
         let visitor: Value = serde_json::from_str(include_str!(
-            "../../scripts/performance/innertube/fixtures/visionos-01-anonymous-visitor-source.json"
+            "../../../scripts/performance/innertube/fixtures/visionos-01-anonymous-visitor-source.json"
         ))
         .unwrap();
         let req: Request = serde_json::from_value(visitor["request"].clone()).unwrap();
@@ -1668,7 +1664,7 @@ mod tests {
             crate::acquisition::diagnostic_validate_prepared_preview_audio(
                 audio,
                 cancel,
-                crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(1))
+                crate::playback_util::PlaybackDeadline::after(Duration::from_secs(1))
             )
             .await
             .is_err()
@@ -1741,7 +1737,7 @@ mod tests {
             "requires explicit live opt-in"
         );
         let corpus: Value = serde_json::from_str(include_str!(
-            "../../scripts/performance/innertube/fixtures/transport-music-tracks.json"
+            "../../../scripts/performance/innertube/fixtures/transport-music-tracks.json"
         ))
         .unwrap();
         let experiment = DirectExperiment::new().unwrap();
@@ -1779,121 +1775,6 @@ mod tests {
         assert_eq!(
             succeeded, 3,
             "failures retained above; metadata capability is not decoding qualification"
-        );
-    }
-
-    #[tokio::test]
-    #[ignore = "explicit public-network opt-in; existing access checks and decoder PCM, no device/catalog proof"]
-    async fn live_three_public_ids_existing_decoder_pcm() {
-        assert_eq!(
-            std::env::var("BURRATA_NATIVE_DIRECT_PCM_LIVE").as_deref(),
-            Ok("1"),
-            "requires explicit PCM live opt-in"
-        );
-        let corpus: Value = serde_json::from_str(include_str!(
-            "../../scripts/performance/innertube/fixtures/transport-music-tracks.json"
-        ))
-        .unwrap();
-        let experiment = DirectExperiment::new().unwrap();
-        let outer_deadline = Instant::now() + Duration::from_secs(58);
-        let ffmpeg = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("resources/tools")
-            .join(crate::tools::target_triple())
-            .join(if cfg!(windows) {
-                "ffmpeg.exe"
-            } else {
-                "ffmpeg"
-            });
-        assert!(ffmpeg.is_file(), "bundled decoder asset is required");
-        let mut succeeded = 0;
-        for row in corpus.as_array().unwrap() {
-            let request: Request = serde_json::from_value(json!({"videoId":row["videoId"],"expectedVideoId":row["videoId"],"hl":"en","gl":"US",
-                "visitorMode":"anonymous-source","expectedMetadata":{"titleNeedle":row["titleNeedle"],"channelNeedle":row["channelNeedle"],"durationSeconds":row["durationSeconds"]}})).unwrap();
-            let started = std::time::Instant::now();
-            let deadline = outer_deadline.min(Instant::now() + Duration::from_secs(19));
-            let (_stop, cancel) = watch::channel(false);
-            let work = async {
-                let selected = experiment
-                    .resolve(&request, deadline, cancel.clone())
-                    .await?;
-                let (audio, metadata) = selected.into_preview_audio();
-                let access_started = std::time::Instant::now();
-                let audio = crate::acquisition::diagnostic_validate_prepared_preview_audio(
-                    audio,
-                    cancel.clone(),
-                    crate::playback_sources::PlaybackDeadline::at(deadline),
-                )
-                .await
-                .map_err(|error| {
-                    let code = if *cancel.borrow() || error == "Cancelled" {
-                        "CANCELLED"
-                    } else if Instant::now() >= deadline {
-                        "TIMEOUT"
-                    } else {
-                        "ACCESS_VALIDATION_FAILED"
-                    };
-                    fail(code, "access")
-                })?;
-                let access_ms = access_started.elapsed().as_secs_f64() * 1000.0;
-                let source = crate::native_output::AudioSource {
-                    input: audio.url,
-                    ffmpeg: ffmpeg.clone(),
-                    headers: audio.headers,
-                    decoder_hint: Some(crate::native_output::AudioSourceDecoderHint {
-                        mime_type: Some(audio.mime_type),
-                        codec: audio.codec,
-                        duration_seconds: audio.duration_seconds,
-                        content_length: audio.expected_content_length,
-                        has_video: false,
-                        decode_policy: crate::native_output::AudioSourceDecodePolicy::Automatic,
-                        decoder_fingerprint: None,
-                    }),
-
-                    cenc: None,
-                };
-                let before_decode_ms = started.elapsed().as_secs_f64() * 1000.0;
-                let pcm = crate::native_output::direct_pcm_experiment::collect_until(
-                    source,
-                    0.0,
-                    5.0,
-                    deadline.into_std(),
-                    cancel,
-                )
-                .await;
-                let pcm = serde_json::to_value(pcm)
-                    .map_err(|_| fail("INVALID_DECODER_DIAGNOSTICS", "decode"))?;
-                let ok = pcm["ok"] == true
-                    && pcm["decodedFrames"]
-                        .as_u64()
-                        .is_some_and(|frames| frames >= 240_000);
-                let first_pcm_ms = pcm["firstPcmMs"]
-                    .as_f64()
-                    .map(|first| first + before_decode_ms);
-                Ok::<_, DirectFailure>(
-                    json!({"experiment":"native-direct-existing-decoder-v1","ok":ok,"metadata":metadata,
-                    "accessMs":access_ms,"pcm":pcm,"firstPcmFromRequestMs":first_pcm_ms,
-                    "wallMs":started.elapsed().as_secs_f64()*1000.0,"qualification":false,
-                    "scope":"explicit public provider ID; production access validation and existing decoder PCM only; no mixer/device/catalog/acoustic proof"}),
-                )
-            };
-            match work.await {
-                Ok(report) => {
-                    if report["ok"] == true {
-                        succeeded += 1;
-                    }
-                    eprintln!("{report}");
-                }
-                Err(error) => eprintln!(
-                    "{}",
-                    json!({"experiment":"native-direct-existing-decoder-v1","ok":false,
-                    "videoId":request.video_id,"failure":error.code,"stage":error.stage,"httpStatus":error.http_status,
-                    "wallMs":started.elapsed().as_secs_f64()*1000.0,"qualification":false})
-                ),
-            }
-        }
-        assert_eq!(
-            succeeded, 3,
-            "failures retained above; decoder PCM is not device or catalog qualification"
         );
     }
 }

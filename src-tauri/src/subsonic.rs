@@ -1276,32 +1276,7 @@ fn seed_identity_agrees(expected: &Song, found: &Song) -> bool {
         }
 }
 
-pub(crate) fn verified_alternate(source: &ResolvedSource) -> bool {
-    use crate::recording_match::{
-        Comparison, MatchAction, MatchAssessment, MatchRelationship, ProofStrength,
-    };
-    let Some(metadata) = source
-        .candidate
-        .as_ref()
-        .and_then(|candidate| candidate.source_metadata.as_ref())
-    else {
-        return false;
-    };
-    let Ok(assessment) =
-        serde_json::from_value::<MatchAssessment>(metadata["matching"]["assessment"].clone())
-    else {
-        return false;
-    };
-    assessment.relationship == MatchRelationship::Exact
-        && assessment.action == MatchAction::Accept
-        && assessment.proof_strength != ProofStrength::MetadataOnly
-        && assessment.dimensions.title == Comparison::Agree
-        && assessment.dimensions.artists == Comparison::Agree
-        && assessment.dimensions.version == Comparison::Agree
-        && assessment.dimensions.runtime == Comparison::Agree
-        && assessment.dimensions.guests != Comparison::Conflict
-        && assessment.dimensions.work != Comparison::Conflict
-}
+pub(crate) use burrata_providers::resolved_source::verified_alternate;
 
 fn empty(status: StatusCode) -> Response<Body> {
     let mut response = Response::new(Body::empty());

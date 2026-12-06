@@ -7,7 +7,7 @@
 use crate::{
     acquisition::AcquisitionManager,
     models::{Candidate, Settings, Track},
-    playback_sources::PlaybackDeadline,
+    playback_util::PlaybackDeadline,
     storage::Store,
 };
 use serde_json::{json, Value};
@@ -28,11 +28,9 @@ const MAX_SOURCE_DURATION: f64 = 3000.0;
 const MAX_ALBUM_DURATION_DELTA: f64 = 2.0;
 const MAX_BOUNDARY_UNCERTAINTY: f64 = 2.0;
 
-pub(crate) use burrata_core::track_fingerprint::{
-    request_fingerprint, request_fingerprint_with_options,
-};
+pub use burrata_core::track_fingerprint::{request_fingerprint, request_fingerprint_with_options};
 
-pub(crate) fn asset_proof_is_eligible_with_options(
+pub fn asset_proof_is_eligible_with_options(
     track: &Track,
     value: &Value,
     level: crate::recording_match::MatchLevel,
@@ -212,7 +210,7 @@ pub(crate) fn asset_proof_is_eligible_with_options(
         && proof["catalogAssessment"]["action"].as_str() == Some("accept")
 }
 
-pub(crate) fn asset_proof_is_eligible(
+pub fn asset_proof_is_eligible(
     track: &Track,
     value: &Value,
     level: crate::recording_match::MatchLevel,
@@ -220,7 +218,7 @@ pub(crate) fn asset_proof_is_eligible(
     asset_proof_is_eligible_with_options(track, value, level, Default::default())
 }
 
-pub(crate) fn asset_file_hash_matches(asset: &crate::models::LocalAsset) -> bool {
+pub fn asset_file_hash_matches(asset: &crate::models::LocalAsset) -> bool {
     if !asset.track.provenance["automaticExcerpt"].is_object() {
         return true;
     }
@@ -265,15 +263,15 @@ pub(crate) fn asset_file_hash_matches(asset: &crate::models::LocalAsset) -> bool
 /// and its embedded track. Excerpts must keep the catalog request's duration
 /// on the embedded track so the immutable request fingerprint still matches;
 /// the actual cut length remains available on `LocalAsset.duration_seconds`.
-pub(crate) fn restore_requested_track_duration_for_excerpt_asset(
+pub fn restore_requested_track_duration_for_excerpt_asset(
     asset: &mut crate::models::LocalAsset,
     requested: &Track,
 ) {
     asset.track.duration_seconds = requested.duration_seconds;
 }
 
-#[cfg(test)]
-pub(crate) fn test_eligible_excerpt_proof(track: &Track) -> Value {
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_eligible_excerpt_proof(track: &Track) -> Value {
     json!({"automaticExcerpt":{
         "schemaVersion":PROOF_SCHEMA,"policy":"flexible","evaluatorVersion":crate::recording_match::EVALUATOR_VERSION,
         "requestFingerprint":request_fingerprint(track,crate::recording_match::MatchLevel::Flexible),
@@ -331,7 +329,7 @@ impl Drop for PendingKey {
     }
 }
 
-pub(crate) fn yield_to_playback() {
+pub fn yield_to_playback() {
     if let Ok(mut gate) = worker_gate().lock() {
         gate.policy.foreground(Instant::now());
         if let Some(stop) = &gate.active {
@@ -340,7 +338,7 @@ pub(crate) fn yield_to_playback() {
     }
 }
 
-pub(crate) fn observe_playback_status(status: &str, now: Instant) {
+pub fn observe_playback_status(status: &str, now: Instant) {
     if let Ok(mut gate) = worker_gate().lock() {
         gate.observe_playback(status, now);
     }
@@ -371,15 +369,15 @@ fn eligible(track: &Track, settings: &Settings) -> bool {
 
 /// Schedule one bounded background attempt after ordinary automatic playback
 /// has failed. Any new foreground request cancels the active worker.
-pub(crate) fn schedule(acquisition: Arc<AcquisitionManager>, track: Track, settings: Settings) {
+pub fn schedule(acquisition: Arc<AcquisitionManager>, track: Track, settings: Settings) {
     // Unit tests must never leave detached work that can make public catalog or
     // provider requests after the test that triggered resolution has ended.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         let _ = (acquisition, track, settings);
         return;
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         static WORKER: OnceLock<Arc<Semaphore>> = OnceLock::new();
         static QUEUED: OnceLock<Arc<Semaphore>> = OnceLock::new();
@@ -406,7 +404,7 @@ pub(crate) fn schedule(acquisition: Arc<AcquisitionManager>, track: Track, setti
             }
             return;
         };
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             let _pending = PendingKey(request.clone());
             let _queued = queued;
             tokio::time::sleep(Duration::from_secs(15)).await;
@@ -595,8 +593,8 @@ struct AppleTrack {
     isrc: Option<String>,
 }
 
-pub(crate) use burrata_providers::playback_util::apple_endpoint;
-pub(crate) use burrata_providers::playback_util::apple_json;
+pub use crate::playback_util::apple_endpoint;
+pub use crate::playback_util::apple_json;
 
 fn parse_apple_track(row: &Value) -> Option<AppleTrack> {
     let id = row["trackId"].as_u64().filter(|id| *id > 0)?;
@@ -1304,7 +1302,7 @@ async fn verify_and_publish(
         "source",
         &job_id,
         failure_stage,
-        &crate::key_analyzer::native(),
+        &acquisition.key_analyzer(),
     )
     .await;
     let _ = tokio::fs::remove_file(&extracted).await;
@@ -1342,7 +1340,7 @@ async fn verify_and_publish(
     Ok(())
 }
 
-fn recover_pending_excerpt_publication(
+pub fn recover_pending_excerpt_publication(
     store: &Store,
     track: &Track,
     settings: &Settings,
@@ -1415,7 +1413,7 @@ fn recover_pending_excerpt_publication(
     Ok(true)
 }
 
-pub(crate) fn cached_asset(
+pub fn cached_asset(
     store: &Store,
     track: &Track,
     settings: &Settings,
@@ -1651,7 +1649,7 @@ mod tests {
     fn invalid_positive_excerpt_cache_is_regenerable_and_never_deletes_user_files() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("library.sqlite")).unwrap();
         let track = Track {
             id: "catalog:cache-recovery".into(),
             provider: "catalog".into(),
@@ -1752,122 +1750,6 @@ mod tests {
             )
             .unwrap();
         assert!(cached_work_is_suppressed(&store, &track, &settings).unwrap());
-    }
-
-    #[test]
-    fn pending_excerpt_publication_is_committed_and_acknowledged_on_retry() {
-        let directory = tempfile::tempdir().unwrap();
-        let store =
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
-        let track = Track {
-            id: "catalog:pending-excerpt".into(),
-            provider: "catalog".into(),
-            provider_id: "pending-excerpt".into(),
-            title: "Song".into(),
-            artist: "Artist".into(),
-            album: Some("Fixture Album".into()),
-            duration_seconds: Some(180.0),
-            ..Track::default()
-        };
-        store.save_track(&track).unwrap();
-        let mut settings = store.settings().unwrap();
-        settings.music_directory = directory.path().to_string_lossy().into_owned();
-        settings.matching_level = crate::recording_match::MatchLevel::Flexible;
-        settings.background_source_preparation = true;
-        settings.streaming_fallback_enabled = true;
-        store.save_settings(&settings).unwrap();
-        let request = request_fingerprint(&track, settings.matching_level);
-        let proof = test_eligible_excerpt_proof(&track);
-
-        let excerpt_root = directory.path().join(".burrata-excerpts");
-        std::fs::create_dir_all(&excerpt_root).unwrap();
-        let mut excerpt_settings = settings.clone();
-        excerpt_settings.music_directory = excerpt_root.to_string_lossy().into_owned();
-        let staging = excerpt_root
-            .join(".burrata-staging")
-            .join(format!("album-excerpt-{}", &request[..16]));
-        let staged_file = staging.join("excerpt.m4a");
-        std::fs::create_dir_all(&staging).unwrap();
-        std::fs::write(&staged_file, b"verified excerpt bytes").unwrap();
-        let mut asset_track = track.clone();
-        // Simulate a crash after finalization but before the caller restores
-        // the catalog duration on the embedded track.
-        asset_track.duration_seconds = Some(179.4);
-        asset_track.provenance["automaticExcerpt"] = proof["automaticExcerpt"].clone();
-        let mut asset = crate::models::LocalAsset {
-            id: "asset-pending-excerpt".into(),
-            recording_id: track.id.clone(),
-            path: String::new(),
-            hash: crate::media::hash_file(&staged_file).unwrap(),
-            source_codec: "aac".into(),
-            final_codec: "aac".into(),
-            source_bitrate: Some(48.0),
-            final_bitrate: Some(48.0),
-            sample_rate: Some(44_100),
-            channels: Some(2),
-            bit_depth: None,
-            duration_seconds: Some(179.4),
-            size_bytes: Some(23),
-            bitrate_origin: Some("format".into()),
-            processing: "verified excerpt".into(),
-            track: asset_track,
-        };
-        let job_id = format!("album-excerpt-{}", &request[..16]);
-        crate::media::journaled_publish(
-            &staged_file,
-            &excerpt_settings,
-            &job_id,
-            "Artist - Song",
-            "m4a",
-            &mut asset,
-            None,
-        )
-        .unwrap();
-        let journal = excerpt_root
-            .join(".burrata-staging")
-            .join(&job_id)
-            .join("publication.json");
-        assert!(journal.is_file());
-
-        let (_, mut journaled_asset) = crate::media::recover_publications(&excerpt_settings)
-            .unwrap()
-            .into_iter()
-            .next()
-            .unwrap();
-        restore_requested_track_duration_for_excerpt_asset(&mut journaled_asset, &track);
-        assert_eq!(
-            journaled_asset.track.provenance["automaticExcerpt"]["requestFingerprint"],
-            request
-        );
-        assert_eq!(
-            request_fingerprint(
-                &journaled_asset.track,
-                crate::recording_match::MatchLevel::Flexible
-            ),
-            request
-        );
-        assert!(asset_proof_is_eligible(
-            &track,
-            &journaled_asset.track.provenance,
-            crate::recording_match::MatchLevel::Flexible
-        ));
-
-        assert!(recover_pending_excerpt_publication(&store, &track, &settings, &request).unwrap());
-        assert!(
-            !journal.exists(),
-            "committed retry must acknowledge the journal"
-        );
-        assert!(cached_asset(&store, &track, &settings).is_some());
-        assert_eq!(
-            std::fs::read(&asset.path).unwrap(),
-            b"verified excerpt bytes"
-        );
-        let recovered_asset = cached_asset(&store, &track, &settings).unwrap();
-        assert_eq!(
-            recovered_asset.track.duration_seconds,
-            track.duration_seconds
-        );
-        assert_eq!(recovered_asset.duration_seconds, Some(179.4));
     }
 
     #[test]

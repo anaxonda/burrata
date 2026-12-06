@@ -44,12 +44,12 @@ pub mod browser_bridge;
 pub use burrata_providers::catalog_artist_corroboration;
 pub use burrata_providers::catalog_artist_crosswalk;
 mod catalog_artist_navigation;
+pub(crate) use burrata_providers::chapter_hydration;
 pub(crate) use burrata_store::change_feed;
-mod chapter_hydration;
 mod classical_movement_title;
 mod collection_imports;
 pub use burrata_providers::collection_sources;
-mod compilation_excerpt;
+pub(crate) use burrata_providers::compilation_excerpt;
 pub use burrata_providers::connections;
 pub use burrata_providers::diagnostic_metrics;
 mod directory_browser;
@@ -98,7 +98,7 @@ pub use burrata_providers::metadata;
 pub mod metadata_normalization;
 pub mod models;
 pub use burrata_providers::monochrome;
-pub(crate) mod monochrome_playback;
+pub(crate) use burrata_providers::monochrome_playback;
 pub use burrata_providers::monochrome_resolver;
 #[cfg(target_os = "linux")]
 pub mod mpris;
@@ -199,6 +199,7 @@ pub use burrata_providers::traxsource_duration_proof;
 pub use burrata_providers::verification_staging;
 pub use burrata_store::track_sort_sql;
 pub use burrata_store::track_sort_text;
+mod monochrome_relay;
 pub mod waveform_analysis;
 mod webview_audio_transcode;
 mod webview_audio_transport;
@@ -207,7 +208,13 @@ pub mod webview_live_bpm;
 pub mod webview_radio_pcm;
 pub use burrata_providers::youtube_autoplay_metadata;
 pub mod youtube_channel;
-mod youtube_direct_experiment;
+pub(crate) use burrata_providers::youtube_direct_experiment;
+#[cfg(test)]
+mod compilation_excerpt_split_tests;
+#[cfg(all(test, not(feature = "experimental-opus")))]
+mod youtube_direct_pair_tests;
+#[cfg(test)]
+mod youtube_direct_pcm_tests;
 use burrata_providers::youtube_download_recovery;
 pub use burrata_providers::youtube_music;
 #[path = "providers/identity/youtube_recording_metadata.rs"]

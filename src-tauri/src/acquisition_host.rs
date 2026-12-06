@@ -15,7 +15,9 @@ use burrata_providers::{
     acquisition_host::{
         AcquisitionHost, ExplicitAac, ExplicitAacFailure, PlaybackOwnership, StagedVerification,
     },
+    isrc_crosswalk::CrosswalkRecording,
     media::KeyAnalyzer,
+    playback_sources_host::{MediaServerPlayback, PlaybackSourcesHost},
     trace_sink::TraceHandle,
 };
 use std::{
@@ -49,6 +51,96 @@ pub(crate) fn monochrome_playback_service(
     acquisition: &AcquisitionManager,
 ) -> Option<Arc<crate::monochrome_playback::MonochromePlaybackService>> {
     acquisition.app_service::<crate::monochrome_playback::MonochromePlaybackService>()
+}
+
+#[async_trait]
+impl MediaServerPlayback for crate::subsonic::Service {
+    fn fallback_track(&self, track: &Track) -> Option<Track> {
+        crate::subsonic::Service::fallback_track(self, track)
+    }
+    async fn resolve(
+        &self,
+        track: &Track,
+        settings: &crate::models::Settings,
+    ) -> Result<crate::playback_sources::ResolvedSource, String> {
+        crate::subsonic::Service::resolve(self, track, settings).await
+    }
+}
+
+/// The playback resolver's app-side environment (see `PlaybackSourcesHost`).
+pub struct AppPlaybackSourcesHost;
+
+#[async_trait]
+impl PlaybackSourcesHost for AppPlaybackSourcesHost {
+    fn background_source_preparation_paused(&self, store: &Store) -> bool {
+        crate::restore_work_policy::is_paused(
+            store,
+            crate::restore_work_policy::AutomaticWorkKind::BackgroundSourcePreparation,
+        )
+    }
+
+    fn record_failure(
+        &self,
+        track_id: &str,
+        title: &str,
+        operation_id: &str,
+        category: crate::playback_failure::FailureCategory,
+        reason: &str,
+    ) {
+        crate::failure_log::record(track_id, title, operation_id, category, reason);
+    }
+
+    fn media_server(
+        &self,
+        acquisition: &AcquisitionManager,
+        provider: &str,
+    ) -> Option<Arc<dyn MediaServerPlayback>> {
+        media_server_service(acquisition, provider)
+            .map(|service| service as Arc<dyn MediaServerPlayback>)
+    }
+
+    async fn resolve_portable_candidate(
+        &self,
+        store: &Store,
+        acquisition: &AcquisitionManager,
+        track: &Track,
+        settings: &crate::models::Settings,
+        cancel: watch::Receiver<bool>,
+    ) -> Result<Option<crate::models::Candidate>, String> {
+        crate::playlist_sync::resolve_portable_playback_candidate(
+            store,
+            acquisition,
+            track,
+            settings,
+            cancel,
+        )
+        .await
+    }
+
+    async fn enrich_deezer_search_track(
+        &self,
+        track: &Track,
+        deadline: tokio::time::Instant,
+    ) -> Option<(Track, CrosswalkRecording)> {
+        crate::discovery::enrich_deezer_search_track(track, deadline).await
+    }
+
+    async fn find_deezer_release_recording(
+        &self,
+        track: &Track,
+        deadline: tokio::time::Instant,
+    ) -> Option<CrosswalkRecording> {
+        crate::discovery::find_deezer_release_recording(track, deadline).await
+    }
+
+    fn ensure_youtube_provider(
+        &self,
+    ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
+        let support = crate::youtube_support::global()?;
+        Some(Box::pin(async move {
+            let _ = support.ensure_provider().await;
+        }))
+    }
 }
 
 pub struct AppAcquisitionHost {
@@ -213,6 +305,10 @@ impl AcquisitionHost for AppAcquisitionHost {
         )
         .await?;
         Ok(Box::new(recognition))
+    }
+
+    fn playback_sources(&self) -> Arc<dyn PlaybackSourcesHost> {
+        Arc::new(AppPlaybackSourcesHost)
     }
 
     async fn resolve_explicit_aac(

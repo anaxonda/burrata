@@ -1,6 +1,6 @@
 use crate::models::Track;
 
-pub(crate) fn hydrate_chapter_range(track: &mut Track) -> Result<(), String> {
+pub fn hydrate_chapter_range(track: &mut Track) -> Result<(), String> {
     hydrate_with_diagnostics(track, crate::playback_diagnostics::is_enabled, |message| {
         eprintln!("{message}");
     })
@@ -29,7 +29,7 @@ mod tests {
     #[test]
     fn chapter_hydration_preserves_wire_values_and_diagnostic_thresholds() {
         let fixture: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/step-b-chapter-hydration.json"
+            "../../../src-tauri/tests/fixtures/step-b-chapter-hydration.json"
         ))
         .unwrap();
 

@@ -1925,7 +1925,7 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
         }
     }
     if let Err(error) = &result {
-        crate::failure_log::record(
+        acquisition.playback_host().record_failure(
             &track.id,
             &track.title,
             trace
@@ -2604,7 +2604,9 @@ async fn resolve_media_server(
     deadline: PlaybackDeadline,
     attempt_limit: usize,
 ) -> Result<ResolvedSource, String> {
-    let service = crate::acquisition_host::media_server_service(acquisition, &track.provider)
+    let service = acquisition
+        .playback_host()
+        .media_server(acquisition, &track.provider)
         .ok_or("Media server playback is unavailable")?;
     let direct_deadline = if service.fallback_track(track).is_some() {
         deadline.cap(Duration::from_secs(5))
@@ -2637,7 +2639,7 @@ async fn resolve_media_server(
     if service.fallback_track(track).is_none() {
         return Err("Online fallback for this media server is no longer available".into());
     }
-    if !crate::subsonic::verified_alternate(&alternate) {
+    if !burrata_providers::resolved_source::verified_alternate(&alternate) {
         return Err(
             "The media server is unavailable and no verified alternate recording was found".into(),
         );
@@ -2975,7 +2977,7 @@ async fn resolve_inner(
             // If local preflight removed a stale file, resolve only the reviewed
             // provider identity; a failed binding must not become flexible search.
             let selected = if selected.is_none() && effective_track.local_path.is_none() {
-                crate::playlist_sync::resolve_portable_playback_candidate(
+                acquisition.playback_host().resolve_portable_candidate(
                     store, acquisition, &effective_track, &settings, cancel.clone(),
                 ).await?
             } else {
@@ -3138,12 +3140,13 @@ async fn resolve_inner(
                 let mut exact_deezer = None;
                 if effective_track.provider == "deezer" && deadline.remaining() > Duration::from_secs(10) {
                     let until = deadline.cap(crate::isrc_crosswalk::FOREGROUND_BUDGET);
+                    let playback_host = acquisition.playback_host();
                     if let Some((enriched, recording)) = tokio::select! {
                         biased;
                         _ = wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
                         result = tokio::time::timeout_at(
                             until,
-                            crate::discovery::enrich_deezer_search_track(&effective_track, until),
+                            playback_host.enrich_deezer_search_track(&effective_track, until),
                         ) => result.ok().flatten(),
                     } {
                         effective_track = enriched;
@@ -3348,7 +3351,7 @@ async fn resolve_inner(
                 } else { deadline };
                 let alternate = Box::pin(resolve_inner_prepared(store, acquisition, &request, None,
                     cancel.clone(), exact_settings, &effective_trace, &exclusions, exact_fallback_deadline, attempt_limit)).await;
-                let accepted = alternate.as_ref().is_ok_and(crate::subsonic::verified_alternate);
+                let accepted = alternate.as_ref().is_ok_and(burrata_providers::resolved_source::verified_alternate);
                 trace.event("youtube_music_verified_fallback_end", "youtube", json!({"accepted":accepted}));
                 if accepted {
                     note_youtube_music_verified_alternate(trace, &effective_track, &alternate);
@@ -3799,7 +3802,9 @@ fn start_deezer_release_nomination(
             let until = deadline.cap(crate::isrc_crosswalk::FOREGROUND_BUDGET);
             let recording = tokio::time::timeout_at(
                 until,
-                crate::discovery::find_deezer_release_recording(&track, until),
+                acquisition
+                    .playback_host()
+                    .find_deezer_release_recording(&track, until),
             )
             .await
             .map_err(|_| "nomination_lookup_timeout")?
@@ -3838,7 +3843,7 @@ fn start_deezer_release_nomination(
 }
 
 fn deezer_recovery_fingerprint_confirmed(source: &ResolvedSource, recording_id: &str) -> bool {
-    crate::subsonic::verified_alternate(source)
+    burrata_providers::resolved_source::verified_alternate(source)
         && source
             .candidate
             .as_ref()
@@ -8058,7 +8063,7 @@ async fn resolve_serial(
                 |(started, _)| *started,
             );
             if provider == "youtube" {
-                if let Some(support) = crate::youtube_support::global() {
+                if let Some(support) = acquisition.playback_host().ensure_youtube_provider() {
                     let search_cancel = cancel.clone();
                     // Start the local helper while search is in flight. Extraction
                     // still waits for the usual readiness check before using it.
@@ -8067,7 +8072,7 @@ async fn resolve_serial(
                             biased;
                             _ = wait_for_cancellation(search_cancel) => {}
                             _ = tokio::time::sleep_until(deadline.instant()) => {}
-                            _ = support.ensure_provider() => {}
+                            _ = support => {}
                         }
                     });
                 }
@@ -12815,7 +12820,7 @@ async fn audio_fingerprint_rescue(
 // saved metadata or substituting another performance found through search.
 fn imported_bandcamp_album_track(
     track: &Track,
-    entries: &[crate::browser_bridge::BrowserEntry],
+    entries: &[burrata_core::browser_import::BrowserEntry],
 ) -> Option<Track> {
     let album_url = crate::bandcamp::validate_album_page_url(&track.source_url).ok()?;
     let normalize = crate::matching::normalize_single_artist_name;
@@ -12940,7 +12945,10 @@ fn legacy_playlist_link_candidate(track: &Track, settings: &Settings) -> Option<
     // Re-derive the public locator through the same parser as M3U import.
     // Only its exact saved binding can re-enter playback as a selected source.
     let mut parsed = Track::default();
-    if !crate::playlist_files::attach_playlist_audio_candidate(&mut parsed, entry) {
+    if !burrata_providers::playlist_audio_candidate::attach_playlist_audio_candidate(
+        &mut parsed,
+        entry,
+    ) {
         return None;
     }
     let candidate = &parsed.provenance["audioCandidate"];
@@ -21011,7 +21019,7 @@ mod tests {
                     .into(),
             ..Track::default()
         };
-        let row: crate::browser_bridge::BrowserEntry = serde_json::from_value(json!({"artist":track.artist,"title":track.title,"album":track.album,"position":1,"sourceUrl":"https://raisondetre.bandcamp.com/track/reflecting-the-prostrate-shadows","durationSeconds":360.})).unwrap();
+        let row: burrata_core::browser_import::BrowserEntry = serde_json::from_value(json!({"artist":track.artist,"title":track.title,"album":track.album,"position":1,"sourceUrl":"https://raisondetre.bandcamp.com/track/reflecting-the-prostrate-shadows","durationSeconds":360.})).unwrap();
         let prepared = imported_bandcamp_album_track(&track, &[row.clone()]).unwrap();
         assert_eq!(prepared.id, track.id);
         assert_eq!(prepared.duration_seconds, Some(360.));

@@ -71,16 +71,22 @@ pub mod album_excerpt_audio;
 pub mod audio_recognition;
 pub mod bandcamp_fallback;
 pub mod catalog_artist_corroboration;
+pub mod chapter_hydration;
+pub mod compilation_excerpt;
 pub mod discogs_duration_orchestration;
 pub mod download_verification;
 pub mod managed_youtube;
+pub mod monochrome_playback;
 pub mod musicbrainz_apple_disc;
 pub mod musicbrainz_video_link;
+pub mod playback_sources_host;
 pub mod playing_track_detections;
+pub mod playlist_audio_candidate;
 pub mod recording_verification;
 pub mod resolved_source;
 pub mod traxsource_duration_proof;
 pub mod verification_staging;
+pub mod youtube_direct_experiment;
 
 // Facade paths used by modules moved from the app crate.
 pub(crate) use burrata_core::recording_filename;
@@ -179,6 +185,11 @@ pub mod test_support {
         ) -> Result<Box<dyn crate::acquisition_host::StagedVerification>, String> {
             Err("Staged recognition is unavailable in this host".into())
         }
+        fn playback_sources(
+            &self,
+        ) -> std::sync::Arc<dyn crate::playback_sources_host::PlaybackSourcesHost> {
+            std::sync::Arc::new(StubPlaybackSourcesHost)
+        }
         async fn resolve_explicit_aac(
             &self,
             _: &str,
@@ -192,6 +203,64 @@ pub mod test_support {
             })
         }
     }
+    /// Playback-resolver host for tests with no app: nothing paused, no media
+    /// servers, no playlist parser, no discovery and no managed helper.
+    pub struct StubPlaybackSourcesHost;
+    #[async_trait::async_trait]
+    impl crate::playback_sources_host::PlaybackSourcesHost for StubPlaybackSourcesHost {
+        fn background_source_preparation_paused(&self, _: &Store) -> bool {
+            false
+        }
+        fn record_failure(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: crate::playback_failure::FailureCategory,
+            _: &str,
+        ) {
+        }
+        fn media_server(
+            &self,
+            _: &crate::acquisition::AcquisitionManager,
+            _: &str,
+        ) -> Option<std::sync::Arc<dyn crate::playback_sources_host::MediaServerPlayback>> {
+            None
+        }
+        async fn resolve_portable_candidate(
+            &self,
+            _: &Store,
+            _: &crate::acquisition::AcquisitionManager,
+            _: &crate::models::Track,
+            _: &crate::models::Settings,
+            _: tokio::sync::watch::Receiver<bool>,
+        ) -> Result<Option<crate::models::Candidate>, String> {
+            Ok(None)
+        }
+        async fn enrich_deezer_search_track(
+            &self,
+            _: &crate::models::Track,
+            _: tokio::time::Instant,
+        ) -> Option<(
+            crate::models::Track,
+            crate::isrc_crosswalk::CrosswalkRecording,
+        )> {
+            None
+        }
+        async fn find_deezer_release_recording(
+            &self,
+            _: &crate::models::Track,
+            _: tokio::time::Instant,
+        ) -> Option<crate::isrc_crosswalk::CrosswalkRecording> {
+            None
+        }
+        fn ensure_youtube_provider(
+            &self,
+        ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
+            None
+        }
+    }
+
     pub fn stub_acquisition_host() -> std::sync::Arc<dyn crate::acquisition_host::AcquisitionHost> {
         std::sync::Arc::new(StubAcquisitionHost)
     }

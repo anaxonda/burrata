@@ -1,6 +1,9 @@
 //! Explicit-network diagnostic only: one resolved URL, unchanged access checks,
 //! then old/new decoder routing in alternating order. Never prints the URL.
-use super::*;
+use burrata_providers::youtube_direct_experiment::{DirectExperiment, Request};
+use serde_json::{json, Value};
+use std::time::Duration;
+use tokio::{sync::watch, time::Instant};
 
 fn count_setting(name: &str, default: usize, min: usize, max: usize) -> usize {
     let value = std::env::var(name).map_or(default, |value| {
@@ -66,7 +69,7 @@ async fn live_three_public_ids_paired_opus_routes() {
     let experiment = DirectExperiment::new().unwrap();
     let ffmpeg = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("resources/tools")
-        .join(crate::tools::target_triple())
+        .join(burrata_providers::tools::target_triple())
         .join(if cfg!(windows) {
             "ffmpeg.exe"
         } else {
@@ -124,12 +127,13 @@ async fn live_three_public_ids_paired_opus_routes() {
         for legacy in order {
             let arm_started = std::time::Instant::now();
             let deadline = outer_deadline.min(Instant::now() + Duration::from_secs(19));
-            let access = crate::acquisition::diagnostic_validate_prepared_preview_audio(
-                audio.clone(),
-                cancel.clone(),
-                crate::playback_sources::PlaybackDeadline::at(deadline),
-            )
-            .await;
+            let access =
+                burrata_providers::acquisition::diagnostic_validate_prepared_preview_audio(
+                    audio.clone(),
+                    cancel.clone(),
+                    burrata_providers::playback_util::PlaybackDeadline::at(deadline),
+                )
+                .await;
             let access_ms = arm_started.elapsed().as_secs_f64() * 1000.;
             let mut arm = match access {
                 Err(_) => json!({"ok":false,"failure":if Instant::now() >= deadline {"TIMEOUT"}
@@ -139,17 +143,18 @@ async fn live_three_public_ids_paired_opus_routes() {
                         checked.url == audio.url,
                         "access validation changed the common source"
                     );
-                    let source = crate::native_output::AudioSource {
+                    let source = burrata_core::audio_source::AudioSource {
                         input: checked.url,
                         ffmpeg: ffmpeg.clone(),
                         headers: checked.headers,
-                        decoder_hint: Some(crate::native_output::AudioSourceDecoderHint {
+                        decoder_hint: Some(burrata_core::audio_source::AudioSourceDecoderHint {
                             mime_type: Some(checked.mime_type),
                             codec: checked.codec,
                             duration_seconds: checked.duration_seconds,
                             content_length: checked.expected_content_length,
                             has_video: false,
-                            decode_policy: crate::native_output::AudioSourceDecodePolicy::Automatic,
+                            decode_policy:
+                                burrata_core::audio_source::AudioSourceDecodePolicy::Automatic,
                             decoder_fingerprint: None,
                         }),
 

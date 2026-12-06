@@ -8950,6 +8950,14 @@ impl AcquisitionManager {
         self.inner.host.new_source_trace()
     }
 
+    pub fn key_analyzer(&self) -> Arc<dyn crate::media::KeyAnalyzer> {
+        self.inner.host.key_analyzer()
+    }
+
+    pub fn playback_host(&self) -> Arc<dyn crate::playback_sources_host::PlaybackSourcesHost> {
+        self.inner.host.playback_sources()
+    }
+
     pub fn alias_store(&self) -> Arc<Store> {
         self.inner.store.clone()
     }
