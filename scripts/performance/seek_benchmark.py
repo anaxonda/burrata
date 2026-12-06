@@ -65,7 +65,7 @@ def main():
                     rustc=subprocess.check_output(['rustc','--version'], text=True).strip(),
                     ffmpeg=subprocess.check_output(['ffmpeg','-version'], text=True).splitlines()[0],
                     cargoLockSha256=hashlib.sha256((ROOT/'Cargo.lock').read_bytes()).hexdigest(),
-                    nativeOutputSha256=hashlib.sha256((ROOT/'src-tauri/src/native_output.rs').read_bytes()).hexdigest(),
+                    nativeOutputSha256=hashlib.sha256((ROOT/'crates/burrata-engine/src/native_output.rs').read_bytes()).hexdigest(),
                     durationSeconds=300, warmupsPerPath=3 if args.compare_opus else 1,
                     repetitionsPerPosition=20, fractions=[.01, .5, .95],
                     scope='decoder first PCM; excludes resolver, mixer, device and renderer',

@@ -14,23 +14,23 @@ const CHANNELS: u16 = 2;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct PcmReport {
-    pub(crate) ok: bool,
-    pub(crate) failure: Option<&'static str>,
-    pub(crate) first_pcm_ms: Option<f64>,
-    pub(crate) decoded_frames: u64,
-    pub(crate) decoded_audio_ms: f64,
-    pub(crate) pcm_rms: Option<f64>,
-    pub(crate) wall_ms: f64,
-    pub(crate) cleanup_ms: f64,
-    pub(crate) decoder: Option<DecoderDiagnostics>,
+pub struct PcmReport {
+    pub ok: bool,
+    pub failure: Option<&'static str>,
+    pub first_pcm_ms: Option<f64>,
+    pub decoded_frames: u64,
+    pub decoded_audio_ms: f64,
+    pub pcm_rms: Option<f64>,
+    pub wall_ms: f64,
+    pub cleanup_ms: f64,
+    pub decoder: Option<DecoderDiagnostics>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) decoder_failure_stage: Option<&'static str>,
+    pub decoder_failure_stage: Option<&'static str>,
 }
 
 /// Decode a bounded range to 48 kHz stereo PCM and count frames actually
 /// delivered by the existing native decoder. Errors are reduced to fixed codes.
-pub(crate) async fn collect_until(
+pub async fn collect_until(
     source: AudioSource,
     position: f64,
     seconds: f64,
@@ -43,7 +43,7 @@ pub(crate) async fn collect_until(
 /// Test-only route controls for the paired native and FFmpeg Opus experiment.
 /// The production classifier still rejects local HTTP; the loopback switch is
 /// consumed only by the existing decoder's explicitly test-gated route.
-pub(crate) async fn collect_until_with_opus_control(
+pub async fn collect_until_with_opus_control(
     source: AudioSource,
     position: f64,
     seconds: f64,

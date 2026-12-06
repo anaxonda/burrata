@@ -55,23 +55,28 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
     artifacts = [json.loads(line) for line in args.artifacts.read_text().splitlines() if line.strip()]
-    binaries = {Path(row['executable']).resolve(strict=True) for row in artifacts
-                if row.get('reason') == 'compiler-artifact' and row.get('executable')
-                and row.get('target', {}).get('name') == 'burrata_lib'
-                and row.get('profile', {}).get('test')}
-    if len(binaries) != 1:
-        raise RuntimeError('Expected one exact Cargo library test executable')
-    binary = str(binaries.pop())
+    def library_test(target_name):
+        binaries = {Path(row['executable']).resolve(strict=True) for row in artifacts
+                    if row.get('reason') == 'compiler-artifact' and row.get('executable')
+                    and row.get('target', {}).get('name') == target_name
+                    and row.get('profile', {}).get('test')}
+        if len(binaries) != 1:
+            raise RuntimeError('Expected one exact Cargo library test executable for ' + target_name)
+        return str(binaries.pop())
+    # The decoder tests live in the engine crate; the resolver/controller
+    # compositions that need the production services stay in the app crate.
+    engine_binary = library_test('burrata_engine')
+    app_binary = library_test('burrata_lib')
     args.output.mkdir(parents=True, exist_ok=True)
     scenarios = [
-        ('cached_seek_body_gap', 'native_output::tests::cached_rodio_seek_same_range_body_gap_starves_then_recovers', False, 90),
-        ('paced_delivery_gap', 'native_output::tests::decoded_startup_reserve_independent_timeline_ab_bridges_bounded_body_gap', False, 120),
-        ('tls_fault_recovery', 'native_output::remote_recovery_composition_tests::controlled_remote_tls_resolver_decoder_composition', True, 240),
-        ('expired_source_fallback', 'native_output::remote_recovery_composition_tests::expired_stream_advances_to_valid_fallback_but_selected_source_stays_locked', True, 180),
+        ('cached_seek_body_gap', 'native_output::tests::cached_rodio_seek_same_range_body_gap_starves_then_recovers', False, 90, engine_binary),
+        ('paced_delivery_gap', 'native_output::tests::decoded_startup_reserve_independent_timeline_ab_bridges_bounded_body_gap', False, 120, engine_binary),
+        ('tls_fault_recovery', 'native_remote_recovery_composition_tests::controlled_remote_tls_resolver_decoder_composition', True, 240, app_binary),
+        ('expired_source_fallback', 'native_remote_recovery_composition_tests::expired_stream_advances_to_valid_fallback_but_selected_source_stays_locked', True, 180, app_binary),
     ]
-    scenarios.append(('network_controller', 'native_output::remote_recovery_composition_tests::controller_fault_tests::network_faults_use_controller_recovery_and_preserve_user_intent', True, 420))
+    scenarios.append(('network_controller', 'native_remote_recovery_composition_tests::controller_fault_tests::network_faults_use_controller_recovery_and_preserve_user_intent', True, 420, app_binary))
     rows = []
-    for name, test, namespace, budget in scenarios:
+    for name, test, namespace, budget, binary in scenarios:
         command = [binary, test, '--exact', '--ignored', '--nocapture', '--test-threads=1']
         if namespace:
             # This address belongs only to the child namespace. The fixture

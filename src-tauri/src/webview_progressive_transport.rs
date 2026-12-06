@@ -928,7 +928,7 @@ mod tests {
             }))
             .unwrap();
         let (_stop, cancel) = watch::channel(false);
-        let report = crate::native_output::direct_pcm_experiment::collect_until(
+        let report = burrata_engine::native_output::direct_pcm_experiment::collect_until(
             AudioSource {
                 input: lease.loopback_url().into(),
                 ffmpeg: "ffmpeg-disabled-for-native-fixture".into(),

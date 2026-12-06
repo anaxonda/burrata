@@ -191,8 +191,8 @@ impl Fixture {
     fn create() -> Self {
         let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let bundled_ffmpeg = directory
-            .join("resources/tools")
-            .join(crate::tools::target_triple())
+            .join("../../src-tauri/resources/tools")
+            .join(burrata_providers::tools::target_triple())
             .join(if cfg!(windows) {
                 "ffmpeg.exe"
             } else {
@@ -222,7 +222,7 @@ impl Fixture {
         ));
         std::fs::write(
             &source,
-            include_bytes!("../tests/fixtures/opus-fixture.ogg"),
+            include_bytes!("../../../src-tauri/tests/fixtures/opus-fixture.ogg"),
         )
         .unwrap();
         let output = Command::new(&ffmpeg)
@@ -275,9 +275,11 @@ async fn verify_local_access(url: &str, length: u64, cancel: &mut watch::Receive
         .build()
         .unwrap();
     let url = url::Url::parse(url).unwrap();
-    crate::acquisition::diagnostic_verify_preview_audio_access(&client, &url, length, cancel)
-        .await
-        .expect("production range validator accepts local Opus fixture");
+    burrata_providers::acquisition::diagnostic_verify_preview_audio_access(
+        &client, &url, length, cancel,
+    )
+    .await
+    .expect("production range validator accepts local Opus fixture");
 }
 
 #[tokio::test]

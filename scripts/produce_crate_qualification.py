@@ -12,7 +12,7 @@ from check_crate_qualification import COMMANDS, check_receipts, validate_expecte
 from check_playback_matching import commands as matching_commands
 from collect_crate_qualification import collect_receipts
 
-NATIVE = ("core-tests.log", "store-tests.log", "app-tests.log")
+NATIVE = ("core-tests.log", "store-tests.log", "engine-tests.log", "app-tests.log")
 AUDITS = tuple(name for name in COMMANDS if name not in NATIVE)
 
 

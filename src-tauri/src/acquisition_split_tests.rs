@@ -929,7 +929,7 @@ mod bandcamp_cases {
             store.get_track(&track.id).unwrap().is_none(),
             "playback must never publish an unsaved selection"
         );
-        let pcm = crate::native_output::direct_pcm_experiment::collect_until(
+        let pcm = burrata_engine::native_output::direct_pcm_experiment::collect_until(
             source.source,
             0.,
             3.,
@@ -1072,7 +1072,7 @@ mod bandcamp_cases {
         let resolution_ms = started.elapsed().as_millis();
         assert!((source.duration.unwrap() - 197.76).abs() < 0.01);
         let candidate = source.candidate.clone().unwrap();
-        let pcm = crate::native_output::direct_pcm_experiment::collect_until(
+        let pcm = burrata_engine::native_output::direct_pcm_experiment::collect_until(
             source.source,
             0.0,
             5.0,
@@ -1153,7 +1153,7 @@ mod bandcamp_cases {
         assert_eq!(proof["method"], "catalog-linked-album-v1");
         assert_eq!(proof["albumTrackCount"], 64);
         assert!(!proof.to_string().contains("mp3-128"));
-        let pcm = crate::native_output::direct_pcm_experiment::collect_until(
+        let pcm = burrata_engine::native_output::direct_pcm_experiment::collect_until(
             source.source,
             0.0,
             3.0,

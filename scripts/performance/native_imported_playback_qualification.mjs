@@ -275,7 +275,7 @@ async function main() {
     qualificationRunner: createHash('sha256').update(await readFile(new URL(import.meta.url))).digest('hex'),
     qualificationDiagnostics: createHash('sha256').update(await readFile(new URL('./native_qualification_diagnostics.mjs', import.meta.url))).digest('hex'),
   };
-  for (const sourcePath of ['src-tauri/src/playback.rs', 'src-tauri/src/native_output.rs']) {
+  for (const sourcePath of ['src-tauri/src/playback.rs', 'crates/burrata-engine/src/native_output.rs']) {
     sourceHashes[sourcePath] = createHash('sha256').update(await readFile(resolve(sourcePath))).digest('hex');
   }
   let before;

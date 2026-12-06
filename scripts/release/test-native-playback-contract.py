@@ -63,7 +63,7 @@ def main() -> int:
         environment["BURRATA_NATIVE_PLAYBACK_FIXTURE"] = str(fixture)
         command = [
             "cargo", "test", "--locked", "--manifest-path",
-            str(ROOT / "src-tauri/Cargo.toml"), "--lib", args.cargo_test,
+            str(ROOT / "crates/burrata-engine/Cargo.toml"), "--lib", args.cargo_test,
             "--", "--nocapture",
         ]
         result = subprocess.run(command, cwd=ROOT, env=environment, text=True, capture_output=True)

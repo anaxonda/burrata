@@ -287,7 +287,7 @@ async fn live_mapped_direct_youtube_reuses_fresh_v2_catalog_mapping_without_refr
             panic!("stored v2 mapping did not produce the direct source");
         }
 
-        let pcm = crate::native_output::direct_pcm_experiment::collect_until(
+        let pcm = burrata_engine::native_output::direct_pcm_experiment::collect_until(
             second.source,
             0.0,
             5.0,

@@ -9,7 +9,7 @@ license = "GPL-3.0-or-later"
 [features]
 default = []
 custom-protocol = ["tauri/custom-protocol"]
-experimental-opus = ["dep:symphonia-experiment", "dep:symphonia-opus-adapter"]
+experimental-opus = ["burrata-engine/experimental-opus"]
 # Diagnostic-only early playback verification overlap experiment. Disabled in
 # ordinary builds; additionally requires BURRATA_PLAYBACK_EARLY_CANDIDATE_EXPERIMENT=1.
 playback-early-candidate-experiment = ["burrata-providers/playback-early-candidate-experiment"]
@@ -66,8 +66,6 @@ notify = "8.2"
 
 rodio = { version = "=0.22.2", default-features = false, features = ["playback", "symphonia-all"] }
 stream-download = { version = "=0.24.4", default-features = false, features = ["http", "reqwest", "reqwest-rustls", "temp-storage"] }
-symphonia-experiment = { package = "symphonia", version = "=0.5.5", default-features = false, features = ["all-formats", "all-codecs"], optional = true }
-symphonia-opus-adapter = { package = "symphonia-adapter-libopus", version = "=0.2.9", default-features = false, features = ["bundled"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
@@ -84,3 +82,4 @@ souvlaki = { version = "=0.8.3", default-features = false }
 tokio = { version = "1", features = ["test-util"] }
 tauri = { version = "2", features = ["test"] }
 burrata-providers = { workspace = true, features = ["test-support"] }
+burrata-engine = { workspace = true, features = ["test-support"] }

@@ -266,12 +266,12 @@ print('non-Linux discovery imports and skips safely')
         with tempfile.TemporaryDirectory() as directory:
             profile = Path(directory)
             text = ('https://private.example/?sig=secret Cookie: account=secret\n'
-                    f'The native executable is older than {driver.ROOT}/src-tauri/src/native_output.rs; compile Burrata before launching.\n')
+                    f'The native executable is older than {driver.ROOT}/crates/burrata-engine/src/native_output.rs; compile Burrata before launching.\n')
             (profile/'launcher.log').write_text(text)
             evidence = driver.launcher_evidence(profile, False, 1, 'launcher_failed')
             self.assertEqual(evidence['category'], 'native_binary_stale')
             self.assertTrue(evidence['deterministic']); self.assertEqual(evidence['exitCodeBeforeCleanup'], 1)
-            self.assertEqual(evidence['staleSourceRelativePath'], 'src-tauri/src/native_output.rs')
+            self.assertEqual(evidence['staleSourceRelativePath'], 'crates/burrata-engine/src/native_output.rs')
             self.assertTrue(evidence['log']['present']); self.assertNotIn('secret', json.dumps(evidence))
             self.assertFalse(evidence['appProcessStarted']); self.assertFalse(evidence['frontendMounted'])
             (profile/'launcher.log').write_text('x'*200_000+'\nThe authenticated MCP get_app_status handshake did not confirm a mounted frontend.\n')
@@ -284,7 +284,7 @@ print('non-Linux discovery imports and skips safely')
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory); binary = base/'burrata'; binary.write_bytes(b'never executed')
             fake = base/'launcher.sh'
-            message = f'The native executable is older than {driver.ROOT}/src-tauri/src/native_output.rs; compile Burrata before launching.'
+            message = f'The native executable is older than {driver.ROOT}/crates/burrata-engine/src/native_output.rs; compile Burrata before launching.'
             phase = dict(phase='next_preparation_start', nativeOperationId='preparation:11111111-1111-1111-1111-111111111111',
                          atUnixMs=100, details={'ok': False, 'url': 'https://private.example/?sig=secret'})
             fake.write_text('#!/bin/sh\n'+"printf '%s\\n' "+shlex.quote(message)+"\n"

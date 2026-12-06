@@ -140,7 +140,7 @@ mod direct_youtube_live {
             panic!("direct path did not qualify; original fallback/state evidence retained above");
         }
         let before_decode_ms = started.elapsed().as_secs_f64() * 1000.;
-        let pcm = crate::native_output::direct_pcm_experiment::collect_until(
+        let pcm = burrata_engine::native_output::direct_pcm_experiment::collect_until(
             resolved.source,
             0.,
             5.,
@@ -238,7 +238,7 @@ mod direct_youtube_live {
         assert_eq!(resolved.duration, Some(3377.));
         let resolve_ms = started.elapsed().as_secs_f64() * 1000.;
         for position in [0., 3370.] {
-            let pcm = crate::native_output::direct_pcm_experiment::collect_until(
+            let pcm = burrata_engine::native_output::direct_pcm_experiment::collect_until(
                 resolved.source.clone(),
                 position,
                 2.,
@@ -435,7 +435,7 @@ mod saved_startup_live {
                 Ok(resolved) => {
                     evidence["provider"] =
                         json!(resolved.candidate.as_ref().map(|c| c.provider.as_str()));
-                    let pcm = crate::native_output::direct_pcm_experiment::collect_until(
+                    let pcm = burrata_engine::native_output::direct_pcm_experiment::collect_until(
                         resolved.source,
                         0.0,
                         1.0,

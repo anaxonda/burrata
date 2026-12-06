@@ -102,13 +102,15 @@ pub(crate) use burrata_providers::monochrome_playback;
 pub use burrata_providers::monochrome_resolver;
 #[cfg(target_os = "linux")]
 pub mod mpris;
+pub use burrata_engine::native_output;
 pub use burrata_providers::musicbrainz_apple_disc;
-pub mod native_output;
+#[cfg(test)]
+mod native_live_reported_track_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod native_remote_recovery_composition_tests;
 mod native_session_migration;
 pub mod observed_analysis;
 use burrata_engine::opus_decoder_capability;
-#[cfg(feature = "experimental-opus")]
-mod opus_experiment;
 mod ownership;
 pub use burrata_engine::pcm_tap;
 

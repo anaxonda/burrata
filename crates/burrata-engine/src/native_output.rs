@@ -1,13 +1,15 @@
 //! Native desktop audio output. The device stream is created and controlled on one
 //! dedicated thread because CPAL streams are intentionally not `Send` on all hosts.
 
-pub(crate) use burrata_engine::native_storage_fault as storage_fault;
-use burrata_engine::{
+pub use crate::native_storage_fault as storage_fault;
+use crate::{
     decoder_worker, native_crossfade, native_http, native_resample as continuous_resample,
     output_progress,
 };
 
-use crate::playback_policy::{chapter_ended_early, recording_ended_early, INCOMPLETE_HTTP_AUDIO};
+use burrata_core::playback_policy::{
+    chapter_ended_early, recording_ended_early, INCOMPLETE_HTTP_AUDIO,
+};
 use rodio::{DeviceSinkBuilder, Player, Source};
 use std::num::{NonZeroU16, NonZeroU32};
 use std::{
@@ -43,11 +45,11 @@ enum StartupReservePolicy {
 }
 fn configured_startup_reserve_policy() -> StartupReservePolicy {
     // Tests inject policy per source, never mutate global process configuration.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         StartupReservePolicy::Disabled
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if *ENABLED.get_or_init(|| {
@@ -240,9 +242,9 @@ pub enum FailedNativeAttemptReason {
 
 #[derive(Debug)]
 pub struct FirstPcmGate {
-    pub(crate) generation: u64,
-    pub(crate) deadline: Instant,
-    pub(crate) boundary_claimed: Arc<AtomicBool>,
+    pub generation: u64,
+    pub deadline: Instant,
+    pub boundary_claimed: Arc<AtomicBool>,
 }
 
 #[derive(Debug)]
@@ -540,7 +542,7 @@ impl NativeOutput {
     pub fn tap(&self) -> Arc<crate::pcm_tap::PcmTap> {
         self.tap.clone()
     }
-    pub(crate) fn take_latest_progress(&self) -> Option<(u64, f64)> {
+    pub fn take_latest_progress(&self) -> Option<(u64, f64)> {
         self.progress.take()
     }
 
@@ -658,11 +660,11 @@ impl Source for NativeDecoder {
 /// One track's decoder and downloaded ranges survive output-queue replacement.
 /// Only the decode worker takes `decoder`; the audio callback never locks it.
 #[derive(Default)]
-struct DecoderSession {
+pub struct DecoderSession {
     decode_thread_finished: AtomicBool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     force_legacy_opus_probe: AtomicBool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     force_loopback_opus_ffmpeg: AtomicBool,
     stream_stats: Arc<StreamRuntimeStats>,
     storage_faults: storage_fault::Faults,
@@ -692,7 +694,7 @@ impl DecoderSession {
             .is_some_and(stream_download::StreamHandle::is_failed)
     }
 
-    fn bind(&self, cancel: &Arc<AtomicBool>) {
+    pub fn bind(&self, cancel: &Arc<AtomicBool>) {
         *self.active_cancel.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(cancel);
     }
     fn lock_decoder(
@@ -740,7 +742,7 @@ impl DecoderSession {
             .is_none_or(|cancel| cancel.load(Ordering::Relaxed))
     }
 
-    fn set_startup_deadline(&self, deadline: Option<Instant>) {
+    pub fn set_startup_deadline(&self, deadline: Option<Instant>) {
         *self
             .startup_deadline
             .lock()
@@ -2129,7 +2131,8 @@ fn start_playback_with_reserve_policy_and_gain(
         output_channels,
         reserve_policy,
     );
-    let (sample_tx, sample_rx) = std_mpsc::sync_channel(crate::playback_policy::PCM_BLOCK_CAPACITY);
+    let (sample_tx, sample_rx) =
+        std_mpsc::sync_channel(burrata_core::playback_policy::PCM_BLOCK_CAPACITY);
     let samples = Arc::new(AtomicU64::new(0));
     // The queue and clock use the immutable output-device format. Decoder metadata
     // lives separately because a source may begin at a different rate/channel count.
@@ -2354,7 +2357,7 @@ fn append_source(
         u8,
     )>,
 ) -> Arc<AtomicBool> {
-    let (tx, rx) = std_mpsc::sync_channel(crate::playback_policy::PCM_BLOCK_CAPACITY);
+    let (tx, rx) = std_mpsc::sync_channel(burrata_core::playback_policy::PCM_BLOCK_CAPACITY);
     let cancel = Arc::new(AtomicBool::new(false));
     let duration_bits = Arc::new(AtomicU64::new(f64::NAN.to_bits()));
     let decoder_diagnostics = Arc::new(std::sync::Mutex::new(None));
@@ -3296,7 +3299,7 @@ fn decode_to_blocks(
     )
 }
 
-fn decode_with_session(
+pub fn decode_with_session(
     source: AudioSource,
     position: f64,
     end: Option<f64>,
@@ -3327,7 +3330,7 @@ fn decode_with_session(
     )
 }
 
-fn decode_with_session_and_diagnostics(
+pub fn decode_with_session_and_diagnostics(
     source: AudioSource,
     position: f64,
     end: Option<f64>,
@@ -3343,7 +3346,7 @@ fn decode_with_session_and_diagnostics(
     session: Arc<DecoderSession>,
 ) -> Result<(), String> {
     let decode_started = Instant::now();
-    let seek_position = crate::playback_policy::position_duration(position)?;
+    let seek_position = burrata_core::playback_policy::position_duration(position)?;
     let initial_samples = position * f64::from(output_rate) * f64::from(output_channels);
     if !initial_samples.is_finite() || initial_samples >= u64::MAX as f64 {
         return Err("Playback position exceeds the decoder sample clock".into());
@@ -3356,7 +3359,7 @@ fn decode_with_session_and_diagnostics(
                 .into(),
         );
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let use_ffmpeg = {
         let valid_loopback_opus = has_finite_opus_webm_hint(&source)
             && url::Url::parse(&source.input).ok().is_some_and(|url| {
@@ -3413,7 +3416,7 @@ fn decode_with_session_and_diagnostics(
             decode_started,
         );
     }
-    #[cfg(all(test, feature = "experimental-opus"))]
+    #[cfg(all(any(test, feature = "test-support"), feature = "experimental-opus"))]
     if std::env::var_os("BURRATA_FORCE_FFMPEG").is_some() {
         prepare_ffmpeg_fallback_diagnostics(
             diagnostics_out.as_ref(),
@@ -3504,10 +3507,12 @@ fn decode_with_session_and_diagnostics(
                     if is_buffered_audio_relay(&input) {
                         builder = builder.no_proxy();
                     }
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     {
                         if let Some((address, ca)) =
-                            crate::acquisition::playback_test_transport::trusted_fixture(&uri)
+                            burrata_providers::acquisition::playback_test_transport::trusted_fixture(
+                                &uri,
+                            )
                         {
                             builder = builder
                                 .no_proxy()
@@ -3519,7 +3524,7 @@ fn decode_with_session_and_diagnostics(
                         }
                     }
                     // Test fixtures must not route literal loopback requests through host proxies.
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     if matches!(uri.host_str(), Some("127.0.0.1") | Some("[::1]")) {
                         builder = builder.no_proxy();
                     }
@@ -4064,7 +4069,7 @@ impl FfmpegDemuxErrorScanner {
     }
 }
 
-fn should_use_ffmpeg_for_source(source: &AudioSource) -> bool {
+pub fn should_use_ffmpeg_for_source(source: &AudioSource) -> bool {
     if source.decoder_hint.as_ref().is_some_and(|hint| {
         hint.decode_policy == AudioSourceDecodePolicy::FfmpegOggOpusHeadGain
             && hint.mime_type.as_deref() == Some("audio/ogg")
@@ -4194,7 +4199,7 @@ fn build_cenc_manifest(source: &AudioSource) -> Result<CencManifest, String> {
         return Err("encrypted MP4 URL uses an unsupported transport".into());
     }
     if url.scheme() == "https" {
-        crate::acquisition::validate_source_url(url.as_str(), "direct")
+        burrata_providers::acquisition::validate_source_url(url.as_str(), "direct")
             .map_err(|_| "encrypted MP4 URL failed source validation".to_owned())?;
     }
     let mut custom_header_count = 0;
@@ -4359,14 +4364,14 @@ fn decode_ffmpeg_with_diagnostics(
         None
     };
     let mut command = Command::new(&source.ffmpeg);
-    crate::tools::configure_no_console(&mut command);
+    burrata_providers::tools::configure_no_console(&mut command);
     command.args([
         "-nostdin",
         "-hide_banner",
         "-loglevel",
         "error",
         "-rw_timeout",
-        crate::playback_policy::NETWORK_READ_TIMEOUT_US,
+        burrata_core::playback_policy::NETWORK_READ_TIMEOUT_US,
     ]);
     // A loopback relay must not send its capability token through a proxy.
     if is_buffered_audio_relay(&source.input)
@@ -4468,7 +4473,7 @@ fn decode_ffmpeg_with_diagnostics(
                 let text = String::from_utf8_lossy(&diagnostic);
                 let incomplete_demux = demux_errors.incomplete;
                 (
-                    crate::playback::safe_failure_text(&text, 512),
+                    crate::failure_text::safe_failure_text(&text, 512),
                     incomplete_demux,
                 )
             })
@@ -6269,7 +6274,7 @@ mod tests {
             let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
             let session = Arc::new(DecoderSession::default());
             session.set_startup_deadline(Some(
-                Instant::now() + crate::playback_sources::PLAYBACK_RESOLUTION_DEADLINE,
+                Instant::now() + burrata_providers::playback_sources::PLAYBACK_RESOLUTION_DEADLINE,
             ));
             let playback = start_playback(
                 &mixer,
@@ -7127,7 +7132,7 @@ mod tests {
         const KEY: &str = "0123456789abcdef0123456789abcdef";
         const KID: &str = "abcdef0123456789abcdef0123456789";
         let ffmpeg = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("resources/tools/x86_64-unknown-linux-gnu/ffmpeg");
+            .join("../../src-tauri/resources/tools/x86_64-unknown-linux-gnu/ffmpeg");
         if !ffmpeg.is_file() {
             eprintln!("skipping synthetic CENC decoder test: bundled Linux FFmpeg missing");
             return;
@@ -7636,7 +7641,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         listener.set_nonblocking(true).unwrap();
-        let bytes = include_bytes!("../tests/fixtures/aac-startup-fixture.m4a");
+        let bytes = include_bytes!("../../../src-tauri/tests/fixtures/aac-startup-fixture.m4a");
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let requests = Arc::new(AtomicU64::new(0));
@@ -7713,7 +7718,7 @@ mod tests {
         let path = directory.path().join("reference.m4a");
         std::fs::write(
             &path,
-            include_bytes!("../tests/fixtures/aac-startup-fixture.m4a"),
+            include_bytes!("../../../src-tauri/tests/fixtures/aac-startup-fixture.m4a"),
         )
         .unwrap();
         let reference = AudioSource {
@@ -8216,7 +8221,11 @@ mod tests {
     #[cfg(all(feature = "experimental-opus", target_os = "linux"))]
     fn opus_fixture_source(directory: &tempfile::TempDir) -> AudioSource {
         let path = directory.path().join("opus-fixture.ogg");
-        std::fs::write(&path, include_bytes!("../tests/fixtures/opus-fixture.ogg")).unwrap();
+        std::fs::write(
+            &path,
+            include_bytes!("../../../src-tauri/tests/fixtures/opus-fixture.ogg"),
+        )
+        .unwrap();
         AudioSource {
             input: path.to_string_lossy().into(),
             ffmpeg: "ffmpeg-unavailable".into(),
@@ -8886,497 +8895,6 @@ mod tests {
         None
     }
 
-    /// Explicit isolated live reproduction: production resolver and decoder,
-    /// without a device, mixer, GUI, or the normal application's Store/queue.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "requires exact Track fixture/output and public network; optional match-level/provider selectors"]
-    async fn live_reported_track_resolver_and_decode() {
-        let fixture = std::env::var("BURRATA_LIVE_TRACK_FIXTURE")
-            .expect("explicit exact Track fixture required");
-        let output =
-            std::env::var("BURRATA_LIVE_TRACK_OUTPUT").expect("explicit report path required");
-        let track: crate::models::Track =
-            serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
-        assert!(
-            track.local_path.is_none(),
-            "live catalog fixture must not reference normal local files"
-        );
-        let mut settings = crate::models::Settings::default();
-        if let Ok(level) = std::env::var("BURRATA_LIVE_MATCH_LEVEL") {
-            settings.matching_level = serde_json::from_value(serde_json::Value::String(level))
-                .expect("BURRATA_LIVE_MATCH_LEVEL must be exact, balanced, or flexible");
-        }
-        let bool_option = |name: &str, default: bool| {
-            std::env::var(name).map_or(default, |value| match value.as_str() {
-                "1" | "true" => true,
-                "0" | "false" => false,
-                _ => panic!("{name} must be 1, 0, true, or false"),
-            })
-        };
-        settings.flexible_matching = crate::recording_match::FlexibleMatchingOptions {
-            version: 1,
-            allow_other_releases: bool_option("BURRATA_LIVE_ALLOW_OTHER_RELEASES", true),
-            allow_other_performances: bool_option("BURRATA_LIVE_ALLOW_OTHER_PERFORMANCES", true),
-            allow_other_mixes: bool_option("BURRATA_LIVE_ALLOW_OTHER_MIXES", true),
-            // Live qualification never broadens artist identity.
-            allow_other_artists: false,
-            allow_different_lengths: bool_option("BURRATA_LIVE_ALLOW_DIFFERENT_LENGTHS", true),
-            allow_unknown_length: false,
-            max_shorter_by_seconds: 30,
-            max_longer_by_seconds: 30,
-        };
-        let requested_provider = std::env::var("BURRATA_LIVE_PROVIDER")
-            .unwrap_or_else(|_| settings.preferred_streaming_source.clone());
-        assert!(
-            matches!(
-                requested_provider.as_str(),
-                "youtube" | "soundcloud" | "monochrome"
-            ),
-            "BURRATA_LIVE_PROVIDER must be youtube, soundcloud, or monochrome"
-        );
-        settings.preferred_streaming_source = requested_provider.clone();
-        // A provider-selector run qualifies exactly one selected source through
-        // the normal resolver path, with no hidden cross-provider fallback.
-        settings.streaming_fallback_enabled = false;
-        settings.streaming_fallback_sources.clear();
-        let isolated = tempfile::tempdir().unwrap();
-        let store = Arc::new(
-            crate::storage_open::open_store(&isolated.path().join("isolated.sqlite")).unwrap(),
-        );
-        store.save_settings(&settings).unwrap();
-        store.save_track(&track).unwrap();
-        let resources = std::env::var_os("BURRATA_LIVE_RESOURCES")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"));
-        crate::tools::initialize(crate::provider_env(resources.clone()));
-        let yt = crate::tools::bundled_executable("yt-dlp").expect("packaged yt-dlp required");
-        let node = crate::tools::bundled_executable("node").expect("packaged Node required");
-        let manager = crate::youtube_support::YouTubeSupportManager::new(
-            isolated.path().join("youtube-support"),
-            yt,
-            Some(node),
-            Some(resources.join("youtube-support/bgutil/server/build/main.js")),
-            Some(resources.join("youtube-support/bgutil/plugin")),
-        );
-        crate::youtube_support::initialize_global(manager.clone()).unwrap();
-        let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition =
-            crate::acquisition_host::playback_test_manager(store.clone(), connections);
-        let (_stop, cancel) = tokio::sync::watch::channel(false);
-        let started = Instant::now();
-        let result =
-            crate::playback_sources::resolve(&store, &acquisition, &track, None, cancel).await;
-        let resolve_ms = started.elapsed().as_secs_f64() * 1000.;
-        let resolver_budget_ms = crate::playback_sources::PLAYBACK_RESOLUTION_DEADLINE.as_millis();
-        let matching_level = settings.matching_level;
-        let flexible_matching = settings.flexible_matching;
-        let mut report = serde_json::json!({"schemaVersion":2,"workload":"isolated_reported_track_resolver_and_decoder","platform":std::env::consts::OS,"build":if cfg!(debug_assertions){"debug"}else{"release"},"resolverBudgetMs":resolver_budget_ms,"resolveMs":resolve_ms,"resolved":result.is_ok(),"requestedProvider":requested_provider,"providerFallbackEnabled":false,"matchingPolicy":{"level":matching_level,"flexible":{"allowOtherReleases":flexible_matching.allow_other_releases,"allowOtherPerformances":flexible_matching.allow_other_performances,"allowOtherMixes":flexible_matching.allow_other_mixes,"allowOtherArtists":flexible_matching.allow_other_artists,"allowDifferentLengths":flexible_matching.allow_different_lengths}},"scope":"production source resolver and first five seconds of decoder PCM; no mixer, device, GUI, normal library, or queue mutation"});
-        if result.is_err()
-            && std::env::var("BURRATA_LIVE_INSPECT_DIAGNOSTICS").is_ok_and(|value| value == "1")
-        {
-            // This is an explicitly opt-in second search and metadata
-            // inspection after the measured resolver has completed. It never
-            // changes resolver timings or outcome and shares one independent
-            // 25-second deadline across search, inspection, and fresh source
-            // metadata resolution. Search is capped at two queries/provider,
-            // three rows/query, and at most three inspected candidates.
-            const DIAGNOSTIC_SEARCH_BUDGET: Duration = Duration::from_secs(25);
-            let diagnostic_started = Instant::now();
-            let diagnostic_deadline =
-                crate::playback_sources::PlaybackDeadline::after(DIAGNOSTIC_SEARCH_BUDGET);
-            let (diagnostic_stop, diagnostic_cancel) = tokio::sync::watch::channel(false);
-            let diagnostic_search = acquisition.find_fresh_preview_candidates_cancelled(
-                &track,
-                std::slice::from_ref(&requested_provider),
-                &settings,
-                diagnostic_cancel,
-            );
-            tokio::pin!(diagnostic_search);
-            let (search_outcome, diagnostic_candidates) = tokio::select! {
-                result = &mut diagnostic_search => match result {
-                    Ok(candidates) => ("completed", Some(candidates)),
-                    Err(_) => ("search_failed", None),
-                },
-                _ = tokio::time::sleep_until(diagnostic_deadline.instant()) => {
-                    let _ = diagnostic_stop.send(true);
-                    ("timed_out", None)
-                }
-            };
-            let candidates = diagnostic_candidates.unwrap_or_default();
-            let safe_text = |value: Option<&str>, limit: usize| {
-                value
-                    .map(|value| {
-                        value
-                            .chars()
-                            .filter(|ch| !ch.is_control())
-                            .take(limit)
-                            .collect::<String>()
-                    })
-                    .filter(|value| {
-                        !value.trim().is_empty()
-                            && !value.contains("://")
-                            && !value.to_ascii_lowercase().contains("www.")
-                    })
-            };
-            let metadata_artist_names_present = |metadata: Option<&serde_json::Value>| {
-                metadata.is_some_and(|metadata| {
-                    metadata
-                        .get("artists")
-                        .or_else(|| metadata.get("artistNames"))
-                        .and_then(serde_json::Value::as_array)
-                        .is_some_and(|values| {
-                            values.iter().any(|value| {
-                                value.as_str().is_some_and(|name| !name.trim().is_empty())
-                            })
-                        })
-                        || metadata
-                            .get("artist")
-                            .and_then(serde_json::Value::as_str)
-                            .is_some_and(|name| !name.trim().is_empty())
-                })
-            };
-            let metadata_credit_roles_present = |metadata: Option<&serde_json::Value>| {
-                metadata.is_some_and(|metadata| {
-                    metadata
-                        .get("creditRoles")
-                        .or_else(|| metadata.get("artistCreditRoles"))
-                        .and_then(serde_json::Value::as_array)
-                        .is_some_and(|values| !values.is_empty())
-                })
-            };
-            let metadata_version_present = |metadata: Option<&serde_json::Value>| {
-                metadata.is_some_and(|metadata| {
-                    metadata
-                        .get("version")
-                        .or_else(|| metadata.get("mix"))
-                        .and_then(serde_json::Value::as_str)
-                        .is_some_and(|value| !value.trim().is_empty())
-                })
-            };
-            let safe_candidate_identity = |candidate: &crate::models::Candidate| {
-                let metadata = candidate.source_metadata.as_ref();
-                let artist_names = metadata
-                    .and_then(|value| value.get("artists").or_else(|| value.get("artistNames")))
-                    .and_then(serde_json::Value::as_array)
-                    .map(|values| {
-                        values
-                            .iter()
-                            .filter_map(serde_json::Value::as_str)
-                            .filter_map(|value| safe_text(Some(value), 180))
-                            .take(12)
-                            .collect::<Vec<_>>()
-                    })
-                    .filter(|values| !values.is_empty())
-                    .or_else(|| {
-                        metadata
-                            .and_then(|value| value.get("artist"))
-                            .and_then(serde_json::Value::as_str)
-                            .and_then(|value| safe_text(Some(value), 180))
-                            .map(|value| vec![value])
-                    });
-                let credit_roles = metadata
-                    .and_then(|value| {
-                        value
-                            .get("creditRoles")
-                            .or_else(|| value.get("artistCreditRoles"))
-                    })
-                    .and_then(serde_json::Value::as_array)
-                    .map(|values| {
-                        values
-                            .iter()
-                            .take(16)
-                            .filter_map(|value| {
-                                let name = value
-                                    .get("name")
-                                    .and_then(serde_json::Value::as_str)
-                                    .or_else(|| {
-                                        value.get("artist").and_then(serde_json::Value::as_str)
-                                    });
-                                let role = value
-                                    .get("role")
-                                    .and_then(serde_json::Value::as_str)
-                                    .or_else(|| {
-                                        value.get("type").and_then(serde_json::Value::as_str)
-                                    });
-                                Some(serde_json::json!({
-                                    "name": safe_text(name, 180)?,
-                                    "role": safe_text(role, 80)
-                                }))
-                            })
-                            .collect::<Vec<_>>()
-                    });
-                let version = metadata
-                    .and_then(|value| value.get("version").or_else(|| value.get("mix")))
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(|value| safe_text(Some(value), 180));
-                let public_id = candidate
-                    .id
-                    .chars()
-                    .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, ':' | '_' | '-' | '.'))
-                    .take(128)
-                    .collect::<String>();
-                serde_json::json!({
-                    "publicId": (!public_id.is_empty()).then_some(public_id),
-                    "title": safe_text(Some(&candidate.title), 220),
-                    "artistNames": artist_names,
-                    "creditRoles": credit_roles,
-                    "version": version,
-                    "durationSeconds": candidate.duration_seconds.filter(|value| value.is_finite() && *value >= 0.),
-                    "candidateFieldsComplete": {
-                        "hasTitle": !candidate.title.trim().is_empty(),
-                        "hasArtistNames": metadata_artist_names_present(metadata),
-                        "hasCreditRoles": metadata_credit_roles_present(metadata),
-                        "hasVersion": metadata_version_present(metadata),
-                        "hasDuration": candidate.duration_seconds.is_some_and(|value| value.is_finite() && value > 0.)
-                    }
-                })
-            };
-            let mut candidate_rows = Vec::new();
-            let mut inspection_count = 0usize;
-            let mut audio_metadata_count = 0usize;
-            let mut diagnostic_outcome = search_outcome;
-            for search_candidate in candidates.into_iter().take(3) {
-                if diagnostic_deadline.remaining().is_zero() {
-                    diagnostic_outcome = "timed_out";
-                    break;
-                }
-                inspection_count += 1;
-                let inspection = crate::acquisition::inspect_candidate_cancelled_until(
-                    &track,
-                    &search_candidate,
-                    &settings,
-                    diagnostic_stop.subscribe(),
-                    diagnostic_deadline,
-                )
-                .await;
-                let Ok(inspected_candidate) = inspection else {
-                    candidate_rows.push(serde_json::json!({
-                        "searchCandidate": safe_candidate_identity(&search_candidate),
-                        "inspectionOutcome": if diagnostic_deadline.remaining().is_zero() { "timed_out" } else { "failed" }
-                    }));
-                    continue;
-                };
-                let audio = acquisition
-                    .extract_playback_audio_fresh_or_prepared_traced(
-                        &inspected_candidate,
-                        &settings,
-                        diagnostic_stop.subscribe(),
-                        false,
-                        crate::playback_sources::SourceTrace::new(None, None, None).into(),
-                        diagnostic_deadline,
-                        None,
-                    )
-                    .await;
-                let Ok(audio) = audio else {
-                    candidate_rows.push(serde_json::json!({
-                        "searchCandidate": safe_candidate_identity(&search_candidate),
-                        "inspectedCandidate": safe_candidate_identity(&inspected_candidate),
-                        "inspectionOutcome": "completed",
-                        "audioMetadataOutcome": if diagnostic_deadline.remaining().is_zero() { "timed_out" } else { "failed" }
-                    }));
-                    continue;
-                };
-                audio_metadata_count += 1;
-                let mut resolved_candidate = inspected_candidate.clone();
-                if let Some(title) = audio.resolved_title.as_deref() {
-                    resolved_candidate.title = title.to_owned();
-                }
-                resolved_candidate.duration_seconds = audio
-                    .duration_seconds
-                    .or(resolved_candidate.duration_seconds);
-                resolved_candidate.source_metadata = audio.source_metadata.clone();
-                let assessment = crate::recording_match::assess_with_options(
-                    &track,
-                    &resolved_candidate,
-                    matching_level,
-                    crate::recording_match::MatchStage::Resolved,
-                    &flexible_matching,
-                );
-                let evidence = assessment.evidence.as_ref();
-                candidate_rows.push(serde_json::json!({
-                    "searchCandidate": safe_candidate_identity(&search_candidate),
-                    "inspectedCandidate": safe_candidate_identity(&inspected_candidate),
-                    "resolvedCandidate": safe_candidate_identity(&resolved_candidate),
-                    "inspectionOutcome": "completed",
-                    "audioMetadataOutcome": "completed",
-                    "assessment": {
-                        "stage": "resolved",
-                        "action": assessment.action,
-                        "relationship": assessment.relationship,
-                        "reasons": assessment.reasons,
-                        "dimensions": assessment.dimensions,
-                        "identifierConflict": evidence.map(|value| value.identifier_conflict),
-                        "completePerformerCredits": evidence.map(|value| value.complete_performer_credits),
-                        "requestedPerformerCreditsComplete": evidence.map(|value| value.requested_performer_credits_complete),
-                        "parsingIncomplete": evidence.map(|value| value.parsing_incomplete),
-                        "conflictingVersionObservations": evidence.map(|value| value.conflicting_version_observations)
-                    }
-                }));
-            }
-            if diagnostic_deadline.remaining().is_zero() {
-                diagnostic_outcome = "timed_out";
-                let _ = diagnostic_stop.send(true);
-            }
-            report["diagnosticSearch"] = serde_json::json!({
-                "enabled": true,
-                "separateFromResolver": true,
-                "budgetMs": DIAGNOSTIC_SEARCH_BUDGET.as_millis(),
-                "searchMs": diagnostic_started.elapsed().as_secs_f64() * 1000.,
-                "provider": requested_provider,
-                "outcome": diagnostic_outcome,
-                "maxQueriesPerProvider": 2,
-                "queryResultLimit": 3,
-                "inspectionLimit": 3,
-                "inspectionCount": inspection_count,
-                "audioMetadataCount": audio_metadata_count,
-                "assessmentStage": "resolved",
-                "assessmentBasis": "shared recording matcher with fresh extractor source metadata; no resolver alias enrichment or source access validation",
-                "candidateCountReported": candidate_rows.len(),
-                "candidates": candidate_rows
-            });
-        }
-        let alias_context =
-            crate::artist_credit_aliases::cached_verified_playback_artist_aliases(&store, &track);
-        report["aliasProofState"] = serde_json::json!({
-            "hasVerifiedCreditSets":alias_context.has_verified_credit_sets(),
-            "materializedAliasCount":alias_context.tracks().len(),
-            "scope":"isolated store populated only by production resolver evidence discovery"
-        });
-        fn category(error: &str) -> &'static str {
-            let error = error.to_ascii_lowercase();
-            if error.contains("deadline") || error.contains("budget") || error.contains("timed out")
-            {
-                "deadline_or_network_timeout"
-            } else if error.contains("match") || error.contains("identity") {
-                "recording_identity_unverified"
-            } else if error.contains("runtime")
-                || error.contains("executable")
-                || error.contains("spawn")
-            {
-                "tool_runtime"
-            } else {
-                "source_unavailable"
-            }
-        }
-        let success = match result {
-            Err(error) => {
-                report["failureStage"] = serde_json::json!("resolver");
-                report["failureCategory"] = serde_json::json!(category(&error));
-                false
-            }
-            Ok(resolved) => {
-                report["sourceProvider"] = serde_json::json!(resolved
-                    .candidate
-                    .as_ref()
-                    .map(|candidate| candidate.provider.as_str()));
-                if let Some(candidate) = &resolved.candidate {
-                    let metadata = candidate.source_metadata.as_ref();
-                    // Public recording fields only: never include source URLs,
-                    // headers, credentials, extractor payloads, or signed URLs.
-                    report["resolvedRecordingIdentity"] = serde_json::json!({
-                        "provider":candidate.provider,"providerId":candidate.id,
-                        "title":candidate.title,"durationSeconds":candidate.duration_seconds,
-                        "channelId":metadata.and_then(|value| value["channelId"].as_str()),
-                        "channel":metadata.and_then(|value| value["channel"].as_str()),
-                        "channelIsVerified":metadata.and_then(|value| value["channelIsVerified"].as_bool()),
-                        "track":metadata.and_then(|value| value["track"].as_str()),
-                        "artists":metadata.and_then(|value| value["artists"].as_array())
-                            .map(|values| values.iter().filter_map(serde_json::Value::as_str).take(16).collect::<Vec<_>>()),
-                        "hasTopicDescriptionCredit":metadata.and_then(|value| value["descriptionCreditLine"].as_str()).is_some(),
-                    });
-                }
-                let source = resolved.source;
-                report["sourceHint"] = serde_json::json!(source.decoder_hint.as_ref().map(|hint| serde_json::json!({"mimeType":hint.mime_type,"codec":hint.codec,"hasVideo":hint.has_video,"contentLength":hint.content_length})));
-                let decoded = tokio::task::spawn_blocking(move || {
-                    let decode_started = Instant::now();
-                    let cancelled = Arc::new(AtomicBool::new(false));
-                    let worker_cancelled = cancelled.clone();
-                    let diagnostics = Arc::new(std::sync::Mutex::new(None));
-                    let worker_diagnostics = diagnostics.clone();
-                    let session = Arc::new(DecoderSession::default());
-                    session.bind(&cancelled);
-                    let (tx, rx) = std_mpsc::sync_channel(16);
-                    let worker = thread::spawn(move || {
-                        decode_with_session_and_diagnostics(
-                            source,
-                            0.,
-                            Some(5.),
-                            48_000,
-                            2,
-                            tx,
-                            Arc::new(AtomicU64::new(0)),
-                            Arc::new(std::sync::atomic::AtomicU32::new(0)),
-                            Arc::new(std::sync::atomic::AtomicU32::new(0)),
-                            Arc::new(AtomicU64::new(f64::NAN.to_bits())),
-                            Some(worker_diagnostics),
-                            worker_cancelled,
-                            session,
-                        )
-                    });
-                    let deadline =
-                        Instant::now() + crate::playback_sources::PLAYBACK_RESOLUTION_DEADLINE;
-                    let mut first_pcm_ms = None;
-                    let mut samples = 0usize;
-                    while samples < 5 * 48_000 * 2 {
-                        let remaining = deadline.saturating_duration_since(Instant::now());
-                        if remaining.is_zero() {
-                            break;
-                        }
-                        match rx.recv_timeout(remaining) {
-                            Ok(block) => {
-                                if !block.is_empty() && first_pcm_ms.is_none() {
-                                    first_pcm_ms =
-                                        Some(decode_started.elapsed().as_secs_f64() * 1000.);
-                                }
-                                samples += block.len();
-                            }
-                            Err(_) => break,
-                        }
-                    }
-                    cancelled.store(true, Ordering::Relaxed);
-                    drop(rx);
-                    let decoder_result = worker.join().expect("decoder worker panicked");
-                    let diagnostics = diagnostics.lock().unwrap().clone();
-                    (
-                        first_pcm_ms,
-                        samples,
-                        decode_started.elapsed().as_secs_f64() * 1000.,
-                        decoder_result,
-                        diagnostics,
-                    )
-                })
-                .await
-                .unwrap();
-                report["decoderDiagnostics"] = serde_json::json!(decoded.4);
-                report["firstPcmAfterResolveMs"] = serde_json::json!(decoded.0);
-                report["decodedInterleavedSamples"] = serde_json::json!(decoded.1);
-                report["decodedSeconds"] = serde_json::json!(decoded.1 as f64 / 96_000.);
-                report["decodeWallMs"] = serde_json::json!(decoded.2);
-                report["firstPcmFromRequestMs"] =
-                    serde_json::json!(decoded.0.map(|first| first + resolve_ms));
-                let ok = decoded.1 >= 5 * 48_000 * 2;
-                if !ok {
-                    report["failureStage"] = serde_json::json!("decoder");
-                    report["failureCategory"] = serde_json::json!(decoded
-                        .3
-                        .as_ref()
-                        .err()
-                        .map_or("insufficient_pcm", |error| category(error)));
-                }
-                ok
-            }
-        };
-        report["ok"] = serde_json::json!(success);
-        report["totalMs"] = serde_json::json!(started.elapsed().as_secs_f64() * 1000.);
-        let _ = manager.shutdown_for_exit().await;
-        std::fs::write(output, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
-        println!("{}", report);
-        assert!(
-            success,
-            "reported-track attempt failed; bounded redacted outcome retained"
-        );
-    }
-
     /// Local attribution only: whether a 16KiB readable WAV prefix can produce
     /// PCM before the server releases the rest of the body after 300ms.
     #[test]
@@ -9732,9 +9250,9 @@ mod seek_queue_tests {
 #[path = "native_preload_tests.rs"]
 mod reliability_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "native_direct_pcm_experiment.rs"]
-pub(crate) mod direct_pcm_experiment;
+pub mod direct_pcm_experiment;
 
 #[cfg(all(test, not(feature = "experimental-opus")))]
 #[path = "native_direct_opus_tests.rs"]
@@ -10114,7 +9632,7 @@ mod validation_handoff_diagnostic {
                                     .build()
                                     .map_err(|e| e.to_string())?;
                                 let (_stop, mut cancel) = tokio::sync::watch::channel(false);
-                                crate::acquisition::diagnostic_verify_preview_audio_tail(
+                                burrata_providers::acquisition::diagnostic_verify_preview_audio_tail(
                                     &client,
                                     &tail_url
                                         .parse()
@@ -10201,7 +9719,7 @@ mod validation_handoff_diagnostic {
                         .timeout(Duration::from_secs(4))
                         .build()
                         .map_err(|e| e.to_string())?;
-                    crate::acquisition::diagnostic_verify_preview_audio_access(
+                    burrata_providers::acquisition::diagnostic_verify_preview_audio_access(
                         &client,
                         &url.parse().map_err(|e: url::ParseError| e.to_string())?,
                         length,
@@ -10245,7 +9763,7 @@ mod validation_handoff_diagnostic {
             Ok(stages) => report["stages"] = stages,
             Err(error) => {
                 report["failure"] =
-                    serde_json::json!(crate::playback::safe_failure_text(&error, 250))
+                    serde_json::json!(crate::failure_text::safe_failure_text(&error, 250))
             }
         }
         report["validationObservedHttpFailures"] =
@@ -10461,7 +9979,3 @@ mod validation_handoff_diagnostic {
         eprintln!("{}", serde_json::to_string(&report).unwrap());
     }
 }
-
-#[cfg(all(test, target_os = "linux"))]
-#[path = "native_remote_recovery_composition_tests.rs"]
-mod remote_recovery_composition_tests;

@@ -160,7 +160,7 @@ async fn live_three_public_ids_paired_opus_routes() {
 
                         cenc: None,
                     };
-                    let pcm = crate::native_output::direct_pcm_experiment::collect_until_with_opus_control(
+                    let pcm = burrata_engine::native_output::direct_pcm_experiment::collect_until_with_opus_control(
                         source,0.,5.,deadline.into_std(),cancel.clone(),legacy,false).await;
                     let first = pcm.first_pcm_ms.map(|ms| ms + access_ms);
                     json!({"ok":pcm.ok,"accessMs":access_ms,"firstPcmFromArmMs":first,"pcm":pcm})

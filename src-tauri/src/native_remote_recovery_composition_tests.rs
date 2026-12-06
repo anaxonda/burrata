@@ -3,15 +3,23 @@
 //! resolver APIs. This is NOT PlaybackService automatic recovery, RPC, device or
 //! installed-package qualification. Run alone in a no-egress network namespace.
 
-use super::*;
 use crate::{
     acquisition::{playback_test_transport, AcquisitionManager},
     models::Track,
     playback_sources::{self, FailedPlaybackCandidate, PlaybackDeadline},
 };
+use burrata_engine::native_output::*;
+use std::sync::{
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    mpsc as std_mpsc, Arc,
+};
 use std::{
     process::{Child, Command, Stdio},
     sync::Mutex,
+};
+use std::{
+    thread,
+    time::{Duration, Instant},
 };
 use tokio::sync::watch;
 

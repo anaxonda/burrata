@@ -180,7 +180,7 @@ fn reserve_wait_retains_original_startup_deadline_and_empty_eof_never_starts() {
         Arc::new(AtomicBool::new(false)),
         8192,
     );
-    let deadline = Instant::now() + crate::playback_sources::PLAYBACK_RESOLUTION_DEADLINE;
+    let deadline = Instant::now() + burrata_providers::playback_sources::PLAYBACK_RESOLUTION_DEADLINE;
     source.decoder_session.set_startup_deadline(Some(deadline));
     for _ in 0..32 {
         assert_eq!(source.next(), Some(0.));
@@ -295,7 +295,7 @@ fn decoded_startup_reserve_independent_timeline_ab_bridges_bounded_body_gap() {
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
         let session = Arc::new(DecoderSession::default());
         session.set_startup_deadline(Some(
-            Instant::now() + crate::playback_sources::PLAYBACK_RESOLUTION_DEADLINE,
+            Instant::now() + burrata_providers::playback_sources::PLAYBACK_RESOLUTION_DEADLINE,
         ));
         let playback = start_playback_with_reserve_policy(
             &mixer,

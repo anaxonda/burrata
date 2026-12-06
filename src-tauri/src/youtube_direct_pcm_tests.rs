@@ -79,7 +79,7 @@ async fn live_three_public_ids_existing_decoder_pcm() {
                 cenc: None,
             };
             let before_decode_ms = started.elapsed().as_secs_f64() * 1000.0;
-            let pcm = crate::native_output::direct_pcm_experiment::collect_until(
+            let pcm = burrata_engine::native_output::direct_pcm_experiment::collect_until(
                 source,
                 0.0,
                 5.0,
