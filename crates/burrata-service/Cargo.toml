@@ -17,7 +17,7 @@ burrata-engine.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 url = "2"
-tokio = { version = "1", features = ["rt"] }
+tokio = { version = "1", features = ["rt", "sync"] }
 chrono.workspace = true
 
 [dev-dependencies]

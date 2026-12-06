@@ -3,7 +3,7 @@ use crate::{
     tracks::{required_track, strip_file_fields},
     CommandError,
 };
-use burrata_core::models::{Candidate, DownloadJob, Settings};
+use burrata_core::models::{Candidate, DownloadJob, Settings, Track};
 use burrata_store::storage::Store;
 use serde_json::{json, Value};
 
@@ -52,4 +52,39 @@ pub fn assess_download_source_with_saved_settings(
         store, &track, candidate,
     )
     .map_err(CommandError::failed)
+}
+
+pub fn radio_station_track(station: &burrata_providers::radio::RadioStation) -> Track {
+    let is_radio_paradise = station.provider.as_deref() == Some("radio_paradise");
+    Track {
+        id: format!("radio:{}", station.id),
+        provider: "radio".into(),
+        provider_id: station.id.clone(),
+        source_url: station
+            .homepage_url
+            .clone()
+            .unwrap_or_else(|| station.source_url.clone()),
+        artist: if is_radio_paradise {
+            "Radio Paradise".into()
+        } else {
+            "Internet Radio".into()
+        },
+        title: station.name.clone(),
+        genre: station.tags.clone(),
+        artwork_url: station.favicon_url.clone(),
+        provenance: json!({
+            "sourceKind":"radio",
+            "stationId":station.id,
+            "stationName":station.name,
+            "stationSourceUrl":station.source_url,
+            "radioStreamUrl":station.stream_url,
+            "radioProvider":station.provider,
+            "country":station.country,
+            "tags":station.tags,
+            "homepageUrl":station.homepage_url,
+            "codec":station.codec,
+            "bitrateKbps":station.bitrate_kbps
+        }),
+        ..Track::default()
+    }
 }

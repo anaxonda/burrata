@@ -25,7 +25,7 @@ use burrata_service::{
     },
     support::{
         acquisition_preferences, assess_download_source_with_saved_settings, dry_run_requested,
-        planned_change, safe_job,
+        planned_change, radio_station_track, safe_job,
     },
     tracks::{
         bounded_query_track_page, project_query_track, query_track_availability,
@@ -4198,7 +4198,7 @@ pub struct AutomationService {
         std::sync::RwLock<Option<Arc<crate::remote_playlists::RemotePlaylistService>>>,
     audit: AutomationAudit,
     idempotency: burrata_service::IdempotencyCache,
-    mutations: tokio::sync::Mutex<()>,
+    mutations: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Accept only a flat map of short ASCII step names to bounded millisecond values.
@@ -4239,6 +4239,8 @@ impl AutomationService {
             connections: self.connections.clone(),
             analysis: self.analysis.clone(),
             history: self.history.clone(),
+            events: self.events.clone(),
+            mutations: self.mutations.clone(),
         }
     }
 
@@ -4297,7 +4299,7 @@ impl AutomationService {
             remote_playlists: std::sync::RwLock::new(None),
             audit: AutomationAudit::default(),
             idempotency: burrata_service::IdempotencyCache::new(),
-            mutations: tokio::sync::Mutex::new(()),
+            mutations: Arc::new(tokio::sync::Mutex::new(())),
         });
         let _ = service.load_or_create_token();
         service
@@ -6977,133 +6979,6 @@ impl AutomationService {
                 }
                 self.playback("play", vec![id], None, None, None).await?
             }
-            "list_radio_stations" => {
-                let stations = crate::radio::get_radio_stations_saved(&self.store)
-                    .map_err(ToolError::failed)?;
-                json!({"stations":stations})
-            }
-            "search_radio_stations" => {
-                let query = optional_str_arg(&a, "query", 120)?;
-                let country = optional_str_arg(&a, "country", 80)?;
-                let tag = optional_str_arg(&a, "tag", 80)?;
-                if [query.as_deref(), country.as_deref(), tag.as_deref()]
-                    .into_iter()
-                    .all(|value| value.map_or(true, |value| value.trim().is_empty()))
-                {
-                    return Err(ToolError::bad("Provide a query, country, or tag"));
-                }
-                let limit = usize_arg(&a, "limit", 50)?.unwrap_or(20).clamp(1, 50);
-                let stations = crate::radio::search_radio_stations(
-                    query.unwrap_or_default(),
-                    country,
-                    tag,
-                    Some(limit),
-                )
-                .await
-                .map_err(ToolError::failed)?;
-                json!({"stations":stations,"count":stations.len()})
-            }
-            "get_station_details" => {
-                let station_id = str_arg(&a, "stationId", 120)?;
-                let details = crate::radio::get_station_details(station_id, &self.store)
-                    .await
-                    .map_err(ToolError::failed)?;
-                serde_json::to_value(details).map_err(|e| ToolError::failed(e.to_string()))?
-            }
-            "get_radio_playlist_option" => {
-                let station_id = str_arg(&a, "stationId", 120)?;
-                serde_json::to_value(
-                    crate::radio::get_radio_playlist_option(&self.store, &station_id)
-                        .map_err(ToolError::failed)?,
-                )
-                .map_err(|error| ToolError::failed(error.to_string()))?
-            }
-            "list_radio_playlist_targets" => serde_json::to_value(
-                crate::radio::list_radio_playlist_targets(&self.store)
-                    .map_err(ToolError::failed)?,
-            )
-            .map_err(|error| ToolError::failed(error.to_string()))?,
-            "set_radio_playlist_option" => {
-                let station_id = str_arg(&a, "stationId", 120)?;
-                let enabled = a
-                    .get("enabled")
-                    .and_then(Value::as_bool)
-                    .ok_or_else(|| ToolError::bad("enabled must be a boolean"))?;
-                let collection_id = a
-                    .get("collectionId")
-                    .map(|value| {
-                        value
-                            .as_str()
-                            .filter(|id| id.chars().count() <= 120)
-                            .ok_or_else(|| {
-                                ToolError::bad(
-                                    "collectionId must be text of at most 120 characters",
-                                )
-                            })
-                    })
-                    .transpose()?;
-                let _guard = self.mutations.lock().await;
-                let option = crate::radio::set_radio_playlist_option(
-                    &self.store,
-                    &station_id,
-                    enabled,
-                    collection_id,
-                )
-                .map_err(ToolError::failed)?;
-                self.notify_library();
-                serde_json::to_value(option)
-                    .map_err(|error| ToolError::failed(error.to_string()))?
-            }
-            "add_radio_station" => {
-                let station: crate::radio::RadioStation = serde_json::from_value(
-                    a.get("station")
-                        .cloned()
-                        .ok_or_else(|| ToolError::bad("station is required"))?,
-                )
-                .map_err(|e| ToolError::bad(format!("Invalid station: {e}")))?;
-                let _guard = self.mutations.lock().await;
-                let stations = crate::radio::add_radio_station(station, &self.store)
-                    .map_err(ToolError::failed)?;
-                let _ = self.emit_event("radio-stations-changed", json!({"stations":stations}));
-                json!({"stations":stations})
-            }
-            "add_custom_radio_station" => {
-                let name = str_arg(&a, "name", 160)?;
-                let url = str_arg(&a, "url", 2048)?;
-                let _guard = self.mutations.lock().await;
-                let stations = crate::radio::add_custom_radio_station(name, url, &self.store)
-                    .await
-                    .map_err(ToolError::failed)?;
-                let _ = self.emit_event("radio-stations-changed", json!({"stations":stations}));
-                json!({"stations":stations})
-            }
-            "edit_radio_station_url" => {
-                let station_id = str_arg(&a, "stationId", 120)?;
-                let url = str_arg(&a, "url", 2048)?;
-                let _guard = self.mutations.lock().await;
-                let stations = crate::radio::edit_radio_station_url(station_id, url, &self.store)
-                    .await
-                    .map_err(ToolError::failed)?;
-                let _ = self.emit_event("radio-stations-changed", json!({"stations":stations}));
-                json!({"stations":stations})
-            }
-            "remove_radio_station" => {
-                let station_id = str_arg(&a, "stationId", 120)?;
-                let _guard = self.mutations.lock().await;
-                let stations = crate::radio::remove_radio_station(station_id, &self.store)
-                    .map_err(ToolError::failed)?;
-                let _ = self.emit_event("radio-stations-changed", json!({"stations":stations}));
-                json!({"stations":stations})
-            }
-            "rename_radio_station" => {
-                let station_id = str_arg(&a, "stationId", 120)?;
-                let name = str_arg(&a, "name", 160)?;
-                let _guard = self.mutations.lock().await;
-                let stations = crate::radio::rename_radio_station(station_id, name, &self.store)
-                    .map_err(ToolError::failed)?;
-                let _ = self.emit_event("radio-stations-changed", json!({"stations":stations}));
-                json!({"stations":stations})
-            }
             "play_radio_station" => {
                 let station_id = str_arg(&a, "stationId", 120)?;
                 let station = crate::radio::get_radio_stations_saved(&self.store)
@@ -9121,41 +8996,6 @@ fn parse_verification_intent_approval(
         return Err(ToolError::bad("Preview accepts only provider"));
     }
     Ok(r)
-}
-
-fn radio_station_track(station: &crate::radio::RadioStation) -> Track {
-    let is_radio_paradise = station.provider.as_deref() == Some("radio_paradise");
-    Track {
-        id: format!("radio:{}", station.id),
-        provider: "radio".into(),
-        provider_id: station.id.clone(),
-        source_url: station
-            .homepage_url
-            .clone()
-            .unwrap_or_else(|| station.source_url.clone()),
-        artist: if is_radio_paradise {
-            "Radio Paradise".into()
-        } else {
-            "Internet Radio".into()
-        },
-        title: station.name.clone(),
-        genre: station.tags.clone(),
-        artwork_url: station.favicon_url.clone(),
-        provenance: json!({
-            "sourceKind":"radio",
-            "stationId":station.id,
-            "stationName":station.name,
-            "stationSourceUrl":station.source_url,
-            "radioStreamUrl":station.stream_url,
-            "radioProvider":station.provider,
-            "country":station.country,
-            "tags":station.tags,
-            "homepageUrl":station.homepage_url,
-            "codec":station.codec,
-            "bitrateKbps":station.bitrate_kbps
-        }),
-        ..Track::default()
-    }
 }
 
 fn spotify_id_arg(a: &Value, key: &str) -> Result<String, ToolError> {

@@ -3,6 +3,7 @@
 //! Host-only capabilities (webview/UI bridge, AppState-only managers) are
 //! reached through narrow traits that later groups add here, so a headless
 //! host can leave them out and answer `UNSUPPORTED`.
+use burrata_core::event_sink::EventSink;
 use burrata_engine::{analysis::AnalysisManager, playback_history::PlaybackHistory};
 use burrata_providers::{
     acquisition::AcquisitionManager, artists::ArtistService, connections::ConnectionManager,
@@ -18,4 +19,23 @@ pub struct ServiceCtx {
     pub connections: Arc<ConnectionManager>,
     pub analysis: Arc<AnalysisManager>,
     pub history: Arc<PlaybackHistory>,
+    pub events: Arc<dyn EventSink>,
+    /// Serialises library/radio/download mutations; shared with the app's
+    /// own (not yet migrated) mutation handlers.
+    pub mutations: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl ServiceCtx {
+    /// Deliver a UI event through the sink.
+    pub fn emit_event<T: serde::Serialize>(&self, event: &str, payload: T) -> Result<(), String> {
+        burrata_core::event_sink::try_emit(self.events.as_ref(), event, payload)
+    }
+
+    /// Tell listeners the library changed.
+    pub fn notify_library(&self) {
+        let _ = self.emit_event(
+            "automation-library-changed",
+            serde_json::json!({"at":chrono::Utc::now().to_rfc3339()}),
+        );
+    }
 }
