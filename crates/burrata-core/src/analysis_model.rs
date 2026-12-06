@@ -1,0 +1,582 @@
+//! Pure whole-track analysis model, validation and application (no runtime/IO orchestration).
+
+use crate::models::Track;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const SCHEMA_VERSION: u32 = 1;
+pub const ANALYZER_VERSION: &str = "burrata-whole-track-analysis-v1-bpm-v4-keyfinder-2.2.8";
+pub const BPM_PCM_RATE: u32 = 8_000;
+pub const KEY_PCM_RATE: u32 = 22_050;
+pub const MAX_TRACK_SECONDS: f64 = 900.0;
+pub const ROUNDED_DURATION_TOLERANCE_SECONDS: f64 = 1.0;
+/// Number of recent records kept in memory. Durable retention is managed by
+/// the SQLite analysis cache and is intentionally independent of this hot set.
+pub const MAX_CACHE_RECORDS: usize = 128;
+pub const STREAM_WAVEFORM_BINS: usize = 512;
+pub const STREAM_WAVEFORM_ANALYZER_VERSION: &str = "stream-waveform-peak-512-v1";
+pub const ASSET_ANALYSIS_VERSION: &str =
+    "burrata-selected-asset-whole-track-v1-bpm-v4-keyfinder-2.2.8";
+pub const MAX_ASSET_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
+/// Resolver metadata that identifies the selected encoded audio variant.
+/// Signed URLs and request headers are deliberately not representable here.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StreamAudioVariant {
+    pub format_id: Option<String>,
+    pub codec: Option<String>,
+    pub mime_type: Option<String>,
+    pub bitrate_kbps: Option<f64>,
+    pub expected_content_length: Option<u64>,
+    pub contains_video: Option<bool>,
+}
+
+impl StreamAudioVariant {
+    /// Stable variants need the resolver's format identifier and at least one
+    /// codec/container discriminator. Length, when known, distinguishes a
+    /// replaced encoding; bitrate is excluded because resolver values can be
+    /// rounded or estimated.
+    pub fn identity_sha256(&self) -> Option<String> {
+        let expected_content_length = match self.expected_content_length {
+            Some(length) if length > 0 && length <= 9_007_199_254_740_991 => {
+                Some(length.to_string())
+            }
+            Some(_) => return None,
+            None => None,
+        };
+        let format_id = normalized_variant_token(self.format_id.as_deref()?, 96)?;
+        let codec = self
+            .codec
+            .as_deref()
+            .and_then(|value| normalized_variant_token(value, 96));
+        let mime_type = self
+            .mime_type
+            .as_deref()
+            .and_then(|value| normalized_mime_type(value));
+        if codec.is_none() && mime_type.is_none() {
+            return None;
+        }
+        let identity = format!(
+            "burrata-stream-audio-variant-v1\nformat={format_id}\ncodec={}\nmime={}\nvideo={}\nlength={}",
+            codec.as_deref().unwrap_or(""),
+            mime_type.as_deref().unwrap_or(""),
+            self.contains_video.map_or("unknown", |value| if value { "yes" } else { "no" }),
+            expected_content_length.unwrap_or_default(),
+        );
+        Some(hex_sha256(identity.as_bytes()))
+    }
+
+    pub fn from_resolver_quality(value: &Value) -> Option<Self> {
+        let variant = Self {
+            format_id: value
+                .get("formatId")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            codec: value
+                .get("codec")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            mime_type: value
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            bitrate_kbps: value.get("bitrateKbps").and_then(Value::as_f64),
+            expected_content_length: value.get("expectedContentLength").and_then(Value::as_u64),
+            contains_video: value.get("formatHasVideo").and_then(Value::as_bool),
+        };
+        variant.identity_sha256().map(|_| variant)
+    }
+}
+
+pub fn normalized_variant_token(value: &str, max_len: usize) -> Option<String> {
+    let normalized = value.trim().to_ascii_lowercase();
+    if normalized.is_empty()
+        || normalized.len() > max_len
+        || !normalized
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'+'))
+    {
+        return None;
+    }
+    Some(normalized)
+}
+
+pub fn normalized_mime_type(value: &str) -> Option<String> {
+    let normalized = value.trim().to_ascii_lowercase();
+    if normalized.is_empty()
+        || normalized.len() > 128
+        || !normalized.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-' | b'+')
+        })
+        || !normalized.contains('/')
+    {
+        return None;
+    }
+    Some(normalized)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AnalysisResource {
+    RegisteredAsset {
+        #[serde(rename = "assetId", alias = "asset_id")]
+        asset_id: String,
+        #[serde(rename = "recordingId", alias = "recording_id")]
+        recording_id: String,
+        #[serde(rename = "fileHash", alias = "file_hash")]
+        file_hash: String,
+    },
+    Stream {
+        #[serde(rename = "recordingId", alias = "recording_id")]
+        recording_id: String,
+        provider: String,
+        #[serde(rename = "sourceIdentitySha256", alias = "source_identity_sha256")]
+        source_identity_sha256: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "audioVariantSha256",
+            alias = "audio_variant_sha256"
+        )]
+        audio_variant_sha256: Option<String>,
+    },
+}
+
+impl AnalysisResource {
+    pub fn recording_id(&self) -> &str {
+        match self {
+            Self::RegisteredAsset { recording_id, .. } | Self::Stream { recording_id, .. } => {
+                recording_id
+            }
+        }
+    }
+
+    /// Raw stream URLs and credentials are not accepted or serialized.
+    pub fn cache_identity(&self) -> Result<String, AnalysisError> {
+        match self {
+            Self::RegisteredAsset {
+                asset_id,
+                recording_id,
+                file_hash,
+            } if asset_id.is_empty() || recording_id.is_empty() || !valid_sha256(file_hash) => {
+                return Err(AnalysisError::InvalidResource)
+            }
+            Self::Stream {
+                recording_id,
+                provider,
+                source_identity_sha256,
+                audio_variant_sha256,
+            } if recording_id.is_empty()
+                || !valid_token(provider, 64)
+                || !valid_sha256(source_identity_sha256)
+                || audio_variant_sha256
+                    .as_deref()
+                    .is_some_and(|value| !valid_sha256(value)) =>
+            {
+                return Err(AnalysisError::InvalidResource)
+            }
+            _ => {}
+        }
+        let identity = match self {
+            Self::RegisteredAsset { .. } => {
+                serde_json::to_vec(self).map_err(|_| AnalysisError::InvalidResource)?
+            }
+            Self::Stream {
+                recording_id,
+                provider,
+                source_identity_sha256,
+                ..
+            } => format!(
+                "burrata-stream-recording-analysis-v1\n{}\n{}\n{}",
+                recording_id,
+                provider.to_ascii_lowercase(),
+                source_identity_sha256.to_ascii_lowercase()
+            )
+            .into_bytes(),
+        };
+        Ok(hex_sha256(&identity))
+    }
+
+    pub fn has_stable_audio_variant(&self) -> bool {
+        matches!(
+            self,
+            Self::Stream {
+                audio_variant_sha256: Some(_),
+                ..
+            }
+        )
+    }
+
+    pub fn with_stream_audio_variant(mut self, variant: Option<&StreamAudioVariant>) -> Self {
+        if let Self::Stream {
+            audio_variant_sha256,
+            ..
+        } = &mut self
+        {
+            *audio_variant_sha256 = variant.and_then(StreamAudioVariant::identity_sha256);
+        }
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AnalysisMetric {
+    Bpm,
+    Key,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BpmMeasurement {
+    pub bpm: f64,
+    /// Normalized onset autocorrelation strength; not a calibrated probability.
+    pub confidence: f64,
+    /// The detector's near-tied half/double-time alternative is retained.
+    pub related_tempo_alternative_bpm: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyMeasurement {
+    pub key: String,
+    pub confidence: f64,
+    pub whole_track_key: String,
+    pub window_keys: Vec<Option<String>>,
+    pub agreement_count: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WholeTrackAnalysis {
+    pub schema_version: u32,
+    pub analyzer_version: String,
+    pub resource: AnalysisResource,
+    pub duration_seconds: f64,
+    pub scope: String,
+    pub coverage: f64,
+    pub measured_at: String,
+    pub bpm: Option<BpmMeasurement>,
+    pub key: Option<KeyMeasurement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waveform: Option<StreamWaveform>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamWaveformBin {
+    pub min: f32,
+    pub max: f32,
+}
+
+/// Bounded full-track peak envelope produced alongside BPM/key in the same
+/// decode pass. It contains min/max summaries only, never retained PCM.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamWaveform {
+    pub analyzer_version: String,
+    pub bin_count: usize,
+    pub duration_seconds: f64,
+    pub bins: Vec<StreamWaveformBin>,
+    pub scope: String,
+    pub complete: bool,
+    pub measured_at: String,
+}
+
+impl StreamWaveform {
+    pub fn validate(&self, analysis_duration_seconds: f64) -> Result<(), AnalysisError> {
+        if self.analyzer_version != STREAM_WAVEFORM_ANALYZER_VERSION
+            || self.bin_count != STREAM_WAVEFORM_BINS
+            || self.bins.len() != STREAM_WAVEFORM_BINS
+            || !self.duration_seconds.is_finite()
+            || (self.duration_seconds - analysis_duration_seconds).abs()
+                > 0.05_f64.max(analysis_duration_seconds * 0.001)
+            || self.scope != "wholeTrack"
+            || !self.complete
+            || self.measured_at.is_empty()
+            || self.bins.iter().any(|bin| {
+                !bin.min.is_finite()
+                    || !bin.max.is_finite()
+                    || bin.min < -1.0
+                    || bin.max > 1.0
+                    || bin.min > bin.max
+            })
+        {
+            return Err(AnalysisError::InvalidMeasurement);
+        }
+        Ok(())
+    }
+}
+
+impl WholeTrackAnalysis {
+    pub fn validate(&self) -> Result<(), AnalysisError> {
+        if self.schema_version != SCHEMA_VERSION
+            || self.analyzer_version != ANALYZER_VERSION
+            || self.scope != "wholeTrack"
+            || !self.duration_seconds.is_finite()
+            || !(8.0..=MAX_TRACK_SECONDS).contains(&self.duration_seconds)
+            || !self.coverage.is_finite()
+            || !(0.99..=1.001).contains(&self.coverage)
+            || self.measured_at.is_empty()
+            || (self.bpm.is_none() && self.key.is_none() && self.waveform.is_none())
+        {
+            return Err(AnalysisError::InvalidMeasurement);
+        }
+        self.resource.cache_identity()?;
+        if let Some(bpm) = &self.bpm {
+            validate_bpm(bpm)?;
+        }
+        if let Some(key) = &self.key {
+            validate_key(key)?;
+        }
+        if let Some(waveform) = &self.waveform {
+            waveform.validate(self.duration_seconds)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldPolicy {
+    FillMissing,
+    Replace,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyAnalysisSelection {
+    pub fields: BTreeSet<AnalysisMetric>,
+    /// Replace is an explicit per-field overwrite choice shown in preview.
+    pub policies: BTreeMap<AnalysisMetric, FieldPolicy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnalysisError {
+    InvalidResource,
+    InvalidMeasurement,
+    WrongRecording,
+    IncompleteCapture,
+    DiscontinuousCapture,
+    UnsupportedDuration,
+    UnsupportedFormat,
+    CaptureNotStartedAtTrackBeginning,
+    NotRegisteredAsset,
+    ResourceChanged,
+    FileTooLarge,
+    Cancelled,
+    DecodeFailed(String),
+}
+
+impl std::fmt::Display for AnalysisError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidResource => f.write_str("Analysis resource identity is invalid"),
+            Self::InvalidMeasurement => f.write_str("Analysis result is invalid"),
+            Self::WrongRecording => f.write_str("Analysis belongs to a different recording"),
+            Self::IncompleteCapture => f.write_str("Playback did not cover the complete track"),
+            Self::DiscontinuousCapture => {
+                f.write_str("Playback PCM has a gap, seek, or source change")
+            }
+            Self::UnsupportedDuration => {
+                f.write_str("Whole-track analysis supports 8 second to 15 minute tracks")
+            }
+            Self::UnsupportedFormat => f.write_str("PCM format is not supported"),
+            Self::CaptureNotStartedAtTrackBeginning => {
+                f.write_str("Start analysis from the beginning of the track")
+            }
+            Self::NotRegisteredAsset => {
+                f.write_str("Analysis requires a selected registered local asset")
+            }
+            Self::ResourceChanged => {
+                f.write_str("Audio changed during analysis; the result was discarded")
+            }
+            Self::FileTooLarge => f.write_str("Audio file exceeds the 8 GB analysis limit"),
+            Self::Cancelled => f.write_str("Analysis was cancelled"),
+            Self::DecodeFailed(message) => f.write_str(message),
+        }
+    }
+}
+impl std::error::Error for AnalysisError {}
+
+/// Apply only reviewed fields. FillMissing protects all non-null imported or
+/// manual values. Replace changes only the field explicitly selected by the
+/// user and keeps a bounded copy of the replaced value in provenance.
+pub fn apply_analysis(
+    track: &Track,
+    analysis: &WholeTrackAnalysis,
+    selection: &ApplyAnalysisSelection,
+) -> Result<Track, AnalysisError> {
+    analysis.validate()?;
+    if track.id != analysis.resource.recording_id() {
+        return Err(AnalysisError::WrongRecording);
+    }
+    let mut next = track.clone();
+    if !next.provenance.is_object() {
+        next.provenance = json!({});
+    }
+    let source = match &analysis.resource {
+        AnalysisResource::RegisteredAsset { .. } => "decodedFilePcm",
+        AnalysisResource::Stream { .. } => "decodedPlaybackPcm",
+    };
+    for metric in &selection.fields {
+        let policy = selection
+            .policies
+            .get(metric)
+            .copied()
+            .unwrap_or(FieldPolicy::FillMissing);
+        match metric {
+            AnalysisMetric::Bpm => {
+                let Some(value) = &analysis.bpm else { continue };
+                let current = next.bpm;
+                let manual = next.provenance["manualFields"]["bpm"] == true;
+                if (current.is_some() || manual) && policy != FieldPolicy::Replace {
+                    continue;
+                }
+                if policy == FieldPolicy::Replace && (current.is_some() || manual) {
+                    preserve_replaced_value(&mut next, "bpm", current.map(Value::from));
+                }
+                next.bpm = Some(value.bpm);
+                next.provenance["bpmAnalysis"] = json!({
+                    "source":source, "resourceIdentity":analysis.resource.cache_identity().map_err(|_| AnalysisError::InvalidResource)?,
+                    "scope":"wholeTrack", "durationSeconds":analysis.duration_seconds, "coverage":analysis.coverage,
+                    "analyzerVersion":analysis.analyzer_version, "measuredAt":analysis.measured_at,
+                    "confidence":value.confidence, "confidenceMeaning":"normalized onset autocorrelation; not calibrated",
+                    "relatedTempoAlternativeBpm":value.related_tempo_alternative_bpm
+                });
+            }
+            AnalysisMetric::Key => {
+                let Some(value) = &analysis.key else { continue };
+                let current = next.key.clone();
+                let manual = next.provenance["manualFields"]["key"] == true;
+                if (current.is_some() || manual) && policy != FieldPolicy::Replace {
+                    continue;
+                }
+                if policy == FieldPolicy::Replace && (current.is_some() || manual) {
+                    preserve_replaced_value(&mut next, "key", current.map(Value::String));
+                }
+                next.key = Some(value.key.clone());
+                next.provenance["keyAnalysis"] = json!({
+                    "source":source, "resourceIdentity":analysis.resource.cache_identity().map_err(|_| AnalysisError::InvalidResource)?,
+                    "scope":"wholeTrack", "durationSeconds":analysis.duration_seconds, "coverage":analysis.coverage,
+                    "analyzerVersion":analysis.analyzer_version, "measuredAt":analysis.measured_at,
+                    "confidence":value.confidence, "confidenceMeaning":"fraction of five windows agreeing with whole-track classifier; not calibrated",
+                    "wholeTrackKey":value.whole_track_key, "windowKeys":value.window_keys, "agreementCount":value.agreement_count
+                });
+            }
+        }
+    }
+    Ok(next)
+}
+
+pub fn preserve_replaced_value(track: &mut Track, field: &str, value: Option<Value>) {
+    if !track.provenance["analysisReplacements"].is_array() {
+        track.provenance["analysisReplacements"] = json!([]);
+    }
+    let replacements = track.provenance["analysisReplacements"]
+        .as_array_mut()
+        .unwrap();
+    replacements
+        .push(json!({"field":field,"previousValue":value,"source":"explicitUserOverwrite"}));
+    if replacements.len() > 32 {
+        replacements.remove(0);
+    }
+    if let Some(manual) = track
+        .provenance
+        .get_mut("manualFields")
+        .and_then(Value::as_object_mut)
+    {
+        manual.remove(field);
+    }
+}
+
+/// Stable source ID hash. Callers pass a durable provider recording ID, never
+/// a media URL, headers, cookies, or other signed resource data.
+pub fn stream_source_identity_digest(
+    provider: &str,
+    provider_track_id: &str,
+) -> Result<String, AnalysisError> {
+    if !valid_token(provider, 64)
+        || provider_track_id.trim().is_empty()
+        || provider_track_id.len() > 512
+    {
+        return Err(AnalysisError::InvalidResource);
+    }
+    Ok(hex_sha256(
+        format!("{provider}\n{}", provider_track_id.trim()).as_bytes(),
+    ))
+}
+
+pub fn validate_bpm(value: &BpmMeasurement) -> Result<(), AnalysisError> {
+    if !value.bpm.is_finite()
+        || !(60.0..=200.0).contains(&value.bpm)
+        || !value.confidence.is_finite()
+        || !(0.0..=1.0).contains(&value.confidence)
+        || value
+            .related_tempo_alternative_bpm
+            .is_some_and(|bpm| !bpm.is_finite() || !(60.0..=200.0).contains(&bpm))
+    {
+        return Err(AnalysisError::InvalidMeasurement);
+    }
+    Ok(())
+}
+
+pub fn validate_key(value: &KeyMeasurement) -> Result<(), AnalysisError> {
+    const KEYS: [&str; 24] = [
+        "A", "Am", "Bb", "Bbm", "B", "Bm", "C", "Cm", "Db", "Dbm", "D", "Dm", "Eb", "Ebm", "E",
+        "Em", "F", "Fm", "Gb", "Gbm", "G", "Gm", "Ab", "Abm",
+    ];
+    if !KEYS.contains(&value.key.as_str())
+        || !KEYS.contains(&value.whole_track_key.as_str())
+        || value.window_keys.len() != 5
+        || value
+            .window_keys
+            .iter()
+            .flatten()
+            .any(|key| !KEYS.contains(&key.as_str()))
+        || !value.confidence.is_finite()
+        || !(0.6..=1.0).contains(&value.confidence)
+        || !(3..=5).contains(&value.agreement_count)
+        || (f64::from(value.agreement_count) / 5.0 - value.confidence).abs() > 0.001
+    {
+        return Err(AnalysisError::InvalidMeasurement);
+    }
+    Ok(())
+}
+
+pub fn valid_sha256(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+pub fn valid_token(value: &str, limit: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= limit
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-.:".contains(&byte))
+}
+pub fn hex_sha256(bytes: &[u8]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(bytes);
+    format!("{:x}", digest.finalize())
+}
+
+pub fn canonical_analysis_identity(
+    track: &Track,
+    resource: &AnalysisResource,
+) -> Result<String, String> {
+    let payload = serde_json::json!({
+        "recordingId": track.id,
+        "provider": track.provider,
+        "providerId": track.provider_id,
+        "title": track.title,
+        "artist": track.artist,
+        "version": track.version,
+        "sourceUrl": track.source_url,
+        "playbackRange": track.playback_range,
+        "resourceIdentity": resource.cache_identity().map_err(|_| "Invalid source identity")?,
+    });
+    let bytes = serde_json::to_vec(&payload).map_err(|_| "Could not hash the selected source")?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}

@@ -1024,24 +1024,7 @@ fn resolved_metadata_matches_active_duration(
     }
 }
 
-pub(crate) fn canonical_analysis_identity(
-    track: &Track,
-    resource: &AnalysisResource,
-) -> Result<String, String> {
-    let payload = serde_json::json!({
-        "recordingId": track.id,
-        "provider": track.provider,
-        "providerId": track.provider_id,
-        "title": track.title,
-        "artist": track.artist,
-        "version": track.version,
-        "sourceUrl": track.source_url,
-        "playbackRange": track.playback_range,
-        "resourceIdentity": resource.cache_identity().map_err(|_| "Invalid source identity")?,
-    });
-    let bytes = serde_json::to_vec(&payload).map_err(|_| "Could not hash the selected source")?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
-}
+pub(crate) use burrata_core::analysis_model::canonical_analysis_identity;
 
 #[derive(Debug)]
 enum StreamDecodeError {

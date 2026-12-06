@@ -5,15 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct OrganizeEntry {
-    pub batch_id: Uuid,
-    pub root: String,
-    pub request: DownloadMoveRequest,
-    pub undo: bool,
-    hash: String,
-}
+pub(crate) use burrata_core::download_organize::OrganizeEntry;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

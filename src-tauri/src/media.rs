@@ -2265,13 +2265,7 @@ fn download_move_parent_is_safe(root: &Path, directory: &Path) -> bool {
     true
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct DownloadMoveRequest {
-    pub(crate) asset_id: String,
-    source_path: String,
-    destination_path: String,
-}
+pub(crate) use burrata_core::download_organize::DownloadMoveRequest;
 
 #[derive(serde::Deserialize, serde::Serialize)]
 struct DownloadMoveJournal {

@@ -791,7 +791,7 @@ fn last_download_organize_batch(conn: &Connection) -> Result<Option<(uuid::Uuid,
 
 fn update_download_organize_log(
     conn: &Connection,
-    entry: &crate::media::organize::OrganizeEntry,
+    entry: &burrata_core::download_organize::OrganizeEntry,
 ) -> Result<()> {
     let key = format!(
         "libraryFiles.organizeEntry.v1.{}.{}",
@@ -6946,7 +6946,7 @@ impl Store {
         hash: &str,
         old_path: &str,
         new_path: &str,
-        organize: Option<&crate::media::organize::OrganizeEntry>,
+        organize: Option<&burrata_core::download_organize::OrganizeEntry>,
     ) -> std::result::Result<(), DownloadMoveCommitError> {
         let mut conn = self
             .lock_connection()
@@ -7004,7 +7004,7 @@ impl Store {
     pub(crate) fn last_download_organize_entries(
         &self,
         root: &str,
-    ) -> Result<Vec<crate::media::organize::OrganizeEntry>> {
+    ) -> Result<Vec<burrata_core::download_organize::OrganizeEntry>> {
         let conn = self.lock_connection()?;
         let Some((batch, stored_root)) = last_download_organize_batch(&conn)? else {
             return Ok(Vec::new());
@@ -7336,10 +7336,10 @@ impl Store {
         &self,
         asset_id: &str,
         expected_hash: &str,
-        analysis: &crate::stream_analysis::WholeTrackAnalysis,
-        selection: &crate::stream_analysis::ApplyAnalysisSelection,
+        analysis: &burrata_core::analysis_model::WholeTrackAnalysis,
+        selection: &burrata_core::analysis_model::ApplyAnalysisSelection,
     ) -> Result<Track> {
-        use crate::stream_analysis::{AnalysisMetric, AnalysisResource, FieldPolicy};
+        use burrata_core::analysis_model::{AnalysisMetric, AnalysisResource, FieldPolicy};
 
         if selection.fields.is_empty() {
             return Err("Choose at least one analyzed field to apply".into());
@@ -7382,8 +7382,9 @@ impl Store {
         if current_track.id != analysis.resource.recording_id() {
             return Err("Analysis recording identity changed".into());
         }
-        let updated = crate::stream_analysis::apply_analysis(&current_track, analysis, selection)
-            .map_err(|error| error.to_string())?;
+        let updated =
+            burrata_core::analysis_model::apply_analysis(&current_track, analysis, selection)
+                .map_err(|error| error.to_string())?;
         let mut metadata: serde_json::Value = decode(listing_raw)?;
         let mut provenance = metadata
             .get("provenance")
@@ -7470,10 +7471,10 @@ impl Store {
         expected_track_identity: &str,
         source_provider: &str,
         expected_mapping_fingerprint: Option<&str>,
-        analysis: &crate::stream_analysis::WholeTrackAnalysis,
-        selection: &crate::stream_analysis::ApplyAnalysisSelection,
+        analysis: &burrata_core::analysis_model::WholeTrackAnalysis,
+        selection: &burrata_core::analysis_model::ApplyAnalysisSelection,
     ) -> Result<Track> {
-        use crate::stream_analysis::{AnalysisMetric, AnalysisResource, FieldPolicy};
+        use burrata_core::analysis_model::{AnalysisMetric, AnalysisResource, FieldPolicy};
 
         if selection.fields.is_empty() {
             return Err("Choose at least one analyzed field to apply".into());
@@ -7501,11 +7502,9 @@ impl Store {
         if current.id != track_id || current.playback_range.is_some() {
             return Err("Saved recording identity changed".into());
         }
-        let current_identity = crate::analysis_stream_selection::canonical_analysis_identity(
-            &current,
-            &analysis.resource,
-        )
-        .map_err(|_| "Saved recording or resolved source changed after analysis")?;
+        let current_identity =
+            burrata_core::analysis_model::canonical_analysis_identity(&current, &analysis.resource)
+                .map_err(|_| "Saved recording or resolved source changed after analysis")?;
         if current_identity != expected_track_identity {
             return Err("Saved recording or resolved source changed after analysis".into());
         }
@@ -7521,7 +7520,7 @@ impl Store {
         if current_mapping_fingerprint.as_deref() != expected_mapping_fingerprint {
             return Err("Verified playback source mapping changed after analysis".into());
         }
-        let updated = crate::stream_analysis::apply_analysis(&current, analysis, selection)
+        let updated = burrata_core::analysis_model::apply_analysis(&current, analysis, selection)
             .map_err(|error| error.to_string())?;
         let mut metadata: serde_json::Value = decode(listing_raw)?;
         let mut provenance = metadata

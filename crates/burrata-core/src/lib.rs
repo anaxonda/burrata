@@ -1,5 +1,6 @@
 //! Tauri-free matching and policy primitives.
 
+pub mod analysis_model;
 pub mod artist_ref;
 pub mod background_work_policy;
 pub mod bandcamp_url;
@@ -9,6 +10,7 @@ pub mod chart_changes;
 pub mod classical_movement_title;
 pub mod credit_roles;
 pub mod dj_target_root;
+pub mod download_organize;
 pub mod file_identity;
 pub mod import_evidence;
 pub mod legacy_discogs_credit;

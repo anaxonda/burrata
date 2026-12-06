@@ -16,4 +16,4 @@ icu_properties = { version = "=2.3.0", default-features = false, features = ["co
 regex = "=1.13.1"
 sha2 = "0.10"
 url = "2"
-uuid = "1"
+uuid = { version = "1", features = ["serde"] }
