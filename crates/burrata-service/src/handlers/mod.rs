@@ -11,6 +11,7 @@ mod history;
 mod library;
 mod playback;
 mod playlists;
+mod provider_host;
 mod radio;
 mod remote;
 mod settings;
@@ -29,6 +30,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (settings::NAMES, settings::call),
     (playback::NAMES, playback::call),
     (remote::NAMES, remote::call),
+    (provider_host::NAMES, provider_host::call),
 ];
 
 /// Whether `name` has been migrated to a service handler.
@@ -58,11 +60,8 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "preview_collection_import",
     "preview_browser_snapshot",
     "apply_collection_import",
-    "request_browser_import",
     "retry_import_failures",
     "enrich_import_track",
-    "set_import_playback_mode",
-    "get_managed_provider_session_status",
     "search_ui",
     "inspect_search_ui",
     "inspect_search_cards",
@@ -76,14 +75,6 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "get_catalog_release_download_status",
     "download_loaded_local_playlist",
     "get_local_playlist_download_status",
-    "start_managed_provider_login",
-    "preview_verification_playlist_intent",
-    "apply_verification_playlist_intent",
-    "create_verification_playlist",
-    "confirm_managed_provider_account",
-    "return_youtube_login_to_music",
-    "start_managed_provider_background",
-    "stop_managed_provider_session",
     "get_automation_audit",
     "wait_for",
     "get_capabilities",
@@ -94,11 +85,6 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "get_song_radio",
     "resolve_any",
     "preview_artist_links",
-    "get_autotag_status",
-    "retry_autotag",
-    "repair_download_source_tags",
-    "review_autotag_candidate",
-    "apply_autotag_review",
     "get_playlist_enrichment_status",
     "set_playlist_enrichment_enabled",
     "identify_playing_track",

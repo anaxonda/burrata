@@ -28,6 +28,9 @@ pub struct ServiceCtx {
     /// Registry of cancellable provider reads shared with the app.
     pub provider_reads:
         Option<Arc<burrata_providers::provider_read_requests::ProviderReadRequests>>,
+    pub provider_session: Option<Arc<dyn crate::ProviderSessionHost>>,
+    pub autotag: Option<Arc<dyn crate::AutoTagHost>>,
+    pub browser: Option<Arc<dyn crate::BrowserHost>>,
     /// Native playback engine, once the host has started it.
     pub playback: Option<Arc<burrata_engine::playback::PlaybackService>>,
     /// App-only playback seam (webview fallback, queued receipts, queue undo).

@@ -1573,6 +1573,115 @@ impl burrata_service::PlaybackFrontend for AutomationService {
     }
 }
 
+impl burrata_service::ProviderSessionHost
+    for crate::managed_provider_session::ManagedProviderSession
+{
+    fn status(&self) -> Value {
+        managed_provider_qualification_status(&Self::status(self))
+    }
+    fn start_login(&self, provider: &str) -> Result<Value, String> {
+        Self::start_login(self, provider).map(|s| managed_provider_qualification_status(&s))
+    }
+    fn confirm_account<'a>(
+        &'a self,
+        provider: &'a str,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            Self::confirm_account(self, provider)
+                .await
+                .map(|s| managed_provider_qualification_status(&s))
+        })
+    }
+    fn start_background(&self) -> Result<Value, String> {
+        Self::start_background(self).map(|s| managed_provider_qualification_status(&s))
+    }
+    fn stop(&self) -> Result<Value, String> {
+        Self::stop(self).map(|s| managed_provider_qualification_status(&s))
+    }
+    fn return_youtube_login_to_music(
+        &self,
+    ) -> burrata_service::BoxFuture<'_, Result<Value, String>> {
+        Box::pin(async move {
+            Self::return_youtube_login_to_music(self)
+                .await
+                .map(|s| managed_provider_qualification_status(&s))
+        })
+    }
+    fn preview_verification_playlist_intent(&self, provider: &str) -> Result<Value, String> {
+        Self::preview_verification_playlist_intent(self, provider)
+    }
+    fn apply_verification_playlist_intent<'a>(
+        &'a self,
+        provider: &'a str,
+        intent_id: &'a str,
+        review_token: &'a str,
+        contract_hash: &'a str,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(Self::apply_verification_playlist_intent(
+            self,
+            provider,
+            intent_id,
+            review_token,
+            contract_hash,
+        ))
+    }
+    fn create_verification_playlist<'a>(
+        &'a self,
+        provider: &'a str,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(Self::create_verification_playlist(self, provider))
+    }
+}
+
+impl burrata_service::AutoTagHost for crate::autotag::AutoTagger {
+    fn records(&self) -> Result<Vec<Value>, String> {
+        Ok(Self::records(self)?
+            .into_iter()
+            .map(|job| serde_json::to_value(job).unwrap_or(Value::Null))
+            .collect())
+    }
+    fn retry(&self, asset_id: &str) -> Result<bool, String> {
+        Self::retry(self, asset_id)
+    }
+    fn repair_download_source_tags<'a>(
+        &'a self,
+        asset_id: &'a str,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            let result = Self::repair_download_source_tags(self, asset_id).await?;
+            Ok(json!({
+                "assetId": result.asset_id,
+                "changed": result.changed,
+                "fields": result.fields,
+                "identityStatus": result.identity_status,
+            }))
+        })
+    }
+    fn review(&self, asset_id: &str, provider_id: &str) -> Result<Value, String> {
+        Self::review(self, asset_id, provider_id)
+            .map(|job| serde_json::to_value(job).unwrap_or(Value::Null))
+    }
+    fn apply_review<'a>(
+        &'a self,
+        asset_id: &'a str,
+        field_keys: &'a [String],
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            let asset = Self::apply_review(self, asset_id, field_keys).await?;
+            Ok(serde_json::to_value(asset).unwrap_or_else(|_| json!({})))
+        })
+    }
+}
+
+impl burrata_service::BrowserHost for crate::browser_bridge::BrowserBridge {
+    fn request_import(&self, url: &str) -> Result<String, String> {
+        Self::request_import(self, url)
+    }
+    fn status(&self) -> Value {
+        serde_json::to_value(Self::status(self)).unwrap_or(Value::Null)
+    }
+}
+
 impl ToolError {
     fn payload(&self, tool: Option<&str>) -> AutomationErrorPayload<'_> {
         let scope = tool.and_then(tool_scope);
@@ -4313,6 +4422,16 @@ impl AutomationService {
                 .ok()
                 .and_then(|slot| slot.clone()),
             provider_reads: self.state_with(|state| state.provider_reads.clone()),
+            provider_session: self.state_with(|state| {
+                state.managed_provider_session.clone()
+                    as Arc<dyn burrata_service::ProviderSessionHost>
+            }),
+            autotag: self.autotag.lock().ok().and_then(|slot| {
+                slot.clone()
+                    .map(|manager| manager as Arc<dyn burrata_service::AutoTagHost>)
+            }),
+            browser: self
+                .state_with(|state| state.browser.clone() as Arc<dyn burrata_service::BrowserHost>),
             playback: self.playback.get().cloned(),
             playback_frontend: self
                 .this
@@ -6161,13 +6280,6 @@ impl AutomationService {
                 .map_err(ToolError::from);
         }
         let result = match name {
-            "request_browser_import" => {
-                let url = str_arg(&a, "url", 4096)?;
-                let browser = self
-                    .state_with(|state| state.browser.clone())
-                    .ok_or_else(|| ToolError::failed("Browser companion unavailable"))?;
-                json!({"requestId":browser.request_import(&url).map_err(ToolError::failed)?,"status":"queued","browserStatus":browser.status()})
-            }
             "preview_collection_import" => {
                 let url = str_arg(&a, "url", 4096)?;
                 let snapshot = if let Some(values) = a.get("albumUrls") {
@@ -6225,101 +6337,7 @@ impl AutomationService {
                 let _ = self.emit_event("automation-library-changed", json!({"trackId":id}));
                 result
             }
-            "set_import_playback_mode" => {
-                let id = str_arg(&a, "trackId", 256)?;
-                let mode = str_arg(&a, "mode", 16)?;
-                if !matches!(mode.as_str(), "source" | "lookup") {
-                    return Err(ToolError::bad("mode must be source or lookup"));
-                }
-                let mut track = required_track(&self.store, &id)?;
-                if track.playback_range.is_some() || track.provider == "radio" {
-                    return Err(ToolError::bad(
-                        "Chapters and radio sources keep their exact source",
-                    ));
-                }
-                if !track.provenance.is_object() {
-                    track.provenance = json!({});
-                }
-                track.provenance["playbackMode"] = json!(mode);
-                if !track.provenance["manualFields"].is_object() {
-                    track.provenance["manualFields"] = json!({});
-                }
-                track.provenance["manualFields"]["playbackMode"] = json!(true);
-                self.store.cache_track(&track).map_err(ToolError::failed)?;
-                json!({"trackId":id,"mode":mode})
-            }
 
-            "preview_verification_playlist_intent" => {
-                let request = parse_verification_intent_approval(&a, false)?;
-                self.state_with(|state| state.managed_provider_session.clone())
-                    .ok_or_else(|| ToolError::failed("Provider session unavailable"))?
-                    .preview_verification_playlist_intent(&request.provider)
-                    .map_err(ToolError::failed)?
-            }
-            "apply_verification_playlist_intent" => {
-                let request = parse_verification_intent_approval(&a, true)?;
-                self.state_with(|state| state.managed_provider_session.clone())
-                    .ok_or_else(|| ToolError::failed("Provider session unavailable"))?
-                    .apply_verification_playlist_intent(
-                        &request.provider,
-                        request.intent_id.as_deref().unwrap(),
-                        request.review_token.as_deref().unwrap(),
-                        request.contract_hash.as_deref().unwrap(),
-                    )
-                    .await
-                    .map_err(ToolError::failed)?
-            }
-            "create_verification_playlist" => {
-                let provider = a
-                    .get("provider")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| ToolError::failed("Choose Spotify or YouTube"))?;
-                let session = self
-                    .state_with(|state| state.managed_provider_session.clone())
-                    .ok_or_else(|| ToolError::failed("Provider session is unavailable"))?;
-                session
-                    .create_verification_playlist(provider)
-                    .await
-                    .map_err(ToolError::failed)?
-            }
-
-            "get_managed_provider_session_status"
-            | "start_managed_provider_login"
-            | "confirm_managed_provider_account"
-            | "return_youtube_login_to_music"
-            | "start_managed_provider_background"
-            | "stop_managed_provider_session" => {
-                let session = self
-                    .state_with(|state| state.managed_provider_session.clone())
-                    .ok_or_else(|| ToolError::failed("Provider session is unavailable"))?;
-                let session = &session;
-                let status = match name {
-                    "get_managed_provider_session_status" => session.status(),
-                    "start_managed_provider_background" => {
-                        session.start_background().map_err(ToolError::failed)?
-                    }
-                    "stop_managed_provider_session" => session.stop().map_err(ToolError::failed)?,
-                    "return_youtube_login_to_music" => session
-                        .return_youtube_login_to_music()
-                        .await
-                        .map_err(ToolError::failed)?,
-                    _ => {
-                        let provider = str_arg(&a, "provider", 32)?;
-                        if !matches!(provider.as_str(), "spotify" | "youtube") {
-                            return Err(ToolError::bad("provider must be spotify or youtube"));
-                        }
-                        if name == "start_managed_provider_login" {
-                            session.start_login(&provider).map_err(ToolError::failed)?
-                        } else {
-                            session
-                                .confirm_account(&provider)
-                                .await
-                                .map_err(ToolError::failed)?
-                        }
-                    }
-                };
-                managed_provider_qualification_status(&status)
-            }
             "get_playlist_enrichment_status" => {
                 let store = self.store.clone();
                 json!(
@@ -6341,50 +6359,6 @@ impl AutomationService {
                 .await
                 .map_err(|e| ToolError::failed(e.to_string()))?
                 .map_err(ToolError::failed)?)
-            }
-            "get_autotag_status" => {
-                let manager = self.autotag_manager()?;
-                let all = manager.records().map_err(ToolError::failed)?;
-                let offset = usize_arg(&a, "offset", 100000)?.unwrap_or(0);
-                let limit = usize_arg(&a, "limit", MAX_PAGE)?.unwrap_or(25).max(1);
-                let total = all.len();
-                json!({"items":all.into_iter().skip(offset).take(limit).collect::<Vec<_>>(),"offset":offset,"limit":limit,"total":total,"hasMore":offset.saturating_add(limit)<total})
-            }
-            "retry_autotag" => {
-                json!({"queued":self.autotag_manager()?.retry(&str_arg(&a,"assetId",300)?).map_err(ToolError::failed)?})
-            }
-            "repair_download_source_tags" => {
-                let result = self
-                    .autotag_manager()?
-                    .repair_download_source_tags(&str_arg(&a, "assetId", 300)?)
-                    .await
-                    .map_err(ToolError::failed)?;
-                json!({
-                    "assetId": result.asset_id,
-                    "changed": result.changed,
-                    "fields": result.fields,
-                    "identityStatus": result.identity_status,
-                })
-            }
-            "review_autotag_candidate" => {
-                json!({"job":self.autotag_manager()?.review(&str_arg(&a,"assetId",300)?,&str_arg(&a,"providerId",300)?).map_err(ToolError::failed)?})
-            }
-            "apply_autotag_review" => {
-                let fields = string_array(&a, "fieldKeys", 3)?;
-                let asset = self
-                    .autotag_manager()?
-                    .apply_review(&str_arg(&a, "assetId", 300)?, &fields)
-                    .await
-                    .map_err(ToolError::failed)?;
-                let mut value = serde_json::to_value(asset).unwrap_or_else(|_| json!({}));
-                if let Some(obj) = value.as_object_mut() {
-                    obj.remove("path");
-                    if let Some(track) = obj.get_mut("track").and_then(Value::as_object_mut) {
-                        track.remove("localPath");
-                        strip_file_fields(&mut track["provenance"]);
-                    }
-                }
-                value
             }
             "get_automation_audit" => {
                 let limit = usize_arg(&a, "limit", AUTOMATION_AUDIT_CAPACITY)?.unwrap_or(100);
@@ -6685,13 +6659,6 @@ impl AutomationService {
             "automation-library-changed",
             json!({"at":chrono::Utc::now().to_rfc3339()}),
         );
-    }
-    fn autotag_manager(&self) -> Result<Arc<crate::autotag::AutoTagger>, ToolError> {
-        self.autotag
-            .lock()
-            .map_err(|_| ToolError::failed("Autotag manager unavailable"))?
-            .clone()
-            .ok_or_else(|| ToolError::failed("Autotag manager is not configured"))
     }
 }
 
@@ -7538,50 +7505,6 @@ fn tool_scope(name: &str) -> Option<&'static str> {
     burrata_service::catalog::registry()
         .lookup(name)
         .map(|spec| spec.scope.as_str())
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct VerificationIntentApproval {
-    provider: String,
-    #[serde(default)]
-    intent_id: Option<String>,
-    #[serde(default)]
-    review_token: Option<String>,
-    #[serde(default)]
-    contract_hash: Option<String>,
-}
-fn parse_verification_intent_approval(
-    a: &Value,
-    apply: bool,
-) -> Result<VerificationIntentApproval, ToolError> {
-    let r: VerificationIntentApproval = serde_json::from_value(a.clone())
-        .map_err(|_| ToolError::bad("Invalid verification intent arguments"))?;
-    if !matches!(r.provider.as_str(), "spotify" | "youtube") {
-        return Err(ToolError::bad("Choose Spotify or YouTube"));
-    }
-    let hash = |v: Option<&str>| {
-        v.is_some_and(|v| {
-            v.len() == 64
-                && v.bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        })
-    };
-    if apply {
-        if !r.intent_id.as_deref().is_some_and(|id| {
-            Uuid::parse_str(id)
-                .is_ok_and(|uuid| uuid.get_version_num() == 4 && uuid.to_string() == id)
-        }) || !hash(r.review_token.as_deref())
-            || !hash(r.contract_hash.as_deref())
-        {
-            return Err(ToolError::bad(
-                "Approval requires exact intent ID, token and contract hash",
-            ));
-        }
-    } else if a.as_object().is_none_or(|o| o.len() != 1) {
-        return Err(ToolError::bad("Preview accepts only provider"));
-    }
-    Ok(r)
 }
 
 fn query_track_scope(scope: AutomationCredentialScope, arguments: &Value) -> Result<(), ToolError> {
@@ -12803,13 +12726,6 @@ mod verification_intent_mcp_tests {
     use super::*;
     #[test]
     fn creation_requires_explicit_complete_approval() {
-        assert!(parse_verification_intent_approval(&json!({"provider":"spotify"}), false).is_ok());
-        assert!(parse_verification_intent_approval(&json!({"provider":"spotify"}), true).is_err());
-        let good = json!({"provider":"youtube","intentId":"123e4567-e89b-42d3-a456-426614174000","reviewToken":"a".repeat(64),"contractHash":"b".repeat(64)});
-        assert!(parse_verification_intent_approval(&good, true).is_ok());
-        let mut bad = good;
-        bad["title"] = json!("arbitrary");
-        assert!(parse_verification_intent_approval(&bad, true).is_err());
         assert_eq!(
             tool_scope("apply_verification_playlist_intent"),
             Some("manage")

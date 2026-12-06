@@ -1,0 +1,55 @@
+//! Narrow seams for app-owned managers that have not moved into a crate yet:
+//! the managed provider (Spotify/YouTube) session, the auto-tagger and the
+//! browser companion. The app implements them on its own types; a headless
+//! host leaves them out and the tools answer with their "unavailable" errors.
+//! Errors stay plain strings, exactly as the managers report them.
+use crate::BoxFuture;
+use serde_json::Value;
+
+/// Managed provider session. Statuses are already in the qualification shape
+/// the tools return (no raw account ids).
+pub trait ProviderSessionHost: Send + Sync {
+    fn status(&self) -> Value;
+    fn start_login(&self, provider: &str) -> Result<Value, String>;
+    fn confirm_account<'a>(&'a self, provider: &'a str) -> BoxFuture<'a, Result<Value, String>>;
+    fn start_background(&self) -> Result<Value, String>;
+    fn stop(&self) -> Result<Value, String>;
+    fn return_youtube_login_to_music(&self) -> BoxFuture<'_, Result<Value, String>>;
+    fn preview_verification_playlist_intent(&self, provider: &str) -> Result<Value, String>;
+    fn apply_verification_playlist_intent<'a>(
+        &'a self,
+        provider: &'a str,
+        intent_id: &'a str,
+        review_token: &'a str,
+        contract_hash: &'a str,
+    ) -> BoxFuture<'a, Result<Value, String>>;
+    fn create_verification_playlist<'a>(
+        &'a self,
+        provider: &'a str,
+    ) -> BoxFuture<'a, Result<Value, String>>;
+}
+
+/// Auto-tagger. Jobs and assets are returned serialised.
+pub trait AutoTagHost: Send + Sync {
+    fn records(&self) -> Result<Vec<Value>, String>;
+    fn retry(&self, asset_id: &str) -> Result<bool, String>;
+    /// `{assetId, changed, fields, identityStatus}`.
+    fn repair_download_source_tags<'a>(
+        &'a self,
+        asset_id: &'a str,
+    ) -> BoxFuture<'a, Result<Value, String>>;
+    fn review(&self, asset_id: &str, provider_id: &str) -> Result<Value, String>;
+    /// The reviewed asset, serialised as the manager returns it (callers strip
+    /// file paths).
+    fn apply_review<'a>(
+        &'a self,
+        asset_id: &'a str,
+        field_keys: &'a [String],
+    ) -> BoxFuture<'a, Result<Value, String>>;
+}
+
+/// Browser companion bridge.
+pub trait BrowserHost: Send + Sync {
+    fn request_import(&self, url: &str) -> Result<String, String>;
+    fn status(&self) -> Value;
+}

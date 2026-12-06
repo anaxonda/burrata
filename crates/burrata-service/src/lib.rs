@@ -17,6 +17,7 @@ mod effects;
 mod error;
 mod frontend;
 pub mod handlers;
+mod hosts;
 mod registry;
 mod spec;
 pub mod support;
@@ -30,5 +31,6 @@ pub use dispatch::{
 pub use effects::{Effect, Effects};
 pub use error::{CommandError, ErrorCode};
 pub use frontend::PlaybackFrontend;
+pub use hosts::{AutoTagHost, BrowserHost, ProviderSessionHost};
 pub use registry::{Registry, RegistryError};
 pub use spec::{CommandSpec, Scope, Surfaces, DEFAULT_TIMEOUT_MS};
