@@ -16,6 +16,7 @@ use tokio::sync::watch;
 mod acquisition_cases {
     use super::*;
 
+    #[cfg(unix)]
     fn fake_tool(script: &str) -> (tempfile::TempDir, Settings) {
         use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
