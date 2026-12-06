@@ -1,17 +1,17 @@
 //! Authoritative native playback session shared by the UI, automation and media controls.
 use crate::{
-    acquisition::AcquisitionManager,
-    models::{Candidate, Chapter, Track},
     native_output::{
         BufferingDiagnostics, DecoderDiagnostics, NativeOutput, OutputCommand, OutputEvent,
     },
     playback_history::PlaybackHistory,
     playback_radio::RadioEvent,
-    playback_sources::PreloadResolution,
     playing_track_identification::PlayingTrackIdentifications,
-    radio::RadioStation,
-    storage::Store,
 };
+use burrata_core::models::{Candidate, Chapter, Track};
+use burrata_providers::{
+    acquisition::AcquisitionManager, playback_sources::PreloadResolution, radio::RadioStation,
+};
+use burrata_store::storage::Store;
 use serde::Serialize;
 use serde_json::{json, Value};
 #[path = "failed_track_traversal.rs"]
@@ -25,13 +25,12 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::Manager;
 use tokio::sync::{mpsc, watch};
 
 const SESSION_KEY: &str = "nativePlaybackSession.v1";
 const QUEUE_KEY: &str = "nativePlaybackQueue.v1";
 const ENGINE_KEY: &str = "playbackEngine.v1";
-const STEADY_BUFFERING_RECOVERY_DELAY: Duration = crate::playback_policy::BUFFERING_GRACE;
+const STEADY_BUFFERING_RECOVERY_DELAY: Duration = burrata_core::playback_policy::BUFFERING_GRACE;
 const RECURRING_STALL_WINDOW: Duration = Duration::from_secs(90);
 const RECOVERY_HEALTHY_RESET: Duration = Duration::from_secs(60);
 const MAX_RECURRING_SOURCE_SWAPS: u8 = 2;
@@ -47,15 +46,15 @@ fn preparation_window_seconds(override_value: Option<&str>) -> f64 {
 
 /// Queue-owned preparation only: stable identity facts and anonymous search
 /// rows. It never resolves an expiring URL, extracts audio or starts a decoder.
-pub(crate) async fn warm_upcoming_playback_identity(
+pub async fn warm_upcoming_playback_identity(
     acquisition: &AcquisitionManager,
     store: &Store,
     track: &Track,
-    settings: &crate::models::Settings,
+    settings: &burrata_core::models::Settings,
     providers: &[String],
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
-    trace: &crate::playback_sources::SourceTrace,
+    deadline: burrata_providers::playback_sources::PlaybackDeadline,
+    trace: &burrata_providers::playback_sources::SourceTrace,
 ) -> Result<usize, String> {
     if *cancel.borrow() {
         return Err("Cancelled".into());
@@ -65,15 +64,19 @@ pub(crate) async fn warm_upcoming_playback_identity(
     }
     if track.local_path.is_some()
         || track.playback_range.is_some()
-        || crate::playback_sources::source_resolution_is_pinned(track, false, settings, true)
+        || burrata_providers::playback_sources::source_resolution_is_pinned(
+            track, false, settings, true,
+        )
     {
         return Ok(0);
     }
-    let identity = crate::recording_identity::RecordingIdentity::from_track(track);
+    let identity = burrata_core::recording_identity::RecordingIdentity::from_track(track);
     let aliases_missing =
-        !crate::artist_credit_aliases::cached_verified_playback_artist_aliases(store, track)
-            .has_verified_credit_sets();
-    let alias_eligible = crate::artist_alias_lookup::enabled()
+        !burrata_providers::artist_credit_aliases::cached_verified_playback_artist_aliases(
+            store, track,
+        )
+        .has_verified_credit_sets();
+    let alias_eligible = burrata_providers::artist_alias_lookup::enabled()
         && aliases_missing
         && (track.provider == "spotify"
             || track.provider == "catalog"
@@ -111,7 +114,7 @@ pub(crate) async fn warm_upcoming_playback_identity(
     let identity_preparation = async {
         let alias_work = async {
             if alias_eligible {
-                let completed = crate::artist_alias_lookup::lookup(
+                let completed = burrata_providers::artist_alias_lookup::lookup(
                     acquisition,
                     track,
                     cancel.clone(),
@@ -121,7 +124,7 @@ pub(crate) async fn warm_upcoming_playback_identity(
                 .await
                 .is_ok();
                 completed
-                    && crate::artist_credit_aliases::cached_verified_playback_artist_aliases(
+                    && burrata_providers::artist_credit_aliases::cached_verified_playback_artist_aliases(
                         store, track,
                     )
                     .has_verified_credit_sets()
@@ -135,7 +138,7 @@ pub(crate) async fn warm_upcoming_playback_identity(
                     acquisition
                         .prepare_catalog_duration_track(
                             track,
-                            crate::discogs_duration_orchestration::CatalogDurationPolicy {
+                            burrata_providers::discogs_duration_orchestration::CatalogDurationPolicy {
                                 matching_level: settings.matching_level,
                                 flexible_options: settings.flexible_matching,
                             },
@@ -159,7 +162,7 @@ pub(crate) async fn warm_upcoming_playback_identity(
 
 async fn finish_upcoming_preparation(
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: burrata_providers::playback_sources::PlaybackDeadline,
     raw_search: impl std::future::Future<Output = Result<usize, String>>,
     identity_preparation: impl std::future::Future<Output = ()>,
 ) -> Result<usize, String> {
@@ -171,7 +174,7 @@ async fn finish_upcoming_preparation(
     }
     let result = tokio::select! {
         biased;
-        _=crate::playback_sources::wait_for_cancellation(cancel.clone())=>return Err("Cancelled".into()),
+        _=burrata_providers::playback_sources::wait_for_cancellation(cancel.clone())=>return Err("Cancelled".into()),
         _=tokio::time::sleep_until(deadline.instant())=>return Err("Playback candidate preparation deadline expired".into()),
         result=async { let (raw,())=tokio::join!(raw_search,identity_preparation);raw }=>result,
     };
@@ -204,16 +207,16 @@ fn configured_preparation_window_seconds() -> f64 {
 
 fn startup_deadline(request_started: Instant, first_audio_seen: bool) -> Instant {
     if first_audio_seen {
-        Instant::now() + crate::playback_sources::PLAYBACK_RESOLUTION_DEADLINE
+        Instant::now() + burrata_providers::playback_sources::PLAYBACK_RESOLUTION_DEADLINE
     } else {
-        request_started + crate::playback_sources::PLAYBACK_RESOLUTION_DEADLINE
+        request_started + burrata_providers::playback_sources::PLAYBACK_RESOLUTION_DEADLINE
     }
 }
 fn steady_buffering_deadline(buffering_started: Instant) -> Instant {
     buffering_started + STEADY_BUFFERING_RECOVERY_DELAY
 }
 fn operation_deadline(operation_started: Instant) -> Instant {
-    operation_started + crate::playback_sources::PLAYBACK_RESOLUTION_DEADLINE
+    operation_started + burrata_providers::playback_sources::PLAYBACK_RESOLUTION_DEADLINE
 }
 fn ready_seek_watchdog_deadline(status: &str, operation_started: Instant) -> Option<Instant> {
     (status != "paused").then(|| operation_deadline(operation_started))
@@ -401,9 +404,9 @@ struct PendingNativeSource {
     source_generation: u64,
     request_track: Track,
     explicit_source: bool,
-    matching_level: crate::recording_match::MatchLevel,
+    matching_level: burrata_providers::recording_match::MatchLevel,
     expires_at: Instant,
-    resolved: crate::playback_sources::ResolvedSource,
+    resolved: burrata_providers::playback_sources::ResolvedSource,
 }
 
 fn pending_source_owner_matches(
@@ -448,20 +451,20 @@ fn native_handoff_track_identity_matches(expected: &Track, actual: &Track) -> bo
 }
 
 fn resolved_match_level(
-    resolved: &crate::playback_sources::ResolvedSource,
-) -> Option<crate::recording_match::MatchLevel> {
+    resolved: &burrata_providers::playback_sources::ResolvedSource,
+) -> Option<burrata_providers::recording_match::MatchLevel> {
     let value = resolved.quality.get("matchLevel")?.as_str()?;
     match value {
-        "exact" => Some(crate::recording_match::MatchLevel::Exact),
-        "balanced" => Some(crate::recording_match::MatchLevel::Balanced),
-        "flexible" => Some(crate::recording_match::MatchLevel::Flexible),
+        "exact" => Some(burrata_providers::recording_match::MatchLevel::Exact),
+        "balanced" => Some(burrata_providers::recording_match::MatchLevel::Balanced),
+        "flexible" => Some(burrata_providers::recording_match::MatchLevel::Flexible),
         _ => None,
     }
 }
 
 fn pending_source_policy_matches(
     source: &PendingNativeSource,
-    current: crate::recording_match::MatchLevel,
+    current: burrata_providers::recording_match::MatchLevel,
 ) -> bool {
     source.matching_level == current && resolved_match_level(&source.resolved) == Some(current)
 }
@@ -537,8 +540,9 @@ fn exact_handoff_youtube_id<'a>(
         && target_position.is_finite()
         && target_position >= 0.0
         && target_position < duration
-        && crate::acquisition::youtube_video_id(&track.source_url).as_deref() == Some(id)
-        && crate::acquisition::youtube_video_id(&candidate.url).as_deref() == Some(id))
+        && burrata_providers::acquisition::youtube_video_id(&track.source_url).as_deref()
+            == Some(id)
+        && burrata_providers::acquisition::youtube_video_id(&candidate.url).as_deref() == Some(id))
     .then_some(id)
 }
 
@@ -554,12 +558,14 @@ fn attach_search_chapters(track: &Track, candidate: &mut Candidate, duration: Op
         || track.provider_id != video_id
         || candidate.provider != "youtube"
         || candidate.id.strip_prefix("youtube:") != Some(video_id)
-        || crate::acquisition::youtube_video_id(&track.source_url).as_deref() != Some(video_id)
-        || crate::acquisition::youtube_video_id(&candidate.url).as_deref() != Some(video_id)
+        || burrata_providers::acquisition::youtube_video_id(&track.source_url).as_deref()
+            != Some(video_id)
+        || burrata_providers::acquisition::youtube_video_id(&candidate.url).as_deref()
+            != Some(video_id)
         || candidate.chapters.as_ref().is_some_and(|chapters| {
             chapters.iter().any(|chapter| {
                 !chapter.title.trim().is_empty()
-                    && !crate::models::is_placeholder_chapter_title(&chapter.title)
+                    && !burrata_core::models::is_placeholder_chapter_title(&chapter.title)
             })
         })
     {
@@ -582,7 +588,7 @@ fn attach_search_chapters(track: &Track, candidate: &mut Candidate, duration: Op
                 || id.len() > 128
                 || title.is_empty()
                 || title.len() > 512
-                || crate::models::is_placeholder_chapter_title(title)
+                || burrata_core::models::is_placeholder_chapter_title(title)
                 || !start.is_finite()
                 || !end.is_finite()
                 || start < 0.
@@ -622,13 +628,14 @@ pub struct PlayingTrackIdentification {
     pub note: String,
     pub timing_anchor: Option<RecognitionTimingAnchor>,
     #[serde(skip)]
-    pub(crate) detection_metadata: Option<crate::radio::RadioTrackMetadata>,
+    pub detection_metadata: Option<burrata_providers::radio::RadioTrackMetadata>,
     #[serde(skip)]
-    pub(crate) captured_audio_interval: Option<(f64, f64)>,
+    pub captured_audio_interval: Option<(f64, f64)>,
     #[serde(skip)]
-    pub(crate) detection_source_identity: Option<crate::playing_track_detections::SourceIdentity>,
+    pub detection_source_identity:
+        Option<burrata_providers::playing_track_detections::SourceIdentity>,
     #[serde(skip)]
-    pub(crate) detection_source_epoch: Option<u64>,
+    pub detection_source_epoch: Option<u64>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, PartialEq)]
@@ -656,11 +663,11 @@ struct PersistedSessionKey {
     finished: bool,
 }
 
-type BufferedAudioLease = crate::webview_audio_transport::RegisteredNativeAudioLease;
+type BufferedAudioLease = Arc<dyn crate::host::BufferedAudioLease>;
 
 struct Preloaded {
     buffered_audio: Option<BufferedAudioLease>,
-    preparation_trace: Option<crate::playback_sources::SourceTrace>,
+    preparation_trace: Option<burrata_providers::playback_sources::SourceTrace>,
     generation: u64,
     index: usize,
     entry: String,
@@ -1012,8 +1019,8 @@ struct State {
     last_source_failure: Option<Value>,
     last_skipped_track_failure: Option<Value>,
     failure_attempt_generation: Option<u64>,
-    playback_startup_evidence: crate::playback_failure::PlaybackStartupEvidence,
-    failure_provider_attempts: Vec<crate::playback_failure::ProviderAttemptSummary>,
+    playback_startup_evidence: burrata_core::playback_failure::PlaybackStartupEvidence,
+    failure_provider_attempts: Vec<burrata_core::playback_failure::ProviderAttemptSummary>,
     recent_track_failures: Vec<Value>,
     handoff_id: Option<String>,
     pause_when_ready: bool,
@@ -1137,7 +1144,7 @@ impl Default for State {
             pending_seek_generation: None,
             seek_watchdog_epoch: 0,
             recovery: 0,
-            startup_budget: crate::playback_sources::PLAYBACK_RESOLUTION_DEADLINE,
+            startup_budget: burrata_providers::playback_sources::PLAYBACK_RESOLUTION_DEADLINE,
             recovery_deadline: None,
             recovered_audio_since: None,
             healthy_output_since: None,
@@ -1199,7 +1206,7 @@ impl State {
     }
     fn hydrate_selected_chapter_for_start(&mut self) -> Option<Track> {
         let mut track = self.track()?.clone();
-        if crate::chapter_hydration::hydrate_chapter_range(&mut track).is_ok()
+        if burrata_providers::chapter_hydration::hydrate_chapter_range(&mut track).is_ok()
             && track.provenance["chapter"].is_object()
         {
             self.queue[self.index].playback_range = track.playback_range.clone();
@@ -1254,7 +1261,7 @@ impl State {
             .filter(|info| info.generation == self.generation)
             .map_or(Value::Null, NextPreparationInfo::to_value);
         value["failure"] = if self.status == "failed" {
-            let mut failure = crate::playback_failure::classify(&self.message);
+            let mut failure = burrata_core::playback_failure::classify(&self.message);
             if self.failure_attempt_generation == Some(self.generation) {
                 failure.provider_attempts = self
                     .failure_provider_attempts
@@ -1289,7 +1296,9 @@ impl State {
                         .cloned()
                         .or_else(|| {
                             let video_id = (candidate.provider == "youtube")
-                                .then(|| crate::acquisition::youtube_video_id(&candidate.url))
+                                .then(|| {
+                                    burrata_providers::acquisition::youtube_video_id(&candidate.url)
+                                })
                                 .flatten()?;
                             (candidate.id.strip_prefix("youtube:") == Some(video_id.as_str()))
                                 .then(|| format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"))
@@ -1420,7 +1429,7 @@ impl State {
             .and_then(|c| c.chapters.as_ref())
             .and_then(|cs| {
                 cs.iter()
-                    .find(|c| !crate::models::is_placeholder_chapter_title(&c.title)
+                    .find(|c| !burrata_core::models::is_placeholder_chapter_title(&c.title)
                         && c.start_seconds <= self.position && c.end_seconds > self.position)
             })
             .map(|c| json!({"title":c.title,"startSeconds":c.start_seconds,"endSeconds":c.end_seconds}))
@@ -1566,7 +1575,7 @@ struct ResolvedActivationProof {
 }
 
 fn resolved_activation_proof(
-    resolved: Option<&crate::playback_sources::ResolvedSource>,
+    resolved: Option<&burrata_providers::playback_sources::ResolvedSource>,
 ) -> Result<Option<ResolvedActivationProof>, String> {
     let Some(resolved) = resolved.filter(|resolved| {
         matches!(
@@ -1595,7 +1604,7 @@ fn validate_activation_track(
     resolved: Option<&ResolvedActivationProof>,
 ) -> Result<(), String> {
     if track.provider == "chapter" || track.provenance["chapter"].is_object() {
-        crate::chapter_hydration::hydrate_chapter_range(&mut track.clone())?;
+        burrata_providers::chapter_hydration::hydrate_chapter_range(&mut track.clone())?;
     }
     if track.id.trim().is_empty() || track.title.trim().is_empty() {
         return Err("Track identity or title is missing".into());
@@ -1955,8 +1964,8 @@ fn persist_playback_state<E>(
 }
 
 struct Inner {
-    ctx: Arc<dyn crate::app_context::AppContext>,
-    events: Arc<dyn crate::app_context::EventSink>,
+    host: Arc<dyn crate::host::EngineHost>,
+    events: Arc<dyn burrata_core::event_sink::EventSink>,
     store: Arc<Store>,
     acquisition: Arc<AcquisitionManager>,
     history: Arc<PlaybackHistory>,
@@ -2223,7 +2232,10 @@ fn gapless_completion_diagnostic(
     from_generation: u64,
     to_generation: u64,
     position: f64,
-) -> Option<(Value, crate::playback_diagnostics::NativeDiagnosticMoment)> {
+) -> Option<(
+    Value,
+    burrata_providers::playback_diagnostics::NativeDiagnosticMoment,
+)> {
     if state.generation != from_generation
         || !matches!(state.status.as_str(), "playing" | "paused")
         || !position.is_finite()
@@ -2245,9 +2257,9 @@ fn gapless_completion_diagnostic(
     Some((
         snapshot,
         if whole_recording {
-            crate::playback_diagnostics::NativeDiagnosticMoment::CleanEof
+            burrata_providers::playback_diagnostics::NativeDiagnosticMoment::CleanEof
         } else {
-            crate::playback_diagnostics::NativeDiagnosticMoment::OutputEnded
+            burrata_providers::playback_diagnostics::NativeDiagnosticMoment::OutputEnded
         },
     ))
 }
@@ -2263,7 +2275,7 @@ struct CurrentPlayableCodec {
 }
 
 fn current_file_is_ogg_opus(
-    asset: &crate::models::LocalAsset,
+    asset: &burrata_core::models::LocalAsset,
     probed: &CurrentPlayableCodec,
 ) -> bool {
     asset.final_codec.eq_ignore_ascii_case("opus")
@@ -2276,7 +2288,7 @@ fn current_file_is_ogg_opus(
 
 fn native_opus_decode_preprobe_eligible(
     source: &crate::native_output::AudioSource,
-    asset: &crate::models::LocalAsset,
+    asset: &burrata_core::models::LocalAsset,
     mode: crate::loudness::NormalizationMode,
     range: crate::loudness::AudioRange,
 ) -> bool {
@@ -2292,7 +2304,7 @@ fn native_opus_decode_preprobe_eligible(
 
 fn native_opus_decode_policy_eligible(
     source: &crate::native_output::AudioSource,
-    asset: &crate::models::LocalAsset,
+    asset: &burrata_core::models::LocalAsset,
     probed: &CurrentPlayableCodec,
     mode: crate::loudness::NormalizationMode,
     range: crate::loudness::AudioRange,
@@ -2303,7 +2315,7 @@ fn native_opus_decode_policy_eligible(
 
 fn apply_native_opus_decode_policy(
     source: &mut crate::native_output::AudioSource,
-    asset: &crate::models::LocalAsset,
+    asset: &burrata_core::models::LocalAsset,
     decoder_fingerprint: String,
 ) {
     let codec = asset.final_codec.clone();
@@ -2319,16 +2331,18 @@ fn apply_native_opus_decode_policy(
 }
 
 async fn probe_current_playable_codec(
-    store: &crate::storage::Store,
-    asset: &crate::models::LocalAsset,
+    store: &burrata_store::storage::Store,
+    asset: &burrata_core::models::LocalAsset,
 ) -> Option<CurrentPlayableCodec> {
     let current = store.get_asset_by_id(&asset.id).ok().flatten()?;
     if current.path != asset.path || current.hash != asset.hash {
         return None;
     }
     let settings = store.settings().ok()?;
-    let mut command =
-        tokio::process::Command::new(crate::tools::executable(&settings.ffprobe_path, "ffprobe"));
+    let mut command = tokio::process::Command::new(burrata_providers::tools::executable(
+        &settings.ffprobe_path,
+        "ffprobe",
+    ));
     command
         .args([
             "-v",
@@ -2341,7 +2355,7 @@ async fn probe_current_playable_codec(
             "json",
         ])
         .arg(&asset.path);
-    crate::tools::configure_no_console_tokio(&mut command);
+    burrata_providers::tools::configure_no_console_tokio(&mut command);
     let output = crate::opus_decoder_capability::bounded_command_output(
         &mut command,
         4096,
@@ -2364,7 +2378,7 @@ async fn probe_current_playable_codec(
 }
 
 async fn set_registered_native_opus_decode_policy(
-    store: &crate::storage::Store,
+    store: &burrata_store::storage::Store,
     source: &mut crate::native_output::AudioSource,
     mode: crate::loudness::NormalizationMode,
     range: crate::loudness::AudioRange,
@@ -2419,8 +2433,8 @@ async fn migrate_only_if_pending(
 
 impl PlaybackService {
     pub fn new(
-        ctx: Arc<dyn crate::app_context::AppContext>,
-        event_sink: Arc<dyn crate::app_context::EventSink>,
+        host: Arc<dyn crate::host::EngineHost>,
+        event_sink: Arc<dyn burrata_core::event_sink::EventSink>,
         store: Arc<Store>,
         acquisition: Arc<AcquisitionManager>,
         history: Arc<PlaybackHistory>,
@@ -2463,7 +2477,7 @@ impl PlaybackService {
         }));
         let service = Arc::new(Self {
             inner: Arc::new(Inner {
-                ctx,
+                host,
                 events: event_sink,
                 observed_analysis,
                 store,
@@ -2487,7 +2501,7 @@ impl PlaybackService {
             }),
         });
         let weak = Arc::downgrade(&service);
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             while persistence_requests.changed().await.is_ok() {
                 persistence_requests.borrow_and_update();
                 let Some(service) = weak.upgrade() else { break };
@@ -2497,14 +2511,14 @@ impl PlaybackService {
             }
         });
         let weak = Arc::downgrade(&service);
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             while let Some(event) = events.recv().await {
                 let Some(service) = weak.upgrade() else { break };
                 service.output_event(event).await;
             }
         });
         let weak = Arc::downgrade(&service);
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             while let Some(event) = radio_rx.recv().await {
                 let Some(service) = weak.upgrade() else { break };
                 service.radio_event(event);
@@ -2600,7 +2614,9 @@ impl PlaybackService {
                 .inner
                 .store
                 .playback_settings()
-                .map(|settings| crate::tools::executable(&settings.ffmpeg_path, "ffmpeg"))
+                .map(|settings| {
+                    burrata_providers::tools::executable(&settings.ffmpeg_path, "ffmpeg")
+                })
                 .unwrap_or_else(|_| "ffmpeg".into()),
             headers: vec![],
             decoder_hint: None,
@@ -2936,7 +2952,7 @@ impl PlaybackService {
         {
             return;
         }
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             let _ = memo
                 .prepare_local_tags(store, resource.clone(), cancel)
                 .await;
@@ -2951,7 +2967,7 @@ impl PlaybackService {
     ) {
         let store = self.inner.store.clone();
         let memo = self.inner.loudness_verification.clone();
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             let _ = memo.verify_and_remember(store, resource, cancel).await;
         });
     }
@@ -3533,7 +3549,7 @@ impl PlaybackService {
     /// Release unresolved CENC source leases owned by superseded requests.
     /// A new playback generation or pause/stop invalidation should call this
     /// alongside cancellation of resolver and WebView transport work.
-    pub(crate) fn cancel_pending_native_sources_older_than(&self, generation: u64) -> usize {
+    pub fn cancel_pending_native_sources_older_than(&self, generation: u64) -> usize {
         self.inner
             .pending_native_sources
             .lock()
@@ -3542,7 +3558,7 @@ impl PlaybackService {
     }
 
     /// Provider-session changes invalidate every pending resolved source.
-    pub(crate) fn cancel_all_pending_native_sources(&self) -> usize {
+    pub fn cancel_all_pending_native_sources(&self) -> usize {
         self.inner
             .pending_native_sources
             .lock()
@@ -3599,11 +3615,11 @@ impl PlaybackService {
 
     /// Serialize a background file replacement with playback ownership. A new
     /// play request cannot acquire this recording between this check and commit.
-    pub(crate) fn commit_background_upgrade(
+    pub fn commit_background_upgrade(
         &self,
-        asset: &crate::models::LocalAsset,
-        disposition: &crate::models::ReplacementDisposition,
-    ) -> Result<crate::models::LocalAsset, String> {
+        asset: &burrata_core::models::LocalAsset,
+        disposition: &burrata_core::models::ReplacementDisposition,
+    ) -> Result<burrata_core::models::LocalAsset, String> {
         let state = self
             .inner
             .state
@@ -3628,7 +3644,7 @@ impl PlaybackService {
             None => Ok(false),
         }
     }
-    pub(crate) fn recording_in_use(&self, recording_id: &str) -> Result<bool, String> {
+    pub fn recording_in_use(&self, recording_id: &str) -> Result<bool, String> {
         let state = self
             .inner
             .state
@@ -3805,7 +3821,7 @@ impl PlaybackService {
         };
         let tap = self.inner.output.tap();
         let (rate, channels, pcm) =
-            tauri::async_runtime::spawn_blocking(move || tap.capture_pcm(generation, 3.0))
+            burrata_core::rt::spawn_blocking(move || tap.capture_pcm(generation, 3.0))
                 .await
                 .map_err(|_| "Native output probe failed")??;
         let state = self
@@ -3880,9 +3896,7 @@ impl PlaybackService {
             })
     }
 
-    pub(crate) fn observed_analysis_manager(
-        &self,
-    ) -> Arc<crate::observed_analysis::ObservedAnalysis> {
+    pub fn observed_analysis_manager(&self) -> Arc<crate::observed_analysis::ObservedAnalysis> {
         self.inner.observed_analysis.clone()
     }
 
@@ -3912,7 +3926,7 @@ impl PlaybackService {
     }
     /// A bounded queued command has at most 500 tracks; capture all occurrence IDs
     /// atomically rather than accidentally truncating its receipt to a 200-row page.
-    pub(crate) fn queued_playback_acceptance(&self) -> Value {
+    pub fn queued_playback_acceptance(&self) -> Value {
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         json!({"queuedOperationId":state.queued_operation_id,"queueRevision":state.queue_revision,"queueEntryIds":state.entries,"generation":state.generation,"trackIds":state.queue.iter().map(|t|t.id.as_str()).collect::<Vec<_>>()})
     }
@@ -3920,12 +3934,12 @@ impl PlaybackService {
     /// Keep a CENC-capable resolved source in Rust and return only a short-lived
     /// opaque handle to the UI. Dropping expired/evicted source records releases
     /// their relay leases and key material.
-    pub(crate) fn register_native_resolved_source(
+    pub fn register_native_resolved_source(
         self: &Arc<Self>,
         source_generation: u64,
         track: &Track,
         explicit_source: bool,
-        resolved: crate::playback_sources::ResolvedSource,
+        resolved: burrata_providers::playback_sources::ResolvedSource,
     ) -> Result<String, String> {
         let candidate = resolved
             .candidate
@@ -3978,7 +3992,7 @@ impl PlaybackService {
         let weak = Arc::downgrade(self);
         let expiry_handle = handle.clone();
         let expiry_generation = source_generation;
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             tokio::time::sleep(PENDING_NATIVE_SOURCE_TTL).await;
             let Some(service) = weak.upgrade() else {
                 return;
@@ -4012,7 +4026,7 @@ impl PlaybackService {
             // including muted output and source recovery. Observe while holding
             // the state lock so concurrent publications cannot reopen the gate
             // using an older paused snapshot.
-            crate::source_preparation::observe_playback_status(&s.status);
+            burrata_providers::source_preparation::observe_playback_status(&s.status);
             let include_queue = s.published_queue_revision != Some(s.queue_revision);
             let revision = s.queue_revision;
             let mut lite = s.snapshot(self.native_enabled(), false);
@@ -4026,10 +4040,10 @@ impl PlaybackService {
                 include_queue,
             )
         };
-        if self.native_enabled() && crate::playback_diagnostics::is_enabled() {
-            crate::playback_diagnostics::record_native_snapshot(
+        if self.native_enabled() && burrata_providers::playback_diagnostics::is_enabled() {
+            burrata_providers::playback_diagnostics::record_native_snapshot(
                 &full,
-                crate::playback_diagnostics::NativeDiagnosticMoment::Snapshot,
+                burrata_providers::playback_diagnostics::NativeDiagnosticMoment::Snapshot,
             );
         }
         self.inner.updates.send_replace(lite);
@@ -4109,7 +4123,7 @@ impl PlaybackService {
     fn watch_ready_seek(&self, generation: u64, epoch: u64, deadline: Instant) {
         let service = self.clone();
         let updates = self.subscribe();
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             let state_service = service.clone();
             if wait_for_ready_seek_audio(updates, generation, epoch, deadline, move || {
                 let state = state_service
@@ -4141,10 +4155,10 @@ impl PlaybackService {
     pub async fn execute(&self, command: Value) -> Result<Value, String> {
         self.execute_checked(command, None, None, None).await
     }
-    pub(crate) fn queued_playback_epoch(&self) -> u64 {
+    pub fn queued_playback_epoch(&self) -> u64 {
         self.inner.state.lock().unwrap().queued_intent_epoch
     }
-    pub(crate) async fn execute_guarded_committed(
+    pub async fn execute_guarded_committed(
         &self,
         command: Value,
         expected_epoch: u64,
@@ -4799,7 +4813,7 @@ impl PlaybackService {
                 {
                     return Err("Unsupported playback sort field".into());
                 }
-                let collator = crate::track_sort_text::collator()?;
+                let collator = burrata_store::track_sort_text::collator()?;
                 self.change(|state| sort_upcoming(state, field, direction == "desc", collator));
             }
             "next" | "previous" => {
@@ -5003,7 +5017,7 @@ impl PlaybackService {
     async fn validate_activation_track(
         &self,
         track: Track,
-        resolved: Option<&crate::playback_sources::ResolvedSource>,
+        resolved: Option<&burrata_providers::playback_sources::ResolvedSource>,
     ) -> Result<(), String> {
         let proof = resolved_activation_proof(resolved)?;
         // Network-only rows need only the in-memory identity check. Avoid a
@@ -5039,7 +5053,7 @@ impl PlaybackService {
     }
     fn start_with_resolved_source(
         &self,
-        resolved: crate::playback_sources::ResolvedSource,
+        resolved: burrata_providers::playback_sources::ResolvedSource,
         position: f64,
         pause_when_ready: bool,
     ) {
@@ -5059,7 +5073,7 @@ impl PlaybackService {
         position: f64,
         resume: bool,
         pause_when_ready: bool,
-        resolved_source: Option<crate::playback_sources::ResolvedSource>,
+        resolved_source: Option<burrata_providers::playback_sources::ResolvedSource>,
         startup_deadline: Option<Instant>,
     ) {
         let startup_budget = self
@@ -5067,7 +5081,7 @@ impl PlaybackService {
             .store
             .playback_settings()
             .map(|settings| settings.playback_startup_timeout())
-            .unwrap_or(crate::playback_sources::PLAYBACK_RESOLUTION_DEADLINE);
+            .unwrap_or(burrata_providers::playback_sources::PLAYBACK_RESOLUTION_DEADLINE);
         let position = if self
             .inner
             .state
@@ -5187,7 +5201,7 @@ impl PlaybackService {
                 .flatten()
         };
         let track = if let Some(selected) = preview_candidate {
-            crate::playback_sources::selected_preview_track(&track, selected)
+            burrata_providers::playback_sources::selected_preview_track(&track, selected)
         } else {
             self.track_with_registered_chapter_asset(&track)
         };
@@ -5198,7 +5212,7 @@ impl PlaybackService {
         let first_pcm_claimed = Arc::new(AtomicBool::new(false));
         self.watch_startup_deadline(g, startup_deadline, rx.clone(), first_pcm_claimed.clone());
         let service = self.clone();
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             let activation = if service.current(g) && !*rx.borrow() {
                 service
                     .validate_activation_track(track.clone(), resolved_source.as_ref())
@@ -5251,7 +5265,7 @@ impl PlaybackService {
                     };
                     let strict_recording_verification =
                         !service.inner.state.lock().unwrap().explicit_source;
-                    let deadline = crate::playback_sources::PlaybackDeadline::at(
+                    let deadline = burrata_providers::playback_sources::PlaybackDeadline::at(
                         tokio::time::Instant::from_std(startup_deadline),
                     );
                     let replace_source =
@@ -5289,13 +5303,16 @@ impl PlaybackService {
                         let failed_candidates = excluded
                             .into_iter()
                             .map(|(provider, id)| {
-                                crate::playback_sources::FailedPlaybackCandidate { provider, id }
+                                burrata_providers::playback_sources::FailedPlaybackCandidate {
+                                    provider,
+                                    id,
+                                }
                             })
                             .collect::<Vec<_>>();
                         // One refresh has failed. Spend the final recovery
                         // extraction on another verified source, excluding the
                         // failed ID, rather than repeating that ID indefinitely.
-                        crate::playback_sources::resolve_with_trace_context_excluding_until_attempt_limit(
+                        burrata_providers::playback_sources::resolve_with_trace_context_excluding_until_attempt_limit(
                             &service.inner.store, &service.inner.acquisition, &track, None,
                             rx.clone(), operation_id, seek_operation_id, None,
                             &failed_candidates, deadline, 1,
@@ -5310,7 +5327,7 @@ impl PlaybackService {
                                 _ = tokio::time::sleep(backoff) => {}
                             }
                         }
-                        crate::playback_sources::recover_with_trace_context_until(
+                        burrata_providers::playback_sources::recover_with_trace_context_until(
                             &service.inner.store,
                             &service.inner.acquisition,
                             &track,
@@ -5357,7 +5374,7 @@ impl PlaybackService {
                             first_pcm_claimed.clone(),
                         );
                     }
-                    let crate::playback_sources::ResolvedSource {
+                    let burrata_providers::playback_sources::ResolvedSource {
                         mut source,
                         mut candidate,
                         quality,
@@ -5445,7 +5462,7 @@ impl PlaybackService {
                                 &track,
                                 candidate.as_ref(),
                                 &mut source,
-                                crate::playback_sources::PlaybackDeadline::at(
+                                burrata_providers::playback_sources::PlaybackDeadline::at(
                                     tokio::time::Instant::from_std(startup_deadline),
                                 ),
                                 rx.clone(),
@@ -5479,7 +5496,7 @@ impl PlaybackService {
                             let now = chrono::Utc::now().to_rfc3339();
                             if let Some(queued) = s.queue.get_mut(index) {
                                 if queued.id == track.id
-                                    && crate::youtube_autoplay_metadata::fill_track(
+                                    && burrata_providers::youtube_autoplay_metadata::fill_track(
                                         queued,
                                         resolved_candidate,
                                         &now,
@@ -5493,7 +5510,7 @@ impl PlaybackService {
                             }
                         }
                         let decoder_diagnostic =
-                            crate::playback_diagnostics::is_enabled().then(|| {
+                            burrata_providers::playback_diagnostics::is_enabled().then(|| {
                                 NativeDecoderDiagnosticContext {
                                     resolution_id: uuid::Uuid::new_v4().to_string(),
                                     native_operation_id: s.operation_id.clone(),
@@ -5576,8 +5593,8 @@ impl PlaybackService {
                     }
                     if let Some(autoplay_candidate) = autoplay_metadata_candidate {
                         let store = service.inner.store.clone();
-                        tauri::async_runtime::spawn_blocking(move || {
-                            crate::youtube_autoplay_metadata::update_saved_row(
+                        burrata_core::rt::spawn_blocking(move || {
+                            burrata_providers::youtube_autoplay_metadata::update_saved_row(
                                 &store,
                                 &autoplay_candidate,
                             );
@@ -5603,9 +5620,9 @@ impl PlaybackService {
                     {
                         let enriched_service = service.clone();
                         let track = track.clone();
-                        tauri::async_runtime::spawn(async move {
+                        burrata_core::rt::spawn(async move {
                             if let Some(candidate) =
-                                crate::playback_sources::enrich_candidate_chapters(
+                                burrata_providers::playback_sources::enrich_candidate_chapters(
                                     &track, candidate, &settings, rx,
                                 )
                                 .await
@@ -5639,7 +5656,7 @@ impl PlaybackService {
     ) {
         let deadline_service = self.clone();
         let mut startup_updates = self.subscribe();
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             let ready = async {
                 loop {
                     let finished = {
@@ -5676,7 +5693,7 @@ impl PlaybackService {
         track: &Track,
         candidate: Option<&Candidate>,
         source: &mut crate::native_output::AudioSource,
-        deadline: crate::playback_sources::PlaybackDeadline,
+        deadline: burrata_providers::playback_sources::PlaybackDeadline,
         cancel: watch::Receiver<bool>,
     ) -> Option<BufferedAudioLease> {
         // The pinned relay connects directly. Honor an explicitly configured
@@ -5693,21 +5710,19 @@ impl PlaybackService {
             return None;
         }
         let candidate = candidate?.clone();
-        let transport = crate::app_context::with_app_state(self.inner.ctx.as_ref(), |state| {
-            state.webview_audio_transport.clone()
-        })?;
+        let transport = self.inner.host.native_audio_transport()?;
         let store = self.inner.store.clone();
         let acquisition = self.inner.acquisition.clone();
         let track = track.clone();
         let refresh_track = track.clone();
-        let refresh: crate::webview_audio_transport::NativeSourceRefresh =
-            Arc::new(move |deadline, cancel| {
-                let store = store.clone();
-                let acquisition = acquisition.clone();
-                let track = refresh_track.clone();
-                let candidate = candidate.clone();
-                Box::pin(async move {
-                    let refreshed = crate::playback_sources::recover_with_trace_context_until(
+        let refresh: crate::host::NativeSourceRefresh = Arc::new(move |deadline, cancel| {
+            let store = store.clone();
+            let acquisition = acquisition.clone();
+            let track = refresh_track.clone();
+            let candidate = candidate.clone();
+            Box::pin(async move {
+                let refreshed =
+                    burrata_providers::playback_sources::recover_with_trace_context_until(
                         &store,
                         &acquisition,
                         &track,
@@ -5721,15 +5736,15 @@ impl PlaybackService {
                         true,
                     )
                     .await?;
-                    if !refreshed.candidate.as_ref().is_some_and(|fresh| {
-                        fresh.provider == candidate.provider && fresh.id == candidate.id
-                    }) {
-                        return Err("The refreshed stream changed recording identity".into());
-                    }
-                    Ok(refreshed.source)
-                })
-            });
-        let deadline = crate::playback_sources::PlaybackDeadline::at(
+                if !refreshed.candidate.as_ref().is_some_and(|fresh| {
+                    fresh.provider == candidate.provider && fresh.id == candidate.id
+                }) {
+                    return Err("The refreshed stream changed recording identity".into());
+                }
+                Ok(refreshed.source)
+            })
+        });
+        let deadline = burrata_providers::playback_sources::PlaybackDeadline::at(
             deadline
                 .instant()
                 .min(tokio::time::Instant::now() + Duration::from_millis(750)),
@@ -5751,7 +5766,7 @@ impl PlaybackService {
         track: &Track,
         selected: Option<Candidate>,
         cancel: watch::Receiver<bool>,
-    ) -> Result<crate::playback_sources::ResolvedSource, String> {
+    ) -> Result<burrata_providers::playback_sources::ResolvedSource, String> {
         if !self.current(g) {
             return Err("Cancelled".into());
         }
@@ -5775,7 +5790,7 @@ impl PlaybackService {
             )
         };
         if bypass_local {
-            return crate::playback_sources::resolve_remote_after_local_failure(
+            return burrata_providers::playback_sources::resolve_remote_after_local_failure(
                 &self.inner.store,
                 &self.inner.acquisition,
                 track,
@@ -5783,9 +5798,9 @@ impl PlaybackService {
                 operation_id,
                 seek_operation_id,
                 None,
-                crate::playback_sources::PlaybackDeadline::at(tokio::time::Instant::from_std(
-                    deadline,
-                )),
+                burrata_providers::playback_sources::PlaybackDeadline::at(
+                    tokio::time::Instant::from_std(deadline),
+                ),
             )
             .await;
         }
@@ -5793,7 +5808,7 @@ impl PlaybackService {
         // local assets, so downloaded recordings never need an online lookup.
         let provider_attempts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let playback_startup_evidence = Arc::new(Mutex::new(
-            crate::playback_failure::PlaybackStartupEvidence::default(),
+            burrata_core::playback_failure::PlaybackStartupEvidence::default(),
         ));
         let failed_sources = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let (excluded, startup) = {
@@ -5804,31 +5819,38 @@ impl PlaybackService {
             let startup = (state.first_audio_ms.is_none()
                 && state.seek_requested.is_none()
                 && state.recovery == 0)
-                .then(|| crate::playback_sources::NativeStartupResolution {
-                    generation: g,
-                    rescue: state.startup_source_rescue,
-                    recorded_acquisition_attempted: state.recorded_acquisition_attempted.clone(),
-                    primary_deadline: state.startup_primary_deadline.clone(),
-                });
+                .then(
+                    || burrata_providers::playback_sources::NativeStartupResolution {
+                        generation: g,
+                        rescue: state.startup_source_rescue,
+                        recorded_acquisition_attempted: state
+                            .recorded_acquisition_attempted
+                            .clone(),
+                        primary_deadline: state.startup_primary_deadline.clone(),
+                    },
+                );
             (startup_rescue_exclusions(&state), startup)
         };
-        let result = crate::playback_sources::resolve_excluding_with_failure_collectors(
-            &self.inner.store,
-            &self.inner.acquisition,
-            track,
-            selected,
-            cancel,
-            operation_id,
-            seek_operation_id,
-            None,
-            &excluded,
-            crate::playback_sources::PlaybackDeadline::at(tokio::time::Instant::from_std(deadline)),
-            provider_attempts.clone(),
-            failed_sources.clone(),
-            playback_startup_evidence.clone(),
-            startup,
-        )
-        .await;
+        let result =
+            burrata_providers::playback_sources::resolve_excluding_with_failure_collectors(
+                &self.inner.store,
+                &self.inner.acquisition,
+                track,
+                selected,
+                cancel,
+                operation_id,
+                seek_operation_id,
+                None,
+                &excluded,
+                burrata_providers::playback_sources::PlaybackDeadline::at(
+                    tokio::time::Instant::from_std(deadline),
+                ),
+                provider_attempts.clone(),
+                failed_sources.clone(),
+                playback_startup_evidence.clone(),
+                startup,
+            )
+            .await;
         if let Ok(evidence) = playback_startup_evidence.lock() {
             if evidence.attempted || evidence.missing_download || evidence.verified_stream {
                 if let Ok(mut state) = self.inner.state.lock() {
@@ -5880,7 +5902,7 @@ impl PlaybackService {
     /// chapter-specific excerpt has since been saved, prefer that registered asset.
     fn track_with_registered_chapter_asset(&self, track: &Track) -> Track {
         let mut track = track.clone();
-        if crate::chapter_hydration::hydrate_chapter_range(&mut track).is_err()
+        if burrata_providers::chapter_hydration::hydrate_chapter_range(&mut track).is_err()
             || track.provider != "chapter"
             || track.playback_range.is_none()
         {
@@ -5936,7 +5958,7 @@ impl PlaybackService {
         let service = self.clone();
         let deadline = steady_buffering_deadline(buffering_started);
         let updates = service.inner.updates.subscribe();
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             let watch_service = service.clone();
             let expired_owned_buffer =
                 wait_for_steady_buffering_deadline(updates, deadline, move || {
@@ -6023,7 +6045,7 @@ impl PlaybackService {
                 let deadline = if s.first_audio_ms.is_none() {
                     s.request_started + budget
                 } else {
-                    Instant::now() + budget.max(crate::playback_policy::RECOVERY_BUDGET)
+                    Instant::now() + budget.max(burrata_core::playback_policy::RECOVERY_BUDGET)
                 };
                 s.recovery_deadline.get_or_insert(deadline);
                 s.recovered_audio_since = None;
@@ -6162,7 +6184,8 @@ impl PlaybackService {
                 to_generation,
                 position,
             } => {
-                if !self.native_enabled() || !crate::playback_diagnostics::is_enabled() {
+                if !self.native_enabled() || !burrata_providers::playback_diagnostics::is_enabled()
+                {
                     return;
                 }
                 let observation = {
@@ -6170,7 +6193,9 @@ impl PlaybackService {
                     gapless_completion_diagnostic(&state, from_generation, to_generation, position)
                 };
                 if let Some((snapshot, moment)) = observation {
-                    crate::playback_diagnostics::record_native_snapshot(&snapshot, moment);
+                    burrata_providers::playback_diagnostics::record_native_snapshot(
+                        &snapshot, moment,
+                    );
                 }
             }
             OutputEvent::CrossfadeStarted {
@@ -6405,12 +6430,12 @@ impl PlaybackService {
                         snapshot["chapter"] = lite;
                     }
                 });
-                if self.native_enabled() && crate::playback_diagnostics::is_enabled() {
+                if self.native_enabled() && burrata_providers::playback_diagnostics::is_enabled() {
                     let snapshot = self.inner.updates.borrow();
                     if snapshot["generation"].as_u64() == Some(generation) {
-                        crate::playback_diagnostics::record_native_snapshot(
+                        burrata_providers::playback_diagnostics::record_native_snapshot(
                             &snapshot,
-                            crate::playback_diagnostics::NativeDiagnosticMoment::Progress,
+                            burrata_providers::playback_diagnostics::NativeDiagnosticMoment::Progress,
                         );
                     }
                 }
@@ -6473,7 +6498,7 @@ impl PlaybackService {
                         (
                             ended_prematurely(&s),
                             (self.native_enabled()
-                                && crate::playback_diagnostics::is_enabled()
+                                && burrata_providers::playback_diagnostics::is_enabled()
                                 && s.generation == generation)
                                 .then(|| s.snapshot(true, false)),
                             seek_ended_without_audio(&s, generation),
@@ -6481,9 +6506,9 @@ impl PlaybackService {
                     };
                     if premature {
                         if let Some(eof_snapshot) = eof_snapshot {
-                            crate::playback_diagnostics::record_native_snapshot(
+                            burrata_providers::playback_diagnostics::record_native_snapshot(
                                 &eof_snapshot,
-                                crate::playback_diagnostics::NativeDiagnosticMoment::PrematureEof,
+                                burrata_providers::playback_diagnostics::NativeDiagnosticMoment::PrematureEof,
                             );
                         }
                         self.recover_failure(
@@ -6504,7 +6529,7 @@ impl PlaybackService {
                         };
                         if let Some(duration) = duration {
                             let tap = self.inner.output.tap();
-                            let _ = tauri::async_runtime::spawn_blocking(move || {
+                            let _ = burrata_core::rt::spawn_blocking(move || {
                                 tap.mark_verified_end(generation, duration)
                             })
                             .await;
@@ -6517,16 +6542,17 @@ impl PlaybackService {
                             if !finish_clean_eof(&mut state, generation, seek_without_audio) {
                                 return;
                             }
-                            (self.native_enabled() && crate::playback_diagnostics::is_enabled())
-                                .then(|| state.snapshot(true, false))
+                            (self.native_enabled()
+                                && burrata_providers::playback_diagnostics::is_enabled())
+                            .then(|| state.snapshot(true, false))
                         };
                         if let Some(eof_snapshot) = eof_snapshot {
-                            crate::playback_diagnostics::record_native_snapshot(
+                            burrata_providers::playback_diagnostics::record_native_snapshot(
                                 &eof_snapshot,
                                 if duration.is_some() {
-                                    crate::playback_diagnostics::NativeDiagnosticMoment::CleanEof
+                                    burrata_providers::playback_diagnostics::NativeDiagnosticMoment::CleanEof
                                 } else {
-                                    crate::playback_diagnostics::NativeDiagnosticMoment::OutputEnded
+                                    burrata_providers::playback_diagnostics::NativeDiagnosticMoment::OutputEnded
                                 },
                             );
                         }
@@ -6600,7 +6626,7 @@ impl PlaybackService {
                         Some("decoder"),
                     );
                 }
-                if message == crate::playback_policy::INCOMPLETE_HTTP_AUDIO {
+                if message == burrata_core::playback_policy::INCOMPLETE_HTTP_AUDIO {
                     let paused_candidate = {
                         let mut s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
                         if s.generation == generation && s.status == "paused" {
@@ -6628,7 +6654,7 @@ impl PlaybackService {
     /// An already audible overlap keeps its latched configuration.
     pub fn crossfade_settings_changed(&self) {
         let service = self.clone();
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             let _command = service.inner.commands.lock().await;
             let invalidated = {
                 let mut state = service
@@ -6669,7 +6695,7 @@ impl PlaybackService {
     fn watch_preload_startup(&self, generation: u64, deadline: Instant) {
         let service = self.clone();
         let mut updates = self.subscribe();
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             let wait = async {
                 loop {
                     {
@@ -6750,7 +6776,7 @@ impl PlaybackService {
             .store
             .playback_settings()
             .map(|settings| settings.playback_startup_timeout())
-            .unwrap_or(crate::playback_sources::PLAYBACK_RESOLUTION_DEADLINE);
+            .unwrap_or(burrata_providers::playback_sources::PLAYBACK_RESOLUTION_DEADLINE);
         let started = tokio::time::Instant::now();
         let startup_deadline = started + startup_budget;
         // Soft selection can keep the current track audible briefly. Leave
@@ -6795,7 +6821,7 @@ impl PlaybackService {
         self.prepare_next();
 
         let service = self.clone();
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             tokio::time::sleep_until(soft_deadline).await;
             service.fallback_manual_fade(&claimed).await;
         });
@@ -6911,10 +6937,13 @@ impl PlaybackService {
         let service = self.clone();
         let window_seconds = configured_preparation_window_seconds();
         let operation_id = format!("preparation:{}", uuid::Uuid::new_v4());
-        let trace =
-            crate::playback_sources::SourceTrace::new(Some(operation_id.clone()), None, None);
-        tauri::async_runtime::spawn(async move {
-            let span = crate::playback_sources::TraceSpan::begin(
+        let trace = burrata_providers::playback_sources::SourceTrace::new(
+            Some(operation_id.clone()),
+            None,
+            None,
+        );
+        burrata_core::rt::spawn(async move {
+            let span = burrata_providers::playback_sources::TraceSpan::begin(
                 trace.clone(),
                 "other",
                 "next_preparation_start",
@@ -6962,7 +6991,7 @@ impl PlaybackService {
                 let _ = finish_preload_resolution(
                     &mut state,
                     &owner,
-                    Err::<crate::playback_sources::ResolvedSource, _>(error),
+                    Err::<burrata_providers::playback_sources::ResolvedSource, _>(error),
                 );
                 span.finish("failed");
                 return;
@@ -6970,8 +6999,8 @@ impl PlaybackService {
             if let Some(following) = following {
                 let store = service.inner.store.clone();
                 let cancel = cancel.clone();
-                tauri::async_runtime::spawn(async move {
-                    crate::playback_sources::warm_following_release_metadata(
+                burrata_core::rt::spawn(async move {
+                    burrata_providers::playback_sources::warm_following_release_metadata(
                         &store, &following, cancel,
                     )
                     .await;
@@ -6998,7 +7027,7 @@ impl PlaybackService {
                 let (discovery_stop, discovery_cancel) = watch::channel(false);
                 stop_discovery = Some(discovery_stop.clone());
                 let discovery_stop_for_owner = discovery_stop.clone();
-                tauri::async_runtime::spawn(async move {
+                burrata_core::rt::spawn(async move {
                     let discovery = async {
                         let settings = background_service.inner.store.playback_settings()?;
                         let mut providers = vec![settings.preferred_streaming_source.clone()];
@@ -7014,8 +7043,8 @@ impl PlaybackService {
                             &settings,
                             &providers,
                             discovery_cancel.clone(),
-                            crate::playback_sources::PlaybackDeadline::after(
-                                crate::playback_sources::NEXT_SOURCE_DISCOVERY_BUDGET,
+                            burrata_providers::playback_sources::PlaybackDeadline::after(
+                                burrata_providers::playback_sources::NEXT_SOURCE_DISCOVERY_BUDGET,
                             ),
                             &background_trace,
                         )
@@ -7023,7 +7052,7 @@ impl PlaybackService {
                     };
                     let result = tokio::select! {
                         biased;
-                        _ = crate::playback_sources::wait_for_cancellation(background_owner_cancel) => {
+                        _ = burrata_providers::playback_sources::wait_for_cancellation(background_owner_cancel) => {
                             discovery_stop_for_owner.send_replace(true);
                             Err("Cancelled".into())
                         },
@@ -7034,7 +7063,7 @@ impl PlaybackService {
                         "other",
                         json!({
                             "preparationKind":"candidate_search_only",
-                            "budgetMs":crate::playback_sources::NEXT_SOURCE_DISCOVERY_BUDGET.as_millis(),
+                            "budgetMs":burrata_providers::playback_sources::NEXT_SOURCE_DISCOVERY_BUDGET.as_millis(),
                             "ok":result.is_ok(),"resultCount":result.ok(),
                         }),
                     );
@@ -7044,7 +7073,7 @@ impl PlaybackService {
                     "other",
                     json!({
                         "preparationKind":"candidate_search_only",
-                        "budgetMs":crate::playback_sources::NEXT_SOURCE_DISCOVERY_BUDGET.as_millis(),
+                        "budgetMs":burrata_providers::playback_sources::NEXT_SOURCE_DISCOVERY_BUDGET.as_millis(),
                     }),
                 );
             }
@@ -7068,7 +7097,7 @@ impl PlaybackService {
                 }
                 tokio::select! {
                     biased;
-                    _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => {
+                    _ = burrata_providers::playback_sources::wait_for_cancellation(cancel.clone()) => {
                         span.finish("cancelled"); return;
                     },
                     changed = updates.changed() => {
@@ -7106,7 +7135,7 @@ impl PlaybackService {
                     )
             };
             let handoff = preparation.deadline();
-            let mut resolved = crate::playback_sources::resolve_for_preload_until(
+            let mut resolved = burrata_providers::playback_sources::resolve_for_preload_until(
                 &service.inner.store,
                 &service.inner.acquisition,
                 &track,
@@ -7118,7 +7147,10 @@ impl PlaybackService {
             .await;
             let resolved_ok = resolved.is_ok();
             let failure_reason = resolved.as_ref().err().map(|error| {
-                crate::playback::safe_failure_text(error.lines().next().unwrap_or_default(), 160)
+                crate::failure_text::safe_failure_text(
+                    error.lines().next().unwrap_or_default(),
+                    160,
+                )
             });
             trace.event(
                 "next_preparation_resolve_end",
@@ -7169,7 +7201,7 @@ impl PlaybackService {
                             &track,
                             resolved.candidate.as_ref(),
                             &mut resolved.source,
-                            crate::playback_sources::PlaybackDeadline::at(handoff),
+                            burrata_providers::playback_sources::PlaybackDeadline::at(handoff),
                             cancel.clone(),
                         )
                         .await
@@ -7206,7 +7238,7 @@ impl PlaybackService {
                 if let Some(claimed) = fallback {
                     // An early failure should advance the existing hard-start
                     // path without waiting out the remainder of the soft window.
-                    tauri::async_runtime::spawn(async move {
+                    burrata_core::rt::spawn(async move {
                         service.fallback_manual_fade(&claimed).await;
                     });
                 }
@@ -7432,7 +7464,8 @@ impl PlaybackService {
             let index = s.index;
             let now = chrono::Utc::now().to_rfc3339();
             if let Some(queued) = s.queue.get_mut(index) {
-                if crate::youtube_autoplay_metadata::fill_track(queued, resolved, &now) {
+                if burrata_providers::youtube_autoplay_metadata::fill_track(queued, resolved, &now)
+                {
                     filled_candidate = Some(resolved.clone());
                 }
             }
@@ -7463,8 +7496,8 @@ impl PlaybackService {
         }
         if let Some(filled) = filled_candidate {
             let store = self.inner.store.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                crate::youtube_autoplay_metadata::update_saved_row(&store, &filled);
+            burrata_core::rt::spawn_blocking(move || {
+                burrata_providers::youtube_autoplay_metadata::update_saved_row(&store, &filled);
             });
         }
         true
@@ -7492,9 +7525,8 @@ impl PlaybackService {
             url.to_owned()
         };
         let service = self.clone();
-        tauri::async_runtime::spawn(async move {
-            let Ok(path) = crate::cache_artwork_with(service.inner.ctx.as_ref(), url.clone()).await
-            else {
+        burrata_core::rt::spawn(async move {
+            let Ok(path) = service.inner.host.cache_artwork(url.clone()).await else {
                 return;
             };
             let mut state = service.inner.state.lock().unwrap();
@@ -7529,7 +7561,7 @@ impl PlaybackService {
         if let Some((session, track, chapter, provider)) = data {
             let store = self.inner.store.clone();
             let history = self.inner.history.clone();
-            tauri::async_runtime::spawn_blocking(move || {
+            burrata_core::rt::spawn_blocking(move || {
                 let _ = history.record_enriched(
                     &store,
                     &session,
@@ -7648,7 +7680,7 @@ impl PlaybackService {
     pub async fn identify_radio(
         &self,
         station_id: &str,
-    ) -> Result<crate::radio::RadioMetadata, String> {
+    ) -> Result<burrata_providers::radio::RadioMetadata, String> {
         self.identify_radio_for(station_id, None).await
     }
 
@@ -7656,7 +7688,7 @@ impl PlaybackService {
         &self,
         station_id: &str,
         caller_id: Option<String>,
-    ) -> Result<crate::radio::RadioMetadata, String> {
+    ) -> Result<burrata_providers::radio::RadioMetadata, String> {
         let (generation, station, session) = {
             let state = self.inner.state.lock().unwrap();
             let station = state
@@ -7692,7 +7724,7 @@ impl PlaybackService {
         let worker = tokio::spawn(async move {
             let _job = job;
             let _cleanup = cleanup;
-            let work = crate::radio::recognize_played_samples_progressively_manual(
+            let work = burrata_providers::radio::recognize_played_samples_progressively_manual(
                 &worker_station,
                 cancelled.clone(),
                 move |seconds| {
@@ -7710,7 +7742,7 @@ impl PlaybackService {
                         if *cancelled.borrow() {
                             return Err("Audio identification was cancelled".into());
                         }
-                        tauri::async_runtime::spawn_blocking(move || {
+                        burrata_core::rt::spawn_blocking(move || {
                             let _cleanup = cleanup;
                             tap.capture_wav(generation, &path, seconds)?;
                             Ok::<_, String>(path)
@@ -7792,7 +7824,7 @@ impl PlaybackService {
             let track = crate::playback_history::radio_song_track(&station, metadata);
             history.insert(0,json!({"id":uuid::Uuid::new_v4().to_string(),"track":track.clone(),"playedAt":now,"stationName":station.name}));
         }
-        crate::radio::record_played_radio_identification(
+        burrata_providers::radio::record_played_radio_identification(
             &station.id,
             generation,
             metadata.as_ref(),
@@ -7803,7 +7835,7 @@ impl PlaybackService {
             metadata: metadata.clone(),
             history,
         });
-        Ok(crate::radio::RadioMetadata {
+        Ok(burrata_providers::radio::RadioMetadata {
             station_id: station.id,
             now_playing: metadata,
             seconds_remaining: None,
@@ -7949,7 +7981,7 @@ impl PlaybackService {
         let detection_asset_id = active_local_asset_id.clone();
         let detection_resource = tokio::task::spawn_blocking(move || {
             let verified_local_hash =
-                if crate::playing_track_detections::requires_verified_local_hash(
+                if burrata_providers::playing_track_detections::requires_verified_local_hash(
                     &detection_track,
                     detection_identity.as_ref(),
                     detection_asset_id.is_some(),
@@ -7958,7 +7990,7 @@ impl PlaybackService {
                         .as_deref()
                         .or(detection_track.asset_id.as_deref())
                         .and_then(|asset_id| {
-                            crate::playing_track_detections::verified_local_asset_hash(
+                            burrata_providers::playing_track_detections::verified_local_asset_hash(
                                 detection_store.as_ref(),
                                 asset_id,
                             )
@@ -7966,7 +7998,7 @@ impl PlaybackService {
                 } else {
                     None
                 };
-            crate::playing_track_detections::DetectionResourceKey::for_playback_source(
+            burrata_providers::playing_track_detections::DetectionResourceKey::for_playback_source(
                 &detection_track,
                 detection_identity.as_ref(),
                 verified_local_hash.as_deref(),
@@ -8004,7 +8036,7 @@ impl PlaybackService {
                 let capture_cleanup = recognition_cleanup.clone();
                 let capture_path = capture_path.clone();
                 let tap = tap.clone();
-                let capture = tauri::async_runtime::spawn_blocking(move || {
+                let capture = burrata_core::rt::spawn_blocking(move || {
                     let _cleanup = capture_cleanup;
                     let timing = tap.capture_wav_with_timing(generation, &capture_path, seconds)?;
                     Ok::<_, String>((capture_path, timing))
@@ -8016,12 +8048,13 @@ impl PlaybackService {
                 }
                 last_attempt = Some(std::time::Instant::now());
                 let (capture, timing) = capture;
-                let identified = crate::radio::recognize_captured_sample_with_offset_cancellable(
-                    &station,
-                    &capture,
-                    recognition_cancelled.clone(),
-                )
-                .await?;
+                let identified =
+                    burrata_providers::radio::recognize_captured_sample_with_offset_cancellable(
+                        &station,
+                        &capture,
+                        recognition_cancelled.clone(),
+                    )
+                    .await?;
                 if identified.is_some() {
                     return Ok(identified.map(|identified| (identified, timing)));
                 }
@@ -8061,7 +8094,7 @@ impl PlaybackService {
             Complete(
                 Result<
                     Option<(
-                        crate::radio::SongRecRecognition,
+                        burrata_providers::radio::SongRecRecognition,
                         crate::pcm_tap::PcmCaptureTiming,
                     )>,
                     String,
@@ -8184,7 +8217,7 @@ impl PlaybackService {
                     &chapter,
                 )
             {
-                let _ = crate::playing_track_detections::record_if_enabled(
+                let _ = burrata_providers::playing_track_detections::record_if_enabled(
                     self.inner.store.as_ref(),
                     resource,
                     metadata,
@@ -8346,7 +8379,7 @@ impl PlaybackService {
                 "repeat" => json!({"action":"repeat","mode":mode.unwrap_or_else(||"off".into())}),
                 "openUri" => {
                     let raw = mode.ok_or("Source URL missing")?;
-                    crate::acquisition::validate_source_url(&raw, "direct")?;
+                    burrata_providers::acquisition::validate_source_url(&raw, "direct")?;
                     let track = Track {
                         id: format!("uri:{}", uuid::Uuid::new_v4()),
                         provider: if raw.contains("soundcloud.com") {
@@ -8397,12 +8430,12 @@ fn positive(value: Option<&Value>, default: f64) -> Result<f64, String> {
 }
 fn playback_position_value(value: Option<&Value>, default: f64) -> Result<f64, String> {
     let seconds = positive(value, default)?;
-    crate::playback_policy::position_duration(seconds)?;
+    burrata_core::playback_policy::position_duration(seconds)?;
     Ok(seconds)
 }
 fn radio_now_playing_snapshot_value(
-    station: &crate::radio::RadioStation,
-    metadata: &crate::radio::RadioTrackMetadata,
+    station: &burrata_providers::radio::RadioStation,
+    metadata: &burrata_providers::radio::RadioTrackMetadata,
 ) -> Value {
     let track = crate::playback_history::radio_song_track(station, metadata);
     let id = track.id.clone();
@@ -8421,7 +8454,7 @@ fn update_radio_queue_occurrence(
     current_occurrence_id: &mut Option<String>,
     session_id: &str,
     station: &RadioStation,
-    metadata: Option<&crate::radio::RadioTrackMetadata>,
+    metadata: Option<&burrata_providers::radio::RadioTrackMetadata>,
 ) -> Option<String> {
     let Some(metadata) = metadata.filter(|item| !item.title.trim().is_empty()) else {
         return current_occurrence_id.clone();
@@ -8457,7 +8490,10 @@ fn update_radio_queue_occurrence(
     *current_occurrence_id = Some(occurrence_id.clone());
     Some(occurrence_id)
 }
-fn same_radio_song(current: &Value, identified: &crate::radio::RadioTrackMetadata) -> bool {
+fn same_radio_song(
+    current: &Value,
+    identified: &burrata_providers::radio::RadioTrackMetadata,
+) -> bool {
     let metadata = &current["metadata"];
     let normalize = |value: &str| {
         value
@@ -8503,13 +8539,16 @@ fn same_detection_candidate(current: Option<&Candidate>, expected: Option<&Candi
 fn native_detection_source_identity(
     active_local_asset_id: Option<&str>,
     candidate: Option<&Candidate>,
-) -> Option<crate::playing_track_detections::SourceIdentity> {
+) -> Option<burrata_providers::playing_track_detections::SourceIdentity> {
     if let Some(asset_id) = active_local_asset_id {
-        return crate::playing_track_detections::SourceIdentity::new("local", asset_id);
+        return burrata_providers::playing_track_detections::SourceIdentity::new("local", asset_id);
     }
     candidate.and_then(|candidate| {
-        crate::playing_track_detections::SourceIdentity::new(&candidate.provider, &candidate.id)
-            .map(|identity| identity.with_duration_seconds(candidate.duration_seconds))
+        burrata_providers::playing_track_detections::SourceIdentity::new(
+            &candidate.provider,
+            &candidate.id,
+        )
+        .map(|identity| identity.with_duration_seconds(candidate.duration_seconds))
     })
 }
 
@@ -9013,24 +9052,24 @@ fn track_sort_value(track: &Track, field: &str) -> Option<TrackSortValue> {
 }
 
 fn numeric_sort_value(value: &Value) -> Option<TrackSortValue> {
-    crate::track_sort_text::parse_sort_count(value).map(TrackSortValue::Number)
+    burrata_store::track_sort_text::parse_sort_count(value).map(TrackSortValue::Number)
 }
 
 fn date_sort_value(value: Option<&str>) -> Option<TrackSortValue> {
-    crate::track_sort_text::parse_sort_date(value?)
+    burrata_store::track_sort_text::parse_sort_date(value?)
         .map(|timestamp| TrackSortValue::Number(timestamp as f64))
 }
 
 fn camelot_sort_value(value: &str) -> Option<TrackSortValue> {
-    crate::track_sort_text::parse_sort_key(value)
+    burrata_store::track_sort_text::parse_sort_key(value)
         .map(|sort_value| TrackSortValue::Number(sort_value as f64))
 }
 
 /// A catalog ID that is not saved locally. When the Spotify lookup that would
 /// have supplied it is rate limited, say so instead of "not found".
-pub(crate) fn missing_track_error(id: &str) -> String {
+pub fn missing_track_error(id: &str) -> String {
     if id.starts_with("spotify:") {
-        if let Some(reason) = crate::remote_playlists::spotify_rate_limited_reason() {
+        if let Some(reason) = burrata_providers::remote_playlists::spotify_rate_limited_reason() {
             return format!("{reason}: {id}");
         }
     }
@@ -9038,13 +9077,15 @@ pub(crate) fn missing_track_error(id: &str) -> String {
 }
 
 fn should_skip_failed_track(message: &str) -> bool {
-    crate::playback_failure::should_skip_recording(&crate::playback_failure::classify(message))
+    burrata_core::playback_failure::should_skip_recording(
+        &burrata_core::playback_failure::classify(message),
+    )
 }
 
 // Called only after this occurrence has exhausted its available recovery. A
 // provider/network failure is not evidence that the next occurrence will fail.
 fn should_skip_exhausted_failure(message: &str) -> bool {
-    use crate::playback_failure::FailureCategory;
+    use burrata_core::playback_failure::FailureCategory;
     if matches!(
         message,
         "Local file is missing or has changed. Reconnect its folder or choose another file."
@@ -9053,7 +9094,7 @@ fn should_skip_exhausted_failure(message: &str) -> bool {
         return true;
     }
     !matches!(
-        crate::playback_failure::classify(message).category,
+        burrata_core::playback_failure::classify(message).category,
         FailureCategory::Cancelled | FailureCategory::Output | FailureCategory::Storage
     )
 }
@@ -9080,10 +9121,14 @@ fn bind_startup_rescue_generation(state: &mut State) {
 }
 
 fn record_startup_transition(state: &State, phase: &'static str) {
-    if !crate::playback_diagnostics::is_enabled() {
+    if !burrata_providers::playback_diagnostics::is_enabled() {
         return;
     }
-    let trace = crate::playback_sources::SourceTrace::new(state.operation_id.clone(), None, None);
+    let trace = burrata_providers::playback_sources::SourceTrace::new(
+        state.operation_id.clone(),
+        None,
+        None,
+    );
     trace.event(phase, state.track().map_or("other", |track| track.provider.as_str()), json!({
         "generation":state.generation,
         "elapsedMs":state.request_started.elapsed().as_millis(),
@@ -9093,12 +9138,12 @@ fn record_startup_transition(state: &State, phase: &'static str) {
 
 fn can_rescue_startup_source(
     state: &State,
-    settings: &crate::models::Settings,
+    settings: &burrata_core::models::Settings,
     message: &str,
     trigger: RecoveryTrigger,
 ) -> bool {
-    use crate::playback_failure::FailureCategory;
-    let failure = crate::playback_failure::classify(message);
+    use burrata_core::playback_failure::FailureCategory;
+    let failure = burrata_core::playback_failure::classify(message);
     trigger == RecoveryTrigger::SourceResolution
         && Instant::now() < state.request_started + state.startup_budget
         && !state.startup_source_rescue
@@ -9114,17 +9159,17 @@ fn can_rescue_startup_source(
         // An exhausted recording verdict (no results / every source rejected
         // as a different recording) would only repeat on another pass.
         // ...unless a provider's search did not finish, so it never had a chance.
-        && (!crate::playback_failure::should_skip_recording(&failure)
+        && (!burrata_core::playback_failure::should_skip_recording(&failure)
             || incomplete_provider_search(state))
         && state.track().is_some_and(|track| {
             track.provider != "radio"
                 && (track.local_path.is_none() || state.playback_startup_evidence.missing_download)
-                && !crate::playback_sources::source_resolution_is_pinned(track, false, settings, false)
+                && !burrata_providers::playback_sources::source_resolution_is_pinned(track, false, settings, false)
         })
 }
 
 fn incomplete_provider_search(state: &State) -> bool {
-    use crate::playback_failure::{FailureCategory, ProviderAttemptPhase};
+    use burrata_core::playback_failure::{FailureCategory, ProviderAttemptPhase};
     state.failure_attempt_generation == Some(state.generation)
         && state.failure_provider_attempts.iter().any(|attempt| {
             attempt.phase == ProviderAttemptPhase::Search
@@ -9151,7 +9196,7 @@ fn remember_startup_failed_source(state: &mut State, provider: &str, id: &str) {
 
 fn startup_rescue_exclusions(
     state: &State,
-) -> Vec<crate::playback_sources::FailedPlaybackCandidate> {
+) -> Vec<burrata_providers::playback_sources::FailedPlaybackCandidate> {
     if !state.startup_source_rescue {
         return Vec::new();
     }
@@ -9166,7 +9211,7 @@ fn startup_rescue_exclusions(
                 && !id.chars().any(char::is_control)
         })
         .map(
-            |(provider, id)| crate::playback_sources::FailedPlaybackCandidate {
+            |(provider, id)| burrata_providers::playback_sources::FailedPlaybackCandidate {
                 provider: provider.clone(),
                 id: id.clone(),
             },
@@ -9237,21 +9282,22 @@ fn record_recovery_cause(state: &mut State, message: &str) {
     if causes.len() >= 4 {
         causes.remove(0);
     }
-    causes.push(json!(crate::playback_failure::classify(message)));
+    causes.push(json!(burrata_core::playback_failure::classify(message)));
 }
 
 fn can_bypass_failed_local(
     state: &State,
-    settings: &crate::models::Settings,
+    settings: &burrata_core::models::Settings,
     message: &str,
     trigger: RecoveryTrigger,
 ) -> bool {
     let Some(track) = state.track() else {
         return false;
     };
-    let failure = crate::playback_failure::classify(message);
+    let failure = burrata_core::playback_failure::classify(message);
     let lower = message.to_ascii_lowercase();
-    let per_file_access = failure.category == crate::playback_failure::FailureCategory::Storage
+    let per_file_access = failure.category
+        == burrata_core::playback_failure::FailureCategory::Storage
         && (lower.contains("permission denied") || lower.contains("local file"))
         && ![
             "disk full",
@@ -9267,15 +9313,19 @@ fn can_bypass_failed_local(
     let now = Instant::now();
     trigger == RecoveryTrigger::OutputFailed
         && !state.bypass_failed_local
-        && state.recovery < crate::playback_policy::MAX_RECOVERY_ATTEMPTS
+        && state.recovery < burrata_core::playback_policy::MAX_RECOVERY_ATTEMPTS
         && state.quality["sourceKind"] == "localAsset"
-        && crate::playback_sources::can_bypass_failed_local(track, state.explicit_source, settings)
+        && burrata_providers::playback_sources::can_bypass_failed_local(
+            track,
+            state.explicit_source,
+            settings,
+        )
         && !matches!(
             failure.category,
-            crate::playback_failure::FailureCategory::Cancelled
-                | crate::playback_failure::FailureCategory::Output
+            burrata_core::playback_failure::FailureCategory::Cancelled
+                | burrata_core::playback_failure::FailureCategory::Output
         )
-        && (failure.category != crate::playback_failure::FailureCategory::Storage
+        && (failure.category != burrata_core::playback_failure::FailureCategory::Storage
             || per_file_access)
         && state
             .recovery_deadline
@@ -9290,10 +9340,10 @@ fn can_retry_failed_stream(state: &State, message: &str) -> bool {
     can_retry_failed_stream_at_stage(state, message, false)
 }
 fn can_retry_failed_stream_at_stage(state: &State, message: &str, output_failed: bool) -> bool {
-    let failure = crate::playback_failure::classify(message);
+    let failure = burrata_core::playback_failure::classify(message);
     let decoder_terminated = output_failed
-        && failure.category == crate::playback_failure::FailureCategory::Output
-        && failure.scope == crate::playback_failure::FailureScope::Source;
+        && failure.category == burrata_core::playback_failure::FailureCategory::Output
+        && failure.scope == burrata_core::playback_failure::FailureScope::Source;
     let local_decoder =
         decoder_terminated && state.quality["sourceKind"].as_str() == Some("localAsset");
     let now = Instant::now();
@@ -9302,8 +9352,8 @@ fn can_retry_failed_stream_at_stage(state: &State, message: &str, output_failed:
         && failure.retryable
         && matches!(
             failure.scope,
-            crate::playback_failure::FailureScope::Source
-                | crate::playback_failure::FailureScope::Global
+            burrata_core::playback_failure::FailureScope::Source
+                | burrata_core::playback_failure::FailureScope::Global
         )
         && now < state.request_started + state.startup_budget;
     // A native HTTP failure can start a same-source refresh before first audio.
@@ -9317,15 +9367,15 @@ fn can_retry_failed_stream_at_stage(state: &State, message: &str, output_failed:
         && failure.retryable
         && matches!(
             failure.category,
-            crate::playback_failure::FailureCategory::Network
-                | crate::playback_failure::FailureCategory::RateLimited
-                | crate::playback_failure::FailureCategory::SourceAccess
-                | crate::playback_failure::FailureCategory::SourceUnavailable
+            burrata_core::playback_failure::FailureCategory::Network
+                | burrata_core::playback_failure::FailureCategory::RateLimited
+                | burrata_core::playback_failure::FailureCategory::SourceAccess
+                | burrata_core::playback_failure::FailureCategory::SourceUnavailable
         )
         && matches!(
             failure.scope,
-            crate::playback_failure::FailureScope::Source
-                | crate::playback_failure::FailureScope::Global
+            burrata_core::playback_failure::FailureScope::Source
+                | burrata_core::playback_failure::FailureScope::Global
         )
         && now < state.request_started + state.startup_budget
         && state
@@ -9351,8 +9401,8 @@ fn can_retry_failed_stream_at_stage(state: &State, message: &str, output_failed:
             .seek_requested
             .is_none_or(|started| Instant::now() < started + state.startup_budget)
         && (state.candidate.is_some() || state.station.is_some() || local_decoder)
-        && failure.category != crate::playback_failure::FailureCategory::Cancelled
-        && (failure.category != crate::playback_failure::FailureCategory::Output
+        && failure.category != burrata_core::playback_failure::FailureCategory::Cancelled
+        && (failure.category != burrata_core::playback_failure::FailureCategory::Output
             || decoder_terminated)
 }
 
@@ -9370,7 +9420,7 @@ fn deadline_failure_for_active_operation(
     match (state.status.as_str(), seek_epoch) {
         ("resolving" | "buffering", Some(_)) => Some("Playback seek timed out"),
         ("resolving", None) => Some("Playback startup timed out"),
-        ("buffering", None) => Some(crate::playback_failure::STARTUP_BUFFERING_TIMEOUT),
+        ("buffering", None) => Some(burrata_core::playback_failure::STARTUP_BUFFERING_TIMEOUT),
         _ => None,
     }
 }
@@ -9451,14 +9501,14 @@ fn failure_counts_as_native_transport_stall(trigger: RecoveryTrigger, message: &
     if trigger != RecoveryTrigger::OutputFailed {
         return false;
     }
-    let failure = crate::playback_failure::classify(message);
+    let failure = burrata_core::playback_failure::classify(message);
     failure.retryable
         && matches!(
             failure.category,
-            crate::playback_failure::FailureCategory::Network
-                | crate::playback_failure::FailureCategory::RateLimited
-                | crate::playback_failure::FailureCategory::SourceAccess
-                | crate::playback_failure::FailureCategory::SourceUnavailable
+            burrata_core::playback_failure::FailureCategory::Network
+                | burrata_core::playback_failure::FailureCategory::RateLimited
+                | burrata_core::playback_failure::FailureCategory::SourceAccess
+                | burrata_core::playback_failure::FailureCategory::SourceUnavailable
         )
 }
 
@@ -9511,7 +9561,7 @@ fn max_recovery_attempts(state: &State) -> u8 {
     {
         EXPLICIT_YOUTUBE_MAX_RECOVERY_ATTEMPTS
     } else {
-        crate::playback_policy::MAX_RECOVERY_ATTEMPTS
+        burrata_core::playback_policy::MAX_RECOVERY_ATTEMPTS
     }
 }
 
@@ -9527,23 +9577,25 @@ fn recovery_can_replace_source(
     attempt: u8,
     explicit: bool,
     track: &Track,
-    settings: &crate::models::Settings,
+    settings: &burrata_core::models::Settings,
 ) -> bool {
     if explicit_youtube_video(track) {
         return false;
     }
-    crate::playback_policy::recovery_step(
+    burrata_core::playback_policy::recovery_step(
         attempt,
         !explicit
-            && !crate::playback_sources::source_resolution_is_pinned(track, false, settings, true),
-    ) == crate::playback_policy::RecoveryStep::VerifiedAlternative
+            && !burrata_providers::playback_sources::source_resolution_is_pinned(
+                track, false, settings, true,
+            ),
+    ) == burrata_core::playback_policy::RecoveryStep::VerifiedAlternative
 }
 
 fn recovery_should_replace_source(
     attempt: u8,
     explicit: bool,
     track: &Track,
-    settings: &crate::models::Settings,
+    settings: &burrata_core::models::Settings,
     recurring_stall: bool,
     source_swaps: u8,
 ) -> bool {
@@ -9556,7 +9608,7 @@ fn recurring_stall_requires_terminal_failure(
     decision: RecurringStallDecision,
     track: &Track,
     explicit: bool,
-    settings: Option<&crate::models::Settings>,
+    settings: Option<&burrata_core::models::Settings>,
     is_radio: bool,
     seek_pending: bool,
 ) -> bool {
@@ -9694,7 +9746,7 @@ fn arm_native_stall_resume(state: &mut State, resumed_at: Instant, ready: bool) 
             + if state.first_audio_ms.is_some() {
                 state
                     .startup_budget
-                    .max(crate::playback_policy::RECOVERY_BUDGET)
+                    .max(burrata_core::playback_policy::RECOVERY_BUDGET)
             } else {
                 state.startup_budget
             }
@@ -9761,10 +9813,10 @@ fn record_native_decoder_diagnostic(
     outcome: Option<&str>,
     category: Option<&str>,
 ) {
-    if crate::playback_diagnostics::is_enabled() {
-        crate::playback_diagnostics::record_safe_event(native_decoder_diagnostic_payload(
-            context, phase, outcome, category,
-        ));
+    if burrata_providers::playback_diagnostics::is_enabled() {
+        burrata_providers::playback_diagnostics::record_safe_event(
+            native_decoder_diagnostic_payload(context, phase, outcome, category),
+        );
     }
 }
 
@@ -9865,7 +9917,7 @@ fn begin_operation(
 }
 
 fn startup_source_failure_snapshot(state: &State, track: &Track, error: &str) -> Value {
-    use crate::playback_failure::FailureCategory;
+    use burrata_core::playback_failure::FailureCategory;
     let mut snapshot = source_failure_snapshot(track, error);
     let evidence = state.playback_startup_evidence;
     if state.first_audio_ms.is_none() {
@@ -9878,7 +9930,7 @@ fn startup_source_failure_snapshot(state: &State, track: &Track, error: &str) ->
             snapshot["missingDownloadWithoutVerifiedSource"] = json!(
                 !evidence.verified_stream
                     && matches!(
-                        crate::playback_failure::classify(error).category,
+                        burrata_core::playback_failure::classify(error).category,
                         FailureCategory::NoMatch | FailureCategory::RecordingIdentityMismatch
                     )
             );
@@ -9893,7 +9945,7 @@ fn startup_snapshot_preserves_failure_policy_and_reports_missing_download_eviden
     let track = Track::default();
     let mut state = State::default();
     state.playback_startup_evidence.missing_download = true;
-    let no_match = crate::playback_sources::SOURCE_IDENTITY_REJECTED;
+    let no_match = burrata_providers::playback_sources::SOURCE_IDENTITY_REJECTED;
     let snapshot = startup_source_failure_snapshot(&state, &track, no_match);
     assert_eq!(snapshot["reason"], no_match);
     assert_eq!(snapshot["missingDownloadWithoutVerifiedSource"], true);
@@ -9914,11 +9966,11 @@ fn source_failure_snapshot(track: &Track, reason: &str) -> Value {
         "version": track.version.as_deref().map(|value| safe_failure_text(value, 120)),
         "durationSeconds": track.duration_seconds,
         "reason": safe_failure_text(reason, 250),
-        "playAnyway": crate::playback_sources::play_anyway_offer(&track.id),
+        "playAnyway": burrata_providers::playback_sources::play_anyway_offer(&track.id),
     })
 }
 
-pub(crate) fn safe_failure_identity(raw: &str) -> Option<String> {
+pub fn safe_failure_identity(raw: &str) -> Option<String> {
     let value = raw.trim();
     if value.is_empty()
         || value.len() > 200
@@ -9937,13 +9989,13 @@ pub(crate) fn safe_failure_identity(raw: &str) -> Option<String> {
     Some(value.to_owned())
 }
 
-pub(crate) const MAX_RECENT_TRACK_FAILURES: usize = 64;
+pub const MAX_RECENT_TRACK_FAILURES: usize = 64;
 
-pub(crate) fn track_failure_category(reason: &str) -> &'static str {
+pub fn track_failure_category(reason: &str) -> &'static str {
     match reason {
-        crate::playback_sources::SOURCE_NO_RESULTS => return "no_audio_results",
-        crate::playback_sources::SOURCE_IDENTITY_REJECTED
-        | crate::playback_sources::SOURCE_MISSING_DURATION => {
+        burrata_providers::playback_sources::SOURCE_NO_RESULTS => return "no_audio_results",
+        burrata_providers::playback_sources::SOURCE_IDENTITY_REJECTED
+        | burrata_providers::playback_sources::SOURCE_MISSING_DURATION => {
             return "recording_identity_unverified";
         }
         _ => {}
@@ -9965,7 +10017,7 @@ pub(crate) fn track_failure_category(reason: &str) -> &'static str {
     ) {
         "source_identity_mismatch"
     } else if message == "this source has no supported audio stream"
-        || reason == crate::playback_failure::SOULSEEK_DOWNLOAD_REQUIRED
+        || reason == burrata_core::playback_failure::SOULSEEK_DOWNLOAD_REQUIRED
     {
         "unsupported_audio_stream"
     } else {
@@ -10011,7 +10063,7 @@ fn record_track_failure(state: &mut State, generation: u64, reason: &str, outcom
     state.recent_track_failures.push(failure);
 }
 
-pub(crate) use burrata_engine::failure_text::safe_failure_text;
+pub use crate::failure_text::safe_failure_text;
 
 fn reset_failed_resume_diagnostics(state: &mut State) {
     state.recovery_deadline = None;
@@ -10040,11 +10092,11 @@ fn ended_prematurely(state: &State) -> bool {
         || (state.steady_http_stream
             && state.duration_verified
             && match state.end {
-                Some(end) => crate::playback_policy::chapter_ended_early(
+                Some(end) => burrata_core::playback_policy::chapter_ended_early(
                     state.offset + state.position,
                     end,
                 ),
-                None => crate::playback_policy::recording_ended_early(state.position, state.duration),
+                None => burrata_core::playback_policy::recording_ended_early(state.position, state.duration),
             })
 }
 
@@ -10086,13 +10138,13 @@ fn failed_track_next_index_exhausted(
     )
 }
 
-fn is_cropped_chapter_asset(track: &Track, asset: &crate::models::LocalAsset) -> bool {
+fn is_cropped_chapter_asset(track: &Track, asset: &burrata_core::models::LocalAsset) -> bool {
     track.provider == "chapter" && asset.track.id == track.id && asset.processing == "excerpt"
 }
 
 fn source_bounds_for_asset(
     track: &Track,
-    asset: Option<&crate::models::LocalAsset>,
+    asset: Option<&burrata_core::models::LocalAsset>,
 ) -> (f64, Option<f64>) {
     source_bounds_for_track(
         track,
@@ -10617,7 +10669,7 @@ mod tests {
             "ffmpeg exited with status exit status: 1: invalid data",
             true
         ));
-        state.recovery = crate::playback_policy::MAX_RECOVERY_ATTEMPTS;
+        state.recovery = burrata_core::playback_policy::MAX_RECOVERY_ATTEMPTS;
         assert!(!can_retry_failed_stream_at_stage(&state, message, true));
         state.recovery = 0;
         state.first_audio_ms = None;
@@ -10780,8 +10832,7 @@ mod tests {
     fn queue_structure_keeps_unplayable_future_occurrences_until_activation() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("queue-activation.sqlite"))
-                .unwrap();
+            crate::open_test_store(&directory.path().join("queue-activation.sqlite")).unwrap();
         let healthy = Track {
             id: "catalog:healthy".into(),
             provider: "catalog".into(),
@@ -10835,7 +10886,7 @@ mod tests {
         assert!(should_skip_exhausted_failure(&local_error));
         assert!(future_path.is_file());
 
-        let audition = crate::playback_sources::selected_preview_track(
+        let audition = burrata_providers::playback_sources::selected_preview_track(
             &stale_local,
             &Candidate {
                 id: "youtube:abcdefghijk".into(),
@@ -10864,7 +10915,7 @@ mod tests {
         let database = directory.path().join("preloaded-asset.sqlite");
         let path = directory.path().join("registered.wav");
         std::fs::write(&path, b"registered asset bytes").unwrap();
-        let store = crate::storage_open::open_store(&database).unwrap();
+        let store = crate::open_test_store(&database).unwrap();
         let track = Track {
             id: "catalog:asset-track".into(),
             provider: "catalog".into(),
@@ -10872,7 +10923,7 @@ mod tests {
             title: "Registered recording".into(),
             ..Default::default()
         };
-        let asset = crate::models::LocalAsset {
+        let asset = burrata_core::models::LocalAsset {
             id: "asset-preloaded".into(),
             recording_id: track.id.clone(),
             path: path.to_string_lossy().into_owned(),
@@ -10891,8 +10942,8 @@ mod tests {
             track: track.clone(),
         };
         store.save_asset(&asset).unwrap();
-        let resolved = crate::playback_sources::ResolvedSource {
-            origin: crate::playback_sources::ResolvedSourceOrigin::Existing,
+        let resolved = burrata_providers::playback_sources::ResolvedSource {
+            origin: burrata_providers::playback_sources::ResolvedSourceOrigin::Existing,
             source: crate::native_output::AudioSource {
                 input: asset.path.clone(),
                 ffmpeg: "ffmpeg".into(),
@@ -10946,14 +10997,14 @@ mod tests {
             ..Track::default()
         };
         assert!(
-            !crate::playing_track_detections::requires_verified_local_hash(
+            !burrata_providers::playing_track_detections::requires_verified_local_hash(
                 &catalog_track,
                 Some(&remote),
                 false,
             )
         );
         assert!(
-            crate::playing_track_detections::requires_verified_local_hash(
+            burrata_providers::playing_track_detections::requires_verified_local_hash(
                 &catalog_track,
                 Some(&local),
                 true,
@@ -10980,13 +11031,15 @@ mod tests {
         assert!(same_detection_candidate_identity(None, None));
     }
 
-    fn opus_decode_policy_fixture() -> (crate::native_output::AudioSource, crate::models::LocalAsset)
-    {
+    fn opus_decode_policy_fixture() -> (
+        crate::native_output::AudioSource,
+        burrata_core::models::LocalAsset,
+    ) {
         let track = Track {
             id: "track-opus".into(),
             ..Track::default()
         };
-        let asset = crate::models::LocalAsset {
+        let asset = burrata_core::models::LocalAsset {
             id: "asset-opus".into(),
             recording_id: track.id.clone(),
             path: "/music/test.opus".into(),
@@ -11135,7 +11188,7 @@ mod tests {
         let (snapshot, moment) = gapless_completion_diagnostic(&state, 7, 8, 12.0).unwrap();
         assert!(matches!(
             moment,
-            crate::playback_diagnostics::NativeDiagnosticMoment::CleanEof
+            burrata_providers::playback_diagnostics::NativeDiagnosticMoment::CleanEof
         ));
         assert_eq!(snapshot["generation"], 7);
         assert_eq!(snapshot["entryId"], "old-entry");
@@ -11153,13 +11206,13 @@ mod tests {
         state.offset = 6.0;
         assert!(matches!(
             gapless_completion_diagnostic(&state, 7, 8, 12.0).unwrap().1,
-            crate::playback_diagnostics::NativeDiagnosticMoment::OutputEnded
+            burrata_providers::playback_diagnostics::NativeDiagnosticMoment::OutputEnded
         ));
         state.offset = 0.0;
         state.end = Some(12.0);
         assert!(matches!(
             gapless_completion_diagnostic(&state, 7, 8, 12.0).unwrap().1,
-            crate::playback_diagnostics::NativeDiagnosticMoment::OutputEnded
+            burrata_providers::playback_diagnostics::NativeDiagnosticMoment::OutputEnded
         ));
         state.end = None;
         state.crossfade_transition = Some(NativeCrossfadeTransition {
@@ -11991,10 +12044,10 @@ mod tests {
             source_generation: generation,
             request_track: request_track.clone(),
             explicit_source: false,
-            matching_level: crate::recording_match::MatchLevel::Balanced,
+            matching_level: burrata_providers::recording_match::MatchLevel::Balanced,
             expires_at,
-            resolved: crate::playback_sources::ResolvedSource {
-                origin: crate::playback_sources::ResolvedSourceOrigin::Existing,
+            resolved: burrata_providers::playback_sources::ResolvedSource {
+                origin: burrata_providers::playback_sources::ResolvedSourceOrigin::Existing,
                 source: crate::native_output::AudioSource {
                     input: "http://127.0.0.1/fixture".into(),
                     ffmpeg: "ffmpeg".into(),
@@ -12126,8 +12179,8 @@ mod tests {
 
     #[test]
     fn native_handoff_rejects_missing_unknown_or_changed_matching_level() {
-        let make = |level: &str| crate::playback_sources::ResolvedSource {
-            origin: crate::playback_sources::ResolvedSourceOrigin::Existing,
+        let make = |level: &str| burrata_providers::playback_sources::ResolvedSource {
+            origin: burrata_providers::playback_sources::ResolvedSourceOrigin::Existing,
             source: crate::native_output::AudioSource {
                 input: String::new(),
                 ffmpeg: Default::default(),
@@ -12142,25 +12195,25 @@ mod tests {
         };
         assert_eq!(
             resolved_match_level(&make("exact")),
-            Some(crate::recording_match::MatchLevel::Exact)
+            Some(burrata_providers::recording_match::MatchLevel::Exact)
         );
         assert_eq!(
             resolved_match_level(&make("balanced")),
-            Some(crate::recording_match::MatchLevel::Balanced)
+            Some(burrata_providers::recording_match::MatchLevel::Balanced)
         );
         assert_eq!(
             resolved_match_level(&make("flexible")),
-            Some(crate::recording_match::MatchLevel::Flexible)
+            Some(burrata_providers::recording_match::MatchLevel::Flexible)
         );
         assert_eq!(resolved_match_level(&make("strict")), None);
         assert_eq!(resolved_match_level(&make("")), None);
         assert_eq!(
             resolved_match_level(&make("balanced")),
-            Some(crate::recording_match::MatchLevel::Balanced)
+            Some(burrata_providers::recording_match::MatchLevel::Balanced)
         );
         assert_ne!(
             resolved_match_level(&make("balanced")),
-            Some(crate::recording_match::MatchLevel::Exact)
+            Some(burrata_providers::recording_match::MatchLevel::Exact)
         );
         let source = pending_source_fixture(
             1,
@@ -12169,11 +12222,11 @@ mod tests {
         );
         assert!(pending_source_policy_matches(
             &source,
-            crate::recording_match::MatchLevel::Balanced
+            burrata_providers::recording_match::MatchLevel::Balanced
         ));
         assert!(!pending_source_policy_matches(
             &source,
-            crate::recording_match::MatchLevel::Exact
+            burrata_providers::recording_match::MatchLevel::Exact
         ));
     }
 
@@ -12209,7 +12262,7 @@ mod tests {
         assert!(exact_handoff_youtube_id(&track, &mismatched, 1800.0).is_none());
 
         let mut excerpt = track.clone();
-        excerpt.playback_range = Some(crate::models::PlaybackRange {
+        excerpt.playback_range = Some(burrata_core::models::PlaybackRange {
             parent_track_id: track.id.clone(),
             chapter_id: "excerpt".into(),
             source_url: track.source_url.clone(),
@@ -13015,10 +13068,10 @@ mod tests {
     #[test]
     fn native_queue_uses_shared_unicode_collation_equal_pairs() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/track-sort-conformance.json"
+            "../../../tests/fixtures/track-sort-conformance.json"
         ))
         .unwrap();
-        let collator = crate::track_sort_text::collator().unwrap();
+        let collator = burrata_store::track_sort_text::collator().unwrap();
         for pair in fixture["equalPairs"].as_array().unwrap() {
             assert_eq!(
                 collator.compare(pair[0].as_str().unwrap(), pair[1].as_str().unwrap()),
@@ -13032,7 +13085,7 @@ mod tests {
         let started = Instant::now();
         assert_eq!(
             steady_buffering_deadline(started),
-            started + crate::playback_policy::BUFFERING_GRACE
+            started + burrata_core::playback_policy::BUFFERING_GRACE
         );
         let mut state = State::default();
         state.generation = 42;
@@ -13553,7 +13606,7 @@ mod tests {
         assert_ne!(startup, seek);
         assert_ne!(startup, transition);
         assert_ne!(seek, transition);
-        let trace = crate::playback_sources::SourceTrace::new(
+        let trace = burrata_providers::playback_sources::SourceTrace::new(
             Some(startup.clone()),
             Some(seek.clone()),
             None,
@@ -13585,8 +13638,12 @@ mod tests {
             parse_operation_id(Some(&json!(explicit))).unwrap(),
             Some(explicit.clone())
         );
-        let payload = crate::playback_sources::SourceTrace::new(Some(explicit.clone()), None, None)
-            .payload("resolution_start", "youtube", json!({}));
+        let payload = burrata_providers::playback_sources::SourceTrace::new(
+            Some(explicit.clone()),
+            None,
+            None,
+        )
+        .payload("resolution_start", "youtube", json!({}));
         assert_eq!(payload["nativeOperationId"], explicit);
     }
 
@@ -13700,10 +13757,12 @@ mod tests {
 
     #[test]
     fn native_decoder_diagnostic_events_share_generation_and_operation_without_media_metadata() {
-        assert!(crate::playback_diagnostics::phase_is_allowed(
+        assert!(burrata_providers::playback_diagnostics::phase_is_allowed(
             "decoder_start"
         ));
-        assert!(crate::playback_diagnostics::phase_is_allowed("decoder_end"));
+        assert!(burrata_providers::playback_diagnostics::phase_is_allowed(
+            "decoder_end"
+        ));
         let context = NativeDecoderDiagnosticContext {
             resolution_id: uuid::Uuid::new_v4().to_string(),
             native_operation_id: Some("native-operation-123".into()),
@@ -14158,7 +14217,7 @@ mod tests {
             provider_id: "spotify:parent:chapter-1".into(),
             title: "Excerpt".into(),
             duration_seconds: Some(30.),
-            playback_range: Some(crate::models::PlaybackRange {
+            playback_range: Some(burrata_core::models::PlaybackRange {
                 parent_track_id: "spotify:parent".into(),
                 chapter_id: "chapter-1".into(),
                 source_url: "https://www.youtube.com/watch?v=abcdefghijk".into(),
@@ -14171,8 +14230,8 @@ mod tests {
         }
     }
 
-    fn chapter_asset(track: &Track, processing: &str) -> crate::models::LocalAsset {
-        crate::models::LocalAsset {
+    fn chapter_asset(track: &Track, processing: &str) -> burrata_core::models::LocalAsset {
+        burrata_core::models::LocalAsset {
             id: "asset-1".into(),
             recording_id: track.id.clone(),
             path: "/music/chapter.flac".into(),
@@ -14247,7 +14306,7 @@ mod tests {
         state.entries = ["p", "c", "a", "b", "d"].map(str::to_owned).to_vec();
         state.index = 1;
 
-        let collator = crate::track_sort_text::collator().unwrap();
+        let collator = burrata_store::track_sort_text::collator().unwrap();
         sort_upcoming(&mut state, "duration", false, collator);
 
         assert_eq!(state.queue[0].id, "played");
@@ -14259,7 +14318,7 @@ mod tests {
 
     #[test]
     fn native_sort_matches_shared_zero_unknown_rules_and_keeps_reported_count_zero() {
-        let collator = crate::track_sort_text::collator().unwrap();
+        let collator = burrata_store::track_sort_text::collator().unwrap();
         let zero_duration = Track {
             duration_seconds: Some(0.),
             ..Track::default()
@@ -14328,7 +14387,7 @@ mod tests {
         assert!(
             matches!(camelot_sort_value("A"), Some(TrackSortValue::Number(value)) if value == 18.)
         );
-        let collator = crate::track_sort_text::collator().unwrap();
+        let collator = burrata_store::track_sort_text::collator().unwrap();
         assert_eq!(
             collator.compare("Track 2", "Track 10"),
             std::cmp::Ordering::Less
@@ -14625,8 +14684,8 @@ mod tests {
             "Source identity changed during audio resolution; select it again",
             "Source identity changed during inspection; select it again",
             "This source has no supported audio stream",
-            crate::playback_sources::SOURCE_NO_RESULTS,
-            crate::playback_sources::SOURCE_IDENTITY_REJECTED,
+            burrata_providers::playback_sources::SOURCE_NO_RESULTS,
+            burrata_providers::playback_sources::SOURCE_IDENTITY_REJECTED,
         ] {
             state.failed_occurrence_ids.clear();
             assert_eq!(
@@ -14687,15 +14746,15 @@ mod tests {
     fn distinct_resolver_outcomes_advance_and_record_the_exact_failure_category() {
         for (reason, category) in [
             (
-                crate::playback_sources::SOURCE_NO_RESULTS,
+                burrata_providers::playback_sources::SOURCE_NO_RESULTS,
                 "no_audio_results",
             ),
             (
-                crate::playback_sources::SOURCE_IDENTITY_REJECTED,
+                burrata_providers::playback_sources::SOURCE_IDENTITY_REJECTED,
                 "recording_identity_unverified",
             ),
             (
-                crate::playback_sources::SOURCE_MISSING_DURATION,
+                burrata_providers::playback_sources::SOURCE_MISSING_DURATION,
                 "recording_identity_unverified",
             ),
         ] {
@@ -14739,7 +14798,7 @@ mod tests {
         );
         assert_eq!(
             deadline_failure_for_active_operation(&state, 7, None),
-            Some(crate::playback_failure::STARTUP_BUFFERING_TIMEOUT)
+            Some(burrata_core::playback_failure::STARTUP_BUFFERING_TIMEOUT)
         );
         assert_eq!(
             deadline_failure_for_active_operation(&state, 6, Some(3)),
@@ -14807,7 +14866,7 @@ mod tests {
         track.local_path = Some("/registered/broken.wav".into());
         state.queue = vec![track];
         state.quality = json!({"sourceKind":"localAsset"});
-        let settings = crate::models::Settings::default();
+        let settings = burrata_core::models::Settings::default();
         assert!(can_bypass_failed_local(
             &state,
             &settings,
@@ -15034,7 +15093,11 @@ mod tests {
             assert_eq!(failed_track_next_index(&mut state, 7, message), Err(()));
         }
         assert_eq!(
-            failed_track_next_index(&mut state, 7, crate::playback_sources::SOURCE_NO_RESULTS),
+            failed_track_next_index(
+                &mut state,
+                7,
+                burrata_providers::playback_sources::SOURCE_NO_RESULTS
+            ),
             Ok(Some(2)),
             "only an exhausted, track-specific no-match result may advance"
         );
@@ -15387,7 +15450,7 @@ mod tests {
         );
         let denied = "Audio source access was denied (HTTP 403)";
         assert!(can_retry_failed_stream_at_stage(&state, denied, false));
-        let settings = crate::models::Settings::default();
+        let settings = burrata_core::models::Settings::default();
         assert!(recovery_should_replace_source(
             2,
             false,
@@ -15488,7 +15551,7 @@ mod tests {
         arm_native_stall_resume(&mut state, now, false);
         assert_eq!(
             restart_deadline(&state),
-            now + crate::playback_policy::RECOVERY_BUDGET
+            now + burrata_core::playback_policy::RECOVERY_BUDGET
         );
         state.first_audio_ms = None;
         arm_native_stall_resume(&mut state, now, false);
@@ -15544,8 +15607,9 @@ mod tests {
             provenance: json!({"chapter":{"startSeconds":1556,"endSeconds":1835,"parentTitle":"Gia Fu — Sueño Afro-Cubano","parentDurationSeconds":2804}}),
             ..Track::default()
         };
-        crate::chapter_hydration::hydrate_chapter_range(&mut chapter).unwrap();
-        let candidate = crate::playback_sources::linked_candidate_for_tests(&chapter).unwrap();
+        burrata_providers::chapter_hydration::hydrate_chapter_range(&mut chapter).unwrap();
+        let candidate =
+            burrata_providers::playback_sources::linked_candidate_for_tests(&chapter).unwrap();
         assert_eq!(candidate.id, "youtube:G2SCdfq4ZvA");
         assert_eq!(
             source_bounds_for_asset(&chapter, None),
@@ -15559,12 +15623,11 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("legacy-chapter.sqlite"))
-                .unwrap();
+            crate::open_test_store(&directory.path().join("legacy-chapter.sqlite")).unwrap();
         for start in [1556.04, 1557.0] {
             chapter.provenance["chapter"]["startSeconds"] = json!(start);
             assert!(validate_activation_track(&store, &chapter, None).is_ok());
-            crate::chapter_hydration::hydrate_chapter_range(&mut chapter).unwrap();
+            burrata_providers::chapter_hydration::hydrate_chapter_range(&mut chapter).unwrap();
             assert_eq!(
                 source_bounds_for_asset(&chapter, None),
                 (1556.0, Some(1835.0))
@@ -15576,7 +15639,7 @@ mod tests {
         chapter.provenance["chapter"]["startSeconds"] = json!(1556);
         chapter.provenance["chapter"]["parentDurationSeconds"] = json!(1834.6);
         assert!(validate_activation_track(&store, &chapter, None).is_ok());
-        crate::chapter_hydration::hydrate_chapter_range(&mut chapter).unwrap();
+        burrata_providers::chapter_hydration::hydrate_chapter_range(&mut chapter).unwrap();
         assert_eq!(
             source_bounds_for_asset(&chapter, None),
             (1556.0, Some(1835.0))
@@ -15591,7 +15654,7 @@ mod tests {
     #[test]
     fn chapter_start_and_preload_bounds_distinguish_parent_files_from_cropped_assets() {
         let chapter = chapter_track();
-        let parent_asset = crate::models::LocalAsset {
+        let parent_asset = burrata_core::models::LocalAsset {
             track: Track {
                 id: "spotify:parent".into(),
                 provider: "spotify".into(),
@@ -15714,7 +15777,7 @@ mod tests {
     #[test]
     fn chapter_checkpoint_hydrates_only_the_selected_occurrence() {
         let fixture: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/step-b-chapter-checkpoint.json"
+            "../../../src-tauri/tests/fixtures/step-b-chapter-checkpoint.json"
         ))
         .unwrap();
         let session = &fixture["settings"][SESSION_KEY];
@@ -15756,7 +15819,7 @@ mod tests {
         state.hydrate_selected_chapter_for_start().unwrap();
         let expected = &fixture["expectedAfterSelectedHydration"];
         let selected = serde_json::to_value(state.track().unwrap()).unwrap();
-        let expected_range: crate::models::PlaybackRange =
+        let expected_range: burrata_core::models::PlaybackRange =
             serde_json::from_value(expected["selectedTrack"]["playbackRange"].clone()).unwrap();
         assert_eq!(
             selected["playbackRange"],
@@ -15806,7 +15869,7 @@ mod tests {
         let mut picked = restored.hydrate_selected_chapter_for_start().unwrap();
         assert!(restored.track().unwrap().playback_range.is_none());
         assert_eq!(
-            crate::chapter_hydration::hydrate_chapter_range(&mut picked)
+            burrata_providers::chapter_hydration::hydrate_chapter_range(&mut picked)
                 .err()
                 .as_deref(),
             fixture["negativeActivation"]["expectedHydrationError"].as_str()
@@ -16413,8 +16476,8 @@ mod tests {
             );
         }
         assert_eq!(
-            crate::playback_failure::classify(&cleaned),
-            crate::playback_failure::classify(raw)
+            burrata_core::playback_failure::classify(&cleaned),
+            burrata_core::playback_failure::classify(raw)
         );
         assert!(clean_error(&"x".repeat(400)).chars().count() <= 250);
     }
@@ -16429,7 +16492,7 @@ mod tests {
     }
     #[test]
     fn manual_radio_identification_matches_the_current_station_song() {
-        let metadata = crate::radio::RadioTrackMetadata {
+        let metadata = burrata_providers::radio::RadioTrackMetadata {
             identifiers: None,
             station_id: "station-1".into(),
             artist: "Artist Name".into(),
@@ -16453,7 +16516,7 @@ mod tests {
 
     #[test]
     fn radio_occurrences_survive_metadata_gaps_and_coalesce_producers() {
-        let station = crate::radio::RadioStation {
+        let station = burrata_providers::radio::RadioStation {
             id: "station-1".into(),
             name: "Test FM".into(),
             stream_url: String::new(),
@@ -16468,7 +16531,7 @@ mod tests {
             language: None,
             is_custom: false,
         };
-        let metadata = |title: &str| crate::radio::RadioTrackMetadata {
+        let metadata = |title: &str| burrata_providers::radio::RadioTrackMetadata {
             identifiers: None,
             station_id: station.id.clone(),
             artist: "Artist".into(),
@@ -16569,7 +16632,7 @@ mod tests {
 
     #[test]
     fn native_radio_now_playing_embeds_the_canonical_radio_song_track() {
-        let station = crate::radio::RadioStation {
+        let station = burrata_providers::radio::RadioStation {
             id: "station-1".into(),
             name: "Test FM".into(),
             stream_url: "https://radio.example/live".into(),
@@ -16584,8 +16647,8 @@ mod tests {
             language: None,
             is_custom: false,
         };
-        let metadata = crate::radio::RadioTrackMetadata {
-            identifiers: Some(crate::recording_identity::RecognitionIdentifiers {
+        let metadata = burrata_providers::radio::RadioTrackMetadata {
+            identifiers: Some(burrata_core::recording_identity::RecognitionIdentifiers {
                 isrc: Some("us-abc-23-12345".into()),
                 shazam_id: Some("123456".into()),
                 apple_music_url: None,
@@ -16626,7 +16689,7 @@ mod tests {
     #[test]
     fn native_sort_values_match_shared_normalization_fixtures() {
         let fixtures: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/track-sort-conformance.json"
+            "../../../tests/fixtures/track-sort-conformance.json"
         ))
         .unwrap();
         let cases = &fixtures["sortNormalizationCases"];
@@ -16878,7 +16941,7 @@ mod reliability_policy_tests {
         let (sender, updates) = watch::channel(original.clone());
 
         let trigger = RecoveryTrigger::SourceResolution;
-        let settings = crate::models::Settings::default();
+        let settings = burrata_core::models::Settings::default();
         assert!(can_rescue_startup_source(
             &state,
             &settings,
@@ -16909,7 +16972,7 @@ mod reliability_policy_tests {
         state.status = "buffering".into();
         assert_eq!(
             deadline_failure_for_active_operation(&state, 4, None),
-            Some(crate::playback_failure::STARTUP_BUFFERING_TIMEOUT)
+            Some(burrata_core::playback_failure::STARTUP_BUFFERING_TIMEOUT)
         );
 
         let mut new_play = resolving.clone();
@@ -16980,7 +17043,7 @@ mod reliability_policy_tests {
         });
         state.request_started = Instant::now() - Duration::from_secs(20);
         state.startup_budget = Duration::from_secs(20);
-        let settings = crate::models::Settings::default();
+        let settings = burrata_core::models::Settings::default();
         assert!(!can_rescue_startup_source(
             &state,
             &settings,
@@ -16991,7 +17054,7 @@ mod reliability_policy_tests {
 
     #[test]
     fn startup_failure_rescues_once_with_remaining_sources_instead_of_skipping() {
-        let settings = crate::models::Settings::default();
+        let settings = burrata_core::models::Settings::default();
         let mut state = State::default();
         state.queue = vec![Track {
             id: "spotify:abc".into(),
@@ -17001,7 +17064,7 @@ mod reliability_policy_tests {
         let trigger = RecoveryTrigger::SourceResolution;
         for message in [
             "Playback startup timed out",
-            crate::playback_failure::STARTUP_BUFFERING_TIMEOUT,
+            burrata_core::playback_failure::STARTUP_BUFFERING_TIMEOUT,
             "Audio source access was denied; refresh or choose another source",
             "Monochrome audio transport timeout failed",
         ] {
@@ -17021,23 +17084,23 @@ mod reliability_policy_tests {
             );
         }
         // A completed recording verdict is final unless a provider search was cut short.
-        let rejected = crate::playback_sources::SOURCE_NO_RESULTS;
+        let rejected = burrata_providers::playback_sources::SOURCE_NO_RESULTS;
         assert!(!can_rescue_startup_source(
             &state, &settings, rejected, trigger
         ));
         state.failure_attempt_generation = Some(state.generation);
-        state
-            .failure_provider_attempts
-            .push(crate::playback_failure::ProviderAttemptSummary {
-                provider: crate::playback_failure::PlaybackProvider::Soundcloud,
-                phase: crate::playback_failure::ProviderAttemptPhase::Search,
-                stage: crate::playback_failure::FailureStage::Resolver,
-                category: crate::playback_failure::FailureCategory::Timeout,
+        state.failure_provider_attempts.push(
+            burrata_core::playback_failure::ProviderAttemptSummary {
+                provider: burrata_core::playback_failure::PlaybackProvider::Soundcloud,
+                phase: burrata_core::playback_failure::ProviderAttemptPhase::Search,
+                stage: burrata_core::playback_failure::FailureStage::Resolver,
+                category: burrata_core::playback_failure::FailureCategory::Timeout,
                 retryable: true,
                 observed_elapsed_ms: 8026,
                 phase_elapsed_ms: Some(8005),
                 http_status: None,
-            });
+            },
+        );
         assert!(can_rescue_startup_source(
             &state, &settings, rejected, trigger
         ));
@@ -17080,13 +17143,13 @@ mod reliability_policy_tests {
         assert_eq!(excluded.len(), 2);
         assert_eq!(excluded[0].id, "youtube:c");
         assert_eq!(excluded[1].id, "soundcloud:b");
-        assert!(crate::playback_sources::validate_failed_candidates(&excluded).is_ok());
+        assert!(burrata_providers::playback_sources::validate_failed_candidates(&excluded).is_ok());
         state.startup_source_rescue = false;
         assert!(startup_rescue_exclusions(&state).is_empty());
     }
     #[test]
     fn explicit_youtube_video_refreshes_in_place_with_bounded_backoff() {
-        let settings = crate::models::Settings::default();
+        let settings = burrata_core::models::Settings::default();
         let concert = Track {
             id: "youtube:_l1DbqVacBc".into(),
             provider: "youtube".into(),
@@ -17145,7 +17208,7 @@ mod reliability_policy_tests {
         state.first_audio_ms = None;
         assert_eq!(
             max_recovery_attempts(&state),
-            crate::playback_policy::MAX_RECOVERY_ATTEMPTS
+            burrata_core::playback_policy::MAX_RECOVERY_ATTEMPTS
         );
         let search_result = Track {
             id: "spotify:abc".into(),
@@ -17160,7 +17223,7 @@ mod reliability_policy_tests {
     }
     #[test]
     fn recovery_replaces_only_automatic_unpinned_sources_after_a_refresh() {
-        let settings = crate::models::Settings::default();
+        let settings = burrata_core::models::Settings::default();
         let mut track = Track {
             provider: "spotify".into(),
             ..Track::default()
@@ -17179,7 +17242,7 @@ mod reliability_policy_tests {
     }
     #[test]
     fn recurring_locked_source_stops_after_the_pair_but_radio_and_seek_can_recover() {
-        let settings = crate::models::Settings::default();
+        let settings = burrata_core::models::Settings::default();
         let pinned = Track {
             provider: "youtube".into(),
             provenance: json!({"explicitSourceLock":true}),
@@ -17304,7 +17367,7 @@ mod reliability_policy_tests {
     }
     #[test]
     fn recurring_native_stall_replacement_respects_pinned_and_healthy_reset_gates() {
-        let settings = crate::models::Settings::default();
+        let settings = burrata_core::models::Settings::default();
         let mut unpinned = Track {
             provider: "spotify".into(),
             ..Track::default()
@@ -17454,7 +17517,7 @@ mod reliability_policy_tests {
             assert!(!should_skip_failed_track(error), "{error}");
         }
         assert!(should_skip_failed_track(
-            crate::playback_sources::SOURCE_NO_RESULTS
+            burrata_providers::playback_sources::SOURCE_NO_RESULTS
         ));
     }
 }
@@ -17462,7 +17525,7 @@ mod reliability_policy_tests {
 #[cfg(test)]
 mod upcoming_identity_preparation_tests {
     use super::*;
-    use crate::playback_sources::PlaybackDeadline;
+    use burrata_providers::playback_sources::PlaybackDeadline;
     struct Dropped(Arc<AtomicBool>);
     impl Drop for Dropped {
         fn drop(&mut self) {
@@ -17600,14 +17663,14 @@ mod engine_switch_checkpoint_tests {
     fn native_migration_skips_the_locked_path_for_an_installed_native_session() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("burrata.sqlite");
-        let store = crate::storage_open::open_store(&path).unwrap();
+        let store = crate::open_test_store(&path).unwrap();
         store
             .save_playback_checkpoint_and_engine(None, None, Some(&json!("native")))
             .unwrap();
         drop(store);
 
         // A new service reads the marker from the installed database once.
-        let store = crate::storage_open::open_store(&path).unwrap();
+        let store = crate::open_test_store(&path).unwrap();
         let pending =
             AtomicBool::new(crate::native_session_migration::needs_legacy_session(&store).unwrap());
         let commands = tokio::sync::Mutex::new(());

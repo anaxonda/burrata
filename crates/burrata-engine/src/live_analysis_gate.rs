@@ -7,21 +7,21 @@ use std::sync::{Arc, OnceLock};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 #[derive(Clone)]
-pub(crate) struct LiveAnalysisGate(Arc<Semaphore>);
+pub struct LiveAnalysisGate(Arc<Semaphore>);
 
 impl LiveAnalysisGate {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self(Arc::new(Semaphore::new(1)))
     }
 
-    pub(crate) fn try_acquire(&self) -> Option<OwnedSemaphorePermit> {
+    pub fn try_acquire(&self) -> Option<OwnedSemaphorePermit> {
         self.0.clone().try_acquire_owned().ok()
     }
 }
 
 static GLOBAL: OnceLock<LiveAnalysisGate> = OnceLock::new();
 
-pub(crate) fn try_acquire() -> Option<OwnedSemaphorePermit> {
+pub fn try_acquire() -> Option<OwnedSemaphorePermit> {
     GLOBAL.get_or_init(LiveAnalysisGate::new).try_acquire()
 }
 

@@ -6,9 +6,9 @@
 use crate::{
     pcm_tap::PcmTap,
     playback_history::{PlaybackHistory, PlaybackHistorySearchOptions},
-    radio::{self, RadioStation, RadioTrackMetadata},
-    storage::Store,
 };
+use burrata_providers::radio::{self, RadioStation, RadioTrackMetadata};
+use burrata_store::storage::Store;
 use serde_json::{json, Value};
 use std::{
     sync::Arc,
@@ -43,7 +43,7 @@ pub fn spawn(
     mut cancel: watch::Receiver<bool>,
     events: mpsc::UnboundedSender<RadioEvent>,
 ) {
-    tauri::async_runtime::spawn(async move {
+    burrata_core::rt::spawn(async move {
         let mut transitions = MetadataTransitions::default();
         transitions.seed(initial_metadata.as_ref());
         let mut live_history: Vec<Value> = Vec::new();

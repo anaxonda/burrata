@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 /// Marks the current failed occurrence and returns the next unseen queue entry.
 /// Repeat-all wraps once at most; entry IDs keep duplicate track occurrences distinct.
-pub(crate) fn next_unfailed_occurrence(
+pub fn next_unfailed_occurrence(
     entries: &[String],
     index: usize,
     repeat: &str,

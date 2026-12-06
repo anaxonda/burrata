@@ -1,13 +1,11 @@
 //! App adapter for the pure candidate-scoped name alias logic in
 //! `burrata_core`. Only the Store-backed profile lookup lives here.
-use crate::{
-    models::{Candidate, Track},
-    Store,
-};
+use burrata_core::models::{Candidate, Track};
+use burrata_store::storage::Store;
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
-pub(crate) use burrata_core::recording_match_aliases::scoped_name_alias_with_lookup;
+pub use burrata_core::recording_match_aliases::scoped_name_alias_with_lookup;
 
 /// Return a temporary candidate-specific artist variant when both the saved
 /// primary artist and candidate primary artist are exact names on one uniquely
@@ -52,7 +50,7 @@ mod tests {
 
     fn test_store() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("aliases.sqlite")).unwrap();
+        let store = crate::open_test_store(&dir.path().join("aliases.sqlite")).unwrap();
         (dir, store)
     }
 

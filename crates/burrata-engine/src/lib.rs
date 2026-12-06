@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Tauri-free audio engine pieces (output, resampling, crossfade, PCM tap).
 //! Dependency order: core, store, providers, engine, app.
 
@@ -6,16 +7,20 @@ pub mod analysis_selection;
 pub mod analysis_stream_selection;
 pub mod decoder_worker;
 pub mod failure_text;
+pub mod host;
 pub mod key_analyzer;
+pub mod live_analysis_gate;
 pub mod live_bpm;
 pub mod live_key;
 pub mod loudness;
 pub mod loudness_analysis;
 pub mod loudness_manager;
+pub mod metadata_normalization;
 pub mod native_crossfade;
 pub mod native_http;
 pub mod native_output;
 pub mod native_resample;
+pub mod native_session_migration;
 pub mod native_storage_fault;
 pub mod observed_analysis;
 pub mod opus_decoder_capability;
@@ -23,6 +28,13 @@ pub mod opus_decoder_capability;
 mod opus_experiment;
 pub mod output_progress;
 pub mod pcm_tap;
+pub mod playback;
+pub mod playback_history;
+pub mod playback_radio;
+pub mod playing_track_identification;
+pub mod queued_playback;
+pub mod recording_match_aliases;
+pub mod recording_timing_identity;
 pub mod stream_analysis;
 
 /// Unit tests have no Tauri setup: install a shared multi-thread runtime handle

@@ -2,7 +2,7 @@
   "provenance": "Source-derived native MCP wire contract; synthetic values, not a captured runtime or acoustic result.",
   "sources": [
     {
-      "path": "src-tauri/src/playback.rs",
+      "path": "crates/burrata-engine/src/playback.rs",
       "requiredSnippets": [
         "\"phase\":\"first_audio\",\"atMs\":at",
         "\"candidate\":self.candidate",

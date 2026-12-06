@@ -1,17 +1,19 @@
 //! Store-backed recognition-to-request timing eligibility. Kept out of the pure
 //! recording matcher so the matcher can be compiled independently for audits.
-use crate::{
+use burrata_core::{
     models::{Candidate, Track},
     recording_identity::parse_title,
-    recording_match::{assess, semantic_version, Comparison, MatchLevel, MatchStage},
-    Store,
 };
+use burrata_providers::recording_match::{
+    assess, semantic_version, Comparison, MatchLevel, MatchStage,
+};
+use burrata_store::storage::Store;
 
 /// Require a recognized result to agree with the currently playing catalog
 /// recording before its point offset can drive lyric timing. The recognition
 /// fields remain source observations; this function only returns an eligibility
 /// decision and never copies request metadata into them.
-pub(crate) fn recognition_matches_timing_identity(
+pub fn recognition_matches_timing_identity(
     store: &Store,
     requested: &Track,
     observed_title: &str,
@@ -39,14 +41,16 @@ pub(crate) fn recognition_matches_timing_identity(
 
     let requested_title = parse_title(&requested.title);
     let recognized_title = parse_title(observed_title);
-    if crate::matching::normalize_title_ignoring_intraword_apostrophes(&requested_title.title)
-        != crate::matching::normalize_title_ignoring_intraword_apostrophes(&recognized_title.title)
-    {
+    if burrata_core::matching::normalize_title_ignoring_intraword_apostrophes(
+        &requested_title.title,
+    ) != burrata_core::matching::normalize_title_ignoring_intraword_apostrophes(
+        &recognized_title.title,
+    ) {
         return false;
     }
 
-    let requested_artist = crate::matching::normalize_single_artist_name(&requested.artist);
-    let recognized_artist = crate::matching::normalize_single_artist_name(observed_artist);
+    let requested_artist = burrata_core::matching::normalize_single_artist_name(&requested.artist);
+    let recognized_artist = burrata_core::matching::normalize_single_artist_name(observed_artist);
     let comparison_track = if requested_artist == recognized_artist {
         requested.clone()
     } else {
@@ -84,15 +88,14 @@ pub(crate) fn recognition_matches_timing_identity(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::Track;
+    use burrata_core::models::Track;
     use serde_json::json;
 
     #[test]
     fn songrec_timing_identity_requires_title_artist_and_version_agreement() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("timing-identity.sqlite"))
-                .unwrap();
+            crate::open_test_store(&directory.path().join("timing-identity.sqlite")).unwrap();
         let track = Track {
             artist: "Original Artist".into(),
             title: "Song Name".into(),
@@ -145,8 +148,7 @@ mod tests {
     #[test]
     fn songrec_timing_artist_alias_requires_unique_cached_musicbrainz_profile() {
         let directory = tempfile::tempdir().unwrap();
-        let store =
-            crate::storage_open::open_store(&directory.path().join("timing-alias.sqlite")).unwrap();
+        let store = crate::open_test_store(&directory.path().join("timing-alias.sqlite")).unwrap();
         let track = Track {
             artist: "Stage Name".into(),
             title: "Song Name".into(),

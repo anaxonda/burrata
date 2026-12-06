@@ -176,14 +176,7 @@ impl Drop for RangeTrace {
     }
 }
 
-pub(crate) type NativeSourceRefresh = Arc<
-    dyn Fn(
-            PlaybackDeadline,
-            watch::Receiver<bool>,
-        ) -> futures_util::future::BoxFuture<'static, Result<AudioSource, String>>
-        + Send
-        + Sync,
->;
+pub(crate) use burrata_engine::host::NativeSourceRefresh;
 
 struct Session {
     id: String,
@@ -265,6 +258,12 @@ impl RegisteredNativeAudioLease {
 impl burrata_core::audio_source::NativeAudioLease for RegisteredNativeAudioLease {
     fn matches_input(&self, input: &str) -> bool {
         RegisteredNativeAudioLease::matches_input(self, input)
+    }
+}
+
+impl burrata_engine::host::BufferedAudioLease for RegisteredNativeAudioLease {
+    fn loopback_url(&self) -> &str {
+        RegisteredNativeAudioLease::loopback_url(self)
     }
 }
 

@@ -1,10 +1,10 @@
 //! Legacy engine preference is a migration receipt only. Native is always the
 //! running engine; old browser data remains available until this transaction.
-use crate::storage::Store;
+use burrata_store::storage::Store;
 use serde_json::{json, Value};
 const ENGINE: &str = "playbackEngine.v1";
 
-pub(crate) fn needs_legacy_session(store: &Store) -> Result<bool, String> {
+pub fn needs_legacy_session(store: &Store) -> Result<bool, String> {
     Ok(store
         .get_json_preference(ENGINE)?
         .as_ref()
@@ -14,7 +14,7 @@ pub(crate) fn needs_legacy_session(store: &Store) -> Result<bool, String> {
 
 /// The caller validates the complete queue and holds playback command/persistence
 /// ownership. An existing Native owner wins over any competing browser session.
-pub(crate) fn commit(store: &Store, queue: &Value, session: &Value) -> Result<bool, String> {
+pub fn commit(store: &Store, queue: &Value, session: &Value) -> Result<bool, String> {
     if !needs_legacy_session(store)? {
         return Ok(false);
     }
@@ -49,7 +49,7 @@ mod tests {
     #[test]
     fn native_owner_wins_over_stale_competing_browser_data() {
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("db")).unwrap();
+        let store = crate::open_test_store(&dir.path().join("db")).unwrap();
         let (queue, session) = checkpoint(false);
         store
             .save_playback_checkpoint_and_engine(
@@ -75,7 +75,7 @@ mod tests {
     fn previous_browser_owner_migrates_duplicates_or_an_explicit_empty_queue() {
         for empty in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let store = crate::storage_open::open_store(&dir.path().join("db")).unwrap();
+            let store = crate::open_test_store(&dir.path().join("db")).unwrap();
             let (stale, stale_session) = checkpoint(!empty);
             store
                 .save_playback_checkpoint_and_engine(
@@ -103,7 +103,7 @@ mod tests {
     fn interrupted_commit_retains_original_session_and_can_retry() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("db");
-        let store = crate::storage_open::open_store(&path).unwrap();
+        let store = crate::open_test_store(&path).unwrap();
         let (old, old_session) = checkpoint(true);
         store
             .save_playback_checkpoint_and_engine(

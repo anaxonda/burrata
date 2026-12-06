@@ -115,6 +115,54 @@ impl AppContext for TauriAppContext {
     }
 }
 
+impl burrata_engine::host::EngineHost for TauriAppContext {
+    fn native_audio_transport(
+        &self,
+    ) -> Option<Arc<dyn burrata_engine::host::NativeAudioTransport>> {
+        with_app_state(self, |state| {
+            Arc::new(AppNativeAudioTransport(
+                state.webview_audio_transport.clone(),
+            )) as Arc<dyn burrata_engine::host::NativeAudioTransport>
+        })
+    }
+
+    fn cache_artwork(
+        &self,
+        url: String,
+    ) -> futures_util::future::BoxFuture<'static, Result<String, String>> {
+        let ctx = self.clone();
+        Box::pin(async move { crate::cache_artwork_with(&ctx, url).await })
+    }
+}
+
+/// Adapts the webview audio relay to the engine's transport trait.
+struct AppNativeAudioTransport(Arc<crate::webview_audio_transport::WebviewAudioTransport>);
+
+impl burrata_engine::host::NativeAudioTransport for AppNativeAudioTransport {
+    fn register_native_buffered_input<'a>(
+        &'a self,
+        generation: u64,
+        track_id: &'a str,
+        source: &'a burrata_core::audio_source::AudioSource,
+        refresh: burrata_engine::host::NativeSourceRefresh,
+        deadline: burrata_providers::playback_sources::PlaybackDeadline,
+        cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<Arc<dyn burrata_engine::host::BufferedAudioLease>, String>,
+    > {
+        Box::pin(async move {
+            let lease = self
+                .0
+                .register_native_buffered_input(
+                    generation, track_id, source, refresh, deadline, cancel,
+                )
+                .await?;
+            Ok(Arc::new(lease) as Arc<dyn burrata_engine::host::BufferedAudioLease>)
+        })
+    }
+}
+
 /// Main-window and webview work that services must not do through `AppHandle`.
 ///
 /// Webkit-specific code (`main_ui_capture`, `artwork_resource_probe`) stays

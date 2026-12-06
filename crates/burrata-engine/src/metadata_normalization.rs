@@ -5,16 +5,16 @@ pub use burrata_core::metadata_normalization::{
     infer_live_performance, normalize_catalog_live_download, normalize_selected_track,
     LivePerformanceInference,
 };
-pub(crate) use burrata_core::metadata_normalization::{
+pub use burrata_core::metadata_normalization::{
     preserve_structured_youtube_search_fields, split_source_credit_title,
 };
 
 /// Undo the old search import's delimiter guess only when the untouched pair
 /// still reproduces that guess from the caption of the same video.
-pub(crate) fn repair_legacy_youtube_caption(track: &mut Value) {
+pub fn repair_legacy_youtube_caption(track: &mut Value) {
     burrata_core::metadata_normalization::repair_legacy_youtube_caption_with(
         track,
-        crate::acquisition::youtube_video_id,
+        burrata_providers::acquisition::youtube_video_id,
     );
 }
 
@@ -91,7 +91,7 @@ mod tests {
             repair_legacy_youtube_caption_with(&mut track, |observed| {
                 calls += 1;
                 assert_eq!(observed, url);
-                crate::acquisition::youtube_video_id(observed)
+                burrata_providers::acquisition::youtube_video_id(observed)
             });
             assert_eq!(calls, 1, "{url}");
             let mut expected = before;
@@ -101,7 +101,7 @@ mod tests {
                 expected["title"] = json!(caption);
                 expected["provenance"]["artistSource"] = json!("unknown");
                 expected["provenance"]["parsedTitle"] =
-                    json!(crate::recording_identity::parse_title(caption));
+                    json!(burrata_core::recording_identity::parse_title(caption));
             }
             assert_eq!(track, expected, "{url}");
         }
@@ -153,8 +153,7 @@ mod tests {
         };
         let selected_catalog_before = track.clone();
         let temp = tempfile::tempdir().unwrap();
-        let store =
-            crate::storage_open::open_store(&temp.path().join("catalog-identity.sqlite")).unwrap();
+        let store = crate::open_test_store(&temp.path().join("catalog-identity.sqlite")).unwrap();
         store.save_track(&track).unwrap();
         assert!(normalize_catalog_live_download(
             &mut track,

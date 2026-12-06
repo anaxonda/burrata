@@ -74,6 +74,8 @@ async fn network_faults_use_controller_recovery_and_preserve_user_intent() {
         let history = Arc::new(
             PlaybackHistory::open(&fixture.directory.path().join("history.sqlite")).unwrap(),
         );
+        // The engine no longer installs the test runtime for app-side tests.
+        crate::install_test_runtime();
         let service = PlaybackService::new(
             Arc::new(crate::app_context::TauriAppContext::new(
                 app.handle().clone(),
