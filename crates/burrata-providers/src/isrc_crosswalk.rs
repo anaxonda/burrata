@@ -6,7 +6,8 @@
 //! streaming-catalog rendering. Burrata uses it only to build an extra search
 //! query and to read the catalog album and track position. It never changes
 //! the request Track and never counts as identity proof by itself.
-use crate::{models::Track, recording_identity::normalize_isrc, storage::Store};
+use burrata_core::{models::Track, recording_identity::normalize_isrc};
+use burrata_store::storage::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{sync::OnceLock, time::Duration};
@@ -20,22 +21,22 @@ const MISSING_TTL_SECONDS: u64 = 7 * 86_400;
 /// Deezer allows 50 requests per 5 s; one playback lookup is far below it,
 /// and a small spacing keeps bursts from several resolutions polite.
 const MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(200);
-pub(crate) const FOREGROUND_BUDGET: Duration = Duration::from_millis(1500);
+pub const FOREGROUND_BUDGET: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CrosswalkRecording {
-    pub(crate) deezer_id: u64,
-    pub(crate) isrc: String,
-    pub(crate) title: String,
-    pub(crate) artist: String,
-    pub(crate) contributors: Vec<String>,
-    pub(crate) album: Option<String>,
+pub struct CrosswalkRecording {
+    pub deezer_id: u64,
+    pub isrc: String,
+    pub title: String,
+    pub artist: String,
+    pub contributors: Vec<String>,
+    pub album: Option<String>,
     #[serde(default)]
-    pub(crate) compilation: bool,
-    pub(crate) track_position: Option<u32>,
-    pub(crate) disk_number: Option<u32>,
-    pub(crate) duration_seconds: u32,
+    pub compilation: bool,
+    pub track_position: Option<u32>,
+    pub disk_number: Option<u32>,
+    pub duration_seconds: u32,
 }
 
 fn bounded_text(value: &Value) -> Option<String> {
@@ -53,7 +54,7 @@ fn positive_u32(value: &Value) -> Option<u32> {
 
 /// Parse one `track/isrc:` response. A Deezer `error` object, a different
 /// ISRC or malformed required fields yield `None`.
-pub(crate) fn parse(isrc: &str, body: &Value) -> Option<CrosswalkRecording> {
+pub fn parse(isrc: &str, body: &Value) -> Option<CrosswalkRecording> {
     if body.get("error").is_some() {
         return None;
     }
@@ -97,7 +98,7 @@ pub(crate) fn parse(isrc: &str, body: &Value) -> Option<CrosswalkRecording> {
 impl CrosswalkRecording {
     /// The crosswalk is used only when its runtime agrees with the request.
     /// One ISRC is occasionally reused for an edit with another length.
-    pub(crate) fn consistent_with(&self, track: &Track) -> bool {
+    pub fn consistent_with(&self, track: &Track) -> bool {
         match track
             .duration_seconds
             .filter(|value| value.is_finite() && *value > 0.)
@@ -112,31 +113,31 @@ impl CrosswalkRecording {
 
     /// A retrieval query in Deezer's rendering, or `None` when it adds
     /// nothing beyond the request's own planned queries.
-    pub(crate) fn search_query(&self, track: &Track) -> Option<String> {
+    pub fn search_query(&self, track: &Track) -> Option<String> {
         if track.provenance["manualFields"]["title"] == true || !self.consistent_with(track) {
             return None;
         }
-        let query = crate::search_plan::neutralize_search_operators(&format!(
+        let query = burrata_core::search_plan::neutralize_search_operators(&format!(
             "{} {}",
             self.artist, self.title
         ));
         if query.len() > 400 || crate::youtube_web_search::safe_query_part(&query).is_err() {
             return None;
         }
-        let key = crate::matching::normalize(&query);
-        let planned = crate::search_plan::SearchPlan::for_track(track, &[]);
+        let key = burrata_core::matching::normalize(&query);
+        let planned = burrata_core::search_plan::SearchPlan::for_track(track, &[]);
         (!planned
             .queries
             .iter()
-            .any(|planned| crate::matching::normalize(&planned.text) == key))
+            .any(|planned| burrata_core::matching::normalize(&planned.text) == key))
         .then_some(query)
     }
 }
 
-pub(crate) use crate::recording_identity::catalog_lookup_isrc as request_isrc;
+pub use burrata_core::recording_identity::catalog_lookup_isrc as request_isrc;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Lookup {
+pub enum Lookup {
     Found {
         recording: CrosswalkRecording,
         cached: bool,
@@ -147,7 +148,7 @@ pub(crate) enum Lookup {
 }
 
 impl Lookup {
-    pub(crate) fn recording(self) -> Option<CrosswalkRecording> {
+    pub fn recording(self) -> Option<CrosswalkRecording> {
         match self {
             Self::Found { recording, .. } => Some(recording),
             Self::NotFound { .. } => None,
@@ -155,7 +156,7 @@ impl Lookup {
     }
 }
 
-pub(crate) fn cached(store: &Store, isrc: &str) -> Option<Lookup> {
+pub fn cached(store: &Store, isrc: &str) -> Option<Lookup> {
     let value = store
         .get_provider_cache(CACHE_NAMESPACE, isrc)
         .ok()
@@ -177,7 +178,7 @@ fn pacing() -> &'static tokio::sync::Mutex<Option<Instant>> {
 }
 
 /// Look up one ISRC with the cache first. Transport errors are not cached.
-pub(crate) async fn lookup_with<F, Fut>(store: &Store, isrc: &str, fetch: F) -> Result<Lookup, ()>
+pub async fn lookup_with<F, Fut>(store: &Store, isrc: &str, fetch: F) -> Result<Lookup, ()>
 where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Result<Value, ()>>,
@@ -220,7 +221,7 @@ async fn fetch(isrc: String, deadline: Instant) -> Result<Value, ()> {
 
 /// One paced, bounded GET of a public Deezer API path (no key). Shared with
 /// the playlist enrichment job so both respect the same request spacing.
-pub(crate) async fn fetch_path(
+pub async fn fetch_path(
     path: &str,
     query: &[(&str, String)],
     deadline: Instant,
@@ -277,7 +278,7 @@ pub(crate) async fn fetch_path(
     serde_json::from_slice(&bytes).map_err(|_| ())
 }
 
-pub(crate) async fn lookup(store: &Store, isrc: &str, deadline: Instant) -> Result<Lookup, ()> {
+pub async fn lookup(store: &Store, isrc: &str, deadline: Instant) -> Result<Lookup, ()> {
     tokio::time::timeout_at(
         deadline,
         lookup_with(store, isrc, |isrc| fetch(isrc, deadline)),
@@ -295,7 +296,11 @@ mod tests {
 
     fn store() -> (tempfile::TempDir, Store) {
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
+        let store = Store::open(
+            &directory.path().join("library.db"),
+            std::sync::Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap();
         (directory, store)
     }
 

@@ -63,7 +63,7 @@ mod import_drop;
 pub use burrata_providers::import_metadata;
 pub mod imports;
 pub mod install_integration;
-mod isrc_crosswalk;
+pub(crate) use burrata_providers::isrc_crosswalk;
 pub use burrata_providers::jellyfin_client;
 mod legacy_chapter_playlist;
 mod legacy_discogs_credit;
@@ -194,9 +194,9 @@ pub mod youtube_music;
 pub(crate) mod youtube_recording_metadata;
 pub mod youtube_support;
 mod youtube_transcript;
-mod youtube_web_search;
 use acquisition::{AcquisitionManager, AcquisitionProvider};
 use app_context::AppContext as _;
+pub(crate) use burrata_providers::youtube_web_search;
 use models::*;
 use std::{
     path::{Path, PathBuf},

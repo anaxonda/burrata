@@ -36,16 +36,16 @@ const REQUEST_BUDGET: Duration = Duration::from_secs(2);
 /// Untrusted provisional search row. Every field comes from public search JSON;
 /// none of it is an identity proof or verified source metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct YoutubeWebSearchCandidate {
-    pub(crate) video_id: String,
-    pub(crate) title: String,
-    pub(crate) duration_seconds: Option<u32>,
-    pub(crate) uploader: Option<String>,
+pub struct YoutubeWebSearchCandidate {
+    pub video_id: String,
+    pub title: String,
+    pub duration_seconds: Option<u32>,
+    pub uploader: Option<String>,
 }
 
-pub(crate) struct ExactYoutubeVideoMetadata {
-    pub(crate) row: YoutubeWebSearchCandidate,
-    pub(crate) views: Option<u64>,
+pub struct ExactYoutubeVideoMetadata {
+    pub row: YoutubeWebSearchCandidate,
+    pub views: Option<u64>,
     pub description: Option<String>,
 }
 
@@ -69,10 +69,10 @@ fn client() -> Result<&'static Client, &'static str> {
 /// Search one literal playback query. The network opportunity is capped at
 /// two seconds and at the caller's original absolute playback deadline.
 /// Cancellation drops the request/body stream immediately.
-pub(crate) async fn search_candidates(
+pub async fn search_candidates(
     query: &str,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
 ) -> Result<Vec<YoutubeWebSearchCandidate>, &'static str> {
     if *cancel.borrow() {
         return Err("Cancelled");
@@ -87,10 +87,10 @@ pub(crate) async fn search_candidates(
 /// Load public metadata for an already parsed video locator. Neither a
 /// successful search response nor its displayed title/duration proves a
 /// recording match or that a media URL is playable.
-pub(crate) async fn search_exact_video(
+pub async fn search_exact_video(
     video_id: &str,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
 ) -> Result<ExactYoutubeVideoMetadata, &'static str> {
     if !valid_video_id(video_id) {
         return Err("Invalid exact YouTube video ID");
@@ -112,7 +112,7 @@ async fn search_candidates_at(
     endpoint: &str,
     query: &str,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
 ) -> Result<Vec<YoutubeWebSearchCandidate>, &'static str> {
     search_response_at(client, endpoint, query, cancel, deadline, parse_response).await
 }
@@ -122,7 +122,7 @@ async fn search_response_at<T>(
     endpoint: &str,
     query: &str,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
     parse: impl FnOnce(StatusCode, &[u8]) -> Result<T, &'static str>,
 ) -> Result<T, &'static str> {
     let opportunity_deadline = deadline.cap(REQUEST_BUDGET);
@@ -192,7 +192,7 @@ async fn search_response_at<T>(
 
     tokio::select! {
         biased;
-        _ = crate::playback_sources::wait_for_cancellation(cancel) => Err("Cancelled"),
+        _ = crate::playback_util::wait_for_cancellation(cancel) => Err("Cancelled"),
         _ = tokio::time::sleep_until(opportunity_deadline) => Err("YouTube WEB search deadline exceeded"),
         result = work => result,
     }
@@ -201,7 +201,7 @@ async fn search_response_at<T>(
 /// A provider failure or changed/empty layout preserves the existing helper.
 /// Cancellation never starts a helper, including a cancellation arriving with
 /// the native response. Both producers retain the caller's absolute deadline.
-pub(crate) async fn search_or_fallback<N, L, LF>(
+pub async fn search_or_fallback<N, L, LF>(
     native: N,
     legacy: L,
     cancel: watch::Receiver<bool>,
@@ -225,7 +225,7 @@ where
     }
 }
 
-pub(crate) fn safe_query_part(value: &str) -> Result<&str, &'static str> {
+pub fn safe_query_part(value: &str) -> Result<&str, &'static str> {
     let value = value.trim();
     if value.is_empty() || value.len() > MAX_QUERY_BYTES || value.chars().any(char::is_control) {
         return Err("Invalid YouTube WEB search query");
@@ -309,7 +309,7 @@ fn primary_exact_video_row(renderer: &Value, video_id: &str) -> Option<YoutubeWe
     let row = parse_video_renderer(renderer, video_id)?;
     (row.duration_seconds
         .is_some_and(|seconds| (5..=86_400).contains(&seconds))
-        && !crate::matching::normalize(&row.title).is_empty())
+        && !burrata_core::matching::normalize(&row.title).is_empty())
     .then_some(row)
 }
 
@@ -749,7 +749,7 @@ mod tests {
                 &url,
                 "John Denver Matthew",
                 cancel,
-                crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(2)),
+                crate::playback_util::PlaybackDeadline::after(Duration::from_secs(2)),
             )
             .await;
             task.abort();
@@ -794,7 +794,7 @@ mod tests {
             &url,
             "\"Ro Myra\" and Lena Rich",
             cancel,
-            crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(2)),
+            crate::playback_util::PlaybackDeadline::after(Duration::from_secs(2)),
         )
         .await
         .unwrap();
@@ -818,7 +818,7 @@ mod tests {
             &url,
             "song",
             cancel,
-            crate::playback_sources::PlaybackDeadline::after(Duration::from_millis(30)),
+            crate::playback_util::PlaybackDeadline::after(Duration::from_millis(30)),
         )
         .await;
         assert_eq!(result, Err("YouTube WEB search deadline exceeded"));
@@ -829,7 +829,7 @@ mod tests {
             &url,
             "song",
             cancel,
-            crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(2)),
+            crate::playback_util::PlaybackDeadline::after(Duration::from_secs(2)),
         );
         let cancel = async {
             tokio::time::sleep(Duration::from_millis(30)).await;
