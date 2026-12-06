@@ -66,11 +66,11 @@ mod import_metadata;
 pub mod imports;
 pub mod install_integration;
 mod isrc_crosswalk;
-mod jellyfin_client;
+pub use burrata_providers::jellyfin_client;
 mod legacy_chapter_playlist;
 mod legacy_discogs_credit;
 pub mod library_files;
-mod lidarr_metadata;
+pub use burrata_providers::lidarr_metadata;
 #[cfg(target_os = "linux")]
 pub mod linux_webview_output;
 pub(crate) mod live_analysis_gate;
@@ -163,9 +163,9 @@ pub mod storage_open;
 mod store_hooks;
 pub mod stream_analysis;
 mod subsonic;
-mod subsonic_cache;
-mod subsonic_client;
-mod subsonic_login;
+pub use burrata_providers::subsonic_cache;
+pub use burrata_providers::subsonic_client;
+pub use burrata_providers::subsonic_login;
 pub mod system_media;
 pub use burrata_providers::tools;
 

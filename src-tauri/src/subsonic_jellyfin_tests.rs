@@ -131,6 +131,7 @@ async fn jellyfin_refresh_publishes_scoped_library_and_plays_through_native_rela
         "fixture-user",
         "fixture-password".into(),
         &service.profile,
+        env!("CARGO_PKG_VERSION"),
     )
     .await
     .unwrap();

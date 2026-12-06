@@ -1,14 +1,14 @@
-pub(crate) struct StrawberryLogin {
-    pub(crate) endpoint: String,
-    pub(crate) username: String,
-    pub(crate) password: String,
+pub struct StrawberryLogin {
+    pub endpoint: String,
+    pub username: String,
+    pub password: String,
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) use linux::discover_strawberry;
+pub use linux::discover_strawberry;
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) async fn discover_strawberry() -> Option<StrawberryLogin> {
+pub async fn discover_strawberry() -> Option<StrawberryLogin> {
     None
 }
 
@@ -32,7 +32,7 @@ mod linux {
     const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
     const SECRET_SERVICE: &str = "org.freedesktop.secrets";
 
-    pub(crate) async fn discover_strawberry() -> Option<StrawberryLogin> {
+    pub async fn discover_strawberry() -> Option<StrawberryLogin> {
         tokio::time::timeout(Duration::from_secs(4), discover())
             .await
             .ok()?

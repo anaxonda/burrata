@@ -2,8 +2,7 @@
 //! The adapter receives only lyric text and stable line IDs; credentials are
 //! supplied by ConnectionManager and never persisted with this module.
 
-#[path = "google_lyrics.rs"]
-mod google;
+use burrata_providers::google_lyrics as google;
 
 use crate::{
     connections::{LyricsTranslationConnection, LyricsTranslationProvider},

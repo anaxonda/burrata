@@ -36,7 +36,7 @@ async fn bounded_response(mut response: Response) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "Google response was not UTF-8".into())
 }
 
-pub(super) fn parse_rpc(body: &str, source: &str) -> Result<(String, String), String> {
+pub fn parse_rpc(body: &str, source: &str) -> Result<(String, String), String> {
     for line in body.lines().filter(|line| line.starts_with('[')) {
         let Ok(rows) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -131,7 +131,7 @@ fn romanized_bulgarian(source: &str, translated: &str, detected: &str) -> bool {
         && unchanged(source, translated)
 }
 
-pub(super) fn parse_transliteration(value: &Value, source: &str) -> Result<String, String> {
+pub fn parse_transliteration(value: &Value, source: &str) -> Result<String, String> {
     if value[0] != "SUCCESS" {
         return Err("Google could not normalize the transliterated lyrics".into());
     }
@@ -180,7 +180,7 @@ pub(super) fn parse_transliteration(value: &Value, source: &str) -> Result<Strin
     Ok(output)
 }
 
-pub(super) async fn translate(client: &Client, to: &str, lines: &[&str]) -> Result<Value, String> {
+pub async fn translate(client: &Client, to: &str, lines: &[&str]) -> Result<Value, String> {
     let source = lines.join("\n");
     let (mut translated, detected) = website_translation(client, &source, "auto", to).await?;
     if romanized_bulgarian(&source, &translated, &detected) {

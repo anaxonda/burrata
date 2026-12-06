@@ -10,14 +10,14 @@ use std::{collections::HashSet, net::IpAddr, sync::Arc, time::Duration};
 use url::Host;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-pub(crate) const MAX_COVER_BYTES: usize = 384 * 1024;
+pub const MAX_COVER_BYTES: usize = 384 * 1024;
 const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
 const BAD_RESPONSE: &str = "The Subsonic server returned invalid data.";
 const UNREACHABLE: &str = "Could not reach the Subsonic server.";
 const NOT_AVAILABLE: &str = "The Subsonic item is unavailable.";
 
 #[derive(Clone)]
-pub(crate) struct Client {
+pub struct Client {
     http: reqwest::Client,
     endpoint: String,
     username: String,
@@ -27,7 +27,7 @@ pub(crate) struct Client {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
-pub(crate) struct Album {
+pub struct Album {
     pub id: String,
     pub cover_art: Option<String>,
     pub title: String,
@@ -37,7 +37,7 @@ pub(crate) struct Album {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
-pub(crate) struct Song {
+pub struct Song {
     pub id: String,
     pub album_id: Option<String>,
     pub cover_art: Option<String>,
@@ -68,7 +68,7 @@ pub(crate) struct Song {
 const MAX_COMPOSERS: usize = 16;
 
 /// Normalize composer names: trimmed, bounded, de-duplicated (case-insensitive).
-pub(crate) fn composer_names(names: impl IntoIterator<Item = String>) -> Vec<String> {
+pub fn composer_names(names: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut composers = Vec::new();
     for name in names {
@@ -98,7 +98,7 @@ fn split_display_composer(value: &str) -> Vec<String> {
     parts
 }
 
-pub(crate) fn canonical_endpoint(input: &str) -> Result<String, String> {
+pub fn canonical_endpoint(input: &str) -> Result<String, String> {
     let input = input.trim();
     let invalid = "Enter a Subsonic server URL with no credentials, query or fragment.";
     if input.len() > 2048 || input.chars().any(char::is_control) {
@@ -125,7 +125,7 @@ pub(crate) fn canonical_endpoint(input: &str) -> Result<String, String> {
     Ok(url.as_str().trim_end_matches('/').into())
 }
 
-pub(crate) fn canonical_username(input: &str) -> Result<String, String> {
+pub fn canonical_username(input: &str) -> Result<String, String> {
     let value = input.trim();
     if value.is_empty() || value.len() > 128 || value.chars().any(char::is_control) {
         return Err("Enter a Subsonic username.".into());
@@ -152,7 +152,7 @@ fn private_network(ip: IpAddr) -> bool {
     }
 }
 
-pub(crate) async fn server_http(endpoint: &str) -> Result<reqwest::Client, String> {
+pub async fn server_http(endpoint: &str) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .no_proxy()
         .redirect(Policy::none())
@@ -186,11 +186,7 @@ pub(crate) async fn server_http(endpoint: &str) -> Result<reqwest::Client, Strin
 }
 
 impl Client {
-    pub(crate) async fn connect(
-        endpoint: &str,
-        username: &str,
-        password: String,
-    ) -> Result<Self, String> {
+    pub async fn connect(endpoint: &str, username: &str, password: String) -> Result<Self, String> {
         let endpoint = canonical_endpoint(endpoint)?;
         let username = canonical_username(username)?;
         if password.is_empty() || password.len() > 4096 {
@@ -207,15 +203,15 @@ impl Client {
         Ok(client)
     }
 
-    pub(crate) fn endpoint(&self) -> &str {
+    pub fn endpoint(&self) -> &str {
         &self.endpoint
     }
 
-    pub(crate) fn username(&self) -> &str {
+    pub fn username(&self) -> &str {
         &self.username
     }
 
-    pub(crate) fn supports_song_catalog(&self) -> bool {
+    pub fn supports_song_catalog(&self) -> bool {
         self.open_subsonic
     }
 
@@ -265,11 +261,7 @@ impl Client {
         decode_metadata(&body)
     }
 
-    pub(crate) async fn album_page(
-        &self,
-        offset: usize,
-        size: usize,
-    ) -> Result<Vec<Album>, String> {
+    pub async fn album_page(&self, offset: usize, size: usize) -> Result<Vec<Album>, String> {
         if !(1..=500).contains(&size) || offset > i32::MAX as usize {
             return Err("Invalid Subsonic album page.".into());
         }
@@ -302,7 +294,7 @@ impl Client {
     }
 
     // OpenSubsonic defines an empty search query as a full catalog browse.
-    pub(crate) async fn song_catalog_page(
+    pub async fn song_catalog_page(
         &self,
         offset: usize,
         size: usize,
@@ -332,7 +324,7 @@ impl Client {
         Ok((songs, count))
     }
 
-    pub(crate) async fn album(&self, id: &str) -> Result<Vec<Song>, String> {
+    pub async fn album(&self, id: &str) -> Result<Vec<Song>, String> {
         validate_id(id)?;
         let result: AlbumResult = self.metadata("getAlbum", &[("id", id)]).await?;
         let album = result.album.info.into_album()?;
@@ -364,7 +356,7 @@ impl Client {
         Ok(songs)
     }
 
-    pub(crate) async fn song(&self, id: &str) -> Result<Song, String> {
+    pub async fn song(&self, id: &str) -> Result<Song, String> {
         validate_id(id)?;
         let result: SongResult = self.metadata("getSong", &[("id", id)]).await?;
         if result.song.id != id {
@@ -376,7 +368,7 @@ impl Client {
         result.song.into_song()
     }
 
-    pub(crate) async fn album_cover_id(&self, id: &str) -> Result<Option<String>, String> {
+    pub async fn album_cover_id(&self, id: &str) -> Result<Option<String>, String> {
         validate_id(id)?;
         let result: AlbumResult = self.metadata("getAlbum", &[("id", id)]).await?;
         let album = result.album.info.into_album()?;
@@ -386,7 +378,7 @@ impl Client {
         Ok(album.cover_art)
     }
 
-    pub(crate) async fn cover_art(&self, id: &str) -> Result<(&'static str, Vec<u8>), String> {
+    pub async fn cover_art(&self, id: &str) -> Result<(&'static str, Vec<u8>), String> {
         validate_id(id)?;
         let mut response = self
             .request("getCoverArt", &[("id", id), ("size", "256")])
@@ -422,11 +414,7 @@ impl Client {
 
     // For the native loopback handler only. Never serialize or debug-log this
     // response: reqwest retains the authenticated URL internally.
-    pub(crate) async fn stream(
-        &self,
-        id: &str,
-        range: Option<HeaderValue>,
-    ) -> Result<Response, String> {
+    pub async fn stream(&self, id: &str, range: Option<HeaderValue>) -> Result<Response, String> {
         validate_id(id)?;
         let ranged = range.is_some();
         let mut request = self.request("stream", &[("id", id), ("format", "raw")]);
@@ -825,7 +813,7 @@ fn single_isrc(value: Option<RawIsrc>) -> Option<String> {
     }
 }
 
-pub(crate) fn is_single_byte_range(value: &str) -> bool {
+pub fn is_single_byte_range(value: &str) -> bool {
     let Some((start, end)) = value
         .strip_prefix("bytes=")
         .and_then(|range| range.split_once('-'))

@@ -3,9 +3,9 @@ use crate::subsonic_client::Song;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::path::Path;
 
-pub(crate) const MAX_SONGS: usize = 100_000;
+pub const MAX_SONGS: usize = 100_000;
 
-pub(crate) fn open(path: &Path) -> Result<Connection, String> {
+pub fn open(path: &Path) -> Result<Connection, String> {
     let conn = Connection::open(path).map_err(|_| "Could not open the Subsonic catalog cache")?;
     conn.execute_batch(
         "PRAGMA trusted_schema=OFF;
@@ -49,7 +49,7 @@ pub(crate) fn open(path: &Path) -> Result<Connection, String> {
     Ok(conn)
 }
 
-pub(crate) fn needs_refresh(conn: &Connection, account: &str) -> Result<bool, String> {
+pub fn needs_refresh(conn: &Connection, account: &str) -> Result<bool, String> {
     conn.query_row(
         "SELECT NOT EXISTS(
             SELECT 1 FROM snapshots WHERE account=?1 AND source='server'
@@ -61,7 +61,7 @@ pub(crate) fn needs_refresh(conn: &Connection, account: &str) -> Result<bool, St
     .map_err(|_| "Could not check the Subsonic catalog age".into())
 }
 
-pub(crate) fn revision(conn: &Connection, account: &str) -> Result<Option<String>, String> {
+pub fn revision(conn: &Connection, account: &str) -> Result<Option<String>, String> {
     conn.query_row(
         "SELECT revision FROM snapshots WHERE account=?1",
         [account],
@@ -71,7 +71,7 @@ pub(crate) fn revision(conn: &Connection, account: &str) -> Result<Option<String
     .map_err(|_| "Could not read the Subsonic catalog revision".into())
 }
 
-pub(crate) fn catalog_entries(conn: &Connection, account: &str) -> Result<Vec<Song>, String> {
+pub fn catalog_entries(conn: &Connection, account: &str) -> Result<Vec<Song>, String> {
     let failed = |_| "Could not read the Subsonic catalog cache";
     let mut stmt = conn
         .prepare(
@@ -96,7 +96,7 @@ pub(crate) fn catalog_entries(conn: &Connection, account: &str) -> Result<Vec<So
     Ok(songs)
 }
 
-pub(crate) fn count(conn: &Connection, account: &str) -> Result<usize, String> {
+pub fn count(conn: &Connection, account: &str) -> Result<usize, String> {
     conn.query_row(
         "SELECT COUNT(*) FROM songs WHERE account=?1",
         [account],
@@ -105,7 +105,7 @@ pub(crate) fn count(conn: &Connection, account: &str) -> Result<usize, String> {
     .map_err(|_| "Could not count the Subsonic catalog".into())
 }
 
-pub(crate) fn can_seed(conn: &Connection, account: &str) -> Result<bool, String> {
+pub fn can_seed(conn: &Connection, account: &str) -> Result<bool, String> {
     conn.query_row(
         "SELECT NOT EXISTS(SELECT 1 FROM snapshots WHERE account=?1)",
         [account],
@@ -114,7 +114,7 @@ pub(crate) fn can_seed(conn: &Connection, account: &str) -> Result<bool, String>
     .map_err(|_| "Could not check Subsonic catalog history".into())
 }
 
-pub(crate) fn replace(
+pub fn replace(
     conn: &mut Connection,
     account: &str,
     songs: &[Song],
@@ -169,13 +169,13 @@ pub(crate) fn replace(
         .map_err(|_| "Could not commit the Subsonic catalog cache".into())
 }
 
-pub(crate) enum Scope<'a> {
+pub enum Scope<'a> {
     Album(&'a str),
     ArtistId(&'a str),
     ArtistName(&'a str),
 }
 
-pub(crate) fn page(
+pub fn page(
     conn: &Connection,
     account: &str,
     query: &str,
@@ -241,15 +241,11 @@ pub(crate) fn page(
     Ok((songs, total))
 }
 
-pub(crate) fn song(conn: &Connection, account: &str, id: &str) -> Result<Option<Song>, String> {
+pub fn song(conn: &Connection, account: &str, id: &str) -> Result<Option<Song>, String> {
     read_song(conn, account, id, true)
 }
 
-pub(crate) fn catalog_song(
-    conn: &Connection,
-    account: &str,
-    id: &str,
-) -> Result<Option<Song>, String> {
+pub fn catalog_song(conn: &Connection, account: &str, id: &str) -> Result<Option<Song>, String> {
     read_song(conn, account, id, false)
 }
 
@@ -274,7 +270,7 @@ fn read_song(
     .transpose()
 }
 
-pub(crate) fn strawberry(path: &Path) -> Result<Vec<Song>, String> {
+pub fn strawberry(path: &Path) -> Result<Vec<Song>, String> {
     let metadata = std::fs::metadata(path).map_err(|_| "Could not open the Strawberry database")?;
     if !metadata.is_file() || metadata.len() > 2_000_000_000 {
         return Err("Choose a Strawberry database file smaller than 2 GB".into());

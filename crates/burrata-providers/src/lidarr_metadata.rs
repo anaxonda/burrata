@@ -8,7 +8,7 @@ const MAX_BODY: usize = 2 * 1024 * 1024;
 const REQUEST_BUDGET: Duration = Duration::from_millis(1500);
 static REQUEST_SLOTS: Semaphore = Semaphore::const_new(4);
 
-pub(crate) async fn get(
+pub async fn get(
     client: &reqwest::Client,
     path: &str,
     query: &[(&str, String)],
@@ -16,7 +16,7 @@ pub(crate) async fn get(
     get_at(client, BASE, path, query).await
 }
 
-pub(crate) async fn get_at(
+pub async fn get_at(
     client: &reqwest::Client,
     base: &str,
     path: &str,
@@ -77,9 +77,9 @@ pub(crate) async fn get_at(
 }
 
 /// Convert only fields with an equivalent MusicBrainz meaning. Never trim identity text.
-pub(crate) fn artist(value: &Value) -> Option<Value> {
+pub fn artist(value: &Value) -> Option<Value> {
     let id = value["id"].as_str()?;
-    if !crate::spotify_mb_crosswalk::valid_mbid(id) {
+    if !burrata_store::spotify_mb_crosswalk::valid_mbid(id) {
         return None;
     }
     let name = value["artistname"].as_str()?;
@@ -130,7 +130,7 @@ fn release_cover(value: &Value, group: &str) -> Option<String> {
         let verified = match entity {
             "release-group" if id == group => true,
             "release"
-                if crate::spotify_mb_crosswalk::valid_mbid(id)
+                if burrata_store::spotify_mb_crosswalk::valid_mbid(id)
                     && value["Releases"]
                         .as_array()?
                         .iter()
@@ -155,10 +155,12 @@ fn release_cover(value: &Value, group: &str) -> Option<String> {
 }
 
 /// The release-group ID is distinct from every contained release edition ID.
-pub(crate) fn album(value: &Value) -> Option<Value> {
+pub fn album(value: &Value) -> Option<Value> {
     let id = value["id"].as_str()?;
     let title = value["title"].as_str()?;
-    if !crate::spotify_mb_crosswalk::valid_mbid(id) || title.trim().is_empty() || title.len() > 1024
+    if !burrata_store::spotify_mb_crosswalk::valid_mbid(id)
+        || title.trim().is_empty()
+        || title.len() > 1024
     {
         return None;
     }
@@ -181,8 +183,9 @@ pub(crate) fn album(value: &Value) -> Option<Value> {
 /// Normalize a complete Lidarr release-group response for representative edition
 /// selection. Edition details still come from MusicBrainz, which supplies fields
 /// absent from Lidarr such as recording relations and ISRCs.
-pub(crate) fn release_group(value: &Value, expected_id: &str) -> Option<Value> {
-    if !crate::spotify_mb_crosswalk::valid_mbid(expected_id) || value["id"].as_str()? != expected_id
+pub fn release_group(value: &Value, expected_id: &str) -> Option<Value> {
+    if !burrata_store::spotify_mb_crosswalk::valid_mbid(expected_id)
+        || value["id"].as_str()? != expected_id
     {
         return None;
     }
@@ -197,7 +200,10 @@ pub(crate) fn release_group(value: &Value, expected_id: &str) -> Option<Value> {
     let mut normalized = Vec::with_capacity(releases.len());
     for release in releases {
         let id = release["Id"].as_str()?;
-        if !crate::spotify_mb_crosswalk::valid_mbid(id) || id == expected_id || !seen.insert(id) {
+        if !burrata_store::spotify_mb_crosswalk::valid_mbid(id)
+            || id == expected_id
+            || !seen.insert(id)
+        {
             return None;
         }
         let status = release["Status"].as_str()?;
@@ -236,10 +242,10 @@ pub(crate) fn release_group(value: &Value, expected_id: &str) -> Option<Value> {
                 || track["ArtistId"].as_str()? != artist_id
                 || !track["Id"]
                     .as_str()
-                    .is_some_and(crate::spotify_mb_crosswalk::valid_mbid)
+                    .is_some_and(burrata_store::spotify_mb_crosswalk::valid_mbid)
                 || !track["RecordingId"]
                     .as_str()
-                    .is_some_and(crate::spotify_mb_crosswalk::valid_mbid)
+                    .is_some_and(burrata_store::spotify_mb_crosswalk::valid_mbid)
                 || !positions.insert((medium, position))
             {
                 return None;

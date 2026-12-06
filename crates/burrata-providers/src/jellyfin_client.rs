@@ -20,7 +20,7 @@ const BAD_RESPONSE: &str = "The Jellyfin server returned invalid data.";
 const UNAVAILABLE: &str = "The Jellyfin item is unavailable.";
 
 #[derive(Clone)]
-pub(crate) struct Client {
+pub struct Client {
     http: reqwest::Client,
     endpoint: String,
     user_id: String,
@@ -29,11 +29,12 @@ pub(crate) struct Client {
 }
 
 impl Client {
-    pub(crate) async fn connect_with_device_id(
+    pub async fn connect_with_device_id(
         endpoint: &str,
         username: &str,
         password: String,
         device_id: &str,
+        app_version: &str,
     ) -> Result<Self, String> {
         let endpoint = canonical_endpoint(endpoint).map_err(|_| "Enter a Jellyfin HTTPS URL or a private HTTP URL without credentials, query or fragment.")?;
         let username = canonical_username(username).map_err(|_| "Enter a Jellyfin username.")?;
@@ -41,7 +42,7 @@ impl Client {
             return Err("Enter a valid Jellyfin password.".into());
         }
         let http = server_http(&endpoint).await.map_err(|_| UNREACHABLE)?;
-        let auth = authorization(device_id, None)?;
+        let auth = authorization(device_id, None, app_version)?;
         let login: LoginResponse = metadata(
             http.post(format!("{endpoint}/Users/AuthenticateByName"))
                 .header(AUTHORIZATION, auth)
@@ -57,7 +58,7 @@ impl Client {
                 .and_then(jellyfin_id)
                 .unwrap_or_default()
         );
-        let authorization = authorization(device_id, Some(&login.access_token))?;
+        let authorization = authorization(device_id, Some(&login.access_token), app_version)?;
         Ok(Self {
             http,
             endpoint,
@@ -67,7 +68,7 @@ impl Client {
         })
     }
 
-    pub(crate) fn account_identity(&self) -> &str {
+    pub fn account_identity(&self) -> &str {
         &self.account_identity
     }
 
@@ -77,7 +78,7 @@ impl Client {
             .header(AUTHORIZATION, self.authorization.clone())
     }
 
-    pub(crate) async fn song_catalog_page(
+    pub async fn song_catalog_page(
         &self,
         offset: usize,
         limit: usize,
@@ -127,11 +128,11 @@ impl Client {
         Ok(item)
     }
 
-    pub(crate) async fn song(&self, id: &str) -> Result<Song, String> {
+    pub async fn song(&self, id: &str) -> Result<Song, String> {
         self.item(id).await?.into_song().ok_or(UNAVAILABLE.into())
     }
 
-    pub(crate) async fn album_cover_id(&self, id: &str) -> Result<Option<String>, String> {
+    pub async fn album_cover_id(&self, id: &str) -> Result<Option<String>, String> {
         let album = self.item(id).await?;
         if album.kind.as_deref() != Some("MusicAlbum") {
             return Err(UNAVAILABLE.into());
@@ -142,7 +143,7 @@ impl Client {
             .flatten())
     }
 
-    pub(crate) async fn cover_art(&self, id: &str) -> Result<(&'static str, Vec<u8>), String> {
+    pub async fn cover_art(&self, id: &str) -> Result<(&'static str, Vec<u8>), String> {
         let id = jellyfin_id(id).ok_or("Invalid Jellyfin image ID.")?;
         let response = self
             .get(&format!("/Items/{id}/Images/Primary"))
@@ -167,11 +168,7 @@ impl Client {
 
     /// Used only by Burrata's authenticated native relay. Never expose the
     /// request or its headers as player URLs or provider data.
-    pub(crate) async fn stream(
-        &self,
-        id: &str,
-        range: Option<HeaderValue>,
-    ) -> Result<Response, String> {
+    pub async fn stream(&self, id: &str, range: Option<HeaderValue>) -> Result<Response, String> {
         let id = jellyfin_id(id).ok_or("Invalid Jellyfin item ID.")?;
         let mut request = self
             .get(&format!("/Audio/{id}/stream"))
@@ -218,7 +215,11 @@ impl Client {
     }
 }
 
-fn authorization(device_id: &str, token: Option<&str>) -> Result<HeaderValue, String> {
+fn authorization(
+    device_id: &str,
+    token: Option<&str>,
+    app_version: &str,
+) -> Result<HeaderValue, String> {
     let safe = |text: &str, bound: usize| {
         !text.is_empty()
             && text.len() <= bound
@@ -229,7 +230,7 @@ fn authorization(device_id: &str, token: Option<&str>) -> Result<HeaderValue, St
     if !safe(device_id, 128) || token.is_some_and(|token| !safe(token, 512)) {
         return Err(BAD_RESPONSE.into());
     }
-    let mut value = format!("MediaBrowser Client=\"Burrata\", Device=\"Desktop\", DeviceId=\"{device_id}\", Version=\"{}\"", env!("CARGO_PKG_VERSION"));
+    let mut value = format!("MediaBrowser Client=\"Burrata\", Device=\"Desktop\", DeviceId=\"{device_id}\", Version=\"{app_version}\"");
     if let Some(token) = token {
         value.push_str(&format!(", Token=\"{token}\""));
     }
@@ -612,6 +613,7 @@ mod tests {
             "reader",
             "incorrect".into(),
             "profile-fixture",
+            "0.1.67",
         )
         .await;
         assert_eq!(
@@ -624,6 +626,7 @@ mod tests {
             "reader",
             "fixture-password".into(),
             "profile-fixture",
+            "0.1.67",
         )
         .await
         .unwrap();
@@ -734,7 +737,14 @@ mod tests {
         assert_eq!(song.artist_id, None);
         assert_eq!(song.performers, ["Main Artist", "Guest"]);
         assert!(jellyfin_id("../private").is_none());
-        assert!(authorization("device", Some("bad\"token")).is_err());
-        assert!(authorization("device", Some(TOKEN)).unwrap().is_sensitive());
+        assert!(authorization("device", Some("bad\"token"), "0.1.67").is_err());
+        let header = authorization("device", None, "0.1.67").unwrap();
+        assert!(header.to_str().unwrap().contains("Version=\"0.1.67\""));
+        let header = authorization("device", None, "9.9.9").unwrap();
+        assert!(header.to_str().unwrap().contains("Version=\"9.9.9\""));
+        assert!(!header.to_str().unwrap().contains(env!("CARGO_PKG_VERSION")));
+        assert!(authorization("device", Some(TOKEN), "0.1.67")
+            .unwrap()
+            .is_sensitive());
     }
 }

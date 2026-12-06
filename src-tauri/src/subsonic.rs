@@ -99,7 +99,11 @@ impl ServerClient {
                 .await
                 .map(Self::Subsonic),
             Protocol::Jellyfin => crate::jellyfin_client::Client::connect_with_device_id(
-                endpoint, username, password, profile,
+                endpoint,
+                username,
+                password,
+                profile,
+                env!("CARGO_PKG_VERSION"),
             )
             .await
             .map(Self::Jellyfin),
