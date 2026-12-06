@@ -7,7 +7,7 @@ import { join, posix, resolve, win32 } from 'node:path';
 import { once } from 'node:events';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { apiRequest, CALL_TIMEOUT_MS, defaultDiscoveryPath, MAX_RESULT_TEXT_CHARS, requestErrorCode, requestTimeoutFor, PUBLIC_DURATION_REPAIR_TIMEOUT_MS } from './server.js';
+import { apiRequest, CALL_TIMEOUT_MS, defaultDiscoveryPath, MAX_RESULT_TEXT_CHARS, requestErrorCode, requestTimeoutFor } from './server.js';
 
 const token = 'a'.repeat(48);
 const schema = {
@@ -94,7 +94,7 @@ test('stdio proxy registers app tools and forwards authenticated calls using the
     assert.equal(result.structuredContent.count, 3);
     assert.equal(result.content[0].text, 'Found results for ambient');
     assert.ok(requests.every((request) => request.authorization === `Bearer ${token}`));
-    assert.deepEqual(requests[1].body, { name: 'library_search', arguments: { query: 'ambient' } });
+    assert.deepEqual(requests.find((request) => request.path === '/automation/call').body, { name: 'library_search', arguments: { query: 'ambient' } });
 
     const bridgeStatus = () => client.callTool({ name: 'get_bridge_status', arguments: {} });
     assert.deepEqual((await bridgeStatus()).structuredContent, { bridge: 'running', appConnection: 'connected', registry: 'current' });
@@ -142,8 +142,12 @@ test('bridge-local status stays available with absent and stale discovery and de
     requests.push({ path: request.url, method: request.method, authorization: request.headers.authorization });
     response.setHeader('content-type', 'application/json');
     response.setHeader('connection', 'close');
-    if (request.headers.authorization !== `Bearer ${token}` || request.url !== '/automation/tools') {
+    if (request.headers.authorization !== `Bearer ${token}`) {
       response.writeHead(401).end(JSON.stringify({ token, path: discoveryPath }));
+      return;
+    }
+    if (request.url !== '/automation/tools') {
+      response.writeHead(404).end(JSON.stringify({ code: 'NOT_FOUND' }));
       return;
     }
     response.end(JSON.stringify({ tools: [{ name: 'get_app_status', description: privateRegistryDetail }] }));
@@ -174,7 +178,7 @@ test('bridge-local status stays available with absent and stale discovery and de
     for (const value of [current, discoveryPath, token, privateRegistryDetail, 'get_app_status']) {
       assert.ok(!JSON.stringify(connected).includes(value));
     }
-    assert.deepEqual(requests, [{ path: '/automation/tools', method: 'GET', authorization: `Bearer ${token}` }]);
+    assert.deepEqual(requests.map((request) => request.path), ['/v1/commands', '/automation/tools']);
     assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name), ['get_bridge_status']);
   } finally {
     await client.close().catch(() => {});
@@ -310,13 +314,15 @@ test('automation discovery defaults to the Tauri app data directory', () => {
 });
 
 test('timeouts and unavailable app errors stay distinct without waiting for the production deadline', async () => {
+  const timeouts = { create_verification_playlist: 110_000, preview_collection_import: 120_000, repair_spotify_durations_public: 75_000 };
   assert.equal(requestTimeoutFor('/automation/tools'), 5_000);
+  assert.equal(requestTimeoutFor('/v1/commands'), 5_000);
   assert.equal(requestTimeoutFor('/automation/call'), CALL_TIMEOUT_MS);
-  assert.equal(requestTimeoutFor('/automation/call', 'create_verification_playlist'), 110_000);
-  assert.equal(requestTimeoutFor('/automation/call', 'preview_collection_import'), 120_000);
-  assert.equal(requestTimeoutFor('/automation/call', 'retry_import_failures'), 120_000);
-  assert.equal(requestTimeoutFor('/automation/call', 'repair_spotify_durations_public'), PUBLIC_DURATION_REPAIR_TIMEOUT_MS);
-  assert.equal(PUBLIC_DURATION_REPAIR_TIMEOUT_MS, 75_000);
+  assert.equal(requestTimeoutFor('/automation/call', 'create_verification_playlist'), CALL_TIMEOUT_MS, 'no registry metadata means the default');
+  assert.equal(requestTimeoutFor('/automation/call', 'create_verification_playlist', timeouts), 110_000);
+  assert.equal(requestTimeoutFor('/automation/call', 'preview_collection_import', timeouts), 120_000);
+  assert.equal(requestTimeoutFor('/automation/call', 'repair_spotify_durations_public', timeouts), 75_000);
+  assert.equal(requestTimeoutFor('/automation/call', 'library_search', timeouts), CALL_TIMEOUT_MS);
   assert.equal(CALL_TIMEOUT_MS, 65_000);
   assert.equal(requestErrorCode(Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }) })), 'PLAYER_NOT_RUNNING');
   assert.equal(requestErrorCode(Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }) })), 'NETWORK_UNAVAILABLE');
@@ -451,4 +457,36 @@ test('verification intent tools enforce approval schemas through the authenticat
       assert.equal(requests.length,before,'invalid approval arguments must not dispatch to app');
     });
   }finally{await client.close().catch(()=>{});await new Promise(resolveClose=>app.close(resolveClose));await rm(directory,{recursive:true,force:true});}
+});
+
+test('detailed registry listing supplies MCP annotations and the legacy listing stays a fallback', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'burrata-detail-mcp-'));
+  const discoveryPath = join(directory, 'automation.json');
+  const tools = [
+    { name: 'get_app_status', description: 'Status.', scope: 'read', inputSchema: schema, timeoutMs: 65_000, annotations: { readOnlyHint: true } },
+    { name: 'apply_collection_import', description: 'Apply.', scope: 'manage', inputSchema: schema, timeoutMs: 120_000, annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true } },
+  ];
+  const app = createHttpServer((request, response) => {
+    response.setHeader('content-type', 'application/json');
+    if (request.url === '/v1/commands') { response.end(JSON.stringify({ tools })); return; }
+    response.writeHead(404).end(JSON.stringify({ code: 'NOT_FOUND' }));
+  });
+  app.listen(0, '127.0.0.1');
+  await once(app, 'listening');
+  await writeFile(discoveryPath, JSON.stringify({ url: `http://127.0.0.1:${app.address().port}/automation`, token }));
+  const { NODE_TEST_CONTEXT: _testContext, ...serverEnvironment } = process.env;
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('mcp/server.js')], cwd: process.cwd(), env: { ...serverEnvironment, BURRATA_AUTOMATION_FILE: discoveryPath }, stderr: 'pipe' });
+  transport.stderr?.on('data', () => {});
+  const client = new Client({ name: 'detail-listing-test', version: '1' });
+  try {
+    await client.connect(transport);
+    const listing = (await client.listTools()).tools;
+    assert.deepEqual(listing.map((tool) => tool.name), ['get_app_status', 'apply_collection_import', 'get_bridge_status']);
+    assert.deepEqual(listing[0].annotations, { readOnlyHint: true });
+    assert.deepEqual(listing[1].annotations, { readOnlyHint: false, destructiveHint: true, idempotentHint: true });
+  } finally {
+    await client.close().catch(() => {});
+    await new Promise((resolveClose) => app.close(resolveClose));
+    await rm(directory, { recursive: true, force: true });
+  }
 });

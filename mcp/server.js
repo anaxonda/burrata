@@ -9,9 +9,12 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio';
 const VERSION = '0.1.2';
 const DEFAULT_SCHEMA = { type: 'object', properties: {}, additionalProperties: false };
 const BRIDGE_STATUS_TOOL = 'get_bridge_status';
+// `/v1/commands` is the detailed listing (timeouts, annotations); older apps
+// only serve the plain `/automation/tools` list.
+const REGISTRY_ENDPOINT = '/v1/commands';
+const LEGACY_REGISTRY_ENDPOINT = '/automation/tools';
 export const REGISTRY_TIMEOUT_MS = 5_000;
 export const CALL_TIMEOUT_MS = 65_000;
-export const PUBLIC_DURATION_REPAIR_TIMEOUT_MS = 75_000;
 export const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 export const MAX_STRUCTURED_RESULT_BYTES = 4 * 1024 * 1024;
 export const MAX_RESULT_TEXT_CHARS = 16_000;
@@ -70,14 +73,12 @@ function redactToken(value, token) {
   return value;
 }
 
-export function requestTimeoutFor(endpoint, toolName) {
-  if (endpoint === '/automation/tools') return REGISTRY_TIMEOUT_MS;
-  if (endpoint === '/automation/call' && toolName === 'create_verification_playlist') return 110_000;
-  if (endpoint === '/automation/call' && ['preview_collection_import','retry_import_failures'].includes(toolName)) return 120_000;
-  if (endpoint === '/automation/call' && toolName === 'repair_spotify_durations_public') {
-    return PUBLIC_DURATION_REPAIR_TIMEOUT_MS;
-  }
-  return CALL_TIMEOUT_MS;
+// Per-tool call timeouts come from the app's command registry (`timeoutMs`
+// in GET /v1/commands); tools without one use CALL_TIMEOUT_MS.
+export function requestTimeoutFor(endpoint, toolName, toolTimeouts = {}) {
+  if (endpoint === REGISTRY_ENDPOINT || endpoint === LEGACY_REGISTRY_ENDPOINT) return REGISTRY_TIMEOUT_MS;
+  const timeoutMs = toolName === undefined ? undefined : toolTimeouts[toolName];
+  return Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : CALL_TIMEOUT_MS;
 }
 
 export function requestErrorCode(error) {
@@ -91,7 +92,7 @@ export function requestErrorCode(error) {
 
 export async function apiRequest(discovery, endpoint, options = {}, dependencies = {}) {
   const fetcher = dependencies.fetchImpl ?? fetch;
-  const timeoutMs = dependencies.timeoutMs ?? requestTimeoutFor(endpoint, dependencies.toolName);
+  const timeoutMs = dependencies.timeoutMs ?? requestTimeoutFor(endpoint, dependencies.toolName, dependencies.toolTimeouts);
   const response = await fetcher(`${discovery.baseUrl}${endpoint}`, {
     ...options,
     redirect: 'error',
@@ -116,7 +117,9 @@ export async function apiRequest(discovery, endpoint, options = {}, dependencies
 }
 
 async function fetchAppToolRegistry(discovery) {
-  const { response, payload } = await apiRequest(discovery, '/automation/tools');
+  let { response, payload } = await apiRequest(discovery, REGISTRY_ENDPOINT);
+  // An app without the detailed listing answers 404; any other failure is real.
+  if (response.status === 404) ({ response, payload } = await apiRequest(discovery, LEGACY_REGISTRY_ENDPOINT));
   if (!response.ok) {
     const code = payload?.code === 'PLAYER_NOT_RUNNING' || payload?.error?.code === 'PLAYER_NOT_RUNNING'
       ? 'PLAYER_NOT_RUNNING'
@@ -133,6 +136,8 @@ async function fetchAppToolRegistry(discovery) {
     if (typeof tool.description !== 'string' || !tool.description || (tool.inputSchema != null && (typeof tool.inputSchema !== 'object' || Array.isArray(tool.inputSchema)))) {
       throw invalidRegistry();
     }
+    if (tool.timeoutMs != null && (!Number.isInteger(tool.timeoutMs) || tool.timeoutMs <= 0)) throw invalidRegistry();
+    if (tool.annotations != null && (typeof tool.annotations !== 'object' || Array.isArray(tool.annotations))) throw invalidRegistry();
     names.add(tool.name);
   }
   return payload.tools;
@@ -165,14 +170,14 @@ async function getBridgeStatus(discoveryPath, startupRegistry) {
   }
 }
 
-async function callAppTool(name, args, discoveryPath) {
+async function callAppTool(name, args, discoveryPath, toolTimeouts) {
   let discovery;
   try { discovery = await readDiscovery(discoveryPath); }
   catch { return appErrorResult('PLAYER_NOT_RUNNING'); }
   try {
     const { response, payload } = await apiRequest(discovery, '/automation/call', {
       method: 'POST', body: JSON.stringify({ name, arguments: args ?? {} }),
-    }, { toolName: name });
+    }, { toolName: name, toolTimeouts });
     if (!response.ok || !payload || typeof payload !== 'object') {
       const errorCode = payload?.code ?? payload?.error?.code ?? payload?.structuredContent?.error?.code;
       const code = errorCode === 'PLAYER_NOT_RUNNING' ? errorCode : 'NETWORK_UNAVAILABLE';
@@ -199,6 +204,7 @@ async function callAppTool(name, args, discoveryPath) {
 
 export function createServer(tools, discoveryPath = defaultDiscoveryPath()) {
   const server = new McpServer({ name: 'burrata', version: VERSION });
+  const toolTimeouts = Object.fromEntries(tools.filter((tool) => Number.isInteger(tool.timeoutMs)).map((tool) => [tool.name, tool.timeoutMs]));
   for (const tool of tools) {
     if (tool.name === BRIDGE_STATUS_TOOL) continue;
     server.registerTool(tool.name, {
@@ -206,7 +212,7 @@ export function createServer(tools, discoveryPath = defaultDiscoveryPath()) {
       description: tool.description,
       inputSchema: fromJsonSchema(tool.inputSchema ?? DEFAULT_SCHEMA),
       ...(tool.annotations ? { annotations: tool.annotations } : tool.scope === 'read' ? { annotations: { readOnlyHint: true } } : {}),
-    }, (args) => callAppTool(tool.name, args, discoveryPath));
+    }, (args) => callAppTool(tool.name, args, discoveryPath, toolTimeouts));
   }
   const startupRegistry = JSON.stringify(tools);
   server.registerTool(BRIDGE_STATUS_TOOL, {

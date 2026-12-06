@@ -85,6 +85,10 @@ impl Effects {
         self.0 & effect.bit() != 0
     }
 
+    pub fn names(self) -> Vec<&'static str> {
+        self.iter().map(Effect::as_str).collect()
+    }
+
     pub fn iter(self) -> impl Iterator<Item = Effect> {
         Effect::ALL
             .into_iter()

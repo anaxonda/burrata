@@ -46,6 +46,19 @@ impl Surfaces {
     /// Default for automation tools.
     pub const AUTOMATION: Surfaces = Surfaces(1 | 2 | 4);
 
+    pub fn names(self) -> Vec<&'static str> {
+        [
+            (Surfaces::HTTP, "http"),
+            (Surfaces::MCP, "mcp"),
+            (Surfaces::CLI, "cli"),
+            (Surfaces::TAURI, "tauri"),
+        ]
+        .into_iter()
+        .filter(|(surface, _)| self.contains(*surface))
+        .map(|(_, name)| name)
+        .collect()
+    }
+
     pub const fn union(self, other: Surfaces) -> Surfaces {
         Surfaces(self.0 | other.0)
     }
@@ -69,8 +82,8 @@ pub struct CommandSpec {
     pub input_schema: Value,
     /// JSON Schema of the result; none are declared yet (results are untyped).
     pub output_schema: Option<Value>,
-    /// The command can run in preview mode without side effects. No existing
-    /// tool does; dispatch support arrives with S2.
+    /// The command can run in preview mode without side effects (its handler
+    /// honours `dryRun`). Only tools whose handler already previews are marked.
     pub dry_run: bool,
     /// Repeating an identical call is safe: reads, or a caller-UUID receipt.
     pub idempotent: bool,
@@ -91,6 +104,33 @@ impl CommandSpec {
             idempotent: false,
             timeout_ms: DEFAULT_TIMEOUT_MS,
         }
+    }
+
+    /// MCP tool annotations derived from scope and effects. Read-scoped
+    /// commands keep `readOnlyHint` only (as the bridge always did).
+    pub fn annotations(&self) -> Value {
+        if self.scope == Scope::Read {
+            return json!({"readOnlyHint": true});
+        }
+        json!({
+            "readOnlyHint": false,
+            "destructiveHint": self.scope == Scope::Manage || self.effects.contains(crate::Effect::Destructive),
+            "idempotentHint": self.idempotent,
+        })
+    }
+
+    /// Opt-in detail listing (`GET /v1/commands`): the tool definition plus
+    /// everything a surface needs beyond it. `/automation/tools` never
+    /// carries these fields.
+    pub fn command_definition(&self) -> Value {
+        let mut value = self.tool_definition();
+        value["effects"] = json!(self.effects.names());
+        value["surfaces"] = json!(self.surfaces.names());
+        value["timeoutMs"] = json!(self.timeout_ms);
+        value["dryRun"] = json!(self.dry_run);
+        value["idempotent"] = json!(self.idempotent);
+        value["annotations"] = self.annotations();
+        value
     }
 
     /// The entry `/automation/tools` publishes for this command.

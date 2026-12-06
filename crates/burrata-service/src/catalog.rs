@@ -28,6 +28,8 @@ struct Entry {
     timeout_ms: Option<u32>,
     #[serde(default)]
     idempotent: bool,
+    #[serde(default)]
+    dry_run: bool,
     input_schema: Value,
 }
 
@@ -47,6 +49,7 @@ impl Entry {
         spec.surfaces = Surfaces::AUTOMATION;
         spec.input_schema = self.input_schema;
         spec.idempotent = self.idempotent;
+        spec.dry_run = self.dry_run;
         if let Some(timeout_ms) = self.timeout_ms {
             spec.timeout_ms = timeout_ms;
         }
@@ -165,7 +168,7 @@ mod tests {
         }
     }
 
-    /// Per-tool timeouts the MCP bridge hardcodes in `mcp/server.js`.
+    /// Per-tool timeouts the MCP bridge now receives from the registry.
     #[test]
     fn timeouts_match_the_mcp_bridge() {
         let overrides: BTreeMap<&str, u32> = registry()
@@ -183,10 +186,35 @@ mod tests {
                 ("retry_import_failures", 120_000),
             ])
         );
+        // The bridge no longer hardcodes timeouts: it reads `timeoutMs` from
+        // `GET /v1/commands`, so only the default must agree.
         let server = include_str!("../../../mcp/server.js");
         assert!(server.contains("CALL_TIMEOUT_MS = 65_000"));
-        assert!(server.contains("PUBLIC_DURATION_REPAIR_TIMEOUT_MS = 75_000"));
-        assert!(server.contains("toolName === 'create_verification_playlist') return 110_000"));
-        assert!(server.contains("['preview_collection_import','retry_import_failures'].includes(toolName)) return 120_000"));
+        assert!(!server.contains("return 110_000"));
+    }
+
+    #[test]
+    fn detailed_listing_adds_metadata_without_touching_the_tool_listing() {
+        for spec in registry().list() {
+            let tool = spec.tool_definition();
+            let detail = spec.command_definition();
+            for key in ["name", "description", "scope", "inputSchema"] {
+                assert_eq!(tool[key], detail[key]);
+            }
+            assert!(tool.as_object().unwrap().len() == 4);
+            assert_eq!(detail["timeoutMs"], spec.timeout_ms);
+            let annotations = &detail["annotations"];
+            if spec.scope == Scope::Read {
+                assert_eq!(annotations, &serde_json::json!({"readOnlyHint": true}));
+            } else {
+                assert_eq!(annotations["readOnlyHint"], false);
+                assert_eq!(
+                    annotations["destructiveHint"],
+                    spec.scope == Scope::Manage
+                        || spec.effects.contains(crate::Effect::Destructive)
+                );
+                assert_eq!(annotations["idempotentHint"], spec.idempotent);
+            }
+        }
     }
 }

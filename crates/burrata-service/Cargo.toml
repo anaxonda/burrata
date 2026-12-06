@@ -12,3 +12,7 @@ description = "Tauri-free command registry: one description of every automation/
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+tokio = { version = "1", features = ["time", "sync"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros", "time", "test-util"] }

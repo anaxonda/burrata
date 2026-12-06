@@ -1452,6 +1452,14 @@ struct ToolCall {
     name: String,
     #[serde(default)]
     arguments: Value,
+    /// Envelope-level preview flag (only for tools the registry marks
+    /// dry-run capable). Kept raw so a malformed value is a typed error
+    /// instead of being silently ignored.
+    #[serde(default, rename = "dryRun")]
+    dry_run: Value,
+    /// Envelope-level replay key, see `burrata_service::IdempotencyCache`.
+    #[serde(default, rename = "idempotencyKey")]
+    idempotency_key: Value,
 }
 #[derive(Debug)]
 pub(super) struct ToolError {
@@ -1464,6 +1472,25 @@ struct AutomationErrorPayload<'a> {
     message: &'a str,
     retryable: bool,
     details: Value,
+}
+
+impl From<ToolError> for burrata_service::CommandError {
+    fn from(error: ToolError) -> Self {
+        burrata_service::CommandError::new(
+            burrata_service::ErrorCode::parse(error.code)
+                .unwrap_or(burrata_service::ErrorCode::OperationFailed),
+            error.message,
+        )
+    }
+}
+
+impl From<burrata_service::CommandError> for ToolError {
+    fn from(error: burrata_service::CommandError) -> Self {
+        Self {
+            code: error.code.as_str(),
+            message: error.message,
+        }
+    }
 }
 
 impl ToolError {
@@ -4094,6 +4121,12 @@ impl PendingAutomationAudit<'_> {
     }
 }
 
+impl burrata_service::AuditGuard for PendingAutomationAudit<'_> {
+    fn finish(&mut self, outcome_code: &'static str) {
+        PendingAutomationAudit::finish(self, outcome_code);
+    }
+}
+
 impl Drop for PendingAutomationAudit<'_> {
     fn drop(&mut self) {
         let Some(entry) = self.entry.take() else {
@@ -4148,6 +4181,7 @@ pub struct AutomationService {
     remote_playlists:
         std::sync::RwLock<Option<Arc<crate::remote_playlists::RemotePlaylistService>>>,
     audit: AutomationAudit,
+    idempotency: burrata_service::IdempotencyCache,
     mutations: tokio::sync::Mutex<()>,
 }
 
@@ -4234,6 +4268,7 @@ impl AutomationService {
             autotag: Mutex::new(None),
             remote_playlists: std::sync::RwLock::new(None),
             audit: AutomationAudit::default(),
+            idempotency: burrata_service::IdempotencyCache::new(),
             mutations: tokio::sync::Mutex::new(()),
         });
         let _ = service.load_or_create_token();
@@ -4265,6 +4300,11 @@ impl AutomationService {
         Router::new()
             .route("/automation/tools", get(list_tools))
             .route("/automation/call", post(call_tool))
+            // `/v1` aliases of the same handlers (same auth, same pipeline),
+            // plus the opt-in detailed listing.
+            .route("/v1/tools", get(list_tools))
+            .route("/v1/call", post(call_tool))
+            .route("/v1/commands", get(list_commands))
             .with_state(self.clone())
             .layer(DefaultBodyLimit::max(AUTOMATION_REQUEST_BODY_LIMIT))
     }
@@ -6014,22 +6054,11 @@ impl AutomationService {
         )
     }
 
+    /// Handlers only; reached through `Registry::dispatch`.
     async fn execute(&self, name: &str, a: Value) -> Result<Value, ToolError> {
-        let permissions = self.permissions().map_err(ToolError::failed)?;
-        let scope = tool_scope(name).ok_or_else(|| ToolError {
-            code: "UNKNOWN_TOOL",
-            message: format!("Unknown tool: {name}"),
-        })?;
-        if !match scope {
-            "read" => permissions.read,
-            "control" => permissions.control,
-            _ => permissions.manage,
-        } {
-            return Err(ToolError {
-                code: "PERMISSION_DENIED",
-                message: format!("{scope} permission is disabled"),
-            });
-        }
+        // Lookup, token scope and the user-permission gate run in
+        // `Registry::dispatch` (see the `Handler` impl); this is only the
+        // tool body.
         let result = match name {
             "list_browser_imports" => serde_json::to_value(
                 self.store
@@ -10563,7 +10592,24 @@ enum AutomationCredentialScope {
 
 impl AutomationCredentialScope {
     fn allows(self, scope: Option<&str>) -> bool {
-        self == Self::Full || scope == Some("read")
+        self.principal()
+            .allows(scope.and_then(burrata_service::Scope::parse))
+    }
+
+    fn principal(self) -> burrata_service::Principal {
+        match self {
+            Self::Full => burrata_service::Principal::Full,
+            Self::ReadOnly => burrata_service::Principal::ReadOnly,
+        }
+    }
+}
+
+impl From<burrata_service::Principal> for AutomationCredentialScope {
+    fn from(principal: burrata_service::Principal) -> Self {
+        match principal {
+            burrata_service::Principal::Full => Self::Full,
+            burrata_service::Principal::ReadOnly => Self::ReadOnly,
+        }
     }
 }
 
@@ -10655,6 +10701,112 @@ async fn list_tools(
     tools.retain(|tool| scope.allows(tool["scope"].as_str()));
     (StatusCode::OK, Json(json!({"tools":tools})))
 }
+/// Opt-in detailed listing: every tool definition plus effects, surfaces,
+/// timeout, dry-run/idempotency flags and MCP annotations. The byte-exact
+/// `/automation/tools` listing stays untouched.
+async fn list_commands(
+    State(s): State<Arc<AutomationService>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let Some(scope) = s.credential_scope(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":ToolError {
+                code: "UNAUTHORIZED",
+                message: "Invalid local automation credentials".into(),
+            }.payload(None)})),
+        );
+    };
+    let commands: Vec<Value> = burrata_service::catalog::registry()
+        .list()
+        .iter()
+        .filter(|spec| scope.principal().allows(Some(spec.scope)))
+        .map(burrata_service::CommandSpec::command_definition)
+        .collect();
+    (StatusCode::OK, Json(json!({"tools":commands})))
+}
+
+/// `dryRun` / `idempotencyKey` on the call envelope: absent or null means
+/// not requested; anything of the wrong type is a typed error rather than a
+/// silently ignored (and therefore executed) request.
+fn call_envelope_options(call: &ToolCall) -> Result<(bool, Option<String>), ToolError> {
+    let dry_run = match &call.dry_run {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        _ => return Err(ToolError::bad("dryRun must be a boolean")),
+    };
+    let key = match &call.idempotency_key {
+        Value::Null => None,
+        Value::String(value) => Some(value.clone()),
+        _ => return Err(ToolError::bad("idempotencyKey must be a string")),
+    };
+    Ok((dry_run, key))
+}
+
+impl burrata_service::Handler for AutomationService {
+    fn begin_audit<'a>(
+        &'a self,
+        tool: &str,
+        principal: burrata_service::Principal,
+    ) -> Box<dyn burrata_service::AuditGuard + 'a> {
+        Box::new(self.audit.begin(tool, principal.into()))
+    }
+
+    fn check_arguments(
+        &self,
+        spec: &burrata_service::CommandSpec,
+        principal: burrata_service::Principal,
+        arguments: &Value,
+    ) -> Result<(), burrata_service::CommandError> {
+        if spec.name == "query_tracks" {
+            query_track_scope(principal.into(), arguments)?;
+        }
+        Ok(())
+    }
+
+    fn check_permission(
+        &self,
+        spec: &burrata_service::CommandSpec,
+    ) -> Result<(), burrata_service::CommandError> {
+        let permissions = self.permissions().map_err(ToolError::failed)?;
+        if !match spec.scope {
+            burrata_service::Scope::Read => permissions.read,
+            burrata_service::Scope::Control => permissions.control,
+            burrata_service::Scope::Manage => permissions.manage,
+        } {
+            return Err(ToolError {
+                code: "PERMISSION_DENIED",
+                message: format!("{} permission is disabled", spec.scope.as_str()),
+            }
+            .into());
+        }
+        Ok(())
+    }
+
+    fn call<'a>(
+        &'a self,
+        spec: &'a burrata_service::CommandSpec,
+        mut arguments: Value,
+        ctx: &'a burrata_service::CallCtx,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, burrata_service::CommandError>> {
+        Box::pin(async move {
+            // Envelope `dryRun` reaches the handler as its own `dryRun`
+            // argument; only dry-run-capable tools get here with it set.
+            if ctx.dry_run {
+                if arguments.is_null() {
+                    arguments = json!({});
+                }
+                if let Some(object) = arguments.as_object_mut() {
+                    object.insert("dryRun".into(), json!(true));
+                }
+            }
+            self.execute(&spec.name, arguments)
+                .await
+                .map_err(Into::into)
+        })
+    }
+}
+
 async fn call_tool(
     State(s): State<Arc<AutomationService>>,
     headers: HeaderMap,
@@ -10681,29 +10833,23 @@ async fn call_tool(
             )
         }
     };
-    let mut audit = s.audit.begin(&call.name, scope);
-    if !scope.allows(tool_scope(&call.name)) {
-        audit.finish("TOKEN_SCOPE_DENIED");
-        return (
-            StatusCode::OK,
-            Json(
-                ToolError {
-                    code: "TOKEN_SCOPE_DENIED",
-                    message: "This credential can only call read-scoped tools".into(),
-                }
-                .response(Some(&call.name)),
-            ),
-        );
-    }
-    if call.name == "query_tracks" {
-        if let Err(error) = query_track_scope(scope, &call.arguments) {
-            return (StatusCode::OK, Json(error.response(Some(&call.name))));
-        }
-    }
     let name = call.name.clone();
-    let response = match s.execute(&name, call.arguments).await {
+    let (dry_run, idempotency_key) = match call_envelope_options(&call) {
+        Ok(options) => options,
+        Err(error) => return (StatusCode::OK, Json(error.response(Some(&name)))),
+    };
+    let request = burrata_service::Request {
+        name: name.clone(),
+        arguments: call.arguments,
+        principal: scope.principal(),
+        dry_run,
+        idempotency_key,
+    };
+    let response = match burrata_service::catalog::registry()
+        .dispatch(s.as_ref(), &s.idempotency, request)
+        .await
+    {
         Ok(mut result) => {
-            audit.finish("OK");
             if name == "get_capabilities" {
                 if let Some(tools) = result["tools"].as_array_mut() {
                     tools.retain(|tool| scope.allows(tool["scope"].as_str()));
@@ -10725,10 +10871,7 @@ async fn call_tool(
                 json!({"content":[{"type":"text","text":result.to_string()}],"structuredContent":{"result":result},"isError":false})
             }
         }
-        Err(e) => {
-            audit.finish(e.code);
-            e.response(Some(&name))
-        }
+        Err(e) => ToolError::from(e).response(Some(&name)),
     };
     (StatusCode::OK, Json(response))
 }
@@ -11146,6 +11289,45 @@ mod tests {
             .unwrap();
         assert_eq!(matched["matched"], true);
         assert_eq!(matched["state"]["status"], "playing");
+    }
+
+    #[test]
+    fn call_envelope_options_are_typed_and_optional() {
+        let call = |value: Value| serde_json::from_value::<ToolCall>(value).unwrap();
+        assert_eq!(
+            call_envelope_options(&call(json!({"name":"x"}))).unwrap(),
+            (false, None)
+        );
+        assert_eq!(
+            call_envelope_options(&call(
+                json!({"name":"x","dryRun":true,"idempotencyKey":"k"})
+            ))
+            .unwrap(),
+            (true, Some("k".into()))
+        );
+        for bad in [
+            json!({"name":"x","dryRun":"yes"}),
+            json!({"name":"x","idempotencyKey":7}),
+        ] {
+            assert_eq!(
+                call_envelope_options(&call(bad)).unwrap_err().code,
+                "INVALID_ARGUMENT"
+            );
+        }
+    }
+
+    #[test]
+    fn detailed_listing_extends_but_never_changes_the_golden_tool_list() {
+        let registry = burrata_service::catalog::registry();
+        let tools = tool_definitions();
+        for (spec, tool) in registry.list().iter().zip(&tools) {
+            let detailed = spec.command_definition();
+            for key in ["name", "description", "scope", "inputSchema"] {
+                assert_eq!(detailed[key], tool[key]);
+            }
+            assert!(tool.get("timeoutMs").is_none() && tool.get("effects").is_none());
+            assert_eq!(detailed["timeoutMs"], spec.timeout_ms);
+        }
     }
 
     #[test]
