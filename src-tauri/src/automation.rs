@@ -1486,6 +1486,93 @@ impl From<burrata_service::CommandError> for ToolError {
     }
 }
 
+impl burrata_service::PlaybackFrontend for AutomationService {
+    fn playback(
+        &self,
+        action: &str,
+        track_ids: Vec<String>,
+        mode: Option<String>,
+        position: Option<f64>,
+        volume: Option<f64>,
+    ) -> burrata_service::BoxFuture<'_, Result<Value, burrata_service::CommandError>> {
+        let action = action.to_owned();
+        Box::pin(async move {
+            AutomationService::playback(self, &action, track_ids, mode, position, volume)
+                .await
+                .map_err(Into::into)
+        })
+    }
+    fn playback_snapshot_page(&self, offset: usize, limit: usize) -> Value {
+        AutomationService::playback_snapshot_page(self, offset, limit)
+    }
+    fn queued_play_tracks(
+        &self,
+        operation_id: String,
+        track_ids: Vec<String>,
+    ) -> burrata_service::BoxFuture<'_, Result<Value, burrata_service::CommandError>> {
+        Box::pin(async move {
+            self.queued_play_tracks(operation_id, track_ids)
+                .await
+                .map_err(Into::into)
+        })
+    }
+    fn queued_playback_status(&self, operation_id: &str) -> Value {
+        AutomationService::queued_playback_status(self, operation_id)
+    }
+    fn cancel_queued_playback(
+        &self,
+        operation_id: String,
+    ) -> burrata_service::BoxFuture<'_, Result<Value, burrata_service::CommandError>> {
+        Box::pin(async move {
+            AutomationService::cancel_queued_playback(self, &operation_id)
+                .await
+                .map_err(Into::into)
+        })
+    }
+    fn queue_tracks(
+        &self,
+        track_ids: Vec<String>,
+        mode: Option<String>,
+        origin: &'static str,
+    ) -> burrata_service::BoxFuture<'_, Result<Value, burrata_service::CommandError>> {
+        Box::pin(async move {
+            AutomationService::queue_tracks(self, track_ids, mode, origin)
+                .await
+                .map_err(Into::into)
+        })
+    }
+    fn restore_queue(
+        &self,
+        token: String,
+    ) -> burrata_service::BoxFuture<'_, Result<Value, burrata_service::CommandError>> {
+        Box::pin(async move {
+            AutomationService::restore_queue(self, token)
+                .await
+                .map_err(Into::into)
+        })
+    }
+    fn snapshot_queue(
+        &self,
+    ) -> burrata_service::BoxFuture<'_, Result<Value, burrata_service::CommandError>> {
+        Box::pin(async move {
+            AutomationService::snapshot_queue(self)
+                .await
+                .map_err(Into::into)
+        })
+    }
+    fn restore_queue_snapshot(
+        &self,
+        snapshot_id: String,
+        resume: Option<bool>,
+    ) -> burrata_service::BoxFuture<'_, Result<Value, burrata_service::CommandError>> {
+        Box::pin(async move {
+            AutomationService::restore_queue_snapshot(self, snapshot_id, resume)
+                .await
+                .map_err(Into::into)
+        })
+    }
+}
+
 impl ToolError {
     fn payload(&self, tool: Option<&str>) -> AutomationErrorPayload<'_> {
         let scope = tool.and_then(tool_scope);
@@ -4176,6 +4263,8 @@ pub struct AutomationService {
     audit: AutomationAudit,
     idempotency: burrata_service::IdempotencyCache,
     mutations: Arc<tokio::sync::Mutex<()>>,
+    /// Handle to the owning `Arc`, for the `PlaybackFrontend` given to handlers.
+    this: std::sync::Weak<AutomationService>,
 }
 
 /// Accept only a flat map of short ASCII step names to bounded millisecond values.
@@ -4223,6 +4312,11 @@ impl AutomationService {
                 .read()
                 .ok()
                 .and_then(|slot| slot.clone()),
+            playback: self.playback.get().cloned(),
+            playback_frontend: self
+                .this
+                .upgrade()
+                .map(|service| service as Arc<dyn burrata_service::PlaybackFrontend>),
         }
     }
 
@@ -4238,7 +4332,8 @@ impl AutomationService {
         data_dir: PathBuf,
     ) -> Arc<Self> {
         let events = ctx.events();
-        let service = Arc::new(Self {
+        let service = Arc::new_cyclic(|this| Self {
+            this: this.clone(),
             window,
             ctx,
             events,
@@ -5491,18 +5586,6 @@ impl AutomationService {
         if let Ok(mut pending) = self.pending.lock() {
             pending.remove(id);
         }
-    }
-    fn queued_operation_id(a: &Value) -> Result<String, ToolError> {
-        let raw = a
-            .get("operationId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| ToolError::bad("operationId UUID is required"))?;
-        if raw.len() != 36 {
-            return Err(ToolError::bad("operationId must be a UUID"));
-        }
-        Uuid::parse_str(raw)
-            .map(|id| id.to_string())
-            .map_err(|_| ToolError::bad("operationId must be a UUID"))
     }
     pub fn queued_playback_status(&self, id: &str) -> Value {
         self.queued_playback.lock().ok().and_then(|r|r.get(id)).map(|r|json!({"operationId":r.id,"status":r.status.as_str(),"receipt":r.receipt,"detail":r.detail})).unwrap_or_else(||json!({"operationId":id,"status":"unknown_or_expired"}))
@@ -6893,31 +6976,6 @@ impl AutomationService {
                 }
                 value
             }
-            "play_chapter" => {
-                let id = str_arg(&a, "trackId", 300)?;
-                let track = required_track(&self.store, &id)?;
-                if track.playback_range.is_none() {
-                    return Err(ToolError::bad("trackId must identify a registered chapter"));
-                }
-                self.playback("play", vec![id], None, None, None).await?
-            }
-            "play_radio_station" => {
-                let station_id = str_arg(&a, "stationId", 120)?;
-                let station = crate::radio::get_radio_stations_saved(&self.store)
-                    .map_err(ToolError::failed)?
-                    .into_iter()
-                    .find(|station| station.id == station_id)
-                    .ok_or_else(|| ToolError {
-                        code: "NOT_FOUND",
-                        message: "Radio station was not found".into(),
-                    })?;
-                let saved = self
-                    .store
-                    .cache_track(&radio_station_track(&station))
-                    .map_err(ToolError::failed)?;
-                self.playback("play", vec![saved.id], None, None, None)
-                    .await?
-            }
             "get_automation_audit" => {
                 let limit = usize_arg(&a, "limit", AUTOMATION_AUDIT_CAPACITY)?.unwrap_or(100);
                 if limit == 0 {
@@ -7066,24 +7124,6 @@ impl AutomationService {
                     .map_err(ToolError::failed)?
             }
             "inspect_playback_layout" => self.inspect_playback_layout().await?,
-            "inspect_native_output" => {
-                require_no_arguments(&a, name)?;
-                self.playback
-                    .get()
-                    .ok_or_else(|| ToolError::failed("Native playback unavailable"))?
-                    .inspect_native_output()
-                    .await
-                    .map_err(ToolError::failed)?
-            }
-            "get_live_bpm" => {
-                require_no_arguments(&a, name)?;
-                match self.playback.get() {
-                    Some(playback) => {
-                        json!(playback.live_bpm().await.map_err(ToolError::failed)?)
-                    }
-                    None => Value::Null,
-                }
-            }
             "interact_queue_ui" => self.interact_queue_ui(&a).await?,
             "set_player_panel" => {
                 self.set_player_panel(parse_player_panel_request(&a)?)
@@ -7116,88 +7156,9 @@ impl AutomationService {
                     .cloned()
                     .ok_or_else(|| ToolError::bad("Download operation was not found"))?
             }
-            "playback_state" => {
-                let offset = a.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
-                self.playback_snapshot_page(offset, limit)
-            }
-            "play_tracks_queued" => {
-                self.queued_play_tracks(
-                    Self::queued_operation_id(&a)?,
-                    string_array(&a, "trackIds", 500)?,
-                )
-                .await?
-            }
-            "get_playback_operation" => {
-                self.queued_playback_status(&Self::queued_operation_id(&a)?)
-            }
-            "cancel_playback_operation" => {
-                self.cancel_queued_playback(&Self::queued_operation_id(&a)?)
-                    .await?
-            }
-            "play_tracks" => {
-                let ids = string_array(&a, "trackIds", 500)?;
-                self.playback(
-                    "play",
-                    ids,
-                    a.get("mode").and_then(Value::as_str).map(str::to_owned),
-                    None,
-                    None,
-                )
-                .await?
-            }
-            "pause_playback" | "resume_playback" => {
-                let full = playback_detail_full(&a)?;
-                let action = if name == "pause_playback" {
-                    "pause"
-                } else {
-                    "resume"
-                };
-                let state = self.playback(action, vec![], None, None, None).await?;
-                if full {
-                    state
-                } else {
-                    compact_playback_summary(&state)
-                }
-            }
             "list_recent_failures" => {
                 let limit = usize_arg(&a, "limit", 200)?.unwrap_or(25);
                 crate::failure_log::list(limit)
-            }
-            "queue_tracks" => {
-                self.queue_tracks(
-                    string_array(&a, "trackIds", 500)?,
-                    queue_mode(&a)?,
-                    queue_origin(&a)?,
-                )
-                .await?
-            }
-            "restore_queue" => self.restore_queue(queue_undo_token(&a)?).await?,
-            "snapshot_queue" => self.snapshot_queue().await?,
-            "restore_queue_snapshot" => {
-                let resume = match a.get("resume") {
-                    None | Some(Value::Null) => None,
-                    Some(Value::Bool(resume)) => Some(*resume),
-                    Some(_) => return Err(ToolError::bad("resume must be a boolean")),
-                };
-                self.restore_queue_snapshot(queue_snapshot_id(&a)?, resume)
-                    .await?
-            }
-            "seek_playback" => {
-                let n = a
-                    .get("position")
-                    .and_then(Value::as_f64)
-                    .filter(|v| v.is_finite() && *v >= 0.)
-                    .ok_or_else(|| ToolError::bad("position must be nonnegative seconds"))?;
-                self.playback("seek", vec![], None, Some(n), None).await?
-            }
-            "set_volume" => {
-                let n = a
-                    .get("volume")
-                    .and_then(Value::as_f64)
-                    .filter(|v| v.is_finite() && (0. ..=1.).contains(v))
-                    .ok_or_else(|| ToolError::bad("volume must be from 0 to 1"))?;
-                self.playback("volume", vec![], None, None, Some(n)).await?
             }
             "get_playback_diagnostics_status" => json!(crate::playback_diagnostics::status()),
             "get_playback_diagnostics_report" => {
@@ -7536,35 +7497,6 @@ fn playback_diagnostics_report(
         "page":{"eventTotal":event_total,"nativeTotal":native_total,"limit":limit,"offset":offset,
             "nextOffset":(next < event_total.max(native_total)).then_some(next)}
     }))
-}
-
-/// `detail` for playback control tools: omitted or `summary` is compact.
-fn playback_detail_full(arguments: &Value) -> Result<bool, ToolError> {
-    if arguments.is_null() {
-        return Ok(false);
-    }
-    let object = arguments
-        .as_object()
-        .ok_or_else(|| ToolError::bad("Playback arguments must be an object"))?;
-    match (object.len(), object.get("detail").and_then(Value::as_str)) {
-        (0, None) | (1, Some("summary")) => Ok(false),
-        (1, Some("full")) => Ok(true),
-        _ => Err(ToolError::bad("detail must be summary or full")),
-    }
-}
-
-/// Small acknowledgement for pause/resume instead of the whole queue.
-fn compact_playback_summary(state: &Value) -> Value {
-    json!({
-        "status": state["status"],
-        "position": state["position"],
-        "trackId": state["trackId"],
-        "title": state["track"]["title"],
-        "currentIndex": state["currentIndex"],
-        "queueTotal": state["queueTotal"].as_u64().or_else(|| state["queue"].as_array().map(|queue| queue.len() as u64)),
-        "queueUndo": state["queueUndo"],
-        "detail": "summary",
-    })
 }
 
 fn app_status_summary_requested(arguments: &Value) -> Result<bool, ToolError> {
@@ -8271,58 +8203,6 @@ fn tool_scope(name: &str) -> Option<&'static str> {
     burrata_service::catalog::registry()
         .lookup(name)
         .map(|spec| spec.scope.as_str())
-}
-fn queue_mode(arguments: &Value) -> Result<Option<String>, ToolError> {
-    arguments
-        .get("mode")
-        .map(|value| {
-            value
-                .as_str()
-                .filter(|mode| matches!(*mode, "append" | "replace" | "next"))
-                .map(str::to_owned)
-                .ok_or_else(|| ToolError::bad("mode must be append, replace, or next"))
-        })
-        .transpose()
-}
-/// Tracks an automation client queues are the user's own additions ("Next
-/// up") unless the caller says they continue the current context.
-fn queue_origin(arguments: &Value) -> Result<&'static str, ToolError> {
-    match arguments.get("origin") {
-        None => Ok("userQueued"),
-        Some(value) => match value.as_str() {
-            Some("userQueued") => Ok("userQueued"),
-            Some("context") => Ok("context"),
-            _ => Err(ToolError::bad("origin must be userQueued or context")),
-        },
-    }
-}
-fn queue_snapshot_id(arguments: &Value) -> Result<String, ToolError> {
-    arguments
-        .get("snapshotId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|id| {
-            !id.is_empty()
-                && id.len() <= 64
-                && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        })
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            ToolError::bad("snapshotId must be the snapshotId returned by snapshot_queue")
-        })
-}
-fn queue_undo_token(arguments: &Value) -> Result<String, ToolError> {
-    arguments
-        .get("token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|token| {
-            !token.is_empty()
-                && token.len() <= 64
-                && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        })
-        .map(str::to_owned)
-        .ok_or_else(|| ToolError::bad("token must be the queueUndo.token from playback_state"))
 }
 // These read-only tools reuse service-owned, account/track-bound review tokens.
 #[derive(serde::Deserialize)]
@@ -9289,23 +9169,6 @@ mod tests {
             let tool = tools.iter().find(|row| row["name"] == name).unwrap();
             assert!(tool["inputSchema"]["properties"]["detail"].is_object());
         }
-        assert_eq!(playback_detail_full(&json!({})).unwrap(), false);
-        assert_eq!(playback_detail_full(&Value::Null).unwrap(), false);
-        assert_eq!(
-            playback_detail_full(&json!({"detail":"full"})).unwrap(),
-            true
-        );
-        assert!(playback_detail_full(&json!({"detail":"x"})).is_err());
-        let state = json!({"status":"paused","position":12.5,"trackId":"t1",
-            "track":{"title":"Song"},"currentIndex":3,"queueTotal":900,
-            "queue":[{"id":"a"},{"id":"b"}],"queueUndo":{"token":"u"}});
-        let summary = compact_playback_summary(&state);
-        assert_eq!(summary["status"], "paused");
-        assert_eq!(summary["title"], "Song");
-        assert_eq!(summary["currentIndex"], 3);
-        assert_eq!(summary["queueTotal"], 900);
-        assert_eq!(summary["queueUndo"]["token"], "u");
-        assert!(summary.get("queue").is_none());
     }
 
     #[test]
@@ -11375,37 +11238,9 @@ mod tests {
 
     #[test]
     fn queue_tracks_are_user_queued_unless_context_and_undo_is_a_control_tool() {
-        assert_eq!(queue_origin(&json!({})).unwrap(), "userQueued");
-        assert_eq!(
-            queue_origin(&json!({"origin":"userQueued"})).unwrap(),
-            "userQueued"
-        );
-        assert_eq!(
-            queue_origin(&json!({"origin":"context"})).unwrap(),
-            "context"
-        );
-        assert_eq!(
-            queue_origin(&json!({"origin":"radio"})).unwrap_err().code,
-            "INVALID_ARGUMENT"
-        );
-        assert_eq!(
-            queue_undo_token(&json!({"token":"3f1c2a6e-1b2c-4d5e-8f90-a1b2c3d4e5f6"})).unwrap(),
-            "3f1c2a6e-1b2c-4d5e-8f90-a1b2c3d4e5f6"
-        );
-        for invalid in [
-            json!({}),
-            json!({"token":""}),
-            json!({"token":"a/b"}),
-            json!({"token":"x".repeat(65)}),
-        ] {
-            assert!(queue_undo_token(&invalid).is_err(), "{invalid}");
-        }
         assert_eq!(tool_scope("restore_queue"), Some("control"));
         assert_eq!(tool_scope("snapshot_queue"), Some("control"));
         assert_eq!(tool_scope("restore_queue_snapshot"), Some("control"));
-        assert!(queue_snapshot_id(&json!({"snapshotId":"3f1c-2a6e"})).is_ok());
-        assert!(queue_snapshot_id(&json!({"snapshotId":"a/b"})).is_err());
-        assert!(queue_snapshot_id(&json!({})).is_err());
         let tools = tool_definitions();
         let restore = tools
             .iter()
@@ -12735,15 +12570,6 @@ mod tests {
     }
     #[test]
     fn queue_modes_are_explicit_and_validated() {
-        assert_eq!(
-            queue_mode(&json!({"mode":"replace"})).unwrap(),
-            Some("replace".into())
-        );
-        assert!(queue_mode(&json!({})).unwrap().is_none());
-        assert_eq!(
-            queue_mode(&json!({"mode":"unsupported"})).unwrap_err().code,
-            "INVALID_ARGUMENT"
-        );
         let tools = tool_definitions();
         let queue = tools
             .iter()

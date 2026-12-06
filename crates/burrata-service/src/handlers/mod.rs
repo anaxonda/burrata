@@ -9,6 +9,7 @@ mod discovery;
 mod downloads;
 mod history;
 mod library;
+mod playback;
 mod playlists;
 mod radio;
 mod settings;
@@ -25,6 +26,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (playlists::NAMES, playlists::call),
     (radio::NAMES, radio::call),
     (settings::NAMES, settings::call),
+    (playback::NAMES, playback::call),
 ];
 
 /// Whether `name` has been migrated to a service handler.
@@ -86,8 +88,6 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "get_app_status",
     "capture_main_ui",
     "inspect_playback_layout",
-    "inspect_native_output",
-    "get_live_bpm",
     "resize_app_window",
     "get_song_radio",
     "resolve_any",
@@ -99,7 +99,6 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "repair_download_source_tags",
     "review_autotag_candidate",
     "apply_autotag_review",
-    "play_chapter",
     "inspect_spotify_artist_page",
     "inspect_spotify_profile_page",
     "inspect_youtube_library_page",
@@ -129,22 +128,8 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "clear_user_chosen_playback_source",
     "get_playlist_enrichment_status",
     "set_playlist_enrichment_enabled",
-    "play_radio_station",
     "identify_playing_track",
     "cancel_playing_track_identification",
-    "play_tracks_queued",
-    "get_playback_operation",
-    "cancel_playback_operation",
-    "playback_state",
-    "play_tracks",
-    "pause_playback",
-    "resume_playback",
-    "queue_tracks",
-    "restore_queue",
-    "snapshot_queue",
-    "restore_queue_snapshot",
-    "seek_playback",
-    "set_volume",
     "get_playback_diagnostics_status",
     "explain_playback_failure",
     "list_recent_failures",

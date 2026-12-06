@@ -15,6 +15,7 @@ mod ctx;
 mod dispatch;
 mod effects;
 mod error;
+mod frontend;
 pub mod handlers;
 mod registry;
 mod spec;
@@ -28,5 +29,6 @@ pub use dispatch::{
 };
 pub use effects::{Effect, Effects};
 pub use error::{CommandError, ErrorCode};
+pub use frontend::PlaybackFrontend;
 pub use registry::{Registry, RegistryError};
 pub use spec::{CommandSpec, Scope, Surfaces, DEFAULT_TIMEOUT_MS};
