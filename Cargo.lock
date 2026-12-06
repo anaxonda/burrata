@@ -562,6 +562,7 @@ dependencies = [
  "futures-util",
  "keyring",
  "libc",
+ "lofty",
  "log",
  "regex",
  "reqwest 0.12.28",

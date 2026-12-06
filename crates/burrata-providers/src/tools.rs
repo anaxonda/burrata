@@ -32,6 +32,17 @@ static PROVIDER_ENV: OnceLock<ProviderEnv> = OnceLock::new();
 pub fn initialize(env: ProviderEnv) {
     let _ = PROVIDER_ENV.set(env);
 }
+/// The application version for user agents; the providers crate's own version
+/// only before `initialize` (tests and tools that never install an environment).
+pub fn app_version() -> &'static str {
+    PROVIDER_ENV
+        .get()
+        .map_or(env!("CARGO_PKG_VERSION"), |env| env.app_version)
+}
+/// The AcoustID application key embedded in the app build (installed with the environment).
+pub fn builtin_acoustid_key() -> Option<&'static str> {
+    PROVIDER_ENV.get().and_then(|env| env.builtin_acoustid_key)
+}
 pub fn target_triple() -> &'static str {
     PROVIDER_ENV
         .get()

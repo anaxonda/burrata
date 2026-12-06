@@ -1199,7 +1199,7 @@ pub fn effective_acoustid_key(user_key: Option<&str>) -> Option<String> {
 
 /// The application AcoustID key embedded at build time, if the build had one.
 pub fn builtin_acoustid_key() -> Option<String> {
-    option_env!("BURRATA_BUILTIN_ACOUSTID_KEY")
+    crate::tools::builtin_acoustid_key()
         .map(str::trim)
         .filter(|key| !key.is_empty())
         .map(str::to_owned)

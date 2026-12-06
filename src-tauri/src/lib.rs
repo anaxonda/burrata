@@ -148,7 +148,7 @@ pub(crate) mod search_plan;
 mod search_result_preparation;
 mod shutdown_signal;
 pub mod sidebar_layout;
-pub mod slskd;
+pub use burrata_providers::slskd;
 pub use burrata_providers::source_fallback;
 mod source_preparation;
 #[path = "providers/identity/spotify_catalog_identity.rs"]
@@ -176,6 +176,7 @@ pub fn provider_env(resource_dir: std::path::PathBuf) -> burrata_providers::Prov
         env!("CARGO_PKG_VERSION"),
         env!("BURRATA_TARGET"),
     )
+    .with_builtin_acoustid_key(option_env!("BURRATA_BUILTIN_ACOUSTID_KEY"))
 }
 pub use burrata_store::track_sort_sql;
 pub use burrata_store::track_sort_text;

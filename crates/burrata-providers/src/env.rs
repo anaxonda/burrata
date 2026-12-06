@@ -8,6 +8,8 @@ pub struct ProviderEnv {
     /// The application's version (not this crate's), e.g. `0.1.67`.
     pub app_version: &'static str,
     pub target_triple: &'static str,
+    /// The AcoustID application key embedded by the app's build, if any.
+    pub builtin_acoustid_key: Option<&'static str>,
 }
 
 impl ProviderEnv {
@@ -20,7 +22,13 @@ impl ProviderEnv {
             resource_dir,
             app_version,
             target_triple,
+            builtin_acoustid_key: None,
         }
+    }
+
+    pub fn with_builtin_acoustid_key(mut self, key: Option<&'static str>) -> Self {
+        self.builtin_acoustid_key = key;
+        self
     }
 
     pub fn user_agent(&self) -> String {

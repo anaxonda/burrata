@@ -46,16 +46,18 @@ pub mod metadata;
 pub mod monochrome;
 pub mod recording_match_context;
 pub mod remote_playlists;
+pub mod slskd;
 pub mod source_fallback;
 pub mod youtube_music;
 
 // Facade paths used by modules moved from the app crate.
+#[cfg(test)]
+pub(crate) use burrata_core::playback_failure;
+pub(crate) use burrata_core::recording_filename;
 pub(crate) use burrata_core::{
     legacy_discogs_credit, matching, models, recording_identity, recording_match_aliases,
     spotify_catalog_identity, youtube_recording_metadata,
 };
-#[cfg(test)]
-pub(crate) use burrata_core::{playback_failure, recording_filename};
 pub(crate) use burrata_store::{spotify_mb_crosswalk, storage, storage::Store};
 
 #[cfg(any(test, feature = "test-support"))]

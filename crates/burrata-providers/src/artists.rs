@@ -277,10 +277,9 @@ pub struct ArtistService {
 impl ArtistService {
     pub fn new(store: Arc<Store>) -> Result<Self, String> {
         let client = Client::builder()
-            .user_agent(concat!(
-                "Burrata/",
-                env!("CARGO_PKG_VERSION"),
-                " (https://github.com/anaxonda/burrata)"
+            .user_agent(format!(
+                "{} (https://github.com/anaxonda/burrata)",
+                crate::env::user_agent(crate::tools::app_version())
             ))
             .timeout(Duration::from_secs(20))
             .build()

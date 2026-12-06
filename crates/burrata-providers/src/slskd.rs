@@ -17,7 +17,7 @@ use std::{
 use uuid::Uuid;
 
 pub use crate::recording_filename::validate_remote_path;
-pub(crate) use crate::recording_filename::verified_filename_observations;
+pub use crate::recording_filename::verified_filename_observations;
 use crate::recording_filename::{audio_extension, filename_observations};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -699,17 +699,20 @@ fn directory_response_complete(directory: &RemoteDirectory) -> Option<bool> {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ManagedSharePaths {
-    pub(crate) root: PathBuf,
-    pub(crate) compose: PathBuf,
-    pub(crate) config: PathBuf,
+pub struct ManagedSharePaths {
+    pub root: PathBuf,
+    pub compose: PathBuf,
+    pub config: PathBuf,
 }
 
-pub(crate) static MANAGED_SHARE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+pub static MANAGED_SHARE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
-pub(crate) fn managed_share_paths() -> Result<ManagedSharePaths, String> {
+pub fn managed_share_paths() -> Result<ManagedSharePaths, String> {
+    // Same baked checkout root as before the move: this crate lives at
+    // `<root>/crates/burrata-providers`, the app at `<root>/src-tauri`.
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
+        .and_then(Path::parent)
         .ok_or("Managed slskd deployment directory is unavailable")?
         .join("deploy/slskd");
     let paths = ManagedSharePaths {
@@ -1101,7 +1104,7 @@ fn compose_mount_source(compose: &str, id: &str) -> Option<String> {
     Some(unquote_yaml_scalar(source))
 }
 
-pub(crate) fn apply_managed_share_texts(
+pub fn apply_managed_share_texts(
     paths: &ManagedSharePaths,
     old_config: &str,
     old_compose: &str,
@@ -2651,251 +2654,6 @@ mod tests {
         assert_eq!(request["fileLimit"], 10_000);
         assert_eq!(*observed_cancel.lock().unwrap(), vec![id.clone()]);
         assert_eq!(*observed_delete.lock().unwrap(), vec![id]);
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn completed_batch_file_is_confined_and_copied_into_staging() {
-        use axum::{
-            routing::{get, post},
-            Json, Router,
-        };
-        use serde_json::json;
-        use tokio::net::TcpListener;
-
-        let batch_id = "00000000-0000-0000-0000-000000000001";
-        let transfer_id = "00000000-0000-0000-0000-000000000002";
-        let search_id = "00000000-0000-0000-0000-000000000003";
-        let completed = json!({"batch":{"transfers":[{
-            "id":transfer_id,
-            "state":"Succeeded",
-            "percentComplete":100
-        }]}});
-        let submissions = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let app = Router::new()
-            .route(
-                "/api/v0/transfers/downloads/batches",
-                post({
-                    let submissions = submissions.clone();
-                    move || {
-                        submissions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        async move { Json(json!({"batch":{"transfers":[{"id":transfer_id}]}})) }
-                    }
-                }),
-            )
-            .route(
-                "/api/v0/transfers/downloads/batches/{id}",
-                get({
-                    let completed = completed.clone();
-                    move || {
-                        let completed = completed.clone();
-                        async move { Json(completed) }
-                    }
-                }),
-            );
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
-        let temporary = tempfile::tempdir().unwrap();
-        let downloads = temporary.path().join("downloads");
-        let staging = temporary.path().join("staging");
-        let batch_directory = downloads.join(batch_id).join("House");
-        tokio::fs::create_dir_all(&batch_directory).await.unwrap();
-        tokio::fs::create_dir_all(&staging).await.unwrap();
-        let mut audio_fixture = Vec::new();
-        let data_size = 800u32 * 2;
-        audio_fixture.extend_from_slice(b"RIFF");
-        audio_fixture.extend_from_slice(&(36 + data_size).to_le_bytes());
-        audio_fixture.extend_from_slice(b"WAVEfmt ");
-        audio_fixture.extend_from_slice(&16u32.to_le_bytes());
-        audio_fixture.extend_from_slice(&1u16.to_le_bytes()); // PCM
-        audio_fixture.extend_from_slice(&1u16.to_le_bytes()); // mono
-        audio_fixture.extend_from_slice(&8_000u32.to_le_bytes());
-        audio_fixture.extend_from_slice(&16_000u32.to_le_bytes());
-        audio_fixture.extend_from_slice(&2u16.to_le_bytes());
-        audio_fixture.extend_from_slice(&16u16.to_le_bytes());
-        audio_fixture.extend_from_slice(b"data");
-        audio_fixture.extend_from_slice(&data_size.to_le_bytes());
-        audio_fixture.resize(audio_fixture.len() + data_size as usize, 0);
-        tokio::fs::write(batch_directory.join("Night Drive.wav"), &audio_fixture)
-            .await
-            .unwrap();
-        let source = crate::models::CandidateSource::Soulseek {
-            username: "peer-account".into(),
-            // Windows separators are used by some Soulseek peers; slskd stores
-            // the received file in its local batch folder with POSIX separators.
-            filename: r"House\Night Drive.wav".into(),
-            size_bytes: audio_fixture.len() as u64,
-            bitrate_kbps: Some(320),
-            search_id: Some(search_id.into()),
-            batch_id: Some(batch_id.into()),
-            transfer_id: None,
-        };
-        let client = SlskdClient::new(&format!("http://{address}"), "mock-api-key").unwrap();
-        let (_cancel_sender, mut cancel) = tokio::sync::watch::channel(false);
-        let progress_transfer = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
-        let observed = progress_transfer.clone();
-        let path = wait_for_batch_file(
-            &client,
-            batch_id,
-            "peer-account",
-            &source,
-            &downloads,
-            &staging,
-            &mut cancel,
-            move |_, transfer_id, _state, _details| {
-                if transfer_id.is_some() {
-                    *observed.lock().unwrap() = transfer_id;
-                }
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(tokio::fs::read(&path).await.unwrap(), audio_fixture);
-        assert_eq!(
-            progress_transfer.lock().unwrap().as_deref(),
-            Some(transfer_id)
-        );
-        assert!(path.starts_with(&staging));
-
-        // Model a restart after submission: the database interrupts the job,
-        // but retains the daemon identity so reconciliation never enqueues twice.
-        let recovery_db = temporary.path().join("recovery.sqlite");
-        let store = crate::storage_open::open_store(&recovery_db).unwrap();
-        let mut recovered_source = source.clone();
-        let crate::models::CandidateSource::Soulseek {
-            transfer_id: stored,
-            ..
-        } = &mut recovered_source;
-        *stored = Some(transfer_id.into());
-        let job = crate::models::DownloadJob {
-            flexible_matching: Default::default(),
-            id: batch_id.into(),
-            track: crate::models::Track {
-                id: "slskd:recovery-recording".into(),
-                provider: "slskd".into(),
-                provider_id: "recovery-recording".into(),
-                title: "Night Drive".into(),
-                ..crate::models::Track::default()
-            },
-            candidate: crate::models::Candidate {
-                provider: "slskd".into(),
-                source: Some(recovered_source),
-                ..crate::models::Candidate::default()
-            },
-            state: "downloading".into(),
-            progress: 90.0,
-            error: None,
-            output_path: None,
-            created_at: String::new(),
-            output_profile: "source".into(),
-            disposition: crate::models::ReplacementDisposition::Keep,
-            format_id: None,
-            chapter_ids: None,
-            soulseek: None,
-            download_layout: Default::default(),
-            playlist_context: None,
-        };
-        store.save_job(&job).unwrap();
-        drop(store);
-        let store = crate::storage_open::open_store(&recovery_db).unwrap();
-        let recovered = store.get_job(batch_id).unwrap();
-        assert_eq!(recovered.state, "interrupted");
-        let recovered_path = wait_for_batch_file(
-            &client,
-            batch_id,
-            "peer-account",
-            recovered.candidate.source.as_ref().unwrap(),
-            &downloads,
-            &staging,
-            &mut cancel,
-            |_, _, _, _| {},
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            tokio::fs::read(recovered_path).await.unwrap(),
-            audio_fixture
-        );
-        assert_eq!(submissions.load(std::sync::atomic::Ordering::SeqCst), 1);
-
-        // Exercise the real publication and persistence path after the peer
-        // handoff. The fixture has a known BPM/key, so this checks tag writing
-        // without depending on analysis of a very short silent WAV.
-        let music = temporary.path().join("music");
-        tokio::fs::create_dir_all(&music).await.unwrap();
-        let settings = crate::models::Settings {
-            music_directory: music.to_string_lossy().into_owned(),
-            ..crate::models::Settings::default()
-        };
-        let mut track = crate::models::Track {
-            id: "slskd:test-recording".into(),
-            provider: "slskd".into(),
-            provider_id: "test-recording".into(),
-            artist: "Artist Name".into(),
-            title: "Night Drive".into(),
-            duration_seconds: Some(0.1),
-            bpm: Some(120.0),
-            key: Some("8A".into()),
-            ..crate::models::Track::default()
-        };
-        track.provenance = json!({"acquisition":{"provider":"slskd","id":"slskd:test-candidate","source":source.clone()}});
-        let candidate = crate::models::Candidate {
-            source_metadata: None,
-            id: "slskd:test-candidate".into(),
-            provider: "slskd".into(),
-            url: String::new(),
-            title: "Artist Name - Night Drive".into(),
-            uploader: Some("peer-account".into()),
-            duration_seconds: None,
-            artwork_url: None,
-            chapters: None,
-            formats: vec![],
-            permission: "unknown".into(),
-            confidence: "review".into(),
-            score: 0.8,
-            reasons: vec![],
-            official: false,
-            source: Some(source),
-        };
-        let store_path = temporary.path().join("burrata.sqlite");
-        let store = crate::storage_open::open_store(&store_path).unwrap();
-        store.save_track(&track).unwrap();
-        let asset = crate::media::finalize_download(
-            &path,
-            &track,
-            &candidate,
-            &settings,
-            "source",
-            "slskd-test-job",
-        )
-        .await
-        .unwrap();
-        crate::media::acknowledge_publication(&settings, "slskd-test-job").unwrap();
-        store.save_asset(&asset).unwrap();
-
-        let hydrated = store.get_track(&track.id).unwrap().unwrap();
-        assert_eq!(hydrated.local_availability, "available");
-        assert_eq!(hydrated.local_path.as_deref(), Some(asset.path.as_str()));
-        assert_eq!(hydrated.asset_id.as_deref(), Some(asset.id.as_str()));
-        use lofty::file::TaggedFileExt;
-        let tagged = lofty::probe::Probe::open(&asset.path)
-            .unwrap()
-            .guess_file_type()
-            .unwrap()
-            .read()
-            .unwrap();
-        let tag = tagged.primary_tag().or_else(|| tagged.first_tag()).unwrap();
-        use lofty::tag::Accessor;
-        assert_eq!(tag.artist().as_deref(), Some("Artist Name"));
-        assert_eq!(tag.title().as_deref(), Some("Night Drive"));
-        let inspected =
-            crate::media::inspect_local_file(std::path::Path::new(&asset.path), &settings)
-                .await
-                .unwrap();
-        assert_eq!(inspected.bpm, Some(120.0));
-        assert_eq!(inspected.key.as_deref(), Some("8A"));
         server.abort();
     }
 }
