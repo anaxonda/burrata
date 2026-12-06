@@ -14,6 +14,7 @@ use crate::{
     youtube_music::catalog as youtube_music_catalog,
     Store,
 };
+pub use burrata_core::artist_ref::ArtistRef;
 use reqwest::{header, Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -34,13 +35,6 @@ const LASTFM_RECORDING_PROOF_CACHE: &str = "artists.lastfm-recording.verified.v1
 const LASTFM_RECORDING_PROOF_TTL: u64 = 30 * 24 * 60 * 60;
 const LASTFM_ARTIST_RETRY_CACHE: &str = "artists.lastfm-artist.retry.v1";
 const MUSICBRAINZ_RELEASE_GROUP_SEARCH_CACHE: &str = "albums.search.musicbrainz.v2";
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ArtistRef {
-    pub provider: String,
-    pub id: String,
-}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

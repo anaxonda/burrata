@@ -1,3 +1,4 @@
+pub(crate) use burrata_core::bandcamp_url::native_artist_origin;
 use reqwest::{header, redirect::Policy, Client, StatusCode};
 use std::{
     collections::HashSet,
@@ -394,43 +395,6 @@ pub(crate) async fn download_stream(
             result.unwrap_or_else(|_| Err("Bandcamp stream download timed out".into()))
         }
     }
-}
-
-/// Validate a Bandcamp artist route without resolving a caller-supplied
-/// custom domain. Those domains require separate first-party verification.
-pub(crate) fn native_artist_origin(input: &str) -> Option<Url> {
-    let mut url = Url::parse(input).ok()?;
-    if url.scheme() != "https"
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || !matches!(url.path(), "/" | "/music" | "/music/")
-    {
-        return None;
-    }
-    let Host::Domain(host) = url.host()? else {
-        return None;
-    };
-    let subdomain = host.strip_suffix(".bandcamp.com")?;
-    if subdomain.is_empty()
-        || subdomain.len() > 63
-        || subdomain.starts_with('-')
-        || subdomain.ends_with('-')
-        || subdomain.starts_with("xn--")
-        || !subdomain
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        || matches!(
-            subdomain,
-            "www" | "daily" | "api" | "discover" | "blog" | "help" | "support" | "get"
-        )
-    {
-        return None;
-    }
-    url.set_path("/");
-    url.set_query(None);
-    url.set_fragment(None);
-    Some(url)
 }
 
 /// Shape check for a provider-supplied alias. Public DNS validation and

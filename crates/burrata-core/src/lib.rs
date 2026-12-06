@@ -1,8 +1,12 @@
 //! Tauri-free matching and policy primitives.
 
+pub mod artist_ref;
 pub mod background_work_policy;
+pub mod bandcamp_url;
+pub mod catalog_artist_proof;
 pub mod classical_movement_title;
 pub mod credit_roles;
+pub mod import_evidence;
 pub mod legacy_discogs_credit;
 pub mod match_observation;
 pub mod match_policy;
@@ -11,12 +15,17 @@ pub mod metadata_normalization;
 pub mod models;
 pub mod playback_failure;
 pub mod playback_policy;
+pub mod playlist_enrichment;
+pub mod playlist_hierarchy;
+pub mod portable_playlist;
 pub mod profile_name_evidence;
+pub mod radio_types;
 pub mod recording_filename;
 pub mod recording_identity;
 pub mod recording_match;
 pub mod recording_match_aliases;
 pub mod search_plan;
+pub mod source_url;
 pub mod spotify_catalog_identity;
 pub mod spotify_role_context;
 pub mod track_sort_text;

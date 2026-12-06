@@ -1655,7 +1655,8 @@ fn sha256_hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    const FIXTURE: &str = include_str!("../tests/fixtures/portable_playlist_v1.m3u8");
+    const FIXTURE: &str =
+        include_str!("../../../src-tauri/tests/fixtures/portable_playlist_v1.m3u8");
 
     #[test]
     fn v1_fixture_preserves_unicode_hierarchy_sections_and_duplicate_occurrences() {

@@ -6,6 +6,8 @@ use crate::{
     browser_bridge::{BrowserArtistCredit, BrowserEntry, BrowserSnapshot},
     connections::ConnectionManager,
 };
+use burrata_core::bandcamp_url::valid_slug;
+pub(crate) use burrata_core::bandcamp_url::validate_bandcamp_album_url;
 use futures_util::{stream, StreamExt};
 use reqwest::{redirect::Policy, Client, Url};
 use serde_json::Value;
@@ -545,13 +547,6 @@ async fn import_lastfm(
         complete,
         warnings,
     ))
-}
-
-fn valid_slug(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 100
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
 }
 
 fn lastfm_period(url: &Url) -> Result<Option<String>, String> {
@@ -1378,39 +1373,6 @@ fn validate_bandcamp_discover_url(input: &str) -> Result<String, String> {
     if let Some(sort) = sort {
         url.query_pairs_mut().append_pair("sort", &sort);
     }
-    url.set_fragment(None);
-    Ok(url.to_string())
-}
-
-pub(crate) fn validate_bandcamp_album_url(input: &str) -> Result<String, String> {
-    let mut url = Url::parse(input).map_err(|_| "Invalid Bandcamp album or public playlist URL")?;
-    let host = url.host_str().ok_or("Invalid Bandcamp album host")?;
-    if url.scheme() != "https"
-        || !host.ends_with(".bandcamp.com")
-        || host == "bandcamp.com"
-        || !host.split('.').all(valid_slug)
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.port().is_some_and(|port| port != 443)
-    {
-        return Err("Use an HTTPS artist-hosted Bandcamp album page".into());
-    }
-    let segments: Vec<_> = url
-        .path_segments()
-        .map(|segments| segments.filter(|segment| !segment.is_empty()).collect())
-        .unwrap_or_default();
-    // Album slugs derive from release titles and can exceed the short slug
-    // limit used for provider IDs and host labels.
-    if segments.len() != 2
-        || segments[0] != "album"
-        || segments[1].len() > 2048
-        || !segments[1]
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    {
-        return Err("Bandcamp Discover cards must link to artist-hosted album pages".into());
-    }
-    url.set_query(None);
     url.set_fragment(None);
     Ok(url.to_string())
 }

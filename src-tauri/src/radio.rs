@@ -4,6 +4,7 @@ use crate::{
     models::{Candidate, Settings, Track},
     storage::Store,
 };
+pub use burrata_core::radio_types::{RadioStation, RadioTrackMetadata};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -33,33 +34,6 @@ pub(crate) use radio_metadata::safe_recognition_artwork_url;
 const RADIO_PARADISE_SOURCE_URL: &str = "https://radioparadise.com/listen/stream-links";
 const RADIO_PARADISE_API_URL: &str = "https://api.radioparadise.com/api/now_playing";
 const MAX_RADIO_METADATA_BYTES: usize = 32 * 1024;
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct RadioStation {
-    pub id: String,
-    pub name: String,
-    pub stream_url: String,
-    pub source_url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub country: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tags: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub homepage_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub favicon_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bitrate_kbps: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codec: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub language: Option<String>,
-    #[serde(default)]
-    pub is_custom: bool,
-}
 
 const SAVED_RADIO_STATIONS_KEY: &str = "radioStations.v1";
 const HIDDEN_BUILT_IN_RADIO_STATIONS_KEY: &str = "hiddenRadioStations.v1";
@@ -122,25 +96,6 @@ impl From<RadioBrowserStation> for RadioStation {
             is_custom: false,
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct RadioTrackMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identifiers: Option<crate::recording_identity::RecognitionIdentifiers>,
-    pub station_id: String,
-    pub artist: String,
-    pub title: String,
-    pub album: Option<String>,
-    pub year: Option<String>,
-    pub artwork_url: Option<String>,
-    pub source_url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub observed_at: Option<String>,
-    /// This is program metadata supplied by Radio Paradise, not a verified
-    /// catalog identity for a recording.
-    pub metadata_confidence: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

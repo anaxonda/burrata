@@ -129,7 +129,7 @@ pub mod playlist_mirror_options;
 pub mod playlist_preferences;
 pub mod playlist_sync;
 pub mod playlist_watch;
-pub mod portable_playlist;
+pub use burrata_core::portable_playlist;
 pub mod provider_read_requests;
 pub mod providers;
 mod queued_playback;

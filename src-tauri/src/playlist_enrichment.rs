@@ -19,6 +19,7 @@ use crate::{
     restore_work_policy::{AutomaticWorkKind, AutomaticWorkProgress},
     storage::Store,
 };
+pub(crate) use burrata_core::playlist_enrichment::EnrichmentFields;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -35,18 +36,6 @@ const PER_TRACK_SPACING: Duration = Duration::from_secs(4);
 const RESCAN_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 const LOOKUP_BUDGET: Duration = Duration::from_secs(12);
 const MAX_CANDIDATES: usize = 10;
-
-/// Fields a lookup may contribute. Empty values contribute nothing.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct EnrichmentFields {
-    pub(crate) duration_seconds: Option<f64>,
-    pub(crate) isrc: Option<String>,
-    pub(crate) album: Option<String>,
-    /// `provenance.artistCredits` rows; only written when they render the
-    /// saved artist text exactly.
-    pub(crate) artist_credits: Vec<Value>,
-}
 
 /// What a saved track is missing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

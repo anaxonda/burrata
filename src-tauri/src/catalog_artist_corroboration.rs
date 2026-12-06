@@ -6,6 +6,7 @@ use crate::{
     artists::ArtistRef,
     recording_identity::{normalize_isrc, search_fold},
 };
+pub(crate) use burrata_core::catalog_artist_proof::Proof;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
@@ -79,49 +80,6 @@ pub(crate) struct Candidate {
     pub official_channel: bool,
     pub same_name_count_in_provider: usize,
     pub catalog: Option<CatalogEvidence>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "rule")]
-pub(crate) enum Proof {
-    X {
-        sources: Vec<String>,
-    },
-    #[serde(alias = "E1")]
-    I {
-        isrcs: Vec<String>,
-    },
-    R1 {
-        releases: Vec<String>,
-    },
-    #[serde(alias = "E2")]
-    R2 {
-        releases: Vec<String>,
-    },
-    T2 {
-        recordings: Vec<String>,
-    },
-    #[serde(alias = "E3")]
-    T3 {
-        recordings: Vec<String>,
-    },
-    U {
-        reason: String,
-    },
-}
-
-impl Proof {
-    pub(crate) fn kind_code(&self) -> &'static str {
-        match self {
-            Self::X { .. } => "X",
-            Self::I { .. } => "I",
-            Self::R1 { .. } => "R1",
-            Self::R2 { .. } => "R2",
-            Self::T2 { .. } => "T2",
-            Self::T3 { .. } => "T3",
-            Self::U { .. } => "U",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
