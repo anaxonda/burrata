@@ -1182,8 +1182,8 @@ mod matching_level_settings_tests {
     #[test]
     fn matcher_policy_facade_has_core_type_identity() {
         let settings = Settings::default();
-        let level: burrata_core::match_policy::MatchLevel = settings.matching_level;
-        let options: burrata_core::match_policy::FlexibleMatchingOptions =
+        let level: crate::match_policy::MatchLevel = settings.matching_level;
+        let options: crate::match_policy::FlexibleMatchingOptions =
             settings.flexible_matching;
         let policy: crate::recording_match::MatchPolicy = level.policy();
 
@@ -1194,7 +1194,7 @@ mod matching_level_settings_tests {
         );
         assert_eq!(
             policy,
-            burrata_core::match_policy::MatchLevel::Flexible.policy()
+            crate::match_policy::MatchLevel::Flexible.policy()
         );
     }
 
