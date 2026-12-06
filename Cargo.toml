@@ -1,5 +1,5 @@
 [workspace]
-members = ["src-tauri", "crates/burrata-core", "crates/burrata-cli", "crates/burrata-store", "crates/burrata-providers", "crates/burrata-engine", "crates/burrata-keyfinder-sys"]
+members = ["src-tauri", "crates/burrata-core", "crates/burrata-cli", "crates/burrata-store", "crates/burrata-providers", "crates/burrata-engine", "crates/burrata-service", "crates/burrata-keyfinder-sys"]
 default-members = ["src-tauri"]
 resolver = "2"
 exclude = [

@@ -1,0 +1,13 @@
+[package]
+name = "burrata-service"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Tauri-free command registry: one description of every automation/service command"
+
+# Dependency order: core -> store -> providers -> engine -> service -> app.
+# S0/S1 only describe commands (metadata), so the crate needs neither the
+# lower crates nor any runtime; handlers join in later slices (S3).
+[dependencies]
+serde_json.workspace = true

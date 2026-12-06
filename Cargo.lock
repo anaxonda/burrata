@@ -619,6 +619,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "burrata-service"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "burrata-store"
 version = "0.1.0"
 dependencies = [
