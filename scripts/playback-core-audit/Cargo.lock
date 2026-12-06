@@ -53,6 +53,8 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2",
+ "tokio",
  "url",
  "uuid",
 ]
@@ -709,6 +711,7 @@ checksum = "7cc1186384beb7dd8eedea376413fd654937285ea6c9cfbb928dc3043ea4b606"
 dependencies = [
  "getrandom",
  "js-sys",
+ "serde_core",
  "wasm-bindgen",
 ]
 
