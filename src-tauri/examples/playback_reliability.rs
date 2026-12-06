@@ -615,7 +615,7 @@ async fn run(options: Options) -> Result<bool, &'static str> {
     let resources = resources
         .canonicalize()
         .map_err(|_| "RESOURCES_UNAVAILABLE")?;
-    tools::initialize(resources.clone());
+    tools::initialize(burrata_lib::provider_env(resources.clone()));
     let isolated = tempfile::tempdir().map_err(|_| "SCRATCH_UNAVAILABLE")?;
     let yt = tools::bundled_executable("yt-dlp")
         .unwrap_or_else(|| tools::executable(&settings.yt_dlp_path, "yt-dlp"));

@@ -96,7 +96,7 @@ class BurrataDevTests(unittest.TestCase):
             "systemd-run", "--user", "--scope", "-p", "MemoryMax=5120M",
             "-p", "MemoryHigh=4608M", "-p", "MemorySwapMax=1G", "choom", "-n", "1000",
             "--", "cargo", "check", "--manifest-path", "/tmp/worktree/src-tauri/Cargo.toml",
-            "--tests", "--locked", "--color", "never",
+            "--all-targets", "--locked", "--color", "never",
         ])
         self.assertEqual(environment["CARGO_TARGET_DIR"], "/srv/burrata/src-tauri/target")
         self.assertEqual(environment["CARGO_BUILD_JOBS"], "1")
