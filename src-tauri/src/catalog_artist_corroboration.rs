@@ -1,5 +1,7 @@
 //! Catalog-only evidence for linking artist identities automatically and safely.
-pub(crate) use crate::models::{ArtistLinkingPreset, ArtistLinkingSettings};
+pub(crate) use crate::models::{
+    ArtistLinkingPreset, ArtistLinkingSettings, EffectiveArtistLinkingRules,
+};
 use crate::{
     artists::ArtistRef,
     recording_identity::{normalize_isrc, search_fold},
@@ -7,73 +9,6 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct EffectiveArtistLinkingRules {
-    pub preset: ArtistLinkingPreset,
-    pub min_shared_releases: u8,
-    pub min_shared_tracks: u8,
-    pub allow_unique_name: bool,
-    pub release_title_minima: (u8, u8),
-    pub track_title_minima: (u8, u8),
-    pub unique_min_words: u8,
-    pub unique_min_letters: u8,
-    pub auto_unlink_on_contradiction: bool,
-}
-
-impl ArtistLinkingSettings {
-    pub(crate) fn for_preset(preset: ArtistLinkingPreset) -> Self {
-        Self {
-            preset,
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn effective_rules(&self) -> EffectiveArtistLinkingRules {
-        let (min_releases, min_tracks, allow_unique, min_words, min_letters, unique_letters) =
-            match self.preset {
-                ArtistLinkingPreset::Strict => (2u8, 3u8, false, 2u8, 6u8, 8u8),
-                ArtistLinkingPreset::Balanced => (1u8, 2u8, true, 2u8, 6u8, 8u8),
-                ArtistLinkingPreset::Relaxed => (1u8, 2u8, true, 1u8, 1u8, 6u8),
-            };
-        EffectiveArtistLinkingRules {
-            preset: self.preset,
-            min_shared_releases: self.min_shared_releases.unwrap_or(min_releases).min(3),
-            min_shared_tracks: self.min_shared_tracks.unwrap_or(min_tracks).min(5),
-            allow_unique_name: self.allow_unique_name.unwrap_or(allow_unique),
-            release_title_minima: (
-                self.distinctive_min_words.unwrap_or(min_words).clamp(1, 6),
-                self.distinctive_min_letters
-                    .unwrap_or(min_letters)
-                    .clamp(1, 20),
-            ),
-            track_title_minima: (
-                self.distinctive_min_words.unwrap_or(2).clamp(1, 6),
-                self.distinctive_min_letters.unwrap_or(6).clamp(1, 20),
-            ),
-            unique_min_words: 2,
-            unique_min_letters: unique_letters,
-            auto_unlink_on_contradiction: self.auto_unlink_on_contradiction.unwrap_or(true),
-        }
-    }
-
-    pub(crate) fn cache_signature(&self) -> String {
-        let r = self.effective_rules();
-        format!(
-            "{:?}:r{}:t{}:u{}:rw{}:rl{}:tw{}:tl{}:ul{}:c{}",
-            r.preset,
-            r.min_shared_releases,
-            r.min_shared_tracks,
-            u8::from(r.allow_unique_name),
-            r.release_title_minima.0,
-            r.release_title_minima.1,
-            r.track_title_minima.0,
-            r.track_title_minima.1,
-            r.unique_min_letters,
-            u8::from(r.auto_unlink_on_contradiction)
-        )
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
