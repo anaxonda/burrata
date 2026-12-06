@@ -10325,7 +10325,9 @@ describe("native playback frontend", () => {
     mocks.call.mockImplementation(async (command, args) => {
       if (command === "get_settings") return { ...await originalCall(command, args), liveBpmEnabled: true };
       if (command === "get_live_playback_estimates") return { bpm: null, key: null };
-      if (command === "read_analysis_cache_record") { cacheReads++; expect(args?.namespace).toBe(LIVE_MEASUREMENT_CACHE_NAMESPACE); return cache.get(String(args?.key)) ?? null; }
+      // Other analysis caches (e.g. the observed-waveform namespace, read asynchronously
+      // once its binding is prepared) share this command; only live-measurement reads count.
+      if (command === "read_analysis_cache_record" && args?.namespace === LIVE_MEASUREMENT_CACHE_NAMESPACE) { cacheReads++; return cache.get(String(args?.key)) ?? null; }
       if (command === "write_analysis_cache_record") { cache.set(String(args?.key), structuredClone(args?.payload)); return undefined; }
       return originalCall(command, args);
     });

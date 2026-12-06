@@ -888,8 +888,10 @@ mod tests {
         let (origin_finished, mut origin_result) = tokio::sync::oneshot::channel();
         let (release, released) = std::sync::mpsc::channel();
         let (seek_started, wait_for_seek) = std::sync::mpsc::channel();
+        let origin_failure = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let origin_failure_writer = origin_failure.clone();
         let origin = thread::spawn(move || {
-            let origin_ok = (|| {
+            let origin_run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let accept_until =
                     |listener: &TcpListener, request: &str| -> std::io::Result<Option<TcpStream>> {
                         let deadline = Instant::now() + Duration::from_secs(60);
@@ -920,15 +922,33 @@ mod tests {
                             }
                         }
                     };
-                let read_request = |socket: &mut std::net::TcpStream| {
+                // Poll with short reads so a loaded runner cannot turn a slow but
+                // valid request into a fixture panic; a real stall still ends at
+                // the deadline.
+                let read_request = |socket: &mut std::net::TcpStream| -> String {
                     socket
-                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .set_read_timeout(Some(Duration::from_millis(50)))
                         .unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(60);
                     let mut request = Vec::new();
                     while !request.ends_with(b"\r\n\r\n") {
                         let mut byte = [0];
-                        socket.read_exact(&mut byte).unwrap();
-                        request.push(byte[0]);
+                        match socket.read(&mut byte) {
+                            Ok(1) => request.push(byte[0]),
+                            Ok(_) => panic!("fixture peer closed before sending a request"),
+                            Err(error)
+                                if matches!(
+                                    error.kind(),
+                                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                                ) =>
+                            {
+                                assert!(
+                                    Instant::now() < deadline,
+                                    "fixture request read timed out"
+                                );
+                            }
+                            Err(error) => panic!("fixture request read failed: {error}"),
+                        }
                         assert!(request.len() < 16384);
                     }
                     String::from_utf8(request).unwrap()
@@ -978,7 +998,20 @@ mod tests {
                     }
                     _ => false,
                 }
-            })();
+            }));
+            let origin_ok = origin_run.unwrap_or_else(|payload| {
+                let message = payload
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| {
+                        payload
+                            .downcast_ref::<&str>()
+                            .map(|text| (*text).to_string())
+                    })
+                    .unwrap_or_else(|| "non-string panic".to_string());
+                *origin_failure_writer.lock().unwrap() = message;
+                false
+            });
             let _ = origin_finished.send(origin_ok);
         });
         // Match native playback: connection establishment is bounded, but there
@@ -1038,7 +1071,11 @@ mod tests {
             let _ = tokio::time::timeout(Duration::from_secs(10), &mut seek_result).await;
             let mut origin_thread = Some(origin);
             let _ = join_origin_bounded(&mut origin_result, &mut origin_thread).await;
-            panic!("decoder did not issue its uncached range request within 60 seconds");
+            panic!(
+                "decoder did not issue its uncached range request within 60 seconds \
+                 (fixture failure: {:?})",
+                origin_failure.lock().unwrap()
+            );
         }
         let handshake_observed = tokio::time::timeout(Duration::from_secs(60), pending_range)
             .await
