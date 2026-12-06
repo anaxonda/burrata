@@ -2077,27 +2077,28 @@ fn cached_artwork_path(directory: &Path, key: &str) -> Result<Option<PathBuf>> {
     Ok(artwork_cache::lookup_or_migrate(directory, key))
 }
 
-fn cache_artwork_bytes(app: &tauri::AppHandle, key: &str, bytes: &[u8]) -> Result<String> {
+fn cache_artwork_bytes(
+    ctx: &dyn app_context::AppContext,
+    key: &str,
+    bytes: &[u8],
+) -> Result<String> {
     let extension = media::artwork_extension(bytes)?;
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())?
-        .join("artwork");
+    let directory = ctx.app_data_dir()?.join("artwork");
     let target = artwork_cache::write(&directory, key, bytes, extension)?;
-    app.asset_protocol_scope()
-        .allow_file(&target)
-        .map_err(|e| e.to_string())?;
+    ctx.allow_asset_file(&target)?;
     Ok(target.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
 async fn cache_artwork(app: tauri::AppHandle, url: String) -> Result<String> {
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())?
-        .join("artwork");
+    cache_artwork_with(&app_context::TauriAppContext::new(app), url).await
+}
+
+pub(crate) async fn cache_artwork_with(
+    ctx: &dyn app_context::AppContext,
+    url: String,
+) -> Result<String> {
+    let directory = ctx.app_data_dir()?.join("artwork");
     let preferred = artwork_cache::preferred_source(&url);
     if preferred != url {
         let cached = cached_artwork_path(&directory, &preferred)?
@@ -2115,16 +2116,14 @@ async fn cache_artwork(app: tauri::AppHandle, url: String) -> Result<String> {
             .flatten()
         };
         if let Some(bytes) = bytes {
-            cache_artwork_bytes(&app, &preferred, &bytes)?;
+            cache_artwork_bytes(ctx, &preferred, &bytes)?;
             // Refresh the original thumbnail key too: native system controls
             // and existing saved tracks continue to look up that original URL.
-            return cache_artwork_bytes(&app, &url, &bytes);
+            return cache_artwork_bytes(ctx, &url, &bytes);
         }
     }
     if let Some(path) = cached_artwork_path(&directory, &url)? {
-        app.asset_protocol_scope()
-            .allow_file(&path)
-            .map_err(|e| e.to_string())?;
+        ctx.allow_asset_file(&path)?;
         return Ok(path.to_string_lossy().into_owned());
     }
     let bytes = media::artwork(&Track {
@@ -2133,7 +2132,7 @@ async fn cache_artwork(app: tauri::AppHandle, url: String) -> Result<String> {
     })
     .await?
     .ok_or("No artwork")?;
-    cache_artwork_bytes(&app, &url, &bytes)
+    cache_artwork_bytes(ctx, &url, &bytes)
 }
 
 #[tauri::command]
@@ -2149,7 +2148,12 @@ async fn cache_asset_artwork(
     let Some(bytes) = media::embedded_artwork_for_asset(&asset).await? else {
         return Ok(None);
     };
-    cache_artwork_bytes(&app, &format!("asset:{}:{}", asset.id, asset.hash), &bytes).map(Some)
+    cache_artwork_bytes(
+        &app_context::TauriAppContext::new(app),
+        &format!("asset:{}:{}", asset.id, asset.hash),
+        &bytes,
+    )
+    .map(Some)
 }
 fn slskd_connection(state: &AppState) -> Result<connections::SlskdConnection> {
     state
@@ -11268,7 +11272,7 @@ pub fn run() {
             let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
             let automation = automation::AutomationService::new(app.handle().clone(), Arc::new(app_context::TauriEventSink::new(app.handle().clone())), store.clone(), acquisition.clone(), artists.clone(), connections.clone(), analysis.clone(), history.clone(), dir.clone());
             automation.set_autotag_manager(autotag.clone());
-            let playback = playback::PlaybackService::new(app.handle().clone(), Arc::new(app_context::TauriEventSink::new(app.handle().clone())), store.clone(), acquisition.clone(), history.clone()).map_err(std::io::Error::other)?;
+            let playback = playback::PlaybackService::new(Arc::new(app_context::TauriAppContext::new(app.handle().clone())), Arc::new(app_context::TauriEventSink::new(app.handle().clone())), store.clone(), acquisition.clone(), history.clone()).map_err(std::io::Error::other)?;
             let backup_manager = Arc::new(backup_manager::BackupManager::with_playback_and_staging(
                 dir.clone(),
                 store.clone(),

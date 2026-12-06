@@ -1,7 +1,7 @@
 //! Bounded display-only transport for files in Burrata's own artwork cache.
+use crate::app_context::AppContext;
 use base64::Engine;
 use std::{fs::OpenOptions, io::Read, path::Path};
-use tauri::Manager;
 const MAX_BYTES: u64 = 1024 * 1024;
 fn read_display(directory: &Path, path: &Path) -> Result<String, String> {
     let fail = || "Cached artwork display is unavailable".to_owned();
@@ -74,8 +74,7 @@ pub(crate) async fn read_cached_artwork_display(
     app: tauri::AppHandle,
     path: String,
 ) -> Result<String, String> {
-    let directory = app
-        .path()
+    let directory = crate::app_context::TauriAppContext::new(app)
         .app_data_dir()
         .map_err(|_| "Cached artwork display is unavailable")?
         .join("artwork");

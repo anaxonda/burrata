@@ -75,7 +75,9 @@ async fn network_faults_use_controller_recovery_and_preserve_user_intent() {
             PlaybackHistory::open(&fixture.directory.path().join("history.sqlite")).unwrap(),
         );
         let service = PlaybackService::new(
-            app.handle().clone(),
+            Arc::new(crate::app_context::TauriAppContext::new(
+                app.handle().clone(),
+            )),
             Arc::new(crate::app_context::TauriEventSink::new(
                 app.handle().clone(),
             )),

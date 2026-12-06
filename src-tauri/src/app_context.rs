@@ -6,7 +6,10 @@
 use serde::Serialize;
 #[cfg(test)]
 use std::sync::Mutex;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tauri::{Emitter, Manager};
 
 /// Destination for UI/frontend events. Delivery is best-effort: errors are
@@ -45,6 +48,24 @@ pub trait AppContext: Send + Sync + 'static {
     fn app_data_dir(&self) -> Result<PathBuf, String>;
     /// Restart the application process (does not return in production).
     fn restart(&self);
+    /// Grant the webview asset protocol read access to `path`.
+    fn allow_asset_file(&self, path: &Path) -> Result<(), String>;
+    /// Run `f` against the managed [`crate::AppState`] if it is registered yet.
+    /// Returns false when state is not available (before setup completes).
+    /// Prefer the [`with_app_state`] helper, which returns `f`'s result.
+    fn visit_app_state(&self, f: &mut dyn FnMut(&crate::AppState)) -> bool;
+}
+
+/// Access the application state through a context without naming Tauri.
+pub fn with_app_state<R>(ctx: &dyn AppContext, f: impl FnOnce(&crate::AppState) -> R) -> Option<R> {
+    let mut f = Some(f);
+    let mut out = None;
+    ctx.visit_app_state(&mut |state| {
+        if let Some(f) = f.take() {
+            out = Some(f(state));
+        }
+    });
+    out
 }
 
 /// `EventSink` backed by a Tauri `AppHandle`.
@@ -95,6 +116,23 @@ impl AppContext for TauriAppContext {
     fn restart(&self) {
         self.app.restart();
     }
+
+    fn allow_asset_file(&self, path: &Path) -> Result<(), String> {
+        self.app
+            .asset_protocol_scope()
+            .allow_file(path)
+            .map_err(|e| e.to_string())
+    }
+
+    fn visit_app_state(&self, f: &mut dyn FnMut(&crate::AppState)) -> bool {
+        match self.app.try_state::<crate::AppState>() {
+            Some(state) => {
+                f(&state);
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 /// Test sink that records every emitted event in order.
@@ -129,6 +167,28 @@ impl EventSink for RecordingEventSink {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    struct NoStateContext;
+    impl AppContext for NoStateContext {
+        fn events(&self) -> Arc<dyn EventSink> {
+            RecordingEventSink::new()
+        }
+        fn app_data_dir(&self) -> Result<PathBuf, String> {
+            Ok(PathBuf::from("/tmp/x"))
+        }
+        fn restart(&self) {}
+        fn allow_asset_file(&self, _: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn visit_app_state(&self, _: &mut dyn FnMut(&crate::AppState)) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn with_app_state_is_none_when_state_unavailable() {
+        assert!(with_app_state(&NoStateContext, |_| 1).is_none());
+    }
 
     #[test]
     fn recording_sink_keeps_order_and_typed_emit_serializes() {

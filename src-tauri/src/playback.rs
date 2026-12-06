@@ -1955,7 +1955,7 @@ fn persist_playback_state<E>(
 }
 
 struct Inner {
-    app: tauri::AppHandle,
+    ctx: Arc<dyn crate::app_context::AppContext>,
     events: Arc<dyn crate::app_context::EventSink>,
     store: Arc<Store>,
     acquisition: Arc<AcquisitionManager>,
@@ -2419,7 +2419,7 @@ async fn migrate_only_if_pending(
 
 impl PlaybackService {
     pub fn new(
-        app: tauri::AppHandle,
+        ctx: Arc<dyn crate::app_context::AppContext>,
         event_sink: Arc<dyn crate::app_context::EventSink>,
         store: Arc<Store>,
         acquisition: Arc<AcquisitionManager>,
@@ -2461,7 +2461,7 @@ impl PlaybackService {
         }));
         let service = Arc::new(Self {
             inner: Arc::new(Inner {
-                app,
+                ctx,
                 events: event_sink,
                 observed_analysis,
                 store,
@@ -5691,8 +5691,9 @@ impl PlaybackService {
             return None;
         }
         let candidate = candidate?.clone();
-        let state = self.inner.app.try_state::<crate::AppState>()?;
-        let transport = state.webview_audio_transport.clone();
+        let transport = crate::app_context::with_app_state(self.inner.ctx.as_ref(), |state| {
+            state.webview_audio_transport.clone()
+        })?;
         let store = self.inner.store.clone();
         let acquisition = self.inner.acquisition.clone();
         let track = track.clone();
@@ -7490,7 +7491,7 @@ impl PlaybackService {
         };
         let service = self.clone();
         tauri::async_runtime::spawn(async move {
-            let Ok(path) = crate::cache_artwork(service.inner.app.clone(), url.clone()).await
+            let Ok(path) = crate::cache_artwork_with(service.inner.ctx.as_ref(), url.clone()).await
             else {
                 return;
             };

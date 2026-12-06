@@ -598,11 +598,11 @@ pub(crate) async fn start_organize_downloads(
     let store = state.store.clone();
     let automation = state.automation.clone();
     let id = progress.id;
-    let events: Arc<dyn crate::app_context::EventSink> =
-        Arc::new(crate::app_context::TauriEventSink::new(app.clone()));
+    let ctx = crate::app_context::TauriAppContext::new(app);
+    let events = crate::app_context::AppContext::events(&ctx);
     tauri::async_runtime::spawn(async move {
         if let Err(error) = run_batch(
-            &app,
+            &ctx,
             events.as_ref(),
             store,
             automation,
@@ -739,7 +739,7 @@ fn emit_sort_availability_updated(events: &dyn crate::app_context::EventSink) {
 }
 
 async fn run_batch(
-    app: &tauri::AppHandle,
+    ctx: &dyn crate::app_context::AppContext,
     events: &dyn crate::app_context::EventSink,
     store: Arc<Store>,
     automation: Arc<crate::automation::AutomationService>,
@@ -826,9 +826,7 @@ async fn run_batch(
         let (entry, result) = result;
         match result {
             Ok(result @ (MoveResult::Moved | MoveResult::CleanupPending(_))) => {
-                let _ = app
-                    .asset_protocol_scope()
-                    .allow_file(&entry.request.destination_path);
+                let _ = ctx.allow_asset_file(Path::new(&entry.request.destination_path));
                 emit_asset_facts_updated(events, &asset_id);
                 jobs.update(|progress| {
                     progress.moved += 1;
