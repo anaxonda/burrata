@@ -259,6 +259,9 @@ pub struct Store {
     library_barrier: LibraryWriteBarrier,
     connection_metrics_enabled: bool,
     connection_wait_metrics: ConnectionWaitMetrics,
+    /// Set while a checkpoint is waiting for the writer mutex; lockers pause
+    /// briefly so back-to-back lock loops cannot starve it.
+    checkpoint_pending: std::sync::atomic::AtomicBool,
     wal_path: Option<PathBuf>,
 }
 
@@ -405,12 +408,41 @@ impl Store {
         &self,
         budget: std::time::Duration,
     ) -> std::result::Result<CheckpointOutcome, String> {
-        checkpoint_locked_with(
+        struct Pending<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for Pending<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        self.checkpoint_pending
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let _pending = Pending(&self.checkpoint_pending);
+        let outcome = checkpoint_locked_with(
             &self.connection,
             budget,
             |conn| conn.flush_prepared_statement_cache(),
             &mut || self.release_read_snapshots(),
-        )
+        );
+        if wal_trace_enabled()
+            && outcome
+                .as_ref()
+                .is_ok_and(|o| *o != CheckpointOutcome::Truncated)
+        {
+            let holder = self
+                .connection_wait_metrics
+                .writer_holder
+                .lock()
+                .ok()
+                .and_then(|holder| holder.clone());
+            match holder {
+                Some((operation, since)) => eprintln!(
+                    "[wal] writer mutex holder at end of checkpoint: op={operation} held_ms={}",
+                    since.elapsed().as_millis()
+                ),
+                None => eprintln!("[wal] writer mutex had no recorded holder at end of checkpoint"),
+            }
+        }
+        outcome
     }
 
     pub(crate) fn checkpoint_wal_if_large(
@@ -548,6 +580,8 @@ struct ConnectionWaitMetrics {
     lock_count: AtomicU64,
     total_wait_ns: AtomicU64,
     max_wait_ns: AtomicU64,
+    /// Operation currently holding the writer mutex (diagnostics only).
+    writer_holder: Mutex<Option<(String, Instant)>>,
     operations: Mutex<BTreeMap<String, ConnectionOperationMetrics>>,
 }
 #[derive(Default, Clone, Copy)]
@@ -609,6 +643,11 @@ impl Drop for MeasuredConnectionGuard<'_> {
         if let Some(metrics) = self.metrics {
             let hold_ns = self.acquired_at.elapsed().as_nanos().min(u64::MAX as u128) as u64;
             metrics.record_hold(&self.operation, hold_ns);
+            if !self.operation.starts_with("read:") {
+                if let Ok(mut holder) = metrics.writer_holder.lock() {
+                    *holder = None;
+                }
+            }
             if hold_ns >= 500_000_000 {
                 eprintln!(
                     "[db] long_lock_hold op={} hold_ms={}",
@@ -1823,6 +1862,7 @@ impl Store {
             library_barrier: Arc::new(RwLock::new(())),
             connection_metrics_enabled: db_wait_metrics_enabled(),
             connection_wait_metrics: ConnectionWaitMetrics::default(),
+            checkpoint_pending: std::sync::atomic::AtomicBool::new(false),
         };
         for mut job in store.list_unfinished_jobs()? {
             if !matches!(
@@ -1933,6 +1973,12 @@ impl Store {
         operation: &str,
         on_attempt: Option<&dyn Fn(Instant)>,
     ) -> Result<MeasuredConnectionGuard<'_>> {
+        if self
+            .checkpoint_pending
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
         let started = Instant::now();
         if let Some(on_attempt) = on_attempt {
             on_attempt(started);
@@ -1949,6 +1995,11 @@ impl Store {
         let result = self.connection.lock().map_err(err)?;
         let wait_ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         self.connection_wait_metrics.record_wait(operation, wait_ns);
+        if !operation.starts_with("read:") {
+            if let Ok(mut holder) = self.connection_wait_metrics.writer_holder.lock() {
+                *holder = Some((operation.to_string(), Instant::now()));
+            }
+        }
         Ok(MeasuredConnectionGuard {
             guard: result,
             metrics: Some(&self.connection_wait_metrics),
@@ -8972,6 +9023,7 @@ impl Store {
 
 fn db_wait_metrics_enabled() -> bool {
     std::env::var("BURRATA_DB_METRICS").is_ok_and(|value| value == "1")
+        || std::env::var("BURRATA_STARTUP_TRACE").is_ok_and(|value| value == "1")
         || std::env::var("BURRATA_PLAYBACK_TRACE").is_ok_and(|value| value == "1")
 }
 

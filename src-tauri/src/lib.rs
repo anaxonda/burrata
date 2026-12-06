@@ -3976,6 +3976,10 @@ async fn wait_for_first_sort_backfill(
         .await;
 }
 
+/// Set at exit so the projection rebuild worker stops before the WAL checkpoint.
+static LIBRARY_PROJECTION_REBUILD_STOPPED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 struct SortAvailabilityBackfill {
     store: Arc<Store>,
     playback: Arc<playback::PlaybackService>,
@@ -11527,6 +11531,7 @@ pub fn run() {
                     tokio::time::sleep(std::time::Duration::from_secs(15)).await;
                     loop {
                         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        if LIBRARY_PROJECTION_REBUILD_STOPPED.load(std::sync::atomic::Ordering::Acquire) { return; }
                         let starting = {
                             let updates = playback.subscribe();
                             let snapshot = updates.borrow();
@@ -11807,6 +11812,7 @@ pub fn run() {
                 state.playback.flush_checkpoint_for_exit();
                 // Stop the backfill first so it is not holding the store lock or a read snapshot.
                 state.sort_availability_backfill.stop();
+                LIBRARY_PROJECTION_REBUILD_STOPPED.store(true, std::sync::atomic::Ordering::Release);
                 // Leave small WALs behind so the next open does not recover a large one.
                 // Bounded and non-queueing: skipped if a write transaction is active.
                 let wal_budget = std::time::Duration::from_millis(2000);
