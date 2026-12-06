@@ -5,6 +5,7 @@ use crate::{BoxFuture, CommandError, ServiceCtx};
 use serde_json::Value;
 
 mod artists;
+mod discovery;
 mod downloads;
 mod history;
 mod library;
@@ -19,6 +20,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (history::NAMES, history::call),
     (artists::NAMES, artists::call),
     (downloads::NAMES, downloads::call),
+    (discovery::NAMES, discovery::call),
     (radio::NAMES, radio::call),
     (settings::NAMES, settings::call),
 ];
@@ -77,7 +79,6 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "start_managed_provider_background",
     "stop_managed_provider_session",
     "get_automation_audit",
-    "search_tracks",
     "wait_for",
     "get_capabilities",
     "get_app_status",
@@ -89,7 +90,6 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "get_song_radio",
     "resolve_any",
     "preview_artist_links",
-    "discover_music",
     "poll_music_search",
     "inspect_source_chapters",
     "get_autotag_status",

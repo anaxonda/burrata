@@ -14,7 +14,7 @@ const ITUNES_LIMIT: usize = 50;
 
 /// Recover a metadata lead for a catalog track without an ISRC. This does
 /// not produce an audio candidate; playback still verifies the recording.
-pub(crate) async fn find_deezer_release_recording(
+pub async fn find_deezer_release_recording(
     track: &Track,
     deadline: tokio::time::Instant,
 ) -> Option<isrc_crosswalk::CrosswalkRecording> {
@@ -117,7 +117,7 @@ fn same_deezer_release_recording(request: &Track, candidate: &Track) -> bool {
 
 /// Deezer's search page omits identifiers and release position. Read the exact
 /// catalog item only when its recording is selected for resolution.
-pub(crate) async fn enrich_deezer_search_track(
+pub async fn enrich_deezer_search_track(
     track: &Track,
     deadline: tokio::time::Instant,
 ) -> Option<(Track, isrc_crosswalk::CrosswalkRecording)> {

@@ -53,6 +53,7 @@ pub mod slskd;
 pub mod source_fallback;
 pub mod youtube_music;
 
+pub mod discovery;
 pub mod local_lyrics;
 pub mod lyrics;
 pub mod lyrics_aliases;

@@ -55,7 +55,7 @@ pub use burrata_providers::diagnostic_metrics;
 mod directory_browser;
 pub use burrata_providers::discogs_duration_orchestration;
 pub use burrata_providers::discogs_release_lexical_aliases;
-pub mod discovery;
+pub use burrata_providers::discovery;
 pub use burrata_providers::download_verification;
 pub mod external_player;
 mod factory_reset;

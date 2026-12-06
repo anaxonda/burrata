@@ -24,9 +24,10 @@ use burrata_service::{
         require_no_arguments, str_arg, string_array, usize_arg,
     },
     support::{
-        acquisition_preferences, assess_download_source_with_saved_settings, dry_run_requested,
-        idempotent_id, planned_change, radio_station_track, safe_job,
-        update_acquisition_preferences, IDEMPOTENCY_KEY,
+        acquisition_preferences, assess_download_source_with_saved_settings, discovery_cursor_arg,
+        dry_run_requested, idempotent_id, planned_change, radio_station_track, safe_job,
+        update_acquisition_preferences, validate_discovery_sources, DISCOVERY_SOURCE_IDS,
+        IDEMPOTENCY_KEY,
     },
     tracks::{
         bounded_query_track_page, project_query_track, query_track_availability,
@@ -58,20 +59,6 @@ const WEBVIEW_STEREO_DIAGNOSTIC_ENV: &str = "BURRATA_WEBVIEW_STEREO_DIAGNOSTIC";
 const WEBVIEW_STEREO_DIAGNOSTIC_MAX_SECONDS: u64 = 2;
 const PRIVATE_QUALIFICATION_PULSE_SERVER: &str =
     "unix:/tmp/burrata-first-four-private-audio-v1/runtime/pulse/native";
-const DISCOVERY_SOURCE_IDS: &[&str] = &[
-    "library",
-    "musicbrainz",
-    "deezer",
-    "itunes",
-    "discogs",
-    "youtube",
-    "youtube-music",
-    "soundcloud",
-    "bandcamp",
-    "soulseek",
-    "monochrome",
-    "spotify",
-];
 const SEARCH_UI_SOURCE_IDS: &[&str] = &[
     "all",
     "merged",
@@ -1409,16 +1396,6 @@ fn sanitize_search_ui_completion_with_coverage(
         sanitized["sourceCoverage"] = Value::Object(safe_coverage);
     }
     Ok(sanitized)
-}
-
-fn validate_discovery_sources(sources: &[String]) -> Result<(), ToolError> {
-    if sources
-        .iter()
-        .any(|source| !DISCOVERY_SOURCE_IDS.contains(&source.as_str()))
-    {
-        return Err(ToolError::bad("sourceIds contains an unsupported source"));
-    }
-    Ok(())
 }
 
 fn managed_provider_qualification_status(
@@ -4241,6 +4218,11 @@ impl AutomationService {
             history: self.history.clone(),
             events: self.events.clone(),
             mutations: self.mutations.clone(),
+            remote_playlists: self
+                .remote_playlists
+                .read()
+                .ok()
+                .and_then(|slot| slot.clone()),
         }
     }
 
@@ -6254,58 +6236,6 @@ impl AutomationService {
                 };
                 managed_provider_qualification_status(&status)
             }
-            "discover_music" => {
-                let query = str_arg(&a, "query", 500)?;
-                let source_ids = if a.get("sourceIds").is_some() {
-                    string_array(&a, "sourceIds", 20)?
-                } else {
-                    vec![]
-                };
-                let kinds = if a.get("kinds").is_some() {
-                    string_array(&a, "kinds", 10)?
-                } else {
-                    vec![]
-                };
-                validate_discovery_sources(&source_ids)?;
-                if kinds.iter().any(|kind| {
-                    ![
-                        "artist", "album", "track", "video", "set", "file", "playlist", "profile",
-                        "channel",
-                    ]
-                    .contains(&kind.as_str())
-                }) {
-                    return Err(ToolError::bad("kinds contains an unsupported result kind"));
-                }
-                let request = DiscoveryRequest {
-                    query,
-                    source_ids,
-                    kinds,
-                    cursor: discovery_cursor_arg(&a)?,
-                    limit: usize_arg(&a, "limit", 100)?.or(Some(25)),
-                    isrc: a.get("isrc").and_then(Value::as_str).map(str::to_owned),
-                    exact_video_url: false,
-                };
-                let discovery = DiscoveryService::new(
-                    self.artists.clone(),
-                    self.acquisition.clone(),
-                    self.store.clone(),
-                    self.connections.clone(),
-                );
-                if let Ok(remote) = self.remote_playlists.read() {
-                    if let Some(remote) = remote.clone() {
-                        discovery.set_remote_service(remote);
-                    }
-                }
-                let pages = discovery.async_shared_search(request).await;
-                for page in &pages {
-                    for result in &page.results {
-                        if let Some(track) = &result.track {
-                            self.store.cache_track(track).map_err(ToolError::failed)?;
-                        }
-                    }
-                }
-                json!({"pages":pages,"partial":pages.iter().any(|page|!page.complete),"hasWarnings":pages.iter().any(|page|!page.warnings.is_empty())})
-            }
             "list_remote_playlists" => {
                 let service = self.remote_service()?;
                 let provider = str_arg(&a, "provider", 32)?;
@@ -7064,63 +6994,6 @@ impl AutomationService {
                 }
             }
             "resize_app_window" => self.resize_app_window(&a).await?,
-            "search_tracks" => {
-                let query = str_arg(&a, "query", 300)?;
-                let ids = if a.get("providers").is_some() {
-                    string_array(&a, "providers", 20)?
-                } else {
-                    vec![]
-                };
-                if ids.iter().any(|id| {
-                    ![
-                        "library",
-                        "musicbrainz",
-                        "youtube",
-                        "soundcloud",
-                        "bandcamp",
-                        "soulseek",
-                        "monochrome",
-                    ]
-                    .contains(&id.as_str())
-                }) {
-                    return Err(ToolError::bad(
-                        "Choose a searchable track source or library",
-                    ));
-                }
-                let discovery = DiscoveryService::new(
-                    self.artists.clone(),
-                    self.acquisition.clone(),
-                    self.store.clone(),
-                    self.connections.clone(),
-                );
-                let pages = discovery
-                    .async_shared_search(DiscoveryRequest {
-                        query,
-                        source_ids: ids,
-                        kinds: vec!["track".into()],
-                        cursor: None,
-                        limit: Some(50),
-                        isrc: None,
-                        exact_video_url: false,
-                    })
-                    .await;
-                let mut found = Vec::new();
-                let mut seen = std::collections::HashSet::new();
-                let mut warnings = Vec::new();
-                for page in &pages {
-                    warnings.extend(page.warnings.clone());
-                    for result in &page.results {
-                        if let Some(track) = &result.track {
-                            if seen.insert(track.id.clone()) && found.len() < 100 {
-                                found.push(
-                                    self.store.cache_track(track).map_err(ToolError::failed)?,
-                                );
-                            }
-                        }
-                    }
-                }
-                json!({"items":found.into_iter().map(safe_track).collect::<Vec<_>>(),"warnings":warnings,"pages":pages,"partial":pages.iter().any(|page|!page.complete)})
-            }
             "preview_artist_links" => {
                 let artist = serde_json::from_value::<ArtistRef>(a["artist"].clone())
                     .map_err(|error| ToolError::bad(error.to_string()))?;
@@ -8858,23 +8731,6 @@ fn numeric_spotify_cursor_arg(a: &Value) -> Result<Option<String>, ToolError> {
         })
         .transpose()
 }
-fn discovery_cursor_arg(a: &Value) -> Result<Option<String>, ToolError> {
-    a.get("cursor")
-        .map(|value| {
-            value
-                .as_str()
-                .filter(|cursor| cursor.len() <= crate::discovery::MAX_DISCOVERY_CURSOR_LENGTH)
-                .map(str::to_owned)
-                .ok_or_else(|| {
-                    ToolError::bad(format!(
-                        "discovery cursor must be a string of at most {} bytes",
-                        crate::discovery::MAX_DISCOVERY_CURSOR_LENGTH
-                    ))
-                })
-        })
-        .transpose()
-}
-
 fn parse_catalog_identity_request(arguments: &Value) -> Result<String, ToolError> {
     arguments
         .as_object()

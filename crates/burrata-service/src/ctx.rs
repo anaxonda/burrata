@@ -23,6 +23,8 @@ pub struct ServiceCtx {
     /// Serialises library/radio/download mutations; shared with the app's
     /// own (not yet migrated) mutation handlers.
     pub mutations: Arc<tokio::sync::Mutex<()>>,
+    /// Remote playlist service, once the app (or daemon) has registered it.
+    pub remote_playlists: Option<Arc<burrata_providers::remote_playlists::RemotePlaylistService>>,
 }
 
 impl ServiceCtx {

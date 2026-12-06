@@ -175,6 +175,52 @@ pub fn idempotent_id(
     Ok(Some(id.to_owned()))
 }
 
+pub const DISCOVERY_SOURCE_IDS: &[&str] = &[
+    "library",
+    "musicbrainz",
+    "deezer",
+    "itunes",
+    "discogs",
+    "youtube",
+    "youtube-music",
+    "soundcloud",
+    "bandcamp",
+    "soulseek",
+    "monochrome",
+    "spotify",
+];
+
+pub fn validate_discovery_sources(sources: &[String]) -> Result<(), CommandError> {
+    if sources
+        .iter()
+        .any(|source| !DISCOVERY_SOURCE_IDS.contains(&source.as_str()))
+    {
+        return Err(CommandError::invalid_argument(
+            "sourceIds contains an unsupported source",
+        ));
+    }
+    Ok(())
+}
+
+pub fn discovery_cursor_arg(a: &Value) -> Result<Option<String>, CommandError> {
+    a.get("cursor")
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|cursor| {
+                    cursor.len() <= burrata_providers::discovery::MAX_DISCOVERY_CURSOR_LENGTH
+                })
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    CommandError::invalid_argument(format!(
+                        "discovery cursor must be a string of at most {} bytes",
+                        burrata_providers::discovery::MAX_DISCOVERY_CURSOR_LENGTH
+                    ))
+                })
+        })
+        .transpose()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,5 +296,23 @@ mod tests {
                 .is_err()
         );
         assert!(download_playlist_context(&json!({})).unwrap().is_none());
+    }
+
+    #[test]
+    fn discovery_sources_and_cursors_are_validated() {
+        for source in DISCOVERY_SOURCE_IDS {
+            assert!(validate_discovery_sources(&[(*source).to_owned()]).is_ok());
+        }
+        assert!(validate_discovery_sources(&["unrecognized-provider".into()]).is_err());
+        let too_large = "x".repeat(burrata_providers::discovery::MAX_DISCOVERY_CURSOR_LENGTH + 1);
+        assert!(discovery_cursor_arg(&json!({"cursor":too_large})).is_err());
+        assert!(discovery_cursor_arg(&json!({"cursor":42})).is_err());
+        assert_eq!(
+            discovery_cursor_arg(&json!({"cursor":"abc"}))
+                .unwrap()
+                .as_deref(),
+            Some("abc")
+        );
+        assert!(discovery_cursor_arg(&json!({})).unwrap().is_none());
     }
 }
