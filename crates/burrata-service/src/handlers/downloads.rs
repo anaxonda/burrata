@@ -2,13 +2,14 @@
 use crate::{
     args::{require_no_arguments, str_arg, string_array, usize_arg, MAX_PAGE},
     support::{
-        acquisition_preferences, assess_download_source_with_saved_settings, dry_run_requested,
-        planned_change, safe_job,
+        acquisition_preferences, assess_download_source_with_saved_settings,
+        download_playlist_context, dry_run_requested, idempotent_id, planned_change, safe_job,
+        IDEMPOTENCY_KEY,
     },
     tracks::{required_track, safe_track},
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
-use burrata_core::models::Candidate;
+use burrata_core::models::{Candidate, DownloadRequest};
 use burrata_providers::acquisition::AcquisitionProvider;
 use serde_json::{json, Value};
 
@@ -26,6 +27,7 @@ pub(super) const NAMES: &[&str] = &[
     "cancel_download",
     "analyze_library",
     "analysis_status",
+    "download_candidate",
 ];
 
 pub(super) fn call<'a>(
@@ -188,6 +190,92 @@ pub(super) fn call<'a>(
                 let all = ctx.analysis.status().map_err(CommandError::failed)?;
                 let total = all.len();
                 json!({"items":all.into_iter().skip(offset).take(limit).collect::<Vec<_>>(),"offset":offset,"limit":limit,"total":total,"hasMore":offset.saturating_add(limit)<total})
+            }
+            "download_candidate" => {
+                let track_id = str_arg(&a, "trackId", 300)?;
+                let track = ctx
+                    .store
+                    .get_track(&track_id)
+                    .map_err(CommandError::failed)?
+                    .ok_or_else(|| CommandError {
+                        code: ErrorCode::NotFound,
+                        message: "Track was not found; add it to the library first".into(),
+                    })?;
+                let candidate: Candidate =
+                    serde_json::from_value(a.get("candidate").cloned().ok_or_else(|| {
+                        CommandError::invalid_argument("An explicit candidate is required")
+                    })?)
+                    .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
+                let playlist_context = download_playlist_context(&a)?;
+                let _guard = ctx.mutations.lock().await;
+                let key = a
+                    .get("idempotencyKey")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let mut db = ctx
+                    .store
+                    .get_json_preference(IDEMPOTENCY_KEY)
+                    .map_err(CommandError::failed)?
+                    .unwrap_or_else(|| json!({}));
+                if !db.is_object() {
+                    db = json!({});
+                }
+                if !key.is_empty() {
+                    if key.len() > 200 {
+                        return Err(CommandError::invalid_argument("idempotencyKey too long"));
+                    }
+                    let signature = json!({"trackId":track.id,"candidateId":candidate.id,"formatId":a.get("formatId"),"outputProfile":a.get("outputProfile"),"chapterIds":a.get("chapterIds"),"disposition":a.get("disposition"),"playlistContext":playlist_context.clone()});
+                    if let Some(job_id) = idempotent_id(&db, key, "download_candidate", &signature)?
+                    {
+                        let job = ctx.store.get_job(&job_id).map_err(CommandError::failed)?;
+                        return Ok(json!({"job":safe_job(job),"reused":true}));
+                    }
+                }
+                let format_id = a
+                    .get("formatId")
+                    .map(|v| {
+                        v.as_str().map(str::to_owned).ok_or_else(|| {
+                            CommandError::invalid_argument("formatId must be a string")
+                        })
+                    })
+                    .transpose()?;
+                let chapter_ids = a
+                    .get("chapterIds")
+                    .map(|_| string_array(&a, "chapterIds", 500))
+                    .transpose()?;
+                let req = DownloadRequest {
+                    disposition: serde_json::from_value(
+                        a.get("disposition")
+                            .cloned()
+                            .unwrap_or_else(|| json!({"mode":"keep"})),
+                    )
+                    .map_err(|e| {
+                        CommandError::invalid_argument(format!("Invalid file disposition: {e}"))
+                    })?,
+                    track,
+                    candidate,
+                    format_id,
+                    output_profile: a
+                        .get("outputProfile")
+                        .and_then(Value::as_str)
+                        .unwrap_or("source")
+                        .into(),
+                    chapter_ids,
+                    playlist_context: playlist_context.clone(),
+                };
+                let job = ctx
+                    .acquisition
+                    .enqueue(req, ctx.store.settings().map_err(CommandError::failed)?)
+                    .await
+                    .map_err(CommandError::failed)?;
+                if !key.is_empty() {
+                    db[key] = json!({"operation":"download_candidate","signature":{"trackId":job.track.id,"candidateId":job.candidate.id,"formatId":job.format_id,"outputProfile":job.output_profile,"chapterIds":job.chapter_ids,"disposition":a.get("disposition"),"playlistContext":job.playlist_context},"id":job.id});
+                    ctx.store
+                        .set_json_preference(IDEMPOTENCY_KEY, &db)
+                        .map_err(CommandError::failed)?;
+                }
+                json!({"job":safe_job(job),"reused":false})
             }
             _ => {
                 return Err(CommandError::new(

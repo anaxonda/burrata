@@ -25,7 +25,8 @@ use burrata_service::{
     },
     support::{
         acquisition_preferences, assess_download_source_with_saved_settings, dry_run_requested,
-        planned_change, radio_station_track, safe_job, update_acquisition_preferences,
+        idempotent_id, planned_change, radio_station_track, safe_job,
+        update_acquisition_preferences, IDEMPOTENCY_KEY,
     },
     tracks::{
         bounded_query_track_page, project_query_track, query_track_availability,
@@ -50,7 +51,6 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 const PERMISSIONS_KEY: &str = "automation.permissions.v1";
-const IDEMPOTENCY_KEY: &str = "automation.idempotency.v1";
 const MAX_PAGE: usize = 100;
 const AUTOMATION_REQUEST_BODY_LIMIT: usize =
     crate::discovery::MAX_DISCOVERY_CURSOR_LENGTH + 64 * 1024;
@@ -7635,91 +7635,6 @@ impl AutomationService {
                 serde_json::to_value(bookmark)
                     .map_err(|error| ToolError::failed(error.to_string()))?
             }
-            "download_candidate" => {
-                let track_id = str_arg(&a, "trackId", 300)?;
-                let track = self
-                    .store
-                    .get_track(&track_id)
-                    .map_err(ToolError::failed)?
-                    .ok_or_else(|| ToolError {
-                        code: "NOT_FOUND",
-                        message: "Track was not found; add it to the library first".into(),
-                    })?;
-                let candidate: Candidate = serde_json::from_value(
-                    a.get("candidate")
-                        .cloned()
-                        .ok_or_else(|| ToolError::bad("An explicit candidate is required"))?,
-                )
-                .map_err(|e| ToolError::bad(e.to_string()))?;
-                let playlist_context = download_playlist_context(&a)?;
-                let _guard = self.mutations.lock().await;
-                let key = a
-                    .get("idempotencyKey")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                let mut db = self
-                    .store
-                    .get_json_preference(IDEMPOTENCY_KEY)
-                    .map_err(ToolError::failed)?
-                    .unwrap_or_else(|| json!({}));
-                if !db.is_object() {
-                    db = json!({});
-                }
-                if !key.is_empty() {
-                    if key.len() > 200 {
-                        return Err(ToolError::bad("idempotencyKey too long"));
-                    }
-                    let signature = json!({"trackId":track.id,"candidateId":candidate.id,"formatId":a.get("formatId"),"outputProfile":a.get("outputProfile"),"chapterIds":a.get("chapterIds"),"disposition":a.get("disposition"),"playlistContext":playlist_context.clone()});
-                    if let Some(job_id) = idempotent_id(&db, key, "download_candidate", &signature)?
-                    {
-                        let job = self.store.get_job(&job_id).map_err(ToolError::failed)?;
-                        return Ok(json!({"job":safe_job(job),"reused":true}));
-                    }
-                }
-                let format_id = a
-                    .get("formatId")
-                    .map(|v| {
-                        v.as_str()
-                            .map(str::to_owned)
-                            .ok_or_else(|| ToolError::bad("formatId must be a string"))
-                    })
-                    .transpose()?;
-                let chapter_ids = a
-                    .get("chapterIds")
-                    .map(|_| string_array(&a, "chapterIds", 500))
-                    .transpose()?;
-                let req = DownloadRequest {
-                    disposition: serde_json::from_value(
-                        a.get("disposition")
-                            .cloned()
-                            .unwrap_or_else(|| json!({"mode":"keep"})),
-                    )
-                    .map_err(|e| ToolError::bad(format!("Invalid file disposition: {e}")))?,
-                    track,
-                    candidate,
-                    format_id,
-                    output_profile: a
-                        .get("outputProfile")
-                        .and_then(Value::as_str)
-                        .unwrap_or("source")
-                        .into(),
-                    chapter_ids,
-                    playlist_context: playlist_context.clone(),
-                };
-                let job = self
-                    .acquisition
-                    .enqueue(req, self.store.settings().map_err(ToolError::failed)?)
-                    .await
-                    .map_err(ToolError::failed)?;
-                if !key.is_empty() {
-                    db[key] = json!({"operation":"download_candidate","signature":{"trackId":job.track.id,"candidateId":job.candidate.id,"formatId":job.format_id,"outputProfile":job.output_profile,"chapterIds":job.chapter_ids,"disposition":a.get("disposition"),"playlistContext":job.playlist_context},"id":job.id});
-                    self.store
-                        .set_json_preference(IDEMPOTENCY_KEY, &db)
-                        .map_err(ToolError::failed)?;
-                }
-                json!({"job":safe_job(job),"reused":false})
-            }
             "export_mixxx_playlist" => {
                 let collection_id = str_arg(&a, "playlistId", 300)?;
                 let result = crate::playlist_sync::export_mixxx_playlist(
@@ -8960,66 +8875,6 @@ fn discovery_cursor_arg(a: &Value) -> Result<Option<String>, ToolError> {
         .transpose()
 }
 
-fn download_playlist_context(
-    arguments: &Value,
-) -> Result<Option<crate::models::DownloadPlaylistContext>, ToolError> {
-    let Some(value) = arguments.get("playlistContext") else {
-        return Ok(None);
-    };
-    if value.is_null() {
-        return Ok(None);
-    }
-    let context: crate::models::DownloadPlaylistContext = serde_json::from_value(value.clone())
-        .map_err(|error| ToolError::bad(format!("Invalid playlist context: {error}")))?;
-    if context.id.trim().is_empty()
-        || context.id.chars().count() > 300
-        || context.name.trim().is_empty()
-        || context.name.chars().count() > 160
-        || context.id.chars().any(char::is_control)
-        || context.name.chars().any(char::is_control)
-    {
-        return Err(ToolError::bad("Invalid playlist context"));
-    }
-    Ok(Some(context))
-}
-
-fn idempotent_id(
-    db: &Value,
-    key: &str,
-    operation: &str,
-    signature: &Value,
-) -> Result<Option<String>, ToolError> {
-    let Some(value) = db.get(key) else {
-        return Ok(None);
-    };
-    if let Some(id) = value.as_str() {
-        return Ok(Some(id.to_owned()));
-    }
-    let id = value
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ToolError::failed("Saved idempotency record is invalid"))?;
-    let signature_matches = if operation == "download_candidate" {
-        let mut saved = value.get("signature").cloned().unwrap_or(Value::Null);
-        let mut requested = signature.clone();
-        if let Some(saved) = saved.as_object_mut() {
-            saved.entry("playlistContext").or_insert(Value::Null);
-        }
-        if let Some(requested) = requested.as_object_mut() {
-            requested.entry("playlistContext").or_insert(Value::Null);
-        }
-        saved == requested
-    } else {
-        value.get("signature") == Some(signature)
-    };
-    if value.get("operation").and_then(Value::as_str) != Some(operation) || !signature_matches {
-        return Err(ToolError {
-            code: "IDEMPOTENCY_CONFLICT",
-            message: "Idempotency key was already used for a different request".into(),
-        });
-    }
-    Ok(Some(id.to_owned()))
-}
 fn parse_catalog_identity_request(arguments: &Value) -> Result<String, ToolError> {
     arguments
         .as_object()
@@ -13828,79 +13683,6 @@ mod tests {
             "NOT_FOUND"
         );
     }
-    #[test]
-    fn idempotency_keys_reject_conflicting_signatures() {
-        let db =
-            json!({"k":{"operation":"create_playlist","signature":{"name":"One"},"id":"id-1"}});
-        assert_eq!(
-            idempotent_id(&db, "k", "create_playlist", &json!({"name":"One"}))
-                .unwrap()
-                .as_deref(),
-            Some("id-1")
-        );
-        assert_eq!(
-            idempotent_id(&db, "k", "create_playlist", &json!({"name":"Two"}))
-                .unwrap_err()
-                .code,
-            "IDEMPOTENCY_CONFLICT"
-        );
-    }
-    #[test]
-    fn download_idempotency_binds_playlist_context_and_treats_legacy_absence_as_none() {
-        let old_signature = json!({"trackId":"track","candidateId":"candidate"});
-        let old_db = json!({"old":{"operation":"download_candidate","signature":old_signature,"id":"job-old"}});
-        let no_context =
-            json!({"trackId":"track","candidateId":"candidate","playlistContext":null});
-        assert_eq!(
-            idempotent_id(&old_db, "old", "download_candidate", &no_context)
-                .unwrap()
-                .as_deref(),
-            Some("job-old")
-        );
-
-        let playlist = json!({"id":"local-1","name":"Road Trip"});
-        let signature =
-            json!({"trackId":"track","candidateId":"candidate","playlistContext":playlist});
-        let db =
-            json!({"key":{"operation":"download_candidate","signature":signature,"id":"job-1"}});
-        assert_eq!(
-            idempotent_id(&db, "key", "download_candidate", &signature)
-                .unwrap()
-                .as_deref(),
-            Some("job-1")
-        );
-        let other_playlist = json!({"trackId":"track","candidateId":"candidate","playlistContext":{"id":"local-2","name":"Road Trip"}});
-        assert_eq!(
-            idempotent_id(&db, "key", "download_candidate", &other_playlist)
-                .unwrap_err()
-                .code,
-            "IDEMPOTENCY_CONFLICT"
-        );
-    }
-
-    #[test]
-    fn download_playlist_context_is_typed_bounded_and_rejects_unknown_fields() {
-        assert_eq!(
-            download_playlist_context(
-                &json!({"playlistContext":{"id":"local-1","name":"Road Trip"}})
-            )
-            .unwrap()
-            .unwrap()
-            .id,
-            "local-1"
-        );
-        assert!(download_playlist_context(&json!({"playlistContext":{"id":"local-1"}})).is_err());
-        assert!(download_playlist_context(
-            &json!({"playlistContext":{"id":"local-1","name":"Road Trip","extra":true}})
-        )
-        .is_err());
-        assert!(
-            download_playlist_context(&json!({"playlistContext":{"id":"local-1","name":" "}}))
-                .is_err()
-        );
-        assert!(download_playlist_context(&json!({})).unwrap().is_none());
-    }
-
     #[test]
     fn download_candidate_schema_declares_strict_optional_playlist_context() {
         let tool = tool_definitions()

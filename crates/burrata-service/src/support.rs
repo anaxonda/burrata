@@ -1,11 +1,14 @@
 //! Small helpers shared by several tool groups (moved verbatim from the app).
 use crate::{
     tracks::{required_track, strip_file_fields},
-    CommandError,
+    CommandError, ErrorCode,
 };
 use burrata_core::models::{Candidate, DownloadJob, DownloadLayout, Settings, Track};
 use burrata_store::storage::Store;
 use serde_json::{json, Value};
+
+/// Preference key of the saved per-key idempotency records.
+pub const IDEMPOTENCY_KEY: &str = "automation.idempotency.v1";
 
 pub fn acquisition_preferences(settings: &Settings) -> Value {
     json!({
@@ -107,4 +110,145 @@ pub fn update_acquisition_preferences(
         .save_settings(&settings)
         .map_err(|error| error.to_string())?;
     Ok(acquisition_preferences(&settings))
+}
+
+pub fn download_playlist_context(
+    arguments: &Value,
+) -> Result<Option<burrata_core::models::DownloadPlaylistContext>, CommandError> {
+    let Some(value) = arguments.get("playlistContext") else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let context: burrata_core::models::DownloadPlaylistContext =
+        serde_json::from_value(value.clone()).map_err(|error| {
+            CommandError::invalid_argument(format!("Invalid playlist context: {error}"))
+        })?;
+    if context.id.trim().is_empty()
+        || context.id.chars().count() > 300
+        || context.name.trim().is_empty()
+        || context.name.chars().count() > 160
+        || context.id.chars().any(char::is_control)
+        || context.name.chars().any(char::is_control)
+    {
+        return Err(CommandError::invalid_argument("Invalid playlist context"));
+    }
+    Ok(Some(context))
+}
+
+pub fn idempotent_id(
+    db: &Value,
+    key: &str,
+    operation: &str,
+    signature: &Value,
+) -> Result<Option<String>, CommandError> {
+    let Some(value) = db.get(key) else {
+        return Ok(None);
+    };
+    if let Some(id) = value.as_str() {
+        return Ok(Some(id.to_owned()));
+    }
+    let id = value
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CommandError::failed("Saved idempotency record is invalid"))?;
+    let signature_matches = if operation == "download_candidate" {
+        let mut saved = value.get("signature").cloned().unwrap_or(Value::Null);
+        let mut requested = signature.clone();
+        if let Some(saved) = saved.as_object_mut() {
+            saved.entry("playlistContext").or_insert(Value::Null);
+        }
+        if let Some(requested) = requested.as_object_mut() {
+            requested.entry("playlistContext").or_insert(Value::Null);
+        }
+        saved == requested
+    } else {
+        value.get("signature") == Some(signature)
+    };
+    if value.get("operation").and_then(Value::as_str) != Some(operation) || !signature_matches {
+        return Err(CommandError {
+            code: ErrorCode::IdempotencyConflict,
+            message: "Idempotency key was already used for a different request".into(),
+        });
+    }
+    Ok(Some(id.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idempotency_keys_reject_conflicting_signatures() {
+        let db =
+            json!({"k":{"operation":"create_playlist","signature":{"name":"One"},"id":"id-1"}});
+        assert_eq!(
+            idempotent_id(&db, "k", "create_playlist", &json!({"name":"One"}))
+                .unwrap()
+                .as_deref(),
+            Some("id-1")
+        );
+        assert_eq!(
+            idempotent_id(&db, "k", "create_playlist", &json!({"name":"Two"}))
+                .unwrap_err()
+                .code,
+            ErrorCode::IdempotencyConflict
+        );
+    }
+    #[test]
+    fn download_idempotency_binds_playlist_context_and_treats_legacy_absence_as_none() {
+        let old_signature = json!({"trackId":"track","candidateId":"candidate"});
+        let old_db = json!({"old":{"operation":"download_candidate","signature":old_signature,"id":"job-old"}});
+        let no_context =
+            json!({"trackId":"track","candidateId":"candidate","playlistContext":null});
+        assert_eq!(
+            idempotent_id(&old_db, "old", "download_candidate", &no_context)
+                .unwrap()
+                .as_deref(),
+            Some("job-old")
+        );
+
+        let playlist = json!({"id":"local-1","name":"Road Trip"});
+        let signature =
+            json!({"trackId":"track","candidateId":"candidate","playlistContext":playlist});
+        let db =
+            json!({"key":{"operation":"download_candidate","signature":signature,"id":"job-1"}});
+        assert_eq!(
+            idempotent_id(&db, "key", "download_candidate", &signature)
+                .unwrap()
+                .as_deref(),
+            Some("job-1")
+        );
+        let other_playlist = json!({"trackId":"track","candidateId":"candidate","playlistContext":{"id":"local-2","name":"Road Trip"}});
+        assert_eq!(
+            idempotent_id(&db, "key", "download_candidate", &other_playlist)
+                .unwrap_err()
+                .code,
+            ErrorCode::IdempotencyConflict
+        );
+    }
+
+    #[test]
+    fn download_playlist_context_is_typed_bounded_and_rejects_unknown_fields() {
+        assert_eq!(
+            download_playlist_context(
+                &json!({"playlistContext":{"id":"local-1","name":"Road Trip"}})
+            )
+            .unwrap()
+            .unwrap()
+            .id,
+            "local-1"
+        );
+        assert!(download_playlist_context(&json!({"playlistContext":{"id":"local-1"}})).is_err());
+        assert!(download_playlist_context(
+            &json!({"playlistContext":{"id":"local-1","name":"Road Trip","extra":true}})
+        )
+        .is_err());
+        assert!(
+            download_playlist_context(&json!({"playlistContext":{"id":"local-1","name":" "}}))
+                .is_err()
+        );
+        assert!(download_playlist_context(&json!({})).unwrap().is_none());
+    }
 }
