@@ -939,7 +939,7 @@ fn lock() -> &'static Mutex<()> {
     WRITE_LOCK.get_or_init(|| Mutex::new(()))
 }
 
-pub(crate) fn active_detection_matches(
+pub fn active_detection_matches(
     observations: &[DetectedTrackObservation],
     position: f64,
     title: &str,
@@ -972,7 +972,7 @@ mod tests {
     fn store() -> (tempfile::TempDir, Store) {
         let root = tempdir().unwrap();
         let path = root.path().join("detections.sqlite");
-        let store = crate::storage_open::open_store(&path).unwrap();
+        let store = crate::test_support::open_store(&path).unwrap();
         (root, store)
     }
 

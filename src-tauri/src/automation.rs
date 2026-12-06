@@ -6314,7 +6314,7 @@ impl AutomationService {
                         &track,
                         &settings,
                         guard.cancellation(),
-                        crate::playback_sources::SourceTrace::new(None, None, None),
+                        crate::playback_sources::SourceTrace::new(None, None, None).into(),
                         deadline,
                         &[],
                         true,

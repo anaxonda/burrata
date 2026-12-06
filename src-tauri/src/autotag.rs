@@ -60,20 +60,7 @@ pub struct DownloadSourceTagRepairResult {
     pub identity_status: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AudioRecognition {
-    pub provider: String,
-    pub artist: String,
-    pub title: String,
-    pub isrc: Option<String>,
-    pub shazam_id: Option<String>,
-    pub excerpt_count: u8,
-    /// Identifiers explicitly observed with the same value in both excerpts.
-    /// Legacy records default to no agreement, regardless of excerpt_count.
-    #[serde(default)]
-    pub agreeing_identifiers: crate::recording_identity::RecognitionIdentifiers,
-}
+pub use burrata_providers::audio_recognition::AudioRecognition;
 
 struct SongRecOutcome {
     recognition: AudioRecognition,

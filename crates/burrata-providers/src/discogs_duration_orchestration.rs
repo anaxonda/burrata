@@ -22,7 +22,7 @@ const NO_CACHED_DISCOGS_RELEASE: &str = "No cached Discogs release for playback 
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CatalogDurationPolicy {
+pub struct CatalogDurationPolicy {
     pub matching_level: crate::recording_match::MatchLevel,
     pub flexible_options: crate::recording_match::FlexibleMatchingOptions,
 }
@@ -33,7 +33,7 @@ impl CatalogDurationPolicy {
             && self.flexible_options.allow_other_releases
     }
 
-    pub(crate) fn fingerprint(self, request_fingerprint: &str) -> Option<String> {
+    pub fn fingerprint(self, request_fingerprint: &str) -> Option<String> {
         let payload = serde_json::to_vec(&json!({
             "requestFingerprint": request_fingerprint,
             "matchingLevel": self.matching_level,
@@ -45,7 +45,7 @@ impl CatalogDurationPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum FetchRequest {
+pub enum FetchRequest {
     DiscogsRelease { release_id: String },
     AppleSearch { term: String },
     AppleArtistAlbums { artist_id: u64 },
@@ -70,7 +70,7 @@ fn full_request_value(track: &Track) -> Option<Value> {
     Some(value)
 }
 
-pub(crate) fn full_request_fingerprint(track: &Track) -> Option<String> {
+pub fn full_request_fingerprint(track: &Track) -> Option<String> {
     let bytes = serde_json::to_vec(&full_request_value(track)?).ok()?;
     Some(format!("{:x}", Sha256::digest(bytes)))
 }
@@ -151,7 +151,7 @@ fn cache_key(fingerprint: &str) -> String {
 }
 
 fn apple_artist_album_locator_url(artist_id: u64) -> Result<url::Url, String> {
-    crate::compilation_excerpt::apple_endpoint(
+    crate::playback_util::apple_endpoint(
         "lookup",
         &[
             ("id", artist_id.to_string()),
@@ -163,7 +163,7 @@ fn apple_artist_album_locator_url(artist_id: u64) -> Result<url::Url, String> {
 }
 
 fn apple_barcode_album_url(barcode: String) -> Result<url::Url, String> {
-    crate::compilation_excerpt::apple_endpoint(
+    crate::playback_util::apple_endpoint(
         "lookup",
         &[
             ("upc", barcode),
@@ -391,7 +391,7 @@ where
     }
     tokio::select! {
         biased;
-        _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
+        _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
         result = tokio::time::timeout_at(deadline, future) => Ok(result.ok()),
     }
 }
@@ -781,7 +781,7 @@ where
     Ok(Some(prepared))
 }
 
-pub(crate) async fn prepare(
+pub async fn prepare(
     store: &Arc<Store>,
     connections: &Arc<ConnectionManager>,
     original: &Track,
@@ -877,7 +877,7 @@ pub(crate) async fn prepare(
                         }
                     }
                     FetchRequest::AppleSearch { term } => {
-                        let url = crate::compilation_excerpt::apple_endpoint(
+                        let url = crate::playback_util::apple_endpoint(
                             "search",
                             &[
                                 ("term", term),
@@ -885,14 +885,14 @@ pub(crate) async fn prepare(
                                 ("limit", "25".into()),
                             ],
                         )?;
-                        crate::compilation_excerpt::apple_json(url, cancel).await
+                        crate::playback_util::apple_json(url, cancel).await
                     }
                     FetchRequest::AppleArtistAlbums { artist_id } => {
                         let url = apple_artist_album_locator_url(artist_id)?;
-                        crate::compilation_excerpt::apple_json(url, cancel).await
+                        crate::playback_util::apple_json(url, cancel).await
                     }
                     FetchRequest::AppleAlbum { collection_id } => {
-                        let url = crate::compilation_excerpt::apple_endpoint(
+                        let url = crate::playback_util::apple_endpoint(
                             "lookup",
                             &[
                                 ("id", collection_id.to_string()),
@@ -900,11 +900,11 @@ pub(crate) async fn prepare(
                                 ("limit", "200".into()),
                             ],
                         )?;
-                        crate::compilation_excerpt::apple_json(url, cancel).await
+                        crate::playback_util::apple_json(url, cancel).await
                     }
                     FetchRequest::AppleBarcodeAlbum { barcode } => {
                         let url = apple_barcode_album_url(barcode)?;
-                        crate::compilation_excerpt::apple_json(url, cancel).await
+                        crate::playback_util::apple_json(url, cancel).await
                     }
                 }
             }
@@ -926,14 +926,15 @@ mod tests {
 
     fn fixture() -> (Track, Value, Value) {
         let track = serde_json::from_str(include_str!(
-            "../tests/fixtures/bacc-discogs-request-track.json"
+            "../../../src-tauri/tests/fixtures/bacc-discogs-request-track.json"
         ))
         .unwrap();
-        let release =
-            serde_json::from_str(include_str!("../tests/fixtures/bacc-discogs-release.json"))
-                .unwrap();
+        let release = serde_json::from_str(include_str!(
+            "../../../src-tauri/tests/fixtures/bacc-discogs-release.json"
+        ))
+        .unwrap();
         let apple = serde_json::from_str(include_str!(
-            "../tests/fixtures/bacc-apple-album-lookup.json"
+            "../../../src-tauri/tests/fixtures/bacc-apple-album-lookup.json"
         ))
         .unwrap();
         (track, release, apple)
@@ -941,14 +942,14 @@ mod tests {
 
     fn current_apple_fixture() -> Value {
         serde_json::from_str(include_str!(
-            "../tests/fixtures/bacc-apple-current-album-lookup.json"
+            "../../../src-tauri/tests/fixtures/bacc-apple-current-album-lookup.json"
         ))
         .unwrap()
     }
 
     fn artist_album_locator_fixture() -> Value {
         serde_json::from_str(include_str!(
-            "../tests/fixtures/bacc-apple-artist-albums.json"
+            "../../../src-tauri/tests/fixtures/bacc-apple-artist-albums.json"
         ))
         .unwrap()
     }
@@ -1000,9 +1001,10 @@ mod tests {
 
     #[tokio::test]
     async fn multi_disc_barcode_proves_and_retains_the_matching_digital_occurrence() {
-        let fixture: Value =
-            serde_json::from_str(include_str!("../tests/fixtures/labeque-55-duration.json"))
-                .unwrap();
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../src-tauri/tests/fixtures/labeque-55-duration.json"
+        ))
+        .unwrap();
         let discogs = &fixture["discogs"];
         let apple = &fixture["apple"];
         let release_url = "https://www.discogs.com/release/38026143";
@@ -1128,7 +1130,7 @@ mod tests {
     fn test_store() -> (tempfile::TempDir, Arc<Store>) {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("catalog.db")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("catalog.db")).unwrap(),
         );
         (directory, store)
     }
@@ -1216,7 +1218,7 @@ mod tests {
 
         drop(store);
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("catalog.db")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("catalog.db")).unwrap(),
         );
         let no_calls = Arc::new(AtomicUsize::new(0));
         let no_call_counter = no_calls.clone();

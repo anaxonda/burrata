@@ -8,7 +8,8 @@
 extern "C" {}
 
 mod acoustid_verification;
-pub mod acquisition;
+pub use burrata_providers::acquisition;
+pub mod acquisition_host;
 mod album_excerpt_audio;
 mod album_navigation;
 pub mod analysis;
@@ -38,9 +39,9 @@ pub use burrata_providers::bandcamp;
 pub use burrata_providers::bandcamp_artist_catalog;
 pub use burrata_providers::bandcamp_artist_http;
 pub use burrata_providers::bandcamp_artist_listing;
-mod bandcamp_fallback;
+pub use burrata_providers::bandcamp_fallback;
 pub mod browser_bridge;
-mod catalog_artist_corroboration;
+pub use burrata_providers::catalog_artist_corroboration;
 pub use burrata_providers::catalog_artist_crosswalk;
 mod catalog_artist_navigation;
 pub(crate) use burrata_store::change_feed;
@@ -52,10 +53,10 @@ mod compilation_excerpt;
 pub use burrata_providers::connections;
 pub use burrata_providers::diagnostic_metrics;
 mod directory_browser;
-pub mod discogs_duration_orchestration;
+pub use burrata_providers::discogs_duration_orchestration;
 pub use burrata_providers::discogs_release_lexical_aliases;
 pub mod discovery;
-mod download_verification;
+pub use burrata_providers::download_verification;
 pub mod external_player;
 mod factory_reset;
 mod failure_log;
@@ -101,7 +102,7 @@ pub(crate) mod monochrome_playback;
 pub use burrata_providers::monochrome_resolver;
 #[cfg(target_os = "linux")]
 pub mod mpris;
-mod musicbrainz_apple_disc;
+pub use burrata_providers::musicbrainz_apple_disc;
 pub mod native_output;
 mod native_session_migration;
 pub mod observed_analysis;
@@ -118,7 +119,9 @@ pub mod playback_history;
 mod playback_policy;
 pub mod playback_radio;
 pub mod playback_sources;
-pub mod playing_track_detections;
+pub use burrata_providers::playing_track_detections;
+#[cfg(test)]
+mod acquisition_split_tests;
 mod playing_track_identification;
 mod playlist_enrichment;
 pub mod playlist_files;
@@ -142,7 +145,7 @@ pub use burrata_providers::recording_match;
 mod recording_match_aliases;
 pub use burrata_providers::recording_match_context;
 mod recording_timing_identity;
-mod recording_verification;
+pub use burrata_providers::recording_verification;
 pub use burrata_providers::remote_playlists;
 pub mod restore_work_policy;
 pub(crate) mod search_plan;
@@ -179,10 +182,10 @@ pub fn provider_env(resource_dir: std::path::PathBuf) -> burrata_providers::Prov
     )
     .with_builtin_acoustid_key(option_env!("BURRATA_BUILTIN_ACOUSTID_KEY"))
 }
+pub use burrata_providers::traxsource_duration_proof;
+pub use burrata_providers::verification_staging;
 pub use burrata_store::track_sort_sql;
 pub use burrata_store::track_sort_text;
-mod traxsource_duration_proof;
-mod verification_staging;
 pub mod waveform_analysis;
 mod webview_audio_transcode;
 mod webview_audio_transport;
@@ -11253,14 +11256,15 @@ pub fn run() {
             }
             startup_mark("services.begin");
             let connections = Arc::new(connections::ConnectionManager::new(store.clone()));
+            let acquisition_host = acquisition_host::AppAcquisitionHost::new(app.handle().clone());
             let acquisition =
-                Arc::new(AcquisitionManager::new(app.handle().clone(), app_context::TauriAppContext::new(app.handle().clone()).events(), store.clone(), connections.clone()));
+                Arc::new(AcquisitionManager::new(acquisition_host.clone(), app_context::TauriAppContext::new(app.handle().clone()).events(), store.clone(), connections.clone()));
             let artists = Arc::new(artists::ArtistService::new(store.clone()).map_err(std::io::Error::other)?);
             let analysis = Arc::new(analysis::AnalysisManager::new(app_context::TauriAppContext::new(app.handle().clone()).events(), store.clone()));
-            acquisition.set_analysis_manager(analysis.clone());
+            acquisition_host.set_analysis_manager(analysis.clone());
             let discovery = Arc::new(discovery::DiscoveryService::new(artists.clone(), acquisition.clone(), store.clone(), connections.clone()));
             let autotag = autotag::AutoTagger::new(app_context::TauriAppContext::new(app.handle().clone()).events(), store.clone(), artists.clone(), connections.clone());
-            acquisition.set_autotag_manager(autotag.clone());
+            acquisition_host.set_autotag_manager(autotag.clone());
             acquisition.start_download_watch_scheduler();
             let recovery_acquisition = acquisition.clone();
             let recovery_settings = settings.clone();
@@ -11286,9 +11290,9 @@ pub fn run() {
             let system_media = match system_media::SystemMediaService::start(app.handle().clone(), playback.clone()) { Ok(service)=>Some(service),Err(error)=>{diagnostics.push(format!("System media controls unavailable: {error}"));None} };
             let local_audio = local_audio::LocalAudioManager::new(store.clone());
             let subsonic = subsonic::Service::new(store.clone(), &dir);
-            acquisition.set_subsonic_service(subsonic.clone());
+            acquisition.set_app_service_once(Arc::new(acquisition_host::SubsonicService(subsonic.clone())));
             let jellyfin = subsonic::Service::new_for(store.clone(), &dir, subsonic::Protocol::Jellyfin);
-            acquisition.set_jellyfin_service(jellyfin.clone());
+            acquisition.set_app_service_once(Arc::new(acquisition_host::JellyfinService(jellyfin.clone())));
             let webview_audio_transport = webview_audio_transport::WebviewAudioTransport::new();
             let webview_audio_transcoder = webview_audio_transcode::WebviewAudioTranscoder::new();
             #[cfg(target_os = "linux")]

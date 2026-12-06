@@ -206,7 +206,8 @@ impl YouTubeSupportManager {
         &self,
         executable: &Path,
     ) -> Result<(Command, tempfile::TempDir), String> {
-        let temp = crate::acquisition::owned_helper_temp_dir(Some(&self.helper_temp_root()))?;
+        let temp =
+            burrata_providers::acquisition::owned_helper_temp_dir(Some(&self.helper_temp_root()))?;
         let mut command = Command::new(executable);
         command
             .env("TMPDIR", temp.path())
@@ -834,7 +835,7 @@ impl YouTubeSupportManager {
         &self,
         deadline: tokio::time::Instant,
         cancel: tokio::sync::watch::Receiver<bool>,
-        trace: Option<crate::playback_sources::SourceTrace>,
+        trace: Option<burrata_providers::trace_sink::TraceHandle>,
     ) -> Result<ProviderInvocation, String> {
         provider_broker::playback(self, deadline, cancel, trace).await
     }
@@ -1253,25 +1254,63 @@ impl YouTubeSupportManager {
     }
 }
 
+impl burrata_providers::managed_youtube::ProviderInvocationHandle for ProviderInvocation {
+    fn args(&self) -> &[std::ffi::OsString] {
+        &self.args
+    }
+    fn complete(&mut self) {
+        ProviderInvocation::complete(self)
+    }
+}
+
+#[async_trait::async_trait]
+impl burrata_providers::managed_youtube::ManagedYoutube for YouTubeSupportManager {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn active_executable(&self) -> PathBuf {
+        YouTubeSupportManager::active_executable(self)
+    }
+    fn helper_temp_root(&self) -> PathBuf {
+        YouTubeSupportManager::helper_temp_root(self)
+    }
+    fn provider_assets_incomplete(&self) -> bool {
+        YouTubeSupportManager::provider_assets_incomplete(self)
+    }
+    async fn provider_invocation(
+        &self,
+    ) -> Result<burrata_providers::managed_youtube::ProviderInvocation, String> {
+        Ok(Box::new(
+            YouTubeSupportManager::provider_invocation(self).await?,
+        ))
+    }
+    async fn playback_provider_invocation(
+        &self,
+        deadline: tokio::time::Instant,
+        cancel: tokio::sync::watch::Receiver<bool>,
+        trace: Option<burrata_providers::trace_sink::TraceHandle>,
+    ) -> Result<burrata_providers::managed_youtube::ProviderInvocation, String> {
+        Ok(Box::new(
+            YouTubeSupportManager::playback_provider_invocation(self, deadline, cancel, trace)
+                .await?,
+        ))
+    }
+}
+
 /// Process-wide manager hook. The application initializes this once during
 /// Tauri setup with resolved paths under `resources/tools/<target>/...` and
 /// app data. Individual modules can then request the active executable and
 /// async provider arguments without changing their public command contracts.
-static GLOBAL_MANAGER: std::sync::OnceLock<YouTubeSupportManager> = std::sync::OnceLock::new();
-
 pub fn initialize_global(manager: YouTubeSupportManager) -> Result<(), String> {
-    GLOBAL_MANAGER
-        .set(manager)
-        .map_err(|_| "YouTube support manager was initialized twice".into())
+    burrata_providers::managed_youtube::initialize_global(Arc::new(manager))
 }
 pub fn global() -> Option<&'static YouTubeSupportManager> {
-    GLOBAL_MANAGER.get()
+    burrata_providers::managed_youtube::global()?
+        .as_any()
+        .downcast_ref::<YouTubeSupportManager>()
 }
 pub fn active_executable() -> PathBuf {
-    GLOBAL_MANAGER
-        .get()
-        .map(YouTubeSupportManager::active_executable)
-        .unwrap_or_else(|| PathBuf::from("yt-dlp"))
+    burrata_providers::managed_youtube::active_executable()
 }
 
 pub fn verify_manifest_sha256(name: &str, bytes: &[u8], manifest: &[u8]) -> Result<(), String> {

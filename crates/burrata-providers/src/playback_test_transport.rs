@@ -18,13 +18,13 @@ fn fixtures() -> &'static Mutex<HashMap<String, Fixture>> {
     static FIXTURES: OnceLock<Mutex<HashMap<String, Fixture>>> = OnceLock::new();
     FIXTURES.get_or_init(Mutex::default)
 }
-pub(crate) struct Registration(String);
+pub struct Registration(String);
 impl Drop for Registration {
     fn drop(&mut self) {
         fixtures().lock().unwrap().remove(&self.0);
     }
 }
-pub(crate) fn register(host: String, address: SocketAddr, ca: Vec<u8>) -> Registration {
+pub fn register(host: String, address: SocketAddr, ca: Vec<u8>) -> Registration {
     assert!(host.ends_with(".fixture.sndcdn.com") || host.ends_with(".fixture.googlevideo.com"));
     assert!(host
         .split('.')
@@ -49,7 +49,7 @@ pub(crate) fn register(host: String, address: SocketAddr, ca: Vec<u8>) -> Regist
 // Source extraction validates these exact synthetic reference URLs before
 // invoking the fake helper. This supplies DNS only, never TLS trust for a real
 // provider hostname. Ownership remains with the exact fixture registration.
-pub(crate) fn register_reference(owner: &Registration, value: &str) {
+pub fn register_reference(owner: &Registration, value: &str) {
     assert!([
         "https://soundcloud.com/synthetic-fixture/111",
         "https://soundcloud.com/synthetic-fixture/222",
@@ -63,7 +63,7 @@ pub(crate) fn register_reference(owner: &Registration, value: &str) {
         .references
         .insert(value.into());
 }
-pub(crate) fn reference_address(url: &url::Url) -> Option<SocketAddr> {
+pub fn reference_address(url: &url::Url) -> Option<SocketAddr> {
     fixtures().lock().unwrap().values().find_map(|fixture| {
         fixture
             .references
@@ -77,10 +77,10 @@ fn lookup(url: &url::Url) -> Option<Fixture> {
     }
     fixtures().lock().unwrap().get(url.host_str()?).cloned()
 }
-pub(crate) fn fixture_address(url: &url::Url) -> Option<SocketAddr> {
+pub fn fixture_address(url: &url::Url) -> Option<SocketAddr> {
     lookup(url).map(|fixture| fixture.address)
 }
-pub(crate) fn configure_preflight(
+pub fn configure_preflight(
     builder: reqwest::ClientBuilder,
     url: &url::Url,
 ) -> Result<reqwest::ClientBuilder, String> {
@@ -92,20 +92,10 @@ pub(crate) fn configure_preflight(
         None => Ok(builder),
     }
 }
-pub(crate) fn configure_native(
-    builder: stream_download::http::reqwest::ClientBuilder,
-    url: &url::Url,
-) -> Result<stream_download::http::reqwest::ClientBuilder, String> {
-    match lookup(url) {
-        Some(fixture) => Ok(builder
-            .no_proxy()
-            .resolve(url.host_str().unwrap(), fixture.address)
-            .add_root_certificate(
-                stream_download::http::reqwest::Certificate::from_pem(&fixture.ca)
-                    .map_err(|_| "Invalid synthetic test root")?,
-            )),
-        None => Ok(builder),
-    }
+/// Exact-host TLS trust for one registered synthetic fixture: its fixed address
+/// and PEM root. Callers building other HTTP clients apply these themselves.
+pub fn trusted_fixture(url: &url::Url) -> Option<(SocketAddr, Vec<u8>)> {
+    lookup(url).map(|fixture| (fixture.address, fixture.ca.as_ref().clone()))
 }
 
 #[test]

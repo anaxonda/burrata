@@ -3,7 +3,7 @@ use crate::{
     acquisition::{self, AcquisitionManager},
     models::{Candidate, Settings, Track},
     native_output::{AudioSource, AudioSourceDecoderHint},
-    radio::{get_radio_stations_saved, RadioStation},
+    radio::get_radio_stations_saved,
     storage::Store,
 };
 use serde_json::{json, Value};
@@ -17,8 +17,7 @@ use tokio::sync::watch;
 
 use crate::playback_failure::SOULSEEK_DOWNLOAD_REQUIRED;
 
-#[path = "musicbrainz_video_link.rs"]
-mod musicbrainz_video_link;
+use burrata_providers::musicbrainz_video_link;
 #[path = "playback_match.rs"]
 mod policy_matching;
 #[path = "providers/identity/spotify_role_context.rs"]
@@ -71,7 +70,7 @@ fn run_store_on_blocking_worker<T>(operation: impl FnOnce() -> T) -> T {
     }
 }
 
-pub(crate) const EXTRACTION_ATTEMPTS_EXHAUSTED: &str = "Playback extraction attempts exhausted";
+pub(crate) use burrata_providers::playback_util::EXTRACTION_ATTEMPTS_EXHAUSTED;
 
 /// Preserve meaningful failure evidence across providers. Provider APIs still
 /// return strings; fixed resolver outcomes are classified before inspecting any
@@ -433,6 +432,61 @@ impl burrata_providers::trace_sink::SourceTraceSink for SourceTrace {
     }
     fn remember_fresh_exact_alias_track(&self, original: &Track, hydrated: Track) -> bool {
         SourceTrace::remember_fresh_exact_alias_track(self, original, hydrated)
+    }
+    fn event_scoped(&self, phase: &'static str, details: Value) {
+        SourceTrace::event_scoped(self, phase, details)
+    }
+    fn is_enabled(&self) -> bool {
+        SourceTrace::is_enabled(self)
+    }
+    fn exact_release_projection(&self) -> bool {
+        self.exact_release_projection
+    }
+    fn alternate_youtube_client(&self) -> bool {
+        self.alternate_youtube_client
+    }
+    fn skip_youtube_forbidden_retry(&self) -> bool {
+        self.skip_youtube_forbidden_retry
+    }
+    fn elapsed_ms(&self) -> u128 {
+        SourceTrace::elapsed_ms(self)
+    }
+    fn can_spend_extraction_for(&self, provider: &str) -> bool {
+        SourceTrace::can_spend_extraction_for(self, provider)
+    }
+    fn try_spend_extraction_for(&self, provider: &str) -> bool {
+        SourceTrace::try_spend_extraction_for(self, provider)
+    }
+    fn isrc_crosswalk_query(&self, track: &Track) -> Option<String> {
+        SourceTrace::isrc_crosswalk_query(self, track)
+    }
+    fn lastfm_catalog_retrieval_query(&self) -> Option<String> {
+        SourceTrace::lastfm_catalog_retrieval_query(self).map(str::to_owned)
+    }
+    fn playback_release_retrieval_query(&self, track: &Track) -> Option<String> {
+        SourceTrace::playback_release_retrieval_query(self, track)
+    }
+    fn provider_search_timeout(&self, provider: &str) -> Option<Duration> {
+        SourceTrace::provider_search_timeout(self, provider)
+    }
+    fn remember_lastfm_catalog_leads(&self, track: &Track, candidates: &[Candidate]) {
+        SourceTrace::remember_lastfm_catalog_leads(self, track, candidates)
+    }
+    fn verified_search_titles(&self) -> Vec<String> {
+        SourceTrace::verified_search_titles(self).to_vec()
+    }
+    fn record_resolved_assessment(
+        &self,
+        provider: &str,
+        assessment: &crate::recording_match::MatchAssessment,
+    ) {
+        SourceTrace::record_resolved_assessment(self, provider, assessment)
+    }
+    fn with_event_provider(&self, provider: &str) -> burrata_providers::trace_sink::TraceHandle {
+        Arc::new(self.clone().with_event_provider(provider))
+    }
+    fn with_shared_lookup(&self, id: uuid::Uuid) -> burrata_providers::trace_sink::TraceHandle {
+        Arc::new(self.clone().with_shared_lookup(id))
     }
 }
 
@@ -1341,27 +1395,7 @@ async fn within_shared_deadline<T>(
         .unwrap_or_else(|_| Err(PLAYBACK_DEADLINE_MESSAGE.into()))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResolvedSourceOrigin {
-    Existing,
-    /// Anonymous experimental player response; chapter information is unknown.
-    DirectYoutube,
-}
-impl ResolvedSourceOrigin {
-    pub(crate) fn permits_automatic_chapter_inspection(self) -> bool {
-        self == Self::Existing
-    }
-}
-
-#[derive(Clone)]
-pub struct ResolvedSource {
-    pub origin: ResolvedSourceOrigin,
-    pub source: AudioSource,
-    pub candidate: Option<Candidate>,
-    pub quality: Value,
-    pub station: Option<RadioStation>,
-    pub duration: Option<f64>,
-}
+pub use burrata_providers::resolved_source::{ResolvedSource, ResolvedSourceOrigin};
 
 pub(crate) fn validate_candidate_attempt_limit(limit: Option<usize>) -> Result<usize, String> {
     let limit = limit.unwrap_or(2);
@@ -1415,12 +1449,7 @@ pub async fn resolve(
     .await
 }
 
-#[derive(Debug, Clone, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct FailedPlaybackCandidate {
-    pub provider: String,
-    pub id: String,
-}
+pub(crate) use burrata_providers::resolved_source::FailedPlaybackCandidate;
 pub(crate) fn validate_failed_candidates(values: &[FailedPlaybackCandidate]) -> Result<(), String> {
     if values.len() > 2
         || values.iter().any(|value| {
@@ -2194,7 +2223,7 @@ pub(crate) async fn resolve_candidate_fresh_until(
             if candidate.provider == "bandcamp" && !explicitly_pinned
                 && crate::bandcamp_fallback::eligible(track, &settings, false, 2) {
                 return crate::bandcamp_fallback::refresh(store, acquisition, track, &candidate,
-                    &settings, cancel.clone(), trace.clone(), deadline).await;
+                    &settings, cancel.clone(), trace.clone().into(), deadline).await;
             }
             if candidate.id.split_once(':').map(|(provider, _)| provider) != Some(candidate.provider.as_str()) {
                 return Err("The stalled playback candidate identity is invalid".into());
@@ -2246,7 +2275,7 @@ pub(crate) async fn resolve_candidate_fresh_until(
                 audio
             } else {
                 acquisition.extract_playback_audio_fresh_or_prepared_traced(
-                    &candidate, &settings, cancel.clone(), true, trace.clone(), deadline, None,
+                    &candidate, &settings, cancel.clone(), true, trace.clone().into(), deadline, None,
                 ).await?
             };
             if *cancel.borrow() { return Err("Cancelled".into()); }
@@ -2263,7 +2292,7 @@ pub(crate) async fn resolve_candidate_fresh_until(
                 record_exact_album_length_mismatch(&trace, track, &candidate, &audio);
             }
             let audio = acquisition.validate_playback_audio_traced(
-                &candidate, audio, cancel.clone(), trace.clone(), deadline,
+                &candidate, audio, cancel.clone(), trace.clone().into(), deadline,
             ).await?;
             let duration = audio.duration_seconds.or(candidate.duration_seconds)
                 .filter(|value| value.is_finite() && *value >= 0.);
@@ -2566,8 +2595,7 @@ async fn resolve_media_server(
     deadline: PlaybackDeadline,
     attempt_limit: usize,
 ) -> Result<ResolvedSource, String> {
-    let service = acquisition
-        .media_server_service(&track.provider)
+    let service = crate::acquisition_host::media_server_service(acquisition, &track.provider)
         .ok_or("Media server playback is unavailable")?;
     let direct_deadline = if service.fallback_track(track).is_some() {
         deadline.cap(Duration::from_secs(5))
@@ -6323,8 +6351,13 @@ async fn try_direct_youtube_explicit(
             crate::youtube_direct_experiment::resolve_explicit_aac(&id, budget, cancel).await
         },
         |audio, cancel, trace, deadline| {
-            acquisition
-                .validate_playback_audio_uncached_traced(candidate, audio, cancel, trace, deadline)
+            acquisition.validate_playback_audio_uncached_traced(
+                candidate,
+                audio,
+                cancel,
+                trace.into(),
+                deadline,
+            )
         },
     )
     .await
@@ -6352,8 +6385,13 @@ async fn try_direct_youtube_explicit_recovery(
             crate::youtube_direct_experiment::resolve_explicit_aac(&id, budget, cancel).await
         },
         |audio, cancel, trace, deadline| {
-            acquisition
-                .validate_playback_audio_uncached_traced(candidate, audio, cancel, trace, deadline)
+            acquisition.validate_playback_audio_uncached_traced(
+                candidate,
+                audio,
+                cancel,
+                trace.into(),
+                deadline,
+            )
         },
     )
     .await
@@ -6574,7 +6612,13 @@ async fn try_direct_youtube_mapped(
                 }
             }
             acquisition
-                .validate_playback_audio_uncached_traced(candidate, audio, cancel, trace, deadline)
+                .validate_playback_audio_uncached_traced(
+                    candidate,
+                    audio,
+                    cancel,
+                    trace.into(),
+                    deadline,
+                )
                 .await
         },
     )
@@ -6888,7 +6932,11 @@ impl SpeculativeSplit {
         let task = tokio::spawn(async move {
             acquisition
                 .extract_youtube_split_playback_audio(
-                    &candidate, &settings, cancel, trace, deadline,
+                    &candidate,
+                    &settings,
+                    cancel,
+                    trace.into(),
+                    deadline,
                 )
                 .await
         });
@@ -7421,7 +7469,7 @@ async fn resolve_serial(
                 track,
                 &settings,
                 cancel.clone(),
-                trace.clone(),
+                trace.clone().into(),
                 deadline,
                 failed,
                 false,
@@ -7456,7 +7504,8 @@ async fn resolve_serial(
             && settings.preferred_streaming_source == "monochrome"
             && candidates.is_empty()
         {
-            if let Some(service) = acquisition.monochrome_playback_service() {
+            if let Some(service) = crate::acquisition_host::monochrome_playback_service(acquisition)
+            {
                 let started = Instant::now();
                 let assess = |candidate: &Candidate| {
                     monochrome_resolver_assessment(store, &settings, track, candidate)
@@ -7614,7 +7663,7 @@ async fn resolve_serial(
                         &settings,
                         cancel.clone(),
                         deadline,
-                        trace.clone().with_event_provider(&provider),
+                        trace.clone().with_event_provider(&provider).into(),
                     )
                     .await
                 {
@@ -7922,7 +7971,7 @@ async fn resolve_serial(
                                     &settings,
                                     cancel,
                                     deadline,
-                                    search_trace,
+                                    search_trace.into(),
                                 )
                                 .await
                         })),
@@ -8097,7 +8146,7 @@ async fn resolve_serial(
                         &settings,
                         cancel.clone(),
                         deadline,
-                        trace.clone(),
+                        trace.clone().into(),
                     )
                     .await
                     .map(|found| (found, None::<()>))
@@ -8110,7 +8159,7 @@ async fn resolve_serial(
                         &settings,
                         cancel.clone(),
                         deadline,
-                        trace.clone().with_event_provider(&provider),
+                        trace.clone().with_event_provider(&provider).into(),
                     )
                     .await
                     .map(|found| (found, None::<()>))
@@ -8736,7 +8785,7 @@ async fn resolve_serial(
                                     &candidate,
                                     &settings,
                                     cancel.clone(),
-                                    trace.clone(),
+                                    trace.clone().into(),
                                     deadline,
                                 )
                                 .await
@@ -8777,7 +8826,7 @@ async fn resolve_serial(
                             &settings,
                             cancel.clone(),
                             false,
-                            trace.clone(),
+                            trace.clone().into(),
                             deadline,
                             None,
                         )
@@ -8788,7 +8837,7 @@ async fn resolve_serial(
                             &candidate,
                             &settings,
                             cancel.clone(),
-                            trace.clone(),
+                            trace.clone().into(),
                             deadline,
                             Some(prepared_alternate.clone()),
                         )
@@ -9181,7 +9230,7 @@ async fn resolve_serial(
                             &settings,
                             cancel.clone(),
                             true,
-                            trace.clone(),
+                            trace.clone().into(),
                             deadline,
                             prepared,
                         )
@@ -9257,7 +9306,7 @@ async fn resolve_serial(
                                     &candidate,
                                     audio,
                                     cancel.clone(),
-                                    trace.clone(),
+                                    trace.clone().into(),
                                     deadline,
                                 )
                                 .await
@@ -10481,15 +10530,7 @@ struct VerifiedYoutubeRecordingAnchors {
     duration_seconds: f64,
 }
 
-pub(crate) fn same_candidate_search_row(left: &Candidate, right: &Candidate) -> bool {
-    left.provider == right.provider
-        && left.id == right.id
-        && left.url == right.url
-        && left.title == right.title
-        && left.uploader == right.uploader
-        && left.duration_seconds == right.duration_seconds
-        && left.source_metadata == right.source_metadata
-}
+pub(crate) use burrata_providers::playback_util::same_candidate_search_row;
 
 #[cfg(feature = "playback-early-candidate-experiment")]
 fn early_candidate_gate(path: CandidateGatePath) -> bool {
@@ -10952,7 +10993,7 @@ async fn validate_or_recover_denied_source(
             candidate,
             audio.clone(),
             cancel.clone(),
-            validation_trace,
+            validation_trace.into(),
             deadline,
         )
         .await
@@ -11062,8 +11103,13 @@ async fn run_verified_source_transport_recovery(
             crate::youtube_direct_experiment::resolve_explicit_aac(&id, budget, cancel).await
         },
         |audio, cancel, trace, deadline| {
-            acquisition
-                .validate_playback_audio_uncached_traced(candidate, audio, cancel, trace, deadline)
+            acquisition.validate_playback_audio_uncached_traced(
+                candidate,
+                audio,
+                cancel,
+                trace.into(),
+                deadline,
+            )
         },
     )
     .await?;
@@ -11731,7 +11777,7 @@ async fn try_verified_candidate(
                 settings,
                 cancel.clone(),
                 false,
-                extraction_trace,
+                extraction_trace.into(),
                 extraction_deadline,
                 None,
             )
@@ -11742,7 +11788,7 @@ async fn try_verified_candidate(
                 &candidate,
                 settings,
                 cancel.clone(),
-                trace.clone(),
+                trace.clone().into(),
                 deadline,
                 None,
             )
@@ -11857,7 +11903,7 @@ async fn try_verified_candidate(
                 &candidate,
                 audio,
                 cancel.clone(),
-                trace.clone(),
+                trace.clone().into(),
                 deadline,
             )
             .await?
@@ -13120,8 +13166,7 @@ async fn recover_inner(
             .and_then(Value::as_str)
             == Some("v2")
     {
-        let service = acquisition
-            .monochrome_playback_service()
+        let service = crate::acquisition_host::monochrome_playback_service(acquisition)
             .ok_or("Monochrome resolver authorization is unavailable")?;
         let assess =
             |fresh: &Candidate| monochrome_resolver_assessment(store, &settings, track, fresh);
@@ -13161,7 +13206,7 @@ async fn recover_inner(
             candidate,
             &settings,
             cancel,
-            trace,
+            trace.into(),
             deadline,
         )
         .await;
@@ -13214,7 +13259,7 @@ async fn recover_inner(
                 &settings,
                 cancel.clone(),
                 alternate_format,
-                trace.clone(),
+                trace.clone().into(),
                 deadline,
                 None,
             )
@@ -26851,5 +26896,11 @@ mod prepared_search_result_tests {
             assert_eq!(chosen_fixture.extractions.load(Ordering::SeqCst), 1);
             assert_eq!(chosen_fixture.validations.load(Ordering::SeqCst), 1);
         }
+    }
+}
+
+impl From<SourceTrace> for burrata_providers::trace_sink::TraceHandle {
+    fn from(trace: SourceTrace) -> Self {
+        Arc::new(trace)
     }
 }

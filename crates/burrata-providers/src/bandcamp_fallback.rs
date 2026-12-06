@@ -4,29 +4,31 @@
 use crate::{
     acquisition::AcquisitionManager,
     models::{Candidate, Settings, Track},
-    native_output::{AudioSource, AudioSourceDecoderHint},
-    playback_sources::{PlaybackDeadline, ResolvedSource, ResolvedSourceOrigin, SourceTrace},
+    playback_util::PlaybackDeadline,
+    resolved_source::{FailedPlaybackCandidate, ResolvedSource, ResolvedSourceOrigin},
     storage::Store,
+    trace_sink::TraceHandle,
 };
+use burrata_core::audio_source::{AudioSource, AudioSourceDecoderHint};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{process::Stdio, time::Duration};
 use tokio::{io::AsyncReadExt, sync::watch};
 
 #[path = "bandcamp_album_crosswalk.rs"]
-mod album_crosswalk;
+pub mod album_crosswalk;
 #[path = "bandcamp_linked_album.rs"]
-mod linked_album;
+pub mod linked_album;
 
-const CACHE: &str = "playback.bandcamp-reference.v1";
-const MAX_JSON: usize = 512 * 1024;
-const MAX_AUDIO: usize = 10 * 1024 * 1024;
-const RATE: usize = 8000;
+pub const CACHE: &str = "playback.bandcamp-reference.v1";
+pub const MAX_JSON: usize = 512 * 1024;
+pub const MAX_AUDIO: usize = 10 * 1024 * 1024;
+pub const RATE: usize = 8000;
 
-fn fingerprint(track: &Track) -> String {
+pub fn fingerprint(track: &Track) -> String {
     crate::recording_verification::request_fingerprint(track)
 }
-fn ensure_recording_still_current(
+pub fn ensure_recording_still_current(
     store: &Store,
     track: &Track,
     had_stored_track: bool,
@@ -40,15 +42,15 @@ fn ensure_recording_still_current(
     }
 }
 
-fn compact(value: &str) -> String {
+pub fn compact(value: &str) -> String {
     crate::matching::normalize(value).replace(' ', "")
 }
-fn same_credit(a: &str, b: &str) -> bool {
+pub fn same_credit(a: &str, b: &str) -> bool {
     !a.trim().is_empty()
         && crate::source_fallback::normalize_artist_credit(a)
             == crate::source_fallback::normalize_artist_credit(b)
 }
-fn plausible(track: &Track, title: &str, artist: &str) -> bool {
+pub fn plausible(track: &Track, title: &str, artist: &str) -> bool {
     !track.title.trim().is_empty()
         && compact(&track.title) == compact(title)
         && !artist.trim().is_empty()
@@ -56,7 +58,7 @@ fn plausible(track: &Track, title: &str, artist: &str) -> bool {
             || crate::matching::normalize(&track.artist)
                 .starts_with(&format!("{} ", crate::matching::normalize(artist))))
 }
-pub(crate) fn eligible(track: &Track, settings: &Settings, pinned: bool, attempts: usize) -> bool {
+pub fn eligible(track: &Track, settings: &Settings, pinned: bool, attempts: usize) -> bool {
     eligible_with_policy(
         track,
         settings,
@@ -69,7 +71,7 @@ pub(crate) fn eligible(track: &Track, settings: &Settings, pinned: bool, attempt
 /// caller has already checked that streaming fallback is enabled and that this
 /// provider appears in the configured list; the remaining recording and pin
 /// safeguards are identical to the legacy fallback path.
-pub(crate) fn eligible_in_order(
+pub fn eligible_in_order(
     track: &Track,
     settings: &Settings,
     pinned: bool,
@@ -83,7 +85,7 @@ pub(crate) fn eligible_in_order(
         crate::bandcamp::playback_enabled(),
     )
 }
-fn eligible_in_order_with_policy(
+pub fn eligible_in_order_with_policy(
     track: &Track,
     settings: &Settings,
     pinned: bool,
@@ -94,7 +96,7 @@ fn eligible_in_order_with_policy(
     ordered_settings.streaming_fallback_enabled = true;
     eligible_with_policy(track, &ordered_settings, pinned, attempts, enabled)
 }
-fn eligible_with_policy(
+pub fn eligible_with_policy(
     track: &Track,
     settings: &Settings,
     pinned: bool,
@@ -134,19 +136,19 @@ fn eligible_with_policy(
             .is_none_or(Vec::is_empty)
 }
 
-async fn bounded<T>(
+pub async fn bounded<T>(
     cancel: watch::Receiver<bool>,
     deadline: PlaybackDeadline,
     future: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
     tokio::select! {
         biased;
-        _ = crate::playback_sources::wait_for_cancellation(cancel) => Err("Cancelled".into()),
+        _ = crate::playback_util::wait_for_cancellation(cancel) => Err("Cancelled".into()),
         _ = tokio::time::sleep_until(deadline.instant()) => Err("Bandcamp fallback exceeded the playback deadline".into()),
         result = future => result,
     }
 }
-async fn body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
+pub async fn body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
     if !response.status().is_success()
         || response.content_length().is_some_and(|n| n > limit as u64)
     {
@@ -165,7 +167,7 @@ async fn body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, 
     }
     Ok(bytes)
 }
-fn client() -> Result<&'static reqwest::Client, String> {
+pub fn client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: std::sync::LazyLock<Result<reqwest::Client, reqwest::Error>> =
         std::sync::LazyLock::new(|| {
             reqwest::Client::builder()
@@ -181,7 +183,7 @@ fn client() -> Result<&'static reqwest::Client, String> {
         .map_err(|_| "Could not initialize Bandcamp fallback".into())
 }
 
-fn search_rows(track: &Track, raw: &Value) -> Vec<Candidate> {
+pub fn search_rows(track: &Track, raw: &Value) -> Vec<Candidate> {
     raw["auto"]["results"]
         .as_array()
         .into_iter()
@@ -217,7 +219,7 @@ fn search_rows(track: &Track, raw: &Value) -> Vec<Candidate> {
         })
         .collect()
 }
-pub(crate) async fn discover(
+pub async fn discover(
     track: &Track,
     cancel: watch::Receiver<bool>,
     deadline: PlaybackDeadline,
@@ -261,7 +263,7 @@ pub(crate) async fn discover(
     Ok(vec![])
 }
 
-fn catalog_reference(track: &Track, raw: &Value) -> Option<Value> {
+pub fn catalog_reference(track: &Track, raw: &Value) -> Option<Value> {
     let rows = raw["results"].as_array()?;
     if rows.len() >= 25 || raw["resultCount"].as_u64()? != rows.len() as u64 {
         return None;
@@ -297,7 +299,7 @@ fn catalog_reference(track: &Track, raw: &Value) -> Option<Value> {
         json!({"trackId":hits[0]["trackId"],"title":hits[0]["trackName"],"artist":hits[0]["artistName"],"duration":hits[0]["trackTimeMillis"].as_f64()? / 1000.0,"collectionId":hits[0]["collectionId"],"album":hits[0]["collectionName"],"previewUrl":url.as_str()}),
     )
 }
-fn reference_url(raw: &str) -> Result<reqwest::Url, String> {
+pub fn reference_url(raw: &str) -> Result<reqwest::Url, String> {
     let url = reqwest::Url::parse(raw).map_err(|_| "Invalid public catalog preview")?;
     let host = url.host_str().unwrap_or_default();
     if url.scheme() != "https"
@@ -311,7 +313,7 @@ fn reference_url(raw: &str) -> Result<reqwest::Url, String> {
     }
     Ok(url)
 }
-async fn public_audio(
+pub async fn public_audio(
     url: reqwest::Url,
     max: usize,
     cancel: watch::Receiver<bool>,
@@ -341,7 +343,7 @@ async fn public_audio(
     .await
 }
 
-async fn decode(
+pub async fn decode(
     bytes: &[u8],
     format: &str,
     settings: &Settings,
@@ -412,7 +414,7 @@ async fn decode(
     .await
 }
 
-fn correlation(a: &[f32], b: &[f32]) -> f64 {
+pub fn correlation(a: &[f32], b: &[f32]) -> f64 {
     let (mut aa, mut bb, mut ab) = (0.0f64, 0.0f64, 0.0f64);
     for (&a, &b) in a.iter().zip(b) {
         let (a, b) = (a as f64, b as f64);
@@ -427,7 +429,7 @@ fn correlation(a: &[f32], b: &[f32]) -> f64 {
 }
 /// Narrow waveform identity test, not a fuzzy music classifier. Lossy re-encodes
 /// may pass; altered tempo, performances and remixes generally fail closed.
-fn compare(
+pub fn compare(
     reference: &[f32],
     candidate: &[f32],
     cancel: &watch::Receiver<bool>,
@@ -517,7 +519,7 @@ fn compare(
     Ok((score, best.1))
 }
 
-fn cached_binding_matches(
+pub fn cached_binding_matches(
     proof: &Value,
     candidate: &Candidate,
     audio: &crate::acquisition::PreviewAudio,
@@ -571,7 +573,7 @@ fn cached_binding_matches(
 /// Derive the core matcher’s internal exact-recording marker only from a
 /// currently source-bound waveform or complete-album proof. Provider metadata
 /// never gets to supply this marker.
-fn strong_binding_id(
+pub fn strong_binding_id(
     proof: &Value,
     candidate: &Candidate,
     audio: &crate::acquisition::PreviewAudio,
@@ -597,7 +599,7 @@ fn strong_binding_id(
     ))
 }
 
-fn policy_artists(credit: &str) -> Vec<String> {
+pub fn policy_artists(credit: &str) -> Vec<String> {
     credit
         .replace(" & ", ",")
         .replace(" and ", ",")
@@ -610,7 +612,7 @@ fn policy_artists(credit: &str) -> Vec<String> {
         .collect()
 }
 
-fn recording_policy_artists(track: &Track, credit: &str) -> Vec<String> {
+pub fn recording_policy_artists(track: &Track, credit: &str) -> Vec<String> {
     // A verified catalog can credit a group whose name contains '&'. Keep
     // those explicit identities when the complete source credit is identical.
     if same_credit(&track.artist, credit) {
@@ -620,7 +622,11 @@ fn recording_policy_artists(track: &Track, credit: &str) -> Vec<String> {
     }
     policy_artists(credit)
 }
-fn proof_identity(proof: &Value, fallback_title: &str, fallback_artist: &str) -> (String, String) {
+pub fn proof_identity(
+    proof: &Value,
+    fallback_title: &str,
+    fallback_artist: &str,
+) -> (String, String) {
     if proof["method"] == "catalog-linked-album-v1" {
         return (
             proof["catalogTitle"]
@@ -667,7 +673,10 @@ fn proof_identity(proof: &Value, fallback_title: &str, fallback_artist: &str) ->
     (fallback_title.to_owned(), fallback_artist.to_owned())
 }
 
-fn fresh_bandcamp_title<'a>(audio: &'a crate::acquisition::PreviewAudio, artist: &str) -> &'a str {
+pub fn fresh_bandcamp_title<'a>(
+    audio: &'a crate::acquisition::PreviewAudio,
+    artist: &str,
+) -> &'a str {
     if let Some(title) = audio
         .source_metadata
         .as_ref()
@@ -689,7 +698,7 @@ fn fresh_bandcamp_title<'a>(audio: &'a crate::acquisition::PreviewAudio, artist:
 /// Strong audio/album proofs are added to cloned policy inputs only; the saved
 /// request and its provider metadata remain untouched.
 #[cfg(test)]
-fn shared_policy_assessment(
+pub fn shared_policy_assessment(
     track: &Track,
     candidate: &Candidate,
     title: &str,
@@ -710,7 +719,7 @@ fn shared_policy_assessment(
     )
 }
 
-fn shared_policy_assessment_with_options(
+pub fn shared_policy_assessment_with_options(
     track: &Track,
     candidate: &Candidate,
     title: &str,
@@ -752,20 +761,20 @@ fn shared_policy_assessment_with_options(
         .then_some(assessment)
 }
 
-pub(crate) fn has_exact_linked_album_reference(track: &Track) -> bool {
+pub fn has_exact_linked_album_reference(track: &Track) -> bool {
     linked_album::release_id(track).is_some()
 }
 
-type LinkedAlbumResult = Result<Option<(Candidate, Value)>, String>;
+pub type LinkedAlbumResult = Result<Option<(Candidate, Value)>, String>;
 
-pub(crate) enum LinkedAlbumLookup {
+pub enum LinkedAlbumLookup {
     Inline,
     Prefetch(LinkedAlbumLookahead),
     AlreadyAttempted,
 }
 
 impl LinkedAlbumLookup {
-    pub(crate) fn prefetch(
+    pub fn prefetch(
         store: std::sync::Arc<Store>,
         track: Track,
         cancel: watch::Receiver<bool>,
@@ -791,7 +800,7 @@ impl LinkedAlbumLookup {
     }
 }
 
-pub(crate) struct LinkedAlbumLookahead(tokio::task::JoinHandle<LinkedAlbumResult>);
+pub struct LinkedAlbumLookahead(tokio::task::JoinHandle<LinkedAlbumResult>);
 
 impl LinkedAlbumLookahead {
     fn new(future: impl std::future::Future<Output = LinkedAlbumResult> + Send + 'static) -> Self {
@@ -818,15 +827,15 @@ impl Drop for LinkedAlbumLookahead {
     }
 }
 
-pub(crate) async fn resolve(
+pub async fn resolve(
     store: &Store,
     acquisition: &AcquisitionManager,
     track: &Track,
     settings: &Settings,
     cancel: watch::Receiver<bool>,
-    trace: SourceTrace,
+    trace: TraceHandle,
     deadline: PlaybackDeadline,
-    failed: &[crate::playback_sources::FailedPlaybackCandidate],
+    failed: &[FailedPlaybackCandidate],
     reference_verification: bool,
 ) -> Result<ResolvedSource, String> {
     resolve_with_linked_album_lookup(
@@ -844,15 +853,15 @@ pub(crate) async fn resolve(
     .await
 }
 
-pub(crate) async fn resolve_with_linked_album_lookup(
+pub async fn resolve_with_linked_album_lookup(
     store: &Store,
     acquisition: &AcquisitionManager,
     track: &Track,
     settings: &Settings,
     cancel: watch::Receiver<bool>,
-    trace: SourceTrace,
+    trace: TraceHandle,
     deadline: PlaybackDeadline,
-    failed: &[crate::playback_sources::FailedPlaybackCandidate],
+    failed: &[FailedPlaybackCandidate],
     reference_verification: bool,
     linked_album_lookup: LinkedAlbumLookup,
 ) -> Result<ResolvedSource, String> {
@@ -1147,7 +1156,7 @@ pub(crate) async fn resolve_with_linked_album_lookup(
                     duration_seconds: audio.duration_seconds,
                     content_length: audio.expected_content_length,
                     has_video: false,
-                    decode_policy: crate::native_output::AudioSourceDecodePolicy::Automatic,
+                    decode_policy: burrata_core::audio_source::AudioSourceDecodePolicy::Automatic,
                     decoder_fingerprint: None,
                 }),
 
@@ -1165,7 +1174,7 @@ pub(crate) async fn resolve_with_linked_album_lookup(
 /// Audio-reference work is never awaited by a play click. Only a failed ordinary
 /// request with a plausible pending candidate schedules it, once per cooldown,
 /// globally one at a time. Completion changes cache evidence, not playback.
-pub(crate) fn schedule_verification(
+pub fn schedule_verification(
     acquisition: &AcquisitionManager,
     track: &Track,
     _settings: &Settings,
@@ -1215,7 +1224,7 @@ pub(crate) fn schedule_verification(
         {
             return;
         }
-        let trace = SourceTrace::new(None, None, None);
+        let trace = acquisition.new_source_trace();
         let deadline = PlaybackDeadline::after(Duration::from_secs(45));
         let started = std::time::Instant::now();
         let verification = bounded(
@@ -1256,14 +1265,14 @@ pub(crate) fn schedule_verification(
 
 /// Transport recovery must refresh the exact cached source, never search for a
 /// replacement or manufacture a proof from the caller's candidate sidecar.
-pub(crate) async fn refresh(
+pub async fn refresh(
     store: &Store,
     acquisition: &AcquisitionManager,
     track: &Track,
     candidate: &Candidate,
     settings: &Settings,
     cancel: watch::Receiver<bool>,
-    trace: SourceTrace,
+    trace: TraceHandle,
     deadline: PlaybackDeadline,
 ) -> Result<ResolvedSource, String> {
     let proof = store
@@ -1393,64 +1402,11 @@ mod tests {
             ..Default::default()
         }
     }
-    #[tokio::test]
-    #[ignore = "Explicit reported unsaved Spotify/Bandcamp playback check; fetches public stream only"]
-    async fn live_reported_unsaved_spotify_fallback_resolves_without_library_insertion() {
-        let track: Track = serde_json::from_slice(
-            &std::fs::read(
-                std::env::var("BURRATA_UNSAVED_SPOTIFY_FIXTURE")
-                    .expect("Explicit reported track fixture required"),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(track.provider, "spotify");
-        assert_eq!(track.title, "When Jesus Calls All His Children In");
-        let root = tempfile::tempdir().unwrap();
-        let store = std::sync::Arc::new(
-            crate::storage_open::open_store(&root.path().join("store.sqlite")).unwrap(),
-        );
-        let connections =
-            std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition = AcquisitionManager::new_for_diagnostics(store.clone(), connections);
-        let (_stop, cancel) = watch::channel(false);
-        let source = resolve(
-            &store,
-            &acquisition,
-            &track,
-            &Settings::default(),
-            cancel.clone(),
-            SourceTrace::new(None, None, None),
-            PlaybackDeadline::after(Duration::from_secs(20)),
-            &[],
-            false,
-        )
-        .await
-        .unwrap();
-        assert_eq!(source.candidate.as_ref().unwrap().provider, "bandcamp");
-        assert!((source.duration.unwrap() - 137.).abs() < 2.);
-        assert!(
-            store.get_track(&track.id).unwrap().is_none(),
-            "playback must never publish an unsaved selection"
-        );
-        let pcm = crate::native_output::direct_pcm_experiment::collect_until(
-            source.source,
-            0.,
-            3.,
-            std::time::Instant::now() + Duration::from_secs(15),
-            cancel,
-        )
-        .await;
-        let pcm = serde_json::to_value(pcm).unwrap();
-        assert_eq!(pcm["ok"], true, "native decode failed");
-        assert!(store.get_track(&track.id).unwrap().is_none());
-        eprintln!("Unsaved Spotify selection resolved to verified Bandcamp audio and decoded; no library entry created");
-    }
 
     #[test]
     fn verified_unsaved_spotify_playback_does_not_require_or_publish_a_library_record() {
         let root = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&root.path().join("fixture.sqlite")).unwrap();
+        let store = crate::test_support::open_store(&root.path().join("fixture.sqlite")).unwrap();
         let incoming = Track {
             id: "spotify:unsaved-fixture".into(),
             provider: "spotify".into(),
@@ -1779,160 +1735,5 @@ mod tests {
             started.elapsed().as_millis()
         );
         assert!(score > 0.99);
-    }
-
-    #[tokio::test]
-    #[ignore = "Explicit public-network Bandcamp and Apple preview qualification"]
-    async fn live_nighttime_verification_then_cached_foreground_playback() {
-        assert_eq!(std::env::var("BURRATA_BANDCAMP_LIVE").as_deref(), Ok("1"));
-        let dir = tempfile::tempdir().unwrap();
-        let store = std::sync::Arc::new(
-            crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap(),
-        );
-        let original = track();
-        store.save_track(&original).unwrap();
-        let original = store.get_track(&original.id).unwrap().unwrap();
-        let connections =
-            std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition = AcquisitionManager::new_for_diagnostics(store.clone(), connections);
-        let settings = Settings {
-            ffmpeg_path: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("resources/tools")
-                .join(crate::tools::target_triple())
-                .join(if cfg!(windows) {
-                    "ffmpeg.exe"
-                } else {
-                    "ffmpeg"
-                })
-                .to_string_lossy()
-                .into_owned(),
-            ..Settings::default()
-        };
-        let (_stop, cancel) = watch::channel(false);
-        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let captured = events.clone();
-        let trace =
-            SourceTrace::new(None, None, None).with_test_sink(std::sync::Arc::new(move |event| {
-                captured.lock().unwrap().push(event)
-            }));
-        let first = resolve(
-            &store,
-            &acquisition,
-            &original,
-            &settings,
-            cancel.clone(),
-            trace.clone(),
-            PlaybackDeadline::after(Duration::from_secs(20)),
-            &[],
-            false,
-        )
-        .await;
-        let metadata_first_play_ready = first.is_ok();
-        if metadata_first_play_ready {
-            assert_eq!(
-                store
-                    .get_provider_cache(CACHE, &fingerprint(&original))
-                    .unwrap()
-                    .unwrap()["method"],
-                "album-crosswalk-v1"
-            );
-        }
-        events.lock().unwrap().clear();
-        let started = std::time::Instant::now();
-        let verified = resolve(
-            &store,
-            &acquisition,
-            &original,
-            &settings,
-            cancel.clone(),
-            trace.clone(),
-            PlaybackDeadline::after(Duration::from_secs(45)),
-            &[],
-            true,
-        )
-        .await
-        .unwrap();
-        let verification_ms = started.elapsed().as_millis();
-        let candidate = verified.candidate.unwrap();
-        assert_eq!(candidate.id, "bandcamp:2065435071");
-        let matching = &candidate.source_metadata.as_ref().unwrap()["matching"];
-        assert_eq!(matching["assessment"]["action"], "accept");
-        assert_ne!(matching["assessment"]["relationship"], "alternative");
-        assert_eq!(matching["resolvedRecording"]["sourceId"], candidate.id);
-        let proof = store
-            .get_provider_cache(CACHE, &fingerprint(&original))
-            .unwrap()
-            .unwrap();
-        assert_eq!(proof["method"], "album-crosswalk-v1");
-        assert_eq!(proof["recordingMatch"], matching["assessment"]);
-        assert_eq!(proof["candidate"]["id"], candidate.id);
-        {
-            let events = events.lock().unwrap();
-            let assessment_event = events
-                .iter()
-                .find(|event| {
-                    event["phase"] == "resolved_recording_assessment"
-                        && event["provider"] == "bandcamp"
-                })
-                .expect("the accepted Bandcamp source emits the shared assessment");
-            assert_eq!(assessment_event["details"]["sharedAction"], "accept");
-            assert_eq!(
-                assessment_event["details"]["sharedRelationship"],
-                matching["assessment"]["relationship"]
-            );
-            assert_eq!(
-                assessment_event["details"]["proofStrength"],
-                matching["assessment"]["proofStrength"]
-            );
-        }
-        assert_eq!(proof["albumTrackCount"], 12);
-        assert!(!proof.to_string().contains("mp3-128"));
-        assert!(!proof.to_string().contains("previewUrl"));
-        let started = std::time::Instant::now();
-        let deadline = PlaybackDeadline::after(Duration::from_secs(20));
-        let source = resolve(
-            &store,
-            &acquisition,
-            &original,
-            &settings,
-            cancel.clone(),
-            trace.clone(),
-            deadline,
-            &[],
-            false,
-        )
-        .await
-        .unwrap();
-        let resolution_ms = started.elapsed().as_millis();
-        assert!((source.duration.unwrap() - 197.76).abs() < 0.01);
-        let candidate = source.candidate.clone().unwrap();
-        let pcm = crate::native_output::direct_pcm_experiment::collect_until(
-            source.source,
-            0.0,
-            5.0,
-            deadline.instant().into_std(),
-            cancel.clone(),
-        )
-        .await;
-        let pcm = serde_json::to_value(pcm).unwrap();
-        assert_eq!(pcm["ok"], true, "{pcm}");
-        assert!(pcm["decodedFrames"].as_u64().unwrap() >= 240000);
-        refresh(
-            &store,
-            &acquisition,
-            &original,
-            &candidate,
-            &settings,
-            cancel,
-            trace,
-            PlaybackDeadline::after(Duration::from_secs(20)),
-        )
-        .await
-        .unwrap();
-        assert_eq!(store.get_track(&original.id).unwrap().unwrap(), original);
-        eprintln!(
-            "{}",
-            json!({"case":"nighttime-bandcamp","verificationMs":verification_ms,"foregroundResolutionMs":resolution_ms,"method":proof["method"],"albumTrackCount":proof["albumTrackCount"],"metadataFirstPlayReady":metadata_first_play_ready,"decodedFrames":pcm["decodedFrames"],"firstPcmAfterResolutionMs":pcm["firstPcmMs"],"exactRefresh":true,"savedTagsUnchanged":true})
-        );
     }
 }

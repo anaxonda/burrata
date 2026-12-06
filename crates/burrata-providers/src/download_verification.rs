@@ -4,8 +4,8 @@ use crate::recording_match::{Comparison, MatchAction, MatchAssessment, MatchReas
 /// Use the same persisted matching policy for the download assessment shown
 /// by the UI and the read-only automation tool. The caller supplies the
 /// already-selected track identity; candidate metadata never replaces it.
-pub(crate) fn assess_with_saved_matching_settings(
-    store: &crate::Store,
+pub fn assess_with_saved_matching_settings(
+    store: &crate::storage::Store,
     track: &crate::models::Track,
     candidate: &crate::models::Candidate,
 ) -> Result<MatchAssessment, String> {
@@ -25,14 +25,14 @@ pub(crate) fn assess_with_saved_matching_settings(
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct DownloadAssessment {
+pub struct DownloadAssessment {
     #[serde(flatten)]
     assessment: MatchAssessment,
     identification_eligible: bool,
 }
 
 impl DownloadAssessment {
-    pub(crate) fn new(
+    pub fn new(
         assessment: MatchAssessment,
         track: &crate::models::Track,
         candidate: &crate::models::Candidate,
@@ -49,7 +49,7 @@ impl DownloadAssessment {
     }
 }
 
-pub(crate) fn needs_staged_verification(
+pub fn needs_staged_verification(
     track: &crate::models::Track,
     candidate: &crate::models::Candidate,
     assessment: &MatchAssessment,
@@ -70,7 +70,7 @@ pub(crate) fn needs_staged_verification(
         && eligible_for_identification(assessment)
 }
 
-pub(crate) fn eligible_for_identification(assessment: &MatchAssessment) -> bool {
+pub fn eligible_for_identification(assessment: &MatchAssessment) -> bool {
     use Comparison::{Agree, Conflict};
     use MatchReason::*;
     let d = &assessment.dimensions;
@@ -110,15 +110,15 @@ pub(crate) fn eligible_for_identification(assessment: &MatchAssessment) -> bool 
 
 /// Identifier linkage is one prerequisite, not a recording-policy or file proof.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum IdentifierLink {
+pub enum IdentifierLink {
     SharedIsrc,
     VerifiedCatalogRecording { recording_id: String },
 }
 
-pub(crate) fn recognized_identifier_link(
-    store: &crate::Store,
+pub fn recognized_identifier_link(
+    store: &crate::storage::Store,
     requested: &crate::models::Track,
-    recognition: &crate::autotag::AudioRecognition,
+    recognition: &crate::audio_recognition::AudioRecognition,
 ) -> Option<IdentifierLink> {
     use crate::recording_identity::{normalize_isrc, RecordingIdentity};
     if recognition.provider != "songrec" || recognition.excerpt_count != 2 {
@@ -152,14 +152,14 @@ pub(crate) fn recognized_identifier_link(
 
 /// In-memory identity result only. Publication additionally requires the bound
 /// staged bytes, unchanged locator and live consent/cancellation checks.
-pub(crate) struct VerifiedRecognitionIdentity {
+pub struct VerifiedRecognitionIdentity {
     _link: IdentifierLink,
 }
 
-pub(crate) fn verify_recognized_recording(
-    store: &crate::Store,
+pub fn verify_recognized_recording(
+    store: &crate::storage::Store,
     requested: &crate::models::Track,
-    recognition: &crate::autotag::AudioRecognition,
+    recognition: &crate::audio_recognition::AudioRecognition,
     measured_duration: f64,
     level: crate::recording_match::MatchLevel,
 ) -> Option<VerifiedRecognitionIdentity> {
@@ -301,7 +301,7 @@ mod tests {
     #[test]
     fn shared_identifier_never_overrides_recording_policy_or_measured_runtime() {
         let root = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&root.path().join("policy.sqlite")).unwrap();
+        let store = crate::test_support::open_store(&root.path().join("policy.sqlite")).unwrap();
         let requested = crate::models::Track {
             title: "Synthetic Song".into(),
             artist: "Synthetic Artist".into(),
@@ -309,7 +309,7 @@ mod tests {
             isrc: Some("USABC2600001".into()),
             ..Default::default()
         };
-        let recognition = crate::autotag::AudioRecognition {
+        let recognition = crate::audio_recognition::AudioRecognition {
             provider: "songrec".into(),
             title: requested.title.clone(),
             artist: requested.artist.clone(),
@@ -322,7 +322,7 @@ mod tests {
             },
         };
         let verify = |request: &crate::models::Track,
-                      result: &crate::autotag::AudioRecognition,
+                      result: &crate::audio_recognition::AudioRecognition,
                       duration| {
             verify_recognized_recording(
                 &store,
@@ -364,12 +364,12 @@ mod tests {
     fn identifier_link_requires_two_explicit_agreeing_observations() {
         let root = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&root.path().join("verification.sqlite")).unwrap();
+            crate::test_support::open_store(&root.path().join("verification.sqlite")).unwrap();
         let mut requested = crate::models::Track {
             isrc: Some("USABC2600001".into()),
             ..Default::default()
         };
-        let mut recognition = crate::autotag::AudioRecognition {
+        let mut recognition = crate::audio_recognition::AudioRecognition {
             provider: "songrec".into(),
             title: "Synthetic".into(),
             artist: "Synthetic".into(),

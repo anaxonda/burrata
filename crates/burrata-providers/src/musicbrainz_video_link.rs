@@ -10,7 +10,7 @@ use serde_json::Value;
 
 const RECORDING_FREE_STREAMING: &str = "7e41ef12-a124-4324-afdb-fdbae687a89c";
 
-pub(super) fn eligible(track: &Track) -> bool {
+pub fn eligible(track: &Track) -> bool {
     track.provider == "musicbrainz"
         && crate::spotify_mb_crosswalk::valid_mbid(&track.provider_id)
         && track.id == format!("musicbrainz:{}", track.provider_id)
@@ -34,17 +34,14 @@ pub(super) fn eligible(track: &Track) -> bool {
 }
 
 #[derive(Debug)]
-pub(super) struct VideoLink {
+pub struct VideoLink {
     video_id: String,
     title: String,
     duration: f64,
 }
 
 impl VideoLink {
-    pub(super) async fn load(
-        store: std::sync::Arc<crate::storage::Store>,
-        track: &Track,
-    ) -> Option<Self> {
+    pub async fn load(store: std::sync::Arc<crate::storage::Store>, track: &Track) -> Option<Self> {
         let service = ArtistService::new(store).ok()?;
         let details = service
             .musicbrainz_recording_video_details(&track.provider_id)
@@ -106,7 +103,7 @@ impl VideoLink {
         })
     }
 
-    pub(super) fn candidate(&self, track: &Track) -> Candidate {
+    pub fn candidate(&self, track: &Track) -> Candidate {
         Candidate {
             id: format!("youtube:{}", self.video_id),
             provider: "youtube".into(),
@@ -119,7 +116,7 @@ impl VideoLink {
         }
     }
 
-    pub(super) fn matches_resolved(&self, candidate: &Candidate, quality: &Value) -> bool {
+    pub fn matches_resolved(&self, candidate: &Candidate, quality: &Value) -> bool {
         candidate.provider == "youtube"
             && candidate.id.strip_prefix("youtube:") == Some(self.video_id.as_str())
             && watch_video_id(&candidate.url).as_deref() == Some(self.video_id.as_str())

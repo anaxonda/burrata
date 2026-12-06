@@ -2,7 +2,6 @@
 //! Only accepted recording matches may enqueue; uncertain results require review.
 use super::*;
 use serde::Deserialize;
-use tauri::Manager;
 
 pub(super) const KEY: &str = "soulseekDownloadWatches.v1";
 const LIMIT: usize = 500;
@@ -228,7 +227,7 @@ impl AcquisitionManager {
             return;
         }
         let manager = self.clone();
-        tauri::async_runtime::spawn(async move {
+        self.inner.host.spawn(Box::pin(async move {
             // Reconcile interrupted searches; jobs remain durable and are never duplicated.
             if let Ok(_gate) = manager.inner.watch_gate.try_lock() {
                 if let Ok(mut items) = manager.list_download_watches() {
@@ -247,7 +246,7 @@ impl AcquisitionManager {
                     .unwrap_or(HOUR as u64);
                 tokio::select! { _ = manager.inner.watch_notify.notified()=>{}, _ = tokio::time::sleep(Duration::from_secs(sleep.max(60)))=>{} }
             }
-        });
+        }));
     }
     async fn check_next_download_watch(&self) -> Result<u64, String> {
         let now = Utc::now().timestamp();
@@ -410,11 +409,9 @@ impl AcquisitionManager {
             if Some(&asset.hash) != item.expected_hash.as_ref() || !lossy(&asset) {
                 return Err("review".into());
             }
-            if let Some(app) = &self.inner.app {
-                if let Some(state) = app.try_state::<crate::AppState>() {
-                    if state.playback.recording_in_use(&asset.recording_id)? {
-                        return Ok(None);
-                    }
+            if let Some(playback) = self.inner.host.playback_ownership() {
+                if playback.recording_in_use(&asset.recording_id)? {
+                    return Ok(None);
                 }
             }
         }
@@ -455,12 +452,8 @@ impl AcquisitionManager {
         asset: &LocalAsset,
     ) -> Result<LocalAsset, String> {
         if job.track.provenance["soulseekDownloadWatchKind"].as_str() == Some("upgrade") {
-            if let Some(app) = &self.inner.app {
-                if let Some(state) = app.try_state::<crate::AppState>() {
-                    return state
-                        .playback
-                        .commit_background_upgrade(asset, &job.disposition);
-                }
+            if let Some(playback) = self.inner.host.playback_ownership() {
+                return playback.commit_background_upgrade(asset, &job.disposition);
             }
         }
         self.inner
@@ -476,14 +469,12 @@ impl AcquisitionManager {
             return Ok(());
         }
         let recording = self.inner.store.recording_id(&job.track.id)?;
-        if let Some(app) = &self.inner.app {
-            if let Some(state) = app.try_state::<crate::AppState>() {
-                let mut updates = state.playback.subscribe();
-                while state.playback.recording_in_use(&recording)? {
-                    job.state = "waiting_for_playback".into();
-                    self.update(job)?;
-                    tokio::select! {_ = crate::playback_sources::wait_for_cancellation(cancel.clone())=>return Err("Cancelled".into()), result=updates.changed()=>{result.map_err(|_|"Playback ownership is unavailable")?;}}
-                }
+        if let Some(playback) = self.inner.host.playback_ownership() {
+            let mut updates = playback.subscribe();
+            while playback.recording_in_use(&recording)? {
+                job.state = "waiting_for_playback".into();
+                self.update(job)?;
+                tokio::select! {_ = crate::playback_util::wait_for_cancellation(cancel.clone())=>return Err("Cancelled".into()), result=updates.changed()=>{result.map_err(|_|"Playback ownership is unavailable")?;}}
             }
         }
         Ok(())
@@ -600,7 +591,7 @@ mod tests {
     async fn requests_persist_policy_and_cancel_without_a_transfer_slot() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("watches.sqlite");
-        let store = Arc::new(crate::storage_open::open_store(&path).unwrap());
+        let store = Arc::new(crate::test_support::open_store(&path).unwrap());
         let manager = AcquisitionManager::new_for_playback_test(
             store.clone(),
             Arc::new(ConnectionManager::new(store.clone())),
@@ -657,7 +648,7 @@ mod tests {
     async fn opt_in_and_whole_recording_validation_do_not_create_phantom_jobs() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("invalid.sqlite")).unwrap());
+            Arc::new(crate::test_support::open_store(&dir.path().join("invalid.sqlite")).unwrap());
         let manager = AcquisitionManager::new_for_playback_test(
             store.clone(),
             Arc::new(ConnectionManager::new(store.clone())),

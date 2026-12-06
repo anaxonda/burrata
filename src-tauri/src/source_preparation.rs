@@ -245,7 +245,7 @@ pub(crate) fn schedule(acquisition: Arc<AcquisitionManager>, tracks: Vec<Track>)
                                 &saved,
                                 &settings,
                                 cancel.clone(),
-                                SourceTrace::new(None, None, None),
+                                SourceTrace::new(None, None, None).into(),
                                 deadline,
                                 &[],
                                 true

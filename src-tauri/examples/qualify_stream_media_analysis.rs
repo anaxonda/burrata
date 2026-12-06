@@ -245,6 +245,7 @@ async fn main() -> Result<(), String> {
     );
     let connections = Arc::new(ConnectionManager::new(store.clone()));
     let acquisition = Arc::new(AcquisitionManager::new_for_diagnostics(
+        burrata_lib::acquisition_host::AppAcquisitionHost::headless(),
         store.clone(),
         connections,
     ));

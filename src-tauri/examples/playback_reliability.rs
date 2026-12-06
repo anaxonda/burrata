@@ -216,7 +216,11 @@ fn context(settings: &Settings, track: &Track) -> Result<Context, &'static str> 
         .map_err(|_| "CONNECTION_ISOLATION_FAILED")?;
     store.save_track(track).map_err(|_| "TRACK_UNAVAILABLE")?;
     let connections = Arc::new(ConnectionManager::new(store.clone()));
-    let acquisition = AcquisitionManager::new_for_diagnostics(store.clone(), connections);
+    let acquisition = AcquisitionManager::new_for_diagnostics(
+        burrata_lib::acquisition_host::AppAcquisitionHost::headless(),
+        store.clone(),
+        connections,
+    );
     Ok(Context {
         acquisition,
         store,

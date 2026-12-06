@@ -1961,27 +1961,7 @@ fn hash_file_cancellable(path: &Path, canceled: &AtomicBool) -> Result<String, S
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-#[cfg(unix)]
-pub(crate) fn free_bytes_available(path: &Path) -> Option<u64> {
-    use std::{ffi::CString, os::unix::ffi::OsStrExt};
-    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
-    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: `path` is a NUL-terminated path and `stats` points to writable
-    // storage of the exact statvfs type. The pointer is read only on success.
-    let result = unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) };
-    if result != 0 {
-        return None;
-    }
-    let stats = unsafe { stats.assume_init() };
-    u64::try_from(stats.f_bavail)
-        .ok()?
-        .checked_mul(u64::try_from(stats.f_frsize).ok()?)
-}
-
-#[cfg(not(unix))]
-fn free_bytes_available(_path: &Path) -> Option<u64> {
-    None
-}
+pub(crate) use burrata_providers::playback_util::free_bytes_available;
 
 fn sqlite_user_version(path: &Path) -> Result<u32, String> {
     let connection =

@@ -3511,9 +3511,17 @@ fn decode_with_session_and_diagnostics(
                     }
                     #[cfg(test)]
                     {
-                        builder = crate::acquisition::playback_test_transport::configure_native(
-                            builder, &uri,
-                        )?;
+                        if let Some((address, ca)) =
+                            crate::acquisition::playback_test_transport::trusted_fixture(&uri)
+                        {
+                            builder = builder
+                                .no_proxy()
+                                .resolve(uri.host_str().unwrap(), address)
+                                .add_root_certificate(
+                                    stream_reqwest::Certificate::from_pem(&ca)
+                                        .map_err(|_| "Invalid synthetic test root")?,
+                                );
+                        }
                     }
                     // Test fixtures must not route literal loopback requests through host proxies.
                     #[cfg(test)]
@@ -9161,7 +9169,7 @@ mod tests {
                         &settings,
                         diagnostic_stop.subscribe(),
                         false,
-                        crate::playback_sources::SourceTrace::new(None, None, None),
+                        crate::playback_sources::SourceTrace::new(None, None, None).into(),
                         diagnostic_deadline,
                         None,
                     )

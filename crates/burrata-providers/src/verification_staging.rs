@@ -4,7 +4,7 @@ use std::{collections::HashSet, io::Write, path::Path};
 const MARKER: &str = ".burrata-verification-owner.json";
 const OWNER: &str = "burrata.staged-verification.v1";
 
-pub(crate) fn create(parent: &Path, job_id: &str) -> Result<tempfile::TempDir, String> {
+pub fn create(parent: &Path, job_id: &str) -> Result<tempfile::TempDir, String> {
     let id = uuid::Uuid::parse_str(job_id).map_err(|_| "Invalid verification job identity")?;
     if id.to_string() != job_id {
         return Err("Invalid verification job identity".into());
@@ -17,7 +17,7 @@ pub(crate) fn create(parent: &Path, job_id: &str) -> Result<tempfile::TempDir, S
     Ok(owned)
 }
 
-pub(crate) fn mark(path: &Path, job_id: &str) -> Result<(), String> {
+pub fn mark(path: &Path, job_id: &str) -> Result<(), String> {
     let id = uuid::Uuid::parse_str(job_id).map_err(|_| "Invalid verification job identity")?;
     if id.to_string() != job_id {
         return Err("Invalid verification job identity".into());
@@ -42,7 +42,7 @@ pub(crate) fn mark(path: &Path, job_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn cleanup_interrupted(music: &Path, jobs: &[DownloadJob]) -> Result<usize, String> {
+pub fn cleanup_interrupted(music: &Path, jobs: &[DownloadJob]) -> Result<usize, String> {
     let root = music.join(".burrata-staging");
     let metadata = match std::fs::symlink_metadata(&root) {
         Ok(metadata) => metadata,

@@ -219,7 +219,7 @@ pub(super) async fn playback(
     manager: &YouTubeSupportManager,
     deadline: tokio::time::Instant,
     cancel: watch::Receiver<bool>,
-    trace: Option<crate::playback_sources::SourceTrace>,
+    trace: Option<burrata_providers::trace_sink::TraceHandle>,
 ) -> Result<ProviderInvocation, String> {
     manager.ensure_helper_admission()?;
     if *cancel.borrow() || deadline <= tokio::time::Instant::now() {

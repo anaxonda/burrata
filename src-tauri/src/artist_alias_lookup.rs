@@ -171,7 +171,7 @@ pub(crate) async fn lookup(
                                 &track,
                                 stop.clone(),
                                 worker_deadline.instant(),
-                                &worker_trace,
+                                &worker_trace.clone().into(),
                             ).await?
                         }
                     } else if crate::artist_credit_aliases::spotify_artist_credit_fingerprint(&track).is_some() {
@@ -179,7 +179,7 @@ pub(crate) async fn lookup(
                     } else if let Some(cached) = crate::remote_playlists::read_alias_hydrated_track(&store, &track) {
                         cached
                     } else {
-                        acquisition.prepare_alias_track(&track,stop.clone(),worker_deadline.instant(),&worker_trace).await?
+                        acquisition.prepare_alias_track(&track,stop.clone(),worker_deadline.instant(),&worker_trace.clone().into()).await?
                     }
                 } else {
                     track.clone()

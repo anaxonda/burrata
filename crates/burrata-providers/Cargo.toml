@@ -36,6 +36,9 @@ uuid = { version = "1", features = ["v4"] }
 dirs = "7"
 zbus = { version = "4.4", default-features = false, features = ["tokio"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 # Test-only local HTTP servers; never a normal dependency.
 axum = "0.8"
@@ -44,3 +47,5 @@ tokio = { version = "1", features = ["full", "test-util"] }
 [features]
 # Exposes cfg(test) fixtures (match observer parity) to the app's tests.
 test-support = []
+# Forwarded from the app crate's feature of the same name.
+playback-early-candidate-experiment = []

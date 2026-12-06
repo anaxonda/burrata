@@ -17,23 +17,23 @@ const DISC_PROOF_TTL_SECONDS: u64 = 24 * 60 * 60;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct VerifiedAppleDisc {
-    pub(crate) musicbrainz_release_id: String,
-    pub(crate) musicbrainz_recording_id: String,
-    pub(crate) apple_album_id: u64,
-    pub(crate) apple_track_id: u64,
-    pub(crate) disc_number: u16,
-    pub(crate) track_number: u16,
-    pub(crate) duration_ms: u64,
-    pub(crate) catalog_title: String,
-    pub(crate) catalog_release_day: String,
-    pub(crate) catalog_artist_credit: String,
+pub struct VerifiedAppleDisc {
+    pub musicbrainz_release_id: String,
+    pub musicbrainz_recording_id: String,
+    pub apple_album_id: u64,
+    pub apple_track_id: u64,
+    pub disc_number: u16,
+    pub track_number: u16,
+    pub duration_ms: u64,
+    pub catalog_title: String,
+    pub catalog_release_day: String,
+    pub catalog_artist_credit: String,
     artist_aliases: Vec<String>,
     request_fingerprint: String,
 }
 
 impl VerifiedAppleDisc {
-    pub(crate) fn bound_to(&self, track: &Track) -> bool {
+    pub fn bound_to(&self, track: &Track) -> bool {
         eligible(track)
             && request_fingerprint(track).is_some_and(|key| key == self.request_fingerprint)
             && track.provenance["releaseId"].as_str() == Some(self.musicbrainz_release_id.as_str())
@@ -96,7 +96,7 @@ fn same_title(left: &str, right: &str) -> bool {
         })
 }
 
-pub(crate) fn eligible(track: &Track) -> bool {
+pub fn eligible(track: &Track) -> bool {
     if track.provider != "musicbrainz"
         || !mbid(&track.provider_id)
         || track.id != format!("musicbrainz:{}", track.provider_id)
@@ -703,7 +703,7 @@ fn playback_projection(original: &Track, proof: VerifiedAppleDisc) -> Option<Tra
 
 /// Consume only the resolver-owned clone returned by `prepare_playback_track`.
 /// The caller still authenticates source ID, work/movement and media runtime.
-pub(crate) fn project_observed_performers(prepared: &Track, observed: &[String]) -> Option<Track> {
+pub fn project_observed_performers(prepared: &Track, observed: &[String]) -> Option<Track> {
     let [_, _] = observed else {
         return None;
     };
@@ -869,7 +869,7 @@ fn public_client() -> Result<reqwest::Client, String> {
 
 /// Resolve only the current verified occurrence. The same release response
 /// supplies exact-ID aliases for the ephemeral playback clone.
-pub(crate) async fn prepare_playback_track(
+pub async fn prepare_playback_track(
     store: &Store,
     track: &Track,
     cancel: watch::Receiver<bool>,
@@ -989,7 +989,7 @@ async fn prepare_playback_with_lookup(
     }
     let proof = tokio::select! {
         biased;
-        _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
+        _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
         _ = tokio::time::sleep_until(deadline) => {
             // An unanswered lookup is remembered as "no disc" briefly so an
             // immediate replay does not wait again; it is retried after that.
@@ -1024,8 +1024,9 @@ async fn prepare_playback_with_lookup(
     Ok(projected)
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code, unused))]
+pub mod tests {
     use super::*;
     use serde_json::json;
     use std::cell::RefCell;
@@ -1050,7 +1051,7 @@ pub(crate) mod tests {
 
     fn fixture() -> (Track, Value) {
         let bodies: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/bach-mb-apple-disc-fixture.json"
+            "../../../src-tauri/tests/fixtures/bach-mb-apple-disc-fixture.json"
         ))
         .unwrap();
         let track = Track {
@@ -1109,7 +1110,7 @@ pub(crate) mod tests {
         (proof, calls.into_inner())
     }
 
-    pub(crate) async fn prepared_bach_recording() -> Track {
+    pub async fn prepared_bach_recording() -> Track {
         let (track, bodies) = fixture();
         let proof = read(&track, &bodies).await.0.unwrap();
         playback_projection(&track, proof).unwrap()
@@ -1119,7 +1120,7 @@ pub(crate) mod tests {
     async fn reuses_only_current_verified_disc_evidence_after_store_reopen() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("library.db");
-        let store = crate::storage_open::open_store(&path).unwrap();
+        let store = crate::test_support::open_store(&path).unwrap();
         let (track, bodies) = fixture();
         let track = store.save_track(&track).unwrap();
         let (_sender, cancel) = watch::channel(false);
@@ -1137,7 +1138,7 @@ pub(crate) mod tests {
             .unwrap();
         drop(store);
 
-        let store = crate::storage_open::open_store(&path).unwrap();
+        let store = crate::test_support::open_store(&path).unwrap();
         let warm =
             prepare_playback_with_lookup(&store, &track, cancel.clone(), deadline(), async {
                 Err("Warm replay must not fetch the catalog".into())

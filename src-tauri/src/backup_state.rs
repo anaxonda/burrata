@@ -10578,6 +10578,7 @@ mod tests {
             restored_store.clone(),
         ));
         let acquisition = crate::acquisition::AcquisitionManager::new_for_diagnostics(
+            crate::acquisition_host::AppAcquisitionHost::headless(),
             restored_store.clone(),
             connections,
         );

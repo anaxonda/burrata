@@ -4,7 +4,7 @@
 use super::*;
 use std::collections::HashSet;
 
-fn album_name(name: &str) -> String {
+pub fn album_name(name: &str) -> String {
     let name = name.trim();
     let base = if let Some((base, suffix)) = name.strip_suffix(')').and_then(|s| s.rsplit_once('('))
     {
@@ -21,7 +21,7 @@ fn album_name(name: &str) -> String {
     };
     crate::matching::normalize(base)
 }
-fn comparable_title(name: &str) -> String {
+pub fn comparable_title(name: &str) -> String {
     // Dedications may be absent in another edition. Version labels are kept.
     let base = name
         .strip_suffix(')')
@@ -48,7 +48,7 @@ fn comparable_title(name: &str) -> String {
         .map_or(name, |(base, _)| base);
     compact(&crate::recording_identity::search_fold(base))
 }
-fn titles_match(a: &str, b: &str) -> bool {
+pub fn titles_match(a: &str, b: &str) -> bool {
     if a.is_empty() || b.is_empty() || a.len() > 512 || b.len() > 512 {
         return false;
     }
@@ -82,7 +82,7 @@ fn titles_match(a: &str, b: &str) -> bool {
     strsim::normalized_levenshtein(&comparable_a, &comparable_b) >= 0.8
 }
 
-fn verify(
+pub fn verify(
     track: &Track,
     candidate: &Candidate,
     reference: &Value,
@@ -301,7 +301,7 @@ mod tests {
     #[test]
     fn reported_nighttime_album_fixture_binds_all_twelve_tracks_without_audio_comparison() {
         let fixture: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/nighttime-album-crosswalk.json"
+            "../../../src-tauri/tests/fixtures/nighttime-album-crosswalk.json"
         ))
         .unwrap();
         let track = Track {

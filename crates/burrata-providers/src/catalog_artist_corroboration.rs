@@ -1,19 +1,17 @@
 //! Catalog-only evidence for linking artist identities automatically and safely.
-pub(crate) use crate::models::{
-    ArtistLinkingPreset, ArtistLinkingSettings, EffectiveArtistLinkingRules,
-};
+pub use crate::models::{ArtistLinkingPreset, ArtistLinkingSettings, EffectiveArtistLinkingRules};
 use crate::{
     artists::ArtistRef,
     recording_identity::{normalize_isrc, search_fold},
 };
-pub(crate) use burrata_core::catalog_artist_proof::Proof;
+pub use burrata_core::catalog_artist_proof::Proof;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ReleaseEvidence {
+pub struct ReleaseEvidence {
     pub title: String,
     pub year: Option<u16>,
     pub track_count: Option<u32>,
@@ -22,7 +20,7 @@ pub(crate) struct ReleaseEvidence {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct RecordingEvidence {
+pub struct RecordingEvidence {
     pub title: String,
     pub duration_seconds: Option<f64>,
     pub isrc: Option<String>,
@@ -32,7 +30,7 @@ pub(crate) struct RecordingEvidence {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CatalogEvidence {
+pub struct CatalogEvidence {
     #[serde(default)]
     pub releases: Vec<ReleaseEvidence>,
     #[serde(default)]
@@ -48,11 +46,11 @@ pub(crate) struct CatalogEvidence {
 }
 
 impl CatalogEvidence {
-    pub(crate) fn readable(&self) -> bool {
+    pub fn readable(&self) -> bool {
         !self.releases.is_empty() || !self.recordings.is_empty() || !self.external_urls.is_empty()
     }
 
-    pub(crate) fn bounded(&self) -> bool {
+    pub fn bounded(&self) -> bool {
         self.releases.len() <= 100
             && self.recordings.len() <= 100
             && self.external_urls.len() <= 64
@@ -73,7 +71,7 @@ impl CatalogEvidence {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct Candidate {
+pub struct Candidate {
     pub artist: ArtistRef,
     pub name: String,
     pub is_label: bool,
@@ -84,7 +82,7 @@ pub(crate) struct Candidate {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
-pub(crate) enum Resolution {
+pub enum Resolution {
     Linked {
         artist: ArtistRef,
         evidence: Proof,
@@ -110,7 +108,7 @@ pub(crate) enum Resolution {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CandidatePreview {
+pub struct CandidatePreview {
     pub artist: ArtistRef,
     pub name: String,
     pub is_label: bool,
@@ -144,7 +142,7 @@ fn name_key(name: &str) -> String {
     folded.strip_prefix("the ").unwrap_or(&folded).to_owned()
 }
 
-pub(crate) fn name_matches(name: &str, aliases: &[String], candidate: &str) -> bool {
+pub fn name_matches(name: &str, aliases: &[String], candidate: &str) -> bool {
     let key = name_key(candidate);
     !key.is_empty()
         && std::iter::once(name)
@@ -245,7 +243,7 @@ fn is_generic_title(folded: &str, name: &str, aliases: &[String], is_recording: 
             .any(|stem| folded.strip_prefix(*stem).is_some_and(numbered_suffix))
 }
 
-pub(crate) fn distinctive_title(
+pub fn distinctive_title(
     raw: &str,
     artist_name: &str,
     aliases: &[String],
@@ -363,7 +361,7 @@ fn common_artist_word(folded_bare_name: &str) -> bool {
     )
 }
 
-pub(crate) fn unique_name_eligible(name: &str, min_words: u8, min_letters: u8) -> bool {
+pub fn unique_name_eligible(name: &str, min_words: u8, min_letters: u8) -> bool {
     let bare = name_key(name);
     if bare.is_empty() || common_artist_word(&bare) {
         return false;
@@ -373,7 +371,7 @@ pub(crate) fn unique_name_eligible(name: &str, min_words: u8, min_letters: u8) -
     words >= min_words as usize || letters >= min_letters as usize
 }
 
-pub(crate) fn canonical_external_url(raw: &str) -> Option<String> {
+pub fn canonical_external_url(raw: &str) -> Option<String> {
     let Ok(url) = Url::parse(raw.trim()) else {
         return None;
     };
@@ -667,7 +665,7 @@ fn shared_title_counts(
     (shared_isrcs, shared_releases, shared_tracks)
 }
 
-pub(crate) fn contradiction_signals(
+pub fn contradiction_signals(
     name: &str,
     aliases: &[String],
     seed: &CatalogEvidence,
@@ -863,7 +861,7 @@ fn corroborate_candidate(
     (None, Vec::new())
 }
 
-pub(crate) fn corroborate(
+pub fn corroborate(
     name: &str,
     aliases: &[String],
     seed: &CatalogEvidence,
@@ -892,7 +890,7 @@ pub(crate) fn corroborate(
     .0
 }
 
-pub(crate) fn resolve(
+pub fn resolve(
     name: &str,
     aliases: &[String],
     provider: &str,
@@ -915,7 +913,7 @@ pub(crate) fn resolve(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn resolve_with_settings(
+pub fn resolve_with_settings(
     name: &str,
     aliases: &[String],
     seed_artist: Option<&ArtistRef>,
@@ -1000,7 +998,7 @@ pub(crate) fn resolve_with_settings(
     }
 }
 
-pub(crate) fn preview_candidates(
+pub fn preview_candidates(
     name: &str,
     aliases: &[String],
     seed_artist: Option<&ArtistRef>,

@@ -1,16 +1,17 @@
 //! Subprocess acquisition stays in Rust; only explicit queue requests download media.
-use crate::app_context::EventSink;
+use crate::acquisition_host::AcquisitionHost;
+pub use crate::playback_util::parse_content_range;
+pub use crate::preview_audio::{PreviewAudio, ProviderSessionStamp};
 use crate::{
     connections::ConnectionManager,
     matching, media,
     models::*,
     storage::{LibraryWritePermit, Store},
 };
+use burrata_core::event_sink::EventSink;
 use burrata_core::source_url::host_matches;
 pub use burrata_core::source_url::validate_source_url;
-pub(crate) use burrata_core::source_url::youtube_video_id;
-pub(crate) use burrata_providers::playback_util::parse_content_range;
-pub use burrata_providers::preview_audio::{PreviewAudio, ProviderSessionStamp};
+pub use burrata_core::source_url::youtube_video_id;
 use chrono::Utc;
 use serde::Serialize;
 use serde_json::Value;
@@ -35,11 +36,11 @@ mod download_watches;
 pub use download_watches::{DownloadWatch, DownloadWatchRequest};
 
 // Peer queues must not consume the workers used for direct downloads or file processing.
-const SOULSEEK_PENDING_LIMIT: usize = 32;
-const SLSKD_COMPLETED_SEARCH_TTL: Duration = Duration::from_secs(300);
-const SLSKD_COMPLETED_SEARCH_LIMIT: usize = 4;
+pub const SOULSEEK_PENDING_LIMIT: usize = 32;
+pub const SLSKD_COMPLETED_SEARCH_TTL: Duration = Duration::from_secs(300);
+pub const SLSKD_COMPLETED_SEARCH_LIMIT: usize = 4;
 
-fn trace_soulseek_album(event: &str, details: serde_json::Value) {
+pub fn trace_soulseek_album(event: &str, details: serde_json::Value) {
     if std::env::var("BURRATA_PLAYBACK_TRACE").is_ok_and(|value| value == "1") {
         eprintln!(
             "burrata_soulseek_album {}",
@@ -48,18 +49,18 @@ fn trace_soulseek_album(event: &str, details: serde_json::Value) {
     }
 }
 
-fn soulseek_album_query_fingerprint(query: &str) -> String {
+pub fn soulseek_album_query_fingerprint(query: &str) -> String {
     use sha2::Digest;
     format!("{:x}", sha2::Sha256::digest(query.as_bytes()))
 }
 
-fn soulseek_album_group_fingerprint(peer: &str, directory: &str) -> String {
+pub fn soulseek_album_group_fingerprint(peer: &str, directory: &str) -> String {
     use sha2::Digest;
     let digest = sha2::Sha256::digest(format!("{peer}\0{directory}").as_bytes());
     format!("{:x}", digest)[..16].to_owned()
 }
 
-fn soulseek_album_track_input_diagnostics(
+pub fn soulseek_album_track_input_diagnostics(
     tracks: &[Track],
     aliases: &[crate::artist_credit_aliases::VerifiedPlaybackArtistAliases],
 ) -> Vec<Value> {
@@ -87,13 +88,13 @@ fn soulseek_album_track_input_diagnostics(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SoulseekAlbumQueryDecision {
+pub enum SoulseekAlbumQueryDecision {
     Cancel,
     Return,
     Continue,
 }
 
-fn soulseek_album_query_decision(
+pub fn soulseek_album_query_decision(
     cancelled: bool,
     deadline_reached: bool,
     has_assignments: bool,
@@ -108,7 +109,7 @@ fn soulseek_album_query_decision(
     }
 }
 
-fn download_matching_level(track: &Track) -> crate::recording_match::MatchLevel {
+pub fn download_matching_level(track: &Track) -> crate::recording_match::MatchLevel {
     track.provenance["downloadMatchingLevel"]
         .as_str()
         .and_then(|value| {
@@ -122,14 +123,14 @@ fn download_matching_level(track: &Track) -> crate::recording_match::MatchLevel 
         .unwrap_or(crate::recording_match::MatchLevel::Balanced)
 }
 
-fn canonical_source_url(raw: &str) -> String {
+pub fn canonical_source_url(raw: &str) -> String {
     url::Url::parse(raw)
         .ok()
         .map(|url| url.to_string())
         .unwrap_or_else(|| raw.to_owned())
 }
 
-fn explicit_download_source(track: &Track, candidate: &Candidate) -> bool {
+pub fn explicit_download_source(track: &Track, candidate: &Candidate) -> bool {
     if track.provenance["downloadAutomaticFallback"] == true {
         return false;
     }
@@ -173,7 +174,7 @@ fn explicit_download_source(track: &Track, candidate: &Candidate) -> bool {
 /// Folder browsing is an explicit source choice. It may proceed on incomplete
 /// artist identity only when the candidate exactly matches the locator embedded
 /// in that browsed row and title/runtime have no hard conflicts.
-fn is_explicit_soulseek_folder_source(
+pub fn is_explicit_soulseek_folder_source(
     track: &Track,
     candidate: &Candidate,
     assessment: &crate::recording_match::MatchAssessment,
@@ -247,7 +248,7 @@ fn is_explicit_soulseek_folder_source(
         && evidence.unresolved_annotations.is_empty()
 }
 
-fn snapshot_user_selected_source(track: &mut Track, candidate: &Candidate) {
+pub fn snapshot_user_selected_source(track: &mut Track, candidate: &Candidate) {
     if track.provenance["userSelectedSource"] == true {
         let mut selected = serde_json::json!({
             "provider": candidate.provider,
@@ -273,7 +274,7 @@ fn snapshot_user_selected_source(track: &mut Track, candidate: &Candidate) {
     }
 }
 
-fn artifact_track_for_match(
+pub fn artifact_track_for_match(
     track: &Track,
     candidate: &Candidate,
     relationship: crate::recording_match::MatchRelationship,
@@ -453,7 +454,7 @@ fn artifact_track_for_match(
 /// catalog result. Recording identity fields (title, artist, provider, ID) are
 /// never rewritten here; the assessment gate and stable catalog ID bind these
 /// optional values to the selected recording.
-fn promote_matched_catalog_metadata(
+pub fn promote_matched_catalog_metadata(
     track: &Track,
     candidate: &Candidate,
     relationship: crate::recording_match::MatchRelationship,
@@ -527,12 +528,12 @@ fn promote_matched_catalog_metadata(
     promoted
 }
 
-fn bounded_source_text(value: &Value, max_len: usize) -> Option<String> {
+pub fn bounded_source_text(value: &Value, max_len: usize) -> Option<String> {
     let text = value.as_str()?.trim();
     (!text.is_empty() && text.len() <= max_len).then(|| text.to_owned())
 }
 
-fn same_source_metadata<'a>(track: &Track, candidate: &'a Candidate) -> Option<&'a Value> {
+pub fn same_source_metadata<'a>(track: &Track, candidate: &'a Candidate) -> Option<&'a Value> {
     let metadata = candidate.source_metadata.as_ref()?;
     let expected_id = format!("{}:{}", track.provider, track.provider_id);
     let metadata_origin = metadata["sourceMetadataOrigin"].as_str()?;
@@ -547,7 +548,10 @@ fn same_source_metadata<'a>(track: &Track, candidate: &'a Candidate) -> Option<&
 
 /// Fill missing track fields only from the exact source URL/ID's own yt-dlp
 /// metadata. These values remain source-reported and are never catalog proof.
-fn promote_literal_source_metadata(track: &Track, candidate: &Candidate) -> (Track, Vec<String>) {
+pub fn promote_literal_source_metadata(
+    track: &Track,
+    candidate: &Candidate,
+) -> (Track, Vec<String>) {
     let Some(metadata) = same_source_metadata(track, candidate) else {
         return (track.clone(), Vec::new());
     };
@@ -661,7 +665,7 @@ fn promote_literal_source_metadata(track: &Track, candidate: &Candidate) -> (Tra
 
 /// Build an ephemeral catalog-search identity from exact-source metadata. The
 /// caller must keep candidates in review when these fields supplied identity.
-pub(crate) fn source_reported_track_for_lookup(track: &Track) -> (Track, Vec<String>) {
+pub fn source_reported_track_for_lookup(track: &Track) -> (Track, Vec<String>) {
     let Some(candidate) = track
         .provenance
         .get("audioCandidate")
@@ -673,7 +677,7 @@ pub(crate) fn source_reported_track_for_lookup(track: &Track) -> (Track, Vec<Str
     source_reported_track_for_lookup_from_candidate(track, &candidate)
 }
 
-pub(crate) fn source_reported_track_for_lookup_from_candidate(
+pub fn source_reported_track_for_lookup_from_candidate(
     track: &Track,
     candidate: &Candidate,
 ) -> (Track, Vec<String>) {
@@ -699,12 +703,12 @@ pub(crate) fn source_reported_track_for_lookup_from_candidate(
     (enriched, fields)
 }
 
-struct DownloadAdmission<'a> {
+pub struct DownloadAdmission<'a> {
     processing: Option<SemaphorePermit<'a>>,
     peer: Option<SemaphorePermit<'a>>,
 }
 
-async fn cancellable_slot<'a>(
+pub async fn cancellable_slot<'a>(
     slots: &'a Semaphore,
     cancel: &mut watch::Receiver<bool>,
 ) -> Result<SemaphorePermit<'a>, String> {
@@ -717,7 +721,7 @@ async fn cancellable_slot<'a>(
     }
 }
 
-async fn download_admission<'a>(
+pub async fn download_admission<'a>(
     provider: &str,
     processing: &'a Semaphore,
     peers: &'a Semaphore,
@@ -750,40 +754,40 @@ impl<'a> DownloadAdmission<'a> {
     }
 }
 
-const MAX_OUTPUT: usize = 8 * 1024 * 1024;
-const SEARCH_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
-const SEARCH_CACHE_MAX: usize = 128;
-const RAW_AUDIO_SEARCH_CACHE_TTL: Duration = Duration::from_secs(2 * 60);
-const RAW_AUDIO_SEARCH_CACHE_MAX: usize = 64;
-const PREVIEW_SEARCH_TIMEOUT: Duration = Duration::from_secs(20);
+pub const MAX_OUTPUT: usize = 8 * 1024 * 1024;
+pub const SEARCH_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+pub const SEARCH_CACHE_MAX: usize = 128;
+pub const RAW_AUDIO_SEARCH_CACHE_TTL: Duration = Duration::from_secs(2 * 60);
+pub const RAW_AUDIO_SEARCH_CACHE_MAX: usize = 64;
+pub const PREVIEW_SEARCH_TIMEOUT: Duration = Duration::from_secs(20);
 // Inspect a bounded metadata page before choosing extraction attempts. A valid
 // recording can rank below covers/live uploads; extraction/time caps are separate.
-const PLAYBACK_SOURCE_SEARCH_RESULT_LIMIT: usize = 20;
+pub const PLAYBACK_SOURCE_SEARCH_RESULT_LIMIT: usize = 20;
 // Optional catalog lookup inspects a broader bounded page so typed credits after flat-like results remain available for review.
-const PLAYBACK_MUSIC_CATALOG_RESULT_LIMIT: usize = 20;
-const OPTIONAL_PLAYBACK_RESEARCH_MAX: Duration = Duration::from_secs(3);
+pub const PLAYBACK_MUSIC_CATALOG_RESULT_LIMIT: usize = 20;
+pub const OPTIONAL_PLAYBACK_RESEARCH_MAX: Duration = Duration::from_secs(3);
 // Keep one slow CDN range check from consuming the foreground attempt budget;
 // the resolver can spend the remaining shared deadline on same-recording
 // recovery or an already-validated fallback.
-const PLAYBACK_ACCESS_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
-pub(crate) const PLAYBACK_EXTRACTION_RESERVE: Duration = Duration::from_secs(8);
-const PREVIEW_AUDIO_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+pub const PLAYBACK_ACCESS_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+pub const PLAYBACK_EXTRACTION_RESERVE: Duration = Duration::from_secs(8);
+pub const PREVIEW_AUDIO_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 /// A signed stream URL that states its own expiry (YouTube: ~6 h) can be
 /// reused well past the generic lifetime: a replay within this window skips
 /// the 4-5 s extractor run. Expiry minus 30 s still bounds it, the provider
 /// session stamp still invalidates it, and a later 403 invalidates the entry.
-const SIGNED_PREVIEW_AUDIO_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
-const PREVIEW_AUDIO_CACHE_MAX: usize = 64;
-const DIRECT_YOUTUBE_FORMAT_MISS_TTL: Duration = Duration::from_secs(300);
-const PLAYBACK_EXTRACTION_PROFILE: &str = "playback-metadata-v1-managed-mweb-progressive";
-const PLAYBACK_PROFILE_COOLDOWN: Duration = Duration::from_secs(5 * 60);
-const PLAYBACK_PROFILE_COOLDOWN_MAX: usize = 256;
-const CHAPTER_SOURCE_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
-const CHAPTER_SOURCE_CACHE_MAX: usize = 16;
-const INSPECTION_CACHE_TTL: Duration = Duration::from_secs(90);
-const INSPECTION_CACHE_MAX: usize = 128;
+pub const SIGNED_PREVIEW_AUDIO_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+pub const PREVIEW_AUDIO_CACHE_MAX: usize = 64;
+pub const DIRECT_YOUTUBE_FORMAT_MISS_TTL: Duration = Duration::from_secs(300);
+pub const PLAYBACK_EXTRACTION_PROFILE: &str = "playback-metadata-v1-managed-mweb-progressive";
+pub const PLAYBACK_PROFILE_COOLDOWN: Duration = Duration::from_secs(5 * 60);
+pub const PLAYBACK_PROFILE_COOLDOWN_MAX: usize = 256;
+pub const CHAPTER_SOURCE_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+pub const CHAPTER_SOURCE_CACHE_MAX: usize = 16;
+pub const INSPECTION_CACHE_TTL: Duration = Duration::from_secs(90);
+pub const INSPECTION_CACHE_MAX: usize = 128;
 
-fn playback_access_probe_timeout(remaining: Duration) -> Duration {
+pub fn playback_access_probe_timeout(remaining: Duration) -> Duration {
     PLAYBACK_ACCESS_PROBE_TIMEOUT.min(remaining)
 }
 
@@ -807,18 +811,19 @@ mod playback_access_probe_timeout_tests {
         );
     }
 }
-const INSPECTION_PROFILE: &str = "acquisition-inspect-v3-youtube-support";
-const PREVIEW_AUDIO_FORMAT_SELECTOR: &str = "bestaudio[ext=m4a][protocol^=http][protocol!*=dash]/bestaudio[protocol^=http][protocol!*=dash]/bestaudio";
-const PREVIEW_AUDIO_ALTERNATE_FORMAT_SELECTOR: &str = "bestaudio[ext=webm][protocol^=http][protocol!*=dash]/bestaudio[ext=m4a][protocol^=http][protocol!*=dash]/bestaudio[protocol^=http][protocol!*=dash]/bestaudio";
-const PREVIEW_AUDIO_YOUTUBE_FORMAT_SELECTOR: &str = "bestaudio[ext=m4a][protocol^=http][protocol!*=dash]/bestaudio[protocol^=http][protocol!*=dash]/bestaudio/worst[ext=mp4][acodec!=none][vcodec!=none][protocol^=http][protocol!*=dash]";
-const PREVIEW_AUDIO_YOUTUBE_ALTERNATE_FORMAT_SELECTOR: &str = "bestaudio[ext=webm][protocol^=http][protocol!*=dash]/bestaudio[ext=m4a][protocol^=http][protocol!*=dash]/bestaudio[protocol^=http][protocol!*=dash]/bestaudio/worst[ext=mp4][acodec!=none][vcodec!=none][protocol^=http][protocol!*=dash]";
+pub const INSPECTION_PROFILE: &str = "acquisition-inspect-v3-youtube-support";
+pub const PREVIEW_AUDIO_FORMAT_SELECTOR: &str = "bestaudio[ext=m4a][protocol^=http][protocol!*=dash]/bestaudio[protocol^=http][protocol!*=dash]/bestaudio";
+pub const PREVIEW_AUDIO_ALTERNATE_FORMAT_SELECTOR: &str = "bestaudio[ext=webm][protocol^=http][protocol!*=dash]/bestaudio[ext=m4a][protocol^=http][protocol!*=dash]/bestaudio[protocol^=http][protocol!*=dash]/bestaudio";
+pub const PREVIEW_AUDIO_YOUTUBE_FORMAT_SELECTOR: &str = "bestaudio[ext=m4a][protocol^=http][protocol!*=dash]/bestaudio[protocol^=http][protocol!*=dash]/bestaudio/worst[ext=mp4][acodec!=none][vcodec!=none][protocol^=http][protocol!*=dash]";
+pub const PREVIEW_AUDIO_YOUTUBE_ALTERNATE_FORMAT_SELECTOR: &str = "bestaudio[ext=webm][protocol^=http][protocol!*=dash]/bestaudio[ext=m4a][protocol^=http][protocol!*=dash]/bestaudio[protocol^=http][protocol!*=dash]/bestaudio/worst[ext=mp4][acodec!=none][vcodec!=none][protocol^=http][protocol!*=dash]";
 /// Small AAC representation used only for background album waveform evidence.
 /// Normal playback continues to use the higher-quality selectors above.
-const ALBUM_EVIDENCE_AUDIO_SELECTOR: &str = "worstaudio[ext=m4a][protocol^=http][protocol!*=dash]";
-const MAX_PREVIEW_FILE_SIZE: u64 = 16 * 1024 * 1024 * 1024;
-const PREVIEW_TAIL_PROBE_THRESHOLD: u64 = 1024 * 1024;
+pub const ALBUM_EVIDENCE_AUDIO_SELECTOR: &str =
+    "worstaudio[ext=m4a][protocol^=http][protocol!*=dash]";
+pub const MAX_PREVIEW_FILE_SIZE: u64 = 16 * 1024 * 1024 * 1024;
+pub const PREVIEW_TAIL_PROBE_THRESHOLD: u64 = 1024 * 1024;
 
-pub(crate) fn album_evidence_audio_diagnostic(code: &'static str, audio: &PreviewAudio) -> Value {
+pub fn album_evidence_audio_diagnostic(code: &'static str, audio: &PreviewAudio) -> Value {
     let safe_format_id = audio.selected_format_id.as_deref().filter(|value| {
         !value.is_empty()
             && value.len() <= 24
@@ -842,7 +847,7 @@ pub(crate) fn album_evidence_audio_diagnostic(code: &'static str, audio: &Previe
     })
 }
 
-fn album_evidence_access_failure_code(error: &str) -> (&'static str, Option<u16>) {
+pub fn album_evidence_access_failure_code(error: &str) -> (&'static str, Option<u16>) {
     if let Some(status) = error
         .strip_prefix("Audio source denied stream access (HTTP ")
         .and_then(|value| value.strip_suffix(')'))
@@ -868,7 +873,7 @@ fn album_evidence_access_failure_code(error: &str) -> (&'static str, Option<u16>
     (code, None)
 }
 
-pub(crate) fn album_evidence_access_diagnostic(
+pub fn album_evidence_access_diagnostic(
     code: &'static str,
     error: &str,
     audio: &PreviewAudio,
@@ -910,7 +915,7 @@ pub trait AcquisitionProvider: Send + Sync {
     ) -> Result<DownloadJob, String>;
 }
 
-pub(crate) fn base_args(settings: &Settings) -> Vec<String> {
+pub fn base_args(settings: &Settings) -> Vec<String> {
     let mut args = vec![
         "--ignore-config",
         "--no-plugin-dirs",
@@ -949,12 +954,12 @@ pub(crate) fn base_args(settings: &Settings) -> Vec<String> {
     args
 }
 
-pub(crate) fn uses_managed_ytdlp(configured: &str) -> bool {
+pub fn uses_managed_ytdlp(configured: &str) -> bool {
     let configured = configured.trim();
     configured.is_empty() || configured == "yt-dlp" || configured.starts_with("bundled:")
 }
 
-pub(crate) async fn youtube_caption_metadata(
+pub async fn youtube_caption_metadata(
     video_id: &str,
     settings: &Settings,
 ) -> Result<Value, String> {
@@ -991,20 +996,20 @@ pub(crate) async fn youtube_caption_metadata(
     Ok(info)
 }
 
-async fn add_youtube_support_args(
+pub async fn add_youtube_support_args(
     args: &mut Vec<String>,
     provider: &str,
     settings: &Settings,
     playback: Option<(
         tokio::time::Instant,
         watch::Receiver<bool>,
-        Option<crate::playback_sources::SourceTrace>,
+        Option<crate::trace_sink::TraceHandle>,
     )>,
-) -> Result<(bool, Option<crate::youtube_support::ProviderInvocation>), String> {
+) -> Result<(bool, Option<crate::managed_youtube::ProviderInvocation>), String> {
     if provider != "youtube" || !uses_managed_ytdlp(&settings.yt_dlp_path) {
         return Ok((false, None));
     }
-    if let Some(manager) = crate::youtube_support::global() {
+    if let Some(manager) = crate::managed_youtube::global() {
         match managed_provider_action(
             manager.provider_assets_incomplete(),
             system_ytdlp().is_file(),
@@ -1026,14 +1031,14 @@ async fn add_youtube_support_args(
         } else {
             manager.provider_invocation().await?
         };
-        let installed = !invocation.args.is_empty();
-        append_managed_youtube_provider_args(args, invocation.args.clone());
+        let installed = !invocation.args().is_empty();
+        append_managed_youtube_provider_args(args, invocation.args().to_vec());
         return Ok((installed, Some(invocation)));
     }
     Ok((false, None))
 }
 
-fn should_force_managed_mweb(
+pub fn should_force_managed_mweb(
     provider: &str,
     configured_ytdlp: &str,
     managed_provider_args_installed: bool,
@@ -1041,7 +1046,7 @@ fn should_force_managed_mweb(
     provider == "youtube" && uses_managed_ytdlp(configured_ytdlp) && managed_provider_args_installed
 }
 
-fn should_force_managed_mweb_for_extraction(
+pub fn should_force_managed_mweb_for_extraction(
     provider: &str,
     configured_ytdlp: &str,
     managed_provider_args_installed: bool,
@@ -1052,13 +1057,13 @@ fn should_force_managed_mweb_for_extraction(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ManagedProviderAction {
+pub enum ManagedProviderAction {
     Managed,
     SystemFallback,
     Unavailable,
 }
 
-fn managed_provider_action(incomplete: bool, system_available: bool) -> ManagedProviderAction {
+pub fn managed_provider_action(incomplete: bool, system_available: bool) -> ManagedProviderAction {
     match (incomplete, system_available) {
         (true, true) => ManagedProviderAction::SystemFallback,
         (true, false) => ManagedProviderAction::Unavailable,
@@ -1066,13 +1071,13 @@ fn managed_provider_action(incomplete: bool, system_available: bool) -> ManagedP
     }
 }
 
-fn system_ytdlp() -> std::path::PathBuf {
+pub fn system_ytdlp() -> std::path::PathBuf {
     crate::tools::executable("system:yt-dlp", "yt-dlp")
 }
 
-fn yt_dlp_executable(settings: &Settings) -> std::path::PathBuf {
+pub fn yt_dlp_executable(settings: &Settings) -> std::path::PathBuf {
     if uses_managed_ytdlp(&settings.yt_dlp_path) {
-        if let Some(manager) = crate::youtube_support::global() {
+        if let Some(manager) = crate::managed_youtube::global() {
             return choose_managed_ytdlp(
                 manager.active_executable(),
                 manager.provider_assets_incomplete(),
@@ -1083,7 +1088,7 @@ fn yt_dlp_executable(settings: &Settings) -> std::path::PathBuf {
     crate::tools::executable(&settings.yt_dlp_path, "yt-dlp")
 }
 
-fn choose_managed_ytdlp(
+pub fn choose_managed_ytdlp(
     active: std::path::PathBuf,
     provider_incomplete: bool,
     system: std::path::PathBuf,
@@ -1095,7 +1100,7 @@ fn choose_managed_ytdlp(
     }
 }
 
-fn append_managed_youtube_provider_args(
+pub fn append_managed_youtube_provider_args(
     args: &mut Vec<String>,
     provider_args: Vec<std::ffi::OsString>,
 ) {
@@ -1115,7 +1120,7 @@ fn append_managed_youtube_provider_args(
     );
 }
 
-fn ffmpeg_location(configured: &str) -> Option<String> {
+pub fn ffmpeg_location(configured: &str) -> Option<String> {
     // yt-dlp's --ffmpeg-location checks filesystem existence, unlike Command's PATH lookup.
     // Passing the default bare "ffmpeg" incorrectly disables an installed PATH executable.
     if matches!(configured, "ffmpeg" | "ffmpeg.exe") {
@@ -1143,7 +1148,7 @@ fn ffmpeg_location(configured: &str) -> Option<String> {
     Some(configured.into())
 }
 
-fn is_preserved_source(asset: &LocalAsset, candidate: &Candidate) -> bool {
+pub fn is_preserved_source(asset: &LocalAsset, candidate: &Candidate) -> bool {
     let same_source = if candidate.provider == "slskd" {
         asset.track.provenance["acquisition"]["id"].as_str() == Some(candidate.id.as_str())
     } else {
@@ -1159,7 +1164,7 @@ fn is_preserved_source(asset: &LocalAsset, candidate: &Candidate) -> bool {
 /// Prefer an exact-source asset already attached to the requested catalog
 /// recording. Only fall back to a source-bound asset on another recording;
 /// that path remains subject to the stricter identifier-based reuse check.
-fn select_preserved_source_asset(
+pub fn select_preserved_source_asset(
     mut assets: Vec<LocalAsset>,
     requested_recording_id: &str,
     candidate: &Candidate,
@@ -1179,7 +1184,7 @@ fn select_preserved_source_asset(
 /// A previously acquired source can seed a distinct managed copy only when
 /// its stored locator is still exactly the selected locator and current shared
 /// recording evidence binds that source to the requested catalog track.
-fn preserved_source_reuse_assessment(
+pub fn preserved_source_reuse_assessment(
     store: &Store,
     requested: &Track,
     existing: &LocalAsset,
@@ -1253,7 +1258,7 @@ fn preserved_source_reuse_assessment(
     Some(assessment)
 }
 
-fn preserved_source_reuse_track(
+pub fn preserved_source_reuse_track(
     requested: &Track,
     existing: &LocalAsset,
     candidate: &Candidate,
@@ -1280,28 +1285,26 @@ fn preserved_source_reuse_track(
     Ok(track)
 }
 
-pub(crate) use burrata_providers::net_safety::is_public_ip;
+pub use crate::net_safety::is_public_ip;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "playback_test_transport.rs"]
-pub(crate) mod playback_test_transport;
+pub mod playback_test_transport;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 tokio::task_local! {
     static PLAYBACK_TEST_PUBLIC_DNS: bool;
 }
 
 /// Scope fake-extractor resolver tests to deterministic public DNS without
 /// modifying production URL validation, DNS filtering, pinning, or HTTP probes.
-#[cfg(test)]
-pub(crate) async fn with_playback_test_public_addresses<F: std::future::Future>(
-    future: F,
-) -> F::Output {
+#[cfg(any(test, feature = "test-support"))]
+pub async fn with_playback_test_public_addresses<F: std::future::Future>(future: F) -> F::Output {
     PLAYBACK_TEST_PUBLIC_DNS.scope(true, future).await
 }
 
-pub(crate) async fn public_addresses(url: &url::Url) -> Result<Vec<std::net::SocketAddr>, String> {
-    #[cfg(test)]
+pub async fn public_addresses(url: &url::Url) -> Result<Vec<std::net::SocketAddr>, String> {
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(address) = playback_test_transport::fixture_address(url)
         .or_else(|| playback_test_transport::reference_address(url))
     {
@@ -1310,17 +1313,17 @@ pub(crate) async fn public_addresses(url: &url::Url) -> Result<Vec<std::net::Soc
         }
         return Ok(vec![address]);
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if PLAYBACK_TEST_PUBLIC_DNS
         .try_with(|enabled| *enabled)
         .unwrap_or(false)
     {
         return Ok(vec![std::net::SocketAddr::from(([8, 8, 8, 8], 443))]);
     }
-    burrata_providers::net_safety::resolve_public_addresses(url).await
+    crate::net_safety::resolve_public_addresses(url).await
 }
 
-async fn run_playback_stage<T, Fut>(
+pub async fn run_playback_stage<T, Fut>(
     cancel: watch::Receiver<bool>,
     deadline: tokio::time::Instant,
     timeout_message: &'static str,
@@ -1337,7 +1340,7 @@ where
     }
     tokio::select! {
         biased;
-        _ = crate::playback_sources::wait_for_cancellation(cancel) => Err("Cancelled".into()),
+        _ = crate::playback_util::wait_for_cancellation(cancel) => Err("Cancelled".into()),
         _ = tokio::time::sleep_until(deadline) => Err(timeout_message.into()),
         result = stage => result,
     }
@@ -1347,7 +1350,7 @@ where
 /// deadline/cancellation can drop run_tool_until without polling its select.
 /// Keep the leader unreaped until pipe processing is complete so its PID cannot
 /// be recycled while this guard may still need to signal the process group.
-struct ToolProcess {
+pub struct ToolProcess {
     child: Option<Child>,
     temp_dir: Option<tempfile::TempDir>,
 }
@@ -1424,7 +1427,7 @@ impl Drop for ToolProcess {
     }
 }
 
-struct ToolPipeTasks(Vec<tokio::task::JoinHandle<()>>);
+pub struct ToolPipeTasks(Vec<tokio::task::JoinHandle<()>>);
 impl Drop for ToolPipeTasks {
     fn drop(&mut self) {
         for task in &self.0 {
@@ -1433,7 +1436,7 @@ impl Drop for ToolPipeTasks {
     }
 }
 
-async fn terminate(child: &mut Child) {
+pub async fn terminate(child: &mut Child) {
     if let Some(pid) = child.id() {
         #[cfg(unix)]
         unsafe {
@@ -1453,7 +1456,7 @@ async fn terminate(child: &mut Child) {
     let _ = child.wait().await;
 }
 
-async fn pump<R: tokio::io::AsyncRead + Unpin>(
+pub async fn pump<R: tokio::io::AsyncRead + Unpin>(
     reader: R,
     stdout: bool,
     tx: mpsc::Sender<(bool, String)>,
@@ -1467,7 +1470,7 @@ async fn pump<R: tokio::io::AsyncRead + Unpin>(
 }
 
 #[cfg(unix)]
-async fn wait_for_tool_spawn_retry(
+pub async fn wait_for_tool_spawn_retry(
     cancel: &mut watch::Receiver<bool>,
     wake_at: tokio::time::Instant,
 ) -> Result<(), String> {
@@ -1494,7 +1497,7 @@ async fn wait_for_tool_spawn_retry(
     }
 }
 
-async fn run_tool<F: FnMut(&str)>(
+pub async fn run_tool<F: FnMut(&str)>(
     settings: &Settings,
     args: Vec<String>,
     mut cancel: watch::Receiver<bool>,
@@ -1513,18 +1516,19 @@ async fn run_tool<F: FnMut(&str)>(
 
 // The bundled helper unpacks a private runtime before executing. Keep enough
 // room for the extraction and its temporary files before choosing a volume.
-const MANAGED_HELPER_TEMP_HEADROOM: u64 = 128 * 1024 * 1024;
-const HELPER_TEMP_NO_SPACE: &str = "Not enough free space for audio extraction temporary storage";
+pub const MANAGED_HELPER_TEMP_HEADROOM: u64 = 128 * 1024 * 1024;
+pub const HELPER_TEMP_NO_SPACE: &str =
+    "Not enough free space for audio extraction temporary storage";
 
-pub(crate) fn owned_helper_temp_dir(root: Option<&Path>) -> Result<tempfile::TempDir, String> {
+pub fn owned_helper_temp_dir(root: Option<&Path>) -> Result<tempfile::TempDir, String> {
     helper_temp_dir_with(root, &std::env::temp_dir(), helper_free_bytes)
 }
 
 #[cfg(unix)]
-use crate::backup_manager::free_bytes_available as helper_free_bytes;
+use crate::playback_util::free_bytes_available as helper_free_bytes;
 
 #[cfg(windows)]
-fn helper_free_bytes(path: &Path) -> Option<u64> {
+pub fn helper_free_bytes(path: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
@@ -1547,11 +1551,11 @@ fn helper_free_bytes(path: &Path) -> Option<u64> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn helper_free_bytes(_: &Path) -> Option<u64> {
+pub fn helper_free_bytes(_: &Path) -> Option<u64> {
     None
 }
 
-fn helper_temp_dir_with(
+pub fn helper_temp_dir_with(
     root: Option<&Path>,
     system_temp: &Path,
     free_bytes: impl Fn(&Path) -> Option<u64>,
@@ -1615,7 +1619,7 @@ fn helper_temp_dir_with(
     create(system_temp).map_err(|_| HELPER_TEMP_NO_SPACE.into())
 }
 
-fn prepare_managed_helper_root(root: &Path) -> std::io::Result<()> {
+pub fn prepare_managed_helper_root(root: &Path) -> std::io::Result<()> {
     let parent = root
         .parent()
         .ok_or_else(|| std::io::Error::other("Invalid yt-dlp storage temporary directory root"))?;
@@ -1654,14 +1658,14 @@ fn prepare_managed_helper_root(root: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-async fn run_tool_until<F: FnMut(&str)>(
+pub async fn run_tool_until<F: FnMut(&str)>(
     settings: &Settings,
     args: Vec<String>,
     cancel: watch::Receiver<bool>,
     deadline: tokio::time::Instant,
     on_line: F,
 ) -> Result<String, String> {
-    let managed_root = crate::youtube_support::global().map(|manager| manager.helper_temp_root());
+    let managed_root = crate::managed_youtube::global().map(|manager| manager.helper_temp_root());
     run_tool_until_with_temp_root(
         settings,
         args,
@@ -1673,7 +1677,7 @@ async fn run_tool_until<F: FnMut(&str)>(
     .await
 }
 
-async fn run_tool_until_with_temp_root<F: FnMut(&str)>(
+pub async fn run_tool_until_with_temp_root<F: FnMut(&str)>(
     settings: &Settings,
     args: Vec<String>,
     cancel: watch::Receiver<bool>,
@@ -1693,7 +1697,7 @@ async fn run_tool_until_with_temp_root<F: FnMut(&str)>(
     .await
 }
 
-async fn run_owned_tool<F: FnMut(&str)>(
+pub async fn run_owned_tool<F: FnMut(&str)>(
     settings: &Settings,
     args: Vec<String>,
     mut cancel: watch::Receiver<bool>,
@@ -1844,19 +1848,19 @@ async fn run_owned_tool<F: FnMut(&str)>(
     result
 }
 
-const DESCRIPTION_TIMEOUT: Duration = Duration::from_millis(2500);
-const DESCRIPTION_TEXT_LIMIT: usize = 16 * 1024;
+pub const DESCRIPTION_TIMEOUT: Duration = Duration::from_millis(2500);
+pub const DESCRIPTION_TEXT_LIMIT: usize = 16 * 1024;
 // JSON can encode each allowed text byte as six bytes, plus the fixed envelope.
-const DESCRIPTION_METADATA_LIMIT: u64 = 6 * DESCRIPTION_TEXT_LIMIT as u64 + 1024;
-const DESCRIPTION_VIDEO_PRINT: &str =
+pub const DESCRIPTION_METADATA_LIMIT: u64 = 6 * DESCRIPTION_TEXT_LIMIT as u64 + 1024;
+pub const DESCRIPTION_VIDEO_PRINT: &str =
     r#"video:["video",%(.{id,_type,extractor,playlist_index,description})j]"#;
-const DESCRIPTION_PLAYLIST_FRAME: &str = r#"["playlist"]"#;
-const DESCRIPTION_PLAYLIST_PRINT: &str = r#"playlist:["playlist"]"#;
-const TOOL_DEADLINE: &str = "yt-dlp operation timed out";
-const TOOL_CANCELLED: &str = "Cancelled";
-const TOOL_OVERSIZED: &str = "yt-dlp response exceeded size limit";
+pub const DESCRIPTION_PLAYLIST_FRAME: &str = r#"["playlist"]"#;
+pub const DESCRIPTION_PLAYLIST_PRINT: &str = r#"playlist:["playlist"]"#;
+pub const TOOL_DEADLINE: &str = "yt-dlp operation timed out";
+pub const TOOL_CANCELLED: &str = "Cancelled";
+pub const TOOL_OVERSIZED: &str = "yt-dlp response exceeded size limit";
 
-async fn read_bounded_metadata(
+pub async fn read_bounded_metadata(
     child: &mut ToolProcess,
     mut cancel: watch::Receiver<bool>,
     deadline: tokio::time::Instant,
@@ -1893,7 +1897,7 @@ async fn read_bounded_metadata(
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
-pub(crate) enum YoutubeVideoDescription {
+pub enum YoutubeVideoDescription {
     Available { text: String },
     Missing,
     Timeout,
@@ -1907,7 +1911,7 @@ pub(crate) enum YoutubeVideoDescription {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct YoutubeDescriptionMetadata {
+pub struct YoutubeDescriptionMetadata {
     id: String,
     extractor: String,
     #[serde(rename = "_type")]
@@ -1916,7 +1920,7 @@ struct YoutubeDescriptionMetadata {
     description: Option<String>,
 }
 
-fn append_youtube_description_args(args: &mut Vec<String>, locator: String) {
+pub fn append_youtube_description_args(args: &mut Vec<String>, locator: String) {
     args.extend([
         "--no-warnings".into(),
         "--simulate".into(),
@@ -1931,7 +1935,7 @@ fn append_youtube_description_args(args: &mut Vec<String>, locator: String) {
     ]);
 }
 
-fn project_youtube_description(video_id: &str, raw: &str) -> YoutubeVideoDescription {
+pub fn project_youtube_description(video_id: &str, raw: &str) -> YoutubeVideoDescription {
     use YoutubeVideoDescription::*;
     if raw.len() as u64 > DESCRIPTION_METADATA_LIMIT {
         return Oversized;
@@ -1960,7 +1964,7 @@ fn project_youtube_description(video_id: &str, raw: &str) -> YoutubeVideoDescrip
     }
 }
 
-pub(crate) async fn read_youtube_video_description(
+pub async fn read_youtube_video_description(
     video_id: &str,
     settings: &Settings,
     mut cancel: watch::Receiver<bool>,
@@ -2005,7 +2009,7 @@ pub(crate) async fn read_youtube_video_description(
         };
     };
     append_youtube_description_args(&mut args, locator);
-    let root = crate::youtube_support::global().map(|manager| manager.helper_temp_root());
+    let root = crate::managed_youtube::global().map(|manager| manager.helper_temp_root());
     let raw = run_owned_tool(
         settings,
         args,
@@ -2028,13 +2032,13 @@ pub(crate) async fn read_youtube_video_description(
     }
 }
 
-fn idle_cancel() -> (watch::Sender<bool>, watch::Receiver<bool>) {
+pub fn idle_cancel() -> (watch::Sender<bool>, watch::Receiver<bool>) {
     watch::channel(false)
 }
 
 /// Resolve the bounded flat-playlist entries from YouTube's per-video Mix
 /// (`RD<video-id>`). It never requests audio formats or downloads media.
-pub(crate) async fn fetch_youtube_mix_entries(
+pub async fn fetch_youtube_mix_entries(
     seed_url: &str,
     settings: &Settings,
     recommendation_limit: usize,
@@ -2071,10 +2075,10 @@ pub(crate) async fn fetch_youtube_mix_entries(
 }
 
 /// App-side yt-dlp implementation of the providers song-radio Mix reader.
-pub(crate) struct YtDlpMixSource;
+pub struct YtDlpMixSource;
 
 #[async_trait::async_trait]
-impl burrata_providers::radio::YoutubeMixSource for YtDlpMixSource {
+impl crate::radio::YoutubeMixSource for YtDlpMixSource {
     async fn mix_entries(
         &self,
         seed_url: &str,
@@ -2089,7 +2093,7 @@ impl burrata_providers::radio::YoutubeMixSource for YtDlpMixSource {
 /// process, temporary directory, output cap, and drop-time process-group
 /// cleanup used by other acquisition reads. Dropping this future cancels the
 /// child before its private temporary directory is removed.
-pub(crate) async fn fetch_public_youtube_listing(
+pub async fn fetch_public_youtube_listing(
     settings: &Settings,
     args: Vec<String>,
     timeout: Duration,
@@ -2101,7 +2105,7 @@ pub(crate) async fn fetch_public_youtube_listing(
     run_tool(settings, args, cancel, timeout, |_| {}).await
 }
 
-fn candidate_from_json(info: &Value, provider: &str) -> Candidate {
+pub fn candidate_from_json(info: &Value, provider: &str) -> Candidate {
     let id = info["id"]
         .as_str()
         .map(str::trim)
@@ -2294,7 +2298,7 @@ fn candidate_from_json(info: &Value, provider: &str) -> Candidate {
     }
 }
 
-fn parse_source_chapters(info: &Value) -> Option<Vec<Chapter>> {
+pub fn parse_source_chapters(info: &Value) -> Option<Vec<Chapter>> {
     info["chapters"]
         .as_array()
         .map(|items| {
@@ -2346,7 +2350,7 @@ pub async fn find_candidates(
     .await
 }
 
-async fn find_candidates_with_cancel(
+pub async fn find_candidates_with_cancel(
     track: &Track,
     provider_ids: &[String],
     settings: &Settings,
@@ -2366,14 +2370,14 @@ async fn find_candidates_with_cancel(
     .await
 }
 
-async fn find_candidates_with_cancel_until(
+pub async fn find_candidates_with_cancel_until(
     track: &Track,
     provider_ids: &[String],
     settings: &Settings,
     cancel: watch::Receiver<bool>,
     result_limit: usize,
     per_provider_timeout: Duration,
-    shared_deadline: Option<crate::playback_sources::PlaybackDeadline>,
+    shared_deadline: Option<crate::playback_util::PlaybackDeadline>,
 ) -> Result<Vec<Candidate>, String> {
     find_candidates_with_cancel_until_alias(
         track,
@@ -2388,14 +2392,14 @@ async fn find_candidates_with_cancel_until(
     .await
 }
 
-async fn find_candidates_with_cancel_until_alias(
+pub async fn find_candidates_with_cancel_until_alias(
     track: &Track,
     provider_ids: &[String],
     settings: &Settings,
     cancel: watch::Receiver<bool>,
     result_limit: usize,
     per_provider_timeout: Duration,
-    shared_deadline: Option<crate::playback_sources::PlaybackDeadline>,
+    shared_deadline: Option<crate::playback_util::PlaybackDeadline>,
     alternate_artist: Option<String>,
 ) -> Result<Vec<Candidate>, String> {
     find_candidates_with_cancel_until_alias_detailed(
@@ -2413,14 +2417,14 @@ async fn find_candidates_with_cancel_until_alias(
     .map(|(candidates, _complete)| candidates)
 }
 
-async fn find_candidates_with_cancel_until_alias_detailed(
+pub async fn find_candidates_with_cancel_until_alias_detailed(
     track: &Track,
     provider_ids: &[String],
     settings: &Settings,
     cancel: watch::Receiver<bool>,
     result_limit: usize,
     per_provider_timeout: Duration,
-    shared_deadline: Option<crate::playback_sources::PlaybackDeadline>,
+    shared_deadline: Option<crate::playback_util::PlaybackDeadline>,
     alternate_artist: Option<String>,
     provider_query_cache: Option<&CandidateSearchCache>,
 ) -> Result<(Vec<Candidate>, bool), String> {
@@ -2439,17 +2443,17 @@ async fn find_candidates_with_cancel_until_alias_detailed(
     .await
 }
 
-async fn find_candidates_with_cancel_until_alias_detailed_traced(
+pub async fn find_candidates_with_cancel_until_alias_detailed_traced(
     track: &Track,
     provider_ids: &[String],
     settings: &Settings,
     cancel: watch::Receiver<bool>,
     result_limit: usize,
     per_provider_timeout: Duration,
-    shared_deadline: Option<crate::playback_sources::PlaybackDeadline>,
+    shared_deadline: Option<crate::playback_util::PlaybackDeadline>,
     alternate_artist: Option<String>,
     provider_query_cache: Option<&CandidateSearchCache>,
-    trace: Option<crate::playback_sources::SourceTrace>,
+    trace: Option<crate::trace_sink::TraceHandle>,
 ) -> Result<(Vec<Candidate>, bool), String> {
     if let Some(candidate) = track
         .provenance
@@ -2526,7 +2530,7 @@ async fn find_candidates_with_cancel_until_alias_detailed_traced(
 /// imported playlist row hide alternative provider results. Explicit audio
 /// search tracks keep their captured candidate; other catalog rows search by
 /// recording identity and let playback's strict matcher decide.
-fn track_for_playback_source_search(track: &Track) -> Track {
+pub fn track_for_playback_source_search(track: &Track) -> Track {
     let mut search_track = crate::matching::ephemeral_playback_identity(track).into_owned();
     if search_track.provenance["sourceKind"].as_str() != Some("audioSearch") {
         if let Some(provenance) = search_track.provenance.as_object_mut() {
@@ -2539,7 +2543,7 @@ fn track_for_playback_source_search(track: &Track) -> Track {
 /// Recovery discovery may ignore the originally embedded audio-search result
 /// after that exact candidate failed. Keep the rest of the track provenance
 /// and metadata intact for the normal recording matcher.
-fn track_for_failed_audio_candidate_search(track: &Track) -> Track {
+pub fn track_for_failed_audio_candidate_search(track: &Track) -> Track {
     let mut search_track = track_for_playback_source_search(track);
     if let Some(provenance) = search_track.provenance.as_object_mut() {
         provenance.remove("audioCandidate");
@@ -2549,7 +2553,7 @@ fn track_for_failed_audio_candidate_search(track: &Track) -> Track {
 
 /// Monochrome uses a canonical query plus at most the first exact cached alias,
 /// matching the existing two-query bound used by YouTube and SoundCloud.
-fn monochrome_search_tracks(track: &Track, alternate_artist: Option<&str>) -> Vec<Track> {
+pub fn monochrome_search_tracks(track: &Track, alternate_artist: Option<&str>) -> Vec<Track> {
     let mut tracks = vec![track.clone()];
     if let Some(artist) = alternate_artist.map(str::trim).filter(|artist| {
         !artist.is_empty()
@@ -2566,7 +2570,7 @@ fn monochrome_search_tracks(track: &Track, alternate_artist: Option<&str>) -> Ve
 /// helper selection and interactive/discovery search keep their existing path.
 /// The environment override permits immediate rollback without changing tags,
 /// provider preferences, cached identity or the extractor/access verifier.
-fn native_youtube_playback_search_enabled(
+pub fn native_youtube_playback_search_enabled(
     provider: &str,
     helper: &str,
     has_playback_deadline: bool,
@@ -2578,7 +2582,7 @@ fn native_youtube_playback_search_enabled(
         && matches!(runtime_override, None | Some("1"))
 }
 
-fn playback_provider_query_cache_key(
+pub fn playback_provider_query_cache_key(
     provider: &str,
     prefix: &str,
     query: &str,
@@ -2597,7 +2601,7 @@ fn playback_provider_query_cache_key(
         } else {
             "ytdlp-ignored-config-v1"
         },
-        crate::youtube_support::active_executable().to_string_lossy(),
+        crate::managed_youtube::active_executable().to_string_lossy(),
         settings.yt_dlp_path,
         settings.js_runtime_path,
         // The current playback discovery adapters deliberately use anonymous
@@ -2608,7 +2612,7 @@ fn playback_provider_query_cache_key(
     .to_string()
 }
 
-fn youtube_music_playback_query_cache_key(query: &str, result_limit: usize) -> String {
+pub fn youtube_music_playback_query_cache_key(query: &str, result_limit: usize) -> String {
     serde_json::json!([
         "playback-provider-query-v1",
         "youtube_music",
@@ -2621,7 +2625,7 @@ fn youtube_music_playback_query_cache_key(query: &str, result_limit: usize) -> S
     .to_string()
 }
 
-fn monochrome_playback_query_cache_key(profile: &str, query: &str) -> String {
+pub fn monochrome_playback_query_cache_key(profile: &str, query: &str) -> String {
     serde_json::json!([
         "playback-provider-query-v1",
         "monochrome",
@@ -2633,20 +2637,20 @@ fn monochrome_playback_query_cache_key(profile: &str, query: &str) -> String {
     .to_string()
 }
 
-const SOUNDCLOUD_PLAYBACK_SEARCH_CAP: Duration = Duration::from_secs(3);
+pub const SOUNDCLOUD_PLAYBACK_SEARCH_CAP: Duration = Duration::from_secs(3);
 
-async fn search_provider_candidates(
+pub async fn search_provider_candidates(
     provider: &str,
     track: &Track,
     settings: &Settings,
     cancel: watch::Receiver<bool>,
     result_limit: usize,
     per_provider_timeout: Duration,
-    shared_deadline: Option<crate::playback_sources::PlaybackDeadline>,
+    shared_deadline: Option<crate::playback_util::PlaybackDeadline>,
     alternate_artist: Option<String>,
     provider_query_cache: Option<&CandidateSearchCache>,
     canonical_only: bool,
-    trace: Option<crate::playback_sources::SourceTrace>,
+    trace: Option<crate::trace_sink::TraceHandle>,
 ) -> (Vec<Candidate>, Vec<String>) {
     let per_provider_timeout = trace
         .as_ref()
@@ -2669,13 +2673,15 @@ async fn search_provider_candidates(
     };
     let alternate_titles = trace
         .as_ref()
-        .map_or(&[][..], |trace| trace.verified_search_titles());
+        .map(|trace| trace.verified_search_titles())
+        .unwrap_or_default();
+    let alternate_titles = &alternate_titles[..];
     if provider == "bandcamp" {
         if !crate::bandcamp::playback_enabled() {
             return (vec![], vec!["Bandcamp playback is disabled".into()]);
         }
         let provider_deadline = tokio::time::Instant::now() + per_provider_timeout;
-        let deadline = crate::playback_sources::PlaybackDeadline::at(
+        let deadline = crate::playback_util::PlaybackDeadline::at(
             shared_deadline.map_or(provider_deadline, |shared| {
                 provider_deadline.min(shared.instant())
             }),
@@ -2714,7 +2720,7 @@ async fn search_provider_candidates(
         .collect::<Vec<_>>();
         let provider_deadline = tokio::time::Instant::now() + per_provider_timeout;
         let deadline = shared_deadline
-            .map(crate::playback_sources::PlaybackDeadline::instant)
+            .map(crate::playback_util::PlaybackDeadline::instant)
             .map_or(provider_deadline, |shared| shared.min(provider_deadline));
         let profile = match client.search_cache_profile() {
             Ok(profile) => profile,
@@ -2770,7 +2776,7 @@ async fn search_provider_candidates(
             } else {
                 tokio::select! {
                     biased;
-                    _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
+                    _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
                     result = load() => result,
                 }
             };
@@ -2901,7 +2907,7 @@ async fn search_provider_candidates(
                 let native = crate::youtube_web_search::search_candidates(
                     query,
                     cancel.clone(),
-                    crate::playback_sources::PlaybackDeadline::at(
+                    crate::playback_util::PlaybackDeadline::at(
                         shared_deadline.unwrap().cap(remaining),
                     ),
                 );
@@ -2976,7 +2982,7 @@ async fn search_provider_candidates(
                 }
                 for mut candidate in response.candidates {
                     if candidates.iter().any(|existing| {
-                        crate::playback_sources::same_candidate_search_row(existing, &candidate)
+                        crate::playback_util::same_candidate_search_row(existing, &candidate)
                     }) {
                         continue;
                     }
@@ -3016,7 +3022,7 @@ async fn search_provider_candidates(
 /// Normalize only the bare-video-ID form of a flat YouTube search result.
 /// An explicit URL must still be a permitted video URL bound to the same ID.
 /// This is retrieval parsing; recording/title/version/duration gates are unchanged.
-fn playback_youtube_search_url(candidate: &Candidate) -> Option<String> {
+pub fn playback_youtube_search_url(candidate: &Candidate) -> Option<String> {
     if candidate.provider != "youtube" {
         return None;
     }
@@ -3052,7 +3058,7 @@ fn playback_youtube_search_url(candidate: &Candidate) -> Option<String> {
     (actual_id == id).then(|| raw.to_owned())
 }
 
-fn metadata_text(value: &Value) -> Option<String> {
+pub fn metadata_text(value: &Value) -> Option<String> {
     let text = match value {
         Value::String(text) => Some(text.trim().to_owned()),
         Value::Array(values) => {
@@ -3075,7 +3081,7 @@ fn metadata_text(value: &Value) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-fn raw_search_track(candidate: Candidate, info: &Value) -> Track {
+pub fn raw_search_track(candidate: Candidate, info: &Value) -> Track {
     let provider_id = info["id"].as_str().unwrap_or_default().trim().to_owned();
     let provided_artist =
         metadata_text(&info["artists"]).or_else(|| metadata_text(&info["artist"]));
@@ -3148,7 +3154,7 @@ fn raw_search_track(candidate: Candidate, info: &Value) -> Track {
     track
 }
 
-fn exact_youtube_url_id(raw: &str) -> Option<String> {
+pub fn exact_youtube_url_id(raw: &str) -> Option<String> {
     let url = validate_source_url(raw, "youtube").ok()?;
     if url.fragment().is_some() {
         return None;
@@ -3177,7 +3183,7 @@ fn exact_youtube_url_id(raw: &str) -> Option<String> {
     .then_some(id)
 }
 
-fn youtube_search_results_url(query: &str) -> String {
+pub fn youtube_search_results_url(query: &str) -> String {
     let mut url = url::Url::parse("https://www.youtube.com/results")
         .expect("static YouTube results URL is valid");
     url.query_pairs_mut().append_pair("search_query", query);
@@ -3187,7 +3193,7 @@ fn youtube_search_results_url(query: &str) -> String {
 /// Return a canonical watch URL only when yt-dlp identified a real video URL.
 /// Search rows can also contain channel or playlist entries with unrelated IDs;
 /// those must not be turned into fabricated watch URLs.
-fn youtube_search_video_url(info: &Value, candidate: &Candidate) -> Option<String> {
+pub fn youtube_search_video_url(info: &Value, candidate: &Candidate) -> Option<String> {
     let raw_url = ["webpage_url", "original_url", "url"]
         .iter()
         .filter_map(|key| info[*key].as_str())
@@ -3197,7 +3203,7 @@ fn youtube_search_video_url(info: &Value, candidate: &Candidate) -> Option<Strin
         .then(|| format!("https://www.youtube.com/watch?v={video_id}"))
 }
 
-async fn search_audio_tracks_raw(
+pub async fn search_audio_tracks_raw(
     query: &str,
     provider_ids: &[String],
     settings: &Settings,
@@ -3272,7 +3278,7 @@ async fn search_audio_tracks_raw(
     }
 }
 
-async fn search_audio_tracks_page_raw(
+pub async fn search_audio_tracks_page_raw(
     query: &str,
     provider: &str,
     offset: usize,
@@ -3336,18 +3342,18 @@ async fn search_audio_tracks_page_raw(
     })
 }
 
-#[cfg(test)]
-fn playback_search_queries(track: &Track, alternate_artist: Option<&str>) -> Vec<String> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn playback_search_queries(track: &Track, alternate_artist: Option<&str>) -> Vec<String> {
     playback_search_queries_with_release_policy(track, alternate_artist, false)
 }
 
-fn flexible_other_release_search_enabled(settings: &Settings) -> bool {
+pub fn flexible_other_release_search_enabled(settings: &Settings) -> bool {
     settings.matching_level == crate::recording_match::MatchLevel::Flexible
         && settings.flexible_matching.allow_other_releases
 }
 
-#[cfg(test)]
-fn playback_music_catalog_queries(
+#[cfg(any(test, feature = "test-support"))]
+pub fn playback_music_catalog_queries(
     track: &Track,
     alternate_artist: Option<&str>,
     settings: &Settings,
@@ -3355,7 +3361,7 @@ fn playback_music_catalog_queries(
     playback_music_catalog_queries_with_title_alternatives(track, alternate_artist, &[], settings)
 }
 
-fn playback_music_catalog_queries_with_title_alternatives(
+pub fn playback_music_catalog_queries_with_title_alternatives(
     track: &Track,
     alternate_artist: Option<&str>,
     alternate_titles: &[String],
@@ -3380,8 +3386,8 @@ fn playback_music_catalog_queries_with_title_alternatives(
         .collect()
 }
 
-#[cfg(test)]
-fn playback_search_queries_with_release_policy(
+#[cfg(any(test, feature = "test-support"))]
+pub fn playback_search_queries_with_release_policy(
     track: &Track,
     alternate_artist: Option<&str>,
     allow_other_releases: bool,
@@ -3394,7 +3400,7 @@ fn playback_search_queries_with_release_policy(
     )
 }
 
-fn playback_search_queries_with_title_alternatives(
+pub fn playback_search_queries_with_title_alternatives(
     track: &Track,
     alternate_artist: Option<&str>,
     alternate_titles: &[String],
@@ -3438,11 +3444,11 @@ fn playback_search_queries_with_title_alternatives(
     queries
 }
 
-fn search_query(track: &Track, include_version: bool) -> String {
+pub fn search_query(track: &Track, include_version: bool) -> String {
     search_query_for_artist(track, &track.artist, include_version)
 }
 
-fn search_query_for_artist(track: &Track, artist: &str, include_version: bool) -> String {
+pub fn search_query_for_artist(track: &Track, artist: &str, include_version: bool) -> String {
     let mut parts = vec![
         matching::normalize(artist),
         matching::normalize(&track.title),
@@ -3464,14 +3470,14 @@ fn search_query_for_artist(track: &Track, artist: &str, include_version: bool) -
 }
 
 #[derive(Clone)]
-struct CachedCandidates {
+pub struct CachedCandidates {
     cached_at: Instant,
     candidates: Vec<Candidate>,
     estimated_bytes: usize,
 }
 
 #[derive(Clone)]
-struct CachedProviderQueryRows {
+pub struct CachedProviderQueryRows {
     cached_at: Instant,
     response: ProviderQueryResponse,
     estimated_bytes: usize,
@@ -3482,10 +3488,10 @@ struct CachedProviderQueryRows {
 // entry across a long session. JSON size is a cheap upper-level proxy for the
 // strings and values held by these models; the multiplier accounts for Rust
 // collection/value overhead and allocations.
-const CANDIDATE_CACHE_MAX_ESTIMATED_BYTES: usize = 32 * 1024 * 1024;
-const CANDIDATE_CACHE_ESTIMATE_MULTIPLIER: usize = 8;
+pub const CANDIDATE_CACHE_MAX_ESTIMATED_BYTES: usize = 32 * 1024 * 1024;
+pub const CANDIDATE_CACHE_ESTIMATE_MULTIPLIER: usize = 8;
 
-fn estimate_candidate_cache_bytes(candidates: &[Candidate]) -> usize {
+pub fn estimate_candidate_cache_bytes(candidates: &[Candidate]) -> usize {
     serde_json::to_vec(candidates)
         .map(|serialized| {
             serialized
@@ -3496,7 +3502,7 @@ fn estimate_candidate_cache_bytes(candidates: &[Candidate]) -> usize {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum ProviderQueryCompleteness {
+pub enum ProviderQueryCompleteness {
     /// A valid response page. Whether it filled the requested window is
     /// recorded separately; neither case proves the provider had no more rows.
     ReturnedPage {
@@ -3518,8 +3524,8 @@ impl ProviderQueryCompleteness {
     }
 }
 
-fn trace_provider_search_page(
-    trace: Option<&crate::playback_sources::SourceTrace>,
+pub fn trace_provider_search_page(
+    trace: Option<&crate::trace_sink::TraceHandle>,
     provider: &str,
     completeness: &ProviderQueryCompleteness,
 ) {
@@ -3544,27 +3550,27 @@ fn trace_provider_search_page(
 }
 
 #[derive(Clone, Debug)]
-struct ProviderQueryResponse {
+pub struct ProviderQueryResponse {
     candidates: Vec<Candidate>,
     completeness: ProviderQueryCompleteness,
 }
 
 #[derive(Clone)]
-struct CachedPreviewAudio {
+pub struct CachedPreviewAudio {
     cached_at: Instant,
     ttl: Duration,
     audio: PreviewAudio,
 }
 
 #[derive(Clone)]
-struct CachedTracks {
+pub struct CachedTracks {
     cached_at: Instant,
     tracks: Vec<Track>,
     entry_count: usize,
 }
 
 #[derive(Clone)]
-struct CachedChapterSource {
+pub struct CachedChapterSource {
     cached_at: Instant,
     path: PathBuf,
     cache_root: PathBuf,
@@ -3572,17 +3578,17 @@ struct CachedChapterSource {
 }
 
 #[derive(Default)]
-struct ChapterSourceCacheState {
+pub struct ChapterSourceCacheState {
     entries: HashMap<String, CachedChapterSource>,
     in_flight: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
 }
 
 #[derive(Default)]
-struct ChapterSourceCache {
+pub struct ChapterSourceCache {
     state: Mutex<ChapterSourceCacheState>,
 }
 
-struct ChapterSourceCacheGate {
+pub struct ChapterSourceCacheGate {
     cache: Arc<ChapterSourceCache>,
     key: String,
     gate: Arc<tokio::sync::Mutex<()>>,
@@ -3782,7 +3788,7 @@ impl ChapterSourceCache {
     }
 }
 
-fn safe_audio_extension(path: &Path) -> String {
+pub fn safe_audio_extension(path: &Path) -> String {
     path.extension()
         .and_then(|extension| extension.to_str())
         .filter(|extension| {
@@ -3794,7 +3800,7 @@ fn safe_audio_extension(path: &Path) -> String {
         .to_ascii_lowercase()
 }
 
-fn chapter_source_key_hash(key: &str) -> String {
+pub fn chapter_source_key_hash(key: &str) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(key.as_bytes())
         .iter()
@@ -3803,7 +3809,7 @@ fn chapter_source_key_hash(key: &str) -> String {
 }
 
 #[derive(Default)]
-struct PreviewSearchState {
+pub struct PreviewSearchState {
     latest_generation: AtomicU64,
     active: Mutex<Option<(u64, watch::Sender<bool>)>>,
 }
@@ -3849,16 +3855,16 @@ impl PreviewSearchState {
 }
 
 #[derive(Default)]
-struct CandidateSearchCache {
-    entries: Mutex<HashMap<String, CachedCandidates>>,
-    provider_query_entries: Mutex<HashMap<String, CachedProviderQueryRows>>,
-    in_flight: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+pub struct CandidateSearchCache {
+    pub entries: Mutex<HashMap<String, CachedCandidates>>,
+    pub provider_query_entries: Mutex<HashMap<String, CachedProviderQueryRows>>,
+    pub in_flight: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// Owns a singleflight key for the complete lifetime of a cache lookup.
 /// Dropping an owner or waiter (including from timeout_at) releases its guard
 /// and prunes the registry once no other lookup still references the gate.
-struct SearchFlightLease<'a> {
+pub struct SearchFlightLease<'a> {
     flights: &'a Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     key: String,
     gate: Arc<tokio::sync::Mutex<()>>,
@@ -3879,7 +3885,7 @@ impl Drop for SearchFlightLease<'_> {
     }
 }
 
-async fn acquire_search_flight<'a>(
+pub async fn acquire_search_flight<'a>(
     flights: &'a Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     key: &str,
     cancel: watch::Receiver<bool>,
@@ -3916,13 +3922,13 @@ async fn acquire_search_flight<'a>(
             match deadline {
                 Some(deadline) => tokio::select! {
                     biased;
-                    _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
+                    _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
                     _ = tokio::time::sleep_until(deadline) => Err("Playback candidate search timed out".into()),
                     guard = lock => Ok((guard, true)),
                 },
                 None => tokio::select! {
                     biased;
-                    _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
+                    _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
                     guard = lock => Ok((guard, true)),
                 },
             }
@@ -3938,19 +3944,19 @@ async fn acquire_search_flight<'a>(
 }
 
 #[derive(Default)]
-struct InspectionCache {
+pub struct InspectionCache {
     entries: Mutex<HashMap<String, (Instant, Candidate)>>,
     in_flight: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
-static INSPECTION_CACHE: std::sync::OnceLock<InspectionCache> = std::sync::OnceLock::new();
+pub static INSPECTION_CACHE: std::sync::OnceLock<InspectionCache> = std::sync::OnceLock::new();
 
-fn inspection_cache_key(candidate: &Candidate, settings: &Settings) -> String {
+pub fn inspection_cache_key(candidate: &Candidate, settings: &Settings) -> String {
     serde_json::json!([
         INSPECTION_PROFILE,
         candidate.provider,
         candidate.url,
-        crate::youtube_support::active_executable().to_string_lossy(),
+        crate::managed_youtube::active_executable().to_string_lossy(),
         settings.yt_dlp_path,
         settings.js_runtime_path
     ])
@@ -3992,13 +3998,13 @@ impl InspectionCache {
         let loaded = match deadline {
             Some(deadline) => tokio::select! {
                 biased;
-                _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
+                _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
                 _ = tokio::time::sleep_until(deadline) => Err("Playback candidate search timed out".into()),
                 result = inspect() => result,
             },
             None => tokio::select! {
                 biased;
-                _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
+                _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
                 result = inspect() => result,
             },
         };
@@ -4023,30 +4029,30 @@ impl InspectionCache {
     }
 }
 
-struct PreviewAudioFlight {
+pub struct PreviewAudioFlight {
     gate: Arc<tokio::sync::Mutex<()>>,
-    trace_id: uuid::Uuid,
+    pub trace_id: uuid::Uuid,
     invalidated: AtomicBool,
 }
 
 #[derive(Default)]
-struct PreviewAudioCache {
+pub struct PreviewAudioCache {
     // Only a cache keyed by the exact signed URL can suppress an access denial.
     // An extractor 403 does not prove that its client/format profile is broken.
-    cooldown_signed_stream_denials: bool,
-    entries: Mutex<HashMap<String, CachedPreviewAudio>>,
-    cooldowns: Mutex<HashMap<String, (Instant, String)>>,
-    in_flight: Mutex<HashMap<String, Arc<PreviewAudioFlight>>>,
+    pub cooldown_signed_stream_denials: bool,
+    pub entries: Mutex<HashMap<String, CachedPreviewAudio>>,
+    pub cooldowns: Mutex<HashMap<String, (Instant, String)>>,
+    pub in_flight: Mutex<HashMap<String, Arc<PreviewAudioFlight>>>,
 }
 
 #[derive(Default)]
-struct RawAudioSearchCache {
-    entries: Mutex<HashMap<String, CachedTracks>>,
-    in_flight: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+pub struct RawAudioSearchCache {
+    pub entries: Mutex<HashMap<String, CachedTracks>>,
+    pub in_flight: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl RawAudioSearchCache {
-    async fn get_or_search<F, Fut>(&self, key: String, search: F) -> Result<Vec<Track>, String>
+    pub async fn get_or_search<F, Fut>(&self, key: String, search: F) -> Result<Vec<Track>, String>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<Vec<Track>, String>>,
@@ -4088,7 +4094,7 @@ impl RawAudioSearchCache {
         Ok(tracks)
     }
 
-    async fn get_or_search_page<F, Fut>(
+    pub async fn get_or_search_page<F, Fut>(
         &self,
         key: String,
         search: F,
@@ -4139,18 +4145,18 @@ impl RawAudioSearchCache {
 }
 
 impl PreviewAudioCache {
-    fn for_signed_stream_access() -> Self {
+    pub fn for_signed_stream_access() -> Self {
         Self {
             cooldown_signed_stream_denials: true,
             ..Self::default()
         }
     }
 
-    fn invalidate(&self, key: &str) {
+    pub fn invalidate(&self, key: &str) {
         self.invalidate_matching(|entry| entry == key);
     }
 
-    fn invalidate_matching(&self, matches: impl Fn(&str) -> bool) {
+    pub fn invalidate_matching(&self, matches: impl Fn(&str) -> bool) {
         if let Ok(mut flights) = self.in_flight.lock() {
             flights.retain(|key, flight| {
                 if matches(key) {
@@ -4166,13 +4172,13 @@ impl PreviewAudioCache {
         }
     }
 
-    fn profile_cooldown(&self, key: &str) -> Option<String> {
+    pub fn profile_cooldown(&self, key: &str) -> Option<String> {
         let mut cooldowns = self.cooldowns.lock().ok()?;
         cooldowns.retain(|_, (at, _)| at.elapsed() < PLAYBACK_PROFILE_COOLDOWN);
         cooldowns.get(key).map(|(_, error)| error.clone())
     }
 
-    fn remember_profile_failure(&self, key: &str, error: &str) {
+    pub fn remember_profile_failure(&self, key: &str, error: &str) {
         use crate::playback_failure::FailureCategory;
         let failure = crate::playback_failure::classify(error);
         if !failure.retryable
@@ -4200,7 +4206,11 @@ impl PreviewAudioCache {
         }
     }
 
-    async fn get_or_resolve<F, Fut>(&self, key: String, resolve: F) -> Result<PreviewAudio, String>
+    pub async fn get_or_resolve<F, Fut>(
+        &self,
+        key: String,
+        resolve: F,
+    ) -> Result<PreviewAudio, String>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<PreviewAudio, String>>,
@@ -4210,11 +4220,11 @@ impl PreviewAudioCache {
             .await
     }
 
-    async fn get_or_resolve_cancelled<F, Fut>(
+    pub async fn get_or_resolve_cancelled<F, Fut>(
         &self,
         key: String,
         mut cancel: watch::Receiver<bool>,
-        trace: Option<crate::playback_sources::SourceTrace>,
+        trace: Option<crate::trace_sink::TraceHandle>,
         resolve: F,
     ) -> Result<PreviewAudio, String>
     where
@@ -4260,7 +4270,7 @@ impl PreviewAudioCache {
         let gate = flight.gate.clone();
         let guard = tokio::select! {
             guard = gate.lock() => guard,
-            _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => {
+            _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => {
                 if let Some(trace) = &trace {
                     trace.event_scoped("preview_audio_lookup_cancelled", serde_json::json!({"sharedLookupId":flight.trace_id.to_string(),"stage":"waiting_for_worker"}));
                 }
@@ -4317,7 +4327,7 @@ impl PreviewAudioCache {
         }
         let audio = match tokio::select! {
             result = resolve(flight.trace_id) => result,
-            _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
+            _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
         } {
             Ok(audio) => audio,
             Err(error) => {
@@ -4376,7 +4386,7 @@ impl PreviewAudioCache {
     }
 }
 
-fn remove_preview_flight_if_unused(
+pub fn remove_preview_flight_if_unused(
     flights: &Mutex<HashMap<String, Arc<PreviewAudioFlight>>>,
     key: &str,
     flight: &Arc<PreviewAudioFlight>,
@@ -4391,11 +4401,11 @@ fn remove_preview_flight_if_unused(
     }
 }
 
-fn preview_audio_cache_ttl(raw_url: &str) -> Duration {
+pub fn preview_audio_cache_ttl(raw_url: &str) -> Duration {
     preview_audio_cache_ttl_at(raw_url, Utc::now().timestamp())
 }
 
-fn preview_audio_cache_ttl_at(raw_url: &str, now: i64) -> Duration {
+pub fn preview_audio_cache_ttl_at(raw_url: &str, now: i64) -> Duration {
     let Ok(url) = url::Url::parse(raw_url) else {
         return Duration::ZERO;
     };
@@ -4456,7 +4466,7 @@ fn preview_audio_cache_ttl_at(raw_url: &str, now: i64) -> Duration {
 
 /// Bandcamp CDN stream tokens are opaque and do not expose a trustworthy
 /// expiry. Never give these signed URLs the generic preview cache lifetime.
-fn opaque_bandcamp_stream_url(url: &url::Url) -> bool {
+pub fn opaque_bandcamp_stream_url(url: &url::Url) -> bool {
     let host = url.host_str().unwrap_or_default();
     let numbered_bcbits_host = host
         .strip_prefix('t')
@@ -4486,7 +4496,7 @@ impl CandidateSearchCache {
     /// recording policy. The namespace shares the existing search owner's
     /// cancellation and singleflight gate, but raw rows cannot alias completed
     /// or flat playback candidate results.
-    async fn get_or_search_provider_query<F, Fut>(
+    pub async fn get_or_search_provider_query<F, Fut>(
         &self,
         key: String,
         cancel: watch::Receiver<bool>,
@@ -4500,7 +4510,7 @@ impl CandidateSearchCache {
             .await
     }
 
-    async fn get_or_search_provider_query_until<F, Fut>(
+    pub async fn get_or_search_provider_query_until<F, Fut>(
         &self,
         key: String,
         cancel: watch::Receiver<bool>,
@@ -4536,13 +4546,13 @@ impl CandidateSearchCache {
         let loaded = match deadline {
             Some(deadline) => tokio::select! {
                 biased;
-                _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
+                _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
                 _ = tokio::time::sleep_until(deadline) => Err("Playback candidate search timed out".into()),
                 response = load() => response,
             },
             None => tokio::select! {
                 biased;
-                _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
+                _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
                 response = load() => response,
             },
         };
@@ -4593,7 +4603,11 @@ impl CandidateSearchCache {
         Ok(response)
     }
 
-    async fn get_or_search<F, Fut>(&self, key: String, load: F) -> Result<Vec<Candidate>, String>
+    pub async fn get_or_search<F, Fut>(
+        &self,
+        key: String,
+        load: F,
+    ) -> Result<Vec<Candidate>, String>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<Vec<Candidate>, String>>,
@@ -4602,7 +4616,7 @@ impl CandidateSearchCache {
         self.get_or_search_cancelled(key, cancel, load).await
     }
 
-    async fn get_or_search_cancelled<F, Fut>(
+    pub async fn get_or_search_cancelled<F, Fut>(
         &self,
         key: String,
         cancel: watch::Receiver<bool>,
@@ -4616,11 +4630,11 @@ impl CandidateSearchCache {
             .await
     }
 
-    async fn get_or_search_cancelled_traced<F, Fut>(
+    pub async fn get_or_search_cancelled_traced<F, Fut>(
         &self,
         key: String,
         cancel: watch::Receiver<bool>,
-        trace: crate::playback_sources::SourceTrace,
+        trace: crate::trace_sink::TraceHandle,
         load: F,
     ) -> Result<Vec<Candidate>, String>
     where
@@ -4631,11 +4645,11 @@ impl CandidateSearchCache {
             .await
     }
 
-    async fn get_or_search_cancelled_observed<F, Fut>(
+    pub async fn get_or_search_cancelled_observed<F, Fut>(
         &self,
         key: String,
         cancel: watch::Receiver<bool>,
-        trace: Option<crate::playback_sources::SourceTrace>,
+        trace: Option<crate::trace_sink::TraceHandle>,
         load: F,
     ) -> Result<Vec<Candidate>, String>
     where
@@ -4648,11 +4662,11 @@ impl CandidateSearchCache {
         .await
     }
 
-    async fn get_or_search_cancelled_observed_decided<F, Fut>(
+    pub async fn get_or_search_cancelled_observed_decided<F, Fut>(
         &self,
         key: String,
         cancel: watch::Receiver<bool>,
-        trace: Option<crate::playback_sources::SourceTrace>,
+        trace: Option<crate::trace_sink::TraceHandle>,
         load: F,
     ) -> Result<Vec<Candidate>, String>
     where
@@ -4664,11 +4678,11 @@ impl CandidateSearchCache {
             .map(|(candidates, _complete)| candidates)
     }
 
-    async fn get_or_search_cancelled_observed_decided_with_deadline<F, Fut>(
+    pub async fn get_or_search_cancelled_observed_decided_with_deadline<F, Fut>(
         &self,
         key: String,
         cancel: watch::Receiver<bool>,
-        trace: Option<crate::playback_sources::SourceTrace>,
+        trace: Option<crate::trace_sink::TraceHandle>,
         deadline: tokio::time::Instant,
         load: F,
     ) -> Result<Vec<Candidate>, String>
@@ -4687,11 +4701,11 @@ impl CandidateSearchCache {
         .map(|(candidates, _)| candidates)
     }
 
-    async fn get_or_search_cancelled_observed_decided_with_completeness<F, Fut>(
+    pub async fn get_or_search_cancelled_observed_decided_with_completeness<F, Fut>(
         &self,
         key: String,
         cancel: watch::Receiver<bool>,
-        trace: Option<crate::playback_sources::SourceTrace>,
+        trace: Option<crate::trace_sink::TraceHandle>,
         load: F,
     ) -> Result<(Vec<Candidate>, bool), String>
     where
@@ -4704,11 +4718,11 @@ impl CandidateSearchCache {
         .await
     }
 
-    async fn get_or_search_cancelled_observed_decided_with_completeness_until<F, Fut>(
+    pub async fn get_or_search_cancelled_observed_decided_with_completeness_until<F, Fut>(
         &self,
         key: String,
         cancel: watch::Receiver<bool>,
-        trace: Option<crate::playback_sources::SourceTrace>,
+        trace: Option<crate::trace_sink::TraceHandle>,
         deadline: Option<tokio::time::Instant>,
         load: F,
     ) -> Result<(Vec<Candidate>, bool), String>
@@ -4754,13 +4768,13 @@ impl CandidateSearchCache {
         let loaded = match deadline {
             Some(deadline) => tokio::select! {
                 biased;
-                _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
+                _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
                 _ = tokio::time::sleep_until(deadline) => Err("Playback candidate search timed out".into()),
                 result = load() => result,
             },
             None => tokio::select! {
                 biased;
-                _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
+                _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
                 result = load() => result,
             },
         };
@@ -4833,7 +4847,7 @@ impl CandidateSearchCache {
     }
 }
 
-fn search_cache_key(
+pub fn search_cache_key(
     track: &Track,
     provider_ids: &[String],
     settings: &Settings,
@@ -4868,7 +4882,7 @@ fn search_cache_key(
 /// allowlist includes raw provider-bound credit rows because their join
 /// phrases, malformed/empty distinctions, and manual ownership flags affect
 /// assessment even when their normalized display artist is unchanged.
-fn completed_search_identity_fingerprint(track: &Track) -> Value {
+pub fn completed_search_identity_fingerprint(track: &Track) -> Value {
     let provenance = &track.provenance;
     let mut relevant = serde_json::Map::new();
     for field in [
@@ -4912,17 +4926,17 @@ fn completed_search_identity_fingerprint(track: &Track) -> Value {
     })
 }
 
-const YOUTUBE_MUSIC_OVERLAP_CAP: Duration = Duration::from_secs(2);
-const YOUTUBE_MUSIC_RESERVE_GRACE: Duration = Duration::from_millis(500);
-const YOUTUBE_MUSIC_GRACE_MIN_REMAINING: Duration = Duration::from_secs(5);
+pub const YOUTUBE_MUSIC_OVERLAP_CAP: Duration = Duration::from_secs(2);
+pub const YOUTUBE_MUSIC_RESERVE_GRACE: Duration = Duration::from_millis(500);
+pub const YOUTUBE_MUSIC_GRACE_MIN_REMAINING: Duration = Duration::from_secs(5);
 
-fn optional_playback_research_budget(remaining: Duration) -> Duration {
+pub fn optional_playback_research_budget(remaining: Duration) -> Duration {
     remaining
         .saturating_sub(PLAYBACK_EXTRACTION_RESERVE)
         .min(OPTIONAL_PLAYBACK_RESEARCH_MAX)
 }
 
-fn youtube_optional_catalog_eligible(track: &Track, providers: &[String]) -> bool {
+pub fn youtube_optional_catalog_eligible(track: &Track, providers: &[String]) -> bool {
     providers.len() == 1
         && providers[0] == "youtube"
         && track.playback_range.is_none()
@@ -4937,7 +4951,7 @@ fn youtube_optional_catalog_eligible(track: &Track, providers: &[String]) -> boo
         })
 }
 
-fn spotify_catalog_lookup_can_overlap(
+pub fn spotify_catalog_lookup_can_overlap(
     track: &Track,
     providers: &[String],
     settings: &Settings,
@@ -4945,10 +4959,10 @@ fn spotify_catalog_lookup_can_overlap(
     let provenance = &track.provenance;
     providers.len() == 1
         && providers[0] == "youtube"
-        && crate::playback_sources::spotify_role_context::request_is_unmodified_exact_spotify_track(
-            track,
+        && burrata_core::spotify_role_context::request_is_unmodified_exact_spotify_track(track)
+        && !burrata_core::playback_selection::source_resolution_is_pinned(
+            track, false, settings, true,
         )
-        && !crate::playback_sources::source_resolution_is_pinned(track, false, settings, true)
         && track.asset_id.is_none()
         && provenance["portablePlaybackSource"].is_null()
         && provenance["userSelectedSource"].is_null()
@@ -4969,13 +4983,13 @@ fn spotify_catalog_lookup_can_overlap(
             .all(|genre| !genre.to_ascii_lowercase().contains("classical"))
 }
 
-async fn overlap_spotify_catalog_lookup<F, C, CF>(
+pub async fn overlap_spotify_catalog_lookup<F, C, CF>(
     track: &Track,
     providers: &[String],
     flat: F,
     catalog: C,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
 ) -> Result<(Vec<Candidate>, bool), String>
 where
     F: std::future::Future<Output = Result<(Vec<Candidate>, bool), String>>,
@@ -5004,7 +5018,7 @@ where
     };
     let ((found, flat_complete), catalog_result) = tokio::select! {
         biased;
-        _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
+        _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
         result = lookup => result?,
     };
     let (candidates, catalog_complete) = complete_playback_candidate_search_observed_with_level(
@@ -5027,13 +5041,13 @@ where
     Ok((candidates, flat_complete && catalog_complete))
 }
 
-async fn cached_youtube_music_playback_candidates(
+pub async fn cached_youtube_music_playback_candidates(
     cache: &CandidateSearchCache,
     track: &Track,
     alternate_titles: &[String],
     query: String,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
 ) -> Result<Vec<Candidate>, String> {
     cached_youtube_music_playback_candidates_with(
         cache,
@@ -5055,17 +5069,17 @@ async fn cached_youtube_music_playback_candidates(
     .await
 }
 
-async fn cached_youtube_music_playback_candidates_with<F, Fut>(
+pub async fn cached_youtube_music_playback_candidates_with<F, Fut>(
     cache: &CandidateSearchCache,
     track: &Track,
     alternate_titles: &[String],
     query: String,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
     load: F,
 ) -> Result<Vec<Candidate>, String>
 where
-    F: FnOnce(String, watch::Receiver<bool>, crate::playback_sources::PlaybackDeadline) -> Fut,
+    F: FnOnce(String, watch::Receiver<bool>, crate::playback_util::PlaybackDeadline) -> Fut,
     Fut: std::future::Future<Output = Result<Vec<crate::youtube_music::YouTubeMusicItem>, String>>,
 {
     let query_key =
@@ -5126,12 +5140,12 @@ where
 /// Run the YouTube Music song catalog search concurrently inside the unpinned
 /// YouTube web search so audio-only tracks are discovered without adding time
 /// before the first candidate or reducing the extraction reserve.
-async fn overlap_youtube_playback_search<F, C, CF>(
+pub async fn overlap_youtube_playback_search<F, C, CF>(
     track: &Track,
     flat: F,
     catalog: C,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
     observe_flat_batch: Option<Box<dyn FnOnce(Vec<Candidate>) + Send>>,
 ) -> Result<(Vec<Candidate>, bool), String>
 where
@@ -5164,7 +5178,7 @@ where
     let mut catalog_result: Option<Result<OptionalPlaybackCatalogSearch, String>> = None;
     let (mut found, flat_complete) = tokio::select! {
         biased;
-        _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => {
+        _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => {
             return Err("Cancelled".into());
         }
         result = &mut flat => result?,
@@ -5172,7 +5186,7 @@ where
             catalog_result = Some(result);
             tokio::select! {
                 biased;
-                _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => {
+                _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => {
                     return Err("Cancelled".into());
                 }
                 result = &mut flat => result?,
@@ -5214,7 +5228,7 @@ where
             }
             tokio::select! {
                 biased;
-                _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => {
+                _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => {
                     return Err("Cancelled".into());
                 }
                 result = tokio::time::timeout(grace, &mut catalog) => {
@@ -5231,7 +5245,7 @@ where
             }
             tokio::select! {
                 biased;
-                _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => {
+                _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => {
                     return Err("Cancelled".into());
                 }
                 result = &mut catalog => result,
@@ -5250,13 +5264,13 @@ where
 
 /// Complete the flat search before publishing its shared cache entry. The
 /// catalog supplies locators only; normal recording/identity gates still apply.
-async fn complete_playback_candidate_search<F, Fut>(
+pub async fn complete_playback_candidate_search<F, Fut>(
     track: &Track,
     providers: &[String],
     _alternate_artist: Option<&str>,
     mut found: Vec<Candidate>,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
     catalog: F,
 ) -> Result<Vec<Candidate>, String>
 where
@@ -5280,13 +5294,13 @@ where
 /// Diagnostic-only observation point: `found` is the complete flat-search
 /// batch, while the optional catalog branch is still pending. This never
 /// changes what is cached or returned by the search.
-async fn complete_playback_candidate_search_observed<F, Fut>(
+pub async fn complete_playback_candidate_search_observed<F, Fut>(
     track: &Track,
     providers: &[String],
     _alternate_artist: Option<&str>,
     mut found: Vec<Candidate>,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
     catalog: F,
     observe_flat_batch: Option<Box<dyn FnOnce(Vec<Candidate>) + Send>>,
 ) -> Result<(Vec<Candidate>, bool), String>
@@ -5308,13 +5322,13 @@ where
     .await
 }
 
-async fn complete_playback_candidate_search_observed_with_level<F, Fut, R>(
+pub async fn complete_playback_candidate_search_observed_with_level<F, Fut, R>(
     track: &Track,
     providers: &[String],
     _alternate_artist: Option<&str>,
     mut found: Vec<Candidate>,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
     catalog: F,
     observe_flat_batch: Option<Box<dyn FnOnce(Vec<Candidate>) + Send>>,
     _matching_level: crate::recording_match::MatchLevel,
@@ -5344,7 +5358,7 @@ where
         }
         match tokio::select! {
             biased;
-            _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
+            _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
             result = tokio::time::timeout(optional_budget, catalog()) => result.unwrap_or_else(|_| Err("Optional playback catalog search timed out".into())),
         } {
             Ok(result) => {
@@ -5362,7 +5376,7 @@ where
 }
 
 #[derive(Debug)]
-struct OptionalPlaybackCatalogSearch {
+pub struct OptionalPlaybackCatalogSearch {
     candidates: Vec<Candidate>,
     complete: bool,
 }
@@ -5378,7 +5392,7 @@ impl From<Vec<Candidate>> for OptionalPlaybackCatalogSearch {
 
 /// Keep the validated flat row as the locator while preserving richer
 /// catalog artist evidence when both search paths find the same video.
-fn merge_playback_candidate_rows(
+pub fn merge_playback_candidate_rows(
     mut flat: Vec<Candidate>,
     catalog: Vec<Candidate>,
 ) -> Vec<Candidate> {
@@ -5410,7 +5424,7 @@ fn merge_playback_candidate_rows(
     flat
 }
 
-fn merge_catalog_candidate_metadata(flat: &mut Option<Value>, catalog: Option<&Value>) {
+pub fn merge_catalog_candidate_metadata(flat: &mut Option<Value>, catalog: Option<&Value>) {
     let Some(catalog) = catalog.and_then(Value::as_object) else {
         return;
     };
@@ -5481,7 +5495,7 @@ fn merge_catalog_candidate_metadata(flat: &mut Option<Value>, catalog: Option<&V
     }
 }
 
-async fn collect_optional_playback_catalog_candidates<F, Fut>(
+pub async fn collect_optional_playback_catalog_candidates<F, Fut>(
     queries: Vec<String>,
     cancel: watch::Receiver<bool>,
     research_deadline: tokio::time::Instant,
@@ -5510,7 +5524,7 @@ where
         }
         match tokio::select! {
             biased;
-            _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => Err("Cancelled".to_owned()),
+            _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => Err("Cancelled".to_owned()),
             result = tokio::time::timeout_at(research_deadline, search(query, cancel.clone())) => {
                 result.unwrap_or_else(|_| Err("Optional playback catalog search timed out".to_owned()))
             }
@@ -5532,7 +5546,7 @@ where
     })
 }
 
-fn playback_candidate_search_cache_key(
+pub fn playback_candidate_search_cache_key(
     track: &Track,
     provider_ids: &[String],
     settings: &Settings,
@@ -5549,7 +5563,7 @@ fn playback_candidate_search_cache_key(
     )
 }
 
-fn flat_playback_candidate_search_cache_key(
+pub fn flat_playback_candidate_search_cache_key(
     track: &Track,
     provider: &str,
     settings: &Settings,
@@ -5567,7 +5581,7 @@ fn flat_playback_candidate_search_cache_key(
     )
 }
 
-fn preview_audio_cache_key(
+pub fn preview_audio_cache_key(
     candidate: &Candidate,
     settings: &Settings,
     alternate_format: bool,
@@ -5584,7 +5598,7 @@ fn preview_audio_cache_key(
     .to_string()
 }
 
-fn playback_access_cache_key(candidate: &Candidate, audio: &PreviewAudio) -> String {
+pub fn playback_access_cache_key(candidate: &Candidate, audio: &PreviewAudio) -> String {
     format!(
         "{}\n{}\n{}",
         candidate.provider,
@@ -5602,7 +5616,7 @@ pub async fn inspect_candidate(
     inspect_with_cancel(track, candidate, settings, cancel).await
 }
 
-pub(crate) async fn inspect_candidate_cancelled(
+pub async fn inspect_candidate_cancelled(
     track: &Track,
     candidate: &Candidate,
     settings: &Settings,
@@ -5614,7 +5628,7 @@ pub(crate) async fn inspect_candidate_cancelled(
 /// Reinspect a reviewed YouTube video ID without depending on text-search
 /// ranking. The stable ID is validated before it is placed in a provider URL,
 /// and the extractor response must resolve back to that same ID.
-pub(crate) async fn inspect_portable_youtube_id_cancelled(
+pub async fn inspect_portable_youtube_id_cancelled(
     track: &Track,
     source_id: &str,
     settings: &Settings,
@@ -5654,12 +5668,12 @@ pub(crate) async fn inspect_portable_youtube_id_cancelled(
     Ok(inspected)
 }
 
-pub(crate) async fn inspect_candidate_cancelled_until(
+pub async fn inspect_candidate_cancelled_until(
     track: &Track,
     candidate: &Candidate,
     settings: &Settings,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
 ) -> Result<Candidate, String> {
     inspect_with_cancel_until(track, candidate, settings, cancel, Some(deadline)).await
 }
@@ -5675,7 +5689,7 @@ pub async fn inspect_chapters(
         .ok_or_else(|| "This source does not provide chapter metadata".into())
 }
 
-fn chapter_artist_title(label: &str) -> (String, String, &'static str) {
+pub fn chapter_artist_title(label: &str) -> (String, String, &'static str) {
     if let Some((separator_at, separator)) = [" — ", " – ", " - "]
         .iter()
         .filter_map(|separator| label.find(*separator).map(|index| (index, *separator)))
@@ -5692,12 +5706,12 @@ fn chapter_artist_title(label: &str) -> (String, String, &'static str) {
     (String::new(), label.trim().to_owned(), "unknown")
 }
 
-fn chapter_track_identity(parent_id: &str, chapter_id: &str) -> (String, String) {
+pub fn chapter_track_identity(parent_id: &str, chapter_id: &str) -> (String, String) {
     let provider_id = format!("{parent_id}:{chapter_id}");
     (format!("chapter:{provider_id}"), provider_id)
 }
 
-fn verified_chapter_suggestion<'a>(
+pub fn verified_chapter_suggestion<'a>(
     chapter: &'a Chapter,
     required_version: Option<&str>,
 ) -> Option<&'a Track> {
@@ -5718,11 +5732,11 @@ fn verified_chapter_suggestion<'a>(
     .then_some(track)
 }
 
-fn preview_operation_deadline(settings: &Settings) -> crate::playback_sources::PlaybackDeadline {
-    crate::playback_sources::PlaybackDeadline::after(settings.playback_startup_timeout())
+pub fn preview_operation_deadline(settings: &Settings) -> crate::playback_util::PlaybackDeadline {
+    crate::playback_util::PlaybackDeadline::after(settings.playback_startup_timeout())
 }
 
-async fn resolve_preview_audio_with_options(
+pub async fn resolve_preview_audio_with_options(
     candidate: &Candidate,
     settings: &Settings,
     mut cancel: watch::Receiver<bool>,
@@ -5739,7 +5753,7 @@ async fn resolve_preview_audio_with_options(
     .await
 }
 
-async fn extract_album_evidence_preview_audio(
+pub async fn extract_album_evidence_preview_audio(
     candidate: &Candidate,
     settings: &Settings,
     cancel: watch::Receiver<bool>,
@@ -5757,13 +5771,13 @@ async fn extract_album_evidence_preview_audio(
     .await
 }
 
-async fn resolve_preview_audio_with_trace(
+pub async fn resolve_preview_audio_with_trace(
     candidate: &Candidate,
     settings: &Settings,
     cancel: watch::Receiver<bool>,
     alternate_format: bool,
-    trace: Option<crate::playback_sources::SourceTrace>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    trace: Option<crate::trace_sink::TraceHandle>,
+    deadline: crate::playback_util::PlaybackDeadline,
 ) -> Result<PreviewAudio, String> {
     resolve_preview_audio_with_prepared_alternate(
         candidate,
@@ -5777,13 +5791,13 @@ async fn resolve_preview_audio_with_trace(
     .await
 }
 
-async fn resolve_preview_audio_with_prepared_alternate(
+pub async fn resolve_preview_audio_with_prepared_alternate(
     candidate: &Candidate,
     settings: &Settings,
     cancel: watch::Receiver<bool>,
     alternate_format: bool,
-    trace: Option<crate::playback_sources::SourceTrace>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    trace: Option<crate::trace_sink::TraceHandle>,
+    deadline: crate::playback_util::PlaybackDeadline,
     prepared: Option<Arc<Mutex<Option<PreviewAudio>>>>,
 ) -> Result<PreviewAudio, String> {
     let audio = extract_preview_audio_with_prepared_alternate(
@@ -5804,13 +5818,13 @@ async fn resolve_preview_audio_with_prepared_alternate(
     }
 }
 
-async fn extract_preview_audio_with_prepared_alternate(
+pub async fn extract_preview_audio_with_prepared_alternate(
     candidate: &Candidate,
     settings: &Settings,
     cancel: watch::Receiver<bool>,
     alternate_format: bool,
-    trace: Option<crate::playback_sources::SourceTrace>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    trace: Option<crate::trace_sink::TraceHandle>,
+    deadline: crate::playback_util::PlaybackDeadline,
     prepared: Option<Arc<Mutex<Option<PreviewAudio>>>>,
     format_selector_override: Option<&'static str>,
 ) -> Result<PreviewAudio, String> {
@@ -5823,7 +5837,7 @@ async fn extract_preview_audio_with_prepared_alternate(
     if candidate.provider == "monochrome" {
         crate::monochrome::validate_url(&candidate.url)?;
         let client_span = trace.clone().map(|trace| {
-            crate::playback_sources::TraceSpan::begin(
+            crate::trace_sink::TraceSpan::begin(
                 trace,
                 "monochrome",
                 "monochrome_client_setup_start",
@@ -5908,7 +5922,7 @@ async fn extract_preview_audio_with_prepared_alternate(
         .as_ref()
         .is_some_and(|trace| !trace.can_spend_extraction_for(&candidate.provider))
     {
-        return Err(crate::playback_sources::EXTRACTION_ATTEMPTS_EXHAUSTED.into());
+        return Err(crate::playback_util::EXTRACTION_ATTEMPTS_EXHAUSTED.into());
     }
     let mut args = base_args(settings);
     let helper_started = Instant::now();
@@ -5948,7 +5962,7 @@ async fn extract_preview_audio_with_prepared_alternate(
     let alternate_client = candidate.provider == "youtube"
         && trace
             .as_ref()
-            .is_some_and(|trace| trace.alternate_youtube_client);
+            .is_some_and(|trace| trace.alternate_youtube_client());
     if alternate_client {
         args.extend([
             "--extractor-args".into(),
@@ -5977,7 +5991,7 @@ async fn extract_preview_audio_with_prepared_alternate(
         .as_ref()
         .is_some_and(|trace| !trace.try_spend_extraction_for(&candidate.provider))
     {
-        return Err(crate::playback_sources::EXTRACTION_ATTEMPTS_EXHAUSTED.into());
+        return Err(crate::playback_util::EXTRACTION_ATTEMPTS_EXHAUSTED.into());
     }
     if let Some(trace) = &trace {
         trace.event("source_context", &candidate.provider, serde_json::json!({
@@ -6058,7 +6072,7 @@ async fn extract_preview_audio_with_prepared_alternate(
         &info,
         trace
             .as_ref()
-            .is_some_and(|trace| trace.exact_release_projection),
+            .is_some_and(|trace| trace.exact_release_projection()),
     )?;
     if let Some(prepared) = prepared {
         if !alternate_format && candidate.provider == "youtube" {
@@ -6075,12 +6089,12 @@ async fn extract_preview_audio_with_prepared_alternate(
 /// The response keeps every recording-identity field (webpage owner badges,
 /// music rows, description, player details) and omits only stream formats,
 /// which the caller obtains from the direct same-ID transport instead.
-async fn extract_youtube_identity_info(
+pub async fn extract_youtube_identity_info(
     candidate: &Candidate,
     settings: &Settings,
     cancel: watch::Receiver<bool>,
-    trace: crate::playback_sources::SourceTrace,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    trace: crate::trace_sink::TraceHandle,
+    deadline: crate::playback_util::PlaybackDeadline,
 ) -> Result<Value, String> {
     if *cancel.borrow() {
         return Err("Cancelled".into());
@@ -6159,12 +6173,12 @@ async fn extract_youtube_identity_info(
         .ok_or_else(|| "yt-dlp returned invalid audio stream metadata".to_string())
 }
 
-async fn validate_prepared_preview_audio(
+pub async fn validate_prepared_preview_audio(
     mut audio: PreviewAudio,
     mut cancel: watch::Receiver<bool>,
-    trace: Option<crate::playback_sources::SourceTrace>,
+    trace: Option<crate::trace_sink::TraceHandle>,
     provider: &str,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
 ) -> Result<PreviewAudio, String> {
     if !audio.provider_session_current() {
         return Err("Audio source provider session changed during resolution".into());
@@ -6207,7 +6221,7 @@ async fn validate_prepared_preview_audio(
         )
         .connect_timeout(Duration::from_secs(5))
         .timeout(playback_access_probe_timeout(deadline.remaining()));
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let client = playback_test_transport::configure_preflight(client, &stream)?;
     let client = client
         .build()
@@ -6239,17 +6253,17 @@ async fn validate_prepared_preview_audio(
 
 /// Test-only native resolver handoff. Retains production public-DNS, URL,
 /// bounded head/tail byte checks and the caller's original deadline/cancel.
-#[cfg(test)]
-pub(crate) async fn diagnostic_validate_prepared_preview_audio(
+#[cfg(any(test, feature = "test-support"))]
+pub async fn diagnostic_validate_prepared_preview_audio(
     audio: PreviewAudio,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
 ) -> Result<PreviewAudio, String> {
     validate_prepared_preview_audio(audio, cancel, None, "youtube", deadline).await
 }
 
-fn monochrome_playback_probe_deadline(
-    startup: crate::playback_sources::PlaybackDeadline,
+pub fn monochrome_playback_probe_deadline(
+    startup: crate::playback_util::PlaybackDeadline,
 ) -> tokio::time::Instant {
     // A timed-out request can retry once. Budget the individual probe so the
     // retry can run and still leave time for the decoder to read its own bytes.
@@ -6263,8 +6277,8 @@ fn monochrome_playback_probe_deadline(
         .min(MAX_PROBE)
 }
 
-async fn traced_monochrome_probe<F, Fut, T>(
-    trace: Option<crate::playback_sources::SourceTrace>,
+pub async fn traced_monochrome_probe<F, Fut, T>(
+    trace: Option<crate::trace_sink::TraceHandle>,
     cancel: watch::Receiver<bool>,
     deadline: tokio::time::Instant,
     probe: F,
@@ -6274,7 +6288,7 @@ where
     Fut: std::future::Future<Output = Result<T, String>>,
 {
     let span = trace.map(|trace| {
-        crate::playback_sources::TraceSpan::begin(
+        crate::trace_sink::TraceSpan::begin(
             trace,
             "monochrome",
             "monochrome_probe_start",
@@ -6284,7 +6298,7 @@ where
     const PROBE_TIMEOUT: &str = "Monochrome audio transport timeout failed";
     let result = tokio::select! {
         biased;
-        _ = crate::playback_sources::wait_for_cancellation(cancel) => Err("Cancelled".into()),
+        _ = crate::playback_util::wait_for_cancellation(cancel) => Err("Cancelled".into()),
         _ = tokio::time::sleep_until(deadline) => Err(PROBE_TIMEOUT.into()),
         result = async {
             if tokio::time::Instant::now() >= deadline {
@@ -6309,18 +6323,18 @@ where
     result
 }
 
-async fn resolve_bandcamp_preview_audio(
+pub async fn resolve_bandcamp_preview_audio(
     candidate: &Candidate,
     mut cancel: watch::Receiver<bool>,
-    trace: Option<crate::playback_sources::SourceTrace>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    trace: Option<crate::trace_sink::TraceHandle>,
+    deadline: crate::playback_util::PlaybackDeadline,
 ) -> Result<PreviewAudio, String> {
     if !crate::bandcamp::playback_enabled() {
         return Err("Bandcamp playback is disabled".into());
     }
     let resolved = tokio::select! {
         result = crate::bandcamp::resolve_track_page_audio(&candidate.url, cancel.clone(), deadline.instant()) => result?,
-        _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
+        _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
         _ = tokio::time::sleep_until(deadline.instant()) => return Err("Audio stream resolution timed out".into()),
     };
     let stream = validate_source_url(resolved.stream_url.as_str(), "direct")?;
@@ -6346,7 +6360,7 @@ async fn resolve_bandcamp_preview_audio(
     Ok(bandcamp_preview(&resolved, Some(expected_content_length)))
 }
 
-fn bandcamp_preview(
+pub fn bandcamp_preview(
     resolved: &crate::bandcamp::TrackAudio,
     expected_content_length: Option<u64>,
 ) -> PreviewAudio {
@@ -6385,8 +6399,8 @@ fn bandcamp_preview(
 /// signed URL. Check real bytes before caching it or handing it to the webview.
 /// A single delayed 403 retry gives the same URL time to propagate; throttling
 /// and server errors use a shorter backoff.
-#[cfg(test)]
-pub(crate) async fn diagnostic_verify_preview_audio_access(
+#[cfg(any(test, feature = "test-support"))]
+pub async fn diagnostic_verify_preview_audio_access(
     client: &reqwest::Client,
     stream: &url::Url,
     expected_content_length: u64,
@@ -6397,8 +6411,8 @@ pub(crate) async fn diagnostic_verify_preview_audio_access(
 
 /// Diagnostic hybrid arm: the production bounded tail checks, with no separate
 /// head request. Its initial native reader must validate and retain the prefix.
-#[cfg(test)]
-pub(crate) async fn diagnostic_verify_preview_audio_tail(
+#[cfg(any(test, feature = "test-support"))]
+pub async fn diagnostic_verify_preview_audio_tail(
     client: &reqwest::Client,
     stream: &url::Url,
     length: u64,
@@ -6422,7 +6436,7 @@ pub(crate) async fn diagnostic_verify_preview_audio_tail(
     validate_preview_range(response, range, length, cancel, None, "other", "tail").await
 }
 
-async fn verify_preview_audio_access(
+pub async fn verify_preview_audio_access(
     client: &reqwest::Client,
     stream: &url::Url,
     headers: &[(String, String)],
@@ -6446,12 +6460,12 @@ async fn verify_preview_audio_access(
 /// produce different final URLs for parallel range requests; URL equality is
 /// not a media identity proof. When routes differ, check the tail again starting
 /// at the chosen head URL, using the same bounded range and total-length rules.
-async fn validate_preview_probe_pair<F, Fut>(
+pub async fn validate_preview_probe_pair<F, Fut>(
     first: reqwest::Response,
     tail: reqwest::Response,
     length: u64,
     cancel: &mut watch::Receiver<bool>,
-    trace: Option<crate::playback_sources::SourceTrace>,
+    trace: Option<crate::trace_sink::TraceHandle>,
     provider: &str,
     recheck: F,
 ) -> Result<url::Url, String>
@@ -6500,13 +6514,13 @@ where
     Ok(final_url)
 }
 
-async fn verify_preview_audio_access_with_trace(
+pub async fn verify_preview_audio_access_with_trace(
     client: &reqwest::Client,
     stream: &url::Url,
     headers: &[(String, String)],
     expected_content_length: Option<u64>,
     cancel: &mut watch::Receiver<bool>,
-    trace: Option<crate::playback_sources::SourceTrace>,
+    trace: Option<crate::trace_sink::TraceHandle>,
     provider: &str,
 ) -> Result<url::Url, String> {
     if *cancel.borrow() {
@@ -6561,7 +6575,7 @@ async fn verify_preview_audio_access_with_trace(
                         )
                         .connect_timeout(Duration::from_secs(5))
                         .timeout(PLAYBACK_ACCESS_PROBE_TIMEOUT);
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     let client =
                         playback_test_transport::configure_preflight(client, &playback_url)?;
                     let client = client
@@ -6626,7 +6640,7 @@ async fn verify_preview_audio_access_with_trace(
     let final_url = response.url().clone();
     let body_result = tokio::select! {
         bytes = response.chunk() => bytes.map_err(|error| ("Audio stream could not deliver audio bytes".to_owned(), preview_probe_error_class(&error))),
-        _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
+        _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
     };
     if let Some(trace) = &trace {
         trace.event("stream_probe_body_end", provider, serde_json::json!({"role":"head","ok":body_result.is_ok(),"errorClass":body_result.as_ref().err().map(|(_, class)| *class)}));
@@ -6639,7 +6653,7 @@ async fn verify_preview_audio_access_with_trace(
     }
 }
 
-fn parse_bandcamp_content_range(value: &str) -> Option<(u64, u64, u64)> {
+pub fn parse_bandcamp_content_range(value: &str) -> Option<(u64, u64, u64)> {
     let rest = value.strip_prefix("bytes ")?;
     let (range, total) = rest.split_once('/')?;
     if total == "*" {
@@ -6649,12 +6663,12 @@ fn parse_bandcamp_content_range(value: &str) -> Option<(u64, u64, u64)> {
     Some((start.parse().ok()?, end.parse().ok()?, total.parse().ok()?))
 }
 
-async fn verify_bandcamp_stream_access(
+pub async fn verify_bandcamp_stream_access(
     client: &reqwest::Client,
     stream: &url::Url,
     duration_seconds: f64,
     cancel: &mut watch::Receiver<bool>,
-    trace: Option<crate::playback_sources::SourceTrace>,
+    trace: Option<crate::trace_sink::TraceHandle>,
 ) -> Result<u64, String> {
     let mut response = send_preview_range(
         client,
@@ -6682,7 +6696,7 @@ async fn verify_bandcamp_stream_access(
     loop {
         let chunk = tokio::select! {
             chunk = response.chunk() => chunk.map_err(|_| "Bandcamp audio stream could not deliver bytes".to_owned())?,
-            _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
+            _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
         };
         let Some(chunk) = chunk else { break };
         if bytes.len().saturating_add(chunk.len()) > 1024 {
@@ -6727,7 +6741,7 @@ async fn verify_bandcamp_stream_access(
     loop {
         let chunk = tokio::select! {
             chunk = tail.chunk() => chunk.map_err(|_| "Bandcamp audio stream could not deliver bytes".to_owned())?,
-            _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
+            _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
         };
         let Some(chunk) = chunk else { break };
         if tail_bytes.len().saturating_add(chunk.len()) > 1024 {
@@ -6747,7 +6761,7 @@ async fn verify_bandcamp_stream_access(
     Ok(total)
 }
 
-fn validate_bandcamp_probe(
+pub fn validate_bandcamp_probe(
     status: reqwest::StatusCode,
     content_range: Option<&str>,
     content_length: Option<u64>,
@@ -6793,7 +6807,7 @@ fn validate_bandcamp_probe(
     Ok(total)
 }
 
-fn valid_mp3_header(bytes: &[u8]) -> bool {
+pub fn valid_mp3_header(bytes: &[u8]) -> bool {
     if bytes.len() >= 10
         && &bytes[..3] == b"ID3"
         && (2..=4).contains(&bytes[3])
@@ -6813,7 +6827,7 @@ fn valid_mp3_header(bytes: &[u8]) -> bool {
     })
 }
 
-fn validate_bandcamp_tail_probe(
+pub fn validate_bandcamp_tail_probe(
     status: reqwest::StatusCode,
     content_range: Option<&str>,
     content_length: Option<u64>,
@@ -6837,7 +6851,7 @@ fn validate_bandcamp_tail_probe(
     Ok(())
 }
 
-fn preview_redirect_host_class(url: Option<&url::Url>) -> &'static str {
+pub fn preview_redirect_host_class(url: Option<&url::Url>) -> &'static str {
     let Some(url) = url else {
         return "invalid";
     };
@@ -6860,7 +6874,7 @@ fn preview_redirect_host_class(url: Option<&url::Url>) -> &'static str {
     }
 }
 
-fn stream_diagnostic_context(stream: &url::Url, audio: &PreviewAudio) -> Value {
+pub fn stream_diagnostic_context(stream: &url::Url, audio: &PreviewAudio) -> Value {
     let has = |key: &str| stream.query_pairs().any(|(k, v)| k == key && !v.is_empty());
     let expiry = stream
         .query_pairs()
@@ -6887,7 +6901,7 @@ fn stream_diagnostic_context(stream: &url::Url, audio: &PreviewAudio) -> Value {
     })
 }
 
-pub(crate) fn safe_youtube_media_redirect(source: &url::Url, destination: &url::Url) -> bool {
+pub fn safe_youtube_media_redirect(source: &url::Url, destination: &url::Url) -> bool {
     [source, destination].iter().all(|url| {
         preview_redirect_host_class(Some(url)) == "googlevideo"
             && url.port_or_known_default() == Some(443)
@@ -6896,13 +6910,13 @@ pub(crate) fn safe_youtube_media_redirect(source: &url::Url, destination: &url::
     })
 }
 
-async fn send_preview_range(
+pub async fn send_preview_range(
     client: &reqwest::Client,
     stream: &url::Url,
     headers: &[(String, String)],
     range: (u64, u64),
     mut cancel: watch::Receiver<bool>,
-    trace: Option<crate::playback_sources::SourceTrace>,
+    trace: Option<crate::trace_sink::TraceHandle>,
     provider: &str,
     role: &'static str,
 ) -> Result<reqwest::Response, String> {
@@ -6939,7 +6953,7 @@ async fn send_preview_range(
                 Ok(response) => (Ok(response), None),
                 Err(error) => (Err("Audio stream access check failed".to_owned()), Some(preview_probe_error_class(&error))),
             },
-            _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => (Err("Cancelled".into()), None),
+            _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => (Err("Cancelled".into()), None),
         };
         if let Some(trace) = &trace {
             trace.event("stream_probe_end", provider, serde_json::json!({"role":role,"attempt":attempt+1,"durationMs":probe_started.elapsed().as_millis(),"ok":response_result.is_ok(),"status":response_result.as_ref().ok().map(|r| r.status().as_u16()),"errorClass":error_class}));
@@ -6999,7 +7013,7 @@ async fn send_preview_range(
                 && response.status() == reqwest::StatusCode::FORBIDDEN
                 && trace
                     .as_ref()
-                    .is_some_and(|trace| trace.skip_youtube_forbidden_retry))
+                    .is_some_and(|trace| trace.skip_youtube_forbidden_retry()))
         {
             let Some(delay) = preview_access_retry_delay(response.status()) else {
                 return Ok(response);
@@ -7011,7 +7025,7 @@ async fn send_preview_range(
             drop(response);
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {},
-                _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
+                _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
             }
             continue;
         }
@@ -7019,12 +7033,12 @@ async fn send_preview_range(
     }
 }
 
-async fn validate_preview_range(
+pub async fn validate_preview_range(
     mut response: reqwest::Response,
     range: (u64, u64),
     total: u64,
     cancel: &mut watch::Receiver<bool>,
-    trace: Option<crate::playback_sources::SourceTrace>,
+    trace: Option<crate::trace_sink::TraceHandle>,
     provider: &str,
     role: &'static str,
 ) -> Result<(), String> {
@@ -7080,7 +7094,7 @@ async fn validate_preview_range(
     let body_error = loop {
         let next = tokio::select! {
             bytes = response.chunk() => bytes.map_err(|error| ("Audio stream could not deliver audio bytes".to_owned(), preview_probe_error_class(&error))),
-            _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
+            _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
         };
         match next {
             Err((message, class)) => break Some((message, class)),
@@ -7119,7 +7133,7 @@ async fn validate_preview_range(
 
 /// Classify only reqwest's finite error-kind flags. Never inspect or serialize
 /// the error text, request URL, peer address, headers, or response body.
-fn preview_probe_error_class(error: &reqwest::Error) -> &'static str {
+pub fn preview_probe_error_class(error: &reqwest::Error) -> &'static str {
     if error.is_timeout() {
         "timeout"
     } else if error.is_connect() {
@@ -7133,7 +7147,7 @@ fn preview_probe_error_class(error: &reqwest::Error) -> &'static str {
     }
 }
 
-fn preview_access_retry_delay(status: reqwest::StatusCode) -> Option<Duration> {
+pub fn preview_access_retry_delay(status: reqwest::StatusCode) -> Option<Duration> {
     if status == reqwest::StatusCode::FORBIDDEN {
         Some(Duration::from_millis(1500))
     } else if status.as_u16() == 429 || status.is_server_error() {
@@ -7143,14 +7157,14 @@ fn preview_access_retry_delay(status: reqwest::StatusCode) -> Option<Duration> {
     }
 }
 
-pub(super) fn preview_audio_from_metadata(
+pub fn preview_audio_from_metadata(
     candidate: &Candidate,
     info: &Value,
 ) -> Result<PreviewAudio, String> {
     preview_audio_from_metadata_scoped(candidate, info, false)
 }
 
-fn preview_audio_from_metadata_scoped(
+pub fn preview_audio_from_metadata_scoped(
     candidate: &Candidate,
     info: &Value,
     exact_release: bool,
@@ -7244,18 +7258,18 @@ fn preview_audio_from_metadata_scoped(
 /// Recording-identity facts of one extractor response. These are derived only
 /// from the response's non-format fields, so a metadata-only extraction of the
 /// same video yields exactly the facts that a full extraction would.
-pub(crate) struct ExtractorIdentityFields {
-    pub(crate) duration_seconds: Option<f64>,
-    pub(crate) source_metadata: Option<Value>,
-    pub(crate) resolved_title: Option<String>,
-    pub(crate) resolved_provider_id: Option<String>,
-    pub(crate) chapters: Option<Vec<Chapter>>,
+pub struct ExtractorIdentityFields {
+    pub duration_seconds: Option<f64>,
+    pub source_metadata: Option<Value>,
+    pub resolved_title: Option<String>,
+    pub resolved_provider_id: Option<String>,
+    pub chapters: Option<Vec<Chapter>>,
 }
 
 /// A copy of a YouTube full-info response whose truncated display title (an
 /// ellipsis after at least 64 folded characters) is replaced by `track` when
 /// `track` strictly extends the visible text. Any other response is unchanged.
-fn youtube_info_with_truncated_title_from_track(
+pub fn youtube_info_with_truncated_title_from_track(
     candidate: &Candidate,
     info: &Value,
 ) -> Option<Value> {
@@ -7281,14 +7295,11 @@ fn youtube_info_with_truncated_title_from_track(
     Some(adjusted)
 }
 
-pub(crate) fn extractor_identity_fields(
-    candidate: &Candidate,
-    info: &Value,
-) -> ExtractorIdentityFields {
+pub fn extractor_identity_fields(candidate: &Candidate, info: &Value) -> ExtractorIdentityFields {
     extractor_identity_fields_scoped(candidate, info, false)
 }
 
-fn extractor_identity_fields_scoped(
+pub fn extractor_identity_fields_scoped(
     candidate: &Candidate,
     info: &Value,
     exact_release: bool,
@@ -7347,8 +7358,8 @@ fn extractor_identity_fields_scoped(
 
 /// Fields of a yt-dlp response that describe the selected stream rather than
 /// the recording. A metadata-only extraction omits or changes only these.
-#[cfg(test)]
-const EXTRACTOR_FORMAT_FIELDS: &[&str] = &[
+#[cfg(any(test, feature = "test-support"))]
+pub const EXTRACTOR_FORMAT_FIELDS: &[&str] = &[
     "url",
     "ext",
     "protocol",
@@ -7388,7 +7399,7 @@ const EXTRACTOR_FORMAT_FIELDS: &[&str] = &[
 /// identity fields are produced by the same builder as a full extraction, so
 /// recording verification sees exactly what it would see after yt-dlp selected
 /// a stream itself. Any disagreement between the two responses is rejected.
-pub(crate) fn split_youtube_preview_audio(
+pub fn split_youtube_preview_audio(
     candidate: &Candidate,
     info: &Value,
     direct: PreviewAudio,
@@ -7444,7 +7455,7 @@ pub(crate) fn split_youtube_preview_audio(
     })
 }
 
-fn prepared_audio_alternate(
+pub fn prepared_audio_alternate(
     candidate: &Candidate,
     info: &Value,
     selected: &PreviewAudio,
@@ -7506,7 +7517,7 @@ fn prepared_audio_alternate(
     None
 }
 
-fn safe_extractor_format_id(value: Option<&str>) -> Option<String> {
+pub fn safe_extractor_format_id(value: Option<&str>) -> Option<String> {
     value
         .filter(|value| {
             !value.is_empty()
@@ -7518,15 +7529,15 @@ fn safe_extractor_format_id(value: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-#[cfg(test)]
-fn playback_music_catalog_candidates(
+#[cfg(any(test, feature = "test-support"))]
+pub fn playback_music_catalog_candidates(
     track: &Track,
     items: Vec<crate::youtube_music::YouTubeMusicItem>,
 ) -> Vec<Candidate> {
     playback_music_catalog_candidates_with_title_alternatives(track, items, &[])
 }
 
-fn playback_music_catalog_candidates_with_title_alternatives(
+pub fn playback_music_catalog_candidates_with_title_alternatives(
     track: &Track,
     items: Vec<crate::youtube_music::YouTubeMusicItem>,
     alternate_titles: &[String],
@@ -7543,15 +7554,15 @@ fn playback_music_catalog_candidates_with_title_alternatives(
     music.into_values().collect()
 }
 
-#[cfg(test)]
-fn playback_music_catalog_candidate(
+#[cfg(any(test, feature = "test-support"))]
+pub fn playback_music_catalog_candidate(
     track: &Track,
     item: crate::youtube_music::YouTubeMusicItem,
 ) -> Option<Candidate> {
     playback_music_catalog_candidate_for_search(track, item, &[])
 }
 
-pub(crate) fn playback_music_catalog_candidate_for_search(
+pub fn playback_music_catalog_candidate_for_search(
     track: &Track,
     item: crate::youtube_music::YouTubeMusicItem,
     alternate_titles: &[String],
@@ -7631,7 +7642,7 @@ pub(crate) fn playback_music_catalog_candidate_for_search(
 /// Retain the narrowly useful, fresh YouTube channel identity exposed by the
 /// extractor. This is separate from Topic's structured artist/credit metadata
 /// and is usable only when yt-dlp itself marks the current channel verified.
-fn verified_youtube_channel_metadata(candidate: &Candidate, info: &Value) -> Option<Value> {
+pub fn verified_youtube_channel_metadata(candidate: &Candidate, info: &Value) -> Option<Value> {
     if candidate.provider != "youtube"
         || fresh_youtube_topic_identity(info)
         || info["channel_is_verified"].as_bool() != Some(true)
@@ -7690,7 +7701,7 @@ fn verified_youtube_channel_metadata(candidate: &Candidate, info: &Value) -> Opt
 /// supplied complete verified-channel or Topic credit metadata. This object
 /// carries no claim about channel verification, uploader identity, or artist
 /// credits and must not be used to satisfy those gates.
-fn youtube_identity_only_metadata(candidate: &Candidate, info: &Value) -> Option<Value> {
+pub fn youtube_identity_only_metadata(candidate: &Candidate, info: &Value) -> Option<Value> {
     if candidate.provider != "youtube" {
         return None;
     }
@@ -7707,14 +7718,14 @@ fn youtube_identity_only_metadata(candidate: &Candidate, info: &Value) -> Option
     }))
 }
 
-fn fresh_youtube_topic_identity(info: &Value) -> bool {
+pub fn fresh_youtube_topic_identity(info: &Value) -> bool {
     [info["channel"].as_str(), info["uploader"].as_str()]
         .into_iter()
         .flatten()
         .any(|name| name.trim_end().ends_with("- Topic"))
 }
 
-fn topic_identity_metadata(candidate: &Candidate, info: &Value) -> Option<Value> {
+pub fn topic_identity_metadata(candidate: &Candidate, info: &Value) -> Option<Value> {
     let channel = info["channel"]
         .as_str()
         .map(str::trim)
@@ -7826,7 +7837,7 @@ fn topic_identity_metadata(candidate: &Candidate, info: &Value) -> Option<Value>
 /// response after preview URL, provider ID, and individual-recording checks
 /// have succeeded. This keeps fresh evidence through PreviewAudio without
 /// promoting it to exhaustive performer credits or trusting uploader text.
-fn resolved_extractor_identity_metadata(
+pub fn resolved_extractor_identity_metadata(
     candidate: &Candidate,
     info: &Value,
     richer: Option<Value>,
@@ -7834,7 +7845,7 @@ fn resolved_extractor_identity_metadata(
     resolved_extractor_identity_metadata_scoped(candidate, info, richer, false)
 }
 
-fn resolved_extractor_identity_metadata_scoped(
+pub fn resolved_extractor_identity_metadata_scoped(
     candidate: &Candidate,
     info: &Value,
     richer: Option<Value>,
@@ -8125,7 +8136,7 @@ fn resolved_extractor_identity_metadata_scoped(
     Some(Value::Object(metadata))
 }
 
-fn preview_audio_format_selector(
+pub fn preview_audio_format_selector(
     alternate_format: bool,
     allow_muxed_youtube: bool,
 ) -> &'static str {
@@ -8140,7 +8151,7 @@ fn preview_audio_format_selector(
     }
 }
 
-fn preview_audio_headers(info: &Value) -> Vec<(String, String)> {
+pub fn preview_audio_headers(info: &Value) -> Vec<(String, String)> {
     const ALLOWED: [(&str, &str); 4] = [
         ("user-agent", "User-Agent"),
         ("referer", "Referer"),
@@ -8176,7 +8187,7 @@ fn preview_audio_headers(info: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-fn audio_mime_type(extension: &str, codec: &str) -> Result<String, String> {
+pub fn audio_mime_type(extension: &str, codec: &str) -> Result<String, String> {
     let mime = match extension.to_ascii_lowercase().as_str() {
         "m4a" | "mp4" => "audio/mp4",
         "webm" => "audio/webm",
@@ -8192,7 +8203,7 @@ fn audio_mime_type(extension: &str, codec: &str) -> Result<String, String> {
     Ok(mime.into())
 }
 
-async fn inspect_with_cancel(
+pub async fn inspect_with_cancel(
     track: &Track,
     candidate: &Candidate,
     settings: &Settings,
@@ -8201,12 +8212,12 @@ async fn inspect_with_cancel(
     inspect_with_cancel_until(track, candidate, settings, cancel, None).await
 }
 
-async fn inspect_with_cancel_until(
+pub async fn inspect_with_cancel_until(
     track: &Track,
     candidate: &Candidate,
     settings: &Settings,
     cancel: watch::Receiver<bool>,
-    deadline: Option<crate::playback_sources::PlaybackDeadline>,
+    deadline: Option<crate::playback_util::PlaybackDeadline>,
 ) -> Result<Candidate, String> {
     let key = inspection_cache_key(candidate, settings);
     let cache = INSPECTION_CACHE.get_or_init(InspectionCache::default);
@@ -8231,7 +8242,7 @@ async fn inspect_with_cancel_until(
     Ok(inspected)
 }
 
-fn validate_bandcamp_download(
+pub fn validate_bandcamp_download(
     candidate: &Candidate,
     format: Option<&str>,
     chapters: bool,
@@ -8243,7 +8254,7 @@ fn validate_bandcamp_download(
 }
 
 /// Validate a Bandcamp download request independently of the runtime switch.
-fn validate_bandcamp_download_request(
+pub fn validate_bandcamp_download_request(
     candidate: &Candidate,
     format: Option<&str>,
     chapters: bool,
@@ -8268,7 +8279,7 @@ fn validate_bandcamp_download_request(
     Ok(())
 }
 
-fn bandcamp_download_format() -> AudioFormat {
+pub fn bandcamp_download_format() -> AudioFormat {
     AudioFormat {
         id: "mp3-128".into(),
         codec: "mp3".into(),
@@ -8278,7 +8289,7 @@ fn bandcamp_download_format() -> AudioFormat {
     }
 }
 
-async fn fresh_bandcamp_download(
+pub async fn fresh_bandcamp_download(
     candidate: &Candidate,
     cancel: watch::Receiver<bool>,
 ) -> Result<(Candidate, crate::bandcamp::TrackAudio), String> {
@@ -8293,7 +8304,7 @@ async fn fresh_bandcamp_download(
     Ok((inspected, resolved))
 }
 
-fn bandcamp_download_candidate_from_page(
+pub fn bandcamp_download_candidate_from_page(
     candidate: &Candidate,
     resolved: &crate::bandcamp::TrackAudio,
 ) -> Result<Candidate, String> {
@@ -8320,7 +8331,7 @@ fn bandcamp_download_candidate_from_page(
     Ok(inspected)
 }
 
-fn bandcamp_download_exact_identity(
+pub fn bandcamp_download_exact_identity(
     track: &Track,
     candidate: &Candidate,
     resolved: &crate::bandcamp::TrackAudio,
@@ -8340,7 +8351,7 @@ fn bandcamp_download_exact_identity(
     Ok(false)
 }
 
-async fn transfer_verified_bandcamp_download(
+pub async fn transfer_verified_bandcamp_download(
     track: &Track,
     candidate: &Candidate,
     mut resolved: crate::bandcamp::TrackAudio,
@@ -8369,7 +8380,7 @@ async fn transfer_verified_bandcamp_download(
     };
     let verified = tokio::select! {
         biased;
-        _ = crate::playback_sources::wait_for_cancellation(cancel) => Err("Cancelled".into()),
+        _ = crate::playback_util::wait_for_cancellation(cancel) => Err("Cancelled".into()),
         result = media::verify_bandcamp_stream_download(&path, settings, resolved.duration_seconds) => result,
     };
     match verified {
@@ -8381,7 +8392,7 @@ async fn transfer_verified_bandcamp_download(
     }
 }
 
-async fn inspect_metadata_with_cancel(
+pub async fn inspect_metadata_with_cancel(
     candidate: &Candidate,
     settings: &Settings,
     cancel: watch::Receiver<bool>,
@@ -8412,7 +8423,7 @@ async fn inspect_metadata_with_cancel(
     inspect_ytdlp_metadata(candidate, settings, cancel).await
 }
 
-async fn inspect_ytdlp_metadata(
+pub async fn inspect_ytdlp_metadata(
     candidate: &Candidate,
     settings: &Settings,
     cancel: watch::Receiver<bool>,
@@ -8540,41 +8551,37 @@ pub async fn check_dependencies(settings: &Settings) -> Vec<Dependency> {
 #[derive(Clone)]
 pub struct AcquisitionManager {
     inner: Arc<Inner>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     recovery_fixture: Option<Arc<RecoveryAcquisitionFixture>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     bandcamp_playback_override: Option<bool>,
 }
 
 // Per-manager I/O boundary fixture: recovery orchestration and verification stay real.
 // Never compiled into production, and never changes global process or network state.
-#[cfg(test)]
-pub(crate) struct RecoveryAcquisitionFixture {
-    pub(crate) audio: PreviewAudio,
-    pub(crate) roles:
-        Option<crate::playback_sources::spotify_role_context::SpotifyTrackRoleContext>,
-    pub(crate) request: Track,
-    pub(crate) deadline: tokio::time::Instant,
-    pub(crate) allow_earlier_deadline: bool,
-    pub(crate) role_reads: AtomicU64,
-    pub(crate) extractions: AtomicU64,
-    pub(crate) validations: AtomicU64,
-    pub(crate) hold_extraction: bool,
-    pub(crate) extraction_started: tokio::sync::Notify,
+#[cfg(any(test, feature = "test-support"))]
+pub struct RecoveryAcquisitionFixture {
+    pub audio: PreviewAudio,
+    pub roles: Option<burrata_core::spotify_role_context::SpotifyTrackRoleContext>,
+    pub request: Track,
+    pub deadline: tokio::time::Instant,
+    pub allow_earlier_deadline: bool,
+    pub role_reads: AtomicU64,
+    pub extractions: AtomicU64,
+    pub validations: AtomicU64,
+    pub hold_extraction: bool,
+    pub extraction_started: tokio::sync::Notify,
 }
 
-struct Inner {
-    /// Kept for non-event access to `AppState` (download_watches); not yet behind a seam.
-    app: Option<tauri::AppHandle>,
+pub struct Inner {
+    host: Arc<dyn AcquisitionHost>,
     events: Option<Arc<dyn EventSink>>,
     store: Arc<Store>,
     connections: Arc<ConnectionManager>,
-    monochrome_playback: Mutex<Option<Arc<crate::monochrome_playback::MonochromePlaybackService>>>,
-    subsonic: std::sync::OnceLock<Arc<crate::subsonic::Service>>,
-    jellyfin: std::sync::OnceLock<Arc<crate::subsonic::Service>>,
+    /// App-owned services that acquisition only stores for its host's callers,
+    /// keyed by concrete type. Per manager; never process-global.
+    app_services: Mutex<HashMap<std::any::TypeId, Arc<dyn std::any::Any + Send + Sync>>>,
     remote_playlists: Mutex<Option<Arc<crate::remote_playlists::RemotePlaylistService>>>,
-    analysis: Mutex<Option<Arc<crate::analysis::AnalysisManager>>>,
-    autotag: Mutex<Option<Arc<crate::autotag::AutoTagger>>>,
     slskd_searches: Mutex<HashMap<String, SlskdSearchSession>>,
     slskd_completed: Mutex<HashMap<String, (Instant, SlskdSearchPoll)>>,
     active: Mutex<HashMap<String, watch::Sender<bool>>>,
@@ -8594,13 +8601,13 @@ struct Inner {
     slots: Semaphore,
     soulseek_slots: Semaphore,
 }
-struct SlskdSearchSession {
+pub struct SlskdSearchSession {
     started: Instant,
     retain_completed_results: bool,
     poll_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
-fn cached_slskd_search(
+pub fn cached_slskd_search(
     completed: &Mutex<HashMap<String, (Instant, SlskdSearchPoll)>>,
     search_id: &str,
 ) -> Result<Option<SlskdSearchPoll>, String> {
@@ -8611,7 +8618,7 @@ fn cached_slskd_search(
     Ok(completed.get(search_id).map(|(_, result)| result.clone()))
 }
 
-fn remember_completed_slskd_search(
+pub fn remember_completed_slskd_search(
     completed: &Mutex<HashMap<String, (Instant, SlskdSearchPoll)>>,
     search_id: &str,
     result: &SlskdSearchPoll,
@@ -8635,7 +8642,7 @@ fn remember_completed_slskd_search(
     Ok(())
 }
 
-fn slskd_search_poll_gate(
+pub fn slskd_search_poll_gate(
     searches: &Mutex<HashMap<String, SlskdSearchSession>>,
     search_id: &str,
 ) -> Result<Arc<tokio::sync::Mutex<()>>, String> {
@@ -8647,7 +8654,7 @@ fn slskd_search_poll_gate(
         .ok_or_else(|| "Unknown or expired slskd search".into())
 }
 
-fn active_slskd_search_session(
+pub fn active_slskd_search_session(
     searches: &Mutex<HashMap<String, SlskdSearchSession>>,
     search_id: &str,
 ) -> Result<(Instant, bool), String> {
@@ -8659,14 +8666,14 @@ fn active_slskd_search_session(
         .ok_or_else(|| "Unknown or expired slskd search".into())
 }
 
-fn slskd_response_file_count(responses: &[crate::slskd::SearchResponse]) -> usize {
+pub fn slskd_response_file_count(responses: &[crate::slskd::SearchResponse]) -> usize {
     responses.iter().map(|response| response.files.len()).sum()
 }
 
 /// Merge the status endpoint's embedded snapshot with the dedicated response
 /// endpoint. The latter is usually fresher, while slskd can briefly expose
 /// rows in only one endpoint as a search completes.
-fn merge_slskd_search_responses(
+pub fn merge_slskd_search_responses(
     embedded: &[crate::slskd::SearchResponse],
     separate: &[crate::slskd::SearchResponse],
 ) -> Vec<crate::slskd::SearchResponse> {
@@ -8739,39 +8746,50 @@ pub struct SoulseekAlbumAssignment {
 
 impl AcquisitionManager {
     pub fn new(
-        app: tauri::AppHandle,
+        host: Arc<dyn AcquisitionHost>,
         events: Arc<dyn EventSink>,
         store: Arc<Store>,
         connections: Arc<ConnectionManager>,
     ) -> Self {
-        Self::with_optional_app(Some(app), Some(events), store, connections)
+        Self::with_host(host, Some(events), store, connections)
     }
 
     /// Construct the production acquisition pipeline for headless diagnostics.
     /// Uses the supplied store and connections without emitting GUI events.
-    pub fn new_for_diagnostics(store: Arc<Store>, connections: Arc<ConnectionManager>) -> Self {
-        Self::with_optional_app(None, None, store, connections)
+    pub fn new_for_diagnostics(
+        host: Arc<dyn AcquisitionHost>,
+        store: Arc<Store>,
+        connections: Arc<ConnectionManager>,
+    ) -> Self {
+        Self::with_host(host, None, store, connections)
     }
 
-    #[cfg(test)]
-    pub(crate) fn new_for_event_test(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new_for_event_test(
         events: Arc<dyn EventSink>,
         store: Arc<Store>,
         connections: Arc<ConnectionManager>,
     ) -> Self {
-        Self::with_optional_app(None, Some(events), store, connections)
+        Self::with_host(
+            crate::test_support::stub_acquisition_host(),
+            Some(events),
+            store,
+            connections,
+        )
     }
 
-    #[cfg(test)]
-    pub(crate) fn new_for_playback_test(
-        store: Arc<Store>,
-        connections: Arc<ConnectionManager>,
-    ) -> Self {
-        Self::with_optional_app(None, None, store, connections)
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new_for_playback_test(store: Arc<Store>, connections: Arc<ConnectionManager>) -> Self {
+        Self::with_host(
+            crate::test_support::stub_acquisition_host(),
+            None,
+            store,
+            connections,
+        )
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_recovery_fixture_for_test(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_recovery_fixture_for_test(
         mut self,
         fixture: Arc<RecoveryAcquisitionFixture>,
     ) -> Self {
@@ -8779,12 +8797,8 @@ impl AcquisitionManager {
         self
     }
 
-    #[cfg(test)]
-    pub(crate) async fn seed_empty_playback_search_for_test(
-        &self,
-        track: &Track,
-        settings: &Settings,
-    ) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn seed_empty_playback_search_for_test(&self, track: &Track, settings: &Settings) {
         let key = playback_candidate_search_cache_key(track, &["youtube".into()], settings, &[]);
         let (_send, cancel) = idle_cancel();
         self.inner
@@ -8794,42 +8808,38 @@ impl AcquisitionManager {
             .unwrap();
     }
 
-    pub(crate) fn bandcamp_playback_enabled(&self) -> bool {
-        #[cfg(test)]
+    pub fn bandcamp_playback_enabled(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(enabled) = self.bandcamp_playback_override {
             return enabled;
         }
         crate::bandcamp::playback_enabled()
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_bandcamp_playback_for_test(mut self, enabled: bool) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_bandcamp_playback_for_test(mut self, enabled: bool) -> Self {
         self.bandcamp_playback_override = Some(enabled);
         self
     }
 
-    fn with_optional_app(
-        app: Option<tauri::AppHandle>,
+    fn with_host(
+        host: Arc<dyn AcquisitionHost>,
         events: Option<Arc<dyn EventSink>>,
         store: Arc<Store>,
         connections: Arc<ConnectionManager>,
     ) -> Self {
         Self {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             recovery_fixture: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             bandcamp_playback_override: None,
             inner: Arc::new(Inner {
-                app,
+                host,
                 events,
                 store,
                 connections,
-                monochrome_playback: Mutex::new(None),
-                subsonic: std::sync::OnceLock::new(),
-                jellyfin: std::sync::OnceLock::new(),
+                app_services: Mutex::new(HashMap::new()),
                 remote_playlists: Mutex::new(None),
-                analysis: Mutex::new(None),
-                autotag: Mutex::new(None),
                 slskd_searches: Mutex::new(HashMap::new()),
                 slskd_completed: Mutex::new(HashMap::new()),
                 active: Mutex::new(HashMap::new()),
@@ -8886,32 +8896,43 @@ impl AcquisitionManager {
         Ok(resumed)
     }
 
-    pub(crate) fn notify_bandcamp_source_ready(&self, track: &Track) {
+    pub fn notify_bandcamp_source_ready(&self, track: &Track) {
         self.notify_source_ready(track, "bandcamp");
     }
 
-    /// Install the resolver path only when the host has an explicitly
-    /// authorized auth source and registered native relay.
-    pub(crate) fn set_monochrome_playback_service(
-        &self,
-        service: Option<Arc<crate::monochrome_playback::MonochromePlaybackService>>,
-    ) {
-        if let Ok(mut slot) = self.inner.monochrome_playback.lock() {
-            *slot = service;
+    /// Remember an app-owned service (replacing or, with `None`, removing the
+    /// previous one of the same type) for the app's playback code to retrieve.
+    pub fn set_app_service<T: std::any::Any + Send + Sync>(&self, service: Option<Arc<T>>) {
+        if let Ok(mut slots) = self.inner.app_services.lock() {
+            match service {
+                Some(service) => {
+                    slots.insert(std::any::TypeId::of::<T>(), service);
+                }
+                None => {
+                    slots.remove(&std::any::TypeId::of::<T>());
+                }
+            }
         }
     }
 
-    pub(crate) fn monochrome_playback_service(
-        &self,
-    ) -> Option<Arc<crate::monochrome_playback::MonochromePlaybackService>> {
-        self.inner
-            .monochrome_playback
-            .lock()
-            .ok()
-            .and_then(|slot| slot.clone())
+    /// Like `set_app_service`, but the first registration wins.
+    pub fn set_app_service_once<T: std::any::Any + Send + Sync>(&self, service: Arc<T>) {
+        if let Ok(mut slots) = self.inner.app_services.lock() {
+            slots.entry(std::any::TypeId::of::<T>()).or_insert(service);
+        }
     }
 
-    pub(crate) fn notify_source_ready(&self, track: &Track, provider: &str) {
+    pub fn app_service<T: std::any::Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        self.inner
+            .app_services
+            .lock()
+            .ok()?
+            .get(&std::any::TypeId::of::<T>())
+            .cloned()
+            .and_then(|service| service.downcast::<T>().ok())
+    }
+
+    pub fn notify_source_ready(&self, track: &Track, provider: &str) {
         if let Some(events) = &self.inner.events {
             events.emit_json(
                 "playback-source-ready",
@@ -8920,14 +8941,23 @@ impl AcquisitionManager {
         }
     }
 
-    pub(crate) fn alias_store(&self) -> Arc<Store> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn playback_metadata_cache_for_test(&self) -> &PreviewAudioCache {
+        &self.inner.playback_metadata_cache
+    }
+
+    pub fn new_source_trace(&self) -> crate::trace_sink::TraceHandle {
+        self.inner.host.new_source_trace()
+    }
+
+    pub fn alias_store(&self) -> Arc<Store> {
         self.inner.store.clone()
     }
 
     /// The AcoustID key for playback fingerprint verification: the user's
     /// Connections key when that connection is enabled, otherwise the
     /// application key embedded at build time. `None` disables the check.
-    pub(crate) fn acoustid_lookup_key(&self) -> Option<String> {
+    pub fn acoustid_lookup_key(&self) -> Option<String> {
         let user_key = self
             .inner
             .connections
@@ -8942,13 +8972,13 @@ impl AcquisitionManager {
     /// validated and retained by the shared recording identity context.
     /// Preparation is a separate per-track operation so album batches do not
     /// repeat metadata discovery for each provider.
-    pub(crate) async fn find_download_candidates_with_cached_aliases(
+    pub async fn find_download_candidates_with_cached_aliases(
         &self,
         track: &Track,
         provider: &str,
         settings: &Settings,
         cancel: watch::Receiver<bool>,
-        deadline: crate::playback_sources::PlaybackDeadline,
+        deadline: crate::playback_util::PlaybackDeadline,
     ) -> Result<Vec<Candidate>, String> {
         if !matches!(
             provider,
@@ -8997,7 +9027,7 @@ impl AcquisitionManager {
             *slot = Some(service);
         }
     }
-    pub(crate) async fn playback_lastfm_catalog_retrieval_query(
+    pub async fn playback_lastfm_catalog_retrieval_query(
         &self,
         track: &Track,
         candidates: &[Candidate],
@@ -9009,7 +9039,7 @@ impl AcquisitionManager {
     }
 
     /// Refresh provider metadata for one playback request without saving a library row.
-    pub(crate) async fn refresh_playback_catalog_track(
+    pub async fn refresh_playback_catalog_track(
         &self,
         track: &Track,
         progress: Option<&watch::Sender<Option<Track>>>,
@@ -9059,7 +9089,7 @@ impl AcquisitionManager {
         }
     }
 
-    pub(crate) async fn find_spotify_release_evidence(
+    pub async fn find_spotify_release_evidence(
         &self,
         title: &str,
         release_date: &str,
@@ -9086,7 +9116,7 @@ impl AcquisitionManager {
         }
     }
 
-    pub(crate) async fn prepare_catalog_duration_track(
+    pub async fn prepare_catalog_duration_track(
         &self,
         track: &Track,
         policy: crate::discogs_duration_orchestration::CatalogDurationPolicy,
@@ -9122,12 +9152,12 @@ impl AcquisitionManager {
             None => Ok(None),
         }
     }
-    pub(crate) async fn prepare_alias_track(
+    pub async fn prepare_alias_track(
         &self,
         track: &Track,
         cancel: watch::Receiver<bool>,
         deadline: tokio::time::Instant,
-        trace: &crate::playback_sources::SourceTrace,
+        trace: &crate::trace_sink::TraceHandle,
     ) -> Result<Track, String> {
         let service = self
             .inner
@@ -9138,7 +9168,7 @@ impl AcquisitionManager {
             .ok_or("Alias service unavailable")?;
         let started = std::time::Instant::now();
         let result = service
-            .prepare_alias_track_traced(track, cancel, deadline, trace)
+            .prepare_alias_track_traced(track, cancel, deadline, trace.as_ref())
             .await;
         trace.event(
             "artist_alias_hydration",
@@ -9150,16 +9180,16 @@ impl AcquisitionManager {
         result
     }
 
-    pub(crate) async fn read_spotify_track_role_context(
+    pub async fn read_spotify_track_role_context(
         &self,
         track: &Track,
         deadline: tokio::time::Instant,
         cancel: watch::Receiver<bool>,
     ) -> Result<
-        Option<crate::playback_sources::spotify_role_context::SpotifyTrackRoleContext>,
-        crate::playback_sources::spotify_role_diagnostics::RoleLookupFailure,
+        Option<burrata_core::spotify_role_context::SpotifyTrackRoleContext>,
+        crate::spotify_role_diagnostics::RoleLookupFailure,
     > {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(fixture) = &self.recovery_fixture {
             assert_eq!(track, &fixture.request);
             assert_eq!(deadline, fixture.deadline);
@@ -9170,7 +9200,7 @@ impl AcquisitionManager {
             .inner
             .remote_playlists
             .lock()
-            .map_err(|_| crate::playback_sources::spotify_role_diagnostics::RoleLookupFailure::ServiceUnavailable)?
+            .map_err(|_| crate::spotify_role_diagnostics::RoleLookupFailure::ServiceUnavailable)?
             .clone();
         let Some(service) = service else {
             return Ok(None);
@@ -9181,38 +9211,8 @@ impl AcquisitionManager {
             .map(Some)
     }
 
-    pub fn set_analysis_manager(&self, analysis: Arc<crate::analysis::AnalysisManager>) {
-        if let Ok(mut slot) = self.inner.analysis.lock() {
-            *slot = Some(analysis);
-        }
-    }
-    pub(crate) fn set_subsonic_service(&self, service: Arc<crate::subsonic::Service>) {
-        let _ = self.inner.subsonic.set(service);
-    }
-    pub(crate) fn set_jellyfin_service(&self, service: Arc<crate::subsonic::Service>) {
-        let _ = self.inner.jellyfin.set(service);
-    }
-    pub(crate) fn media_server_service(
-        &self,
-        provider: &str,
-    ) -> Option<&Arc<crate::subsonic::Service>> {
-        match provider {
-            "subsonic" => self.inner.subsonic.get(),
-            "jellyfin" => self.inner.jellyfin.get(),
-            _ => None,
-        }
-    }
-    pub fn set_autotag_manager(&self, manager: Arc<crate::autotag::AutoTagger>) {
-        if let Ok(mut slot) = self.inner.autotag.lock() {
-            *slot = Some(manager);
-        }
-    }
     fn autotag_download(&self, asset: &LocalAsset) {
-        if let Ok(slot) = self.inner.autotag.lock() {
-            if let Some(manager) = slot.as_ref() {
-                let _ = manager.queue_new_download(&asset.id);
-            }
-        }
+        self.inner.host.queue_autotag(&asset.id);
     }
     pub async fn search_audio_tracks(
         &self,
@@ -9255,7 +9255,7 @@ impl AcquisitionManager {
             .get_or_search(key, || search_audio_tracks_raw(query, &providers, settings))
             .await
     }
-    pub(crate) async fn search_exact_youtube_url(
+    pub async fn search_exact_youtube_url(
         &self,
         query: &str,
         settings: &Settings,
@@ -9265,7 +9265,7 @@ impl AcquisitionManager {
         }
         let id = exact_youtube_url_id(query)?;
         let key = serde_json::json!(["exact-public-youtube-video-v1", id]).to_string();
-        let deadline = crate::playback_sources::PlaybackDeadline::after(Duration::from_millis(650));
+        let deadline = crate::playback_util::PlaybackDeadline::after(Duration::from_millis(650));
         let probe = self
             .inner
             .raw_audio_search_cache
@@ -9913,7 +9913,7 @@ impl AcquisitionManager {
     fn update(&self, job: &DownloadJob) -> Result<(), String> {
         self.inner.store.save_job(job)?;
         if let Some(events) = &self.inner.events {
-            crate::app_context::emit(events.as_ref(), "download-progress", job);
+            burrata_core::event_sink::emit(events.as_ref(), "download-progress", job);
         }
         Ok(())
     }
@@ -9925,7 +9925,7 @@ impl AcquisitionManager {
         cancel: watch::Receiver<bool>,
     ) -> Result<Vec<Candidate>, String> {
         let key = search_cache_key(track, provider_ids, settings, 3);
-        let deadline = crate::playback_sources::PlaybackDeadline::after(PREVIEW_SEARCH_TIMEOUT);
+        let deadline = crate::playback_util::PlaybackDeadline::after(PREVIEW_SEARCH_TIMEOUT);
         self.inner
             .search_cache
             .get_or_search_cancelled_observed_decided_with_deadline(
@@ -9999,7 +9999,7 @@ impl AcquisitionManager {
         provider_ids: &[String],
         settings: &Settings,
         cancel: watch::Receiver<bool>,
-        deadline: crate::playback_sources::PlaybackDeadline,
+        deadline: crate::playback_util::PlaybackDeadline,
     ) -> Result<Vec<Candidate>, String> {
         self.playback_candidates_cached(
             track,
@@ -10014,15 +10014,15 @@ impl AcquisitionManager {
         .await
     }
 
-    pub(crate) async fn prefetch_playback_candidates_cancelled_traced(
+    pub async fn prefetch_playback_candidates_cancelled_traced(
         &self,
         track: &Track,
         alternate_artists: &[String],
         provider_ids: &[String],
         settings: &Settings,
         cancel: watch::Receiver<bool>,
-        deadline: crate::playback_sources::PlaybackDeadline,
-        trace: crate::playback_sources::SourceTrace,
+        deadline: crate::playback_util::PlaybackDeadline,
+        trace: crate::trace_sink::TraceHandle,
     ) -> Result<Vec<Candidate>, String> {
         self.playback_candidates_cached(
             track,
@@ -10042,15 +10042,15 @@ impl AcquisitionManager {
     /// search result that may contain only that remembered candidate, while
     /// retaining provider-query caching, the current attempt deadline, and
     /// source trace events.
-    pub(crate) async fn prefetch_playback_candidates_after_audio_candidate_failure_traced(
+    pub async fn prefetch_playback_candidates_after_audio_candidate_failure_traced(
         &self,
         track: &Track,
         alternate_artists: &[String],
         provider: &str,
         settings: &Settings,
         cancel: watch::Receiver<bool>,
-        deadline: crate::playback_sources::PlaybackDeadline,
-        trace: crate::playback_sources::SourceTrace,
+        deadline: crate::playback_util::PlaybackDeadline,
+        trace: crate::trace_sink::TraceHandle,
     ) -> Result<Vec<Candidate>, String> {
         let search_track = track_for_failed_audio_candidate_search(track);
         let alternate_artist = alternate_artists.first().cloned();
@@ -10076,13 +10076,13 @@ impl AcquisitionManager {
     ///
     /// This variant warms only the canonical first query, so alias preparation
     /// can overlap retrieval without spending the ordinary second-query slot.
-    pub(crate) async fn warm_canonical_playback_query_cancelled(
+    pub async fn warm_canonical_playback_query_cancelled(
         &self,
         track: &Track,
         provider: &str,
         settings: &Settings,
         cancel: watch::Receiver<bool>,
-        deadline: crate::playback_sources::PlaybackDeadline,
+        deadline: crate::playback_util::PlaybackDeadline,
     ) -> Result<usize, String> {
         let search_track = track_for_playback_source_search(track);
         let (candidates, errors) = search_provider_candidates(
@@ -10109,14 +10109,14 @@ impl AcquisitionManager {
         }
     }
 
-    pub(crate) async fn warm_playback_candidates_cancelled(
+    pub async fn warm_playback_candidates_cancelled(
         &self,
         track: &Track,
         alternate_artists: &[String],
         provider_ids: &[String],
         settings: &Settings,
         cancel: watch::Receiver<bool>,
-        deadline: crate::playback_sources::PlaybackDeadline,
+        deadline: crate::playback_util::PlaybackDeadline,
     ) -> Result<usize, String> {
         let search_track = track_for_playback_source_search(track);
         let alternate_artist = alternate_artists.first().cloned();
@@ -10164,15 +10164,15 @@ impl AcquisitionManager {
     }
 
     #[cfg(feature = "playback-early-candidate-experiment")]
-    pub(crate) async fn prefetch_playback_candidates_with_early_observer(
+    pub async fn prefetch_playback_candidates_with_early_observer(
         &self,
         track: &Track,
         alternate_artists: &[String],
         provider_ids: &[String],
         settings: &Settings,
         cancel: watch::Receiver<bool>,
-        deadline: crate::playback_sources::PlaybackDeadline,
-        trace: crate::playback_sources::SourceTrace,
+        deadline: crate::playback_util::PlaybackDeadline,
+        trace: crate::trace_sink::TraceHandle,
         observe: Box<dyn FnOnce(Vec<Candidate>) + Send>,
     ) -> Result<Vec<Candidate>, String> {
         self.playback_candidates_cached(
@@ -10195,8 +10195,8 @@ impl AcquisitionManager {
         provider_ids: &[String],
         settings: &Settings,
         cancel: watch::Receiver<bool>,
-        deadline: crate::playback_sources::PlaybackDeadline,
-        trace: Option<crate::playback_sources::SourceTrace>,
+        deadline: crate::playback_util::PlaybackDeadline,
+        trace: Option<crate::trace_sink::TraceHandle>,
         observe_flat_batch: Option<Box<dyn FnOnce(Vec<Candidate>) + Send>>,
     ) -> Result<Vec<Candidate>, String> {
         let search_track = track_for_playback_source_search(track);
@@ -10312,8 +10312,8 @@ impl AcquisitionManager {
                                 settings,
                             );
                             if let Some(query) = lastfm_query {
-                                queries.retain(|text| text != query);
-                                queries.insert(0, query.to_owned());
+                                queries.retain(|text| *text != query);
+                                queries.insert(0, query);
                                 queries.truncate(2);
                             }
                             let classical_album =
@@ -10325,7 +10325,7 @@ impl AcquisitionManager {
                                 queries.by_ref().collect()
                             };
                             let mut search = |query: String, query_cancel: watch::Receiver<bool>| {
-                                let query_deadline = crate::playback_sources::PlaybackDeadline::at(
+                                let query_deadline = crate::playback_util::PlaybackDeadline::at(
                                     catalog_research_deadline.min(deadline.instant()),
                                 );
                                 cached_youtube_music_playback_candidates(
@@ -10349,7 +10349,7 @@ impl AcquisitionManager {
                                 }) {
                                     let album_rows = tokio::select! {
                                         biased;
-                                        _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
+                                        _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
                                         result = tokio::time::timeout_at(
                                             catalog_research_deadline,
                                             crate::youtube_music::numbered_movement_album_tracks(
@@ -10397,7 +10397,7 @@ impl AcquisitionManager {
                         .await;
                     }
                     if youtube_optional_catalog_eligible(&search_track, provider_ids)
-                        && !crate::playback_sources::source_resolution_is_pinned(
+                        && !burrata_core::playback_selection::source_resolution_is_pinned(
                             track,
                             false,
                             settings,
@@ -10489,10 +10489,7 @@ impl AcquisitionManager {
             .await
     }
 
-    pub(crate) fn playback_provider_stamp(
-        &self,
-        provider: &str,
-    ) -> Result<ProviderSessionStamp, String> {
+    pub fn playback_provider_stamp(&self, provider: &str) -> Result<ProviderSessionStamp, String> {
         // Supported provider names bound this map independently of recording count.
         if !matches!(
             provider,
@@ -10512,7 +10509,7 @@ impl AcquisitionManager {
         Ok(ProviderSessionStamp { epoch, expected })
     }
 
-    pub(crate) fn direct_youtube_skip_reason(
+    pub fn direct_youtube_skip_reason(
         &self,
         candidate: &Candidate,
         settings: &Settings,
@@ -10548,13 +10545,13 @@ impl AcquisitionManager {
     /// the direct AAC transport (stream). `Ok(None)` means the split was not
     /// available and the caller must use the ordinary extraction unchanged.
     /// This spends no extraction budget; the caller spends it on use.
-    pub(crate) async fn extract_youtube_split_playback_audio(
+    pub async fn extract_youtube_split_playback_audio(
         &self,
         candidate: &Candidate,
         settings: &Settings,
         cancel: watch::Receiver<bool>,
-        trace: crate::playback_sources::SourceTrace,
-        deadline: crate::playback_sources::PlaybackDeadline,
+        trace: crate::trace_sink::TraceHandle,
+        deadline: crate::playback_util::PlaybackDeadline,
     ) -> Result<Option<PreviewAudio>, String> {
         if *cancel.borrow() {
             return Err("Cancelled".into());
@@ -10591,11 +10588,9 @@ impl AcquisitionManager {
                 trace.clone(),
                 deadline
             ),
-            crate::youtube_direct_experiment::resolve_explicit_aac(
-                &video_id,
-                direct_budget,
-                cancel.clone()
-            ),
+            self.inner
+                .host
+                .resolve_explicit_aac(&video_id, direct_budget, cancel.clone()),
         );
         let outcome = (|| {
             let info = identity.map_err(|error| ("identity", error))?;
@@ -10637,7 +10632,7 @@ impl AcquisitionManager {
         }
     }
 
-    pub(crate) fn remember_direct_youtube_format_miss(
+    pub fn remember_direct_youtube_format_miss(
         &self,
         candidate: &Candidate,
         session: ProviderSessionStamp,
@@ -10663,7 +10658,7 @@ impl AcquisitionManager {
     }
 
     /// Advisory only. The extractor reserves its own budget on a cache miss.
-    pub(crate) fn has_current_playback_metadata(
+    pub fn has_current_playback_metadata(
         &self,
         candidate: &Candidate,
         settings: &Settings,
@@ -10682,16 +10677,16 @@ impl AcquisitionManager {
 
     /// Playback must verify the full extractor identity before touching its CDN URL.
     /// This cache is deliberately separate from the cache of access-validated audio.
-    pub(crate) async fn extract_playback_audio_traced_preparing_alternate(
+    pub async fn extract_playback_audio_traced_preparing_alternate(
         &self,
         candidate: &Candidate,
         settings: &Settings,
         cancel: watch::Receiver<bool>,
-        trace: crate::playback_sources::SourceTrace,
-        deadline: crate::playback_sources::PlaybackDeadline,
+        trace: crate::trace_sink::TraceHandle,
+        deadline: crate::playback_util::PlaybackDeadline,
         prepared: Option<Arc<Mutex<Option<PreviewAudio>>>>,
     ) -> Result<PreviewAudio, String> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if self.recovery_fixture.is_some() {
             return self
                 .extract_playback_audio_fresh_or_prepared_traced(
@@ -10740,20 +10735,20 @@ impl AcquisitionManager {
             .await
     }
 
-    pub(crate) async fn extract_playback_audio_fresh_or_prepared_traced(
+    pub async fn extract_playback_audio_fresh_or_prepared_traced(
         &self,
         candidate: &Candidate,
         settings: &Settings,
         cancel: watch::Receiver<bool>,
         alternate_format: bool,
-        trace: crate::playback_sources::SourceTrace,
-        deadline: crate::playback_sources::PlaybackDeadline,
+        trace: crate::trace_sink::TraceHandle,
+        deadline: crate::playback_util::PlaybackDeadline,
         prepared: Option<PreviewAudio>,
     ) -> Result<PreviewAudio, String> {
         if *cancel.borrow() {
             return Err("Cancelled".into());
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(fixture) = &self.recovery_fixture {
             assert!(
                 deadline.instant() == fixture.deadline
@@ -10781,10 +10776,10 @@ impl AcquisitionManager {
         self.invalidate_preview_audio(candidate, settings);
         let trace = trace.with_event_provider(&candidate.provider);
         let mut key = preview_audio_cache_key(candidate, settings, alternate_format);
-        if trace.exact_release_projection {
+        if trace.exact_release_projection() {
             key.push_str("\nexact-release:true");
         }
-        if trace.alternate_youtube_client {
+        if trace.alternate_youtube_client() {
             key.push_str("\nalternate-client:true");
         }
         self.inner
@@ -10819,13 +10814,13 @@ impl AcquisitionManager {
 
     /// Alternate direct responses do not enter URL/access caches until their
     /// response TTL and profile provenance can be represented in cache keys.
-    pub(crate) async fn validate_playback_audio_uncached_traced(
+    pub async fn validate_playback_audio_uncached_traced(
         &self,
         candidate: &Candidate,
         audio: PreviewAudio,
         cancel: watch::Receiver<bool>,
-        trace: crate::playback_sources::SourceTrace,
-        deadline: crate::playback_sources::PlaybackDeadline,
+        trace: crate::trace_sink::TraceHandle,
+        deadline: crate::playback_util::PlaybackDeadline,
     ) -> Result<PreviewAudio, String> {
         let audio = validate_prepared_preview_audio(
             audio,
@@ -10841,18 +10836,18 @@ impl AcquisitionManager {
         Ok(audio)
     }
 
-    pub(crate) async fn validate_playback_audio_traced(
+    pub async fn validate_playback_audio_traced(
         &self,
         candidate: &Candidate,
         mut audio: PreviewAudio,
         cancel: watch::Receiver<bool>,
-        trace: crate::playback_sources::SourceTrace,
-        deadline: crate::playback_sources::PlaybackDeadline,
+        trace: crate::trace_sink::TraceHandle,
+        deadline: crate::playback_util::PlaybackDeadline,
     ) -> Result<PreviewAudio, String> {
         if !audio.provider_session_current() {
             return Err("Audio source provider session changed during resolution".into());
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(fixture) = &self.recovery_fixture {
             assert!(
                 deadline.instant() == fixture.deadline
@@ -10887,13 +10882,13 @@ impl AcquisitionManager {
         Ok(audio)
     }
 
-    pub(crate) async fn resolve_preview_audio_traced(
+    pub async fn resolve_preview_audio_traced(
         &self,
         candidate: &Candidate,
         settings: &Settings,
         cancel: watch::Receiver<bool>,
-        trace: crate::playback_sources::SourceTrace,
-        deadline: crate::playback_sources::PlaybackDeadline,
+        trace: crate::trace_sink::TraceHandle,
+        deadline: crate::playback_util::PlaybackDeadline,
     ) -> Result<PreviewAudio, String> {
         self.resolve_preview_audio_traced_preparing_alternate(
             candidate, settings, cancel, trace, deadline, None,
@@ -10901,13 +10896,13 @@ impl AcquisitionManager {
         .await
     }
 
-    pub(crate) async fn resolve_preview_audio_traced_preparing_alternate(
+    pub async fn resolve_preview_audio_traced_preparing_alternate(
         &self,
         candidate: &Candidate,
         settings: &Settings,
         cancel: watch::Receiver<bool>,
-        trace: crate::playback_sources::SourceTrace,
-        deadline: crate::playback_sources::PlaybackDeadline,
+        trace: crate::trace_sink::TraceHandle,
+        deadline: crate::playback_util::PlaybackDeadline,
         prepared: Option<Arc<Mutex<Option<PreviewAudio>>>>,
     ) -> Result<PreviewAudio, String> {
         if candidate.provider == "bandcamp" {
@@ -10939,14 +10934,14 @@ impl AcquisitionManager {
             .await
     }
 
-    pub(crate) async fn resolve_preview_audio_fresh_traced_cancelled(
+    pub async fn resolve_preview_audio_fresh_traced_cancelled(
         &self,
         candidate: &Candidate,
         settings: &Settings,
         cancel: watch::Receiver<bool>,
         alternate_format: bool,
-        trace: crate::playback_sources::SourceTrace,
-        deadline: crate::playback_sources::PlaybackDeadline,
+        trace: crate::trace_sink::TraceHandle,
+        deadline: crate::playback_util::PlaybackDeadline,
     ) -> Result<PreviewAudio, String> {
         self.resolve_preview_audio_fresh_or_prepared_traced(
             candidate,
@@ -10960,14 +10955,14 @@ impl AcquisitionManager {
         .await
     }
 
-    pub(crate) async fn resolve_preview_audio_fresh_or_prepared_traced(
+    pub async fn resolve_preview_audio_fresh_or_prepared_traced(
         &self,
         candidate: &Candidate,
         settings: &Settings,
         cancel: watch::Receiver<bool>,
         alternate_format: bool,
-        trace: crate::playback_sources::SourceTrace,
-        deadline: crate::playback_sources::PlaybackDeadline,
+        trace: crate::trace_sink::TraceHandle,
+        deadline: crate::playback_util::PlaybackDeadline,
         prepared: Option<PreviewAudio>,
     ) -> Result<PreviewAudio, String> {
         if candidate.provider == "bandcamp" {
@@ -11050,7 +11045,7 @@ impl AcquisitionManager {
     /// Resolve a fresh small AAC representation for album waveform evidence.
     /// This bypasses the ordinary quality/cache path; the candidate identity,
     /// duration and audio access checks still run before returning the URL.
-    pub(crate) async fn resolve_album_evidence_audio_fresh_cancelled(
+    pub async fn resolve_album_evidence_audio_fresh_cancelled(
         &self,
         candidate: &Candidate,
         settings: &Settings,
@@ -11097,7 +11092,7 @@ impl AcquisitionManager {
 
     /// Invalidate signed URLs and rejected extractor profiles after a provider
     /// account/session change. In-flight callers cannot adopt pre-change results.
-    pub(crate) fn invalidate_playback_provider_session(&self, provider: &str) {
+    pub fn invalidate_playback_provider_session(&self, provider: &str) {
         if let Ok(stamp) = self.playback_provider_stamp(provider) {
             stamp.epoch.fetch_add(1, Ordering::SeqCst);
         }
@@ -11502,10 +11497,10 @@ impl AcquisitionManager {
             .and_then(|asset| self.commit_download_result(&job, &asset));
         match result {
             Ok(mut asset) => {
-                let _ = crate::directory_browser::stamp_registered_asset_fingerprint(
-                    &self.inner.store,
-                    &mut asset,
-                );
+                let _ = self
+                    .inner
+                    .host
+                    .stamp_registered_asset_fingerprint(&self.inner.store, &mut asset);
                 job.output_path = Some(asset.path.clone());
                 match self.inner.store.save_asset(&asset) {
                     Ok(()) => {
@@ -11552,11 +11547,7 @@ impl AcquisitionManager {
                             self.autotag_download(&asset);
                             // Use the same automatic-work/restore gate, hash/version reuse and
                             // pending-job deduplication as startup and chapter downloads.
-                            if let Ok(analysis) = self.inner.analysis.lock() {
-                                if let Some(analysis) = analysis.as_ref() {
-                                    let _ = analysis.queue(Some(vec![asset.id.clone()]), false);
-                                }
-                            }
+                            self.inner.host.queue_analysis(vec![asset.id.clone()]);
                             if let Some(publication_id) =
                                 asset.track.provenance["publicationJobId"].as_str()
                             {
@@ -11832,7 +11823,7 @@ impl AcquisitionManager {
         ))
     }
 
-    async fn acquire(
+    pub async fn acquire(
         &self,
         job: &mut DownloadJob,
         settings: &Settings,
@@ -11941,13 +11932,13 @@ impl AcquisitionManager {
                     job.download_layout,
                     job.playlist_context.as_ref(),
                     &self.inner.store,
-                    &crate::key_analyzer::native(),
+                    &self.inner.host.key_analyzer(),
                 )
                 .await?;
-                let _ = crate::directory_browser::stamp_registered_asset_fingerprint(
-                    &self.inner.store,
-                    &mut source,
-                );
+                let _ = self
+                    .inner
+                    .host
+                    .stamp_registered_asset_fingerprint(&self.inner.store, &mut source);
                 self.inner.store.save_asset(&source).map_err(|error| {
                     format!(
                         "Verified copy was published at {} but library record failed: {error}",
@@ -12407,7 +12398,7 @@ impl AcquisitionManager {
             job.track.provenance["downloadAudioVerificationAttempted"] = serde_json::json!(true);
             self.update(job)?;
             Some(
-                Box::pin(crate::staged_recognition::verify_staged_file(
+                Box::pin(self.inner.host.verify_staged_file(
                     &self.inner.store,
                     &job.track,
                     &job.track,
@@ -12585,13 +12576,13 @@ impl AcquisitionManager {
                     job.download_layout,
                     job.playlist_context.as_ref(),
                     &self.inner.store,
-                    &crate::key_analyzer::native(),
+                    &self.inner.host.key_analyzer(),
                 )
                 .await?;
-                let _ = crate::directory_browser::stamp_registered_asset_fingerprint(
-                    &self.inner.store,
-                    &mut asset,
-                );
+                let _ = self
+                    .inner
+                    .host
+                    .stamp_registered_asset_fingerprint(&self.inner.store, &mut asset);
                 self.inner.store.save_asset(&asset).map_err(|e| {
                     format!(
                         "Chapter published at {} but library record failed: {e}",
@@ -12616,10 +12607,10 @@ impl AcquisitionManager {
                         job.playlist_context.as_ref(),
                     )
                     .await?;
-                    let _ = crate::directory_browser::stamp_registered_asset_fingerprint(
-                        &self.inner.store,
-                        &mut exported,
-                    );
+                    let _ = self
+                        .inner
+                        .host
+                        .stamp_registered_asset_fingerprint(&self.inner.store, &mut exported);
                     self.inner.store.save_asset(&exported).map_err(|e| {
                         format!(
                             "MP3 published at {} but library record failed: {e}",
@@ -12648,12 +12639,9 @@ impl AcquisitionManager {
                     + (position + 1) as f64 / job.chapter_ids.as_ref().unwrap().len() as f64 * 8.0;
                 let _ = self.update(job);
             }
-            if let Ok(analysis) = self.inner.analysis.lock() {
-                if let Some(analysis) = analysis.as_ref() {
-                    let asset_ids = assets.iter().map(|asset| asset.id.clone()).collect();
-                    let _ = analysis.queue(Some(asset_ids), false);
-                }
-            }
+            self.inner
+                .host
+                .queue_analysis(assets.iter().map(|asset| asset.id.clone()).collect());
             return assets
                 .into_iter()
                 .next()
@@ -12679,14 +12667,14 @@ impl AcquisitionManager {
             job.download_layout,
             job.playlist_context.as_ref(),
             &self.inner.store,
-            &crate::key_analyzer::native(),
+            &self.inner.host.key_analyzer(),
         )
         .await?;
         if matches!(job.disposition, crate::models::ReplacementDisposition::Keep) {
-            let _ = crate::directory_browser::stamp_registered_asset_fingerprint(
-                &self.inner.store,
-                &mut source,
-            );
+            let _ = self
+                .inner
+                .host
+                .stamp_registered_asset_fingerprint(&self.inner.store, &mut source);
             self.inner.store.save_asset(&source).map_err(|e| {
                 format!(
                     "File published at {} but source library record failed: {e}",
@@ -12730,14 +12718,14 @@ impl AcquisitionManager {
     }
 }
 
-fn cached_download_search_alternate(store: &Store, track: &Track) -> Option<String> {
+pub fn cached_download_search_alternate(store: &Store, track: &Track) -> Option<String> {
     crate::artist_credit_aliases::cached_verified_playback_artist_aliases(store, track)
         .search_artist_candidates()
         .into_iter()
         .next()
 }
 
-fn soulseek_album_search_query(
+pub fn soulseek_album_search_query(
     track: &Track,
     album: &str,
     verified_artist_aliases: &[String],
@@ -12772,7 +12760,7 @@ fn soulseek_album_search_query(
     Ok(query)
 }
 
-fn soulseek_album_folder_matches(folder_album: &str, track: &Track) -> bool {
+pub fn soulseek_album_folder_matches(folder_album: &str, track: &Track) -> bool {
     let Some(album) = track.album.as_deref() else {
         return false;
     };
@@ -12784,11 +12772,11 @@ fn soulseek_album_folder_matches(folder_album: &str, track: &Track) -> bool {
     folder_key == album_key || folder_key.starts_with(&album_key)
 }
 
-fn minimum_soulseek_album_coverage(track_count: usize) -> usize {
+pub fn minimum_soulseek_album_coverage(track_count: usize) -> usize {
     track_count.min(2).max(1)
 }
 
-fn soulseek_expected_album_ordinals(track: &Track) -> (Option<u32>, Option<u32>) {
+pub fn soulseek_expected_album_ordinals(track: &Track) -> (Option<u32>, Option<u32>) {
     let (verified_track, verified_disc) =
         crate::recording_identity::trusted_musicbrainz_ordinals(track);
     (
@@ -12797,11 +12785,11 @@ fn soulseek_expected_album_ordinals(track: &Track) -> (Option<u32>, Option<u32>)
     )
 }
 
-async fn cached_download_candidate_search<F, Fut>(
+pub async fn cached_download_candidate_search<F, Fut>(
     cache: &CandidateSearchCache,
     key: String,
     cancel: watch::Receiver<bool>,
-    deadline: crate::playback_sources::PlaybackDeadline,
+    deadline: crate::playback_util::PlaybackDeadline,
     load: F,
 ) -> Result<Vec<Candidate>, String>
 where
@@ -12819,7 +12807,7 @@ where
         .await
 }
 
-fn slskd_availability_order(candidate: &Candidate) -> (u8, u8, u32, std::cmp::Reverse<u64>) {
+pub fn slskd_availability_order(candidate: &Candidate) -> (u8, u8, u32, std::cmp::Reverse<u64>) {
     let free_slot = candidate
         .reasons
         .iter()
@@ -12864,7 +12852,7 @@ fn slskd_availability_order(candidate: &Candidate) -> (u8, u8, u32, std::cmp::Re
     (queue_band, rank, queue, std::cmp::Reverse(speed))
 }
 
-fn slskd_peer_failure_order(candidate: &Candidate, history: &[DownloadJob]) -> (bool, usize) {
+pub fn slskd_peer_failure_order(candidate: &Candidate, history: &[DownloadJob]) -> (bool, usize) {
     let Some(CandidateSource::Soulseek { username, .. }) = candidate.source.as_ref() else {
         return (false, 0);
     };
@@ -12885,7 +12873,7 @@ fn slskd_peer_failure_order(candidate: &Candidate, history: &[DownloadJob]) -> (
     (restricted, failures)
 }
 
-fn slskd_candidate_track(candidate: &Candidate) -> Track {
+pub fn slskd_candidate_track(candidate: &Candidate) -> Track {
     let provider_id = candidate
         .id
         .strip_prefix("slskd:")
@@ -12920,7 +12908,7 @@ fn slskd_candidate_track(candidate: &Candidate) -> Track {
     track
 }
 
-struct EvaluatedSoulseekAlbumGroup {
+pub struct EvaluatedSoulseekAlbumGroup {
     peer: String,
     directory: String,
     assignments: Vec<(usize, Candidate)>,
@@ -12930,7 +12918,7 @@ struct EvaluatedSoulseekAlbumGroup {
 }
 
 #[derive(Default)]
-struct SoulseekAlbumSelection {
+pub struct SoulseekAlbumSelection {
     assignments: Vec<SoulseekAlbumAssignment>,
     groups_total: usize,
     groups_examined: usize,
@@ -12943,7 +12931,7 @@ struct SoulseekAlbumSelection {
     stopped_on_deadline: bool,
 }
 
-struct SoulseekAlbumCandidateGroup {
+pub struct SoulseekAlbumCandidateGroup {
     peer: String,
     directory: String,
     files: Vec<Candidate>,
@@ -12958,7 +12946,7 @@ struct SoulseekAlbumCandidateGroup {
 }
 
 #[derive(Default)]
-struct SoulseekAlbumSearchDiagnostics {
+pub struct SoulseekAlbumSearchDiagnostics {
     complete: bool,
     poll_count: usize,
     response_rows: usize,
@@ -12967,7 +12955,7 @@ struct SoulseekAlbumSearchDiagnostics {
     warning_count: usize,
 }
 
-fn compare_soulseek_album_candidate_groups(
+pub fn compare_soulseek_album_candidate_groups(
     left: &SoulseekAlbumCandidateGroup,
     right: &SoulseekAlbumCandidateGroup,
 ) -> std::cmp::Ordering {
@@ -12996,7 +12984,7 @@ fn compare_soulseek_album_candidate_groups(
         .then_with(|| left.directory.cmp(&right.directory))
 }
 
-fn soulseek_album_format_rank(candidate: &Candidate) -> (bool, u64, u32, u32, u64) {
+pub fn soulseek_album_format_rank(candidate: &Candidate) -> (bool, u64, u32, u32, u64) {
     let format = candidate.formats.first();
     (
         format.is_some_and(|format| format.lossless),
@@ -13011,7 +12999,7 @@ fn soulseek_album_format_rank(candidate: &Candidate) -> (bool, u64, u32, u32, u6
     )
 }
 
-fn ordered_soulseek_album_pair_indices(
+pub fn ordered_soulseek_album_pair_indices(
     ordinal_matches: &[usize],
     exact_title_matches: &[usize],
 ) -> Vec<usize> {
@@ -13024,14 +13012,14 @@ fn ordered_soulseek_album_pair_indices(
     ordered
 }
 
-fn unique_soulseek_album_track_match(matches: &[usize]) -> Option<usize> {
+pub fn unique_soulseek_album_track_match(matches: &[usize]) -> Option<usize> {
     match matches {
         [index] => Some(*index),
         _ => None,
     }
 }
 
-fn soulseek_album_assessment_rejections(
+pub fn soulseek_album_assessment_rejections(
     assessment: &crate::recording_match::MatchAssessment,
     track: &Track,
     candidate: &Candidate,
@@ -13091,8 +13079,8 @@ fn soulseek_album_assessment_rejections(
     reasons
 }
 
-#[cfg(test)]
-fn select_soulseek_album_group(
+#[cfg(any(test, feature = "test-support"))]
+pub fn select_soulseek_album_group(
     store: &Store,
     tracks: &[Track],
     aliases: &[crate::artist_credit_aliases::VerifiedPlaybackArtistAliases],
@@ -13113,7 +13101,7 @@ fn select_soulseek_album_group(
     )
 }
 
-fn select_soulseek_album_group_with_options(
+pub fn select_soulseek_album_group_with_options(
     store: &Store,
     tracks: &[Track],
     aliases: &[crate::artist_credit_aliases::VerifiedPlaybackArtistAliases],
@@ -13497,7 +13485,7 @@ fn select_soulseek_album_group_with_options(
     finish_soulseek_album_selection(selection, evaluations, tracks)
 }
 
-fn finish_soulseek_album_selection(
+pub fn finish_soulseek_album_selection(
     mut selection: SoulseekAlbumSelection,
     mut evaluations: Vec<EvaluatedSoulseekAlbumGroup>,
     tracks: &[Track],
@@ -13533,7 +13521,7 @@ fn finish_soulseek_album_selection(
     selection
 }
 
-fn split_remote_title(value: &str) -> (String, String) {
+pub fn split_remote_title(value: &str) -> (String, String) {
     let mut parts = value.split(" - ");
     let first = parts.next().unwrap_or_default().trim();
     let second = parts.next().unwrap_or_default().trim();
@@ -13548,7 +13536,7 @@ fn split_remote_title(value: &str) -> (String, String) {
     }
 }
 
-fn is_numbered_track_prefix(value: &str) -> bool {
+pub fn is_numbered_track_prefix(value: &str) -> bool {
     fn short_number(value: &str) -> bool {
         (1..=2).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit())
     }
@@ -13657,7 +13645,7 @@ impl AcquisitionProvider for AcquisitionManager {
     }
 }
 
-fn resumable_soulseek_job(job: &DownloadJob) -> bool {
+pub fn resumable_soulseek_job(job: &DownloadJob) -> bool {
     job.state == "interrupted"
         && job.track.provenance["downloadAudioVerificationAttempted"] != true
         && job.candidate.provider == "slskd"
@@ -13668,11 +13656,11 @@ fn resumable_soulseek_job(job: &DownloadJob) -> bool {
         )
 }
 
-fn can_retry(state: &str) -> bool {
+pub fn can_retry(state: &str) -> bool {
     ["failed", "cancelled", "interrupted"].contains(&state)
 }
 
-async fn download_direct(
+pub async fn download_direct(
     raw: &str,
     staging: &Path,
     mut cancel: watch::Receiver<bool>,
@@ -13753,10 +13741,10 @@ mod tests {
     fn source_ready_notification_goes_through_event_sink() {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("events.sqlite")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("events.sqlite")).unwrap(),
         );
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let sink = crate::app_context::RecordingEventSink::new();
+        let sink = crate::test_support::RecordingEventSink::new();
         let manager = AcquisitionManager::new_for_event_test(sink.clone(), store, connections);
         let track = Track {
             id: "t1".into(),
@@ -13866,7 +13854,7 @@ mod tests {
     #[test]
     fn reported_nipsey_fallback_retains_fresh_performers_and_matches_recording() {
         let info: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/nipsey-i-just-wanna-know-public-metadata.json"
+            "../../../src-tauri/tests/fixtures/nipsey-i-just-wanna-know-public-metadata.json"
         ))
         .unwrap();
         let source = Candidate {
@@ -13907,7 +13895,7 @@ mod tests {
     async fn restore_barrier_rejects_download_admission_without_persisting_a_job() {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("library.sqlite")).unwrap(),
         );
         let connections = Arc::new(ConnectionManager::new(store.clone()));
         let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections);
@@ -13966,36 +13954,6 @@ mod tests {
             has_free_upload_slot: free_slot,
             queue_length: None,
             upload_speed: None,
-        }
-    }
-
-    #[test]
-    fn stream_context_exports_authorization_presence_without_values() {
-        let url = url::Url::parse("https://r1.googlevideo.com/videoplayback?expire=1&sig=canary&pot=private&ip=192.0.2.1&n=secret").unwrap();
-        let audio = PreviewAudio {
-            selected_format_id: Some("140".into()),
-            expected_content_length: Some(1234),
-            provider_session: None,
-            url: url.to_string(),
-            mime_type: "audio/mp4".into(),
-            codec: None,
-            bitrate_kbps: None,
-            duration_seconds: None,
-            selected_format_has_video: false,
-            source_metadata: None,
-            resolved_title: None,
-            resolved_provider_id: None,
-            chapters: None,
-            headers: vec![],
-        };
-        let safe =
-            crate::playback_diagnostics::sanitize_details(stream_diagnostic_context(&url, &audio));
-        assert_eq!(safe["poTokenPresent"], true);
-        assert_eq!(safe["signaturePresent"], true);
-        assert_eq!(safe["streamExpirySecondsRemaining"], 0);
-        let encoded = serde_json::to_string(&safe).unwrap();
-        for secret in ["canary", "private", "192.0.2.1", "secret"] {
-            assert!(!encoded.contains(secret));
         }
     }
 
@@ -14229,7 +14187,7 @@ mod tests {
     #[test]
     fn official_catalogue_and_fresh_source_keep_distinct_credit_scopes() {
         let f: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/macha-official-source-selection.json"
+            "../../../src-tauri/tests/fixtures/macha-official-source-selection.json"
         ))
         .unwrap();
         let request: Track = serde_json::from_value(f["request"].clone()).unwrap();
@@ -14288,7 +14246,7 @@ mod tests {
     #[test]
     fn compilation_source_credits_do_not_promote_publisher_aggregates_to_performers() {
         let fixture: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/macha-compilation-recordings.json"
+            "../../../src-tauri/tests/fixtures/macha-compilation-recordings.json"
         ))
         .unwrap();
         for row in fixture["cases"].as_array().unwrap() {
@@ -15223,7 +15181,7 @@ mod tests {
     fn public_music_feature_locator_retains_complete_explicit_performers_without_proving_playback()
     {
         let raw: Value = serde_json::from_str(include_str!(
-            "../fixtures/youtube-music-reckless-performer-runs.json"
+            "../../../src-tauri/fixtures/youtube-music-reckless-performer-runs.json"
         ))
         .unwrap();
         let track = Track {
@@ -15958,7 +15916,7 @@ mod tests {
         let settings = Settings::default();
         let key = playback_candidate_search_cache_key(&track, &providers, &settings, &[]);
         let calls = std::sync::atomic::AtomicUsize::new(0);
-        let deadline = crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(20));
+        let deadline = crate::playback_util::PlaybackDeadline::after(Duration::from_secs(20));
         let (_tx, cancel) = idle_cancel();
         let warmed = cache
             .get_or_search_cancelled(key.clone(), cancel.clone(), || async {
@@ -15990,7 +15948,7 @@ mod tests {
             .get_or_search_cancelled_traced(
                 key,
                 cancel,
-                crate::playback_sources::SourceTrace::new(None, None, None),
+                std::sync::Arc::new(crate::test_support::NoopTrace),
                 || async {
                     panic!("complete warmup must satisfy foreground without a second search")
                 },
@@ -16003,7 +15961,7 @@ mod tests {
 
     #[tokio::test]
     async fn spotify_catalog_lookup_overlaps_flat_search_and_keeps_merge_order() {
-        let track = crate::spotify_catalog_identity::test_fixtures::two_performer_track();
+        let track = crate::spotify_catalog_identity_test_fixtures::two_performer_track();
         let providers = ["youtube".to_owned()];
         let (_cancel_tx, cancel) = idle_cancel();
         let (catalog_started, wait_for_catalog) = tokio::sync::oneshot::channel();
@@ -16022,7 +15980,7 @@ mod tests {
             candidate("catalog-only"),
         ];
         let expected = merge_playback_candidate_rows(flat_rows.clone(), catalog_rows.clone());
-        let deadline = crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(20));
+        let deadline = crate::playback_util::PlaybackDeadline::after(Duration::from_secs(20));
         let (rows, complete) = tokio::time::timeout(
             Duration::from_secs(1),
             overlap_spotify_catalog_lookup(
@@ -16055,7 +16013,7 @@ mod tests {
 
     #[tokio::test]
     async fn spotify_catalog_overlap_cancels_without_waiting_for_flat_search() {
-        let track = crate::spotify_catalog_identity::test_fixtures::two_performer_track();
+        let track = crate::spotify_catalog_identity_test_fixtures::two_performer_track();
         let providers = ["youtube".to_owned()];
         let (cancel_tx, cancel) = idle_cancel();
         let (catalog_done, wait_for_catalog) = tokio::sync::oneshot::channel();
@@ -16068,7 +16026,7 @@ mod tests {
                 Ok(Vec::<Candidate>::new().into())
             },
             cancel,
-            crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(20)),
+            crate::playback_util::PlaybackDeadline::after(Duration::from_secs(20)),
         );
         let (result, ()) = tokio::time::timeout(Duration::from_secs(1), async {
             tokio::join!(request, async {
@@ -16083,7 +16041,7 @@ mod tests {
 
     #[tokio::test]
     async fn spotify_catalog_overlap_timeout_preserves_flat_rows_without_caching() {
-        let track = crate::spotify_catalog_identity::test_fixtures::two_performer_track();
+        let track = crate::spotify_catalog_identity_test_fixtures::two_performer_track();
         let providers = ["youtube".to_owned()];
         let (_cancel_tx, cancel) = idle_cancel();
         let cache = CandidateSearchCache::default();
@@ -16104,7 +16062,7 @@ mod tests {
                     },
                     |_| std::future::pending(),
                     cancel.clone(),
-                    crate::playback_sources::PlaybackDeadline::after(
+                    crate::playback_util::PlaybackDeadline::after(
                         PLAYBACK_EXTRACTION_RESERVE + Duration::from_millis(25),
                     ),
                 )
@@ -16126,7 +16084,7 @@ mod tests {
 
     #[test]
     fn spotify_catalog_overlap_skips_edited_pinned_and_classical_tracks() {
-        let track = crate::spotify_catalog_identity::test_fixtures::two_performer_track();
+        let track = crate::spotify_catalog_identity_test_fixtures::two_performer_track();
         let providers = ["youtube".to_owned()];
         let settings = Settings::default();
         assert!(spotify_catalog_lookup_can_overlap(
@@ -16165,7 +16123,7 @@ mod tests {
         let (_cancel_tx, cancel) = idle_cancel();
         let (catalog_started, wait_for_catalog) = tokio::sync::oneshot::channel();
         let started = tokio::time::Instant::now();
-        let deadline = crate::playback_sources::PlaybackDeadline::after(
+        let deadline = crate::playback_util::PlaybackDeadline::after(
             PLAYBACK_EXTRACTION_RESERVE - Duration::from_secs(2),
         );
         let duplicate_flat = Candidate {
@@ -16257,7 +16215,7 @@ mod tests {
                 async { Ok((vec![flat_row.clone()], true)) },
                 |_| std::future::pending(),
                 cancel.clone(),
-                crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(4)),
+                crate::playback_util::PlaybackDeadline::after(Duration::from_secs(4)),
                 None,
             ),
         )
@@ -16276,7 +16234,7 @@ mod tests {
                 async { Ok((vec![flat_row.clone()], true)) },
                 |_| std::future::pending(),
                 cancel.clone(),
-                crate::playback_sources::PlaybackDeadline::after(
+                crate::playback_util::PlaybackDeadline::after(
                     PLAYBACK_EXTRACTION_RESERVE - Duration::from_secs(1),
                 ),
                 None,
@@ -16316,7 +16274,7 @@ mod tests {
                     })
                 },
                 cancel.clone(),
-                crate::playback_sources::PlaybackDeadline::after(
+                crate::playback_util::PlaybackDeadline::after(
                     PLAYBACK_EXTRACTION_RESERVE - Duration::from_secs(1),
                 ),
                 None,
@@ -16331,7 +16289,7 @@ mod tests {
             .iter()
             .any(|candidate| candidate.id == "youtube:BLgl1Ci6CTI"));
 
-        let full_deadline = crate::playback_sources::PlaybackDeadline::after(
+        let full_deadline = crate::playback_util::PlaybackDeadline::after(
             PLAYBACK_EXTRACTION_RESERVE + Duration::from_secs(5),
         );
         let full_started = tokio::time::Instant::now();
@@ -16364,7 +16322,7 @@ mod tests {
             ..Track::default()
         };
         let (_cancel_tx, cancel) = idle_cancel();
-        let deadline = crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(10));
+        let deadline = crate::playback_util::PlaybackDeadline::after(Duration::from_secs(10));
         let calls = std::sync::atomic::AtomicUsize::new(0);
         let item = crate::youtube_music::YouTubeMusicItem {
             id: "BLgl1Ci6CTI".into(),
@@ -16457,7 +16415,7 @@ mod tests {
             .unwrap();
 
         let catalog_calls = std::sync::atomic::AtomicUsize::new(0);
-        let deadline = crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(20));
+        let deadline = crate::playback_util::PlaybackDeadline::after(Duration::from_secs(20));
         let completed = cache
             .get_or_search_cancelled(full_key.clone(), cancel.clone(), || async {
                 let flat = cache
@@ -16507,7 +16465,7 @@ mod tests {
         };
         let providers = vec!["youtube".into()];
         let (_tx, cancel) = idle_cancel();
-        let deadline = crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(20));
+        let deadline = crate::playback_util::PlaybackDeadline::after(Duration::from_secs(20));
         let (batch_tx, mut batch_rx) = tokio::sync::oneshot::channel();
         let (catalog_tx, catalog_rx) = tokio::sync::oneshot::channel();
         let search = complete_playback_candidate_search_observed(
@@ -16556,7 +16514,7 @@ mod tests {
     #[tokio::test]
     async fn classified_captions_do_not_skip_official_album_catalogue_research() {
         let f: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/macha-official-source-selection.json"
+            "../../../src-tauri/tests/fixtures/macha-official-source-selection.json"
         ))
         .unwrap();
         let request: Track = serde_json::from_value(f["request"].clone()).unwrap();
@@ -16584,7 +16542,7 @@ mod tests {
                 None,
                 vec![flat],
                 cancel,
-                crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(20)),
+                crate::playback_util::PlaybackDeadline::after(Duration::from_secs(20)),
                 || async {
                     calls.fetch_add(1, Ordering::SeqCst);
                     Ok(vec![official])
@@ -16610,7 +16568,7 @@ mod tests {
         };
         let providers = vec!["youtube".into()];
         let (_tx, cancel) = idle_cancel();
-        let deadline = crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(20));
+        let deadline = crate::playback_util::PlaybackDeadline::after(Duration::from_secs(20));
         let calls = std::sync::atomic::AtomicUsize::new(0);
         let candidates = complete_playback_candidate_search(
             &track,
@@ -16655,7 +16613,7 @@ mod tests {
         };
         let providers = vec!["youtube".into()];
         let (tx, cancel) = watch::channel(false);
-        let deadline = crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(20));
+        let deadline = crate::playback_util::PlaybackDeadline::after(Duration::from_secs(20));
         let observed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let observed_callback = observed.clone();
         let result = cache
@@ -16827,7 +16785,7 @@ mod tests {
             None,
             Vec::new(),
             cancel,
-            crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(20)),
+            crate::playback_util::PlaybackDeadline::after(Duration::from_secs(20)),
             || async {
                 Ok(OptionalPlaybackCatalogSearch {
                     candidates: vec![Candidate {
@@ -17027,7 +16985,7 @@ mod tests {
         };
         let providers = vec!["youtube".into()];
         let (_tx, cancel) = idle_cancel();
-        let deadline = crate::playback_sources::PlaybackDeadline::after(
+        let deadline = crate::playback_util::PlaybackDeadline::after(
             PLAYBACK_EXTRACTION_RESERVE + Duration::from_millis(25),
         );
         let result = cache
@@ -17078,8 +17036,7 @@ mod tests {
         };
         let providers = vec!["youtube".into()];
         let (_tx, cancel) = idle_cancel();
-        let deadline =
-            crate::playback_sources::PlaybackDeadline::after(PLAYBACK_EXTRACTION_RESERVE);
+        let deadline = crate::playback_util::PlaybackDeadline::after(PLAYBACK_EXTRACTION_RESERVE);
         let warm_key = "budgeted-completion".to_owned();
         let warmed = cache
             .get_or_search_cancelled_observed_decided(
@@ -17140,7 +17097,7 @@ mod tests {
                 ..Candidate::default()
             }],
             cancel,
-            crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(1)),
+            crate::playback_util::PlaybackDeadline::after(Duration::from_secs(1)),
             || async { panic!("optional catalog must preserve extraction reserve") },
         )
         .await
@@ -17457,7 +17414,7 @@ mod tests {
         use sha2::Digest;
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("download-alias.sqlite"))
+            crate::test_support::open_store(&directory.path().join("download-alias.sqlite"))
                 .unwrap();
         let track = Track {
             provider: "spotify".into(),
@@ -17507,7 +17464,7 @@ mod tests {
             &cache,
             "download-partial-search".into(),
             cancel.clone(),
-            crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(2)),
+            crate::playback_util::PlaybackDeadline::after(Duration::from_secs(2)),
             || async {
                 calls.fetch_add(1, Ordering::SeqCst);
                 Ok((
@@ -17527,7 +17484,7 @@ mod tests {
             &cache,
             "download-partial-search".into(),
             cancel,
-            crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(2)),
+            crate::playback_util::PlaybackDeadline::after(Duration::from_secs(2)),
             || async {
                 calls.fetch_add(1, Ordering::SeqCst);
                 Ok((
@@ -17752,7 +17709,7 @@ mod tests {
     #[test]
     fn full_info_projection_keeps_captured_django_evidence_for_flexible_assessment() {
         let capture: Value = serde_json::from_str(include_str!(
-            "../../docs/performance-results/2026-11-02-remediation/django-parisian-source-capture.json"
+            "../../../docs/performance-results/2026-11-02-remediation/django-parisian-source-capture.json"
         ))
         .unwrap();
         let request: Track = serde_json::from_value(capture["tracks"][0].clone()).unwrap();
@@ -19761,129 +19718,6 @@ Remixer: Bugz in the Attic"
     }
 
     #[tokio::test]
-    async fn preview_audio_joiner_cancellation_keeps_worker_identity_and_worker_alive() {
-        let cache = std::sync::Arc::new(PreviewAudioCache::default());
-        let (worker_cancel_tx, worker_cancel_rx) = watch::channel(false);
-        let (worker_id_tx, worker_id_rx) = tokio::sync::oneshot::channel();
-        let worker_release = std::sync::Arc::new(tokio::sync::Notify::new());
-        let worker = {
-            let cache = cache.clone();
-            let worker_release = worker_release.clone();
-            tokio::spawn(async move {
-                cache
-                    .get_or_resolve_cancelled(
-                        "internal-test-key".into(),
-                        worker_cancel_rx,
-                        None,
-                        move |worker_id| async move {
-                            let _ = worker_id_tx.send(worker_id);
-                            worker_release.notified().await;
-                            Ok(PreviewAudio {
-                                provider_session: None,
-                                url: "https://cdn.example/audio".into(),
-                                mime_type: "audio/mp4".into(),
-                                codec: Some("aac".into()),
-                                bitrate_kbps: None,
-                                duration_seconds: None,
-                                selected_format_id: None,
-                                selected_format_has_video: false,
-                                source_metadata: None,
-                                resolved_title: None,
-                                resolved_provider_id: None,
-                                chapters: None,
-                                expected_content_length: None,
-                                headers: vec![],
-                            })
-                        },
-                    )
-                    .await
-            })
-        };
-        let worker_id = worker_id_rx.await.unwrap();
-        assert_eq!(
-            cache
-                .in_flight
-                .lock()
-                .unwrap()
-                .get("internal-test-key")
-                .unwrap()
-                .trace_id,
-            worker_id,
-        );
-        let worker_trace = crate::playback_sources::SourceTrace::new(None, None, None);
-        assert_eq!(
-            worker_trace.with_shared_lookup(worker_id).payload(
-                "lookup",
-                "youtube",
-                serde_json::json!({})
-            )["sharedLookupId"],
-            worker_id.to_string(),
-        );
-
-        let (joiner_cancel_tx, joiner_cancel_rx) = watch::channel(false);
-        let (joiner_invoked_tx, mut joiner_invoked_rx) = tokio::sync::oneshot::channel();
-        let joiner = {
-            let cache = cache.clone();
-            tokio::spawn(async move {
-                cache
-                    .get_or_resolve_cancelled(
-                        "internal-test-key".into(),
-                        joiner_cancel_rx,
-                        None,
-                        move |_| async move {
-                            let _ = joiner_invoked_tx.send(());
-                            Err("joiner should not start a second worker".into())
-                        },
-                    )
-                    .await
-            })
-        };
-        tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                let joined = cache
-                    .in_flight
-                    .lock()
-                    .unwrap()
-                    .get("internal-test-key")
-                    .is_some_and(|flight| Arc::strong_count(flight) >= 3);
-                if joined {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("second caller joined the shared worker");
-        joiner_cancel_tx.send_replace(true);
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(2), joiner)
-                .await
-                .expect("cancelled caller completed")
-                .unwrap()
-                .unwrap_err(),
-            "Cancelled"
-        );
-        assert!(joiner_invoked_rx.try_recv().is_err());
-        assert_eq!(
-            cache
-                .in_flight
-                .lock()
-                .unwrap()
-                .get("internal-test-key")
-                .unwrap()
-                .trace_id,
-            worker_id
-        );
-        worker_release.notify_one();
-        assert!(tokio::time::timeout(Duration::from_secs(2), worker)
-            .await
-            .expect("uncancelled worker completed")
-            .unwrap()
-            .is_ok());
-        worker_cancel_tx.send_replace(true);
-    }
-
-    #[tokio::test]
     async fn coalesced_lookup_short_deadline_does_not_expire_later_caller() {
         let cache = Arc::new(PreviewAudioCache::default());
         let (first_cancel_tx, first_cancel_rx) = watch::channel(false);
@@ -20551,7 +20385,7 @@ Remixer: Bugz in the Attic"
     fn chapter_track_identity_is_accepted_by_asset_registration() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("library.sqlite")).unwrap();
         let (id, provider_id) = chapter_track_identity("youtube:parent", "chapter-1");
         let track = Track {
             id: id.clone(),
@@ -20661,7 +20495,7 @@ Remixer: Bugz in the Attic"
         fn fixture(isrc: &str) -> (tempfile::TempDir, Store, Track, LocalAsset, Candidate) {
             let directory = tempfile::tempdir().unwrap();
             let store =
-                crate::storage_open::open_store(&directory.path().join("source-reuse.sqlite"))
+                crate::test_support::open_store(&directory.path().join("source-reuse.sqlite"))
                     .unwrap();
             let candidate = Candidate {
                 id: "monochrome:recording-123".into(),
@@ -20766,7 +20600,7 @@ Remixer: Bugz in the Attic"
         missing_identifier.isrc = None;
         missing_identifier.provenance = serde_json::json!({});
         let missing_identifier_directory = tempfile::tempdir().unwrap();
-        let missing_identifier_store = crate::storage_open::open_store(
+        let missing_identifier_store = crate::test_support::open_store(
             &missing_identifier_directory
                 .path()
                 .join("missing-isrc.sqlite"),
@@ -20846,7 +20680,7 @@ Remixer: Bugz in the Attic"
             &settings,
             "source",
             "verified-source-reuse-test",
-            &crate::key_analyzer::native(),
+            &crate::test_support::stub_key_analyzer(),
         )
         .await
         .unwrap();
@@ -20959,7 +20793,7 @@ Remixer: Bugz in the Attic"
 
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("album-selection.sqlite"))
+            crate::test_support::open_store(&directory.path().join("album-selection.sqlite"))
                 .unwrap();
         let expected_tracks = vec![
             expected("track-1", "Song One", 1),
@@ -21226,7 +21060,7 @@ Remixer: Bugz in the Attic"
             .collect::<Vec<_>>();
 
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(
+        let store = crate::test_support::open_store(
             &directory.path().join("bulgaria-album-selection.sqlite"),
         )
         .unwrap();
@@ -22164,180 +21998,6 @@ Remixer: Bugz in the Attic"
         (directory, settings)
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn uncertain_acquisition_publishes_only_verified_bytes_and_cleans_failed_transfers() {
-        for scenario in [
-            "success",
-            "strong",
-            "disabled",
-            "queued-disabled",
-            "wrong-isrc",
-            "inconsistent",
-            "live-version",
-            "unrecognized",
-            "revoked",
-            "cancelled",
-        ] {
-            let directory = tempfile::tempdir().unwrap();
-            let source = directory.path().join("synthetic.wav");
-            let samples = 60u32 * 8000;
-            let mut wave = Vec::with_capacity((44 + samples * 2) as usize);
-            wave.extend_from_slice(b"RIFF");
-            wave.extend_from_slice(&(36 + samples * 2).to_le_bytes());
-            wave.extend_from_slice(b"WAVEfmt ");
-            wave.extend_from_slice(&16u32.to_le_bytes());
-            wave.extend_from_slice(&1u16.to_le_bytes());
-            wave.extend_from_slice(&1u16.to_le_bytes());
-            wave.extend_from_slice(&8000u32.to_le_bytes());
-            wave.extend_from_slice(&16000u32.to_le_bytes());
-            wave.extend_from_slice(&2u16.to_le_bytes());
-            wave.extend_from_slice(&16u16.to_le_bytes());
-            wave.extend_from_slice(b"data");
-            wave.extend_from_slice(&(samples * 2).to_le_bytes());
-            for n in 0..samples {
-                wave.extend_from_slice(&(((n % 200) as i16 * 100) - 10_000).to_le_bytes());
-            }
-            std::fs::write(&source, wave).unwrap();
-            let metadata = serde_json::json!({"id":"12345","webpage_url":"https://soundcloud.com/synthetic/verification",
-                "title":"Synthetic Song","artist":if scenario == "strong" {Some("Synthetic Artist")} else {None},
-                "duration":60,"ext":"wav","formats":[{"format_id":"audio","ext":"wav","acodec":"pcm_s16le","vcodec":"none","abr":128,"asr":8000,"url":"https://soundcloud.com/synthetic/audio.wav"}]});
-            let quoted_source = format!("'{}'", source.to_string_lossy().replace('\'', "'\\''"));
-            let script = format!(
-                r#"case "$*" in *--dump-single-json*) cat <<'JSON'
-{metadata}
-JSON
-exit 0;; esac
-output=''
-while [ "$#" -gt 0 ]; do
-  case "$1" in -o) shift; output="$1";; esac
-  shift
-done
-destination="${{output%/*}}/source.wav"
-cp {quoted_source} "$destination"
-printf 'BURRATA_FILE "%s"\n' "$destination"
-"#
-            );
-            let (_tool, mut settings) = fake_tool(&script);
-            settings.music_directory = directory
-                .path()
-                .join("music")
-                .to_string_lossy()
-                .into_owned();
-            settings.download_audio_verification_enabled = scenario != "disabled";
-            // The job snapshot below was created under Strict ("balanced").
-            settings.matching_level = crate::recording_match::MatchLevel::Balanced;
-            std::fs::create_dir(&settings.music_directory).unwrap();
-            let store = Arc::new(
-                crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
-            );
-            store.save_settings(&settings).unwrap();
-            let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-            let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections);
-            let track = Track {
-                id: format!("catalog:synthetic:{}", uuid::Uuid::new_v4()),
-                provider: "catalog".into(),
-                title: "Synthetic Song".into(),
-                artist: "Synthetic Artist".into(),
-                duration_seconds: Some(60.0),
-                isrc: Some("USABC2600001".into()),
-                provenance: serde_json::json!({"downloadMatchingLevel":"balanced","downloadAudioVerificationEnabled":scenario != "queued-disabled"}),
-                ..Default::default()
-            };
-            let mut track = track;
-            track.provider_id = track.id.strip_prefix("catalog:").unwrap().to_owned();
-            let track = store.cache_track(&track).unwrap();
-            let candidate = candidate_from_json(&metadata, "soundcloud");
-            let mut job: DownloadJob = serde_json::from_value(serde_json::json!({"id":uuid::Uuid::new_v4().to_string(),
-                "track":track,"candidate":candidate,"state":"queued","progress":0,"error":null,"outputPath":null,"createdAt":"","outputProfile":"source"})).unwrap();
-            let (stop, cancel) = idle_cancel();
-            let callback_store = store.clone();
-            let callback_stop = stop.clone();
-            let mode = scenario.to_owned();
-            let (result, calls) = crate::staged_recognition::with_synthetic_recognition(
-                move |index| {
-                    assert!(
-                        callback_store.list_assets().unwrap().is_empty(),
-                        "publication preceded recognition"
-                    );
-                    if mode == "revoked" {
-                        let mut settings = callback_store.settings().unwrap();
-                        settings.download_audio_verification_enabled = false;
-                        callback_store.save_settings(&settings).unwrap();
-                    }
-                    if mode == "cancelled" {
-                        callback_stop.send(true).unwrap();
-                    }
-                    if mode == "unrecognized" {
-                        return Ok(None);
-                    }
-                    let isrc = if mode == "wrong-isrc" || (mode == "inconsistent" && index == 1) {
-                        "USABC2600002"
-                    } else {
-                        "USABC2600001"
-                    };
-                    Ok(Some(crate::radio::RadioTrackMetadata {
-                        station_id: "synthetic".into(),
-                        artist: "Synthetic Artist".into(),
-                        title: if mode == "live-version" {
-                            "Synthetic Song (Live)"
-                        } else {
-                            "Synthetic Song"
-                        }
-                        .into(),
-                        identifiers: Some(crate::recording_identity::RecognitionIdentifiers {
-                            isrc: Some(isrc.into()),
-                            ..Default::default()
-                        }),
-                        album: None,
-                        year: None,
-                        artwork_url: None,
-                        source_url: String::new(),
-                        observed_at: None,
-                        metadata_confidence: "synthetic test response".into(),
-                    }))
-                },
-                Box::pin(with_playback_test_public_addresses(Box::pin(
-                    manager.acquire(&mut job, &settings, cancel),
-                ))),
-            )
-            .await;
-            let success = ["success", "strong"].contains(&scenario);
-            assert_eq!(result.is_ok(), success, "{scenario}: {result:?}");
-            assert_eq!(
-                store.list_assets().unwrap().len(),
-                usize::from(success),
-                "{scenario}"
-            );
-            let expected_calls = if ["strong", "disabled", "queued-disabled"].contains(&scenario) {
-                0
-            } else if ["unrecognized", "revoked", "cancelled"].contains(&scenario) {
-                1
-            } else {
-                2
-            };
-            assert_eq!(calls, expected_calls, "{scenario}");
-            if let Ok(asset) = result {
-                assert_eq!(
-                    crate::media::hash_file(Path::new(&asset.path)).unwrap(),
-                    asset.hash
-                );
-            }
-            let staging = PathBuf::from(&settings.music_directory).join(".burrata-staging");
-            if staging.exists() {
-                assert!(
-                    std::fs::read_dir(staging).unwrap().all(|entry| !entry
-                        .unwrap()
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with("verification-")),
-                    "{scenario}"
-                );
-            }
-            drop(stop);
-        }
-    }
-
     #[cfg(target_os = "linux")]
     fn fixture_process_running(pid: u32) -> bool {
         let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
@@ -23108,141 +22768,6 @@ echo "$result"
     }
 
     #[tokio::test]
-    async fn preview_probe_error_classes_use_only_reqwest_categories() {
-        use std::io::Read;
-
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            let mut request = [0; 2048];
-            let _ = socket.read(&mut request).unwrap();
-            std::thread::sleep(Duration::from_millis(150));
-        });
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_millis(25))
-            .build()
-            .unwrap();
-        let events = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
-        let output = events.clone();
-        let trace = crate::playback_sources::SourceTrace::new(None, None, None)
-            .with_test_sink(Arc::new(move |event| output.lock().unwrap().push(event)));
-        let (_cancel_tx, cancel) = watch::channel(false);
-        let url = url::Url::parse(&format!("http://{address}/probe-private-url")).unwrap();
-        let error = send_preview_range(
-            &client,
-            &url,
-            &[],
-            (0, 1023),
-            cancel,
-            Some(trace),
-            "youtube",
-            "head",
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error, "Audio stream access check failed");
-        let events = events.lock().unwrap();
-        let end = events
-            .iter()
-            .find(|event| event["phase"] == "stream_probe_end")
-            .unwrap();
-        assert_eq!(end["details"]["errorClass"], "timeout");
-        assert!(end["details"]["status"].is_null());
-        let serialized = serde_json::to_string(&*events).unwrap();
-        assert!(!serialized.contains("probe-private-url"));
-        assert!(!serialized.contains("127.0.0.1"));
-        drop(events);
-        server.join().unwrap();
-
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let closed_address = closed.local_addr().unwrap();
-        drop(closed);
-        let connect = reqwest::Client::builder()
-            .no_proxy()
-            // Windows can retry a refused TCP connection beyond two seconds.
-            // Allow the OS error to arrive rather than testing our timeout.
-            .timeout(Duration::from_secs(10))
-            .build()
-            .unwrap()
-            .get(format!("http://{closed_address}/probe"))
-            .send()
-            .await
-            .unwrap_err();
-        assert_eq!(preview_probe_error_class(&connect), "connect");
-
-        let request = reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .unwrap()
-            .get("http://127.0.0.1:1/probe")
-            .header("not a valid header name", "value")
-            .send()
-            .await
-            .unwrap_err();
-        assert_eq!(preview_probe_error_class(&request), "request");
-    }
-
-    #[tokio::test]
-    async fn preview_probe_error_classifies_truncated_local_response_body() {
-        use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            let mut request = [0; 2048];
-            let _ = socket.read(&mut request).unwrap();
-            write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-1023/1024\r\nContent-Length: 1024\r\nContent-Type: audio/mpeg\r\nConnection: close\r\n\r\n").unwrap();
-        });
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(2))
-            .build()
-            .unwrap();
-        let events = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
-        let output = events.clone();
-        let trace = crate::playback_sources::SourceTrace::new(None, None, None)
-            .with_test_sink(Arc::new(move |event| output.lock().unwrap().push(event)));
-        let url = url::Url::parse(&format!("http://{address}/probe-private-url")).unwrap();
-        let (_cancel_tx, mut cancel) = watch::channel(false);
-        let response = send_preview_range(
-            &client,
-            &url,
-            &[],
-            (0, 1023),
-            cancel.clone(),
-            Some(trace.clone()),
-            "youtube",
-            "head",
-        )
-        .await
-        .unwrap();
-        let error = validate_preview_range(
-            response,
-            (0, 1023),
-            1024,
-            &mut cancel,
-            Some(trace),
-            "youtube",
-            "head",
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error, "Audio stream could not deliver audio bytes");
-        let events = events.lock().unwrap();
-        let body_end = events
-            .iter()
-            .find(|event| event["phase"] == "stream_probe_body_end")
-            .unwrap();
-        assert_eq!(body_end["details"]["errorClass"], "body");
-        assert!(!serde_json::to_string(&*events)
-            .unwrap()
-            .contains("probe-private-url"));
-        server.join().unwrap();
-    }
-
-    #[tokio::test]
     async fn known_length_range_probe_requires_exact_bounded_body_and_honors_cancellation() {
         use std::io::{Read, Write};
 
@@ -23432,7 +22957,7 @@ echo "$result"
     async fn cached_access_preserves_redirected_transport_and_fresh_recording_metadata() {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("redirect-access.sqlite"))
+            crate::test_support::open_store(&directory.path().join("redirect-access.sqlite"))
                 .unwrap(),
         );
         let connections = Arc::new(ConnectionManager::new(store.clone()));
@@ -23480,8 +23005,8 @@ echo "$result"
                 &candidate,
                 fresh.clone(),
                 cancel,
-                crate::playback_sources::SourceTrace::new(None, None, None),
-                crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(2)),
+                std::sync::Arc::new(crate::test_support::NoopTrace),
+                crate::playback_util::PlaybackDeadline::after(Duration::from_secs(2)),
             )
             .await
             .unwrap();
@@ -24064,7 +23589,7 @@ echo "$result"
         let audio=preview_audio_from_metadata(&candidate,&serde_json::json!({"url":"https://media.googlevideo.com/opus","acodec":"opus","vcodec":"none","ext":"webm","protocol":"https"})).unwrap();
         let (tx, cancel) = watch::channel(false);
         tx.send_replace(true);
-        let deadline = crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(1));
+        let deadline = crate::playback_util::PlaybackDeadline::after(Duration::from_secs(1));
         assert_eq!(
             validate_prepared_preview_audio(audio.clone(), cancel, None, "youtube", deadline)
                 .await
@@ -24072,7 +23597,7 @@ echo "$result"
             "Cancelled"
         );
         let (_tx, cancel) = idle_cancel();
-        let expired = crate::playback_sources::PlaybackDeadline::at(
+        let expired = crate::playback_util::PlaybackDeadline::at(
             tokio::time::Instant::now() - Duration::from_secs(1),
         );
         assert_eq!(
@@ -24244,7 +23769,7 @@ echo "$result"
             unrelated
         ));
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("canonical-warm.sqlite"))
+            crate::test_support::open_store(&directory.path().join("canonical-warm.sqlite"))
                 .unwrap(),
         );
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
@@ -24257,7 +23782,7 @@ echo "$result"
             ..Track::default()
         };
         let (_stop, cancel) = idle_cancel();
-        let deadline = crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(10));
+        let deadline = crate::playback_util::PlaybackDeadline::after(Duration::from_secs(10));
         assert_eq!(
             manager
                 .warm_canonical_playback_query_cancelled(
@@ -24326,110 +23851,6 @@ echo "$result"
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
-    async fn traced_playback_candidate_cache_reports_observed_miss_then_hit_only() {
-        use std::sync::{Arc, Mutex};
-        let cache = CandidateSearchCache::default();
-        let events = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
-        let trace = || {
-            let events = events.clone();
-            crate::playback_sources::SourceTrace::new(None, None, Some(7))
-                .with_event_provider("youtube")
-                .with_test_sink(Arc::new(move |value| events.lock().unwrap().push(value)))
-        };
-        let (_tx, cancel) = idle_cancel();
-        let found = cache
-            .get_or_search_cancelled_traced(
-                "private-playback-key".into(),
-                cancel.clone(),
-                trace(),
-                || async {
-                    Ok(vec![Candidate {
-                        id: "youtube:fixture".into(),
-                        ..Candidate::default()
-                    }])
-                },
-            )
-            .await
-            .unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!(
-            events.lock().unwrap()[0]["phase"],
-            "playback_candidate_search_cache_miss"
-        );
-        assert_eq!(events.lock().unwrap()[0]["details"]["waitedForGate"], false);
-        assert!(events.lock().unwrap()[0]["details"]["observedElapsedMs"].is_number());
-
-        let hit = cache
-            .get_or_search_cancelled_traced(
-                "private-playback-key".into(),
-                cancel,
-                trace(),
-                || async { Err("cache-hit-loader-was-invoked".into()) },
-            )
-            .await
-            .unwrap();
-        assert_eq!(hit.len(), 1);
-        let events = events.lock().unwrap();
-        assert_eq!(events[1]["phase"], "playback_candidate_search_cache_hit");
-        assert_eq!(events[1]["details"]["resultCount"], 1);
-        assert!(!events[1].to_string().contains("private-playback-key"));
-    }
-
-    #[tokio::test]
-    async fn traced_playback_candidate_cache_distinguishes_waited_hit() {
-        use std::sync::{Arc, Mutex};
-        use tokio::sync::oneshot;
-        let cache = Arc::new(CandidateSearchCache::default());
-        let (owner_started_tx, owner_started_rx) = oneshot::channel();
-        let (release_owner_tx, release_owner_rx) = oneshot::channel();
-        let owner_cache = cache.clone();
-        let owner = tokio::spawn(async move {
-            owner_cache
-                .get_or_search("waited-hit-key".into(), || async move {
-                    let _ = owner_started_tx.send(());
-                    let _ = release_owner_rx.await;
-                    Ok(vec![Candidate {
-                        id: "youtube:fixture".into(),
-                        ..Candidate::default()
-                    }])
-                })
-                .await
-        });
-        owner_started_rx.await.unwrap();
-
-        let events = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
-        let traced_events = events.clone();
-        let trace = crate::playback_sources::SourceTrace::new(None, None, Some(9))
-            .with_event_provider("youtube")
-            .with_test_sink(Arc::new(move |value| {
-                traced_events.lock().unwrap().push(value)
-            }));
-        let (_tx, cancel) = idle_cancel();
-        let waiter = cache.get_or_search_cancelled_traced(
-            "waited-hit-key".into(),
-            cancel,
-            trace,
-            || async { Err("waited-cache-hit-loader-was-invoked".into()) },
-        );
-        tokio::pin!(waiter);
-        assert!(matches!(
-            futures_util::poll!(waiter.as_mut()),
-            std::task::Poll::Pending
-        ));
-        release_owner_tx.send(()).unwrap();
-        assert_eq!(owner.await.unwrap().unwrap().len(), 1);
-        assert_eq!(waiter.await.unwrap().len(), 1);
-        let events = events.lock().unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(
-            events[0]["phase"],
-            "playback_candidate_search_cache_waited_hit"
-        );
-        assert_eq!(events[0]["details"]["resultCount"], 1);
-        assert!(!events[0].to_string().contains("waited-hit-key"));
-    }
-
     #[cfg(unix)]
     #[tokio::test]
     async fn concurrent_preview_cache_misses_share_one_search() {
@@ -24474,7 +23895,7 @@ echo "$result"
                     speculative_cancel.clone(),
                     || async move {
                         let _ = started.send(());
-                        crate::playback_sources::wait_for_cancellation(speculative_cancel).await;
+                        crate::playback_util::wait_for_cancellation(speculative_cancel).await;
                         Err("Cancelled".into())
                     },
                 )
@@ -24604,7 +24025,7 @@ echo "$result"
 
     #[test]
     fn direct_youtube_prefers_current_metadata_and_remembers_only_recent_source_format_misses() {
-        let store = Arc::new(crate::storage_open::open_store(Path::new(":memory:")).unwrap());
+        let store = Arc::new(crate::test_support::open_store(Path::new(":memory:")).unwrap());
         let manager = AcquisitionManager::new_for_playback_test(
             store.clone(),
             Arc::new(ConnectionManager::new(store)),
@@ -24673,89 +24094,8 @@ echo "$result"
     }
 
     #[tokio::test]
-    async fn preview_audio_cache_hit_is_correlated_but_emits_no_monochrome_probe() {
-        let events = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
-        let output = events.clone();
-        let trace = crate::playback_sources::SourceTrace::new(
-            Some("native-fruit-start".into()),
-            None,
-            None,
-        )
-        .with_event_provider("monochrome")
-        .with_test_sink(Arc::new(move |event| output.lock().unwrap().push(event)));
-        let cache = PreviewAudioCache::default();
-        let (cancel_tx, cancel_rx) = watch::channel(false);
-        let audio = || PreviewAudio {
-            provider_session: None,
-            url: "https://tracks.monochrome.st/track/239910648984977408".into(),
-            mime_type: "audio/flac".into(),
-            codec: Some("flac".into()),
-            bitrate_kbps: None,
-            duration_seconds: Some(181.4),
-            selected_format_id: None,
-            selected_format_has_video: false,
-            source_metadata: None,
-            resolved_title: None,
-            resolved_provider_id: None,
-            chapters: Some(vec![]),
-            expected_content_length: None,
-            headers: vec![],
-        };
-
-        let worker_trace = trace.clone();
-        let probe_cancel = cancel_rx.clone();
-        cache
-            .get_or_resolve_cancelled(
-                "pinned-monochrome-recording".into(),
-                cancel_rx.clone(),
-                Some(trace.clone()),
-                move |lookup_id| async move {
-                    traced_monochrome_probe(
-                        Some(worker_trace.with_shared_lookup(lookup_id)),
-                        probe_cancel,
-                        tokio::time::Instant::now() + Duration::from_secs(1),
-                        || async { Ok(crate::models::Candidate::default()) },
-                    )
-                    .await
-                    .unwrap();
-                    Ok(audio())
-                },
-            )
-            .await
-            .unwrap();
-        let first_events = events.lock().unwrap().len();
-
-        cache
-            .get_or_resolve_cancelled(
-                "pinned-monochrome-recording".into(),
-                cancel_rx,
-                Some(trace),
-                |_| async { panic!("cache hit must not invoke the probe worker") },
-            )
-            .await
-            .unwrap();
-        drop(cancel_tx);
-
-        let events = events.lock().unwrap();
-        let second = &events[first_events..];
-        assert!(second
-            .iter()
-            .any(|event| event["phase"] == "preview_audio_cache_hit"));
-        assert!(!second
-            .iter()
-            .any(|event| event["phase"] == "monochrome_probe_start"));
-        assert!(!second
-            .iter()
-            .any(|event| event["phase"] == "monochrome_probe_end"));
-        assert!(second
-            .iter()
-            .all(|event| event["nativeOperationId"] == "native-fruit-start"));
-        assert!(second.iter().all(|event| event["provider"] == "monochrome"));
-    }
-
-    #[tokio::test]
     async fn monochrome_playback_probe_stops_early_enough_for_decoder_startup() {
-        use crate::playback_sources::PlaybackDeadline;
+        use crate::playback_util::PlaybackDeadline;
 
         let startup = PlaybackDeadline::after(Duration::from_secs(20));
         let now = tokio::time::Instant::now();
@@ -24792,80 +24132,6 @@ echo "$result"
         )
         .await;
         assert_eq!(result.unwrap_err(), failure);
-    }
-
-    #[tokio::test]
-    async fn monochrome_probe_trace_marks_explicit_cancel_and_outer_deadline_drop() {
-        let events = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
-        let output = events.clone();
-        let trace = crate::playback_sources::SourceTrace::new(
-            Some("native-fruit-start".into()),
-            None,
-            None,
-        )
-        .with_event_provider("monochrome")
-        .with_test_sink(Arc::new(move |event| output.lock().unwrap().push(event)));
-        let lookup_id = uuid::Uuid::new_v4();
-        let (cancel_tx, cancel_rx) = watch::channel(false);
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let cancel_trace = trace.clone().with_shared_lookup(lookup_id);
-        let cancelled_probe = tokio::spawn(async move {
-            traced_monochrome_probe(
-                Some(cancel_trace),
-                cancel_rx,
-                tokio::time::Instant::now() + Duration::from_secs(1),
-                || async move {
-                    let _ = started_tx.send(());
-                    std::future::pending::<Result<crate::models::Candidate, String>>().await
-                },
-            )
-            .await
-        });
-        started_rx.await.unwrap();
-        cancel_tx.send(true).unwrap();
-        assert_eq!(cancelled_probe.await.unwrap().unwrap_err(), "Cancelled");
-
-        let (deadline_sender, deadline_cancel) = watch::channel(false);
-        let deadline_trace = trace.clone().with_shared_lookup(lookup_id);
-        let deadline = tokio::time::timeout(
-            Duration::from_millis(5),
-            traced_monochrome_probe(
-                Some(deadline_trace.clone()),
-                deadline_cancel,
-                tokio::time::Instant::now() + Duration::from_secs(1),
-                std::future::pending::<Result<crate::models::Candidate, String>>,
-            ),
-        )
-        .await;
-        assert!(
-            deadline.is_err(),
-            "fixture must exercise future-drop cleanup"
-        );
-        deadline_trace.event(
-            "resolution_end",
-            "monochrome",
-            serde_json::json!({"deadline":true,"cancelled":false}),
-        );
-        drop(deadline_sender);
-
-        let events = events.lock().unwrap();
-        let endings = events
-            .iter()
-            .filter(|event| event["phase"] == "monochrome_probe_end")
-            .map(|event| event["details"]["outcome"].as_str().unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(endings, ["cancelled", "abandoned"]);
-        assert!(events.iter().any(|event| {
-            event["phase"] == "resolution_end" && event["details"]["deadline"] == true
-        }));
-        assert!(events.iter().all(|event| {
-            event["nativeOperationId"] == "native-fruit-start"
-                && event["sharedLookupId"] == lookup_id.to_string()
-                && event["provider"] == "monochrome"
-                && event.get("url").is_none()
-                && event.get("headers").is_none()
-                && event.get("title").is_none()
-        }));
     }
 
     #[tokio::test]
@@ -25066,125 +24332,6 @@ echo "$result"
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn provider_reset_fences_inflight_metadata_and_prepared_audio_before_access() {
-        let output = serde_json::json!({
-            "id":"sessiontest", "title":"Artist - Recording", "duration":180,
-            "url":"https://rr1.googlevideo.com/videoplayback?token=private-primary",
-            "acodec":"aac", "vcodec":"none", "protocol":"https", "ext":"m4a",
-            "formats":[{"url":"https://rr1.googlevideo.com/videoplayback?token=private-alternate",
-                "acodec":"opus", "vcodec":"none", "protocol":"https", "ext":"webm"}]
-        });
-        let (_tools, settings) = fake_tool(&format!("printf '%s\n' '{}'", output));
-        let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("provider-reset.sqlite"))
-                .unwrap(),
-        );
-        let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let manager = AcquisitionManager::new_for_playback_test(store, connections);
-        let candidate = Candidate {
-            id: "youtube:sessiontest".into(),
-            provider: "youtube".into(),
-            url: "https://www.youtube.com/watch?v=sessiontest".into(),
-            ..Candidate::default()
-        };
-        let reset_manager = manager.clone();
-        let reset_trace = crate::playback_sources::SourceTrace::new(None, None, None)
-            .with_test_sink(Arc::new(move |event| {
-                if event["phase"] == "extraction_end" {
-                    reset_manager.invalidate_playback_provider_session("youtube");
-                }
-            }));
-        let (_tx, cancel) = idle_cancel();
-        let deadline = crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(10));
-        let reset_during_extraction = with_playback_test_public_addresses(
-            manager.extract_playback_audio_traced_preparing_alternate(
-                &candidate,
-                &settings,
-                cancel.clone(),
-                reset_trace,
-                deadline,
-                None,
-            ),
-        )
-        .await;
-        assert!(reset_during_extraction
-            .unwrap_err()
-            .contains("session changed"));
-
-        let prepared = Arc::new(Mutex::new(None));
-        let trace = crate::playback_sources::SourceTrace::new(None, None, None);
-        let audio = with_playback_test_public_addresses(
-            manager.extract_playback_audio_traced_preparing_alternate(
-                &candidate,
-                &settings,
-                cancel.clone(),
-                trace.clone(),
-                deadline,
-                Some(prepared.clone()),
-            ),
-        )
-        .await
-        .unwrap();
-        let alternate = prepared.lock().unwrap().take().unwrap();
-        assert!(audio.provider_session_current() && alternate.provider_session_current());
-        let profile = preview_audio_cache_key(&candidate, &settings, false);
-        manager
-            .inner
-            .playback_metadata_cache
-            .remember_profile_failure(&profile, "Audio source format is unavailable");
-        assert!(manager
-            .inner
-            .playback_metadata_cache
-            .profile_cooldown(&profile)
-            .is_some());
-        manager.invalidate_playback_provider_session("youtube");
-        assert!(manager
-            .inner
-            .playback_metadata_cache
-            .profile_cooldown(&profile)
-            .is_none());
-        assert!(!audio.provider_session_current() && !alternate.provider_session_current());
-        let phases = Arc::new(Mutex::new(Vec::new()));
-        let observed = phases.clone();
-        let trace = trace.with_test_sink(Arc::new(move |event| {
-            observed
-                .lock()
-                .unwrap()
-                .push(event["phase"].as_str().unwrap().to_owned());
-        }));
-        assert!(manager
-            .validate_playback_audio_traced(
-                &candidate,
-                audio,
-                cancel.clone(),
-                trace.clone(),
-                deadline
-            )
-            .await
-            .unwrap_err()
-            .contains("session changed"));
-        assert!(manager
-            .extract_playback_audio_fresh_or_prepared_traced(
-                &candidate,
-                &settings,
-                cancel,
-                true,
-                trace,
-                deadline,
-                Some(alternate)
-            )
-            .await
-            .unwrap_err()
-            .contains("session changed"));
-        assert!(
-            phases.lock().unwrap().is_empty(),
-            "a reset must fence before any CDN DNS/probe"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
     async fn denied_signed_url_does_not_block_fresh_extraction_of_the_same_format() {
         let metadata = serde_json::json!({
             "id":"refreshsame", "title":"Artist - Recording", "duration":180,
@@ -25194,7 +24341,7 @@ echo "$result"
         let (_tools, settings) = fake_tool(&format!("printf '%s\n' '{}'", metadata));
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("fresh-url.sqlite")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("fresh-url.sqlite")).unwrap(),
         );
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
         let manager = AcquisitionManager::new_for_playback_test(store, connections);
@@ -25235,8 +24382,8 @@ echo "$result"
         );
 
         let (_tx, cancel) = idle_cancel();
-        let trace = crate::playback_sources::SourceTrace::new(None, None, None);
-        let deadline = crate::playback_sources::PlaybackDeadline::after(Duration::from_secs(10));
+        let trace = std::sync::Arc::new(crate::test_support::NoopTrace);
+        let deadline = crate::playback_util::PlaybackDeadline::after(Duration::from_secs(10));
         let fresh = with_playback_test_public_addresses(
             manager.extract_playback_audio_fresh_or_prepared_traced(
                 &candidate, &settings, cancel, false, trace, deadline, None,

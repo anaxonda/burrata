@@ -595,68 +595,8 @@ struct AppleTrack {
     isrc: Option<String>,
 }
 
-async fn bounded_body(
-    mut response: reqwest::Response,
-    max_bytes: usize,
-    expected_origin: &reqwest::Url,
-) -> Result<Vec<u8>, String> {
-    if !response.status().is_success()
-        || response.url().origin() != expected_origin.origin()
-        || response
-            .content_length()
-            .is_some_and(|length| length > max_bytes as u64)
-    {
-        return Err("Public catalog lookup was rejected or exceeded its size limit".into());
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| "Public catalog lookup failed")?
-    {
-        if bytes.len().saturating_add(chunk.len()) > max_bytes {
-            return Err("Public catalog lookup exceeded its size limit".into());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
-}
-
-pub(crate) async fn apple_json(
-    url: reqwest::Url,
-    cancel: watch::Receiver<bool>,
-) -> Result<Value, String> {
-    let addresses = crate::acquisition::public_addresses(&url).await?;
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(10))
-        .resolve_to_addrs(url.host_str().ok_or("Catalog host is missing")?, &addresses)
-        .user_agent("Burrata/0.1 (public album metadata lookup)")
-        .build()
-        .map_err(|_| "Could not initialize public catalog lookup")?;
-    let request_url = url.clone();
-    let request = client.get(url).send();
-    let response = tokio::select! {
-        biased;
-        _ = crate::playback_sources::wait_for_cancellation(cancel) => return Err("Cancelled".into()),
-        result = request => result.map_err(|_| "Public catalog metadata is unavailable")?,
-    };
-    let bytes = bounded_body(response, 512 * 1024, &request_url).await?;
-    serde_json::from_slice(&bytes).map_err(|_| "Public catalog metadata is invalid".into())
-}
-
-pub(crate) fn apple_endpoint(
-    path: &str,
-    params: &[(&str, String)],
-) -> Result<reqwest::Url, String> {
-    let mut url = reqwest::Url::parse(&format!("https://itunes.apple.com/{path}"))
-        .map_err(|_| "Public catalog endpoint is invalid")?;
-    url.query_pairs_mut()
-        .extend_pairs(params.iter().map(|(key, value)| (*key, value.as_str())));
-    Ok(url)
-}
+pub(crate) use burrata_providers::playback_util::apple_endpoint;
+pub(crate) use burrata_providers::playback_util::apple_json;
 
 fn parse_apple_track(row: &Value) -> Option<AppleTrack> {
     let id = row["trackId"].as_u64().filter(|id| *id > 0)?;

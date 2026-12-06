@@ -14,7 +14,7 @@ pub(super) fn release_id(track: &Track) -> Option<String> {
         && track.album.as_ref().is_some_and(|a| !a.trim().is_empty()))
     .then(|| id.to_owned())
 }
-fn credit(raw: &Value) -> Option<String> {
+pub fn credit(raw: &Value) -> Option<String> {
     raw.as_array()?
         .iter()
         .map(|row| {
@@ -29,7 +29,7 @@ fn credit(raw: &Value) -> Option<String> {
         .collect::<Option<Vec<_>>>()
         .map(|parts| parts.join(""))
 }
-fn title_in_album(title: &str, album: &str) -> String {
+pub fn title_in_album(title: &str, album: &str) -> String {
     let base = title
         .strip_suffix(')')
         .and_then(|s| s.rsplit_once(" ("))
@@ -39,7 +39,7 @@ fn title_in_album(title: &str, album: &str) -> String {
         .map_or(title, |(base, _)| base);
     compact(&crate::recording_identity::search_fold(base))
 }
-fn close_runtime(milliseconds: f64, seconds: f64) -> bool {
+pub fn close_runtime(milliseconds: f64, seconds: f64) -> bool {
     if !milliseconds.is_finite() || !seconds.is_finite() || milliseconds <= 0.0 || seconds <= 0.0 {
         return false;
     }
@@ -52,7 +52,7 @@ fn close_runtime(milliseconds: f64, seconds: f64) -> bool {
     };
     (milliseconds / 1000.0 - seconds).abs() <= tolerance
 }
-fn ordered_tracks(release: &Value) -> Option<Vec<&Value>> {
+pub fn ordered_tracks(release: &Value) -> Option<Vec<&Value>> {
     let mut ordered = Vec::new();
     for (medium_index, medium) in release["media"].as_array()?.iter().enumerate() {
         let rows = medium["tracks"].as_array()?;
@@ -70,12 +70,12 @@ fn ordered_tracks(release: &Value) -> Option<Vec<&Value>> {
     }
     (2..=500).contains(&ordered.len()).then_some(ordered)
 }
-fn mbid(value: &Value) -> Option<&str> {
+pub fn mbid(value: &Value) -> Option<&str> {
     let id = value.as_str()?;
     uuid::Uuid::parse_str(id).ok()?;
     Some(id)
 }
-fn structured_credits(raw: &Value) -> Option<Vec<(&str, &str)>> {
+pub fn structured_credits(raw: &Value) -> Option<Vec<(&str, &str)>> {
     let rows = raw.as_array()?;
     let credits = rows
         .iter()
@@ -88,17 +88,17 @@ fn structured_credits(raw: &Value) -> Option<Vec<(&str, &str)>> {
         .collect::<Option<Vec<_>>>()?;
     (!credits.is_empty()).then_some(credits)
 }
-fn featured_credit_only(credits: &[(&str, &str)], primary_id: &str) -> bool {
+pub fn featured_credit_only(credits: &[(&str, &str)], primary_id: &str) -> bool {
     credits.first().is_some_and(|(id, join)| {
         *id == primary_id && (credits.len() == 1 || matches!(*join, "featuring" | "feat." | "feat"))
     })
 }
-struct AlternateEdition<'a> {
+pub struct AlternateEdition<'a> {
     release: &'a Value,
     primary_id: &'a str,
     primary_name: &'a str,
 }
-fn alternate_edition<'a>(
+pub fn alternate_edition<'a>(
     release: &'a Value,
     linked: &'a Value,
     group_id: &str,
@@ -130,12 +130,12 @@ fn alternate_edition<'a>(
         primary_name,
     })
 }
-fn runtime_ms(row: &Value) -> Option<f64> {
+pub fn runtime_ms(row: &Value) -> Option<f64> {
     row["length"]
         .as_f64()
         .or_else(|| row["recording"]["length"].as_f64())
 }
-fn verify(
+pub fn verify(
     track: &Track,
     release: &Value,
     album: &Value,
@@ -315,9 +315,9 @@ fn verify(
     }
     Some((candidate, proof))
 }
-const MAX_RELEASE_EDITIONS: usize = 8;
+pub const MAX_RELEASE_EDITIONS: usize = 8;
 
-async fn fetch_release(store: &Store, id: &str) -> Result<Value, String> {
+pub async fn fetch_release(store: &Store, id: &str) -> Result<Value, String> {
     let namespace = "playback.bandcamp-linked-release.v1";
     if let Some(raw) = store.get_provider_cache(namespace, id)? {
         if raw["id"] == id
@@ -353,7 +353,7 @@ async fn fetch_release(store: &Store, id: &str) -> Result<Value, String> {
     Ok(raw)
 }
 
-fn album_links(release: &Value, require_free_stream: bool) -> Vec<reqwest::Url> {
+pub fn album_links(release: &Value, require_free_stream: bool) -> Vec<reqwest::Url> {
     let mut seen = HashSet::new();
     release["relations"]
         .as_array()
@@ -369,7 +369,7 @@ fn album_links(release: &Value, require_free_stream: bool) -> Vec<reqwest::Url> 
         .collect()
 }
 
-fn linked_edition(
+pub fn linked_edition(
     rows: &Value,
     original_id: &str,
     group_id: &str,
@@ -395,7 +395,7 @@ fn linked_edition(
     links.next().is_none().then_some(unique)
 }
 
-async fn fetch_editions(store: &Store, group_id: &str) -> Result<Value, String> {
+pub async fn fetch_editions(store: &Store, group_id: &str) -> Result<Value, String> {
     let namespace = "playback.bandcamp-group-editions.v1";
     if let Some(raw) = store.get_provider_cache(namespace, group_id)? {
         return Ok(raw);
@@ -776,80 +776,5 @@ mod tests {
         page["release-count"] = json!(2);
         page["releases"][1]["relations"][0]["ended"] = json!(true);
         assert!(linked_edition(&page, id, GROUP).is_none());
-    }
-
-    #[tokio::test]
-    #[ignore = "Explicit public-network recording-specific playback qualification; local decoder only"]
-    async fn live_gizzard_linked_release_resolves_and_decodes_correct_long_live_recording() {
-        assert_eq!(std::env::var("BURRATA_GIZZARD_LIVE").as_deref(), Ok("1"));
-        let path = std::env::var("BURRATA_GIZZARD_TRACK_FIXTURE").unwrap();
-        let raw: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        let track: Track =
-            serde_json::from_value(raw["structuredContent"]["result"]["track"].clone()).unwrap();
-        assert_eq!(
-            track.provenance["releaseId"],
-            "de4c4c4f-5605-4c94-bf2f-2c0136a96a61"
-        );
-        assert_eq!(track.duration_seconds, Some(470.0));
-        let directory = tempfile::tempdir().unwrap();
-        let store = std::sync::Arc::new(
-            crate::storage_open::open_store(&directory.path().join("store.sqlite")).unwrap(),
-        );
-        store.cache_track(&track).unwrap();
-        let connections =
-            std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition = AcquisitionManager::new_for_diagnostics(store.clone(), connections);
-        let settings = Settings::default();
-        let (_stop, cancel) = watch::channel(false);
-        let started = std::time::Instant::now();
-        let source = super::super::resolve(
-            &store,
-            &acquisition,
-            &track,
-            &settings,
-            cancel.clone(),
-            SourceTrace::new(None, None, None),
-            PlaybackDeadline::after(Duration::from_secs(20)),
-            &[],
-            false,
-        )
-        .await
-        .unwrap();
-        let cold_ms = started.elapsed().as_millis();
-        assert_eq!(source.candidate.as_ref().unwrap().id, "bandcamp:4270074567");
-        assert!((source.duration.unwrap() - 469.647).abs() < 0.025);
-        let proof = store
-            .get_provider_cache(CACHE, &fingerprint(&track))
-            .unwrap()
-            .unwrap();
-        assert_eq!(proof["method"], "catalog-linked-album-v1");
-        assert_eq!(proof["albumTrackCount"], 64);
-        assert!(!proof.to_string().contains("mp3-128"));
-        let pcm = crate::native_output::direct_pcm_experiment::collect_until(
-            source.source,
-            0.0,
-            3.0,
-            (std::time::Instant::now() + Duration::from_secs(15)),
-            cancel.clone(),
-        )
-        .await;
-        let pcm = serde_json::to_value(pcm).unwrap();
-        assert_eq!(pcm["ok"], true, "{pcm}");
-        let start = std::time::Instant::now();
-        let refreshed = super::super::resolve(
-            &store,
-            &acquisition,
-            &track,
-            &settings,
-            cancel,
-            SourceTrace::new(None, None, None),
-            PlaybackDeadline::after(Duration::from_secs(20)),
-            &[],
-            false,
-        )
-        .await
-        .unwrap();
-        assert_eq!(refreshed.candidate.unwrap().id, "bandcamp:4270074567");
-        eprintln!("Gizzard exact linked release: 64 tracks, source 4270074567, 469.647 seconds, native PCM decoded; cold {cold_ms} ms, cached {} ms",start.elapsed().as_millis());
     }
 }

@@ -61,13 +61,28 @@ pub mod media_context_lookup;
 pub mod radio;
 pub mod youtube_autoplay_metadata;
 
+pub mod acquisition;
+pub mod acquisition_host;
+pub mod audio_recognition;
+pub mod bandcamp_fallback;
+pub mod catalog_artist_corroboration;
+pub mod discogs_duration_orchestration;
+pub mod download_verification;
+pub mod managed_youtube;
+pub mod musicbrainz_apple_disc;
+pub mod musicbrainz_video_link;
+pub mod playing_track_detections;
+pub mod recording_verification;
+pub mod resolved_source;
+pub mod traxsource_duration_proof;
+pub mod verification_staging;
+
 // Facade paths used by modules moved from the app crate.
-#[cfg(test)]
-pub(crate) use burrata_core::playback_failure;
 pub(crate) use burrata_core::recording_filename;
 pub(crate) use burrata_core::{
-    legacy_discogs_credit, matching, metadata_normalization, models, recording_identity,
-    recording_match_aliases, spotify_catalog_identity, youtube_recording_metadata,
+    background_work_policy, classical_movement_title, legacy_discogs_credit, matching,
+    metadata_normalization, models, playback_failure, recording_identity, recording_match_aliases,
+    search_plan, spotify_catalog_identity, youtube_recording_metadata,
 };
 pub(crate) use burrata_store::{spotify_mb_crosswalk, storage, storage::Store};
 
@@ -103,9 +118,133 @@ pub mod test_support {
         std::sync::Arc::new(StubKeyAnalyzer)
     }
 
+    /// Event sink that records every emitted event in order.
+    #[derive(Default)]
+    pub struct RecordingEventSink {
+        events: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+    }
+    impl RecordingEventSink {
+        pub fn new() -> std::sync::Arc<Self> {
+            std::sync::Arc::new(Self::default())
+        }
+        pub fn events(&self) -> Vec<(String, serde_json::Value)> {
+            self.events.lock().unwrap().clone()
+        }
+    }
+    impl burrata_core::event_sink::EventSink for RecordingEventSink {
+        fn emit_json(&self, event: &str, payload: serde_json::Value) {
+            self.events
+                .lock()
+                .unwrap()
+                .push((event.to_owned(), payload));
+        }
+    }
+
+    /// Acquisition host for tests that never reach the app's engine: stub key
+    /// analyzer, no playback ownership, no fingerprint stamping, no tagger or
+    /// analysis queue, and unavailable staged recognition / AAC transport.
+    pub struct StubAcquisitionHost;
+    #[async_trait::async_trait]
+    impl crate::acquisition_host::AcquisitionHost for StubAcquisitionHost {
+        fn key_analyzer(&self) -> std::sync::Arc<dyn crate::media::KeyAnalyzer> {
+            stub_key_analyzer()
+        }
+        fn new_source_trace(&self) -> crate::trace_sink::TraceHandle {
+            std::sync::Arc::new(NoopTrace)
+        }
+        fn stamp_registered_asset_fingerprint(
+            &self,
+            _: &Store,
+            _: &mut crate::models::LocalAsset,
+        ) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn queue_autotag(&self, _: &str) {}
+        fn queue_analysis(&self, _: Vec<String>) {}
+        async fn verify_staged_file(
+            &self,
+            _: &Store,
+            _: &crate::models::Track,
+            _: &crate::models::Track,
+            _: &tempfile::TempDir,
+            _: &Path,
+            _: bool,
+            _: crate::recording_match::MatchLevel,
+            _: &tokio::sync::watch::Receiver<bool>,
+        ) -> Result<Box<dyn crate::acquisition_host::StagedVerification>, String> {
+            Err("Staged recognition is unavailable in this host".into())
+        }
+        async fn resolve_explicit_aac(
+            &self,
+            _: &str,
+            _: u64,
+            _: tokio::sync::watch::Receiver<bool>,
+        ) -> Result<crate::acquisition_host::ExplicitAac, crate::acquisition_host::ExplicitAacFailure>
+        {
+            Err(crate::acquisition_host::ExplicitAacFailure {
+                code: "HOST_UNAVAILABLE",
+                stage: "host",
+            })
+        }
+    }
+    pub fn stub_acquisition_host() -> std::sync::Arc<dyn crate::acquisition_host::AcquisitionHost> {
+        std::sync::Arc::new(StubAcquisitionHost)
+    }
+
     /// Trace sink for tests that only need a pass-through handle.
-    pub(crate) struct NoopTrace;
+    pub struct NoopTrace;
     impl crate::trace_sink::SourceTraceSink for NoopTrace {
+        fn event_scoped(&self, _: &'static str, _: serde_json::Value) {}
+        fn is_enabled(&self) -> bool {
+            false
+        }
+        fn elapsed_ms(&self) -> u128 {
+            0
+        }
+        fn exact_release_projection(&self) -> bool {
+            false
+        }
+        fn alternate_youtube_client(&self) -> bool {
+            false
+        }
+        fn skip_youtube_forbidden_retry(&self) -> bool {
+            false
+        }
+        fn can_spend_extraction_for(&self, _: &str) -> bool {
+            true
+        }
+        fn try_spend_extraction_for(&self, _: &str) -> bool {
+            true
+        }
+        fn isrc_crosswalk_query(&self, _: &crate::models::Track) -> Option<String> {
+            None
+        }
+        fn lastfm_catalog_retrieval_query(&self) -> Option<String> {
+            None
+        }
+        fn playback_release_retrieval_query(&self, _: &crate::models::Track) -> Option<String> {
+            None
+        }
+        fn provider_search_timeout(&self, _: &str) -> Option<std::time::Duration> {
+            None
+        }
+        fn remember_lastfm_catalog_leads(
+            &self,
+            _: &crate::models::Track,
+            _: &[crate::models::Candidate],
+        ) {
+        }
+        fn verified_search_titles(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn record_resolved_assessment(&self, _: &str, _: &crate::recording_match::MatchAssessment) {
+        }
+        fn with_event_provider(&self, _: &str) -> crate::trace_sink::TraceHandle {
+            std::sync::Arc::new(NoopTrace)
+        }
+        fn with_shared_lookup(&self, _: uuid::Uuid) -> crate::trace_sink::TraceHandle {
+            std::sync::Arc::new(NoopTrace)
+        }
         fn event(&self, _: &'static str, _: &str, _: serde_json::Value) {}
         fn remember_fresh_exact_catalog_track(
             &self,
@@ -171,6 +310,57 @@ pub mod test_support {
         }
     }
     impl crate::trace_sink::SourceTraceSink for RecordingTrace {
+        fn event_scoped(&self, _: &'static str, _: serde_json::Value) {}
+        fn is_enabled(&self) -> bool {
+            false
+        }
+        fn elapsed_ms(&self) -> u128 {
+            0
+        }
+        fn exact_release_projection(&self) -> bool {
+            false
+        }
+        fn alternate_youtube_client(&self) -> bool {
+            false
+        }
+        fn skip_youtube_forbidden_retry(&self) -> bool {
+            false
+        }
+        fn can_spend_extraction_for(&self, _: &str) -> bool {
+            true
+        }
+        fn try_spend_extraction_for(&self, _: &str) -> bool {
+            true
+        }
+        fn isrc_crosswalk_query(&self, _: &crate::models::Track) -> Option<String> {
+            None
+        }
+        fn lastfm_catalog_retrieval_query(&self) -> Option<String> {
+            None
+        }
+        fn playback_release_retrieval_query(&self, _: &crate::models::Track) -> Option<String> {
+            None
+        }
+        fn provider_search_timeout(&self, _: &str) -> Option<std::time::Duration> {
+            None
+        }
+        fn remember_lastfm_catalog_leads(
+            &self,
+            _: &crate::models::Track,
+            _: &[crate::models::Candidate],
+        ) {
+        }
+        fn verified_search_titles(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn record_resolved_assessment(&self, _: &str, _: &crate::recording_match::MatchAssessment) {
+        }
+        fn with_event_provider(&self, _: &str) -> crate::trace_sink::TraceHandle {
+            std::sync::Arc::new(NoopTrace)
+        }
+        fn with_shared_lookup(&self, _: uuid::Uuid) -> crate::trace_sink::TraceHandle {
+            std::sync::Arc::new(NoopTrace)
+        }
         fn event(&self, _: &'static str, _: &str, _: serde_json::Value) {}
         fn remember_fresh_exact_catalog_track(
             &self,

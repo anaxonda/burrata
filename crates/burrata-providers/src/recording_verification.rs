@@ -7,7 +7,7 @@ use std::{
 };
 
 #[derive(Default)]
-pub(crate) struct VerificationGate {
+pub struct VerificationGate {
     active: Mutex<GateState>,
 }
 #[derive(Default)]
@@ -16,13 +16,13 @@ struct GateState {
     stop: Option<tokio::sync::watch::Sender<bool>>,
     policy: crate::background_work_policy::BackgroundWorkPolicy,
 }
-pub(crate) struct VerificationLease {
+pub struct VerificationLease {
     gate: Arc<VerificationGate>,
     key: String,
-    pub(crate) cancel: tokio::sync::watch::Receiver<bool>,
+    pub cancel: tokio::sync::watch::Receiver<bool>,
 }
 impl VerificationGate {
-    pub(crate) fn try_start(self: &Arc<Self>, key: String) -> Option<VerificationLease> {
+    pub fn try_start(self: &Arc<Self>, key: String) -> Option<VerificationLease> {
         let mut active = self.active.lock().ok()?;
         if !active.keys.is_empty() {
             return None;
@@ -49,7 +49,7 @@ fn global_gate() -> &'static Arc<VerificationGate> {
     static GATE: OnceLock<Arc<VerificationGate>> = OnceLock::new();
     GATE.get_or_init(|| Arc::new(VerificationGate::default()))
 }
-pub(crate) fn try_start(key: String) -> Option<VerificationLease> {
+pub fn try_start(key: String) -> Option<VerificationLease> {
     global_gate().try_start(key)
 }
 impl VerificationGate {
@@ -74,14 +74,14 @@ impl VerificationGate {
         }
     }
 }
-pub(crate) fn foreground() {
+pub fn foreground() {
     global_gate().foreground();
 }
-pub(crate) fn observe_playback(status: &str) {
+pub fn observe_playback(status: &str) {
     global_gate().observe_playback(status);
 }
 impl VerificationLease {
-    pub(crate) async fn wait_until_quiet(&self) -> bool {
+    pub async fn wait_until_quiet(&self) -> bool {
         let end = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
         loop {
             if *self.cancel.borrow() || tokio::time::Instant::now() >= end {
@@ -103,7 +103,7 @@ impl VerificationLease {
 
 /// Evidence is reusable across modes; an acceptance decision is not. Include
 /// all request identity fields and parser version, but never the selected mode.
-pub(crate) fn request_fingerprint(track: &crate::models::Track) -> String {
+pub fn request_fingerprint(track: &crate::models::Track) -> String {
     use sha2::{Digest, Sha256};
     let manual_fields = track
         .provenance

@@ -8,10 +8,7 @@ use crate::{
     acquisition::AcquisitionManager,
     models::Track,
     providers::traxsource::{Traxsource, TraxsourceReleaseEvidence},
-    recording_identity::{
-        artist_search_fold, canonical_version_key, normalize_isrc, parse_recording_text,
-        title_search_fold,
-    },
+    recording_identity::{artist_search_fold, normalize_isrc, title_search_fold},
     remote_playlists::spotify_release_evidence::IndependentAlbumEvidence,
     storage::Store,
 };
@@ -23,7 +20,7 @@ const MAX_TRACKS: usize = 40;
 const MAX_CANDIDATES: usize = 6;
 const SIBLING_DURATION_TOLERANCE: f64 = 2.0;
 
-pub(crate) use burrata_providers::traxsource_clock::{is_eligible, malformed_clock, recording_key};
+pub use crate::traxsource_clock::{is_eligible, malformed_clock, recording_key};
 
 fn same_text(left: &str, right: &str) -> bool {
     let left = title_search_fold(&crate::matching::normalize(left));
@@ -234,7 +231,7 @@ async fn select_duration_proof(
     };
     tokio::select! {
         biased;
-        _ = crate::playback_sources::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
+        _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
         _ = tokio::time::sleep_until(deadline) => Ok(None),
         result = async {
             let verified = {
@@ -266,7 +263,7 @@ async fn select_duration_proof(
     }
 }
 
-pub(crate) async fn prepare(
+pub async fn prepare(
     store: &Store,
     acquisition: &AcquisitionManager,
     track: &Track,
