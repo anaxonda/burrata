@@ -34,6 +34,7 @@ pub mod youtube_download_recovery;
 pub mod youtube_web_search;
 
 pub mod artist_alias_discovery;
+pub mod artist_alias_lookup;
 pub mod artist_credit_aliases;
 pub mod artists;
 pub mod bandcamp;
@@ -63,8 +64,10 @@ pub mod media_context_lookup;
 pub mod radio;
 pub mod youtube_autoplay_metadata;
 
+pub mod acoustid_verification;
 pub mod acquisition;
 pub mod acquisition_host;
+pub mod album_excerpt_audio;
 pub mod audio_recognition;
 pub mod bandcamp_fallback;
 pub mod catalog_artist_corroboration;
@@ -247,6 +250,18 @@ pub mod test_support {
         fn with_shared_lookup(&self, _: uuid::Uuid) -> crate::trace_sink::TraceHandle {
             std::sync::Arc::new(NoopTrace)
         }
+        fn resolution_id(&self) -> uuid::Uuid {
+            uuid::Uuid::nil()
+        }
+        fn fresh_exact_alias_track(
+            &self,
+            _: &crate::models::Track,
+        ) -> Option<crate::models::Track> {
+            None
+        }
+        fn to_handle(&self) -> crate::trace_sink::TraceHandle {
+            std::sync::Arc::new(NoopTrace)
+        }
         fn event(&self, _: &'static str, _: &str, _: serde_json::Value) {}
         fn remember_fresh_exact_catalog_track(
             &self,
@@ -361,6 +376,18 @@ pub mod test_support {
             std::sync::Arc::new(NoopTrace)
         }
         fn with_shared_lookup(&self, _: uuid::Uuid) -> crate::trace_sink::TraceHandle {
+            std::sync::Arc::new(NoopTrace)
+        }
+        fn resolution_id(&self) -> uuid::Uuid {
+            uuid::Uuid::nil()
+        }
+        fn fresh_exact_alias_track(
+            &self,
+            original: &crate::models::Track,
+        ) -> Option<crate::models::Track> {
+            RecordingTrace::fresh_exact_alias_track(self, original)
+        }
+        fn to_handle(&self) -> crate::trace_sink::TraceHandle {
             std::sync::Arc::new(NoopTrace)
         }
         fn event(&self, _: &'static str, _: &str, _: serde_json::Value) {}

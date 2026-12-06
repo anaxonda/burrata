@@ -33,6 +33,13 @@ pub trait SourceTraceSink: Send + Sync {
     );
     fn with_event_provider(&self, provider: &str) -> TraceHandle;
     fn with_shared_lookup(&self, id: uuid::Uuid) -> TraceHandle;
+    /// Identity of the playback resolution this trace belongs to.
+    fn resolution_id(&self) -> uuid::Uuid;
+    /// The exact request-local artist-credit result, only while it still
+    /// matches `original`.
+    fn fresh_exact_alias_track(&self, original: &Track) -> Option<Track>;
+    /// A shared handle onto this same trace (clones share request state).
+    fn to_handle(&self) -> TraceHandle;
 }
 
 /// Shared handle to one playback request's trace; cloning shares its state.

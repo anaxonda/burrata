@@ -166,7 +166,7 @@ async fn bounded<T>(
     }
     tokio::select! {
         biased;
-        _ = crate::playback_sources::wait_for_cancellation(cancel) => Err(AlbumExcerptAudioError::Cancelled),
+        _ = crate::playback_util::wait_for_cancellation(cancel) => Err(AlbumExcerptAudioError::Cancelled),
         _ = tokio::time::sleep_until(deadline) => Err(AlbumExcerptAudioError::Deadline),
         result = future => result,
     }

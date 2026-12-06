@@ -7,17 +7,17 @@
 #[link(name = "resource", kind = "static", modifiers = "-bundle")]
 extern "C" {}
 
-mod acoustid_verification;
+pub use burrata_providers::acoustid_verification;
 pub use burrata_providers::acquisition;
 pub mod acquisition_host;
-mod album_excerpt_audio;
+pub use burrata_providers::album_excerpt_audio;
 mod album_navigation;
 pub use burrata_engine::analysis;
 pub use burrata_engine::analysis_selection;
 pub mod analysis_stream_selection;
 mod app_context;
 pub use burrata_providers::artist_alias_discovery;
-mod artist_alias_lookup;
+pub use burrata_providers::artist_alias_lookup;
 pub use burrata_providers::artist_credit_aliases;
 pub use burrata_providers::artists;
 mod artwork_cache;

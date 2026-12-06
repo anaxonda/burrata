@@ -488,6 +488,15 @@ impl burrata_providers::trace_sink::SourceTraceSink for SourceTrace {
     fn with_shared_lookup(&self, id: uuid::Uuid) -> burrata_providers::trace_sink::TraceHandle {
         Arc::new(self.clone().with_shared_lookup(id))
     }
+    fn resolution_id(&self) -> uuid::Uuid {
+        SourceTrace::resolution_id(self)
+    }
+    fn fresh_exact_alias_track(&self, original: &Track) -> Option<Track> {
+        SourceTrace::fresh_exact_alias_track(self, original)
+    }
+    fn to_handle(&self) -> burrata_providers::trace_sink::TraceHandle {
+        Arc::new(self.clone())
+    }
 }
 
 impl SourceTrace {

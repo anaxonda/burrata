@@ -2,7 +2,8 @@
 use crate::{
     acquisition::AcquisitionManager,
     models::Track,
-    playback_sources::{wait_for_cancellation, PlaybackDeadline, SourceTrace},
+    playback_util::{wait_for_cancellation, PlaybackDeadline},
+    trace_sink::SourceTraceSink,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -45,10 +46,10 @@ fn fingerprint(track: &Track) -> String {
 }
 
 fn lookup_flight_key(
-    store: &Arc<crate::storage::Store>,
+    store: &Arc<burrata_store::storage::Store>,
     track: &Track,
     hash: &str,
-    trace: &SourceTrace,
+    trace: &dyn SourceTraceSink,
 ) -> String {
     let needs_request_local_context = track.provider == "spotify"
         && crate::artist_credit_aliases::has_verified_spotify_request_credits(track)
@@ -76,7 +77,10 @@ fn negative_cache_key(original: &Track, hydrated: &Track) -> Option<String> {
 // A saved, complete identity can reuse its semantic negative before another
 // cold lexical lookup. Unsaved requests still obtain fresh exact provenance
 // through their existing request-local route before consulting negatives.
-fn saved_spotify_negative_key(store: &crate::storage::Store, track: &Track) -> Option<String> {
+fn saved_spotify_negative_key(
+    store: &burrata_store::storage::Store,
+    track: &Track,
+) -> Option<String> {
     if track.provider != "spotify" || store.get_library_track(&track.id).ok().flatten().is_none() {
         return None;
     }
@@ -95,16 +99,16 @@ fn can_cache_no_verified_evidence(
     track.provider != "spotify" || has_saved_row || has_fresh_exact
 }
 
-pub(crate) fn enabled() -> bool {
+pub fn enabled() -> bool {
     std::env::var("BURRATA_ARTIST_ALIAS_DISCOVERY").as_deref() != Ok("0")
 }
 
-pub(crate) async fn lookup(
+pub async fn lookup(
     acquisition: &AcquisitionManager,
     track: &Track,
     cancel: watch::Receiver<bool>,
     deadline: PlaybackDeadline,
-    trace: &SourceTrace,
+    trace: &dyn SourceTraceSink,
 ) -> Result<(), String> {
     let store = acquisition.alias_store();
     let hash = fingerprint(track);
@@ -125,7 +129,7 @@ pub(crate) async fn lookup(
     let key = lookup_flight_key(&store, track, &hash, trace);
     let acquisition = acquisition.clone();
     let track = track.clone();
-    let worker_trace = trace.clone();
+    let worker_trace = trace.to_handle();
     shared(key,cancel,deadline,trace,move |stop, shared_id| async move {
         let worker_trace=worker_trace.with_shared_lookup(shared_id);
         let started=Instant::now();
@@ -154,7 +158,7 @@ pub(crate) async fn lookup(
                     // request. A provider failure leaves the established exact
                     // hydration route available under the same outer deadline.
                     let _lexical_report = crate::artist_alias_discovery::discover_request_scoped_discogs_lexical_aliases_traced(
-                        &store, &track, std::sync::Arc::new(worker_trace.clone()),
+                        &store, &track, worker_trace.clone(),
                     ).await;
                     if crate::artist_alias_discovery::has_cached_request_scoped_discogs_lexical_alias(&store, &track) {
                         return Ok(());
@@ -171,7 +175,7 @@ pub(crate) async fn lookup(
                                 &track,
                                 stop.clone(),
                                 worker_deadline.instant(),
-                                &worker_trace.clone().into(),
+                                &worker_trace.clone(),
                             ).await?
                         }
                     } else if crate::artist_credit_aliases::spotify_artist_credit_fingerprint(&track).is_some() {
@@ -179,7 +183,7 @@ pub(crate) async fn lookup(
                     } else if let Some(cached) = crate::remote_playlists::read_alias_hydrated_track(&store, &track) {
                         cached
                     } else {
-                        acquisition.prepare_alias_track(&track,stop.clone(),worker_deadline.instant(),&worker_trace.clone().into()).await?
+                        acquisition.prepare_alias_track(&track,stop.clone(),worker_deadline.instant(),&worker_trace.clone()).await?
                     }
                 } else {
                     track.clone()
@@ -191,7 +195,7 @@ pub(crate) async fn lookup(
                         return Ok(());
                     }
                 }
-                let report=crate::artist_alias_discovery::discover_verified_artist_aliases_traced(&store,&hydrated,std::sync::Arc::new(worker_trace.clone())).await;
+                let report=crate::artist_alias_discovery::discover_verified_artist_aliases_traced(&store,&hydrated,worker_trace.clone()).await;
                 report.result?;
                 let has_fresh_exact = worker_trace.fresh_exact_alias_track(&track).is_some();
                 let has_saved_row = store.get_library_track(&track.id).ok().flatten().is_some();
@@ -221,7 +225,7 @@ async fn shared<F, Fut>(
     key: String,
     cancel: watch::Receiver<bool>,
     deadline: PlaybackDeadline,
-    trace: &SourceTrace,
+    trace: &dyn SourceTraceSink,
     work: F,
 ) -> Result<(), String>
 where
@@ -255,7 +259,7 @@ where
         }
     };
     let _lease = Lease(flight.clone());
-    let trace = trace.clone().with_shared_lookup(flight.id);
+    let trace = trace.with_shared_lookup(flight.id);
     trace.event("alias_lookup_start", "other", json!({"joined":joined}));
     if !joined {
         let task = flight.clone();
@@ -288,6 +292,95 @@ where
 mod tests {
     use super::*;
 
+    /// Test double for the app's `SourceTrace`: clones keep one resolution id.
+    #[derive(Clone)]
+    struct IdTrace(uuid::Uuid);
+    impl IdTrace {
+        fn new() -> Self {
+            Self(uuid::Uuid::new_v4())
+        }
+    }
+    impl crate::trace_sink::SourceTraceSink for IdTrace {
+        fn event_scoped(&self, _: &'static str, _: serde_json::Value) {}
+        fn is_enabled(&self) -> bool {
+            false
+        }
+        fn elapsed_ms(&self) -> u128 {
+            0
+        }
+        fn exact_release_projection(&self) -> bool {
+            false
+        }
+        fn alternate_youtube_client(&self) -> bool {
+            false
+        }
+        fn skip_youtube_forbidden_retry(&self) -> bool {
+            false
+        }
+        fn can_spend_extraction_for(&self, _: &str) -> bool {
+            true
+        }
+        fn try_spend_extraction_for(&self, _: &str) -> bool {
+            true
+        }
+        fn isrc_crosswalk_query(&self, _: &crate::models::Track) -> Option<String> {
+            None
+        }
+        fn lastfm_catalog_retrieval_query(&self) -> Option<String> {
+            None
+        }
+        fn playback_release_retrieval_query(&self, _: &crate::models::Track) -> Option<String> {
+            None
+        }
+        fn provider_search_timeout(&self, _: &str) -> Option<std::time::Duration> {
+            None
+        }
+        fn remember_lastfm_catalog_leads(
+            &self,
+            _: &crate::models::Track,
+            _: &[crate::models::Candidate],
+        ) {
+        }
+        fn verified_search_titles(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn record_resolved_assessment(&self, _: &str, _: &crate::recording_match::MatchAssessment) {
+        }
+        fn with_event_provider(&self, _: &str) -> crate::trace_sink::TraceHandle {
+            std::sync::Arc::new(IdTrace(self.0))
+        }
+        fn with_shared_lookup(&self, _: uuid::Uuid) -> crate::trace_sink::TraceHandle {
+            std::sync::Arc::new(IdTrace(self.0))
+        }
+        fn resolution_id(&self) -> uuid::Uuid {
+            self.0
+        }
+        fn fresh_exact_alias_track(
+            &self,
+            _: &crate::models::Track,
+        ) -> Option<crate::models::Track> {
+            None
+        }
+        fn to_handle(&self) -> crate::trace_sink::TraceHandle {
+            std::sync::Arc::new(IdTrace(self.0))
+        }
+        fn event(&self, _: &'static str, _: &str, _: serde_json::Value) {}
+        fn remember_fresh_exact_catalog_track(
+            &self,
+            _: &crate::models::Track,
+            _: crate::models::Track,
+        ) -> bool {
+            false
+        }
+        fn remember_fresh_exact_alias_track(
+            &self,
+            _: &crate::models::Track,
+            _: crate::models::Track,
+        ) -> bool {
+            false
+        }
+    }
+
     fn spotify_track_with_artist_identity() -> Track {
         let track_id = "0123456789012345678901";
         let artist_id = "abcdefghijklmnopqrstuv";
@@ -315,12 +408,12 @@ mod tests {
     fn unsaved_spotify_lookup_flight_is_owned_by_its_resolution_trace() {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("flights.sqlite")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("flights.sqlite")).unwrap(),
         );
         let track = spotify_track_with_artist_identity();
-        let first = SourceTrace::new(None, None, None);
+        let first = IdTrace::new();
         let first_clone = first.clone();
-        let second = SourceTrace::new(None, None, None);
+        let second = IdTrace::new();
         let key = fingerprint(&track);
 
         let first_key = lookup_flight_key(&store, &track, &key, &first);
@@ -352,7 +445,7 @@ mod tests {
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         let (first_cancel_tx, first_cancel_rx) = watch::channel(false);
         let (_second_cancel_tx, second_cancel_rx) = watch::channel(false);
-        let first_trace = SourceTrace::new(None, None, None);
+        let first_trace = IdTrace::new();
         let first_key = key.clone();
         let first = tokio::spawn(async move {
             shared(
@@ -377,7 +470,7 @@ mod tests {
         started_rx.await.unwrap();
 
         let second_calls = calls.clone();
-        let second_trace = SourceTrace::new(None, None, None);
+        let second_trace = IdTrace::new();
         let second_key = key.clone();
         let second = tokio::spawn(async move {
             shared(
@@ -432,7 +525,7 @@ mod tests {
     fn saved_complete_negative_is_available_before_cold_lexical_discovery() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage_open::open_store(&directory.path().join("negative.sqlite")).unwrap();
+            crate::test_support::open_store(&directory.path().join("negative.sqlite")).unwrap();
         let track = spotify_track_with_artist_identity();
         let key = negative_cache_key(&track, &track).unwrap();
         store
@@ -545,7 +638,7 @@ mod tests {
     #[tokio::test]
     async fn shared_callers_cancel_independently_and_execute_once() {
         let key = uuid::Uuid::new_v4().to_string();
-        let trace = SourceTrace::new(None, None, None);
+        let trace = IdTrace::new();
         let (a, ca) = watch::channel(false);
         let (_b, cb) = watch::channel(false);
         let calls = Arc::new(AtomicUsize::new(0));
@@ -590,7 +683,7 @@ mod tests {
             uuid::Uuid::new_v4().to_string(),
             cancel,
             PlaybackDeadline::after(Duration::ZERO),
-            &SourceTrace::new(None, None, None),
+            &IdTrace::new(),
             move |_, _| async move {
                 counter.fetch_add(1, Ordering::SeqCst);
                 Ok(())

@@ -16,7 +16,7 @@ use tokio::time::Instant;
 
 const LOOKUP_ENDPOINT: &str = "https://api.acoustid.org/v2/lookup";
 /// Whole verification (cache read, excerpt, fingerprint, lookup).
-pub(crate) const TOTAL_BUDGET: Duration = Duration::from_secs(3);
+pub const TOTAL_BUDGET: Duration = Duration::from_secs(3);
 /// Global client-side limit: at most two lookups per second.
 const MIN_LOOKUP_INTERVAL: Duration = Duration::from_millis(500);
 const INITIAL_BACKOFF: Duration = Duration::from_secs(2);
@@ -36,7 +36,7 @@ const MAX_REPORTED_RECORDINGS: usize = 8;
 /// Hard conflicts (other title, artist, version, ISRC, work, preview, full
 /// album, restricted source) are never eligible for fingerprinting or for an
 /// explicit "Play anyway".
-pub(crate) fn metadata_only_blockers(assessment: &MatchAssessment) -> bool {
+pub fn metadata_only_blockers(assessment: &MatchAssessment) -> bool {
     let dimensions = &assessment.dimensions;
     // An unclassified caption annotation ("[Lyric Video]", "(KOR/ENG)", an
     // album name in brackets) leaves the title comparison Unknown although
@@ -81,8 +81,8 @@ pub(crate) fn metadata_only_blockers(assessment: &MatchAssessment) -> bool {
 
 /// The recording facts an AcoustID result must agree with.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ExpectedRecording {
-    pub(crate) recording_id: Option<String>,
+pub struct ExpectedRecording {
+    pub recording_id: Option<String>,
     title_key: String,
     artist_keys: Vec<String>,
     duration_seconds: Option<f64>,
@@ -97,7 +97,7 @@ fn valid_mbid(value: &str) -> bool {
 }
 
 impl ExpectedRecording {
-    pub(crate) fn from_track(track: &Track) -> Option<Self> {
+    pub fn from_track(track: &Track) -> Option<Self> {
         let catalog = &track.provenance["catalog"];
         let recording_id = if track.provider == "musicbrainz" {
             Some(track.provider_id.as_str())
@@ -190,7 +190,7 @@ impl ExpectedRecording {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "verdict", rename_all = "camelCase")]
-pub(crate) enum Verdict {
+pub enum Verdict {
     /// A high-scoring AcoustID result names the requested recording.
     #[serde(rename_all = "camelCase")]
     Confirmed { recording_id: String, score: f64 },
@@ -203,7 +203,7 @@ pub(crate) enum Verdict {
 
 /// Interpret one AcoustID lookup response. `None` means the response was
 /// not a usable answer, so nothing is cached.
-pub(crate) fn decide(expected: &ExpectedRecording, response: &Value) -> Option<Verdict> {
+pub fn decide(expected: &ExpectedRecording, response: &Value) -> Option<Verdict> {
     if response["status"] != "ok" {
         return None;
     }
@@ -252,7 +252,7 @@ pub(crate) fn decide(expected: &ExpectedRecording, response: &Value) -> Option<V
 /// Client-side limiter shared by every playback lookup: a fixed minimum
 /// interval and an exponential backoff after HTTP 429 or 5xx.
 #[derive(Debug)]
-pub(crate) struct Limiter {
+pub struct Limiter {
     next_slot: Option<Instant>,
     backoff_until: Option<Instant>,
     backoff: Duration,
@@ -269,7 +269,7 @@ impl Default for Limiter {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SlotDenied {
+pub enum SlotDenied {
     BackingOff,
     PastDeadline,
 }
@@ -277,11 +277,7 @@ pub(crate) enum SlotDenied {
 impl Limiter {
     /// Reserve the next lookup slot. Returns when it may start, or a reason
     /// to skip when the slot falls after `deadline` or a backoff is active.
-    pub(crate) fn reserve(
-        &mut self,
-        now: Instant,
-        deadline: Instant,
-    ) -> Result<Instant, SlotDenied> {
+    pub fn reserve(&mut self, now: Instant, deadline: Instant) -> Result<Instant, SlotDenied> {
         if self.backoff_until.is_some_and(|until| until > now) {
             return Err(SlotDenied::BackingOff);
         }
@@ -293,7 +289,7 @@ impl Limiter {
         Ok(start)
     }
 
-    pub(crate) fn record_status(&mut self, now: Instant, status: u16) {
+    pub fn record_status(&mut self, now: Instant, status: u16) {
         if status == 429 || (500..=599).contains(&status) {
             self.backoff_until = Some(now + self.backoff);
             self.backoff = (self.backoff * 2).min(MAX_BACKOFF);
@@ -316,7 +312,7 @@ fn fingerprint_slot() -> &'static tokio::sync::Semaphore {
 }
 
 #[async_trait::async_trait]
-pub(crate) trait LookupTransport: Send + Sync {
+pub trait LookupTransport: Send + Sync {
     /// Returns the HTTP status and parsed JSON body (Null when unparsable).
     async fn lookup(
         &self,
@@ -327,7 +323,7 @@ pub(crate) trait LookupTransport: Send + Sync {
     ) -> Result<(u16, Value), ()>;
 }
 
-pub(crate) struct HttpLookup;
+pub struct HttpLookup;
 
 #[async_trait::async_trait]
 impl LookupTransport for HttpLookup {
@@ -377,7 +373,7 @@ impl LookupTransport for HttpLookup {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum SkipReason {
+pub enum SkipReason {
     Ineligible,
     NoKey,
     NoRecordingIdentity,
@@ -393,13 +389,13 @@ pub(crate) enum SkipReason {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Outcome {
+pub enum Outcome {
     Verdict { verdict: Verdict, cached: bool },
     Skipped(SkipReason),
 }
 
 impl Outcome {
-    pub(crate) fn confirmed(&self) -> Option<(&str, f64)> {
+    pub fn confirmed(&self) -> Option<(&str, f64)> {
         match self {
             Self::Verdict {
                 verdict:
@@ -413,7 +409,7 @@ impl Outcome {
         }
     }
 
-    pub(crate) fn diagnostic(&self) -> Value {
+    pub fn diagnostic(&self) -> Value {
         match self {
             Self::Verdict { verdict, cached } => json!({
                 "fingerprintOutcome": match verdict {
@@ -452,11 +448,7 @@ fn supported_source(candidate: &Candidate) -> Option<String> {
 
 /// Read a cached verdict without network access. Used to re-confirm an
 /// already fingerprinted source on a warm replay.
-pub(crate) fn cached_verdict(
-    store: &Store,
-    track: &Track,
-    candidate: &Candidate,
-) -> Option<Verdict> {
+pub fn cached_verdict(store: &Store, track: &Track, candidate: &Candidate) -> Option<Verdict> {
     let expected = ExpectedRecording::from_track(track)?;
     let source = supported_source(candidate)?;
     lookup_cached_verdict(store, &source, &expected)
@@ -494,22 +486,22 @@ fn read_cached_verdict(store: &Store, key: &str, expected: &ExpectedRecording) -
 }
 
 /// Inputs for one fingerprint: the excerpt is produced by the caller.
-pub(crate) struct Request<'a> {
-    pub(crate) store: &'a Store,
-    pub(crate) key: Option<String>,
-    pub(crate) track: &'a Track,
+pub struct Request<'a> {
+    pub store: &'a Store,
+    pub key: Option<String>,
+    pub track: &'a Track,
     /// Independently verified original-row identity from a native crosswalk.
-    pub(crate) verified_recording_id: Option<&'a str>,
-    pub(crate) persist_verdict: bool,
-    pub(crate) candidate: &'a Candidate,
-    pub(crate) assessment: &'a MatchAssessment,
-    pub(crate) candidate_duration: Option<f64>,
-    pub(crate) deadline: Instant,
+    pub verified_recording_id: Option<&'a str>,
+    pub persist_verdict: bool,
+    pub candidate: &'a Candidate,
+    pub assessment: &'a MatchAssessment,
+    pub candidate_duration: Option<f64>,
+    pub deadline: Instant,
 }
 
 /// Verify with injected fingerprint and lookup transports. `fingerprint`
 /// returns the Chromaprint string for the already extracted audio.
-pub(crate) async fn verify_with<F, Fut, T>(
+pub async fn verify_with<F, Fut, T>(
     request: Request<'_>,
     fingerprint: F,
     transport: &T,
@@ -618,7 +610,7 @@ where
 
 /// Production entry point: fingerprint the start of the already extracted
 /// stream with the bundled `fpcalc` and look it up within `TOTAL_BUDGET`.
-pub(crate) async fn verify(
+pub async fn verify(
     request: Request<'_>,
     audio: &crate::acquisition::PreviewAudio,
     cancel: tokio::sync::watch::Receiver<bool>,
@@ -634,7 +626,7 @@ pub(crate) async fn verify(
         };
         tokio::select! {
             biased;
-            _ = crate::playback_sources::wait_for_cancellation(cancel) => Err(SkipReason::Cancelled),
+            _ = crate::playback_util::wait_for_cancellation(cancel) => Err(SkipReason::Cancelled),
             result = fingerprint_stream(audio, deadline) => result,
         }
     };
@@ -753,7 +745,7 @@ mod tests {
 
     fn store() -> (tempfile::TempDir, Store) {
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
+        let store = crate::test_support::open_store(&directory.path().join("library.db")).unwrap();
         (directory, store)
     }
 
